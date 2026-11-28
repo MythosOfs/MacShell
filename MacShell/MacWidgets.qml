@@ -742,7 +742,7 @@ Scope {
         stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[macwidgets-glass] qsb:", text.trim()) }
         onExited: (code, status) => root.glassState = (code === 0 ? "ready" : "failed")
     }
-    Binding { target: root.hub; property: "widgetsWantWallpaper"; value: root.anyLiquid && (!root.dock || root.dock.wallpaperPath === "") }
+    Binding { target: root.hub; property: "widgetsWantWallpaper"; value: root.anyLiquid }
 
     // animated wallpaper the widget glass plays behind itself: only while the Dock's "Real-time glass" AND "Animated wallpaper in glass" are on
     readonly property string liveWallVideo: (dock && dock.glassLive && hub && hub.bar) ? hub.bar.glassVideo : ""

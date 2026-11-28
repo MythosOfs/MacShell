@@ -561,7 +561,9 @@ ShellRoot {
         Timer {
             interval: 15000
             repeat: true
-            running: sharedHub.barWantsWallpaper || sharedHub.dockWantsWallpaper || sharedHub.widgetsWantWallpaper
+            // Desktop and Mission Control also read the Dock's automatic wallpaper map.
+            running: (sharedHub.barWantsWallpaper || sharedHub.dockWantsWallpaper || sharedHub.widgetsWantWallpaper)
+                && (macBar.wallpaperPath === "" || macDock.wallpaperPath === "")
             triggeredOnStart: true
             onTriggered: sharedHub.refreshWallpaper()
         }
