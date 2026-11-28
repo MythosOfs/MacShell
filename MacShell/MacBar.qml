@@ -5640,7 +5640,7 @@ Scope {
 
     // wallpaper the glass refracts (override → Noctalia settings.toml → awww/swww/hyprpaper)
     readonly property var wallpaperMap: hub ? hub.wallpaperMap : ({})
-    Binding { target: root.hub; property: "barWantsWallpaper"; value: root.liquidActive }
+    Binding { target: root.hub; property: "barWantsWallpaper"; value: root.liquidActive && root.wallpaperPath === "" }
     function wallpaperFor(screenName) {
         var p = wallpaperPath !== "" ? wallpaperPath
               : (wallpaperMap["wallpaper.monitors." + screenName] || wallpaperMap["wallpaper.last"]

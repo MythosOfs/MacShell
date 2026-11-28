@@ -535,7 +535,7 @@ ShellRoot {
                 + "if [ -z \"$(printf %s \"$out\" | tr -d ' \\t\\n')\" ]; then\n"
                 + "  p=$(swww query 2>/dev/null | sed -n 's/.*image: //p' | head -n1)\n"
                 + "  [ -z \"$p\" ] && p=$(awww query 2>/dev/null | sed -n 's/.*image: //p' | head -n1)\n"
-                + "  [ -z \"$p\" ] && p=$(hyprctl hyprpaper listactive 2>/dev/null | head -n1 | sed 's/.*= //')\n"
+                + "  [ -z \"$p\" ] && p=$(hyprctl hyprpaper listactive 2>/dev/null | sed -n '1{ /^error:/d; s/.*= //; p; }')\n"
                 + "  if [ -z \"$p\" ]; then f=\"$HOME/.config/hypr/hyprpaper.conf\"\n"
                 + "    [ -f \"$f\" ] && p=$(grep -E '^[[:space:]]*(path|wallpaper)[[:space:]]*=' \"$f\" | head -n1 | sed -E 's/^[^=]*=[[:space:]]*//; s/^[^,\\/]*,//')\n"
                 + "  fi\n"
@@ -562,6 +562,7 @@ ShellRoot {
             interval: 15000
             repeat: true
             running: sharedHub.barWantsWallpaper || sharedHub.dockWantsWallpaper || sharedHub.widgetsWantWallpaper
+            triggeredOnStart: true
             onTriggered: sharedHub.refreshWallpaper()
         }
     }
