@@ -2788,11 +2788,13 @@ Scope {
         var out = [statFile.text().split("\n")[0]];
         var mem = memFile.text().split("\n");
         for (var i = 0; i < mem.length; i++) if (/^(MemTotal|MemAvailable):/.test(mem[i])) out.push(mem[i]);
-        var t = 0;
+        var t = 0, lost = false;
         for (var z = 0; z < tempFiles.count; z++) {
             var tf = tempFiles.objectAt(z);
             tf.reload();
-            t = Math.max(t, parseInt(tf.text()) || 0);
+            var tv = parseInt(tf.text());
+            if (isNaN(tv)) lost = true;
+            t = Math.max(t, tv || 0);
         }
         out.push("TEMP:" + Math.trunc(t / 1000));
         var rx = 0, tx = 0, net = netFile.text().split("\n");
@@ -2802,12 +2804,19 @@ Scope {
             rx += parseFloat(a[0]) || 0; tx += parseFloat(a[8]) || 0;
         }
         out.push("NET:" + rx + ":" + tx);
-        if (gpuFile.path !== "") { gpuFile.reload(); out.push(root._sysResSrc.gpu + ":" + gpuFile.text().trim()); }
+        if (gpuFile.path !== "") {
+            gpuFile.reload();
+            var gv = gpuFile.text().trim();
+            if (gv === "") lost = true;
+            out.push(root._sysResSrc.gpu + ":" + gv);
+        }
         else if (root._sysResSrc.gpu === "NVIDIA") { if (!nvidiaProc.running) nvidiaProc.running = true; }
         else out.push("NONE");
         root.parseSysRes(out.join("\n"));
         // disk usage moves slowly; df still runs, but every 30 s instead of every 2 s
-        if (root._sysResTick++ % 15 === 0 && !diskProc.running) diskProc.running = true;
+        if (root._sysResTick % 15 === 0 && !diskProc.running) diskProc.running = true;
+        // sensors and GPUs can appear or vanish later (driver load, hotplug): look again every 60 s or after a failed read
+        if ((++root._sysResTick % 30 === 0 || lost) && !sysResProbe.running) sysResProbe.running = true;
     }
 
     function parseSysRes(text) {
@@ -2913,10 +2922,10 @@ Scope {
         delegate: FileView { path: modelData; preload: false; blockAllReads: true; printErrors: false }
     }
 
-    // one-time lookup of the thermal zones and the GPU load source, same order as before
+    // lookup of readable thermal zones and the GPU load source, same order as before
     Process {
         id: sysResProbe
-        command: ["sh", "-c", "for f in /sys/class/thermal/thermal_zone*/temp; do [ -r \"$f\" ] && echo \"T:$f\"; done; for g in card1/power/rc6_residency_ms:RC6 card0/power/rc6_residency_ms:RC6 card0/device/gpu_busy_percent:BUSY card1/device/gpu_busy_percent:BUSY; do f=/sys/class/drm/${g%:*}; [ -f \"$f\" ] && { echo \"G:${g##*:}:$f\"; exit 0; }; done; command -v nvidia-smi >/dev/null 2>&1 && echo G:NVIDIA:; true"]
+        command: ["sh", "-c", "for f in /sys/class/thermal/thermal_zone*/temp; do [ -n \"$(cat \"$f\" 2>/dev/null)\" ] && echo \"T:$f\"; done; for g in card1/power/rc6_residency_ms:RC6 card0/power/rc6_residency_ms:RC6 card0/device/gpu_busy_percent:BUSY card1/device/gpu_busy_percent:BUSY; do f=/sys/class/drm/${g%:*}; [ -n \"$(cat \"$f\" 2>/dev/null)\" ] && { echo \"G:${g##*:}:$f\"; exit 0; }; done; command -v nvidia-smi >/dev/null 2>&1 && echo G:NVIDIA:; true"]
         stdout: StdioCollector {
             onStreamFinished: {
                 var src = { temps: [], gpu: "", gpuPath: "" };
@@ -2929,8 +2938,9 @@ Scope {
                         src.gpuPath = g.substring(g.indexOf(":") + 1);
                     }
                 }
-                root._sysResSrc = src;
-                root.readSysRes();
+                var first = !root._sysResSrc;
+                if (JSON.stringify(src) !== JSON.stringify(root._sysResSrc)) root._sysResSrc = src;
+                if (first) root.readSysRes();
             }
         }
     }
@@ -3162,8 +3172,9 @@ Scope {
         refreshDiscord();
         refreshEarbuds();
     }
-    function shouldPollDiscord(popOpen, hasDiscordStreams, hasDiscordToplevel, prevRunning) {
-        return !!(popOpen || hasDiscordStreams || hasDiscordToplevel || prevRunning);
+    // outside the popover the bar shows Discord only during a call (live activity, hub dot); a call always has PipeWire streams
+    function shouldPollDiscord(popOpen, hasDiscordStreams, prevInCall) {
+        return !!(popOpen || hasDiscordStreams || prevInCall);
     }
     function shouldPollEarbuds(popOpen, btOn, btConnected, prevConnected) {
         return !!(popOpen || (btOn && btConnected > 0) || prevConnected);
@@ -3174,13 +3185,9 @@ Scope {
         running: root.barEnabled && root.showAudioHub && !root.gaming
         triggeredOnStart: true
         onTriggered: {
-            var popOpen = root.popCount > 0, ts = Hyprland.toplevels.values, hasTl = false;
-            for (var i = 0; i < ts.length && !hasTl; i++) {
-                var t = ts[i], o = t.lastIpcObject || {};
-                hasTl = /vesktop|discord|equibop|legcord|webcord|armcord/i.test(String(t.appId || "") + " " + String(o["class"] || ""));
-            }
+            var popOpen = root.popCount > 0;
             var hasStreams = root.discordInNodes.length > 0 || root.discordOutNodes.length > 0;
-            if (root.shouldPollDiscord(popOpen, hasStreams, hasTl, !!root.discordState.running)) root.refreshDiscord();
+            if (root.shouldPollDiscord(popOpen, hasStreams, !!root.discordState.inCall)) root.refreshDiscord();
             if (root.shouldPollEarbuds(popOpen, root.btOn, root.btConnected, !!root.earbudsState.connected)) root.refreshEarbuds();
         }
     }

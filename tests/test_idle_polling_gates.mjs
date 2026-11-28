@@ -17,11 +17,10 @@ for (const n of ["windowtitle", "windowtitlev2", "activewindow", "screencast", "
 for (const n of ["workspace", "openwindow", "closewindow", "focusedmon", "fullscreen"]) assert.equal(dock(n), true, n);
 
 const discord = fn("MacBar.qml", "shouldPollDiscord");
-assert.equal(discord(false, false, false, false), false);   // idle: nothing runs
-assert.equal(discord(false, true, false, false), true);     // call streams
-assert.equal(discord(false, false, true, false), true);     // Discord window open
-assert.equal(discord(true, false, false, false), true);     // Audio Hub popover open
-assert.equal(discord(false, false, false, true), true);     // was running: one more poll to see it quit
+assert.equal(discord(false, false, false), false);   // idle, also with Discord open but not in a call
+assert.equal(discord(false, true, false), true);     // call streams
+assert.equal(discord(true, false, false), true);     // Audio Hub popover open
+assert.equal(discord(false, false, true), true);     // was in a call: one more poll to see it end
 
 const earbuds = fn("MacBar.qml", "shouldPollEarbuds");
 assert.equal(earbuds(false, false, 0, false), false);       // idle
