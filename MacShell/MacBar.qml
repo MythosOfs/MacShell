@@ -2767,6 +2767,10 @@ Scope {
     property var _gpuPrev: ({ time: 0, rc6: 0 })
     property var _netPrev: ({ time: 0, rx: 0, tx: 0 })
 
+    // /proc and /sys are read in-process: the old shell pipeline forked about 11 processes every 2 s
+    property var _sysResSrc: null
+    property int _sysResTick: 0
+
     Timer {
         id: sysResTimer
         interval: 2000
@@ -2774,103 +2778,176 @@ Scope {
         running: root.barEnabled && root.barWidgetEnabled("cpuRam")
         triggeredOnStart: true
         onTriggered: {
-            if (!sysResProc.running) sysResProc.running = true;
+            if (root._sysResSrc) root.readSysRes();
+            else if (!sysResProbe.running) sysResProbe.running = true;
         }
     }
 
-    Process {
-        id: sysResProc
-        command: ["sh", "-c", "cat /proc/stat | head -n 1; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; df -k / | tail -n 1 | awk '{printf \"DISK:%s:%s:%s\\n\", $2, $3, $4}'; t=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -nr | head -n 1); [ -n \"$t\" ] && echo \"TEMP:$((t/1000))\" || echo \"TEMP:0\"; awk -F: '/:[ 0-9]+/ && !/lo:/ {split($2,a,\" \"); rx+=a[1]; tx+=a[9]} END {printf \"NET:%s:%s\\n\", rx, tx}' /proc/net/dev 2>/dev/null; if [ -f /sys/class/drm/card1/power/rc6_residency_ms ]; then echo \"RC6:$(cat /sys/class/drm/card1/power/rc6_residency_ms 2>/dev/null)\"; elif [ -f /sys/class/drm/card0/power/rc6_residency_ms ]; then echo \"RC6:$(cat /sys/class/drm/card0/power/rc6_residency_ms 2>/dev/null)\"; elif [ -f /sys/class/drm/card0/device/gpu_busy_percent ]; then echo \"BUSY:$(cat /sys/class/drm/card0/device/gpu_busy_percent 2>/dev/null)\"; elif [ -f /sys/class/drm/card1/device/gpu_busy_percent ]; then echo \"BUSY:$(cat /sys/class/drm/card1/device/gpu_busy_percent 2>/dev/null)\"; elif command -v nvidia-smi >/dev/null 2>&1; then echo \"BUSY:$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -n 1)\"; else echo 'NONE'; fi"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var lines = text.trim().split("\n");
-                for (var i = 0; i < lines.length; i++) {
-                    var line = lines[i].trim();
-                    if (i === 0 && line.indexOf("cpu ") === 0) {
-                        var cpuParts = line.split(/\s+/).slice(1);
-                        var nums = [];
-                        for (var c = 0; c < cpuParts.length; c++) nums.push(parseFloat(cpuParts[c]) || 0);
-                        if (nums.length >= 4) {
-                            var idle = nums[3] + (nums[4] || 0);
-                            var total = 0;
-                            for (var j = 0; j < nums.length; j++) total += nums[j];
-                            if (root._cpuPrev.total > 0) {
-                                var dTotal = total - root._cpuPrev.total;
-                                var dIdle = idle - root._cpuPrev.idle;
-                                if (dTotal > 0) {
-                                    root.cpuUsage = Math.max(0, Math.min(100, Math.round((1 - dIdle / dTotal) * 100)));
-                                }
-                            }
-                            root._cpuPrev = { idle: idle, total: total };
+    function readSysRes() {
+        statFile.reload(); memFile.reload(); netFile.reload();
+        var out = [statFile.text().split("\n")[0]];
+        var mem = memFile.text().split("\n");
+        for (var i = 0; i < mem.length; i++) if (/^(MemTotal|MemAvailable):/.test(mem[i])) out.push(mem[i]);
+        var t = 0;
+        for (var z = 0; z < tempFiles.count; z++) {
+            var tf = tempFiles.objectAt(z);
+            tf.reload();
+            t = Math.max(t, parseInt(tf.text()) || 0);
+        }
+        out.push("TEMP:" + Math.trunc(t / 1000));
+        var rx = 0, tx = 0, net = netFile.text().split("\n");
+        for (var n = 0; n < net.length; n++) {
+            if (!/:[ 0-9]+/.test(net[n]) || net[n].indexOf("lo:") >= 0) continue;
+            var a = net[n].split(":")[1].trim().split(/\s+/);
+            rx += parseFloat(a[0]) || 0; tx += parseFloat(a[8]) || 0;
+        }
+        out.push("NET:" + rx + ":" + tx);
+        if (gpuFile.path !== "") { gpuFile.reload(); out.push(root._sysResSrc.gpu + ":" + gpuFile.text().trim()); }
+        else if (root._sysResSrc.gpu === "NVIDIA") { if (!nvidiaProc.running) nvidiaProc.running = true; }
+        else out.push("NONE");
+        root.parseSysRes(out.join("\n"));
+        // disk usage moves slowly; df still runs, but every 30 s instead of every 2 s
+        if (root._sysResTick++ % 15 === 0 && !diskProc.running) diskProc.running = true;
+    }
+
+    function parseSysRes(text) {
+        var lines = text.trim().split("\n");
+        for (var i = 0; i < lines.length; i++) {
+            var line = lines[i].trim();
+            if (i === 0 && line.indexOf("cpu ") === 0) {
+                var cpuParts = line.split(/\s+/).slice(1);
+                var nums = [];
+                for (var c = 0; c < cpuParts.length; c++) nums.push(parseFloat(cpuParts[c]) || 0);
+                if (nums.length >= 4) {
+                    var idle = nums[3] + (nums[4] || 0);
+                    var total = 0;
+                    for (var j = 0; j < nums.length; j++) total += nums[j];
+                    if (root._cpuPrev.total > 0) {
+                        var dTotal = total - root._cpuPrev.total;
+                        var dIdle = idle - root._cpuPrev.idle;
+                        if (dTotal > 0) {
+                            root.cpuUsage = Math.max(0, Math.min(100, Math.round((1 - dIdle / dTotal) * 100)));
                         }
-                    } else if (line.indexOf("MemTotal:") === 0) {
-                        var mt = parseInt(line.split(/\s+/)[1]) || 0;
-                        if (mt > 0) root.ramTotalGb = parseFloat((mt / 1048576).toFixed(1));
-                    } else if (line.indexOf("MemAvailable:") === 0) {
-                        var ma = parseInt(line.split(/\s+/)[1]) || 0;
-                        if (root.ramTotalGb > 0) {
-                            var mtKb = root.ramTotalGb * 1048576;
-                            root.ramUsedGb = parseFloat(((mtKb - ma) / 1048576).toFixed(1));
-                            root.ramUsage = Math.max(0, Math.min(100, Math.round((1 - ma / mtKb) * 100)));
-                        }
-                    } else if (line.indexOf("DISK:") === 0) {
-                        var dp = line.substring(5).split(":");
-                        var dTot = parseFloat(dp[0]) || 0;
-                        var dUsed = parseFloat(dp[1]) || 0;
-                        var dFree = parseFloat(dp[2]) || 0;
-                        if (dTot > 0) {
-                            root.diskTotalGb = parseFloat((dTot / 1048576).toFixed(1));
-                            root.diskUsedGb = parseFloat((dUsed / 1048576).toFixed(1));
-                            root.diskFreeGb = parseFloat((dFree / 1048576).toFixed(1));
-                            root.diskUsage = Math.max(0, Math.min(100, Math.round((dUsed / dTot) * 100)));
-                        }
-                    } else if (line.indexOf("TEMP:") === 0) {
-                        var tv = parseInt(line.substring(5)) || 0;
-                        if (tv > 0 && tv < 125) {
-                            root.cpuTemp = tv;
-                            root.hasTemp = true;
-                        }
-                    } else if (line.indexOf("NET:") === 0) {
-                        var np = line.substring(4).split(":");
-                        var rxBytes = parseFloat(np[0]) || 0;
-                        var txBytes = parseFloat(np[1]) || 0;
-                        var nowNet = Date.now();
-                        if (root._netPrev.time > 0 && rxBytes > 0) {
-                            var dtSec = Math.max(0.1, (nowNet - root._netPrev.time) / 1000);
-                            var dRx = Math.max(0, rxBytes - root._netPrev.rx) / dtSec;
-                            var dTx = Math.max(0, txBytes - root._netPrev.tx) / dtSec;
-                            var totSpeed = dRx + dTx;
-                            var fmt = function(b) {
-                                if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB/s";
-                                if (b >= 1024) return Math.round(b / 1024) + " KB/s";
-                                return Math.round(b) + " B/s";
-                            };
-                            root.netDownSpeed = fmt(dRx);
-                            root.netUpSpeed = fmt(dTx);
-                            root.netSpeed = fmt(totSpeed);
-                        }
-                        root._netPrev = { time: nowNet, rx: rxBytes, tx: txBytes };
-                    } else if (line.indexOf("RC6:") === 0) {
-                        var rc6Val = parseInt(line.substring(4)) || 0;
-                        var nowGpu = Date.now();
-                        if (root._gpuPrev.time > 0 && rc6Val > 0) {
-                            var dtMs = nowGpu - root._gpuPrev.time;
-                            var dRc6 = rc6Val - root._gpuPrev.rc6;
-                            if (dtMs > 0 && dRc6 >= 0) {
-                                var busy = 100 - (dRc6 / dtMs) * 100;
-                                root.gpuUsage = Math.max(0, Math.min(100, Math.round(busy)));
-                            }
-                        }
-                        root._gpuPrev = { time: nowGpu, rc6: rc6Val };
-                        root.hasGpu = true;
-                    } else if (line.indexOf("BUSY:") === 0) {
-                        var bVal = parseInt(line.substring(5)) || 0;
-                        root.gpuUsage = Math.max(0, Math.min(100, bVal));
-                        root.hasGpu = true;
+                    }
+                    root._cpuPrev = { idle: idle, total: total };
+                }
+            } else if (line.indexOf("MemTotal:") === 0) {
+                var mt = parseInt(line.split(/\s+/)[1]) || 0;
+                if (mt > 0) root.ramTotalGb = parseFloat((mt / 1048576).toFixed(1));
+            } else if (line.indexOf("MemAvailable:") === 0) {
+                var ma = parseInt(line.split(/\s+/)[1]) || 0;
+                if (root.ramTotalGb > 0) {
+                    var mtKb = root.ramTotalGb * 1048576;
+                    root.ramUsedGb = parseFloat(((mtKb - ma) / 1048576).toFixed(1));
+                    root.ramUsage = Math.max(0, Math.min(100, Math.round((1 - ma / mtKb) * 100)));
+                }
+            } else if (line.indexOf("DISK:") === 0) {
+                var dp = line.substring(5).split(":");
+                var dTot = parseFloat(dp[0]) || 0;
+                var dUsed = parseFloat(dp[1]) || 0;
+                var dFree = parseFloat(dp[2]) || 0;
+                if (dTot > 0) {
+                    root.diskTotalGb = parseFloat((dTot / 1048576).toFixed(1));
+                    root.diskUsedGb = parseFloat((dUsed / 1048576).toFixed(1));
+                    root.diskFreeGb = parseFloat((dFree / 1048576).toFixed(1));
+                    root.diskUsage = Math.max(0, Math.min(100, Math.round((dUsed / dTot) * 100)));
+                }
+            } else if (line.indexOf("TEMP:") === 0) {
+                var tv = parseInt(line.substring(5)) || 0;
+                if (tv > 0 && tv < 125) {
+                    root.cpuTemp = tv;
+                    root.hasTemp = true;
+                }
+            } else if (line.indexOf("NET:") === 0) {
+                var np = line.substring(4).split(":");
+                var rxBytes = parseFloat(np[0]) || 0;
+                var txBytes = parseFloat(np[1]) || 0;
+                var nowNet = Date.now();
+                if (root._netPrev.time > 0 && rxBytes > 0) {
+                    var dtSec = Math.max(0.1, (nowNet - root._netPrev.time) / 1000);
+                    var dRx = Math.max(0, rxBytes - root._netPrev.rx) / dtSec;
+                    var dTx = Math.max(0, txBytes - root._netPrev.tx) / dtSec;
+                    var totSpeed = dRx + dTx;
+                    var fmt = function(b) {
+                        if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB/s";
+                        if (b >= 1024) return Math.round(b / 1024) + " KB/s";
+                        return Math.round(b) + " B/s";
+                    };
+                    root.netDownSpeed = fmt(dRx);
+                    root.netUpSpeed = fmt(dTx);
+                    root.netSpeed = fmt(totSpeed);
+                }
+                root._netPrev = { time: nowNet, rx: rxBytes, tx: txBytes };
+            } else if (line.indexOf("RC6:") === 0) {
+                var rc6Val = parseInt(line.substring(4)) || 0;
+                var nowGpu = Date.now();
+                if (root._gpuPrev.time > 0 && rc6Val > 0) {
+                    var dtMs = nowGpu - root._gpuPrev.time;
+                    var dRc6 = rc6Val - root._gpuPrev.rc6;
+                    if (dtMs > 0 && dRc6 >= 0) {
+                        var busy = 100 - (dRc6 / dtMs) * 100;
+                        root.gpuUsage = Math.max(0, Math.min(100, Math.round(busy)));
                     }
                 }
+                root._gpuPrev = { time: nowGpu, rc6: rc6Val };
+                root.hasGpu = true;
+            } else if (line.indexOf("BUSY:") === 0) {
+                var bVal = parseInt(line.substring(5)) || 0;
+                root.gpuUsage = Math.max(0, Math.min(100, bVal));
+                root.hasGpu = true;
             }
         }
+    }
+
+    FileView { id: statFile; path: "/proc/stat"; preload: false; blockAllReads: true; printErrors: false }
+    FileView { id: memFile; path: "/proc/meminfo"; preload: false; blockAllReads: true; printErrors: false }
+    FileView { id: netFile; path: "/proc/net/dev"; preload: false; blockAllReads: true; printErrors: false }
+    FileView {
+        id: gpuFile
+        path: root._sysResSrc && root._sysResSrc.gpu !== "NVIDIA" ? root._sysResSrc.gpuPath : ""
+        preload: false; blockAllReads: true; printErrors: false
+    }
+    Instantiator {
+        id: tempFiles
+        model: root._sysResSrc ? root._sysResSrc.temps : []
+        delegate: FileView { path: modelData; preload: false; blockAllReads: true; printErrors: false }
+    }
+
+    // one-time lookup of the thermal zones and the GPU load source, same order as before
+    Process {
+        id: sysResProbe
+        command: ["sh", "-c", "for f in /sys/class/thermal/thermal_zone*/temp; do [ -r \"$f\" ] && echo \"T:$f\"; done; for g in card1/power/rc6_residency_ms:RC6 card0/power/rc6_residency_ms:RC6 card0/device/gpu_busy_percent:BUSY card1/device/gpu_busy_percent:BUSY; do f=/sys/class/drm/${g%:*}; [ -f \"$f\" ] && { echo \"G:${g##*:}:$f\"; exit 0; }; done; command -v nvidia-smi >/dev/null 2>&1 && echo G:NVIDIA:; true"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var src = { temps: [], gpu: "", gpuPath: "" };
+                var lines = text.trim().split("\n");
+                for (var i = 0; i < lines.length; i++) {
+                    if (lines[i].indexOf("T:") === 0) src.temps.push(lines[i].substring(2));
+                    else if (lines[i].indexOf("G:") === 0) {
+                        var g = lines[i].substring(2);
+                        src.gpu = g.substring(0, g.indexOf(":"));
+                        src.gpuPath = g.substring(g.indexOf(":") + 1);
+                    }
+                }
+                root._sysResSrc = src;
+                root.readSysRes();
+            }
+        }
+    }
+    Process {
+        id: diskProc
+        command: ["df", "-k", "/"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var p = text.trim().split("\n").pop().split(/\s+/);
+                root.parseSysRes("DISK:" + p[1] + ":" + p[2] + ":" + p[3]);
+            }
+        }
+    }
+    Process {
+        id: nvidiaProc
+        command: ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
+        stdout: StdioCollector { onStreamFinished: root.parseSysRes("BUSY:" + text.trim().split("\n")[0]) }
     }
 
     // battery
@@ -15495,7 +15572,8 @@ Scope {
 
                                 Repeater {
                                     id: appsRep
-                                    model: ui.spQuery.trim() === "" ? root.appSections : root.appSearchSection(ui.spQuery)
+                                    // built only while the panel shows: every desktop-entry rescan re-creates all app cells
+                                    model: !appsPanel.visible ? [] : ui.spQuery.trim() === "" ? root.appSections : root.appSearchSection(ui.spQuery)
                                     delegate: Column {
                                         id: sec
                                         required property var modelData
