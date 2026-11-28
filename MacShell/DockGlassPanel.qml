@@ -69,9 +69,12 @@ Item {
         if (sx > 0.05 && Math.abs(sx - gp.capSx) > 0.001) gp.capSx = sx;
         if (sy > 0.05 && Math.abs(sy - gp.capSy) > 0.001) gp.capSy = sy;
     }
-    FrameAnimation {
-        running: gp.live && gp.visible && gp.backdrop !== null && !gp.hold
-        onTriggered: gp.syncPos()
+    // Follow geometry on frames the window draws, including ancestor animations.
+    // A stationary hover label does not need to request another frame itself.
+    Connections {
+        target: gp.Window.window
+        enabled: gp.live && gp.visible && gp.backdrop !== null && !gp.hold
+        function onAfterAnimating() { gp.syncPos(); }
     }
     onVisibleChanged: if (visible) syncPos()
     Component.onCompleted: syncPos()

@@ -324,9 +324,10 @@ Scope {
         folderEmoji = m;
         Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macshell\" && printf '%s' \"$1\" > \"$HOME/.config/macshell/desktop-emojis.json\"", "sh", JSON.stringify(m)]);
     }
-    // which glyphs the installed icon pack really has (looked up once: every folder_color_purple_<glyph> file in the icon folders)
+    // Only the picker needs the full list. Existing folder icons resolve their saved glyph directly.
     Process {
-        running: true
+        id: glyphScan
+        property bool requested: false
         command: ["sh", "-c", "for d in \"$HOME/.local/share/icons\" \"$HOME/.icons\" /usr/share/icons /usr/local/share/icons; do [ -d \"$d\" ] && find -L \"$d\" -name 'folder_color_purple_*.svg' -printf '%f\\n' 2>/dev/null; done | sed 's/^folder_color_purple_//; s/\\.svg$//' | sort -u"]
         stdout: StdioCollector {
             onStreamFinished: {
@@ -1460,8 +1461,13 @@ Scope {
                     contentW: cols * 64 + 28
                     contentH: rows * 76 + 14
                     onCloseRequested: open = false
+                    onHeightChanged: if (open) w.placeSheet(glyphSheet)
                     function begin(p) {
                         if (!p || p.length === 0) return;
+                        if (!glyphScan.requested) {
+                            glyphScan.requested = true;
+                            glyphScan.running = true;
+                        }
                         paths = p;
                         w.placeSheet(glyphSheet);
                         ox = width / 2; oy = height / 2;
@@ -1472,7 +1478,7 @@ Scope {
                         x: Math.round(14 * glyphSheet.k); y: Math.round(4 * glyphSheet.k)
                         columns: glyphSheet.cols
                         Repeater {
-                            model: glyphSheet.cells
+                            model: glyphSheet.visible ? glyphSheet.cells : []
                             delegate: Item {
                                 id: gcell
                                 required property string modelData
