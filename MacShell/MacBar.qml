@@ -3203,21 +3203,35 @@ Scope {
     function refreshWifi() { if (!wifiProc.running) wifiProc.running = true; }
     Process {
         id: wifiProc
-        command: ["sh", "-c", "nmcli radio wifi 2>/dev/null; nmcli -t -f IN-USE,SSID,SIGNAL dev wifi 2>/dev/null | grep '^\\*' | head -n1; echo; nmcli -t -f TYPE,STATE dev 2>/dev/null | grep -q '^ethernet:connected$' && echo eth || echo -; ifc=$(nmcli -t -f DEVICE,TYPE dev 2>/dev/null | awk -F: '$2==\"wifi\"{print $1; exit}'); ip -4 -o addr show dev \"$ifc\" 2>/dev/null | awk '{print \"IP:\"$4}' | head -n1"]
+        // Read the device type, state and IPv4 address together. Keep parsing in the
+        // collector so each refresh needs only the three nmcli calls.
+        command: ["sh", "-c", "export LC_ALL=C; exec 2>/dev/null; nmcli radio wifi; "
+            + "nmcli -t -f GENERAL.TYPE,GENERAL.STATE,IP4.ADDRESS device show; echo NETWORKS; "
+            + "nmcli -t -f IN-USE,SSID,SIGNAL dev wifi"]
         stdout: StdioCollector {
             onStreamFinished: {
-                var l = text.split("\n");
-                root.wifiOn = (l[0] || "").trim() === "enabled";
-                root.ethernetUp = l.some(function (x) { return x.trim() === "eth"; });
-                var a = (l[1] || "").trim();
-                if (a !== "") {
-                    var parts = a.split(":");
-                    root.wifiSignal = parseInt(parts[parts.length - 1]) || 0;
-                    root.wifiSsid = parts.slice(1, parts.length - 1).join(":").replace(/\\/g, "");
-                } else { root.wifiSsid = ""; root.wifiSignal = 0; }
-                var ip = "";
-                for (var j = 0; j < l.length; j++) if (l[j].indexOf("IP:") === 0) { ip = l[j].slice(3); break; }
-                root.wifiIp = ip ? ip.split("/")[0] : "";
+                var lines = text.split("\n");
+                var ethernet = false, ssid = "", strength = 0, ip = "";
+                var type = "", firstWifi = false, seenWifi = false, networks = false;
+                for (var line of lines) {
+                    if (line === "NETWORKS") networks = true;
+                    else if (networks && line.indexOf("*:") === 0) {
+                        var fields = root.splitNm(line);
+                        ssid = fields[1];
+                        strength = parseInt(fields[2]) || 0;
+                        break;
+                    } else if (line.indexOf("GENERAL.TYPE:") === 0) {
+                        type = line.slice(13);
+                        firstWifi = type === "wifi" && !seenWifi;
+                        if (firstWifi) seenWifi = true;
+                    } else if (type === "ethernet" && line === "GENERAL.STATE:100 (connected)") ethernet = true;
+                    else if (firstWifi && line.indexOf("IP4.ADDRESS[1]:") === 0) ip = line.slice(15).split("/")[0];
+                }
+                root.wifiOn = lines[0] === "enabled";
+                root.ethernetUp = ethernet;
+                root.wifiSsid = ssid;
+                root.wifiSignal = strength;
+                root.wifiIp = ip;
             }
         }
     }

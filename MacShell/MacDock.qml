@@ -311,10 +311,13 @@ Scope {
         { id: "about",      sec: 7, name: "About",           glyph: "about",    c1: "#A7A7AD", c2: "#7C7C82", keys: "version reset config folder macdock macbar macshell" }
     ]
 
-    SettingsWindow {
-        id: prefsWindow
-        dock: root
+    // Create Settings on its first open. Keep the instance for its navigation history.
+    LazyLoader {
+        id: prefsLoader
+        readonly property var dockOwner: root
+        component: SettingsWindow { dock: prefsLoader.dockOwner }
     }
+    readonly property var prefsWindow: prefsLoader.item
 
     property string dockPosition: "bottom"     // "bottom" | "left" | "right"
     readonly property bool isVertical: DockLogic.isVerticalPosition(dockPosition)
@@ -465,6 +468,8 @@ Scope {
     // ───────────── LOGIC ─────────────
     function openPrefs(pane) {
         if (!settingsEnabled) return;
+        prefsLoader.active = true;
+        if (!prefsWindow) return;
         if (bar) {
             darkMode = bar.darkMode;
             appearanceMode = bar.appearanceMode;
@@ -478,7 +483,7 @@ Scope {
     }
 
     function togglePrefs(pane) {
-        if (prefsWindow.visible) prefsWindow.visible = false;
+        if (prefsWindow && prefsWindow.visible) prefsWindow.visible = false;
         else openPrefs(pane);
     }
 
@@ -1132,7 +1137,7 @@ Scope {
     // whatever the Dock style is
     readonly property bool settingsGlass: glassState === "ready" && !(bar && bar.gaming)
     // < > pill glass: glass on + this window's position on its monitor is known (also gates the hidden wallpaper capture)
-    readonly property bool winGlassBg: settingsGlass && prefsWindow.glassGeoOk
+    readonly property bool winGlassBg: settingsGlass && !!prefsWindow && prefsWindow.glassGeoOk
     readonly property string glassShaderSrc: decodeURIComponent(Qt.resolvedUrl("liquidglass.frag").toString().replace("file://", ""))
     readonly property string glassShaderOut: configDir + "/liquidglass.frag.qsb"
     readonly property url glassShaderUrl: "file://" + glassShaderOut
@@ -1207,7 +1212,7 @@ Scope {
 
     // live window geometry for the backdrop compositor (polled only while Liquid Glass is on)
     readonly property var glassClients: hub ? hub.glassClients : []
-    Binding { target: root.hub; property: "dockWantsGeo"; value: root.liquidActive && (root.dockEnabled || prefsWindow.visible) }
+    Binding { target: root.hub; property: "dockWantsGeo"; value: root.liquidActive && (root.dockEnabled || (prefsWindow && prefsWindow.visible)) }
     // window captures are admitted by the shared gate in shell.qml (hub.tlFor): 0.2 s after a window appears, one every 110 ms
 
     // ── smart hide: which monitors have a non-floating window on their active workspace ──
@@ -1567,9 +1572,10 @@ Scope {
                 property real my: 0
                 property real rawMy: 0
                 FrameAnimation {
-                    running: hh.hovered && !ui.dragging
+                    readonly property bool moveX: ui.mx !== ui.rawMx && (!ui.menuOpen || hh.point.position.y > ui.activeTop)
+                    running: hh.hovered && !ui.dragging && (moveX || ui.my !== ui.rawMy)
                     onTriggered: {
-                        if (ui.mx !== ui.rawMx && (!ui.menuOpen || hh.point.position.y > ui.activeTop)) ui.mx = ui.rawMx;
+                        if (moveX) ui.mx = ui.rawMx;
                         if (ui.my !== ui.rawMy) ui.my = ui.rawMy;
                     }
                 }
