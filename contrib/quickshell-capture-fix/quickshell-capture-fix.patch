@@ -1,5 +1,5 @@
 diff --git a/src/wayland/screencopy/hyprland_screencopy/hyprland_screencopy.cpp b/src/wayland/screencopy/hyprland_screencopy/hyprland_screencopy.cpp
-index 678c000..dd3214e 100644
+index 678c000..170a9f5 100644
 --- a/src/wayland/screencopy/hyprland_screencopy/hyprland_screencopy.cpp
 +++ b/src/wayland/screencopy/hyprland_screencopy/hyprland_screencopy.cpp
 @@ -6,6 +6,8 @@
@@ -11,11 +11,16 @@ index 678c000..dd3214e 100644
  #include <wayland-hyprland-toplevel-export-v1-client-protocol.h>
  
  #include "../../../core/logcat.hpp"
-@@ -17,7 +19,63 @@ namespace qs::wayland::screencopy::hyprland {
+@@ -17,7 +19,72 @@ namespace qs::wayland::screencopy::hyprland {
  
  namespace {
  QS_LOGGING_CATEGORY(logScreencopy, "quickshell.wayland.screencopy.hyprland", QtWarningMsg);
 -}
++
++// Each ignored capture keeps its id reserved for the life of the Wayland connection (see PendingFrame). Quickshell has
++// one connection, so past this many no window is captured any more: the shell's glass keeps its last frame instead.
++constexpr int MAX_IGNORED_CAPTURES = 64;
++int ignoredCaptures = 0;
 +
 +// Takes over a frame whose context went away before the compositor answered it. Hyprland ignores a capture request
 +// for a toplevel it has already unmapped: it creates no frame and sends nothing, and a destroy request for that id
@@ -58,6 +63,10 @@ index 678c000..dd3214e 100644
 +			// between the last answered frame and the next request.
 +			qCWarning(logScreencopy) << "Dropping a screencopy frame the compositor never created";
 +			wl_proxy_destroy(this->proxy());
++			if (++ignoredCaptures == MAX_IGNORED_CAPTURES) {
++				qCWarning(logScreencopy) << "The compositor ignored" << ignoredCaptures
++				                         << "window capture requests, no more window captures until restart";
++			}
 +		}
 +
 +		wl_callback_destroy(this->sync); // a done event still in flight is discarded
@@ -76,7 +85,7 @@ index 678c000..dd3214e 100644
  
  HyprlandScreencopyManager::HyprlandScreencopyManager(): QWaylandClientExtensionTemplate(2) {
  	this->initialize();
-@@ -51,20 +109,32 @@ HyprlandScreencopyContext::HyprlandScreencopyContext(
+@@ -51,20 +118,38 @@ HyprlandScreencopyContext::HyprlandScreencopyContext(
  	);
  }
  
@@ -108,13 +117,19 @@ index 678c000..dd3214e 100644
  void HyprlandScreencopyContext::captureFrame() {
 -	if (this->object()) return;
 +	if (this->object() || !this->handle) return;
++
++	if (ignoredCaptures >= MAX_IGNORED_CAPTURES) {
++		// Queued: the view deletes this context on stopped(), and it may be calling us right now.
++		QMetaObject::invokeMethod(this, [this] { emit this->stopped(); }, Qt::QueuedConnection);
++		return;
++	}
  
  	this->request.reset();
 +	this->frameAnswered = false;
  
  	this->init(this->manager->capture_toplevel_with_wlr_toplevel_handle(
  	    this->paintCursors ? 1 : 0,
-@@ -78,6 +148,7 @@ void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_buffer(
+@@ -78,6 +163,7 @@ void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_buffer(
      uint32_t height,
      uint32_t /*stride*/
  ) {
@@ -122,7 +137,7 @@ index 678c000..dd3214e 100644
  	// While different sizes can technically be requested, that would be insane.
  	this->request.width = width;
  	this->request.height = height;
-@@ -89,6 +160,7 @@ void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_linux_dmabuf(
+@@ -89,6 +175,7 @@ void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_linux_dmabuf(
      uint32_t width,
      uint32_t height
  ) {
@@ -130,7 +145,7 @@ index 678c000..dd3214e 100644
  	// While different sizes can technically be requested, that would be insane.
  	this->request.width = width;
  	this->request.height = height;
-@@ -128,6 +200,7 @@ void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_ready(
+@@ -128,6 +215,7 @@ void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_ready(
  }
  
  void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_failed() {

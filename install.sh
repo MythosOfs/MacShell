@@ -1547,7 +1547,7 @@ if command -v awww-daemon >/dev/null 2>&1 && [ -n "$(ls -A "${XDG_CACHE_HOME:-$H
     ) &
 fi
 
-# ── run the shell; restart it when it crashes. After repeated quick crashes, try simpler graphics settings (only the
+# ── run the shell; restart it when it crashes. After repeated failed starts, try simpler graphics settings (only the
 # ones you have not set yourself): OpenGL, then the basic render loop, then software drawing (no Liquid Glass).
 # A setting that gets the shell running is remembered in $AUTO (delete that file to go back to the defaults).
 applied=""; soft=0
@@ -1566,19 +1566,38 @@ while :; do
     start=$(date +%s)
     "${MACSHELL_QS:-qs}" -c "$NAME" >>"$LOG" 2>&1 &
     pid=$!
+    # ready = the shell has mapped one of its layers (menu bar, dock, ...). A qs that ends before that failed to start,
+    # however long it took.
+    ready="$STATE/.ready-$NAME"; rm -f "$ready"
+    ( while kill -0 "$pid" 2>/dev/null; do
+        if layers=$(hyprctl layers 2>/dev/null); then
+            if printf '%s\n' "$layers" | grep -q "namespace: mac[^,]*, pid: $pid\$"; then : > "$ready"; break; fi
+        elif [ $(($(date +%s) - start)) -ge 5 ]; then : > "$ready"; break  # Hyprland not reachable: up for 5 s counts
+        fi
+        sleep 1
+    done ) &
+    watch=$!
     if [ -n "$applied" ] && [ "$soft" = 0 ] && [ ! -s "$AUTO" ]; then
         keep="$applied"
         ( sleep 10; if kill -0 "$pid" 2>/dev/null; then for kv in $keep; do printf '%s\n' "$kv"; done > "$AUTO"; log "remembered:$keep"; fi ) &
     fi
     wait "$pid"
     rc=$?
+    wait "$watch"
     case "$rc" in 0|130|143) exit 0 ;; esac          # quit on purpose (qs kill / Ctrl+C / SIGTERM)
     now=$(date +%s)
-    log "qs exited with code $rc after $((now - start)) s"
-    if [ $((now - start)) -lt 5 ]; then fast=$((fast + 1)); else fast=0; fi
+    log "qs exited with code $rc after $((now - start)) s$([ -e "$ready" ] || printf ', before the shell was ready')"
+    if [ -e "$ready" ]; then fast=0; else fast=$((fast + 1)); fi
     # MACSHELL_QS (set in the env file, e.g. by contrib/quickshell-capture-fix) is another qs binary: when it keeps
     # failing at start, go back to the packaged qs before trying simpler graphics settings
     if [ "$fast" -ge 2 ] && [ -n "${MACSHELL_QS:-}" ]; then log "$MACSHELL_QS keeps failing, using the packaged qs"; MACSHELL_QS=""; fast=0; fi
+    # The packaged qs fails too and was built for another Qt (a Qt update without a rebuilt quickshell package):
+    # MACSHELL_QS_MANAGE (contrib/quickshell-capture-fix) builds Quickshell for the installed Qt, once. Takes minutes.
+    if [ "$fast" -ge 2 ] && [ -z "${MACSHELL_QS:-}" ] && [ -n "${MACSHELL_QS_MANAGE:-}" ] && ! qs --private-check-compat >/dev/null 2>&1; then
+        log "the packaged qs was built for another Qt, building Quickshell for the installed one"
+        if MACSHELL_QS=$("$MACSHELL_QS_MANAGE" recover 2>>"$LOG"); then log "built $MACSHELL_QS"; else log "that build failed"; MACSHELL_QS=""; fi
+        MACSHELL_QS_MANAGE=""; fast=0
+    fi
     if [ "$fast" -ge 6 ]; then
         msg="MacShell keeps crashing right after it starts. See $LOG   (or run:  qs -c $NAME   and  bash install.sh --doctor)"
         echo "macshell-start: $msg" >&2

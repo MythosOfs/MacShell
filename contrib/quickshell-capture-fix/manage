@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# manage select|refresh: a local Quickshell build with quickshell-capture-fix.patch, kept in step with the installed
-# quickshell and Qt packages. The pacman hook runs "refresh" after updates; ~/.config/macshell/env runs "select".
+# manage select|refresh|recover: a local Quickshell build with quickshell-capture-fix.patch, kept in step with the
+# installed quickshell and Qt packages. The pacman hook runs "refresh" after updates; ~/.config/macshell/env runs "select".
 #   select   print the qs binary built for the installed quickshell, Qt and patch; exit 1 if there is none
 #   refresh  build that version unless it exists. On any failure MacShell keeps using the packaged qs.
+#   recover  build that version without the patch, replacing the selected build, and print its qs. macshell-start runs
+#            this when neither the selected build nor the packaged qs gets the shell running.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -18,52 +20,83 @@ fingerprint() {
 
 key="$(fingerprint)"
 target="$state/$key/bin/qs"
-case "${1:-}" in
+mode="${1:-}"
+case "$mode" in
     select) [[ -x "$target" ]] || exit 1; printf '%s\n' "$target"; exit ;;
     refresh) ;;
-    *) echo "usage: manage select|refresh" >&2; exit 2 ;;
+    recover) exec 3>&1 1>&2 ;; # stdout carries only the binary's path
+    *) echo "usage: manage select|refresh|recover" >&2; exit 2 ;;
 esac
 
 mkdir -p "$state"
 exec 9>"$state/build.lock"
 flock 9
-if [[ -x "$target" ]]; then echo "quickshell-capture-fix: matching build already present"; exit; fi
+if [[ "$mode" == refresh && -x "$target" ]] || [[ "$mode" == recover && -x "$target" && -e "$state/$key/unpatched" ]]; then
+    echo "quickshell-capture-fix: matching build already present"
+    [[ "$mode" == refresh ]] || printf '%s\n' "$target" >&3
+    exit
+fi
 
 version="$(pacman -Q quickshell | cut -d' ' -f2)"; version="${version%%-*}"
 job="$(mktemp -d "$state/job.XXXXXX")"
 trap '[[ "$job" == "$state"/job.* ]] && rm -r -- "$job"' EXIT
 log="$state/last-build.log"
-build() { # build: compile $job/src into $job/build and check that the binary runs
-    cmake -S "$job/src" -B "$job/build" -G Ninja -W no-dev -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCRASH_REPORTER=Off \
-        -DDISTRIBUTOR="Arch Linux + MacShell capture fix" -DCMAKE_INSTALL_PREFIX=/usr -DINSTALL_QML_PREFIX=lib/qt6/qml &&
-    cmake --build "$job/build" &&
-    "$job/build/src/quickshell" --version
-}
+: > "$log"
 fail() {
     tail -20 "$log" >&2
     echo "quickshell-capture-fix: $1" >&2
     exit 1
 }
 
-echo "quickshell-capture-fix: building Quickshell $version, log: $log"
-git clone -q --depth 1 --branch "v$version" https://git.outfoxxed.me/quickshell/quickshell.git "$job/src" > "$log" 2>&1 ||
-    fail "download failed, MacShell keeps using $stock"
-if ! { git -C "$job/src" apply "$patch" && build; } >> "$log" 2>&1; then
-    # A Qt update without a rebuilt quickshell package leaves the packaged qs on the old private Qt API, so it may not
-    # start either. Then a plain build of the same version against the installed Qt is the better fallback.
-    "$stock" --private-check-compat > /dev/null 2>&1 && fail "build failed, MacShell keeps using $stock"
-    echo "quickshell-capture-fix: patched build failed and $stock was built for another Qt; building it without the patch"
-    { git -C "$job/src" checkout -q -- . && build; } >> "$log" 2>&1 ||
-        fail "build failed and $stock was built for another Qt: update or downgrade Qt so they match (README)"
-    touch "$job/unpatched"
-fi
-[[ "$(fingerprint)" == "$key" ]]   # packages changed during the build: the next hook run builds again
+# A Qt update without a rebuilt quickshell package leaves the packaged qs on the old private Qt API, so it may not start.
+compatible=1
+"$stock" --private-check-compat > /dev/null 2>&1 || compatible=0
 
-mkdir -p "$job/out/bin"
-install -s -m 755 "$job/build/src/quickshell" "$job/out/bin/qs"
-[[ -e "$job/unpatched" ]] && mv "$job/unpatched" "$job/out/"
-mv -T "$job/out" "$state/$key"
-# Older builds go; a running shell keeps its binary open, so this is safe.
-find "$state" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9a-f]{64}' ! -name "$key" \
-    -exec rm -r -- {} +
-echo "quickshell-capture-fix: ready for the next shell start (Quickshell $version)"
+# The source of the installed version is kept here, so the rebuild after a Qt update needs no network.
+src="$state/quickshell-$version.tar.gz"
+if [[ ! -s "$src" ]]; then
+    echo "quickshell-capture-fix: downloading Quickshell $version"
+    { git clone -q --depth 1 --branch "v$version" https://git.outfoxxed.me/quickshell/quickshell.git "$job/clone" &&
+        git -C "$job/clone" archive --format=tar.gz -o "$src.part" HEAD && mv "$src.part" "$src"; } >> "$log" 2>&1 ||
+        fail "download failed and there is no local copy of Quickshell $version, MacShell keeps using $stock"
+    find "$state" -mindepth 1 -maxdepth 1 -name 'quickshell-*.tar.gz' ! -name "${src##*/}" -delete
+fi
+
+build() { # build patched|plain: unpack into $job/<name>, patch unless plain, compile, check that the binary runs
+    local dir="$job/$1"
+    mkdir "$dir" && tar -xzf "$src" -C "$dir" || return
+    if [[ "$1" == patched ]]; then git -C "$dir" init -q && git -C "$dir" apply "$patch" || return; fi
+    cmake -S "$dir" -B "$dir/build" -G Ninja -W no-dev -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCRASH_REPORTER=Off -DGIT_REVISION="v$version" \
+        -DDISTRIBUTOR="Arch Linux + MacShell capture fix" -DCMAKE_INSTALL_PREFIX=/usr -DINSTALL_QML_PREFIX=lib/qt6/qml &&
+    cmake --build "$dir/build" &&
+    "$dir/build/src/quickshell" --version
+}
+publish() { # publish patched|plain: make that binary the build for the installed packages
+    [[ "$(fingerprint)" == "$key" ]]   # packages changed during the build: the next hook run builds again
+    mkdir -p "$job/out/bin"
+    install -s -m 755 "$job/$1/build/src/quickshell" "$job/out/bin/qs"
+    [[ "$1" == patched ]] || touch "$job/out/unpatched"
+    if [[ -d "$state/$key" ]]; then rm -r -- "$state/$key"; fi
+    mv -T "$job/out" "$state/$key"
+    # Older builds go; a running shell keeps its binary open, so this is safe.
+    find "$state" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9a-f]{64}' ! -name "$key" \
+        -exec rm -r -- {} +
+}
+
+if [[ "$mode" == refresh ]]; then
+    echo "quickshell-capture-fix: building Quickshell $version, log: $log"
+    if build patched >> "$log" 2>&1; then
+        publish patched
+        echo "quickshell-capture-fix: ready for the next shell start (Quickshell $version)"
+        exit
+    fi
+    ((compatible)) && fail "build failed, MacShell keeps using $stock"
+    # Then a plain build of the same version against the installed Qt is the better fallback.
+    echo "quickshell-capture-fix: patched build failed and $stock was built for another Qt; building it without the patch"
+else
+    echo "quickshell-capture-fix: building Quickshell $version without the patch, log: $log"
+fi
+build plain >> "$log" 2>&1 || fail "build without the patch failed too: update or downgrade Qt so it matches quickshell (README)"
+publish plain
+echo "quickshell-capture-fix: Quickshell $version built without the patch for the installed Qt"
+[[ "$mode" == refresh ]] || printf '%s\n' "$target" >&3
