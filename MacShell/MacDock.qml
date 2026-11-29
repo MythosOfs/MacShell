@@ -2431,7 +2431,7 @@ Scope {
                                 readonly property bool leavingCell: modelData.leaving === true
                                 property real appear: modelData.fresh ? 0 : 1
                                 Behavior on appear { NumberAnimation { duration: cell.leavingCell ? root.leaveMs : 320; easing.type: cell.leavingCell ? Easing.InOutCubic : Easing.OutCubic } }
-                                Component.onCompleted: { heldTl = thumbWin; Qt.callLater(function () { cell.appear = cell.leavingCell ? 0 : 1; cell.bounceStep(); }); }
+                                Component.onCompleted: { heldTl = thumbWin; Qt.callLater(function () { if (!cell || typeof cell.bounceStep !== "function") return; cell.appear = cell.leavingCell ? 0 : 1; cell.bounceStep(); }); }     // the delegate can be destroyed before callLater runs
                                 onLeavingCellChanged: appear = leavingCell ? 0 : 1
                                 enabled: !leavingCell
 
