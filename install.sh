@@ -1566,14 +1566,17 @@ while :; do
     start=$(date +%s)
     "${MACSHELL_QS:-qs}" -c "$NAME" >>"$LOG" 2>&1 &
     pid=$!
-    # ready = the shell has mapped one of its layers (menu bar, dock, ...). A qs that ends before that failed to start,
-    # however long it took.
-    ready="$STATE/.ready-$NAME"; rm -f "$ready"
-    ( while kill -0 "$pid" 2>/dev/null; do
-        if layers=$(hyprctl layers 2>/dev/null); then
-            if printf '%s\n' "$layers" | grep -q "namespace: mac[^,]*, pid: $pid\$"; then : > "$ready"; break; fi
-        elif [ $(($(date +%s) - start)) -ge 5 ]; then : > "$ready"; break  # Hyprland not reachable: up for 5 s counts
+    # started = the shell mapped one of its layers (menu bar, dock, ...) and kept running for 5 s after that. A qs that
+    # ends before that failed to start, however long it took.
+    ready="$STATE/.ready-$NAME"; if [ -e "$ready" ]; then rm "$ready"; fi
+    ( up=""; while kill -0 "$pid" 2>/dev/null; do
+        if [ -z "$up" ]; then
+            if layers=$(hyprctl layers 2>/dev/null); then
+                if printf '%s\n' "$layers" | grep -q "namespace: mac[^,]*, pid: $pid\$"; then up=$(date +%s); fi
+            else up=$start  # Hyprland not reachable: only the 5 s count
+            fi
         fi
+        if [ -n "$up" ] && [ $(($(date +%s) - up)) -ge 5 ]; then : > "$ready"; break; fi
         sleep 1
     done ) &
     watch=$!

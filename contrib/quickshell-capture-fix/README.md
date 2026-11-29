@@ -11,7 +11,8 @@ switched windows), and Hyprland ends the connection because the frame never exis
 its answer is handed to a small holder that sends a `wl_display.sync`: if the frame's first event arrives before the
 sync's `done`, the frame exists and is destroyed; otherwise Hyprland ignored it and only the client side is freed.
 libwayland keeps the id of an ignored frame reserved until the connection ends, so after 64 ignored captures the shell
-stops capturing windows until its next start (`no more window captures until restart` in the log). The glass then keeps
+stops capturing windows until its next start (`no more window captures until restart` in the log). Requests still
+waiting for an answer count against those 64, so many views capturing at once stay within them too. The glass then keeps
 the last frame it had, or its plain tint. In tests about one in 30 closes of a window whose glass streamed was ignored,
 so that takes roughly 2000 such closes in one session.
 
@@ -24,8 +25,8 @@ How it fits together:
   keeps it as `quickshell-<version>.tar.gz` in the same directory, so later rebuilds for a Qt update need no network.
 * `manage select` prints the build that matches the installed packages. `~/.config/macshell/env` hands it to
   `macshell-start` as `MACSHELL_QS`. Without a matching build (build failed, patch no longer applies) the packaged `qs`
-  starts, and when the selected build fails twice before the shell shows its menu bar or dock, `macshell-start` switches
-  to the packaged `qs`.
+  starts, and when the selected build fails twice before its menu bar or dock has been up for 5 s, `macshell-start`
+  switches to the packaged `qs`.
 * Qt updated but the quickshell package not yet rebuilt for it (`quickshell --private-check-compat` fails): if the
   patched build fails, `manage refresh` builds the same version without the patch, so the shell still gets a binary
   that matches the installed Qt. That build has an `unpatched` file next to `bin/`. When the packaged `qs` then fails
@@ -46,6 +47,16 @@ echo 'MACSHELL_QS=$("$MACSHELL_QS_MANAGE" select 2>/dev/null)' >> ~/.config/macs
 
 Restart MacShell. `readlink /proc/$(pgrep -nx qs)/exe` then points into `~/.local/state/quickshell-capture-fix/`.
 To undo, delete the two `MACSHELL_QS` lines and the hook, then restart MacShell.
+
+Back to the patched build after `manage recover` replaced it (the `unpatched` file next to `bin/`), once the cause of
+the failed starts is gone:
+
+```sh
+m=~/.local/share/quickshell-capture-fix/manage; d=$(dirname "$(dirname "$("$m" select)")")
+[ -e "$d/unpatched" ] && rm -r -- "$d" && "$m" refresh
+```
+
+Then restart MacShell. Without it the unpatched build stays until the next quickshell or Qt update.
 
 If no binary starts after an update, not even the one `manage recover` built (`~/.local/state/macshell/MacShell.log`
 shows "that build failed" or ends with "giving up", and `~/.local/state/quickshell-capture-fix/last-build.log` shows a

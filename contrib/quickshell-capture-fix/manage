@@ -66,7 +66,7 @@ build() { # build patched|plain: unpack into $job/<name>, patch unless plain, co
     local dir="$job/$1"
     mkdir "$dir" && tar -xzf "$src" -C "$dir" || return
     if [[ "$1" == patched ]]; then git -C "$dir" init -q && git -C "$dir" apply "$patch" || return; fi
-    cmake -S "$dir" -B "$dir/build" -G Ninja -W no-dev -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCRASH_REPORTER=Off -DGIT_REVISION="v$version" \
+    cmake -S "$dir" -B "$dir/build" -G Ninja -W no-dev -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGIT_REVISION="v$version" \
         -DDISTRIBUTOR="Arch Linux + MacShell capture fix" -DCMAKE_INSTALL_PREFIX=/usr -DINSTALL_QML_PREFIX=lib/qt6/qml &&
     cmake --build "$dir/build" &&
     "$dir/build/src/quickshell" --version

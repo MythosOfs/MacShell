@@ -151,8 +151,10 @@ class LauncherTest(Base):
         # packaged qs: SIM_STOCK=old was built for another Qt and does not start
         stub(local_bin, "qs", f'[ "$1" = --private-check-compat ] && {{ [ "${{SIM_STOCK:-}}" = old ] && exit 1; exit 0; }}\n'
              f'echo "stock $*" >> "{self.calls}"; [ "${{SIM_STOCK:-}}" = old ] && exit 1; exit 0')
-        for name in ("dbus-update-activation-environment", "notify-send", "macshell-greeter-sync", "awww-daemon", "hyprctl"):
+        for name in ("dbus-update-activation-environment", "notify-send", "macshell-greeter-sync", "awww-daemon"):
             stub(local_bin, name, "exit 0")
+        self.layers = self.dir / "layers"  # what "hyprctl layers" prints; a stub qs adds its own layer here
+        stub(local_bin, "hyprctl", f'cat "{self.layers}" 2>/dev/null; exit 0')
         # passes --version, fails to start a shell
         stub(self.bin, "qs-broken", f'[ "$1" = --version ] && {{ echo "Quickshell 0.3.2"; exit 0; }}; echo "broken $*" >> "{self.calls}"; exit 1')
         (self.home / ".config/macshell").mkdir(parents=True)
@@ -183,6 +185,23 @@ class LauncherTest(Base):
         stub(self.bin, "qs-slow", f'echo "slow $*" >> "{self.calls}"; sleep 6; exit 1')
         calls = self.launch(f"MACSHELL_QS={self.bin}/qs-slow\n")
         self.assertEqual(calls, ["slow -c CapFixTest", "slow -c CapFixTest", "stock -c CapFixTest"])
+
+    def map_layer(self):  # shell line for a stub qs: show a menu bar layer for this process, like hyprctl does
+        return f'echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: $$" >> "{self.layers}"'
+
+    def test_brief_layer_then_exit_counts(self):
+        # maps the menu bar, dies 2 s later: 4c8e960 took the layer as a started shell and restarted it forever
+        stub(self.bin, "qs-flash", f'echo "flash $*" >> "{self.calls}"; {self.map_layer()}; sleep 2; exit 1')
+        calls = self.launch(f"MACSHELL_QS={self.bin}/qs-flash\n")
+        self.assertEqual(calls, ["flash -c CapFixTest", "flash -c CapFixTest", "stock -c CapFixTest"])
+
+    def test_crash_after_start_does_not_count(self):
+        # a shell that was up and crashes later is restarted as it is (twice here, then it quits)
+        n = self.dir / "n"
+        stub(self.bin, "qs-late", f'echo "late $*" >> "{self.calls}"; {self.map_layer()}; sleep 7\n'
+             f'echo x >> "{n}"; [ "$(wc -l < "{n}")" -ge 3 ] && exit 0; exit 1')
+        calls = self.launch(f"MACSHELL_QS={self.bin}/qs-late\n")
+        self.assertEqual(calls, ["late -c CapFixTest"] * 3)
 
     def test_rebuilds_when_packaged_qs_is_for_other_qt(self):
         stub(self.bin, "qs-good", f'echo "good $*" >> "{self.calls}"; exit 0')
