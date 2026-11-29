@@ -1566,25 +1566,18 @@ while :; do
     start=$(date +%s)
     "${MACSHELL_QS:-qs}" -c "$NAME" >>"$LOG" 2>&1 &
     pid=$!
-    # Did the shell start? Checked once a second while qs runs; a qs that ends before "ready" failed to start:
-    #   waiting -> up     hyprctl shows a mac* layer (menu bar, dock, ...) of this pid
-    #   up      -> ready  5 s later
-    #   waiting -> ready  5 s after the start, only if hyprctl has not answered once (no Hyprland IPC to ask: then a
-    #                     shell that crashes after hours would count as a failed start)
-    ready="$STATE/.ready-$NAME"; if [ -e "$ready" ]; then rm "$ready"; fi
-    ( state=waiting; ipc=down; up=0
-      while kill -0 "$pid" 2>/dev/null; do
-        now=$(date +%s)
-        case "$state" in
-            waiting)
-                if layers=$(hyprctl layers 2>/dev/null); then
-                    ipc=up
-                    if printf '%s\n' "$layers" | grep -q "namespace: mac[^,]*, pid: $pid\$"; then state=up; up=$now; fi
-                fi
-                if [ "$ipc" = down ] && [ $((now - start)) -ge 5 ]; then state=ready; fi ;;
-            up) if [ $((now - up)) -ge 5 ]; then state=ready; fi ;;
-        esac
-        if [ "$state" = ready ]; then : > "$ready"; break; fi
+    # Did the shell start? The watcher only notes what hyprctl answered while qs runs, in $seen:
+    #   ipc        hyprctl answered once
+    #   up <time>  a reply listed a mac* layer (menu bar, dock, ...) of this pid; <time> = when that reply arrived
+    # Once qs has ended, the launcher stops the watcher and decides: started = qs ended 5 s or more after "up". Only if
+    # hyprctl never answered (no Hyprland IPC to ask: then a shell that crashes after hours would count as a failed
+    # start), qs ending 5 s or more after its start counts instead.
+    seen="$STATE/.seen-$NAME"; : > "$seen"
+    ( while kill -0 "$pid" 2>/dev/null; do
+        if layers=$(hyprctl layers 2>/dev/null); then
+            if printf '%s\n' "$layers" | grep -q "namespace: mac[^,]*, pid: $pid\$"; then echo "up $(date +%s)" >> "$seen"; break; fi
+            grep -qx ipc "$seen" || echo ipc >> "$seen"
+        fi
         sleep 1
       done ) &
     watch=$!
@@ -1594,11 +1587,16 @@ while :; do
     fi
     wait "$pid"
     rc=$?
-    wait "$watch"
-    case "$rc" in 0|130|143) exit 0 ;; esac          # quit on purpose (qs kill / Ctrl+C / SIGTERM)
     now=$(date +%s)
-    log "qs exited with code $rc after $((now - start)) s$([ -e "$ready" ] || printf ', before the shell was ready')"
-    if [ -e "$ready" ]; then fast=0; else fast=$((fast + 1)); fi
+    kill "$watch" 2>/dev/null; wait "$watch" 2>/dev/null  # nothing gets noted after qs ended
+    case "$rc" in 0|130|143) exit 0 ;; esac          # quit on purpose (qs kill / Ctrl+C / SIGTERM)
+    up=$(sed -n 's/^up //p' "$seen")
+    started=0
+    if [ -n "$up" ]; then [ $((now - up)) -ge 5 ] && started=1
+    elif ! grep -qx ipc "$seen" && [ $((now - start)) -ge 5 ]; then started=1
+    fi
+    log "qs exited with code $rc after $((now - start)) s$([ "$started" = 1 ] || printf ', before the shell was ready')"
+    if [ "$started" = 1 ]; then fast=0; else fast=$((fast + 1)); fi
     # MACSHELL_QS (set in the env file, e.g. by contrib/quickshell-capture-fix) is another qs binary: when it keeps
     # failing at start, go back to the packaged qs before trying simpler graphics settings
     if [ "$fast" -ge 2 ] && [ -n "${MACSHELL_QS:-}" ]; then log "$MACSHELL_QS keeps failing, using the packaged qs"; MACSHELL_QS=""; fast=0; fi

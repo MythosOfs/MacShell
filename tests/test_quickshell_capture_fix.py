@@ -139,7 +139,9 @@ class ManageTest(Base):
 
 class Launcher:
     """The start script install.sh writes, in its own home with stub tools. hyprctl: "ok" answers with the layers stub
-    qs mapped, "flaky" fails the first query after each qs start, "down" always fails."""
+    qs mapped, "flaky" fails the first query after each qs start, "down" always fails, "once" answers (no layers) the
+    first query after each qs start and then fails, "foreign" lists a macbar of pid 1, "slow<s>" answers after <s> s,
+    "reused" is "ok" while `kill -0` always succeeds (the dead qs's pid number taken by another process)."""
 
     def __init__(self, d, ipc="ok"):
         self.dir, self.home, self.bin = d, d / "home", d / "bin"
@@ -160,7 +162,12 @@ class Launcher:
         stub(local_bin, "hyprctl", {"ok": f'cat "{self.layers}" 2>/dev/null; exit 0',
                                     "flaky": f'if [ -e "{self.fail_next}" ]; then rm "{self.fail_next}"; exit 1; fi\n'
                                              f'cat "{self.layers}" 2>/dev/null; exit 0',
-                                    "down": 'echo "HYPRLAND_INSTANCE_SIGNATURE not set!"; exit 1'}[ipc])
+                                    "down": 'echo "HYPRLAND_INSTANCE_SIGNATURE not set!"; exit 1',
+                                    "once": f'if [ -e "{self.fail_next}" ]; then rm "{self.fail_next}"; exit 0; fi; exit 1',
+                                    "foreign": 'echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: 1"',
+                                    "reused": f'cat "{self.layers}" 2>/dev/null; exit 0',
+                                    }.get(ipc) or f'sleep {ipc[4:]}; cat "{self.layers}" 2>/dev/null; exit 0')
+        self.env_extra = 'kill() { if [ "$1" = -0 ]; then return 0; fi; command kill "$@"; }\n' if ipc == "reused" else ""
         # passes --version, fails to start a shell
         stub(self.bin, "qs-broken", f'[ "$1" = --version ] && {{ echo "Quickshell 0.3.2"; exit 0; }}; echo "broken $*" >> "{self.calls}"; exit 1')
         (self.home / ".config/macshell").mkdir(parents=True)
@@ -181,7 +188,7 @@ class Launcher:
         return self.bin / "qs-cand"
 
     def launch(self, env_file, **env):
-        (self.home / ".config/macshell/env").write_text(env_file)
+        (self.home / ".config/macshell/env").write_text(env_file + self.env_extra)
         e = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(self.rt),
              "WAYLAND_DISPLAY": "wayland-9", "XDG_CONFIG_HOME": str(self.home / ".config"),
              "XDG_STATE_HOME": str(self.home / ".local/state"), "XDG_CACHE_HOME": str(self.home / ".cache"),
@@ -215,6 +222,12 @@ MATRIX = [(ipc, layer, seq, exp) for ipc in ("ok", "flaky") for layer, seq, exp 
     ("down", None, "llc",  [C, C, C]),        # 9 s alive counts as started
     ("down", None, "c",    [C]),
     ("down", None, "ehee", [C, C, C, C, S]),
+    # round 5 (review R4); df8f07c fails the rows marked *
+    ("once",    None, "ll", [C, C, S]),  # hyprctl answered once, then down: no time-only readiness
+    ("foreign", None, "ll", [C, C, S]),  # macbar of another pid does not count
+    ("reused",  0,    "ee", [C, C, S]),  # qs exits 2 s after its layer, its pid number lives on        *
+    ("slow4.3", 4,    "ee", [C, C, S]),  # the reply listing the layer arrives late, qs died meanwhile  *
+    ("slow5",   5,    "ee", [C, C, S]),                                                               # *
 ]
 
 
