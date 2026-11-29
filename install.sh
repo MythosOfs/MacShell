@@ -1505,7 +1505,7 @@ sock() { case "$2" in /*) printf '%s' "$2" ;; *) printf '%s/%s' "${1:-/run/user/
 me=$(sock "${XDG_RUNTIME_DIR:-}" "${WAYLAND_DISPLAY:-}")
 for p in $(pgrep -u "$(id -u)" -f "(^|/)(qs|quickshell)( .*)? (-c|--config) $NAME( |\$)" 2>/dev/null); do
     if [ -z "${WAYLAND_DISPLAY:-}" ] || [ ! -r /proc/self/environ ]; then exit 0; fi
-    e=$(tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null) || continue   # gone meanwhile
+    e=$(tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null) || { [ -d "/proc/$p" ] && exit 0; continue; }   # unreadable counts, gone does not
     [ "$(sock "$(printf '%s\n' "$e" | sed -n 's/^XDG_RUNTIME_DIR=//p')" "$(printf '%s\n' "$e" | sed -n 's/^WAYLAND_DISPLAY=//p')")" = "$me" ] && exit 0
 done
 
