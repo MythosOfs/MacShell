@@ -2003,7 +2003,7 @@ Scope {
                                     hold: quiet || gw.gone || gw.closing
                                     wantLive: root.glassRT && canRun && gw.overlap && !ui.tucked
                                     Timer {
-                                        interval: root.glassRT ? (gw.overlap ? 33 : (ui.tucked ? 3000 : 1200)) : 66
+                                        interval: root.glassRT ? (ui.tucked ? 3000 : (gw.overlap ? 33 : 1200)) : 66      // tucked: the glass is off screen, so overlapping windows are not snapped at 30 Hz
                                         repeat: true
                                         running: sc.canRun && !sc.wantLive && sc.armed && (!ui.tucked || gw.overlap)
                                         onTriggered: sc.snap()

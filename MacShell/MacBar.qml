@@ -7105,7 +7105,8 @@ Scope {
                                     // hidden right now (Spotlight, switcher, ...) stay detached until their overlay is actually shown.
                                     // While recording only the windows behind visible glass stay live (so the glass is real-time exactly where you see it,
                                     // e.g. a video behind the Control Center), every other window sits out.
-                                    wantLive: gw.captureActive && !gw.gone && !root.captureHeld && !root.backdropDraining && flatRoot.streamOk && (!sv.hush || gw.onGlass) && (root.glassRealtime || flatRoot.needed)
+                                    // Without real-time glass only windows behind an open popover stream; the glass bar alone uses the 4 Hz snaps below.
+                                    wantLive: gw.captureActive && !gw.gone && !root.captureHeld && !root.backdropDraining && flatRoot.streamOk && (!sv.hush || gw.onGlass) && (root.glassRealtime || (flatRoot.needed && gw.onGlass))
                                     // a panel / menu just opened: every stream behind it starts afresh (a stream that died while the windows were
                                     // re-tiled would otherwise leave the wallpaper behind the glass), and while it stays open the windows behind it
                                     // are re-armed now and then, so the glass keeps following them (opening an app next to them, a resize, ...)
