@@ -3758,6 +3758,10 @@ Window {
                     t: pal; title: I18n.tr("Play user interface sound effects")
                     SSwitch { t: pal; checked: root.bar ? root.bar.uiSounds : true; onToggled: v => { if (root.bar) root.bar.uiSounds = v; } }
                 }
+                SRow {
+                    t: pal; title: I18n.tr("Switch to Bluetooth audio when it connects")
+                    SSwitch { t: pal; checked: root.bar ? root.bar.btAudioAutoSwitch : true; onToggled: v => { if (root.bar) root.bar.btAudioAutoSwitch = v; } }
+                }
             }
             SLabel { t: pal; header: true; text: I18n.tr("Output") }
             SCard {

@@ -193,6 +193,7 @@ var strings = {
     "On now: a game is fullscreen": "Activo: hay un juego a pantalla completa",
     "On (game detected)": "Activado (juego detectado)",
     "Play user interface sound effects": "Reproducir efectos de sonido de la interfaz",
+    "Switch to Bluetooth audio when it connects": "Cambiar al audio Bluetooth al conectarlo",
     "Volume pop, notifications, screenshots, charger, emptying the Trash and the lock screen": "Sonido del volumen, notificaciones, capturas, cargador, vaciado de la papelera y pantalla de bloqueo",
     "Install dependencies": "Instalar dependencias",
     "Install…": "Instalar…",

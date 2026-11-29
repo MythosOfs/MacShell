@@ -322,6 +322,7 @@ Scope {
         lockClockStyle = name;
     }
     property bool uiSounds: true              // Apple-style UI sounds (volume pop, notification, screenshot, charger, lock)
+    property bool btAudioAutoSwitch: true     // a Bluetooth output that connects becomes the default output
     property bool gamingMode: false           // Game Mode switched on by hand
     property bool gamingAuto: true            // Game Mode turns itself on while a game is fullscreen
     property bool gamingAutoActive: false
@@ -411,7 +412,7 @@ Scope {
         "barStyle", "barGlass", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "liveWallGlass", "glassDebug", "wallpaperPath", "use24h", "language", "showDate",
         "showSeconds", "showBatteryPercent", "showCpu", "showRam", "showGpu", "showDisk", "showTemp", "showNet", "showTray", "trayCollapse", "showSearch", "showAudioHub",
         "spotlightEnabled", "reduceMotion", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
-        "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
+        "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
         "notifDnd", "dnd", "nightOn", "keepAwake",
         "barAutoHide", "globalMenuEnabled", "liveActivities", "barRightOrder", "focusActiveId", "focusProfiles", "spotlightActions",
@@ -2746,6 +2747,43 @@ Scope {
         Quickshell.execDetached(["sh", "-c", "wpctl set-default \"$1\" 2>/dev/null || pactl \"$3\" \"$2\"", "sh", String(n.id), String(n.name),
                                  (n.type !== undefined ? ((n.type & PwNodeType.Sink) !== 0) : n.isSink) ? "set-default-sink" : "set-default-source"]);
     }
+
+    // Bluetooth outputs by address: -1 while connected, else the time it went away. Outputs already there when the shell
+    // starts are only recorded, and one back within 10 s is an A2DP<->HFP profile switch (sink re-created), not a new connect.
+    // shortcut: a real reconnect inside 10 s does not switch; read BlueZ Connected if that ever matters.
+    property var btSinkSeen: ({})
+    property bool btSinkPrimed: false
+    function btSinkScan(nodes, now) {         // -> { node: newly connected Bluetooth output or null, retry: a new one is still binding }
+        var seen = btSinkSeen, here = {}, res = { node: null, retry: false };
+        for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i];
+            if (!n || n.isStream || !n.isSink) continue;
+            var p = n.properties || {}, m = /^bluez_output\.([^.]+)/.exec(n.name || "");   // the name is known before the node is bound
+            var key = m ? m[1] : ((p["device.api"] === "bluez5" || p["device.bus"] === "bluetooth") ? String(p["api.bluez5.address"] || p["device.name"] || n.name) : "");
+            if (!key) continue;
+            here[key] = true;
+            if (seen[key] === -1 || (key in seen && now - seen[key] < 10000)) { seen[key] = -1; continue; }
+            if (btSinkPrimed && !n.ready) { res.retry = true; continue; }
+            seen[key] = -1;
+            if (btSinkPrimed) res.node = n;
+        }
+        for (var k in seen) if (seen[k] === -1 && !here[k]) seen[k] = now;
+        btSinkPrimed = true;
+        return res;
+    }
+    Timer {
+        id: btSinkTimer
+        interval: 1500                        // let WirePlumber finish the new device's profile before grabbing it
+        running: true
+        onTriggered: {
+            if (!Pipewire.ready) return;      // onReadyChanged restarts us
+            var r = root.btSinkScan(Pipewire.nodes.values, Date.now());
+            if (r.retry) restart();
+            if (r.node && root.btAudioAutoSwitch) root.chooseAudio(r.node);
+        }
+    }
+    Connections { target: Pipewire; function onReadyChanged() { btSinkTimer.restart(); } }
+    Connections { target: Pipewire.nodes; function onValuesChanged() { btSinkTimer.restart(); } }
 
     // cpu, memory, gpu, disk, temperature and network monitor
     property int cpuUsage: 0
@@ -5529,6 +5567,7 @@ Scope {
         barWidgets = ["appleMenu", "appMenus", "workspaces", "volume", "keyboard", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"];
         ccControls = ccDefault.slice(); ccPos = []; ccSizes = [];
         uiScaleAuto = true; uiScaleManual = 1.0;
+        btAudioAutoSwitch = true;
     }
 
     // inherit look from macdock first, then macbar's own file wins

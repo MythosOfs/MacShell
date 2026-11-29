@@ -194,6 +194,7 @@ var strings = {
     "On now: a game is fullscreen": "Включён: игра на весь экран",
     "On (game detected)": "Вкл. (найдена игра)",
     "Play user interface sound effects": "Звуковые эффекты интерфейса",
+    "Switch to Bluetooth audio when it connects": "Переключаться на Bluetooth-аудио при подключении",
     "Volume pop, notifications, screenshots, charger, emptying the Trash and the lock screen": "Громкость, уведомления, снимки экрана, зарядка, очистка корзины и экран блокировки",
     "Install dependencies": "Установить зависимости",
     "Install…": "Установить…",
