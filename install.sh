@@ -1566,19 +1566,27 @@ while :; do
     start=$(date +%s)
     "${MACSHELL_QS:-qs}" -c "$NAME" >>"$LOG" 2>&1 &
     pid=$!
-    # started = the shell mapped one of its layers (menu bar, dock, ...) and kept running for 5 s after that. A qs that
-    # ends before that failed to start, however long it took.
+    # Did the shell start? Checked once a second while qs runs; a qs that ends before "ready" failed to start:
+    #   waiting -> up     hyprctl shows a mac* layer (menu bar, dock, ...) of this pid
+    #   up      -> ready  5 s later
+    #   waiting -> ready  5 s after the start, only if hyprctl has not answered once (no Hyprland IPC to ask: then a
+    #                     shell that crashes after hours would count as a failed start)
     ready="$STATE/.ready-$NAME"; if [ -e "$ready" ]; then rm "$ready"; fi
-    ( up=""; while kill -0 "$pid" 2>/dev/null; do
-        if [ -z "$up" ]; then
-            if layers=$(hyprctl layers 2>/dev/null); then
-                if printf '%s\n' "$layers" | grep -q "namespace: mac[^,]*, pid: $pid\$"; then up=$(date +%s); fi
-            else up=$start  # Hyprland not reachable: only the 5 s count
-            fi
-        fi
-        if [ -n "$up" ] && [ $(($(date +%s) - up)) -ge 5 ]; then : > "$ready"; break; fi
+    ( state=waiting; ipc=down; up=0
+      while kill -0 "$pid" 2>/dev/null; do
+        now=$(date +%s)
+        case "$state" in
+            waiting)
+                if layers=$(hyprctl layers 2>/dev/null); then
+                    ipc=up
+                    if printf '%s\n' "$layers" | grep -q "namespace: mac[^,]*, pid: $pid\$"; then state=up; up=$now; fi
+                fi
+                if [ "$ipc" = down ] && [ $((now - start)) -ge 5 ]; then state=ready; fi ;;
+            up) if [ $((now - up)) -ge 5 ]; then state=ready; fi ;;
+        esac
+        if [ "$state" = ready ]; then : > "$ready"; break; fi
         sleep 1
-    done ) &
+      done ) &
     watch=$!
     if [ -n "$applied" ] && [ "$soft" = 0 ] && [ ! -s "$AUTO" ]; then
         keep="$applied"

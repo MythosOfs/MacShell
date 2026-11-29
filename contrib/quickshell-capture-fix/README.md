@@ -26,7 +26,8 @@ How it fits together:
 * `manage select` prints the build that matches the installed packages. `~/.config/macshell/env` hands it to
   `macshell-start` as `MACSHELL_QS`. Without a matching build (build failed, patch no longer applies) the packaged `qs`
   starts, and when the selected build fails twice before its menu bar or dock has been up for 5 s, `macshell-start`
-  switches to the packaged `qs`.
+  switches to the packaged `qs`. It asks `hyprctl layers`; only when hyprctl never answers (started outside the
+  Hyprland session) does 5 s alive count as started.
 * Qt updated but the quickshell package not yet rebuilt for it (`quickshell --private-check-compat` fails): if the
   patched build fails, `manage refresh` builds the same version without the patch, so the shell still gets a binary
   that matches the installed Qt. That build has an `unpatched` file next to `bin/`. When the packaged `qs` then fails

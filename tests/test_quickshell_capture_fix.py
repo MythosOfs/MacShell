@@ -5,6 +5,7 @@ import re
 import socket
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 
 
@@ -136,33 +137,48 @@ class ManageTest(Base):
         self.assertEqual((again.returncode, again.stdout.strip(), self.calls_of("build")), (0, qs, builds))
 
 
-class LauncherTest(Base):
-    """The start script install.sh writes: a custom qs that fails at start falls back to the packaged qs."""
+class Launcher:
+    """The start script install.sh writes, in its own home with stub tools. hyprctl: "ok" answers with the layers stub
+    qs mapped, "flaky" fails the first query after each qs start, "down" always fails."""
 
-    def setUp(self):
-        super().setUp()
+    def __init__(self, d, ipc="ok"):
+        self.dir, self.home, self.bin = d, d / "home", d / "bin"
+        self.bin.mkdir(parents=True)
         text = (ROOT / "install.sh").read_text()
         body = re.search(r"<<'START'\n(.*?)\nSTART\n", text, re.S).group(1)
-        self.launcher = self.dir / "macshell-start"
+        self.launcher = d / "macshell-start"
         self.launcher.write_text(body + "\n")
         local_bin = self.home / ".local/bin"  # the launcher puts this first in PATH
         local_bin.mkdir(parents=True)
-        self.calls = self.dir / "calls"
+        self.calls = d / "calls"
         # packaged qs: SIM_STOCK=old was built for another Qt and does not start
         stub(local_bin, "qs", f'[ "$1" = --private-check-compat ] && {{ [ "${{SIM_STOCK:-}}" = old ] && exit 1; exit 0; }}\n'
              f'echo "stock $*" >> "{self.calls}"; [ "${{SIM_STOCK:-}}" = old ] && exit 1; exit 0')
         for name in ("dbus-update-activation-environment", "notify-send", "macshell-greeter-sync", "awww-daemon"):
             stub(local_bin, name, "exit 0")
-        self.layers = self.dir / "layers"  # what "hyprctl layers" prints; a stub qs adds its own layer here
-        stub(local_bin, "hyprctl", f'cat "{self.layers}" 2>/dev/null; exit 0')
+        self.layers, self.fail_next = d / "layers", d / "fail-next"
+        stub(local_bin, "hyprctl", {"ok": f'cat "{self.layers}" 2>/dev/null; exit 0',
+                                    "flaky": f'if [ -e "{self.fail_next}" ]; then rm "{self.fail_next}"; exit 1; fi\n'
+                                             f'cat "{self.layers}" 2>/dev/null; exit 0',
+                                    "down": 'echo "HYPRLAND_INSTANCE_SIGNATURE not set!"; exit 1'}[ipc])
         # passes --version, fails to start a shell
         stub(self.bin, "qs-broken", f'[ "$1" = --version ] && {{ echo "Quickshell 0.3.2"; exit 0; }}; echo "broken $*" >> "{self.calls}"; exit 1')
         (self.home / ".config/macshell").mkdir(parents=True)
-        self.rt = self.dir / "rt"
+        self.rt = d / "rt"
         self.rt.mkdir()
         self.sock = socket.socket(socket.AF_UNIX)
         self.sock.bind(str(self.rt / "wayland-9"))
-        self.addCleanup(self.sock.close)
+
+    def candidate(self, layer, seq):
+        """qs-cand: maps its menu bar layer `layer` s after it starts (None: never), then per start n does seq[n-1]:
+        e = exit 1 2 s after that point, l = exit 1 after 9 s, h = exit 1 after 12 s, c or past the end = exit 0."""
+        count = self.dir / "count"
+        stub(self.bin, "qs-cand", f'n=$(($(cat "{count}" 2>/dev/null || echo 0) + 1)); echo $n > "{count}"\n'
+             f': > "{self.fail_next}"; echo cand >> "{self.calls}"\n'
+             + ("" if layer is None else
+                f'sleep {layer}; echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: $$" >> "{self.layers}"\n')
+             + f'case "$(printf %s "{seq}" | cut -c$n)" in e) sleep 2;; l) sleep 9;; h) sleep 12;; *) exit 0;; esac; exit 1')
+        return self.bin / "qs-cand"
 
     def launch(self, env_file, **env):
         (self.home / ".config/macshell/env").write_text(env_file)
@@ -170,45 +186,70 @@ class LauncherTest(Base):
              "WAYLAND_DISPLAY": "wayland-9", "XDG_CONFIG_HOME": str(self.home / ".config"),
              "XDG_STATE_HOME": str(self.home / ".local/state"), "XDG_CACHE_HOME": str(self.home / ".cache"),
              "HYPRLAND_INSTANCE_SIGNATURE": "test", **env}
-        r = subprocess.run(["sh", str(self.launcher), "CapFixTest"], env=e, capture_output=True, text=True, timeout=90)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return self.calls.read_text().splitlines()
+        try:
+            r = subprocess.run(["sh", str(self.launcher), "CapFixTest"], env=e, capture_output=True, text=True, timeout=120)
+        finally:
+            self.sock.close()
+        return r.returncode, r.stderr, self.calls.read_text().splitlines()
+
+
+C, S = "cand", "stock -c CapFixTest"
+# Readiness matrix (hyprctl, layer after s, per start, expected qs starts). A start counts as failed unless a layer of
+# its pid was up for 5 s; only while hyprctl never answered do 5 s alive count instead (then the layer is invisible).
+# e71eb6c fails the "flaky" rows marked *: one failed query there gave time-only readiness.
+MATRIX = [(ipc, layer, seq, exp) for ipc in ("ok", "flaky") for layer, seq, exp in [
+    (None, "ee",   [C, C, S]),        # no layer, exit 1 after 2 s
+    (None, "ll",   [C, C, S]),        # no layer, exit 1 after 9 s (round 2: slow failure)     * flaky
+    (None, "c",    [C]),              # clean exit
+    (None, "ehee", [C, C, S]),        # no layer, a 12 s run between does not reset            * flaky
+    (0,    "ee",   [C, C, S]),        # layer at once, exit 1 2 s later (round 3: flash)
+    (0,    "llc",  [C, C, C]),        # layer at once, exit 1 9 s later: started, restarted as it is
+    (0,    "c",    [C]),
+    (0,    "ehee", [C, C, C, C, S]),  # a 12 s session with layer resets the count
+    (5,    "ee",   [C, C, S]),        # layer after 5 s, exit 1 2 s later                      * flaky
+    (5,    "llc",  [C, C, C]),
+    (5,    "c",    [C]),
+    (5,    "ehee", [C, C, C, C, S]),
+]] + [
+    ("down", None, "ee",   [C, C, S]),        # no Hyprland IPC: exit 1 after 2 s counts
+    ("down", None, "llc",  [C, C, C]),        # 9 s alive counts as started
+    ("down", None, "c",    [C]),
+    ("down", None, "ehee", [C, C, C, C, S]),
+]
+
+
+class LauncherTest(unittest.TestCase):
+    """The start script install.sh writes: a custom qs that fails at start falls back to the packaged qs."""
+
+    def fixture(self, ipc="ok"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Launcher(Path(tmp.name), ipc)
 
     def test_falls_back_to_packaged_qs(self):
-        calls = self.launch(f"MACSHELL_QS={self.bin}/qs-broken\n")
-        self.assertEqual(calls, ["broken -c CapFixTest", "broken -c CapFixTest", "stock -c CapFixTest"])
-        log = (self.home / ".local/state/macshell/CapFixTest.log").read_text()
+        fx = self.fixture()
+        rc, err, calls = fx.launch(f"MACSHELL_QS={fx.bin}/qs-broken\n")
+        self.assertEqual((rc, calls), (0, ["broken -c CapFixTest", "broken -c CapFixTest", S]), err)
+        log = (fx.home / ".local/state/macshell/CapFixTest.log").read_text()
         self.assertIn("qs-broken keeps failing, using the packaged qs", log)
 
-    def test_late_start_failure_counts(self):
-        # fails after 6 s without mapping a layer: the old 5 s rule restarted it forever
-        stub(self.bin, "qs-slow", f'echo "slow $*" >> "{self.calls}"; sleep 6; exit 1')
-        calls = self.launch(f"MACSHELL_QS={self.bin}/qs-slow\n")
-        self.assertEqual(calls, ["slow -c CapFixTest", "slow -c CapFixTest", "stock -c CapFixTest"])
-
-    def map_layer(self):  # shell line for a stub qs: show a menu bar layer for this process, like hyprctl does
-        return f'echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: $$" >> "{self.layers}"'
-
-    def test_brief_layer_then_exit_counts(self):
-        # maps the menu bar, dies 2 s later: 4c8e960 took the layer as a started shell and restarted it forever
-        stub(self.bin, "qs-flash", f'echo "flash $*" >> "{self.calls}"; {self.map_layer()}; sleep 2; exit 1')
-        calls = self.launch(f"MACSHELL_QS={self.bin}/qs-flash\n")
-        self.assertEqual(calls, ["flash -c CapFixTest", "flash -c CapFixTest", "stock -c CapFixTest"])
-
-    def test_crash_after_start_does_not_count(self):
-        # a shell that was up and crashes later is restarted as it is (twice here, then it quits)
-        n = self.dir / "n"
-        stub(self.bin, "qs-late", f'echo "late $*" >> "{self.calls}"; {self.map_layer()}; sleep 7\n'
-             f'echo x >> "{n}"; [ "$(wc -l < "{n}")" -ge 3 ] && exit 0; exit 1')
-        calls = self.launch(f"MACSHELL_QS={self.bin}/qs-late\n")
-        self.assertEqual(calls, ["late -c CapFixTest"] * 3)
+    def test_readiness_matrix(self):
+        def run(row):
+            fx = self.fixture(row[0])
+            return fx.launch(f"MACSHELL_QS={fx.candidate(row[1], row[2])}\n")
+        with ThreadPoolExecutor(len(MATRIX)) as pool:  # the rows mostly sleep
+            results = list(pool.map(run, MATRIX))
+        for row, (rc, err, calls) in zip(MATRIX, results):
+            with self.subTest(ipc=row[0], layer=row[1], seq=row[2]):
+                self.assertEqual((rc, calls), (0, row[3]), err)
 
     def test_rebuilds_when_packaged_qs_is_for_other_qt(self):
-        stub(self.bin, "qs-good", f'echo "good $*" >> "{self.calls}"; exit 0')
-        stub(self.bin, "manage", f'echo "manage $*" >> "{self.calls}"; [ "$1" = recover ] && echo "{self.bin}/qs-good"')
-        calls = self.launch(f"MACSHELL_QS_MANAGE={self.bin}/manage\nMACSHELL_QS={self.bin}/qs-broken\n", SIM_STOCK="old")
-        self.assertEqual(calls, ["broken -c CapFixTest", "broken -c CapFixTest", "stock -c CapFixTest",
-                                 "stock -c CapFixTest", "manage recover", "good -c CapFixTest"])
+        fx = self.fixture()
+        stub(fx.bin, "qs-good", f'echo "good $*" >> "{fx.calls}"; exit 0')
+        stub(fx.bin, "manage", f'echo "manage $*" >> "{fx.calls}"; [ "$1" = recover ] && echo "{fx.bin}/qs-good"')
+        rc, err, calls = fx.launch(f"MACSHELL_QS_MANAGE={fx.bin}/manage\nMACSHELL_QS={fx.bin}/qs-broken\n", SIM_STOCK="old")
+        self.assertEqual((rc, calls), (0, ["broken -c CapFixTest", "broken -c CapFixTest", S, S,
+                                           "manage recover", "good -c CapFixTest"]), err)
 
 
 if __name__ == "__main__":
