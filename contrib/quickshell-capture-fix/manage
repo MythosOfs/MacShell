@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # manage select|refresh: a local Quickshell build with quickshell-capture-fix.patch, kept in step with the installed
 # quickshell and Qt packages. The pacman hook runs "refresh" after updates; ~/.config/macshell/env runs "select".
-#   select   print the bin directory of a build matching the installed quickshell, Qt and patch; exit 1 if there is none
+#   select   print the qs binary built for the installed quickshell, Qt and patch; exit 1 if there is none
 #   refresh  build that version unless it exists. On any failure MacShell keeps using the packaged qs.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 patch="$here/quickshell-capture-fix.patch"
-state="${XDG_STATE_HOME:-$HOME/.local/state}/quickshell-capture-fix"
-stock=/usr/bin/quickshell
+# Not XDG_STATE_HOME: the pacman hook and the desktop session must agree on this path.
+state="$HOME/.local/state/quickshell-capture-fix"
+stock="$(command -v quickshell)"
 
 # Quickshell uses private Qt API, so a Qt update needs a rebuild even when the quickshell package stays the same.
 fingerprint() {
@@ -16,9 +17,9 @@ fingerprint() {
 }
 
 key="$(fingerprint)"
-target="$state/$key/bin"
+target="$state/$key/bin/qs"
 case "${1:-}" in
-    select) [[ -x "$target/qs" ]] || exit 1; printf '%s\n' "$target"; exit ;;
+    select) [[ -x "$target" ]] || exit 1; printf '%s\n' "$target"; exit ;;
     refresh) ;;
     *) echo "usage: manage select|refresh" >&2; exit 2 ;;
 esac
@@ -26,30 +27,43 @@ esac
 mkdir -p "$state"
 exec 9>"$state/build.lock"
 flock 9
-if [[ -x "$target/qs" ]]; then echo "quickshell-capture-fix: matching build already present"; exit; fi
+if [[ -x "$target" ]]; then echo "quickshell-capture-fix: matching build already present"; exit; fi
 
 version="$(pacman -Q quickshell | cut -d' ' -f2)"; version="${version%%-*}"
 job="$(mktemp -d "$state/job.XXXXXX")"
-trap 'rm -rf -- "$job"' EXIT
+trap '[[ "$job" == "$state"/job.* ]] && rm -r -- "$job"' EXIT
 log="$state/last-build.log"
-echo "quickshell-capture-fix: building Quickshell $version, log: $log"
-if ! {
-    git clone -q --depth 1 --branch "v$version" https://git.outfoxxed.me/quickshell/quickshell.git "$job/src" &&
-    git -C "$job/src" apply "$patch" &&
+build() { # build: compile $job/src into $job/build and check that the binary runs
     cmake -S "$job/src" -B "$job/build" -G Ninja -W no-dev -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCRASH_REPORTER=Off \
         -DDISTRIBUTOR="Arch Linux + MacShell capture fix" -DCMAKE_INSTALL_PREFIX=/usr -DINSTALL_QML_PREFIX=lib/qt6/qml &&
     cmake --build "$job/build" &&
     "$job/build/src/quickshell" --version
-} > "$log" 2>&1; then
+}
+fail() {
     tail -20 "$log" >&2
-    echo "quickshell-capture-fix: build failed, MacShell keeps using $stock" >&2
+    echo "quickshell-capture-fix: $1" >&2
     exit 1
+}
+
+echo "quickshell-capture-fix: building Quickshell $version, log: $log"
+git clone -q --depth 1 --branch "v$version" https://git.outfoxxed.me/quickshell/quickshell.git "$job/src" > "$log" 2>&1 ||
+    fail "download failed, MacShell keeps using $stock"
+if ! { git -C "$job/src" apply "$patch" && build; } >> "$log" 2>&1; then
+    # A Qt update without a rebuilt quickshell package leaves the packaged qs on the old private Qt API, so it may not
+    # start either. Then a plain build of the same version against the installed Qt is the better fallback.
+    "$stock" --private-check-compat > /dev/null 2>&1 && fail "build failed, MacShell keeps using $stock"
+    echo "quickshell-capture-fix: patched build failed and $stock was built for another Qt; building it without the patch"
+    { git -C "$job/src" checkout -q -- . && build; } >> "$log" 2>&1 ||
+        fail "build failed and $stock was built for another Qt: update or downgrade Qt so they match (README)"
+    touch "$job/unpatched"
 fi
 [[ "$(fingerprint)" == "$key" ]]   # packages changed during the build: the next hook run builds again
 
 mkdir -p "$job/out/bin"
 install -s -m 755 "$job/build/src/quickshell" "$job/out/bin/qs"
+[[ -e "$job/unpatched" ]] && mv "$job/unpatched" "$job/out/"
 mv -T "$job/out" "$state/$key"
 # Older builds go; a running shell keeps its binary open, so this is safe.
-find "$state" -mindepth 1 -maxdepth 1 -type d ! -name "$key" ! -name 'job.*' -exec rm -rf -- {} +
+find "$state" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9a-f]{64}' ! -name "$key" \
+    -exec rm -r -- {} +
 echo "quickshell-capture-fix: ready for the next shell start (Quickshell $version)"

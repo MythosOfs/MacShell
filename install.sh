@@ -1562,9 +1562,9 @@ rung() { # rung <number of quick crashes so far>
 fast=0
 while :; do
     rung "$fast"
-    log "starting qs -c $NAME (attempt $((fast + 1)))${applied:+, fallback settings:$applied}$([ "$soft" = 1 ] && printf ' QT_QUICK_BACKEND=software')"
+    log "starting ${MACSHELL_QS:-qs} -c $NAME (attempt $((fast + 1)))${applied:+, fallback settings:$applied}$([ "$soft" = 1 ] && printf ' QT_QUICK_BACKEND=software')"
     start=$(date +%s)
-    qs -c "$NAME" >>"$LOG" 2>&1 &
+    "${MACSHELL_QS:-qs}" -c "$NAME" >>"$LOG" 2>&1 &
     pid=$!
     if [ -n "$applied" ] && [ "$soft" = 0 ] && [ ! -s "$AUTO" ]; then
         keep="$applied"
@@ -1576,6 +1576,9 @@ while :; do
     now=$(date +%s)
     log "qs exited with code $rc after $((now - start)) s"
     if [ $((now - start)) -lt 5 ]; then fast=$((fast + 1)); else fast=0; fi
+    # MACSHELL_QS (set in the env file, e.g. by contrib/quickshell-capture-fix) is another qs binary: when it keeps
+    # failing at start, go back to the packaged qs before trying simpler graphics settings
+    if [ "$fast" -ge 2 ] && [ -n "${MACSHELL_QS:-}" ]; then log "$MACSHELL_QS keeps failing, using the packaged qs"; MACSHELL_QS=""; fast=0; fi
     if [ "$fast" -ge 6 ]; then
         msg="MacShell keeps crashing right after it starts. See $LOG   (or run:  qs -c $NAME   and  bash install.sh --doctor)"
         echo "macshell-start: $msg" >&2
