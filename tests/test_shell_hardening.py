@@ -1,4 +1,5 @@
 import os
+import socket
 from pathlib import Path
 import subprocess
 import tempfile
@@ -69,6 +70,64 @@ class NoTmpFallbackTest(unittest.TestCase):
     def test_no_tmp_default(self):
         for script in (GREETER, GAMING):
             self.assertNotIn(":-/tmp", script.read_text(), script.name)
+
+
+class StartGuardTest(unittest.TestCase):
+    """macshell-start (from install.sh) must skip only when a shell already runs on its own Wayland socket."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.name = f"MacShellGuardTest{os.getpid()}"   # never matches the real session's shell
+        text = (ROOT / "install.sh").read_text()
+        body = text.split("<<'START'\n", 1)[1].split("\nSTART\n", 1)[0]
+        self.start = self.dir / "macshell-start"
+        self.start.write_text(body + "\n")
+        self.home = self.dir / "home"
+        stubs = self.home / ".local" / "bin"   # macshell-start puts this first in PATH
+        stubs.mkdir(parents=True)
+        self.started = self.dir / "started"
+        for name, sh in (("qs", f'echo "$*" >> "{self.started}"'),
+                         ("dbus-update-activation-environment", ""), ("macshell-greeter-sync", "")):
+            (stubs / name).write_text(f"#!/bin/sh\n{sh}\nexit 0\n")
+            (stubs / name).chmod(0o755)
+        self.rt = self.socket_dir("rt")
+        self.fake = self.dir / "fake" / "qs"   # an already running shell: cmdline ".../qs -c NAME"
+        self.fake.parent.mkdir()
+        self.fake.write_text("#!/bin/sh\nsleep 30\n")
+
+    def socket_dir(self, name):
+        d = self.dir / name
+        d.mkdir()
+        s = socket.socket(socket.AF_UNIX)
+        s.bind(str(d / "wayland-1"))
+        self.addCleanup(s.close)
+        return d
+
+    def env(self, home, rt):
+        return {"PATH": os.environ["PATH"], "HOME": str(home), "XDG_RUNTIME_DIR": str(rt), "WAYLAND_DISPLAY": "wayland-1"}
+
+    def running_shell(self, home, rt):
+        p = subprocess.Popen(["sh", str(self.fake), "-c", self.name], env=self.env(home, rt),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: (os.killpg(p.pid, 9), p.wait()))
+
+    def run_start(self):
+        return subprocess.run(["sh", str(self.start), self.name], env=self.env(self.home, self.rt),
+                              capture_output=True, text=True, timeout=30)
+
+    def test_shell_of_another_compositor_does_not_block(self):
+        self.running_shell(self.dir / "otherhome", self.socket_dir("otherrt"))   # e.g. an agent's test shell
+        r = self.run_start()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.started.read_text().split(), ["-c", self.name])
+
+    def test_second_start_in_same_session_exits(self):
+        self.running_shell(self.home, self.rt)
+        r = self.run_start()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.started.exists())
 
 
 if __name__ == "__main__":
