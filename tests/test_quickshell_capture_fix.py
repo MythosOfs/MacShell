@@ -141,7 +141,8 @@ class Launcher:
     """The start script install.sh writes, in its own home with stub tools. hyprctl: "ok" answers with the layers stub
     qs mapped, "flaky" fails the first query after each qs start, "down" always fails, "once" answers (no layers) the
     first query after each qs start and then fails, "foreign" lists a macbar of pid 1, "slow<s>" answers after <s> s,
-    "reused" is "ok" while `kill -0` always succeeds (the dead qs's pid number taken by another process)."""
+    "reused" is "ok" while `kill -0` always succeeds (the dead qs's pid number taken by another process), "late" is "ok"
+    but a reply that lists a layer arrives .83 s into a wall-clock second. With "down" the launcher starts .7 s into one."""
 
     def __init__(self, d, ipc="ok"):
         self.dir, self.home, self.bin = d, d / "home", d / "bin"
@@ -166,8 +167,10 @@ class Launcher:
                                     "once": f'if [ -e "{self.fail_next}" ]; then rm "{self.fail_next}"; exit 0; fi; exit 1',
                                     "foreign": 'echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: 1"',
                                     "reused": f'cat "{self.layers}" 2>/dev/null; exit 0',
+                                    "late": f'[ -s "{self.layers}" ] && python3 -c "{ALIGN % 0.83}"; cat "{self.layers}" 2>/dev/null; exit 0',
                                     }.get(ipc) or f'sleep {ipc[4:]}; cat "{self.layers}" 2>/dev/null; exit 0')
-        self.env_extra = 'kill() { if [ "$1" = -0 ]; then return 0; fi; command kill "$@"; }\n' if ipc == "reused" else ""
+        self.env_extra = 'kill() { if [ "$1" = -0 ]; then return 0; fi; command kill "$@"; }\n' if ipc == "reused" else \
+            f'python3 -c "{ALIGN % 0.7}"\n' if ipc == "down" else ""
         # passes --version, fails to start a shell
         stub(self.bin, "qs-broken", f'[ "$1" = --version ] && {{ echo "Quickshell 0.3.2"; exit 0; }}; echo "broken $*" >> "{self.calls}"; exit 1')
         (self.home / ".config/macshell").mkdir(parents=True)
@@ -178,13 +181,17 @@ class Launcher:
 
     def candidate(self, layer, seq):
         """qs-cand: maps its menu bar layer `layer` s after it starts (None: never), then per start n does seq[n-1]:
-        e = exit 1 2 s after that point, l = exit 1 after 9 s, h = exit 1 after 12 s, c or past the end = exit 0."""
+        e = exit 1 2 s after that point, l = exit 1 after 9 s, h = exit 1 after 12 s, b / a = exit 1 4.55 / 5.45 s after
+        the launcher noted the layer (no layer: after the start), c or past the end = exit 0."""
         count = self.dir / "count"
+        noted = "" if layer is None else \
+            f'while ! grep -q "^up " "{self.home}/.local/state/macshell/.seen-CapFixTest"; do sleep .01; done; '
+
         stub(self.bin, "qs-cand", f'n=$(($(cat "{count}" 2>/dev/null || echo 0) + 1)); echo $n > "{count}"\n'
              f': > "{self.fail_next}"; echo cand >> "{self.calls}"\n'
              + ("" if layer is None else
                 f'sleep {layer}; echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: $$" >> "{self.layers}"\n')
-             + f'case "$(printf %s "{seq}" | cut -c$n)" in e) sleep 2;; l) sleep 9;; h) sleep 12;; *) exit 0;; esac; exit 1')
+             + f'case "$(printf %s "{seq}" | cut -c$n)" in e) sleep 2;; l) sleep 9;; h) sleep 12;; b) {noted}sleep 4.55;; a) {noted}sleep 5.45;; *) exit 0;; esac; exit 1')
         return self.bin / "qs-cand"
 
     def launch(self, env_file, **env):
@@ -201,6 +208,7 @@ class Launcher:
 
 
 C, S = "cand", "stock -c CapFixTest"
+ALIGN = "import time; time.sleep((%s - time.time()) %% 1)"  # wait until that fraction of a wall-clock second
 # Readiness matrix (hyprctl, layer after s, per start, expected qs starts). A start counts as failed unless a layer of
 # its pid was up for 5 s; only while hyprctl never answered do 5 s alive count instead (then the layer is invisible).
 # e71eb6c fails the "flaky" rows marked *: one failed query there gave time-only readiness.
@@ -228,6 +236,11 @@ MATRIX = [(ipc, layer, seq, exp) for ipc in ("ok", "flaky") for layer, seq, exp 
     ("reused",  0,    "ee", [C, C, S]),  # qs exits 2 s after its layer, its pid number lives on        *
     ("slow4.3", 4,    "ee", [C, C, S]),  # the reply listing the layer arrives late, qs died meanwhile  *
     ("slow5",   5,    "ee", [C, C, S]),                                                               # *
+    # round 6 (review R5): 5 s measured in whole seconds credited 4.55 s; 8cf3462 fails the rows marked *
+    ("late", 0,    "bb",  [C, C, S]),  # exit 4.55 s after a reply late in the second              *
+    ("late", 0,    "aac", [C, C, C]),  # 5.45 s: started
+    ("down", None, "bb",  [C, C, S]),  # no IPC, exit 4.55 s after a start late in the second      *
+    ("down", None, "aac", [C, C, C]),
 ]
 
 
