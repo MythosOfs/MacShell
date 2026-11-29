@@ -1,0 +1,21 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = quickshell
+Target = qt6-base
+Target = qt6-declarative
+Target = qt6-wayland
+
+[Action]
+Description = Building Quickshell with the MacShell capture fix...
+When = PostTransaction
+Exec = /usr/bin/runuser -u @USER@ -- /usr/bin/env -i HOME=@HOME@ USER=@USER@ LANG=C.UTF-8 PATH=/usr/bin @HOME@/.local/share/quickshell-capture-fix/manage refresh
+Depends = cli11
+Depends = cmake
+Depends = git
+Depends = ninja
+Depends = qt6-shadertools
+Depends = spirv-tools
+Depends = vulkan-headers
+Depends = wayland-protocols
