@@ -56,6 +56,46 @@ function shouldAutoHideBar(mode, isFullscreen) {
     return false;
 }
 
+// split an `nmcli -t` line on unescaped colons (and unescape \: and \\)
+function splitNm(line) {
+    var out = [], cur = "";
+    for (var i = 0; i < line.length; i++) {
+        var c = line[i];
+        if (c === "\\" && i + 1 < line.length) { cur += line[i + 1]; i++; }
+        else if (c === ":") { out.push(cur); cur = ""; }
+        else cur += c;
+    }
+    out.push(cur);
+    return out;
+}
+
+function parseWifiStatus(text) {
+    var lines = text.split("\n");
+    var ethernet = false, ssid = "", strength = 0, ip = "";
+    var type = "", firstWifi = false, seenWifi = false, networks = false;
+    for (var line of lines) {
+        if (line === "NETWORKS") networks = true;
+        else if (networks && line.indexOf("*:") === 0) {
+            var fields = splitNm(line);
+            ssid = fields[1];
+            strength = parseInt(fields[2]) || 0;
+            break;
+        } else if (line.indexOf("GENERAL.TYPE:") === 0) {
+            type = line.slice(13);
+            firstWifi = type === "wifi" && !seenWifi;
+            if (firstWifi) seenWifi = true;
+        } else if (type === "ethernet" && line === "GENERAL.STATE:100 (connected)") ethernet = true;
+        else if (firstWifi && line.indexOf("IP4.ADDRESS[1]:") === 0) ip = line.slice(15).split("/")[0];
+    }
+    return {
+        wifiOn: lines[0] === "enabled",
+        ethernetUp: ethernet,
+        wifiSsid: ssid,
+        wifiSignal: strength,
+        wifiIp: ip
+    };
+}
+
 function cleanMnemonic(label) {
     return String(label || "")
         .replace(/__/g, "\u0001")

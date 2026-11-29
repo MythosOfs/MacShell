@@ -11,7 +11,7 @@ function loadPragmaLib(relPath, exportsList) {
 
 const MB = loadPragmaLib("MacShell/MenuBar.js", [
     "DEFAULT_RIGHT_ORDER", "normalizeRightOrder", "reorderRightItems", "hideableBarItem",
-    "shouldAutoHideBar", "cleanMnemonic", "formatShortcut", "flattenMenuItems",
+    "shouldAutoHideBar", "parseWifiStatus", "cleanMnemonic", "formatShortcut", "flattenMenuItems",
     "fmtShortClock", "buildLiveActivities", "computeScreenCoverage"
 ]);
 
@@ -42,6 +42,21 @@ assert.equal(MB.shouldAutoHideBar("never", true), false);
 assert.equal(MB.shouldAutoHideBar("fullscreen", false), false);
 assert.equal(MB.shouldAutoHideBar("fullscreen", true), true);
 assert.equal(MB.shouldAutoHideBar("always", false), true);
+
+// Captured from wifiProc's three nmcli 1.58.1 commands (LC_ALL=C) on a private
+// D-Bus with controlled devices and access points. NETWORKS is the shell's separator.
+function wifiFixture(name) {
+    return readFileSync(new URL(`./fixtures/nmcli/${name}.txt`, import.meta.url), "utf8");
+}
+
+const noNetwork = { wifiOn: false, ethernetUp: false, wifiSsid: "", wifiSignal: 0, wifiIp: "" };
+assert.deepEqual(MB.parseWifiStatus(wifiFixture("on")), {
+    wifiOn: true, ethernetUp: true, wifiSsid: "Café:West\\Lab 📶", wifiSignal: 67, wifiIp: "198.51.100.7"
+}, "first active SSID and first WLAN address across multiple adapters");
+assert.deepEqual(MB.parseWifiStatus(wifiFixture("off")), { ...noNetwork, ethernetUp: true });
+assert.deepEqual(MB.parseWifiStatus(wifiFixture("idle")), { ...noNetwork, wifiOn: true });
+assert.deepEqual(MB.parseWifiStatus("NETWORKS\n"), noNetwork, "nmcli unavailable");
+assert.deepEqual(MB.parseWifiStatus(wifiFixture("empty")), noNetwork, "empty stdout");
 
 // ── DBusMenu helpers & searchable Help menu ──
 assert.equal(MB.cleanMnemonic("_File"), "File");

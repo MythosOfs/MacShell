@@ -1,0 +1,8 @@
+disabled
+GENERAL.TYPE:ethernet
+GENERAL.STATE:100 (connected)
+IP4.ADDRESS[1]:192.0.2.10/24
+
+GENERAL.TYPE:wifi
+GENERAL.STATE:20 (unavailable)
+NETWORKS

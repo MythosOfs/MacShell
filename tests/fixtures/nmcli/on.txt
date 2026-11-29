@@ -1,0 +1,19 @@
+enabled
+GENERAL.TYPE:ethernet
+GENERAL.STATE:100 (connected)
+IP4.ADDRESS[1]:192.0.2.10/24
+
+GENERAL.TYPE:wifi
+GENERAL.STATE:100 (connected)
+IP4.ADDRESS[1]:198.51.100.7/24
+IP4.ADDRESS[2]:198.51.100.18/24
+
+GENERAL.TYPE:wifi
+GENERAL.STATE:100 (connected)
+IP4.ADDRESS[1]:203.0.113.8/24
+NETWORKS
+ :Other:88
+*:Café\:West\\Lab 📶:67
+ :Guest:32
+
+*:Guest:32

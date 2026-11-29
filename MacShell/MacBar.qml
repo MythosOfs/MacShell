@@ -3203,35 +3203,18 @@ Scope {
     function refreshWifi() { if (!wifiProc.running) wifiProc.running = true; }
     Process {
         id: wifiProc
-        // Read the device type, state and IPv4 address together. Keep parsing in the
-        // collector so each refresh needs only the three nmcli calls.
+        // Read the device type, state and IPv4 address in the same nmcli call.
         command: ["sh", "-c", "export LC_ALL=C; exec 2>/dev/null; nmcli radio wifi; "
             + "nmcli -t -f GENERAL.TYPE,GENERAL.STATE,IP4.ADDRESS device show; echo NETWORKS; "
             + "nmcli -t -f IN-USE,SSID,SIGNAL dev wifi"]
         stdout: StdioCollector {
             onStreamFinished: {
-                var lines = text.split("\n");
-                var ethernet = false, ssid = "", strength = 0, ip = "";
-                var type = "", firstWifi = false, seenWifi = false, networks = false;
-                for (var line of lines) {
-                    if (line === "NETWORKS") networks = true;
-                    else if (networks && line.indexOf("*:") === 0) {
-                        var fields = root.splitNm(line);
-                        ssid = fields[1];
-                        strength = parseInt(fields[2]) || 0;
-                        break;
-                    } else if (line.indexOf("GENERAL.TYPE:") === 0) {
-                        type = line.slice(13);
-                        firstWifi = type === "wifi" && !seenWifi;
-                        if (firstWifi) seenWifi = true;
-                    } else if (type === "ethernet" && line === "GENERAL.STATE:100 (connected)") ethernet = true;
-                    else if (firstWifi && line.indexOf("IP4.ADDRESS[1]:") === 0) ip = line.slice(15).split("/")[0];
-                }
-                root.wifiOn = lines[0] === "enabled";
-                root.ethernetUp = ethernet;
-                root.wifiSsid = ssid;
-                root.wifiSignal = strength;
-                root.wifiIp = ip;
+                var status = MenuBar.parseWifiStatus(text);
+                root.wifiOn = status.wifiOn;
+                root.ethernetUp = status.ethernetUp;
+                root.wifiSsid = status.wifiSsid;
+                root.wifiSignal = status.wifiSignal;
+                root.wifiIp = status.wifiIp;
             }
         }
     }
@@ -3247,18 +3230,6 @@ Scope {
     property string wifiBusy: ""               // ssid currently being joined
     property string wifiError: ""
     function sigLevel(s) { return s > 66 ? 3 : (s > 33 ? 2 : 1); }
-    // split an `nmcli -t` line on unescaped colons (and unescape \: and \\)
-    function splitNm(line) {
-        var out = [], cur = "";
-        for (var i = 0; i < line.length; i++) {
-            var c = line[i];
-            if (c === "\\" && i + 1 < line.length) { cur += line[i + 1]; i++; }
-            else if (c === ":") { out.push(cur); cur = ""; }
-            else cur += c;
-        }
-        out.push(cur);
-        return out;
-    }
     function nmErr(t) {
         var s = (t || "").trim().split("\n")[0].replace(/^Error:\s*/, "");
         if (/secrets were required|no secrets|password/i.test(s)) return "Incorrect password.";
@@ -3280,11 +3251,11 @@ Scope {
             onStreamFinished: {
                 var lines = text.split("\n"), saved = {}, best = {}, i, f;
                 for (i = 0; i < lines.length; i++) {
-                    if (lines[i].indexOf("S:") === 0) saved[root.splitNm(lines[i].substring(2))[0]] = true;
+                    if (lines[i].indexOf("S:") === 0) saved[MenuBar.splitNm(lines[i].substring(2))[0]] = true;
                 }
                 for (i = 0; i < lines.length; i++) {
                     if (lines[i].indexOf("N:") !== 0) continue;
-                    f = root.splitNm(lines[i].substring(2));
+                    f = MenuBar.splitNm(lines[i].substring(2));
                     if (f.length < 4 || f[1] === "") continue;
                     var ssid = f[1], sig = parseInt(f[2]) || 0, sec = f[3];
                     var n = { ssid: ssid, signal: sig, secure: (sec !== "" && sec !== "--"),
@@ -3348,7 +3319,7 @@ Scope {
                 var rows = [], lines = text.split("\n");
                 for (var i = 0; i < lines.length; i++) {
                     if (!lines[i]) continue;
-                    var f = root.splitNm(lines[i]);
+                    var f = MenuBar.splitNm(lines[i]);
                     if (f.length < 3) continue;
                     var type = f[1];
                     if (type !== "vpn" && type !== "wireguard" && type !== "802-3-ethernet") continue;
