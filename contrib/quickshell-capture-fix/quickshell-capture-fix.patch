@@ -1,0 +1,90 @@
+--- a/src/wayland/screencopy/hyprland_screencopy/hyprland_screencopy.cpp
++++ b/src/wayland/screencopy/hyprland_screencopy/hyprland_screencopy.cpp
+@@ -6,6 +6,7 @@
+ #include <qobject.h>
+ #include <qtmetamacros.h>
+ #include <qwaylandclientextension.h>
++#include <wayland-client-core.h>
+ #include <wayland-hyprland-toplevel-export-v1-client-protocol.h>
+ 
+ #include "../../../core/logcat.hpp"
+@@ -51,20 +52,36 @@
+ 	);
+ }
+ 
+-HyprlandScreencopyContext::~HyprlandScreencopyContext() {
+-	if (this->object()) this->destroy();
+-}
++HyprlandScreencopyContext::~HyprlandScreencopyContext() { this->destroyFrame(); }
+ 
+ void HyprlandScreencopyContext::onToplevelDestroyed() {
+ 	qCWarning(logScreencopy) << "Toplevel destroyed while recording. Stopping" << this;
+-	if (this->object()) this->destroy();
++	this->destroyFrame();
++	this->handle = nullptr;
+ 	emit this->stopped();
+ }
+ 
++void HyprlandScreencopyContext::destroyFrame() {
++	if (!this->object()) return;
++
++	if (this->frameAcked || (this->handle && this->handle->object())) {
++		this->destroy();
++		return;
++	}
++
++	// Hyprland ignores a capture request for a toplevel it has already unmapped: it creates no frame and sends
++	// no event, so a destroy request would end the connection with "invalid object". A frame it did create sent
++	// its first event before the toplevel's closed event, so no event by now means the server has no frame.
++	qCWarning(logScreencopy) << "Dropping a frame the compositor never answered" << this;
++	wl_proxy_destroy(reinterpret_cast<wl_proxy*>(this->object())); // local only; late events are discarded
++	this->QtWayland::hyprland_toplevel_export_frame_v1::operator=({}); // object() is null again
++}
++
+ void HyprlandScreencopyContext::captureFrame() {
+ 	if (this->object()) return;
+ 
+ 	this->request.reset();
++	this->frameAcked = false;
+ 
+ 	this->init(this->manager->capture_toplevel_with_wlr_toplevel_handle(
+ 	    this->paintCursors ? 1 : 0,
+@@ -78,6 +95,7 @@
+     uint32_t height,
+     uint32_t /*stride*/
+ ) {
++	this->frameAcked = true;
+ 	// While different sizes can technically be requested, that would be insane.
+ 	this->request.width = width;
+ 	this->request.height = height;
+@@ -89,6 +107,7 @@
+     uint32_t width,
+     uint32_t height
+ ) {
++	this->frameAcked = true;
+ 	// While different sizes can technically be requested, that would be insane.
+ 	this->request.width = width;
+ 	this->request.height = height;
+@@ -128,6 +147,7 @@
+ }
+ 
+ void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_failed() {
++	this->frameAcked = true;
+ 	qCWarning(logScreencopy) << "Ending recording due to screencopy failure for" << this;
+ 	emit this->stopped();
+ }
+--- a/src/wayland/screencopy/hyprland_screencopy/hyprland_screencopy_p.hpp
++++ b/src/wayland/screencopy/hyprland_screencopy/hyprland_screencopy_p.hpp
+@@ -39,9 +39,12 @@
+ 	void onToplevelDestroyed();
+ 
+ private:
++	void destroyFrame();
++
+ 	HyprlandScreencopyManager* manager;
+ 	buffer::WlBufferRequest request;
+ 	bool copiedFirstFrame = false;
++	bool frameAcked = false;
+ 
+ 	toplevel::wlr::ToplevelHandle* handle;
+ 	bool paintCursors;
