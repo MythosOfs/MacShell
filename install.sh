@@ -1595,8 +1595,9 @@ while :; do
     case "$rc" in 0|130|143) exit 0 ;; esac          # quit on purpose (qs kill / Ctrl+C / SIGTERM)
     up=$(sed -n 's/^up //p' "$seen")
     started=0
-    if [ -n "$up" ]; then [ $((now - up)) -ge 500 ] && started=1
-    elif ! grep -qx ipc "$seen" && [ $((now - start)) -ge 500 ]; then started=1
+    # 501 ticks: both ends are truncated to the centisecond, so 500 can be up to one tick short of 5 s
+    if [ -n "$up" ]; then [ $((now - up)) -ge 501 ] && started=1
+    elif ! grep -qx ipc "$seen" && [ $((now - start)) -ge 501 ]; then started=1
     fi
     log "qs exited with code $rc after $(((now - start) / 100)) s$([ "$started" = 1 ] || printf ', before the shell was ready')"
     if [ "$started" = 1 ]; then fast=0; else fast=$((fast + 1)); fi
