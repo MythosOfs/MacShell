@@ -2749,9 +2749,11 @@ Scope {
     }
 
     // Bluetooth outputs by address: -1 while connected, else the time it went away. Outputs already there when the shell
-    // starts are only recorded, and one back within 10 s is an A2DP<->HFP profile switch (sink re-created), not a new connect.
-    // shortcut: a real reconnect inside 10 s does not switch; read BlueZ Connected if that ever matters.
+    // starts are only recorded. One back within 10 s with another api.bluez5.profile is an A2DP<->HFP switch (sink
+    // re-created), not a new connect; with the same profile it is a reconnect.
+    // shortcut: a reconnect inside 10 s that also changes the profile does not switch; hook bluez5 devices in WirePlumber if that matters.
     property var btSinkSeen: ({})
+    property var btSinkProf: ({})             // address -> api.bluez5.profile last seen
     property bool btSinkPrimed: false
     function btSinkScan(nodes, now) {         // -> { node: newly connected Bluetooth output or null, retry: a new one is still binding }
         var seen = btSinkSeen, here = {}, res = { node: null, retry: false };
@@ -2762,10 +2764,12 @@ Scope {
             var key = m ? m[1] : ((p["device.api"] === "bluez5" || p["device.bus"] === "bluetooth") ? String(p["api.bluez5.address"] || p["device.name"] || n.name) : "");
             if (!key) continue;
             here[key] = true;
-            if (seen[key] === -1 || (key in seen && now - seen[key] < 10000)) { seen[key] = -1; continue; }
-            if (btSinkPrimed && !n.ready) { res.retry = true; continue; }
-            seen[key] = -1;
-            if (btSinkPrimed) res.node = n;
+            var prof = p["api.bluez5.profile"] || "";
+            if (seen[key] === -1) { if (n.ready) btSinkProf[key] = prof; else res.retry = true; continue; }   // a sink swapped without a gap
+            if (!n.ready) { res.retry = true; if (btSinkPrimed) continue; }   // at start only recorded, its profile follows once bound
+            var profSwitch = key in seen && now - seen[key] < 10000 && prof !== btSinkProf[key];
+            seen[key] = -1; btSinkProf[key] = prof;
+            if (btSinkPrimed && !profSwitch) res.node = n;
         }
         for (var k in seen) if (seen[k] === -1 && !here[k]) seen[k] = now;
         btSinkPrimed = true;
