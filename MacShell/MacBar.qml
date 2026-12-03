@@ -4305,8 +4305,12 @@ Scope {
             }
         }
     }
-    Process { id: clipWatchText; command: ["wl-paste", "--type", "text", "--watch", "sh", "-c", root.clipStoreCmd, "sh"] }
-    Process { id: clipWatchImg; command: ["wl-paste", "--type", "image", "--watch", "sh", "-c", root.clipStoreCmd, "sh"] }
+    // The watchers die with the shell (parent-death signal via util-linux setpriv): when qs was killed or crashed they stayed
+    // behind as orphans. Without setpriv they start as before.  $0 = MIME type, $1 = store command.
+    readonly property string clipWatchCmd: "command -v setpriv >/dev/null 2>&1 && exec setpriv --pdeathsig TERM -- wl-paste --type \"$0\" --watch sh -c \"$1\" sh; "
+        + "exec wl-paste --type \"$0\" --watch sh -c \"$1\" sh"
+    Process { id: clipWatchText; command: ["sh", "-c", root.clipWatchCmd, "text", root.clipStoreCmd] }
+    Process { id: clipWatchImg; command: ["sh", "-c", root.clipWatchCmd, "image", root.clipStoreCmd] }
 
     function clipRefresh() {
         if (clipLoading) return;
