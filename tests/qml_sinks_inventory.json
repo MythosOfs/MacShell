@@ -100,6 +100,602 @@
     "urls",
     "vertexShader"
   ],
+  "nested_url_properties": [
+    "__decreaseVisual.indicator.layer.effect.url",
+    "__increaseVisual.indicator.layer.effect.url",
+    "_backingWindow.activeFocusItem.layer.effect.url",
+    "_backingWindow.contentItem.layer.effect.url",
+    "a.layer.effect.url",
+    "action.icon.source",
+    "actions.icon.source",
+    "activeFocusControl.layer.effect.url",
+    "activeFocusItem.layer.effect.url",
+    "addFavoriteDelegate.url",
+    "alphaSlider.background.layer.effect.url",
+    "alphaSlider.children.layer.effect.url",
+    "alphaSlider.contentItem.layer.effect.url",
+    "alphaSlider.handle.layer.effect.url",
+    "alphaSlider.layer.effect.url",
+    "alphaSlider.parent.layer.effect.url",
+    "alphaSlider.visibleChildren.layer.effect.url",
+    "anchor.item.layer.effect.url",
+    "anchor.layer.effect.url",
+    "anchors.centerIn.layer.effect.url",
+    "arrow.layer.effect.url",
+    "b.layer.effect.url",
+    "back.layer.effect.url",
+    "background.layer.effect.url",
+    "backtab.layer.effect.url",
+    "behind.url",
+    "behindItem.layer.effect.url",
+    "blurRegion.item.layer.effect.url",
+    "bottomRightHandle.url",
+    "breadcrumbBar.background.layer.effect.url",
+    "breadcrumbBar.buttonDelegate.url",
+    "breadcrumbBar.children.layer.effect.url",
+    "breadcrumbBar.contentChildren.layer.effect.url",
+    "breadcrumbBar.contentItem.layer.effect.url",
+    "breadcrumbBar.currentItem.layer.effect.url",
+    "breadcrumbBar.layer.effect.url",
+    "breadcrumbBar.parent.layer.effect.url",
+    "breadcrumbBar.separatorDelegate.url",
+    "breadcrumbBar.textField.cursorDelegate.url",
+    "breadcrumbBar.textField.layer.effect.url",
+    "breadcrumbBar.upButton.action.icon.source",
+    "breadcrumbBar.upButton.icon.source",
+    "breadcrumbBar.upButton.layer.effect.url",
+    "breadcrumbBar.visibleChildren.layer.effect.url",
+    "buttonBox.background.layer.effect.url",
+    "buttonBox.children.layer.effect.url",
+    "buttonBox.contentChildren.layer.effect.url",
+    "buttonBox.contentItem.layer.effect.url",
+    "buttonBox.currentItem.layer.effect.url",
+    "buttonBox.defaultButton.action.icon.source",
+    "buttonBox.defaultButton.icon.source",
+    "buttonBox.defaultButton.layer.effect.url",
+    "buttonBox.delegate.url",
+    "buttonBox.layer.effect.url",
+    "buttonBox.parent.layer.effect.url",
+    "buttonBox.visibleChildren.layer.effect.url",
+    "buttonDelegate.url",
+    "buttons.action.icon.source",
+    "buttons.background.layer.effect.url",
+    "buttons.children.layer.effect.url",
+    "buttons.contentItem.layer.effect.url",
+    "buttons.icon.source",
+    "buttons.indicator.layer.effect.url",
+    "buttons.layer.effect.url",
+    "buttons.parent.layer.effect.url",
+    "buttons.visibleChildren.layer.effect.url",
+    "centerIn.layer.effect.url",
+    "checkedAction.icon.source",
+    "checkedButton.action.icon.source",
+    "checkedButton.background.layer.effect.url",
+    "checkedButton.children.layer.effect.url",
+    "checkedButton.contentItem.layer.effect.url",
+    "checkedButton.icon.source",
+    "checkedButton.indicator.layer.effect.url",
+    "checkedButton.layer.effect.url",
+    "checkedButton.parent.layer.effect.url",
+    "checkedButton.visibleChildren.layer.effect.url",
+    "child.layer.effect.url",
+    "children.layer.effect.url",
+    "choices.delegate.url",
+    "clearIndicator.indicator.layer.effect.url",
+    "colorInputs.background.layer.effect.url",
+    "colorInputs.children.layer.effect.url",
+    "colorInputs.contentChildren.layer.effect.url",
+    "colorInputs.contentItem.layer.effect.url",
+    "colorInputs.currentItem.layer.effect.url",
+    "colorInputs.delegate.url",
+    "colorInputs.layer.effect.url",
+    "colorInputs.parent.layer.effect.url",
+    "colorInputs.visibleChildren.layer.effect.url",
+    "colorPicker.background.layer.effect.url",
+    "colorPicker.children.layer.effect.url",
+    "colorPicker.contentItem.layer.effect.url",
+    "colorPicker.handle.layer.effect.url",
+    "colorPicker.layer.effect.url",
+    "colorPicker.parent.layer.effect.url",
+    "colorPicker.visibleChildren.layer.effect.url",
+    "commonParent.layer.effect.url",
+    "component.url",
+    "contentChildren.layer.effect.url",
+    "contentItem.layer.effect.url",
+    "control.background.layer.effect.url",
+    "control.bottomRightHandle.url",
+    "control.children.layer.effect.url",
+    "control.contentItem.layer.effect.url",
+    "control.layer.effect.url",
+    "control.parent.layer.effect.url",
+    "control.target.layer.effect.url",
+    "control.topLeftHandle.url",
+    "control.visibleChildren.layer.effect.url",
+    "controllingProxy.children.layer.effect.url",
+    "controllingProxy.layer.effect.url",
+    "controllingProxy.parent.layer.effect.url",
+    "controllingProxy.target.layer.effect.url",
+    "controllingProxy.visibleChildren.layer.effect.url",
+    "currentItem.layer.effect.url",
+    "cursorDelegate.url",
+    "cursorSelection.document.source",
+    "defaultButton.action.icon.source",
+    "defaultButton.background.layer.effect.url",
+    "defaultButton.children.layer.effect.url",
+    "defaultButton.contentItem.layer.effect.url",
+    "defaultButton.icon.source",
+    "defaultButton.indicator.layer.effect.url",
+    "defaultButton.layer.effect.url",
+    "defaultButton.parent.layer.effect.url",
+    "defaultButton.visibleChildren.layer.effect.url",
+    "delegate.url",
+    "detailedTextButton.action.icon.source",
+    "detailedTextButton.background.layer.effect.url",
+    "detailedTextButton.children.layer.effect.url",
+    "detailedTextButton.contentItem.layer.effect.url",
+    "detailedTextButton.icon.source",
+    "detailedTextButton.indicator.layer.effect.url",
+    "detailedTextButton.layer.effect.url",
+    "detailedTextButton.parent.layer.effect.url",
+    "detailedTextButton.visibleChildren.layer.effect.url",
+    "dialog.background.layer.effect.url",
+    "dialog.contentChildren.layer.effect.url",
+    "dialog.contentItem.layer.effect.url",
+    "dialog.footer.layer.effect.url",
+    "dialog.header.layer.effect.url",
+    "dialog.parent.layer.effect.url",
+    "document.source",
+    "down.indicator.layer.effect.url",
+    "down.layer.effect.url",
+    "drag.target.layer.effect.url",
+    "editDelegate.url",
+    "effect.url",
+    "eyeDropperButton.action.icon.source",
+    "eyeDropperButton.background.layer.effect.url",
+    "eyeDropperButton.children.layer.effect.url",
+    "eyeDropperButton.contentItem.layer.effect.url",
+    "eyeDropperButton.icon.source",
+    "eyeDropperButton.indicator.layer.effect.url",
+    "eyeDropperButton.layer.effect.url",
+    "eyeDropperButton.parent.layer.effect.url",
+    "eyeDropperButton.visibleChildren.layer.effect.url",
+    "familyEdit.background.layer.effect.url",
+    "familyEdit.children.layer.effect.url",
+    "familyEdit.cursorDelegate.url",
+    "familyEdit.layer.effect.url",
+    "familyEdit.parent.layer.effect.url",
+    "familyEdit.visibleChildren.layer.effect.url",
+    "familyListView.children.layer.effect.url",
+    "familyListView.contentItem.layer.effect.url",
+    "familyListView.currentItem.layer.effect.url",
+    "familyListView.delegate.url",
+    "familyListView.flickableChildren.layer.effect.url",
+    "familyListView.footer.url",
+    "familyListView.footerItem.layer.effect.url",
+    "familyListView.header.url",
+    "familyListView.headerItem.layer.effect.url",
+    "familyListView.highlight.url",
+    "familyListView.highlightItem.layer.effect.url",
+    "familyListView.layer.effect.url",
+    "familyListView.parent.layer.effect.url",
+    "familyListView.section.delegate.url",
+    "familyListView.visibleChildren.layer.effect.url",
+    "fileDialogListView.children.layer.effect.url",
+    "fileDialogListView.contentItem.layer.effect.url",
+    "fileDialogListView.currentItem.layer.effect.url",
+    "fileDialogListView.delegate.url",
+    "fileDialogListView.flickableChildren.layer.effect.url",
+    "fileDialogListView.footer.url",
+    "fileDialogListView.footerItem.layer.effect.url",
+    "fileDialogListView.header.url",
+    "fileDialogListView.headerItem.layer.effect.url",
+    "fileDialogListView.highlight.url",
+    "fileDialogListView.highlightItem.layer.effect.url",
+    "fileDialogListView.layer.effect.url",
+    "fileDialogListView.parent.layer.effect.url",
+    "fileDialogListView.section.delegate.url",
+    "fileDialogListView.visibleChildren.layer.effect.url",
+    "fileNameLabel.background.layer.effect.url",
+    "fileNameLabel.baseUrl",
+    "fileNameLabel.children.layer.effect.url",
+    "fileNameLabel.layer.effect.url",
+    "fileNameLabel.parent.layer.effect.url",
+    "fileNameLabel.visibleChildren.layer.effect.url",
+    "fileNameTextField.background.layer.effect.url",
+    "fileNameTextField.children.layer.effect.url",
+    "fileNameTextField.cursorDelegate.url",
+    "fileNameTextField.layer.effect.url",
+    "fileNameTextField.parent.layer.effect.url",
+    "fileNameTextField.visibleChildren.layer.effect.url",
+    "fill.layer.effect.url",
+    "fillItem.layer.effect.url",
+    "filterLabel.background.layer.effect.url",
+    "filterLabel.baseUrl",
+    "filterLabel.children.layer.effect.url",
+    "filterLabel.layer.effect.url",
+    "filterLabel.parent.layer.effect.url",
+    "filterLabel.visibleChildren.layer.effect.url",
+    "first.handle.layer.effect.url",
+    "flickable.background.layer.effect.url",
+    "flickable.baseUrl",
+    "flickable.children.layer.effect.url",
+    "flickable.cursorDelegate.url",
+    "flickable.cursorSelection.document.source",
+    "flickable.layer.effect.url",
+    "flickable.parent.layer.effect.url",
+    "flickable.textDocument.source",
+    "flickable.visibleChildren.layer.effect.url",
+    "flickableChildren.layer.effect.url",
+    "folderDialogListView.children.layer.effect.url",
+    "folderDialogListView.contentItem.layer.effect.url",
+    "folderDialogListView.currentItem.layer.effect.url",
+    "folderDialogListView.delegate.url",
+    "folderDialogListView.flickableChildren.layer.effect.url",
+    "folderDialogListView.footer.url",
+    "folderDialogListView.footerItem.layer.effect.url",
+    "folderDialogListView.header.url",
+    "folderDialogListView.headerItem.layer.effect.url",
+    "folderDialogListView.highlight.url",
+    "folderDialogListView.highlightItem.layer.effect.url",
+    "folderDialogListView.layer.effect.url",
+    "folderDialogListView.parent.layer.effect.url",
+    "folderDialogListView.section.delegate.url",
+    "folderDialogListView.visibleChildren.layer.effect.url",
+    "footer.layer.effect.url",
+    "footer.url",
+    "footerItem.layer.effect.url",
+    "forwardTo.layer.effect.url",
+    "front.layer.effect.url",
+    "generatedItem.layer.effect.url",
+    "group.actions.icon.source",
+    "group.buttons.action.icon.source",
+    "group.buttons.icon.source",
+    "group.buttons.layer.effect.url",
+    "group.checkedAction.icon.source",
+    "group.checkedButton.action.icon.source",
+    "group.checkedButton.icon.source",
+    "group.checkedButton.layer.effect.url",
+    "handle.layer.effect.url",
+    "handle.url",
+    "handler.url",
+    "header.layer.effect.url",
+    "header.url",
+    "headerItem.layer.effect.url",
+    "headerView.children.layer.effect.url",
+    "headerView.contentItem.layer.effect.url",
+    "headerView.delegate.url",
+    "headerView.flickableChildren.layer.effect.url",
+    "headerView.layer.effect.url",
+    "headerView.parent.layer.effect.url",
+    "headerView.syncView.delegate.url",
+    "headerView.syncView.layer.effect.url",
+    "headerView.visibleChildren.layer.effect.url",
+    "highlight.url",
+    "highlightItem.layer.effect.url",
+    "horizontal.background.layer.effect.url",
+    "horizontal.children.layer.effect.url",
+    "horizontal.contentItem.layer.effect.url",
+    "horizontal.layer.effect.url",
+    "horizontal.parent.layer.effect.url",
+    "horizontal.visibleChildren.layer.effect.url",
+    "icon.source",
+    "indicator.layer.effect.url",
+    "item.layer.effect.url",
+    "keyframeGroups.keyframeSource",
+    "label.layer.effect.url",
+    "labelFor.layer.effect.url",
+    "labelledBy.layer.effect.url",
+    "layer.effect.url",
+    "layout.children.layer.effect.url",
+    "layout.layer.effect.url",
+    "layout.parent.layer.effect.url",
+    "layout.visibleChildren.layer.effect.url",
+    "left.layer.effect.url",
+    "left.url",
+    "leftItem.layer.effect.url",
+    "mask.item.layer.effect.url",
+    "maskSource.layer.effect.url",
+    "material.layer.effect.url",
+    "menu.background.layer.effect.url",
+    "menu.contentChildren.layer.effect.url",
+    "menu.contentItem.layer.effect.url",
+    "menu.delegate.url",
+    "menu.icon.source",
+    "menu.parent.layer.effect.url",
+    "menuBar.background.layer.effect.url",
+    "menuBar.children.layer.effect.url",
+    "menuBar.contentChildren.layer.effect.url",
+    "menuBar.contentItem.layer.effect.url",
+    "menuBar.currentItem.layer.effect.url",
+    "menuBar.delegate.url",
+    "menuBar.layer.effect.url",
+    "menuBar.menus.delegate.url",
+    "menuBar.menus.icon.source",
+    "menuBar.parent.layer.effect.url",
+    "menuBar.visibleChildren.layer.effect.url",
+    "menuItem.action.icon.source",
+    "menuItem.arrow.layer.effect.url",
+    "menuItem.background.layer.effect.url",
+    "menuItem.children.layer.effect.url",
+    "menuItem.contentItem.layer.effect.url",
+    "menuItem.icon.source",
+    "menuItem.indicator.layer.effect.url",
+    "menuItem.layer.effect.url",
+    "menuItem.menu.delegate.url",
+    "menuItem.menu.icon.source",
+    "menuItem.parent.layer.effect.url",
+    "menuItem.subMenu.delegate.url",
+    "menuItem.subMenu.icon.source",
+    "menuItem.visibleChildren.layer.effect.url",
+    "menus.background.layer.effect.url",
+    "menus.contentChildren.layer.effect.url",
+    "menus.contentItem.layer.effect.url",
+    "menus.delegate.url",
+    "menus.icon.source",
+    "menus.parent.layer.effect.url",
+    "modal.url",
+    "model.delegate.url",
+    "modeless.url",
+    "nameFiltersComboBox.background.layer.effect.url",
+    "nameFiltersComboBox.children.layer.effect.url",
+    "nameFiltersComboBox.contentItem.layer.effect.url",
+    "nameFiltersComboBox.delegate.url",
+    "nameFiltersComboBox.indicator.layer.effect.url",
+    "nameFiltersComboBox.layer.effect.url",
+    "nameFiltersComboBox.parent.layer.effect.url",
+    "nameFiltersComboBox.visibleChildren.layer.effect.url",
+    "newParent.layer.effect.url",
+    "overlay.children.layer.effect.url",
+    "overlay.layer.effect.url",
+    "overlay.modal.url",
+    "overlay.modeless.url",
+    "overlay.parent.layer.effect.url",
+    "overlay.visibleChildren.layer.effect.url",
+    "overwriteConfirmationDialog.background.layer.effect.url",
+    "overwriteConfirmationDialog.contentChildren.layer.effect.url",
+    "overwriteConfirmationDialog.contentItem.layer.effect.url",
+    "overwriteConfirmationDialog.footer.layer.effect.url",
+    "overwriteConfirmationDialog.header.layer.effect.url",
+    "overwriteConfirmationDialog.parent.layer.effect.url",
+    "parent.layer.effect.url",
+    "particle.children.layer.effect.url",
+    "particle.delegate.url",
+    "particle.layer.effect.url",
+    "particle.parent.layer.effect.url",
+    "particle.system.layer.effect.url",
+    "particle.visibleChildren.layer.effect.url",
+    "pinch.target.layer.effect.url",
+    "popup.background.layer.effect.url",
+    "popup.contentChildren.layer.effect.url",
+    "popup.contentItem.layer.effect.url",
+    "popup.parent.layer.effect.url",
+    "proxies.children.layer.effect.url",
+    "proxies.layer.effect.url",
+    "proxies.parent.layer.effect.url",
+    "proxies.target.layer.effect.url",
+    "proxies.visibleChildren.layer.effect.url",
+    "recorder.actualLocation",
+    "recorder.outputLocation",
+    "regions.item.layer.effect.url",
+    "right.layer.effect.url",
+    "right.url",
+    "rightItem.layer.effect.url",
+    "sampleEdit.baseUrl",
+    "sampleEdit.children.layer.effect.url",
+    "sampleEdit.cursorDelegate.url",
+    "sampleEdit.cursorSelection.document.source",
+    "sampleEdit.layer.effect.url",
+    "sampleEdit.parent.layer.effect.url",
+    "sampleEdit.textDocument.source",
+    "sampleEdit.visibleChildren.layer.effect.url",
+    "searchIndicator.indicator.layer.effect.url",
+    "second.handle.layer.effect.url",
+    "section.delegate.url",
+    "separatorDelegate.url",
+    "sideBar.addFavoriteDelegate.url",
+    "sideBar.background.layer.effect.url",
+    "sideBar.buttonDelegate.url",
+    "sideBar.children.layer.effect.url",
+    "sideBar.contentChildren.layer.effect.url",
+    "sideBar.contentItem.layer.effect.url",
+    "sideBar.currentItem.layer.effect.url",
+    "sideBar.favoritePaths",
+    "sideBar.layer.effect.url",
+    "sideBar.parent.layer.effect.url",
+    "sideBar.separatorDelegate.url",
+    "sideBar.visibleChildren.layer.effect.url",
+    "sizeEdit.background.layer.effect.url",
+    "sizeEdit.children.layer.effect.url",
+    "sizeEdit.cursorDelegate.url",
+    "sizeEdit.layer.effect.url",
+    "sizeEdit.parent.layer.effect.url",
+    "sizeEdit.visibleChildren.layer.effect.url",
+    "sizeListView.children.layer.effect.url",
+    "sizeListView.contentItem.layer.effect.url",
+    "sizeListView.currentItem.layer.effect.url",
+    "sizeListView.delegate.url",
+    "sizeListView.flickableChildren.layer.effect.url",
+    "sizeListView.footer.url",
+    "sizeListView.footerItem.layer.effect.url",
+    "sizeListView.header.url",
+    "sizeListView.headerItem.layer.effect.url",
+    "sizeListView.highlight.url",
+    "sizeListView.highlightItem.layer.effect.url",
+    "sizeListView.layer.effect.url",
+    "sizeListView.parent.layer.effect.url",
+    "sizeListView.section.delegate.url",
+    "sizeListView.visibleChildren.layer.effect.url",
+    "source.layer.effect.url",
+    "sourceComponent.url",
+    "sourceItem.layer.effect.url",
+    "sprites.source",
+    "strikeoutCheckBox.action.icon.source",
+    "strikeoutCheckBox.background.layer.effect.url",
+    "strikeoutCheckBox.children.layer.effect.url",
+    "strikeoutCheckBox.contentItem.layer.effect.url",
+    "strikeoutCheckBox.icon.source",
+    "strikeoutCheckBox.indicator.layer.effect.url",
+    "strikeoutCheckBox.layer.effect.url",
+    "strikeoutCheckBox.parent.layer.effect.url",
+    "strikeoutCheckBox.visibleChildren.layer.effect.url",
+    "styleEdit.background.layer.effect.url",
+    "styleEdit.children.layer.effect.url",
+    "styleEdit.cursorDelegate.url",
+    "styleEdit.layer.effect.url",
+    "styleEdit.parent.layer.effect.url",
+    "styleEdit.visibleChildren.layer.effect.url",
+    "styleListView.children.layer.effect.url",
+    "styleListView.contentItem.layer.effect.url",
+    "styleListView.currentItem.layer.effect.url",
+    "styleListView.delegate.url",
+    "styleListView.flickableChildren.layer.effect.url",
+    "styleListView.footer.url",
+    "styleListView.footerItem.layer.effect.url",
+    "styleListView.header.url",
+    "styleListView.headerItem.layer.effect.url",
+    "styleListView.highlight.url",
+    "styleListView.highlightItem.layer.effect.url",
+    "styleListView.layer.effect.url",
+    "styleListView.parent.layer.effect.url",
+    "styleListView.section.delegate.url",
+    "styleListView.visibleChildren.layer.effect.url",
+    "subMenu.background.layer.effect.url",
+    "subMenu.contentChildren.layer.effect.url",
+    "subMenu.contentItem.layer.effect.url",
+    "subMenu.delegate.url",
+    "subMenu.icon.source",
+    "subMenu.parent.layer.effect.url",
+    "surface.url",
+    "swipe.behind.url",
+    "swipe.behindItem.layer.effect.url",
+    "swipe.left.url",
+    "swipe.leftItem.layer.effect.url",
+    "swipe.right.url",
+    "swipe.rightItem.layer.effect.url",
+    "syncView.children.layer.effect.url",
+    "syncView.contentItem.layer.effect.url",
+    "syncView.delegate.url",
+    "syncView.flickableChildren.layer.effect.url",
+    "syncView.layer.effect.url",
+    "syncView.parent.layer.effect.url",
+    "syncView.visibleChildren.layer.effect.url",
+    "system.children.layer.effect.url",
+    "system.layer.effect.url",
+    "system.parent.layer.effect.url",
+    "system.visibleChildren.layer.effect.url",
+    "tab.layer.effect.url",
+    "tabBar.background.layer.effect.url",
+    "tabBar.children.layer.effect.url",
+    "tabBar.contentChildren.layer.effect.url",
+    "tabBar.contentItem.layer.effect.url",
+    "tabBar.currentItem.layer.effect.url",
+    "tabBar.layer.effect.url",
+    "tabBar.parent.layer.effect.url",
+    "tabBar.visibleChildren.layer.effect.url",
+    "tableView.children.layer.effect.url",
+    "tableView.contentItem.layer.effect.url",
+    "tableView.delegate.url",
+    "tableView.flickableChildren.layer.effect.url",
+    "tableView.layer.effect.url",
+    "tableView.parent.layer.effect.url",
+    "tableView.visibleChildren.layer.effect.url",
+    "target.layer.effect.url",
+    "targetItem.layer.effect.url",
+    "targets.layer.effect.url",
+    "textDocument.source",
+    "textField.background.layer.effect.url",
+    "textField.children.layer.effect.url",
+    "textField.cursorDelegate.url",
+    "textField.layer.effect.url",
+    "textField.parent.layer.effect.url",
+    "textField.visibleChildren.layer.effect.url",
+    "timeline.keyframeGroups.keyframeSource",
+    "toolTip.background.layer.effect.url",
+    "toolTip.contentChildren.layer.effect.url",
+    "toolTip.contentItem.layer.effect.url",
+    "toolTip.parent.layer.effect.url",
+    "topLeftHandle.url",
+    "treeView.children.layer.effect.url",
+    "treeView.contentItem.layer.effect.url",
+    "treeView.delegate.url",
+    "treeView.flickableChildren.layer.effect.url",
+    "treeView.layer.effect.url",
+    "treeView.parent.layer.effect.url",
+    "treeView.syncView.delegate.url",
+    "treeView.syncView.layer.effect.url",
+    "treeView.visibleChildren.layer.effect.url",
+    "tumbler.background.layer.effect.url",
+    "tumbler.children.layer.effect.url",
+    "tumbler.contentItem.layer.effect.url",
+    "tumbler.currentItem.layer.effect.url",
+    "tumbler.delegate.url",
+    "tumbler.layer.effect.url",
+    "tumbler.parent.layer.effect.url",
+    "tumbler.visibleChildren.layer.effect.url",
+    "underlineCheckBox.action.icon.source",
+    "underlineCheckBox.background.layer.effect.url",
+    "underlineCheckBox.children.layer.effect.url",
+    "underlineCheckBox.contentItem.layer.effect.url",
+    "underlineCheckBox.icon.source",
+    "underlineCheckBox.indicator.layer.effect.url",
+    "underlineCheckBox.layer.effect.url",
+    "underlineCheckBox.parent.layer.effect.url",
+    "underlineCheckBox.visibleChildren.layer.effect.url",
+    "up.indicator.layer.effect.url",
+    "up.layer.effect.url",
+    "upButton.action.icon.source",
+    "upButton.background.layer.effect.url",
+    "upButton.children.layer.effect.url",
+    "upButton.contentItem.layer.effect.url",
+    "upButton.icon.source",
+    "upButton.indicator.layer.effect.url",
+    "upButton.layer.effect.url",
+    "upButton.parent.layer.effect.url",
+    "upButton.visibleChildren.layer.effect.url",
+    "vertical.background.layer.effect.url",
+    "vertical.children.layer.effect.url",
+    "vertical.contentItem.layer.effect.url",
+    "vertical.layer.effect.url",
+    "vertical.parent.layer.effect.url",
+    "vertical.visibleChildren.layer.effect.url",
+    "via.layer.effect.url",
+    "view.background.layer.effect.url",
+    "view.children.layer.effect.url",
+    "view.contentChildren.layer.effect.url",
+    "view.contentItem.layer.effect.url",
+    "view.currentItem.layer.effect.url",
+    "view.delegate.url",
+    "view.flickableChildren.layer.effect.url",
+    "view.footer.url",
+    "view.footerItem.layer.effect.url",
+    "view.handle.url",
+    "view.header.url",
+    "view.headerItem.layer.effect.url",
+    "view.highlight.url",
+    "view.highlightItem.layer.effect.url",
+    "view.layer.effect.url",
+    "view.parent.layer.effect.url",
+    "view.section.delegate.url",
+    "view.visibleChildren.layer.effect.url",
+    "visibleChildren.layer.effect.url",
+    "visibleMask.item.layer.effect.url",
+    "window.activeFocusControl.layer.effect.url",
+    "window.activeFocusItem.layer.effect.url",
+    "window.background.layer.effect.url",
+    "window.contentItem.layer.effect.url",
+    "window.footer.layer.effect.url",
+    "window.header.layer.effect.url",
+    "window.menuBar.layer.effect.url",
+    "wrapper.layer.effect.url",
+    "writingSystemComboBox.background.layer.effect.url",
+    "writingSystemComboBox.children.layer.effect.url",
+    "writingSystemComboBox.contentItem.layer.effect.url",
+    "writingSystemComboBox.delegate.url",
+    "writingSystemComboBox.indicator.layer.effect.url",
+    "writingSystemComboBox.layer.effect.url",
+    "writingSystemComboBox.parent.layer.effect.url",
+    "writingSystemComboBox.visibleChildren.layer.effect.url"
+  ],
   "component_properties": [
     "addFavoriteDelegate",
     "behind",
@@ -254,6 +850,2049 @@
     ],
     "vertexShader": [
       "QQuickShaderEffect:QUrl"
+    ]
+  },
+  "nested_url_property_sources": {
+    "__decreaseVisual.indicator.layer.effect.url": [
+      "QQuickScrollBar.__decreaseVisual.indicator.layer.effect.url:QUrl"
+    ],
+    "__increaseVisual.indicator.layer.effect.url": [
+      "QQuickScrollBar.__increaseVisual.indicator.layer.effect.url:QUrl"
+    ],
+    "_backingWindow.activeFocusItem.layer.effect.url": [
+      "ProxyWindowBase._backingWindow.activeFocusItem.layer.effect.url:QUrl"
+    ],
+    "_backingWindow.contentItem.layer.effect.url": [
+      "ProxyWindowBase._backingWindow.contentItem.layer.effect.url:QUrl"
+    ],
+    "a.layer.effect.url": [
+      "TransformWatcher.a.layer.effect.url:QUrl"
+    ],
+    "action.icon.source": [
+      "QQuickAbstractButton.action.icon.source:QUrl"
+    ],
+    "actions.icon.source": [
+      "QQuickActionGroup.actions.icon.source:QUrl"
+    ],
+    "activeFocusControl.layer.effect.url": [
+      "QQuickApplicationWindow.activeFocusControl.layer.effect.url:QUrl",
+      "QQuickApplicationWindowAttached.activeFocusControl.layer.effect.url:QUrl"
+    ],
+    "activeFocusItem.layer.effect.url": [
+      "QQuickWindow.activeFocusItem.layer.effect.url:QUrl",
+      "QQuickWindowAttached.activeFocusItem.layer.effect.url:QUrl"
+    ],
+    "addFavoriteDelegate.url": [
+      "QQuickSideBar.addFavoriteDelegate.url:QUrl"
+    ],
+    "alphaSlider.background.layer.effect.url": [
+      "QQuickColorDialogImplAttached.alphaSlider.background.layer.effect.url:QUrl"
+    ],
+    "alphaSlider.children.layer.effect.url": [
+      "QQuickColorDialogImplAttached.alphaSlider.children.layer.effect.url:QUrl"
+    ],
+    "alphaSlider.contentItem.layer.effect.url": [
+      "QQuickColorDialogImplAttached.alphaSlider.contentItem.layer.effect.url:QUrl"
+    ],
+    "alphaSlider.handle.layer.effect.url": [
+      "QQuickColorDialogImplAttached.alphaSlider.handle.layer.effect.url:QUrl"
+    ],
+    "alphaSlider.layer.effect.url": [
+      "QQuickColorDialogImplAttached.alphaSlider.layer.effect.url:QUrl"
+    ],
+    "alphaSlider.parent.layer.effect.url": [
+      "QQuickColorDialogImplAttached.alphaSlider.parent.layer.effect.url:QUrl"
+    ],
+    "alphaSlider.visibleChildren.layer.effect.url": [
+      "QQuickColorDialogImplAttached.alphaSlider.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "anchor.item.layer.effect.url": [
+      "ProxyPopupWindow.anchor.item.layer.effect.url:QUrl",
+      "qs::menu::QsMenuAnchor.anchor.item.layer.effect.url:QUrl"
+    ],
+    "anchor.layer.effect.url": [
+      "QQuickMaterialRipple.anchor.layer.effect.url:QUrl"
+    ],
+    "anchors.centerIn.layer.effect.url": [
+      "QQuickPopup.anchors.centerIn.layer.effect.url:QUrl"
+    ],
+    "arrow.layer.effect.url": [
+      "QQuickMenuItem.arrow.layer.effect.url:QUrl"
+    ],
+    "b.layer.effect.url": [
+      "TransformWatcher.b.layer.effect.url:QUrl"
+    ],
+    "back.layer.effect.url": [
+      "QQuickFlipable.back.layer.effect.url:QUrl"
+    ],
+    "background.layer.effect.url": [
+      "QQuickApplicationWindow.background.layer.effect.url:QUrl",
+      "QQuickControl.background.layer.effect.url:QUrl",
+      "QQuickLabel.background.layer.effect.url:QUrl",
+      "QQuickPopup.background.layer.effect.url:QUrl",
+      "QQuickTextArea.background.layer.effect.url:QUrl",
+      "QQuickTextField.background.layer.effect.url:QUrl"
+    ],
+    "backtab.layer.effect.url": [
+      "QQuickKeyNavigationAttached.backtab.layer.effect.url:QUrl"
+    ],
+    "behind.url": [
+      "QQuickSwipe.behind.url:QUrl"
+    ],
+    "behindItem.layer.effect.url": [
+      "QQuickSwipe.behindItem.layer.effect.url:QUrl"
+    ],
+    "blurRegion.item.layer.effect.url": [
+      "qs::wayland::background_effect::BackgroundEffect.blurRegion.item.layer.effect.url:QUrl"
+    ],
+    "bottomRightHandle.url": [
+      "QQuickSelectionRectangle.bottomRightHandle.url:QUrl"
+    ],
+    "breadcrumbBar.background.layer.effect.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.background.layer.effect.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.background.layer.effect.url:QUrl"
+    ],
+    "breadcrumbBar.buttonDelegate.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.buttonDelegate.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.buttonDelegate.url:QUrl"
+    ],
+    "breadcrumbBar.children.layer.effect.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.children.layer.effect.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.children.layer.effect.url:QUrl"
+    ],
+    "breadcrumbBar.contentChildren.layer.effect.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.contentChildren.layer.effect.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.contentChildren.layer.effect.url:QUrl"
+    ],
+    "breadcrumbBar.contentItem.layer.effect.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.contentItem.layer.effect.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.contentItem.layer.effect.url:QUrl"
+    ],
+    "breadcrumbBar.currentItem.layer.effect.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.currentItem.layer.effect.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.currentItem.layer.effect.url:QUrl"
+    ],
+    "breadcrumbBar.layer.effect.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.layer.effect.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.layer.effect.url:QUrl"
+    ],
+    "breadcrumbBar.parent.layer.effect.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.parent.layer.effect.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.parent.layer.effect.url:QUrl"
+    ],
+    "breadcrumbBar.separatorDelegate.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.separatorDelegate.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.separatorDelegate.url:QUrl"
+    ],
+    "breadcrumbBar.textField.cursorDelegate.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.textField.cursorDelegate.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.textField.cursorDelegate.url:QUrl"
+    ],
+    "breadcrumbBar.textField.layer.effect.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.textField.layer.effect.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.textField.layer.effect.url:QUrl"
+    ],
+    "breadcrumbBar.upButton.action.icon.source": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.upButton.action.icon.source:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.upButton.action.icon.source:QUrl"
+    ],
+    "breadcrumbBar.upButton.icon.source": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.upButton.icon.source:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.upButton.icon.source:QUrl"
+    ],
+    "breadcrumbBar.upButton.layer.effect.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.upButton.layer.effect.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.upButton.layer.effect.url:QUrl"
+    ],
+    "breadcrumbBar.visibleChildren.layer.effect.url": [
+      "QQuickFileDialogImplAttached.breadcrumbBar.visibleChildren.layer.effect.url:QUrl",
+      "QQuickFolderDialogImplAttached.breadcrumbBar.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "buttonBox.background.layer.effect.url": [
+      "QQuickColorDialogImplAttached.buttonBox.background.layer.effect.url:QUrl",
+      "QQuickDialogButtonBoxAttached.buttonBox.background.layer.effect.url:QUrl",
+      "QQuickFileDialogImplAttached.buttonBox.background.layer.effect.url:QUrl",
+      "QQuickFontDialogImplAttached.buttonBox.background.layer.effect.url:QUrl",
+      "QQuickMessageDialogImplAttached.buttonBox.background.layer.effect.url:QUrl"
+    ],
+    "buttonBox.children.layer.effect.url": [
+      "QQuickColorDialogImplAttached.buttonBox.children.layer.effect.url:QUrl",
+      "QQuickDialogButtonBoxAttached.buttonBox.children.layer.effect.url:QUrl",
+      "QQuickFileDialogImplAttached.buttonBox.children.layer.effect.url:QUrl",
+      "QQuickFontDialogImplAttached.buttonBox.children.layer.effect.url:QUrl",
+      "QQuickMessageDialogImplAttached.buttonBox.children.layer.effect.url:QUrl"
+    ],
+    "buttonBox.contentChildren.layer.effect.url": [
+      "QQuickColorDialogImplAttached.buttonBox.contentChildren.layer.effect.url:QUrl",
+      "QQuickDialogButtonBoxAttached.buttonBox.contentChildren.layer.effect.url:QUrl",
+      "QQuickFileDialogImplAttached.buttonBox.contentChildren.layer.effect.url:QUrl",
+      "QQuickFontDialogImplAttached.buttonBox.contentChildren.layer.effect.url:QUrl",
+      "QQuickMessageDialogImplAttached.buttonBox.contentChildren.layer.effect.url:QUrl"
+    ],
+    "buttonBox.contentItem.layer.effect.url": [
+      "QQuickColorDialogImplAttached.buttonBox.contentItem.layer.effect.url:QUrl",
+      "QQuickDialogButtonBoxAttached.buttonBox.contentItem.layer.effect.url:QUrl",
+      "QQuickFileDialogImplAttached.buttonBox.contentItem.layer.effect.url:QUrl",
+      "QQuickFontDialogImplAttached.buttonBox.contentItem.layer.effect.url:QUrl",
+      "QQuickMessageDialogImplAttached.buttonBox.contentItem.layer.effect.url:QUrl"
+    ],
+    "buttonBox.currentItem.layer.effect.url": [
+      "QQuickColorDialogImplAttached.buttonBox.currentItem.layer.effect.url:QUrl",
+      "QQuickDialogButtonBoxAttached.buttonBox.currentItem.layer.effect.url:QUrl",
+      "QQuickFileDialogImplAttached.buttonBox.currentItem.layer.effect.url:QUrl",
+      "QQuickFontDialogImplAttached.buttonBox.currentItem.layer.effect.url:QUrl",
+      "QQuickMessageDialogImplAttached.buttonBox.currentItem.layer.effect.url:QUrl"
+    ],
+    "buttonBox.defaultButton.action.icon.source": [
+      "QQuickColorDialogImplAttached.buttonBox.defaultButton.action.icon.source:QUrl",
+      "QQuickDialogButtonBoxAttached.buttonBox.defaultButton.action.icon.source:QUrl",
+      "QQuickFileDialogImplAttached.buttonBox.defaultButton.action.icon.source:QUrl",
+      "QQuickFontDialogImplAttached.buttonBox.defaultButton.action.icon.source:QUrl",
+      "QQuickMessageDialogImplAttached.buttonBox.defaultButton.action.icon.source:QUrl"
+    ],
+    "buttonBox.defaultButton.icon.source": [
+      "QQuickColorDialogImplAttached.buttonBox.defaultButton.icon.source:QUrl",
+      "QQuickDialogButtonBoxAttached.buttonBox.defaultButton.icon.source:QUrl",
+      "QQuickFileDialogImplAttached.buttonBox.defaultButton.icon.source:QUrl",
+      "QQuickFontDialogImplAttached.buttonBox.defaultButton.icon.source:QUrl",
+      "QQuickMessageDialogImplAttached.buttonBox.defaultButton.icon.source:QUrl"
+    ],
+    "buttonBox.defaultButton.layer.effect.url": [
+      "QQuickColorDialogImplAttached.buttonBox.defaultButton.layer.effect.url:QUrl",
+      "QQuickDialogButtonBoxAttached.buttonBox.defaultButton.layer.effect.url:QUrl",
+      "QQuickFileDialogImplAttached.buttonBox.defaultButton.layer.effect.url:QUrl",
+      "QQuickFontDialogImplAttached.buttonBox.defaultButton.layer.effect.url:QUrl",
+      "QQuickMessageDialogImplAttached.buttonBox.defaultButton.layer.effect.url:QUrl"
+    ],
+    "buttonBox.delegate.url": [
+      "QQuickColorDialogImplAttached.buttonBox.delegate.url:QUrl",
+      "QQuickDialogButtonBoxAttached.buttonBox.delegate.url:QUrl",
+      "QQuickFileDialogImplAttached.buttonBox.delegate.url:QUrl",
+      "QQuickFontDialogImplAttached.buttonBox.delegate.url:QUrl",
+      "QQuickMessageDialogImplAttached.buttonBox.delegate.url:QUrl"
+    ],
+    "buttonBox.layer.effect.url": [
+      "QQuickColorDialogImplAttached.buttonBox.layer.effect.url:QUrl",
+      "QQuickDialogButtonBoxAttached.buttonBox.layer.effect.url:QUrl",
+      "QQuickFileDialogImplAttached.buttonBox.layer.effect.url:QUrl",
+      "QQuickFontDialogImplAttached.buttonBox.layer.effect.url:QUrl",
+      "QQuickMessageDialogImplAttached.buttonBox.layer.effect.url:QUrl"
+    ],
+    "buttonBox.parent.layer.effect.url": [
+      "QQuickColorDialogImplAttached.buttonBox.parent.layer.effect.url:QUrl",
+      "QQuickDialogButtonBoxAttached.buttonBox.parent.layer.effect.url:QUrl",
+      "QQuickFileDialogImplAttached.buttonBox.parent.layer.effect.url:QUrl",
+      "QQuickFontDialogImplAttached.buttonBox.parent.layer.effect.url:QUrl",
+      "QQuickMessageDialogImplAttached.buttonBox.parent.layer.effect.url:QUrl"
+    ],
+    "buttonBox.visibleChildren.layer.effect.url": [
+      "QQuickColorDialogImplAttached.buttonBox.visibleChildren.layer.effect.url:QUrl",
+      "QQuickDialogButtonBoxAttached.buttonBox.visibleChildren.layer.effect.url:QUrl",
+      "QQuickFileDialogImplAttached.buttonBox.visibleChildren.layer.effect.url:QUrl",
+      "QQuickFontDialogImplAttached.buttonBox.visibleChildren.layer.effect.url:QUrl",
+      "QQuickMessageDialogImplAttached.buttonBox.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "buttonDelegate.url": [
+      "QQuickFolderBreadcrumbBar.buttonDelegate.url:QUrl",
+      "QQuickSideBar.buttonDelegate.url:QUrl"
+    ],
+    "buttons.action.icon.source": [
+      "QQuickButtonGroup.buttons.action.icon.source:QUrl"
+    ],
+    "buttons.background.layer.effect.url": [
+      "QQuickButtonGroup.buttons.background.layer.effect.url:QUrl"
+    ],
+    "buttons.children.layer.effect.url": [
+      "QQuickButtonGroup.buttons.children.layer.effect.url:QUrl"
+    ],
+    "buttons.contentItem.layer.effect.url": [
+      "QQuickButtonGroup.buttons.contentItem.layer.effect.url:QUrl"
+    ],
+    "buttons.icon.source": [
+      "QQuickButtonGroup.buttons.icon.source:QUrl"
+    ],
+    "buttons.indicator.layer.effect.url": [
+      "QQuickButtonGroup.buttons.indicator.layer.effect.url:QUrl"
+    ],
+    "buttons.layer.effect.url": [
+      "QQuickButtonGroup.buttons.layer.effect.url:QUrl"
+    ],
+    "buttons.parent.layer.effect.url": [
+      "QQuickButtonGroup.buttons.parent.layer.effect.url:QUrl"
+    ],
+    "buttons.visibleChildren.layer.effect.url": [
+      "QQuickButtonGroup.buttons.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "centerIn.layer.effect.url": [
+      "QQuickAnchors.centerIn.layer.effect.url:QUrl",
+      "QQuickPopupAnchors.centerIn.layer.effect.url:QUrl"
+    ],
+    "checkedAction.icon.source": [
+      "QQuickActionGroup.checkedAction.icon.source:QUrl"
+    ],
+    "checkedButton.action.icon.source": [
+      "QQuickButtonGroup.checkedButton.action.icon.source:QUrl"
+    ],
+    "checkedButton.background.layer.effect.url": [
+      "QQuickButtonGroup.checkedButton.background.layer.effect.url:QUrl"
+    ],
+    "checkedButton.children.layer.effect.url": [
+      "QQuickButtonGroup.checkedButton.children.layer.effect.url:QUrl"
+    ],
+    "checkedButton.contentItem.layer.effect.url": [
+      "QQuickButtonGroup.checkedButton.contentItem.layer.effect.url:QUrl"
+    ],
+    "checkedButton.icon.source": [
+      "QQuickButtonGroup.checkedButton.icon.source:QUrl"
+    ],
+    "checkedButton.indicator.layer.effect.url": [
+      "QQuickButtonGroup.checkedButton.indicator.layer.effect.url:QUrl"
+    ],
+    "checkedButton.layer.effect.url": [
+      "QQuickButtonGroup.checkedButton.layer.effect.url:QUrl"
+    ],
+    "checkedButton.parent.layer.effect.url": [
+      "QQuickButtonGroup.checkedButton.parent.layer.effect.url:QUrl"
+    ],
+    "checkedButton.visibleChildren.layer.effect.url": [
+      "QQuickButtonGroup.checkedButton.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "child.layer.effect.url": [
+      "qs::widgets::WrapperManager.child.layer.effect.url:QUrl"
+    ],
+    "children.layer.effect.url": [
+      "QQuickItem.children.layer.effect.url:QUrl"
+    ],
+    "choices.delegate.url": [
+      "QQmlDelegateChooser.choices.delegate.url:QUrl"
+    ],
+    "clearIndicator.indicator.layer.effect.url": [
+      "QQuickSearchField.clearIndicator.indicator.layer.effect.url:QUrl"
+    ],
+    "colorInputs.background.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorInputs.background.layer.effect.url:QUrl"
+    ],
+    "colorInputs.children.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorInputs.children.layer.effect.url:QUrl"
+    ],
+    "colorInputs.contentChildren.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorInputs.contentChildren.layer.effect.url:QUrl"
+    ],
+    "colorInputs.contentItem.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorInputs.contentItem.layer.effect.url:QUrl"
+    ],
+    "colorInputs.currentItem.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorInputs.currentItem.layer.effect.url:QUrl"
+    ],
+    "colorInputs.delegate.url": [
+      "QQuickColorDialogImplAttached.colorInputs.delegate.url:QUrl"
+    ],
+    "colorInputs.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorInputs.layer.effect.url:QUrl"
+    ],
+    "colorInputs.parent.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorInputs.parent.layer.effect.url:QUrl"
+    ],
+    "colorInputs.visibleChildren.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorInputs.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "colorPicker.background.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorPicker.background.layer.effect.url:QUrl"
+    ],
+    "colorPicker.children.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorPicker.children.layer.effect.url:QUrl"
+    ],
+    "colorPicker.contentItem.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorPicker.contentItem.layer.effect.url:QUrl"
+    ],
+    "colorPicker.handle.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorPicker.handle.layer.effect.url:QUrl"
+    ],
+    "colorPicker.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorPicker.layer.effect.url:QUrl"
+    ],
+    "colorPicker.parent.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorPicker.parent.layer.effect.url:QUrl"
+    ],
+    "colorPicker.visibleChildren.layer.effect.url": [
+      "QQuickColorDialogImplAttached.colorPicker.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "commonParent.layer.effect.url": [
+      "TransformWatcher.commonParent.layer.effect.url:QUrl"
+    ],
+    "component.url": [
+      "LazyLoader.component.url:QUrl"
+    ],
+    "contentChildren.layer.effect.url": [
+      "QQuickContainer.contentChildren.layer.effect.url:QUrl",
+      "QQuickPane.contentChildren.layer.effect.url:QUrl",
+      "QQuickPopup.contentChildren.layer.effect.url:QUrl"
+    ],
+    "contentItem.layer.effect.url": [
+      "ProxyWindowBase.contentItem.layer.effect.url:QUrl",
+      "QQuickApplicationWindow.contentItem.layer.effect.url:QUrl",
+      "QQuickApplicationWindowAttached.contentItem.layer.effect.url:QUrl",
+      "QQuickControl.contentItem.layer.effect.url:QUrl",
+      "QQuickFlickable.contentItem.layer.effect.url:QUrl",
+      "QQuickPopup.contentItem.layer.effect.url:QUrl",
+      "QQuickWindow.contentItem.layer.effect.url:QUrl",
+      "QQuickWindowAttached.contentItem.layer.effect.url:QUrl",
+      "QsWindowAttached.contentItem.layer.effect.url:QUrl",
+      "WindowInterface.contentItem.layer.effect.url:QUrl",
+      "WlSessionLockSurface.contentItem.layer.effect.url:QUrl"
+    ],
+    "control.background.layer.effect.url": [
+      "QQuickSelectionRectangleAttached.control.background.layer.effect.url:QUrl"
+    ],
+    "control.bottomRightHandle.url": [
+      "QQuickSelectionRectangleAttached.control.bottomRightHandle.url:QUrl"
+    ],
+    "control.children.layer.effect.url": [
+      "QQuickSelectionRectangleAttached.control.children.layer.effect.url:QUrl"
+    ],
+    "control.contentItem.layer.effect.url": [
+      "QQuickSelectionRectangleAttached.control.contentItem.layer.effect.url:QUrl"
+    ],
+    "control.layer.effect.url": [
+      "QQuickSelectionRectangleAttached.control.layer.effect.url:QUrl"
+    ],
+    "control.parent.layer.effect.url": [
+      "QQuickSelectionRectangleAttached.control.parent.layer.effect.url:QUrl"
+    ],
+    "control.target.layer.effect.url": [
+      "QQuickSelectionRectangleAttached.control.target.layer.effect.url:QUrl"
+    ],
+    "control.topLeftHandle.url": [
+      "QQuickSelectionRectangleAttached.control.topLeftHandle.url:QUrl"
+    ],
+    "control.visibleChildren.layer.effect.url": [
+      "QQuickSelectionRectangleAttached.control.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "controllingProxy.children.layer.effect.url": [
+      "QQuickLayoutItemProxyAttachedData.controllingProxy.children.layer.effect.url:QUrl"
+    ],
+    "controllingProxy.layer.effect.url": [
+      "QQuickLayoutItemProxyAttachedData.controllingProxy.layer.effect.url:QUrl"
+    ],
+    "controllingProxy.parent.layer.effect.url": [
+      "QQuickLayoutItemProxyAttachedData.controllingProxy.parent.layer.effect.url:QUrl"
+    ],
+    "controllingProxy.target.layer.effect.url": [
+      "QQuickLayoutItemProxyAttachedData.controllingProxy.target.layer.effect.url:QUrl"
+    ],
+    "controllingProxy.visibleChildren.layer.effect.url": [
+      "QQuickLayoutItemProxyAttachedData.controllingProxy.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "currentItem.layer.effect.url": [
+      "QQuickContainer.currentItem.layer.effect.url:QUrl",
+      "QQuickItemView.currentItem.layer.effect.url:QUrl",
+      "QQuickPathView.currentItem.layer.effect.url:QUrl",
+      "QQuickStackView.currentItem.layer.effect.url:QUrl",
+      "QQuickTumbler.currentItem.layer.effect.url:QUrl"
+    ],
+    "cursorDelegate.url": [
+      "QQuickTextEdit.cursorDelegate.url:QUrl",
+      "QQuickTextInput.cursorDelegate.url:QUrl"
+    ],
+    "cursorSelection.document.source": [
+      "QQuickTextEdit.cursorSelection.document.source:QUrl"
+    ],
+    "defaultButton.action.icon.source": [
+      "QQuickDialogButtonBox.defaultButton.action.icon.source:QUrl"
+    ],
+    "defaultButton.background.layer.effect.url": [
+      "QQuickDialogButtonBox.defaultButton.background.layer.effect.url:QUrl"
+    ],
+    "defaultButton.children.layer.effect.url": [
+      "QQuickDialogButtonBox.defaultButton.children.layer.effect.url:QUrl"
+    ],
+    "defaultButton.contentItem.layer.effect.url": [
+      "QQuickDialogButtonBox.defaultButton.contentItem.layer.effect.url:QUrl"
+    ],
+    "defaultButton.icon.source": [
+      "QQuickDialogButtonBox.defaultButton.icon.source:QUrl"
+    ],
+    "defaultButton.indicator.layer.effect.url": [
+      "QQuickDialogButtonBox.defaultButton.indicator.layer.effect.url:QUrl"
+    ],
+    "defaultButton.layer.effect.url": [
+      "QQuickDialogButtonBox.defaultButton.layer.effect.url:QUrl"
+    ],
+    "defaultButton.parent.layer.effect.url": [
+      "QQuickDialogButtonBox.defaultButton.parent.layer.effect.url:QUrl"
+    ],
+    "defaultButton.visibleChildren.layer.effect.url": [
+      "QQuickDialogButtonBox.defaultButton.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "delegate.url": [
+      "QQmlDelegateChoice.delegate.url:QUrl",
+      "QQmlDelegateModel.delegate.url:QUrl",
+      "QQmlInstantiator.delegate.url:QUrl",
+      "QQuickColorInputs.delegate.url:QUrl",
+      "QQuickComboBox.delegate.url:QUrl",
+      "QQuickDayOfWeekRow.delegate.url:QUrl",
+      "QQuickDialogButtonBox.delegate.url:QUrl",
+      "QQuickItemParticle.delegate.url:QUrl",
+      "QQuickItemView.delegate.url:QUrl",
+      "QQuickMenu.delegate.url:QUrl",
+      "QQuickMenuBar.delegate.url:QUrl",
+      "QQuickMonthGrid.delegate.url:QUrl",
+      "QQuickPageIndicator.delegate.url:QUrl",
+      "QQuickPathView.delegate.url:QUrl",
+      "QQuickRepeater.delegate.url:QUrl",
+      "QQuickSearchField.delegate.url:QUrl",
+      "QQuickTableView.delegate.url:QUrl",
+      "QQuickTumbler.delegate.url:QUrl",
+      "QQuickTumblerView.delegate.url:QUrl",
+      "QQuickViewSection.delegate.url:QUrl",
+      "QQuickWeekNumberColumn.delegate.url:QUrl",
+      "Variants.delegate.url:QUrl"
+    ],
+    "detailedTextButton.action.icon.source": [
+      "QQuickMessageDialogImplAttached.detailedTextButton.action.icon.source:QUrl"
+    ],
+    "detailedTextButton.background.layer.effect.url": [
+      "QQuickMessageDialogImplAttached.detailedTextButton.background.layer.effect.url:QUrl"
+    ],
+    "detailedTextButton.children.layer.effect.url": [
+      "QQuickMessageDialogImplAttached.detailedTextButton.children.layer.effect.url:QUrl"
+    ],
+    "detailedTextButton.contentItem.layer.effect.url": [
+      "QQuickMessageDialogImplAttached.detailedTextButton.contentItem.layer.effect.url:QUrl"
+    ],
+    "detailedTextButton.icon.source": [
+      "QQuickMessageDialogImplAttached.detailedTextButton.icon.source:QUrl"
+    ],
+    "detailedTextButton.indicator.layer.effect.url": [
+      "QQuickMessageDialogImplAttached.detailedTextButton.indicator.layer.effect.url:QUrl"
+    ],
+    "detailedTextButton.layer.effect.url": [
+      "QQuickMessageDialogImplAttached.detailedTextButton.layer.effect.url:QUrl"
+    ],
+    "detailedTextButton.parent.layer.effect.url": [
+      "QQuickMessageDialogImplAttached.detailedTextButton.parent.layer.effect.url:QUrl"
+    ],
+    "detailedTextButton.visibleChildren.layer.effect.url": [
+      "QQuickMessageDialogImplAttached.detailedTextButton.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "dialog.background.layer.effect.url": [
+      "QQuickFileDialogDelegate.dialog.background.layer.effect.url:QUrl",
+      "QQuickFolderBreadcrumbBar.dialog.background.layer.effect.url:QUrl",
+      "QQuickSideBar.dialog.background.layer.effect.url:QUrl"
+    ],
+    "dialog.contentChildren.layer.effect.url": [
+      "QQuickFileDialogDelegate.dialog.contentChildren.layer.effect.url:QUrl",
+      "QQuickFolderBreadcrumbBar.dialog.contentChildren.layer.effect.url:QUrl",
+      "QQuickSideBar.dialog.contentChildren.layer.effect.url:QUrl"
+    ],
+    "dialog.contentItem.layer.effect.url": [
+      "QQuickFileDialogDelegate.dialog.contentItem.layer.effect.url:QUrl",
+      "QQuickFolderBreadcrumbBar.dialog.contentItem.layer.effect.url:QUrl",
+      "QQuickSideBar.dialog.contentItem.layer.effect.url:QUrl"
+    ],
+    "dialog.footer.layer.effect.url": [
+      "QQuickFileDialogDelegate.dialog.footer.layer.effect.url:QUrl",
+      "QQuickFolderBreadcrumbBar.dialog.footer.layer.effect.url:QUrl",
+      "QQuickSideBar.dialog.footer.layer.effect.url:QUrl"
+    ],
+    "dialog.header.layer.effect.url": [
+      "QQuickFileDialogDelegate.dialog.header.layer.effect.url:QUrl",
+      "QQuickFolderBreadcrumbBar.dialog.header.layer.effect.url:QUrl",
+      "QQuickSideBar.dialog.header.layer.effect.url:QUrl"
+    ],
+    "dialog.parent.layer.effect.url": [
+      "QQuickFileDialogDelegate.dialog.parent.layer.effect.url:QUrl",
+      "QQuickFolderBreadcrumbBar.dialog.parent.layer.effect.url:QUrl",
+      "QQuickSideBar.dialog.parent.layer.effect.url:QUrl"
+    ],
+    "document.source": [
+      "QQuickTextSelection.document.source:QUrl"
+    ],
+    "down.indicator.layer.effect.url": [
+      "QQuickDoubleSpinBox.down.indicator.layer.effect.url:QUrl",
+      "QQuickSpinBox.down.indicator.layer.effect.url:QUrl"
+    ],
+    "down.layer.effect.url": [
+      "QQuickKeyNavigationAttached.down.layer.effect.url:QUrl"
+    ],
+    "drag.target.layer.effect.url": [
+      "QQuickMouseArea.drag.target.layer.effect.url:QUrl"
+    ],
+    "editDelegate.url": [
+      "QQuickTableViewAttached.editDelegate.url:QUrl"
+    ],
+    "effect.url": [
+      "QQuickItemLayer.effect.url:QUrl"
+    ],
+    "eyeDropperButton.action.icon.source": [
+      "QQuickColorDialogImplAttached.eyeDropperButton.action.icon.source:QUrl"
+    ],
+    "eyeDropperButton.background.layer.effect.url": [
+      "QQuickColorDialogImplAttached.eyeDropperButton.background.layer.effect.url:QUrl"
+    ],
+    "eyeDropperButton.children.layer.effect.url": [
+      "QQuickColorDialogImplAttached.eyeDropperButton.children.layer.effect.url:QUrl"
+    ],
+    "eyeDropperButton.contentItem.layer.effect.url": [
+      "QQuickColorDialogImplAttached.eyeDropperButton.contentItem.layer.effect.url:QUrl"
+    ],
+    "eyeDropperButton.icon.source": [
+      "QQuickColorDialogImplAttached.eyeDropperButton.icon.source:QUrl"
+    ],
+    "eyeDropperButton.indicator.layer.effect.url": [
+      "QQuickColorDialogImplAttached.eyeDropperButton.indicator.layer.effect.url:QUrl"
+    ],
+    "eyeDropperButton.layer.effect.url": [
+      "QQuickColorDialogImplAttached.eyeDropperButton.layer.effect.url:QUrl"
+    ],
+    "eyeDropperButton.parent.layer.effect.url": [
+      "QQuickColorDialogImplAttached.eyeDropperButton.parent.layer.effect.url:QUrl"
+    ],
+    "eyeDropperButton.visibleChildren.layer.effect.url": [
+      "QQuickColorDialogImplAttached.eyeDropperButton.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "familyEdit.background.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyEdit.background.layer.effect.url:QUrl"
+    ],
+    "familyEdit.children.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyEdit.children.layer.effect.url:QUrl"
+    ],
+    "familyEdit.cursorDelegate.url": [
+      "QQuickFontDialogImplAttached.familyEdit.cursorDelegate.url:QUrl"
+    ],
+    "familyEdit.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyEdit.layer.effect.url:QUrl"
+    ],
+    "familyEdit.parent.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyEdit.parent.layer.effect.url:QUrl"
+    ],
+    "familyEdit.visibleChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyEdit.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "familyListView.children.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyListView.children.layer.effect.url:QUrl"
+    ],
+    "familyListView.contentItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyListView.contentItem.layer.effect.url:QUrl"
+    ],
+    "familyListView.currentItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyListView.currentItem.layer.effect.url:QUrl"
+    ],
+    "familyListView.delegate.url": [
+      "QQuickFontDialogImplAttached.familyListView.delegate.url:QUrl"
+    ],
+    "familyListView.flickableChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyListView.flickableChildren.layer.effect.url:QUrl"
+    ],
+    "familyListView.footer.url": [
+      "QQuickFontDialogImplAttached.familyListView.footer.url:QUrl"
+    ],
+    "familyListView.footerItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyListView.footerItem.layer.effect.url:QUrl"
+    ],
+    "familyListView.header.url": [
+      "QQuickFontDialogImplAttached.familyListView.header.url:QUrl"
+    ],
+    "familyListView.headerItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyListView.headerItem.layer.effect.url:QUrl"
+    ],
+    "familyListView.highlight.url": [
+      "QQuickFontDialogImplAttached.familyListView.highlight.url:QUrl"
+    ],
+    "familyListView.highlightItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyListView.highlightItem.layer.effect.url:QUrl"
+    ],
+    "familyListView.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyListView.layer.effect.url:QUrl"
+    ],
+    "familyListView.parent.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyListView.parent.layer.effect.url:QUrl"
+    ],
+    "familyListView.section.delegate.url": [
+      "QQuickFontDialogImplAttached.familyListView.section.delegate.url:QUrl"
+    ],
+    "familyListView.visibleChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.familyListView.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "fileDialogListView.children.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.children.layer.effect.url:QUrl"
+    ],
+    "fileDialogListView.contentItem.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.contentItem.layer.effect.url:QUrl"
+    ],
+    "fileDialogListView.currentItem.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.currentItem.layer.effect.url:QUrl"
+    ],
+    "fileDialogListView.delegate.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.delegate.url:QUrl"
+    ],
+    "fileDialogListView.flickableChildren.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.flickableChildren.layer.effect.url:QUrl"
+    ],
+    "fileDialogListView.footer.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.footer.url:QUrl"
+    ],
+    "fileDialogListView.footerItem.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.footerItem.layer.effect.url:QUrl"
+    ],
+    "fileDialogListView.header.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.header.url:QUrl"
+    ],
+    "fileDialogListView.headerItem.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.headerItem.layer.effect.url:QUrl"
+    ],
+    "fileDialogListView.highlight.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.highlight.url:QUrl"
+    ],
+    "fileDialogListView.highlightItem.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.highlightItem.layer.effect.url:QUrl"
+    ],
+    "fileDialogListView.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.layer.effect.url:QUrl"
+    ],
+    "fileDialogListView.parent.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.parent.layer.effect.url:QUrl"
+    ],
+    "fileDialogListView.section.delegate.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.section.delegate.url:QUrl"
+    ],
+    "fileDialogListView.visibleChildren.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileDialogListView.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "fileNameLabel.background.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileNameLabel.background.layer.effect.url:QUrl"
+    ],
+    "fileNameLabel.baseUrl": [
+      "QQuickFileDialogImplAttached.fileNameLabel.baseUrl:QUrl"
+    ],
+    "fileNameLabel.children.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileNameLabel.children.layer.effect.url:QUrl"
+    ],
+    "fileNameLabel.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileNameLabel.layer.effect.url:QUrl"
+    ],
+    "fileNameLabel.parent.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileNameLabel.parent.layer.effect.url:QUrl"
+    ],
+    "fileNameLabel.visibleChildren.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileNameLabel.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "fileNameTextField.background.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileNameTextField.background.layer.effect.url:QUrl"
+    ],
+    "fileNameTextField.children.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileNameTextField.children.layer.effect.url:QUrl"
+    ],
+    "fileNameTextField.cursorDelegate.url": [
+      "QQuickFileDialogImplAttached.fileNameTextField.cursorDelegate.url:QUrl"
+    ],
+    "fileNameTextField.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileNameTextField.layer.effect.url:QUrl"
+    ],
+    "fileNameTextField.parent.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileNameTextField.parent.layer.effect.url:QUrl"
+    ],
+    "fileNameTextField.visibleChildren.layer.effect.url": [
+      "QQuickFileDialogImplAttached.fileNameTextField.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "fill.layer.effect.url": [
+      "QQuickAnchors.fill.layer.effect.url:QUrl"
+    ],
+    "fillItem.layer.effect.url": [
+      "QQuickEllipseShape.fillItem.layer.effect.url:QUrl",
+      "QQuickRectangleShape.fillItem.layer.effect.url:QUrl",
+      "QQuickRegularPolygonShape.fillItem.layer.effect.url:QUrl",
+      "QQuickShapePath.fillItem.layer.effect.url:QUrl",
+      "QQuickStarShape.fillItem.layer.effect.url:QUrl"
+    ],
+    "filterLabel.background.layer.effect.url": [
+      "QQuickFileDialogImplAttached.filterLabel.background.layer.effect.url:QUrl"
+    ],
+    "filterLabel.baseUrl": [
+      "QQuickFileDialogImplAttached.filterLabel.baseUrl:QUrl"
+    ],
+    "filterLabel.children.layer.effect.url": [
+      "QQuickFileDialogImplAttached.filterLabel.children.layer.effect.url:QUrl"
+    ],
+    "filterLabel.layer.effect.url": [
+      "QQuickFileDialogImplAttached.filterLabel.layer.effect.url:QUrl"
+    ],
+    "filterLabel.parent.layer.effect.url": [
+      "QQuickFileDialogImplAttached.filterLabel.parent.layer.effect.url:QUrl"
+    ],
+    "filterLabel.visibleChildren.layer.effect.url": [
+      "QQuickFileDialogImplAttached.filterLabel.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "first.handle.layer.effect.url": [
+      "QQuickRangeSlider.first.handle.layer.effect.url:QUrl"
+    ],
+    "flickable.background.layer.effect.url": [
+      "QQuickTextAreaAttached.flickable.background.layer.effect.url:QUrl"
+    ],
+    "flickable.baseUrl": [
+      "QQuickTextAreaAttached.flickable.baseUrl:QUrl"
+    ],
+    "flickable.children.layer.effect.url": [
+      "QQuickTextAreaAttached.flickable.children.layer.effect.url:QUrl"
+    ],
+    "flickable.cursorDelegate.url": [
+      "QQuickTextAreaAttached.flickable.cursorDelegate.url:QUrl"
+    ],
+    "flickable.cursorSelection.document.source": [
+      "QQuickTextAreaAttached.flickable.cursorSelection.document.source:QUrl"
+    ],
+    "flickable.layer.effect.url": [
+      "QQuickTextAreaAttached.flickable.layer.effect.url:QUrl"
+    ],
+    "flickable.parent.layer.effect.url": [
+      "QQuickTextAreaAttached.flickable.parent.layer.effect.url:QUrl"
+    ],
+    "flickable.textDocument.source": [
+      "QQuickTextAreaAttached.flickable.textDocument.source:QUrl"
+    ],
+    "flickable.visibleChildren.layer.effect.url": [
+      "QQuickTextAreaAttached.flickable.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "flickableChildren.layer.effect.url": [
+      "QQuickFlickable.flickableChildren.layer.effect.url:QUrl"
+    ],
+    "folderDialogListView.children.layer.effect.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.children.layer.effect.url:QUrl"
+    ],
+    "folderDialogListView.contentItem.layer.effect.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.contentItem.layer.effect.url:QUrl"
+    ],
+    "folderDialogListView.currentItem.layer.effect.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.currentItem.layer.effect.url:QUrl"
+    ],
+    "folderDialogListView.delegate.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.delegate.url:QUrl"
+    ],
+    "folderDialogListView.flickableChildren.layer.effect.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.flickableChildren.layer.effect.url:QUrl"
+    ],
+    "folderDialogListView.footer.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.footer.url:QUrl"
+    ],
+    "folderDialogListView.footerItem.layer.effect.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.footerItem.layer.effect.url:QUrl"
+    ],
+    "folderDialogListView.header.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.header.url:QUrl"
+    ],
+    "folderDialogListView.headerItem.layer.effect.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.headerItem.layer.effect.url:QUrl"
+    ],
+    "folderDialogListView.highlight.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.highlight.url:QUrl"
+    ],
+    "folderDialogListView.highlightItem.layer.effect.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.highlightItem.layer.effect.url:QUrl"
+    ],
+    "folderDialogListView.layer.effect.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.layer.effect.url:QUrl"
+    ],
+    "folderDialogListView.parent.layer.effect.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.parent.layer.effect.url:QUrl"
+    ],
+    "folderDialogListView.section.delegate.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.section.delegate.url:QUrl"
+    ],
+    "folderDialogListView.visibleChildren.layer.effect.url": [
+      "QQuickFolderDialogImplAttached.folderDialogListView.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "footer.layer.effect.url": [
+      "QQuickApplicationWindow.footer.layer.effect.url:QUrl",
+      "QQuickApplicationWindowAttached.footer.layer.effect.url:QUrl",
+      "QQuickDialog.footer.layer.effect.url:QUrl",
+      "QQuickPage.footer.layer.effect.url:QUrl"
+    ],
+    "footer.url": [
+      "QQuickItemView.footer.url:QUrl"
+    ],
+    "footerItem.layer.effect.url": [
+      "QQuickItemView.footerItem.layer.effect.url:QUrl"
+    ],
+    "forwardTo.layer.effect.url": [
+      "QQuickKeysAttached.forwardTo.layer.effect.url:QUrl"
+    ],
+    "front.layer.effect.url": [
+      "QQuickFlipable.front.layer.effect.url:QUrl"
+    ],
+    "generatedItem.layer.effect.url": [
+      "QQuickVectorImage.generatedItem.layer.effect.url:QUrl"
+    ],
+    "group.actions.icon.source": [
+      "QQuickActionGroupAttached.group.actions.icon.source:QUrl"
+    ],
+    "group.buttons.action.icon.source": [
+      "QQuickButtonGroupAttached.group.buttons.action.icon.source:QUrl"
+    ],
+    "group.buttons.icon.source": [
+      "QQuickButtonGroupAttached.group.buttons.icon.source:QUrl"
+    ],
+    "group.buttons.layer.effect.url": [
+      "QQuickButtonGroupAttached.group.buttons.layer.effect.url:QUrl"
+    ],
+    "group.checkedAction.icon.source": [
+      "QQuickActionGroupAttached.group.checkedAction.icon.source:QUrl"
+    ],
+    "group.checkedButton.action.icon.source": [
+      "QQuickButtonGroupAttached.group.checkedButton.action.icon.source:QUrl"
+    ],
+    "group.checkedButton.icon.source": [
+      "QQuickButtonGroupAttached.group.checkedButton.icon.source:QUrl"
+    ],
+    "group.checkedButton.layer.effect.url": [
+      "QQuickButtonGroupAttached.group.checkedButton.layer.effect.url:QUrl"
+    ],
+    "handle.layer.effect.url": [
+      "QQuickAbstractColorPicker.handle.layer.effect.url:QUrl",
+      "QQuickDial.handle.layer.effect.url:QUrl",
+      "QQuickRangeSliderNode.handle.layer.effect.url:QUrl",
+      "QQuickSlider.handle.layer.effect.url:QUrl"
+    ],
+    "handle.url": [
+      "QQuickSplitView.handle.url:QUrl"
+    ],
+    "handler.url": [
+      "SocketServer.handler.url:QUrl"
+    ],
+    "header.layer.effect.url": [
+      "QQuickApplicationWindow.header.layer.effect.url:QUrl",
+      "QQuickApplicationWindowAttached.header.layer.effect.url:QUrl",
+      "QQuickDialog.header.layer.effect.url:QUrl",
+      "QQuickPage.header.layer.effect.url:QUrl"
+    ],
+    "header.url": [
+      "QQuickItemView.header.url:QUrl"
+    ],
+    "headerItem.layer.effect.url": [
+      "QQuickItemView.headerItem.layer.effect.url:QUrl"
+    ],
+    "headerView.children.layer.effect.url": [
+      "QQuickHeaderViewDelegate.headerView.children.layer.effect.url:QUrl"
+    ],
+    "headerView.contentItem.layer.effect.url": [
+      "QQuickHeaderViewDelegate.headerView.contentItem.layer.effect.url:QUrl"
+    ],
+    "headerView.delegate.url": [
+      "QQuickHeaderViewDelegate.headerView.delegate.url:QUrl"
+    ],
+    "headerView.flickableChildren.layer.effect.url": [
+      "QQuickHeaderViewDelegate.headerView.flickableChildren.layer.effect.url:QUrl"
+    ],
+    "headerView.layer.effect.url": [
+      "QQuickHeaderViewDelegate.headerView.layer.effect.url:QUrl"
+    ],
+    "headerView.parent.layer.effect.url": [
+      "QQuickHeaderViewDelegate.headerView.parent.layer.effect.url:QUrl"
+    ],
+    "headerView.syncView.delegate.url": [
+      "QQuickHeaderViewDelegate.headerView.syncView.delegate.url:QUrl"
+    ],
+    "headerView.syncView.layer.effect.url": [
+      "QQuickHeaderViewDelegate.headerView.syncView.layer.effect.url:QUrl"
+    ],
+    "headerView.visibleChildren.layer.effect.url": [
+      "QQuickHeaderViewDelegate.headerView.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "highlight.url": [
+      "QQuickItemView.highlight.url:QUrl",
+      "QQuickPathView.highlight.url:QUrl"
+    ],
+    "highlightItem.layer.effect.url": [
+      "QQuickItemView.highlightItem.layer.effect.url:QUrl",
+      "QQuickPathView.highlightItem.layer.effect.url:QUrl"
+    ],
+    "horizontal.background.layer.effect.url": [
+      "QQuickScrollBarAttached.horizontal.background.layer.effect.url:QUrl",
+      "QQuickScrollIndicatorAttached.horizontal.background.layer.effect.url:QUrl"
+    ],
+    "horizontal.children.layer.effect.url": [
+      "QQuickScrollBarAttached.horizontal.children.layer.effect.url:QUrl",
+      "QQuickScrollIndicatorAttached.horizontal.children.layer.effect.url:QUrl"
+    ],
+    "horizontal.contentItem.layer.effect.url": [
+      "QQuickScrollBarAttached.horizontal.contentItem.layer.effect.url:QUrl",
+      "QQuickScrollIndicatorAttached.horizontal.contentItem.layer.effect.url:QUrl"
+    ],
+    "horizontal.layer.effect.url": [
+      "QQuickScrollBarAttached.horizontal.layer.effect.url:QUrl",
+      "QQuickScrollIndicatorAttached.horizontal.layer.effect.url:QUrl"
+    ],
+    "horizontal.parent.layer.effect.url": [
+      "QQuickScrollBarAttached.horizontal.parent.layer.effect.url:QUrl",
+      "QQuickScrollIndicatorAttached.horizontal.parent.layer.effect.url:QUrl"
+    ],
+    "horizontal.visibleChildren.layer.effect.url": [
+      "QQuickScrollBarAttached.horizontal.visibleChildren.layer.effect.url:QUrl",
+      "QQuickScrollIndicatorAttached.horizontal.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "icon.source": [
+      "QQuickAbstractButton.icon.source:QUrl",
+      "QQuickAction.icon.source:QUrl",
+      "QQuickIconLabel.icon.source:QUrl",
+      "QQuickMenu.icon.source:QUrl"
+    ],
+    "indicator.layer.effect.url": [
+      "QQuickAbstractButton.indicator.layer.effect.url:QUrl",
+      "QQuickComboBox.indicator.layer.effect.url:QUrl",
+      "QQuickIndicatorButton.indicator.layer.effect.url:QUrl"
+    ],
+    "item.layer.effect.url": [
+      "PendingRegion.item.layer.effect.url:QUrl",
+      "PopupAnchor.item.layer.effect.url:QUrl",
+      "QQuickViewTransitionAttached.item.layer.effect.url:QUrl"
+    ],
+    "keyframeGroups.keyframeSource": [
+      "QQuickTimeline.keyframeGroups.keyframeSource:QUrl"
+    ],
+    "label.layer.effect.url": [
+      "QQuickGroupBox.label.layer.effect.url:QUrl"
+    ],
+    "labelFor.layer.effect.url": [
+      "QQuickAccessibleAttached.labelFor.layer.effect.url:QUrl"
+    ],
+    "labelledBy.layer.effect.url": [
+      "QQuickAccessibleAttached.labelledBy.layer.effect.url:QUrl"
+    ],
+    "layer.effect.url": [
+      "QQuickItem.layer.effect.url:QUrl"
+    ],
+    "layout.children.layer.effect.url": [
+      "QQuickStackLayoutAttached.layout.children.layer.effect.url:QUrl"
+    ],
+    "layout.layer.effect.url": [
+      "QQuickStackLayoutAttached.layout.layer.effect.url:QUrl"
+    ],
+    "layout.parent.layer.effect.url": [
+      "QQuickStackLayoutAttached.layout.parent.layer.effect.url:QUrl"
+    ],
+    "layout.visibleChildren.layer.effect.url": [
+      "QQuickStackLayoutAttached.layout.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "left.layer.effect.url": [
+      "QQuickKeyNavigationAttached.left.layer.effect.url:QUrl"
+    ],
+    "left.url": [
+      "QQuickSwipe.left.url:QUrl"
+    ],
+    "leftItem.layer.effect.url": [
+      "QQuickSwipe.leftItem.layer.effect.url:QUrl"
+    ],
+    "mask.item.layer.effect.url": [
+      "ProxyWindowBase.mask.item.layer.effect.url:QUrl",
+      "WindowInterface.mask.item.layer.effect.url:QUrl"
+    ],
+    "maskSource.layer.effect.url": [
+      "QQuickMultiEffect.maskSource.layer.effect.url:QUrl"
+    ],
+    "material.layer.effect.url": [
+      "QQuickRectangularShadow.material.layer.effect.url:QUrl"
+    ],
+    "menu.background.layer.effect.url": [
+      "QQuickContextMenu.menu.background.layer.effect.url:QUrl",
+      "QQuickMenuBarItem.menu.background.layer.effect.url:QUrl",
+      "QQuickMenuItem.menu.background.layer.effect.url:QUrl"
+    ],
+    "menu.contentChildren.layer.effect.url": [
+      "QQuickContextMenu.menu.contentChildren.layer.effect.url:QUrl",
+      "QQuickMenuBarItem.menu.contentChildren.layer.effect.url:QUrl",
+      "QQuickMenuItem.menu.contentChildren.layer.effect.url:QUrl"
+    ],
+    "menu.contentItem.layer.effect.url": [
+      "QQuickContextMenu.menu.contentItem.layer.effect.url:QUrl",
+      "QQuickMenuBarItem.menu.contentItem.layer.effect.url:QUrl",
+      "QQuickMenuItem.menu.contentItem.layer.effect.url:QUrl"
+    ],
+    "menu.delegate.url": [
+      "QQuickContextMenu.menu.delegate.url:QUrl",
+      "QQuickMenuBarItem.menu.delegate.url:QUrl",
+      "QQuickMenuItem.menu.delegate.url:QUrl"
+    ],
+    "menu.icon.source": [
+      "QQuickContextMenu.menu.icon.source:QUrl",
+      "QQuickMenuBarItem.menu.icon.source:QUrl",
+      "QQuickMenuItem.menu.icon.source:QUrl"
+    ],
+    "menu.parent.layer.effect.url": [
+      "QQuickContextMenu.menu.parent.layer.effect.url:QUrl",
+      "QQuickMenuBarItem.menu.parent.layer.effect.url:QUrl",
+      "QQuickMenuItem.menu.parent.layer.effect.url:QUrl"
+    ],
+    "menuBar.background.layer.effect.url": [
+      "QQuickMenuBarItem.menuBar.background.layer.effect.url:QUrl"
+    ],
+    "menuBar.children.layer.effect.url": [
+      "QQuickMenuBarItem.menuBar.children.layer.effect.url:QUrl"
+    ],
+    "menuBar.contentChildren.layer.effect.url": [
+      "QQuickMenuBarItem.menuBar.contentChildren.layer.effect.url:QUrl"
+    ],
+    "menuBar.contentItem.layer.effect.url": [
+      "QQuickMenuBarItem.menuBar.contentItem.layer.effect.url:QUrl"
+    ],
+    "menuBar.currentItem.layer.effect.url": [
+      "QQuickMenuBarItem.menuBar.currentItem.layer.effect.url:QUrl"
+    ],
+    "menuBar.delegate.url": [
+      "QQuickMenuBarItem.menuBar.delegate.url:QUrl"
+    ],
+    "menuBar.layer.effect.url": [
+      "QQuickApplicationWindow.menuBar.layer.effect.url:QUrl",
+      "QQuickApplicationWindowAttached.menuBar.layer.effect.url:QUrl",
+      "QQuickMenuBarItem.menuBar.layer.effect.url:QUrl"
+    ],
+    "menuBar.menus.delegate.url": [
+      "QQuickMenuBarItem.menuBar.menus.delegate.url:QUrl"
+    ],
+    "menuBar.menus.icon.source": [
+      "QQuickMenuBarItem.menuBar.menus.icon.source:QUrl"
+    ],
+    "menuBar.parent.layer.effect.url": [
+      "QQuickMenuBarItem.menuBar.parent.layer.effect.url:QUrl"
+    ],
+    "menuBar.visibleChildren.layer.effect.url": [
+      "QQuickMenuBarItem.menuBar.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "menuItem.action.icon.source": [
+      "QQuickMenuItemIconLabel.menuItem.action.icon.source:QUrl"
+    ],
+    "menuItem.arrow.layer.effect.url": [
+      "QQuickMenuItemIconLabel.menuItem.arrow.layer.effect.url:QUrl"
+    ],
+    "menuItem.background.layer.effect.url": [
+      "QQuickMenuItemIconLabel.menuItem.background.layer.effect.url:QUrl"
+    ],
+    "menuItem.children.layer.effect.url": [
+      "QQuickMenuItemIconLabel.menuItem.children.layer.effect.url:QUrl"
+    ],
+    "menuItem.contentItem.layer.effect.url": [
+      "QQuickMenuItemIconLabel.menuItem.contentItem.layer.effect.url:QUrl"
+    ],
+    "menuItem.icon.source": [
+      "QQuickMenuItemIconLabel.menuItem.icon.source:QUrl"
+    ],
+    "menuItem.indicator.layer.effect.url": [
+      "QQuickMenuItemIconLabel.menuItem.indicator.layer.effect.url:QUrl"
+    ],
+    "menuItem.layer.effect.url": [
+      "QQuickMenuItemIconLabel.menuItem.layer.effect.url:QUrl"
+    ],
+    "menuItem.menu.delegate.url": [
+      "QQuickMenuItemIconLabel.menuItem.menu.delegate.url:QUrl"
+    ],
+    "menuItem.menu.icon.source": [
+      "QQuickMenuItemIconLabel.menuItem.menu.icon.source:QUrl"
+    ],
+    "menuItem.parent.layer.effect.url": [
+      "QQuickMenuItemIconLabel.menuItem.parent.layer.effect.url:QUrl"
+    ],
+    "menuItem.subMenu.delegate.url": [
+      "QQuickMenuItemIconLabel.menuItem.subMenu.delegate.url:QUrl"
+    ],
+    "menuItem.subMenu.icon.source": [
+      "QQuickMenuItemIconLabel.menuItem.subMenu.icon.source:QUrl"
+    ],
+    "menuItem.visibleChildren.layer.effect.url": [
+      "QQuickMenuItemIconLabel.menuItem.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "menus.background.layer.effect.url": [
+      "QQuickMenuBar.menus.background.layer.effect.url:QUrl"
+    ],
+    "menus.contentChildren.layer.effect.url": [
+      "QQuickMenuBar.menus.contentChildren.layer.effect.url:QUrl"
+    ],
+    "menus.contentItem.layer.effect.url": [
+      "QQuickMenuBar.menus.contentItem.layer.effect.url:QUrl"
+    ],
+    "menus.delegate.url": [
+      "QQuickMenuBar.menus.delegate.url:QUrl"
+    ],
+    "menus.icon.source": [
+      "QQuickMenuBar.menus.icon.source:QUrl"
+    ],
+    "menus.parent.layer.effect.url": [
+      "QQuickMenuBar.menus.parent.layer.effect.url:QUrl"
+    ],
+    "modal.url": [
+      "QQuickOverlay.modal.url:QUrl",
+      "QQuickOverlayAttached.modal.url:QUrl"
+    ],
+    "model.delegate.url": [
+      "QQmlDelegateModelAttached.model.delegate.url:QUrl"
+    ],
+    "modeless.url": [
+      "QQuickOverlay.modeless.url:QUrl",
+      "QQuickOverlayAttached.modeless.url:QUrl"
+    ],
+    "nameFiltersComboBox.background.layer.effect.url": [
+      "QQuickFileDialogImplAttached.nameFiltersComboBox.background.layer.effect.url:QUrl"
+    ],
+    "nameFiltersComboBox.children.layer.effect.url": [
+      "QQuickFileDialogImplAttached.nameFiltersComboBox.children.layer.effect.url:QUrl"
+    ],
+    "nameFiltersComboBox.contentItem.layer.effect.url": [
+      "QQuickFileDialogImplAttached.nameFiltersComboBox.contentItem.layer.effect.url:QUrl"
+    ],
+    "nameFiltersComboBox.delegate.url": [
+      "QQuickFileDialogImplAttached.nameFiltersComboBox.delegate.url:QUrl"
+    ],
+    "nameFiltersComboBox.indicator.layer.effect.url": [
+      "QQuickFileDialogImplAttached.nameFiltersComboBox.indicator.layer.effect.url:QUrl"
+    ],
+    "nameFiltersComboBox.layer.effect.url": [
+      "QQuickFileDialogImplAttached.nameFiltersComboBox.layer.effect.url:QUrl"
+    ],
+    "nameFiltersComboBox.parent.layer.effect.url": [
+      "QQuickFileDialogImplAttached.nameFiltersComboBox.parent.layer.effect.url:QUrl"
+    ],
+    "nameFiltersComboBox.visibleChildren.layer.effect.url": [
+      "QQuickFileDialogImplAttached.nameFiltersComboBox.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "newParent.layer.effect.url": [
+      "QQuickParentAnimation.newParent.layer.effect.url:QUrl"
+    ],
+    "overlay.children.layer.effect.url": [
+      "QQuickOverlayAttached.overlay.children.layer.effect.url:QUrl"
+    ],
+    "overlay.layer.effect.url": [
+      "QQuickOverlayAttached.overlay.layer.effect.url:QUrl"
+    ],
+    "overlay.modal.url": [
+      "QQuickOverlayAttached.overlay.modal.url:QUrl"
+    ],
+    "overlay.modeless.url": [
+      "QQuickOverlayAttached.overlay.modeless.url:QUrl"
+    ],
+    "overlay.parent.layer.effect.url": [
+      "QQuickOverlayAttached.overlay.parent.layer.effect.url:QUrl"
+    ],
+    "overlay.visibleChildren.layer.effect.url": [
+      "QQuickOverlayAttached.overlay.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "overwriteConfirmationDialog.background.layer.effect.url": [
+      "QQuickFileDialogImplAttached.overwriteConfirmationDialog.background.layer.effect.url:QUrl"
+    ],
+    "overwriteConfirmationDialog.contentChildren.layer.effect.url": [
+      "QQuickFileDialogImplAttached.overwriteConfirmationDialog.contentChildren.layer.effect.url:QUrl"
+    ],
+    "overwriteConfirmationDialog.contentItem.layer.effect.url": [
+      "QQuickFileDialogImplAttached.overwriteConfirmationDialog.contentItem.layer.effect.url:QUrl"
+    ],
+    "overwriteConfirmationDialog.footer.layer.effect.url": [
+      "QQuickFileDialogImplAttached.overwriteConfirmationDialog.footer.layer.effect.url:QUrl"
+    ],
+    "overwriteConfirmationDialog.header.layer.effect.url": [
+      "QQuickFileDialogImplAttached.overwriteConfirmationDialog.header.layer.effect.url:QUrl"
+    ],
+    "overwriteConfirmationDialog.parent.layer.effect.url": [
+      "QQuickFileDialogImplAttached.overwriteConfirmationDialog.parent.layer.effect.url:QUrl"
+    ],
+    "parent.layer.effect.url": [
+      "QQuickItem.parent.layer.effect.url:QUrl",
+      "QQuickParentChange.parent.layer.effect.url:QUrl",
+      "QQuickPointerHandler.parent.layer.effect.url:QUrl",
+      "QQuickPopup.parent.layer.effect.url:QUrl"
+    ],
+    "particle.children.layer.effect.url": [
+      "QQuickItemParticleAttached.particle.children.layer.effect.url:QUrl"
+    ],
+    "particle.delegate.url": [
+      "QQuickItemParticleAttached.particle.delegate.url:QUrl"
+    ],
+    "particle.layer.effect.url": [
+      "QQuickItemParticleAttached.particle.layer.effect.url:QUrl"
+    ],
+    "particle.parent.layer.effect.url": [
+      "QQuickItemParticleAttached.particle.parent.layer.effect.url:QUrl"
+    ],
+    "particle.system.layer.effect.url": [
+      "QQuickItemParticleAttached.particle.system.layer.effect.url:QUrl"
+    ],
+    "particle.visibleChildren.layer.effect.url": [
+      "QQuickItemParticleAttached.particle.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "pinch.target.layer.effect.url": [
+      "QQuickPinchArea.pinch.target.layer.effect.url:QUrl"
+    ],
+    "popup.background.layer.effect.url": [
+      "QQuickComboBox.popup.background.layer.effect.url:QUrl",
+      "QQuickSearchField.popup.background.layer.effect.url:QUrl"
+    ],
+    "popup.contentChildren.layer.effect.url": [
+      "QQuickComboBox.popup.contentChildren.layer.effect.url:QUrl",
+      "QQuickSearchField.popup.contentChildren.layer.effect.url:QUrl"
+    ],
+    "popup.contentItem.layer.effect.url": [
+      "QQuickComboBox.popup.contentItem.layer.effect.url:QUrl",
+      "QQuickSearchField.popup.contentItem.layer.effect.url:QUrl"
+    ],
+    "popup.parent.layer.effect.url": [
+      "QQuickComboBox.popup.parent.layer.effect.url:QUrl",
+      "QQuickSearchField.popup.parent.layer.effect.url:QUrl"
+    ],
+    "proxies.children.layer.effect.url": [
+      "QQuickLayoutItemProxyAttachedData.proxies.children.layer.effect.url:QUrl"
+    ],
+    "proxies.layer.effect.url": [
+      "QQuickLayoutItemProxyAttachedData.proxies.layer.effect.url:QUrl"
+    ],
+    "proxies.parent.layer.effect.url": [
+      "QQuickLayoutItemProxyAttachedData.proxies.parent.layer.effect.url:QUrl"
+    ],
+    "proxies.target.layer.effect.url": [
+      "QQuickLayoutItemProxyAttachedData.proxies.target.layer.effect.url:QUrl"
+    ],
+    "proxies.visibleChildren.layer.effect.url": [
+      "QQuickLayoutItemProxyAttachedData.proxies.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "recorder.actualLocation": [
+      "QMediaCaptureSession.recorder.actualLocation:QUrl"
+    ],
+    "recorder.outputLocation": [
+      "QMediaCaptureSession.recorder.outputLocation:QUrl"
+    ],
+    "regions.item.layer.effect.url": [
+      "PendingRegion.regions.item.layer.effect.url:QUrl"
+    ],
+    "right.layer.effect.url": [
+      "QQuickKeyNavigationAttached.right.layer.effect.url:QUrl"
+    ],
+    "right.url": [
+      "QQuickSwipe.right.url:QUrl"
+    ],
+    "rightItem.layer.effect.url": [
+      "QQuickSwipe.rightItem.layer.effect.url:QUrl"
+    ],
+    "sampleEdit.baseUrl": [
+      "QQuickFontDialogImplAttached.sampleEdit.baseUrl:QUrl"
+    ],
+    "sampleEdit.children.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sampleEdit.children.layer.effect.url:QUrl"
+    ],
+    "sampleEdit.cursorDelegate.url": [
+      "QQuickFontDialogImplAttached.sampleEdit.cursorDelegate.url:QUrl"
+    ],
+    "sampleEdit.cursorSelection.document.source": [
+      "QQuickFontDialogImplAttached.sampleEdit.cursorSelection.document.source:QUrl"
+    ],
+    "sampleEdit.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sampleEdit.layer.effect.url:QUrl"
+    ],
+    "sampleEdit.parent.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sampleEdit.parent.layer.effect.url:QUrl"
+    ],
+    "sampleEdit.textDocument.source": [
+      "QQuickFontDialogImplAttached.sampleEdit.textDocument.source:QUrl"
+    ],
+    "sampleEdit.visibleChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sampleEdit.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "searchIndicator.indicator.layer.effect.url": [
+      "QQuickSearchField.searchIndicator.indicator.layer.effect.url:QUrl"
+    ],
+    "second.handle.layer.effect.url": [
+      "QQuickRangeSlider.second.handle.layer.effect.url:QUrl"
+    ],
+    "section.delegate.url": [
+      "QQuickListView.section.delegate.url:QUrl"
+    ],
+    "separatorDelegate.url": [
+      "QQuickFolderBreadcrumbBar.separatorDelegate.url:QUrl",
+      "QQuickSideBar.separatorDelegate.url:QUrl"
+    ],
+    "sideBar.addFavoriteDelegate.url": [
+      "QQuickFileDialogImplAttached.sideBar.addFavoriteDelegate.url:QUrl"
+    ],
+    "sideBar.background.layer.effect.url": [
+      "QQuickFileDialogImplAttached.sideBar.background.layer.effect.url:QUrl"
+    ],
+    "sideBar.buttonDelegate.url": [
+      "QQuickFileDialogImplAttached.sideBar.buttonDelegate.url:QUrl"
+    ],
+    "sideBar.children.layer.effect.url": [
+      "QQuickFileDialogImplAttached.sideBar.children.layer.effect.url:QUrl"
+    ],
+    "sideBar.contentChildren.layer.effect.url": [
+      "QQuickFileDialogImplAttached.sideBar.contentChildren.layer.effect.url:QUrl"
+    ],
+    "sideBar.contentItem.layer.effect.url": [
+      "QQuickFileDialogImplAttached.sideBar.contentItem.layer.effect.url:QUrl"
+    ],
+    "sideBar.currentItem.layer.effect.url": [
+      "QQuickFileDialogImplAttached.sideBar.currentItem.layer.effect.url:QUrl"
+    ],
+    "sideBar.favoritePaths": [
+      "QQuickFileDialogImplAttached.sideBar.favoritePaths:QUrl"
+    ],
+    "sideBar.layer.effect.url": [
+      "QQuickFileDialogImplAttached.sideBar.layer.effect.url:QUrl"
+    ],
+    "sideBar.parent.layer.effect.url": [
+      "QQuickFileDialogImplAttached.sideBar.parent.layer.effect.url:QUrl"
+    ],
+    "sideBar.separatorDelegate.url": [
+      "QQuickFileDialogImplAttached.sideBar.separatorDelegate.url:QUrl"
+    ],
+    "sideBar.visibleChildren.layer.effect.url": [
+      "QQuickFileDialogImplAttached.sideBar.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "sizeEdit.background.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeEdit.background.layer.effect.url:QUrl"
+    ],
+    "sizeEdit.children.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeEdit.children.layer.effect.url:QUrl"
+    ],
+    "sizeEdit.cursorDelegate.url": [
+      "QQuickFontDialogImplAttached.sizeEdit.cursorDelegate.url:QUrl"
+    ],
+    "sizeEdit.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeEdit.layer.effect.url:QUrl"
+    ],
+    "sizeEdit.parent.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeEdit.parent.layer.effect.url:QUrl"
+    ],
+    "sizeEdit.visibleChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeEdit.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "sizeListView.children.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeListView.children.layer.effect.url:QUrl"
+    ],
+    "sizeListView.contentItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeListView.contentItem.layer.effect.url:QUrl"
+    ],
+    "sizeListView.currentItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeListView.currentItem.layer.effect.url:QUrl"
+    ],
+    "sizeListView.delegate.url": [
+      "QQuickFontDialogImplAttached.sizeListView.delegate.url:QUrl"
+    ],
+    "sizeListView.flickableChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeListView.flickableChildren.layer.effect.url:QUrl"
+    ],
+    "sizeListView.footer.url": [
+      "QQuickFontDialogImplAttached.sizeListView.footer.url:QUrl"
+    ],
+    "sizeListView.footerItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeListView.footerItem.layer.effect.url:QUrl"
+    ],
+    "sizeListView.header.url": [
+      "QQuickFontDialogImplAttached.sizeListView.header.url:QUrl"
+    ],
+    "sizeListView.headerItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeListView.headerItem.layer.effect.url:QUrl"
+    ],
+    "sizeListView.highlight.url": [
+      "QQuickFontDialogImplAttached.sizeListView.highlight.url:QUrl"
+    ],
+    "sizeListView.highlightItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeListView.highlightItem.layer.effect.url:QUrl"
+    ],
+    "sizeListView.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeListView.layer.effect.url:QUrl"
+    ],
+    "sizeListView.parent.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeListView.parent.layer.effect.url:QUrl"
+    ],
+    "sizeListView.section.delegate.url": [
+      "QQuickFontDialogImplAttached.sizeListView.section.delegate.url:QUrl"
+    ],
+    "sizeListView.visibleChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.sizeListView.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "source.layer.effect.url": [
+      "QQuickMultiEffect.source.layer.effect.url:QUrl"
+    ],
+    "sourceComponent.url": [
+      "BoundComponent.sourceComponent.url:QUrl",
+      "QQuickLoader.sourceComponent.url:QUrl"
+    ],
+    "sourceItem.layer.effect.url": [
+      "QQuickShaderEffectSource.sourceItem.layer.effect.url:QUrl"
+    ],
+    "sprites.source": [
+      "QQuickImageParticle.sprites.source:QUrl",
+      "QQuickSpriteSequence.sprites.source:QUrl"
+    ],
+    "strikeoutCheckBox.action.icon.source": [
+      "QQuickFontDialogImplAttached.strikeoutCheckBox.action.icon.source:QUrl"
+    ],
+    "strikeoutCheckBox.background.layer.effect.url": [
+      "QQuickFontDialogImplAttached.strikeoutCheckBox.background.layer.effect.url:QUrl"
+    ],
+    "strikeoutCheckBox.children.layer.effect.url": [
+      "QQuickFontDialogImplAttached.strikeoutCheckBox.children.layer.effect.url:QUrl"
+    ],
+    "strikeoutCheckBox.contentItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.strikeoutCheckBox.contentItem.layer.effect.url:QUrl"
+    ],
+    "strikeoutCheckBox.icon.source": [
+      "QQuickFontDialogImplAttached.strikeoutCheckBox.icon.source:QUrl"
+    ],
+    "strikeoutCheckBox.indicator.layer.effect.url": [
+      "QQuickFontDialogImplAttached.strikeoutCheckBox.indicator.layer.effect.url:QUrl"
+    ],
+    "strikeoutCheckBox.layer.effect.url": [
+      "QQuickFontDialogImplAttached.strikeoutCheckBox.layer.effect.url:QUrl"
+    ],
+    "strikeoutCheckBox.parent.layer.effect.url": [
+      "QQuickFontDialogImplAttached.strikeoutCheckBox.parent.layer.effect.url:QUrl"
+    ],
+    "strikeoutCheckBox.visibleChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.strikeoutCheckBox.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "styleEdit.background.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleEdit.background.layer.effect.url:QUrl"
+    ],
+    "styleEdit.children.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleEdit.children.layer.effect.url:QUrl"
+    ],
+    "styleEdit.cursorDelegate.url": [
+      "QQuickFontDialogImplAttached.styleEdit.cursorDelegate.url:QUrl"
+    ],
+    "styleEdit.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleEdit.layer.effect.url:QUrl"
+    ],
+    "styleEdit.parent.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleEdit.parent.layer.effect.url:QUrl"
+    ],
+    "styleEdit.visibleChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleEdit.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "styleListView.children.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleListView.children.layer.effect.url:QUrl"
+    ],
+    "styleListView.contentItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleListView.contentItem.layer.effect.url:QUrl"
+    ],
+    "styleListView.currentItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleListView.currentItem.layer.effect.url:QUrl"
+    ],
+    "styleListView.delegate.url": [
+      "QQuickFontDialogImplAttached.styleListView.delegate.url:QUrl"
+    ],
+    "styleListView.flickableChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleListView.flickableChildren.layer.effect.url:QUrl"
+    ],
+    "styleListView.footer.url": [
+      "QQuickFontDialogImplAttached.styleListView.footer.url:QUrl"
+    ],
+    "styleListView.footerItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleListView.footerItem.layer.effect.url:QUrl"
+    ],
+    "styleListView.header.url": [
+      "QQuickFontDialogImplAttached.styleListView.header.url:QUrl"
+    ],
+    "styleListView.headerItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleListView.headerItem.layer.effect.url:QUrl"
+    ],
+    "styleListView.highlight.url": [
+      "QQuickFontDialogImplAttached.styleListView.highlight.url:QUrl"
+    ],
+    "styleListView.highlightItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleListView.highlightItem.layer.effect.url:QUrl"
+    ],
+    "styleListView.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleListView.layer.effect.url:QUrl"
+    ],
+    "styleListView.parent.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleListView.parent.layer.effect.url:QUrl"
+    ],
+    "styleListView.section.delegate.url": [
+      "QQuickFontDialogImplAttached.styleListView.section.delegate.url:QUrl"
+    ],
+    "styleListView.visibleChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.styleListView.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "subMenu.background.layer.effect.url": [
+      "QQuickMenuItem.subMenu.background.layer.effect.url:QUrl"
+    ],
+    "subMenu.contentChildren.layer.effect.url": [
+      "QQuickMenuItem.subMenu.contentChildren.layer.effect.url:QUrl"
+    ],
+    "subMenu.contentItem.layer.effect.url": [
+      "QQuickMenuItem.subMenu.contentItem.layer.effect.url:QUrl"
+    ],
+    "subMenu.delegate.url": [
+      "QQuickMenuItem.subMenu.delegate.url:QUrl"
+    ],
+    "subMenu.icon.source": [
+      "QQuickMenuItem.subMenu.icon.source:QUrl"
+    ],
+    "subMenu.parent.layer.effect.url": [
+      "QQuickMenuItem.subMenu.parent.layer.effect.url:QUrl"
+    ],
+    "surface.url": [
+      "WlSessionLock.surface.url:QUrl"
+    ],
+    "swipe.behind.url": [
+      "QQuickSwipeDelegate.swipe.behind.url:QUrl"
+    ],
+    "swipe.behindItem.layer.effect.url": [
+      "QQuickSwipeDelegate.swipe.behindItem.layer.effect.url:QUrl"
+    ],
+    "swipe.left.url": [
+      "QQuickSwipeDelegate.swipe.left.url:QUrl"
+    ],
+    "swipe.leftItem.layer.effect.url": [
+      "QQuickSwipeDelegate.swipe.leftItem.layer.effect.url:QUrl"
+    ],
+    "swipe.right.url": [
+      "QQuickSwipeDelegate.swipe.right.url:QUrl"
+    ],
+    "swipe.rightItem.layer.effect.url": [
+      "QQuickSwipeDelegate.swipe.rightItem.layer.effect.url:QUrl"
+    ],
+    "syncView.children.layer.effect.url": [
+      "QQuickTableView.syncView.children.layer.effect.url:QUrl"
+    ],
+    "syncView.contentItem.layer.effect.url": [
+      "QQuickTableView.syncView.contentItem.layer.effect.url:QUrl"
+    ],
+    "syncView.delegate.url": [
+      "QQuickTableView.syncView.delegate.url:QUrl"
+    ],
+    "syncView.flickableChildren.layer.effect.url": [
+      "QQuickTableView.syncView.flickableChildren.layer.effect.url:QUrl"
+    ],
+    "syncView.layer.effect.url": [
+      "QQuickTableView.syncView.layer.effect.url:QUrl"
+    ],
+    "syncView.parent.layer.effect.url": [
+      "QQuickTableView.syncView.parent.layer.effect.url:QUrl"
+    ],
+    "syncView.visibleChildren.layer.effect.url": [
+      "QQuickTableView.syncView.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "system.children.layer.effect.url": [
+      "QQuickParticleAffector.system.children.layer.effect.url:QUrl",
+      "QQuickParticleEmitter.system.children.layer.effect.url:QUrl",
+      "QQuickParticleGroup.system.children.layer.effect.url:QUrl",
+      "QQuickParticlePainter.system.children.layer.effect.url:QUrl"
+    ],
+    "system.layer.effect.url": [
+      "QQuickParticleAffector.system.layer.effect.url:QUrl",
+      "QQuickParticleEmitter.system.layer.effect.url:QUrl",
+      "QQuickParticleGroup.system.layer.effect.url:QUrl",
+      "QQuickParticlePainter.system.layer.effect.url:QUrl"
+    ],
+    "system.parent.layer.effect.url": [
+      "QQuickParticleAffector.system.parent.layer.effect.url:QUrl",
+      "QQuickParticleEmitter.system.parent.layer.effect.url:QUrl",
+      "QQuickParticleGroup.system.parent.layer.effect.url:QUrl",
+      "QQuickParticlePainter.system.parent.layer.effect.url:QUrl"
+    ],
+    "system.visibleChildren.layer.effect.url": [
+      "QQuickParticleAffector.system.visibleChildren.layer.effect.url:QUrl",
+      "QQuickParticleEmitter.system.visibleChildren.layer.effect.url:QUrl",
+      "QQuickParticleGroup.system.visibleChildren.layer.effect.url:QUrl",
+      "QQuickParticlePainter.system.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "tab.layer.effect.url": [
+      "QQuickKeyNavigationAttached.tab.layer.effect.url:QUrl"
+    ],
+    "tabBar.background.layer.effect.url": [
+      "QQuickTabBarAttached.tabBar.background.layer.effect.url:QUrl"
+    ],
+    "tabBar.children.layer.effect.url": [
+      "QQuickTabBarAttached.tabBar.children.layer.effect.url:QUrl"
+    ],
+    "tabBar.contentChildren.layer.effect.url": [
+      "QQuickTabBarAttached.tabBar.contentChildren.layer.effect.url:QUrl"
+    ],
+    "tabBar.contentItem.layer.effect.url": [
+      "QQuickTabBarAttached.tabBar.contentItem.layer.effect.url:QUrl"
+    ],
+    "tabBar.currentItem.layer.effect.url": [
+      "QQuickTabBarAttached.tabBar.currentItem.layer.effect.url:QUrl"
+    ],
+    "tabBar.layer.effect.url": [
+      "QQuickTabBarAttached.tabBar.layer.effect.url:QUrl"
+    ],
+    "tabBar.parent.layer.effect.url": [
+      "QQuickTabBarAttached.tabBar.parent.layer.effect.url:QUrl"
+    ],
+    "tabBar.visibleChildren.layer.effect.url": [
+      "QQuickTabBarAttached.tabBar.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "tableView.children.layer.effect.url": [
+      "QQuickTableViewDelegate.tableView.children.layer.effect.url:QUrl"
+    ],
+    "tableView.contentItem.layer.effect.url": [
+      "QQuickTableViewDelegate.tableView.contentItem.layer.effect.url:QUrl"
+    ],
+    "tableView.delegate.url": [
+      "QQuickTableViewDelegate.tableView.delegate.url:QUrl"
+    ],
+    "tableView.flickableChildren.layer.effect.url": [
+      "QQuickTableViewDelegate.tableView.flickableChildren.layer.effect.url:QUrl"
+    ],
+    "tableView.layer.effect.url": [
+      "QQuickTableViewDelegate.tableView.layer.effect.url:QUrl"
+    ],
+    "tableView.parent.layer.effect.url": [
+      "QQuickTableViewDelegate.tableView.parent.layer.effect.url:QUrl"
+    ],
+    "tableView.visibleChildren.layer.effect.url": [
+      "QQuickTableViewDelegate.tableView.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "target.layer.effect.url": [
+      "QQuickAnchorChanges.target.layer.effect.url:QUrl",
+      "QQuickAnimator.target.layer.effect.url:QUrl",
+      "QQuickDrag.target.layer.effect.url:QUrl",
+      "QQuickLayoutItemProxy.target.layer.effect.url:QUrl",
+      "QQuickParentAnimation.target.layer.effect.url:QUrl",
+      "QQuickParentChange.target.layer.effect.url:QUrl",
+      "QQuickPathAnimation.target.layer.effect.url:QUrl",
+      "QQuickPinch.target.layer.effect.url:QUrl",
+      "QQuickPointerHandler.target.layer.effect.url:QUrl",
+      "QQuickSelectionRectangle.target.layer.effect.url:QUrl"
+    ],
+    "targetItem.layer.effect.url": [
+      "QQuickTargetDirection.targetItem.layer.effect.url:QUrl"
+    ],
+    "targets.layer.effect.url": [
+      "QQuickAnchorAnimation.targets.layer.effect.url:QUrl"
+    ],
+    "textDocument.source": [
+      "QQuickTextEdit.textDocument.source:QUrl"
+    ],
+    "textField.background.layer.effect.url": [
+      "QQuickFolderBreadcrumbBar.textField.background.layer.effect.url:QUrl"
+    ],
+    "textField.children.layer.effect.url": [
+      "QQuickFolderBreadcrumbBar.textField.children.layer.effect.url:QUrl"
+    ],
+    "textField.cursorDelegate.url": [
+      "QQuickFolderBreadcrumbBar.textField.cursorDelegate.url:QUrl"
+    ],
+    "textField.layer.effect.url": [
+      "QQuickFolderBreadcrumbBar.textField.layer.effect.url:QUrl"
+    ],
+    "textField.parent.layer.effect.url": [
+      "QQuickFolderBreadcrumbBar.textField.parent.layer.effect.url:QUrl"
+    ],
+    "textField.visibleChildren.layer.effect.url": [
+      "QQuickFolderBreadcrumbBar.textField.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "timeline.keyframeGroups.keyframeSource": [
+      "QTimelineAnimationNode.timeline.keyframeGroups.keyframeSource:QUrl"
+    ],
+    "toolTip.background.layer.effect.url": [
+      "QQuickToolTipAttached.toolTip.background.layer.effect.url:QUrl"
+    ],
+    "toolTip.contentChildren.layer.effect.url": [
+      "QQuickToolTipAttached.toolTip.contentChildren.layer.effect.url:QUrl"
+    ],
+    "toolTip.contentItem.layer.effect.url": [
+      "QQuickToolTipAttached.toolTip.contentItem.layer.effect.url:QUrl"
+    ],
+    "toolTip.parent.layer.effect.url": [
+      "QQuickToolTipAttached.toolTip.parent.layer.effect.url:QUrl"
+    ],
+    "topLeftHandle.url": [
+      "QQuickSelectionRectangle.topLeftHandle.url:QUrl"
+    ],
+    "treeView.children.layer.effect.url": [
+      "QQuickTreeViewDelegate.treeView.children.layer.effect.url:QUrl"
+    ],
+    "treeView.contentItem.layer.effect.url": [
+      "QQuickTreeViewDelegate.treeView.contentItem.layer.effect.url:QUrl"
+    ],
+    "treeView.delegate.url": [
+      "QQuickTreeViewDelegate.treeView.delegate.url:QUrl"
+    ],
+    "treeView.flickableChildren.layer.effect.url": [
+      "QQuickTreeViewDelegate.treeView.flickableChildren.layer.effect.url:QUrl"
+    ],
+    "treeView.layer.effect.url": [
+      "QQuickTreeViewDelegate.treeView.layer.effect.url:QUrl"
+    ],
+    "treeView.parent.layer.effect.url": [
+      "QQuickTreeViewDelegate.treeView.parent.layer.effect.url:QUrl"
+    ],
+    "treeView.syncView.delegate.url": [
+      "QQuickTreeViewDelegate.treeView.syncView.delegate.url:QUrl"
+    ],
+    "treeView.syncView.layer.effect.url": [
+      "QQuickTreeViewDelegate.treeView.syncView.layer.effect.url:QUrl"
+    ],
+    "treeView.visibleChildren.layer.effect.url": [
+      "QQuickTreeViewDelegate.treeView.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "tumbler.background.layer.effect.url": [
+      "QQuickTumblerAttached.tumbler.background.layer.effect.url:QUrl"
+    ],
+    "tumbler.children.layer.effect.url": [
+      "QQuickTumblerAttached.tumbler.children.layer.effect.url:QUrl"
+    ],
+    "tumbler.contentItem.layer.effect.url": [
+      "QQuickTumblerAttached.tumbler.contentItem.layer.effect.url:QUrl"
+    ],
+    "tumbler.currentItem.layer.effect.url": [
+      "QQuickTumblerAttached.tumbler.currentItem.layer.effect.url:QUrl"
+    ],
+    "tumbler.delegate.url": [
+      "QQuickTumblerAttached.tumbler.delegate.url:QUrl"
+    ],
+    "tumbler.layer.effect.url": [
+      "QQuickTumblerAttached.tumbler.layer.effect.url:QUrl"
+    ],
+    "tumbler.parent.layer.effect.url": [
+      "QQuickTumblerAttached.tumbler.parent.layer.effect.url:QUrl"
+    ],
+    "tumbler.visibleChildren.layer.effect.url": [
+      "QQuickTumblerAttached.tumbler.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "underlineCheckBox.action.icon.source": [
+      "QQuickFontDialogImplAttached.underlineCheckBox.action.icon.source:QUrl"
+    ],
+    "underlineCheckBox.background.layer.effect.url": [
+      "QQuickFontDialogImplAttached.underlineCheckBox.background.layer.effect.url:QUrl"
+    ],
+    "underlineCheckBox.children.layer.effect.url": [
+      "QQuickFontDialogImplAttached.underlineCheckBox.children.layer.effect.url:QUrl"
+    ],
+    "underlineCheckBox.contentItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.underlineCheckBox.contentItem.layer.effect.url:QUrl"
+    ],
+    "underlineCheckBox.icon.source": [
+      "QQuickFontDialogImplAttached.underlineCheckBox.icon.source:QUrl"
+    ],
+    "underlineCheckBox.indicator.layer.effect.url": [
+      "QQuickFontDialogImplAttached.underlineCheckBox.indicator.layer.effect.url:QUrl"
+    ],
+    "underlineCheckBox.layer.effect.url": [
+      "QQuickFontDialogImplAttached.underlineCheckBox.layer.effect.url:QUrl"
+    ],
+    "underlineCheckBox.parent.layer.effect.url": [
+      "QQuickFontDialogImplAttached.underlineCheckBox.parent.layer.effect.url:QUrl"
+    ],
+    "underlineCheckBox.visibleChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.underlineCheckBox.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "up.indicator.layer.effect.url": [
+      "QQuickDoubleSpinBox.up.indicator.layer.effect.url:QUrl",
+      "QQuickSpinBox.up.indicator.layer.effect.url:QUrl"
+    ],
+    "up.layer.effect.url": [
+      "QQuickKeyNavigationAttached.up.layer.effect.url:QUrl"
+    ],
+    "upButton.action.icon.source": [
+      "QQuickFolderBreadcrumbBar.upButton.action.icon.source:QUrl"
+    ],
+    "upButton.background.layer.effect.url": [
+      "QQuickFolderBreadcrumbBar.upButton.background.layer.effect.url:QUrl"
+    ],
+    "upButton.children.layer.effect.url": [
+      "QQuickFolderBreadcrumbBar.upButton.children.layer.effect.url:QUrl"
+    ],
+    "upButton.contentItem.layer.effect.url": [
+      "QQuickFolderBreadcrumbBar.upButton.contentItem.layer.effect.url:QUrl"
+    ],
+    "upButton.icon.source": [
+      "QQuickFolderBreadcrumbBar.upButton.icon.source:QUrl"
+    ],
+    "upButton.indicator.layer.effect.url": [
+      "QQuickFolderBreadcrumbBar.upButton.indicator.layer.effect.url:QUrl"
+    ],
+    "upButton.layer.effect.url": [
+      "QQuickFolderBreadcrumbBar.upButton.layer.effect.url:QUrl"
+    ],
+    "upButton.parent.layer.effect.url": [
+      "QQuickFolderBreadcrumbBar.upButton.parent.layer.effect.url:QUrl"
+    ],
+    "upButton.visibleChildren.layer.effect.url": [
+      "QQuickFolderBreadcrumbBar.upButton.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "vertical.background.layer.effect.url": [
+      "QQuickScrollBarAttached.vertical.background.layer.effect.url:QUrl",
+      "QQuickScrollIndicatorAttached.vertical.background.layer.effect.url:QUrl"
+    ],
+    "vertical.children.layer.effect.url": [
+      "QQuickScrollBarAttached.vertical.children.layer.effect.url:QUrl",
+      "QQuickScrollIndicatorAttached.vertical.children.layer.effect.url:QUrl"
+    ],
+    "vertical.contentItem.layer.effect.url": [
+      "QQuickScrollBarAttached.vertical.contentItem.layer.effect.url:QUrl",
+      "QQuickScrollIndicatorAttached.vertical.contentItem.layer.effect.url:QUrl"
+    ],
+    "vertical.layer.effect.url": [
+      "QQuickScrollBarAttached.vertical.layer.effect.url:QUrl",
+      "QQuickScrollIndicatorAttached.vertical.layer.effect.url:QUrl"
+    ],
+    "vertical.parent.layer.effect.url": [
+      "QQuickScrollBarAttached.vertical.parent.layer.effect.url:QUrl",
+      "QQuickScrollIndicatorAttached.vertical.parent.layer.effect.url:QUrl"
+    ],
+    "vertical.visibleChildren.layer.effect.url": [
+      "QQuickScrollBarAttached.vertical.visibleChildren.layer.effect.url:QUrl",
+      "QQuickScrollIndicatorAttached.vertical.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "via.layer.effect.url": [
+      "QQuickParentAnimation.via.layer.effect.url:QUrl"
+    ],
+    "view.background.layer.effect.url": [
+      "QQuickSplitViewAttached.view.background.layer.effect.url:QUrl",
+      "QQuickStackViewAttached.view.background.layer.effect.url:QUrl",
+      "QQuickSwipeViewAttached.view.background.layer.effect.url:QUrl"
+    ],
+    "view.children.layer.effect.url": [
+      "QQuickGridViewAttached.view.children.layer.effect.url:QUrl",
+      "QQuickListViewAttached.view.children.layer.effect.url:QUrl",
+      "QQuickPathViewAttached.view.children.layer.effect.url:QUrl",
+      "QQuickSplitViewAttached.view.children.layer.effect.url:QUrl",
+      "QQuickStackViewAttached.view.children.layer.effect.url:QUrl",
+      "QQuickSwipeViewAttached.view.children.layer.effect.url:QUrl",
+      "QQuickTableViewAttached.view.children.layer.effect.url:QUrl"
+    ],
+    "view.contentChildren.layer.effect.url": [
+      "QQuickSplitViewAttached.view.contentChildren.layer.effect.url:QUrl",
+      "QQuickSwipeViewAttached.view.contentChildren.layer.effect.url:QUrl"
+    ],
+    "view.contentItem.layer.effect.url": [
+      "QQuickGridViewAttached.view.contentItem.layer.effect.url:QUrl",
+      "QQuickListViewAttached.view.contentItem.layer.effect.url:QUrl",
+      "QQuickSplitViewAttached.view.contentItem.layer.effect.url:QUrl",
+      "QQuickStackViewAttached.view.contentItem.layer.effect.url:QUrl",
+      "QQuickSwipeViewAttached.view.contentItem.layer.effect.url:QUrl",
+      "QQuickTableViewAttached.view.contentItem.layer.effect.url:QUrl"
+    ],
+    "view.currentItem.layer.effect.url": [
+      "QQuickGridViewAttached.view.currentItem.layer.effect.url:QUrl",
+      "QQuickListViewAttached.view.currentItem.layer.effect.url:QUrl",
+      "QQuickPathViewAttached.view.currentItem.layer.effect.url:QUrl",
+      "QQuickSplitViewAttached.view.currentItem.layer.effect.url:QUrl",
+      "QQuickStackViewAttached.view.currentItem.layer.effect.url:QUrl",
+      "QQuickSwipeViewAttached.view.currentItem.layer.effect.url:QUrl"
+    ],
+    "view.delegate.url": [
+      "QQuickGridViewAttached.view.delegate.url:QUrl",
+      "QQuickListViewAttached.view.delegate.url:QUrl",
+      "QQuickPathViewAttached.view.delegate.url:QUrl",
+      "QQuickTableViewAttached.view.delegate.url:QUrl"
+    ],
+    "view.flickableChildren.layer.effect.url": [
+      "QQuickGridViewAttached.view.flickableChildren.layer.effect.url:QUrl",
+      "QQuickListViewAttached.view.flickableChildren.layer.effect.url:QUrl",
+      "QQuickTableViewAttached.view.flickableChildren.layer.effect.url:QUrl"
+    ],
+    "view.footer.url": [
+      "QQuickGridViewAttached.view.footer.url:QUrl",
+      "QQuickListViewAttached.view.footer.url:QUrl"
+    ],
+    "view.footerItem.layer.effect.url": [
+      "QQuickGridViewAttached.view.footerItem.layer.effect.url:QUrl",
+      "QQuickListViewAttached.view.footerItem.layer.effect.url:QUrl"
+    ],
+    "view.handle.url": [
+      "QQuickSplitViewAttached.view.handle.url:QUrl"
+    ],
+    "view.header.url": [
+      "QQuickGridViewAttached.view.header.url:QUrl",
+      "QQuickListViewAttached.view.header.url:QUrl"
+    ],
+    "view.headerItem.layer.effect.url": [
+      "QQuickGridViewAttached.view.headerItem.layer.effect.url:QUrl",
+      "QQuickListViewAttached.view.headerItem.layer.effect.url:QUrl"
+    ],
+    "view.highlight.url": [
+      "QQuickGridViewAttached.view.highlight.url:QUrl",
+      "QQuickListViewAttached.view.highlight.url:QUrl",
+      "QQuickPathViewAttached.view.highlight.url:QUrl"
+    ],
+    "view.highlightItem.layer.effect.url": [
+      "QQuickGridViewAttached.view.highlightItem.layer.effect.url:QUrl",
+      "QQuickListViewAttached.view.highlightItem.layer.effect.url:QUrl",
+      "QQuickPathViewAttached.view.highlightItem.layer.effect.url:QUrl"
+    ],
+    "view.layer.effect.url": [
+      "QQuickGridViewAttached.view.layer.effect.url:QUrl",
+      "QQuickListViewAttached.view.layer.effect.url:QUrl",
+      "QQuickPathViewAttached.view.layer.effect.url:QUrl",
+      "QQuickSplitViewAttached.view.layer.effect.url:QUrl",
+      "QQuickStackViewAttached.view.layer.effect.url:QUrl",
+      "QQuickSwipeViewAttached.view.layer.effect.url:QUrl",
+      "QQuickTableViewAttached.view.layer.effect.url:QUrl"
+    ],
+    "view.parent.layer.effect.url": [
+      "QQuickGridViewAttached.view.parent.layer.effect.url:QUrl",
+      "QQuickListViewAttached.view.parent.layer.effect.url:QUrl",
+      "QQuickPathViewAttached.view.parent.layer.effect.url:QUrl",
+      "QQuickSplitViewAttached.view.parent.layer.effect.url:QUrl",
+      "QQuickStackViewAttached.view.parent.layer.effect.url:QUrl",
+      "QQuickSwipeViewAttached.view.parent.layer.effect.url:QUrl",
+      "QQuickTableViewAttached.view.parent.layer.effect.url:QUrl"
+    ],
+    "view.section.delegate.url": [
+      "QQuickListViewAttached.view.section.delegate.url:QUrl"
+    ],
+    "view.visibleChildren.layer.effect.url": [
+      "QQuickGridViewAttached.view.visibleChildren.layer.effect.url:QUrl",
+      "QQuickListViewAttached.view.visibleChildren.layer.effect.url:QUrl",
+      "QQuickPathViewAttached.view.visibleChildren.layer.effect.url:QUrl",
+      "QQuickSplitViewAttached.view.visibleChildren.layer.effect.url:QUrl",
+      "QQuickStackViewAttached.view.visibleChildren.layer.effect.url:QUrl",
+      "QQuickSwipeViewAttached.view.visibleChildren.layer.effect.url:QUrl",
+      "QQuickTableViewAttached.view.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "visibleChildren.layer.effect.url": [
+      "QQuickItem.visibleChildren.layer.effect.url:QUrl"
+    ],
+    "visibleMask.item.layer.effect.url": [
+      "qs::hyprland::surface::HyprlandWindow.visibleMask.item.layer.effect.url:QUrl"
+    ],
+    "window.activeFocusControl.layer.effect.url": [
+      "QQuickApplicationWindowAttached.window.activeFocusControl.layer.effect.url:QUrl"
+    ],
+    "window.activeFocusItem.layer.effect.url": [
+      "QQuickApplicationWindowAttached.window.activeFocusItem.layer.effect.url:QUrl",
+      "QQuickWindowAttached.window.activeFocusItem.layer.effect.url:QUrl"
+    ],
+    "window.background.layer.effect.url": [
+      "QQuickApplicationWindowAttached.window.background.layer.effect.url:QUrl"
+    ],
+    "window.contentItem.layer.effect.url": [
+      "QQuickApplicationWindowAttached.window.contentItem.layer.effect.url:QUrl",
+      "QQuickWindowAttached.window.contentItem.layer.effect.url:QUrl"
+    ],
+    "window.footer.layer.effect.url": [
+      "QQuickApplicationWindowAttached.window.footer.layer.effect.url:QUrl"
+    ],
+    "window.header.layer.effect.url": [
+      "QQuickApplicationWindowAttached.window.header.layer.effect.url:QUrl"
+    ],
+    "window.menuBar.layer.effect.url": [
+      "QQuickApplicationWindowAttached.window.menuBar.layer.effect.url:QUrl"
+    ],
+    "wrapper.layer.effect.url": [
+      "qs::widgets::WrapperManager.wrapper.layer.effect.url:QUrl"
+    ],
+    "writingSystemComboBox.background.layer.effect.url": [
+      "QQuickFontDialogImplAttached.writingSystemComboBox.background.layer.effect.url:QUrl"
+    ],
+    "writingSystemComboBox.children.layer.effect.url": [
+      "QQuickFontDialogImplAttached.writingSystemComboBox.children.layer.effect.url:QUrl"
+    ],
+    "writingSystemComboBox.contentItem.layer.effect.url": [
+      "QQuickFontDialogImplAttached.writingSystemComboBox.contentItem.layer.effect.url:QUrl"
+    ],
+    "writingSystemComboBox.delegate.url": [
+      "QQuickFontDialogImplAttached.writingSystemComboBox.delegate.url:QUrl"
+    ],
+    "writingSystemComboBox.indicator.layer.effect.url": [
+      "QQuickFontDialogImplAttached.writingSystemComboBox.indicator.layer.effect.url:QUrl"
+    ],
+    "writingSystemComboBox.layer.effect.url": [
+      "QQuickFontDialogImplAttached.writingSystemComboBox.layer.effect.url:QUrl"
+    ],
+    "writingSystemComboBox.parent.layer.effect.url": [
+      "QQuickFontDialogImplAttached.writingSystemComboBox.parent.layer.effect.url:QUrl"
+    ],
+    "writingSystemComboBox.visibleChildren.layer.effect.url": [
+      "QQuickFontDialogImplAttached.writingSystemComboBox.visibleChildren.layer.effect.url:QUrl"
     ]
   },
   "component_property_sources": {
