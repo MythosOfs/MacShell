@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -24,6 +25,10 @@ BYTECODE_SUFFIXES = (".pyc", ".pyo", ".pyd")
 CODE_TOKEN_RE = re.compile(
     r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*'
 )
+QUOTED_IMPORT_RE = re.compile(r'(?m)^\s*import\s+(["\'])([^"\']+)\1')
+QUOTED_STRING_RE = re.compile(r'(["\'])((?:\\.|[^\\])*?)\1')
+URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+LOGIN_SHELL_RE = re.compile(r"(?:^|[\s'\"])(?:ba|z|da)?sh\s+-[a-zA-Z]*l[a-zA-Z]*\b")
 
 
 def strip_qml_comments(src: str) -> str:
@@ -43,20 +48,50 @@ def is_archive(rel_path: str) -> bool:
     return lower.endswith(ARCHIVE_SUFFIXES) or bool(TAR_VARIANT_RE.search(lower))
 
 
+def is_within(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def extract_js_function(src: str, name: str) -> str:
+    m = re.search(rf"\bfunction\s+{re.escape(name)}\s*\([^)]*\)\s*\{{", src)
+    if not m:
+        raise AssertionError(f"function {name}() not found")
+    brace = src.index("{", m.start())
+    depth = 1
+    i = brace + 1
+    while i < len(src) and depth > 0:
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+        i += 1
+    return src[m.start() : i]
+
+
 class RepoInvariantsTest(unittest.TestCase):
     def test_version_files_match(self):
         version = (ROOT / "MacShell" / "VERSION").read_text(encoding="utf-8").strip()
         self.assertRegex(version, SEMVER_RE, f"invalid MacShell/VERSION: {version!r}")
 
-        about = (ROOT / "MacShell" / "AboutApp.qml").read_text(encoding="utf-8")
-        labels = re.findall(r"MacShell (\d+(?:\.\d+)+)", about)
-        self.assertTrue(labels, "MacShell/AboutApp.qml missing 'MacShell <version>' string")
-        for found in labels:
+        about_raw = (ROOT / "MacShell" / "AboutApp.qml").read_text(encoding="utf-8")
+        about_code = strip_qml_comments(about_raw)
+        code_labels = re.findall(r"MacShell (\d+(?:\.\d+)+)", about_code)
+        self.assertTrue(code_labels, "MacShell/AboutApp.qml missing 'MacShell <version>' display string")
+        for found in code_labels:
             self.assertEqual(
                 found,
                 version,
-                f"MacShell/AboutApp.qml label ({found}) != MacShell/VERSION ({version})",
+                f"MacShell/AboutApp.qml display label ({found}) != MacShell/VERSION ({version})",
             )
+
+        # Match install.sh:1245-1248 qml_ver() & check-update.sh:22 about_ver(): first raw match in AboutApp.qml.
+        first_raw = re.search(r"MacShell (\d+(?:\.\d+)+)", about_raw)
+        self.assertIsNotNone(first_raw, "install.sh qml_ver pattern matched nothing in MacShell/AboutApp.qml")
+        self.assertEqual(
+            first_raw.group(1),
+            version,
+            f"first raw 'MacShell <ver>' in AboutApp.qml ({first_raw.group(1)}) != MacShell/VERSION ({version})",
+        )
 
     def test_macshell_and_maclock_configs_isolated(self):
         shell_dir = ROOT / "MacShell"
@@ -81,11 +116,11 @@ class RepoInvariantsTest(unittest.TestCase):
                         f"symlink crosses configs: {rel} -> {target}",
                     )
                     self.assertFalse(
-                        resolved == other_resolved or other_resolved in resolved.parents,
+                        is_within(resolved, other_resolved),
                         f"symlink resolves into {other_name}: {rel} -> {target}",
                     )
                     self.assertTrue(
-                        resolved == src_resolved or src_resolved in resolved.parents,
+                        is_within(resolved, src_resolved),
                         f"symlink escapes {src_dir.name}: {rel} -> {target}",
                     )
                     continue
@@ -99,26 +134,38 @@ class RepoInvariantsTest(unittest.TestCase):
                 if path.suffix not in (".qml", ".js"):
                     continue
                 code = strip_qml_comments(path.read_text(encoding="utf-8"))
+                # Unquoted QML module import mentioning the other config
                 self.assertNotRegex(
                     code,
-                    rf"(?m)^\s*import\s+[^\n]*\b{other_name}\b",
-                    f"{rel} imports from {other_name}",
+                    rf'(?m)^\s*import\s+(?!["\'])[^\n]*\b{other_name}\b',
+                    f"{rel} imports module {other_name}",
                 )
-                self.assertNotRegex(
-                    code,
-                    r'(?m)^\s*import\s+["\']?\.\.(?:/|["\'\s]|$)',
-                    f"{rel} imports QML/JS from parent directory",
-                )
-                self.assertNotRegex(
-                    code,
-                    rf"\.\./{other_name}\b",
-                    f"{rel} references ../{other_name}",
-                )
-                self.assertNotRegex(
-                    code,
-                    r"\.\./[^\s\"']+\.(?:qml|js|frag|qsb)\b",
-                    f"{rel} references QML/JS/shader outside {src_dir.name}",
-                )
+                # Quoted local/relative QML/JS imports: resolve relative to the source file
+                for m in QUOTED_IMPORT_RE.finditer(code):
+                    imp = m.group(2).strip()
+                    if URL_SCHEME_RE.match(imp):
+                        if imp.startswith("file://"):
+                            resolved = Path(imp[len("file://") :]).resolve()
+                            self.assertTrue(
+                                is_within(resolved, src_resolved),
+                                f"{rel} imports external file URL {imp!r} -> {resolved}",
+                            )
+                        continue
+                    resolved = (path.parent / imp).resolve()
+                    self.assertTrue(
+                        is_within(resolved, src_resolved),
+                        f"{rel} import {imp!r} resolves outside {src_dir.name} ({resolved})",
+                    )
+                # Quoted relative file references to QML/JS/shader assets (e.g. Qt.resolvedUrl / source)
+                for m in QUOTED_STRING_RE.finditer(code):
+                    lit = m.group(2)
+                    if ".." in lit and re.search(r"\.(?:qml|js|frag|qsb)$", lit):
+                        if not URL_SCHEME_RE.match(lit):
+                            resolved = (path.parent / lit).resolve()
+                            self.assertTrue(
+                                is_within(resolved, src_resolved),
+                                f"{rel} path {lit!r} resolves outside {src_dir.name} ({resolved})",
+                            )
                 if other_name == "MacShell":
                     self.assertNotRegex(code, r"\bMacShell/", f"{rel} references MacShell/ path")
                 else:
@@ -130,13 +177,41 @@ class RepoInvariantsTest(unittest.TestCase):
 
     def test_greeter_launch_no_login_shell(self):
         greeter = strip_qml_comments((ROOT / "MacGreeter" / "shell.qml").read_text(encoding="utf-8"))
-        for match in re.finditer(r"Greetd\.launch\s*\(([\s\S]*?)\);", greeter):
-            call = match.group(1)
+        fn_src = extract_js_function(greeter, "launchSession")
+        harness = (
+            "const calls = [];\n"
+            "const Quickshell = { execDetached() {} };\n"
+            "const Greetd = { launch(cmd, env) { calls.push({ cmd, env }); } };\n"
+            "const stateRoot = '/tmp/greeter-state', loginUser = 'alice';\n"
+            "const sessions = [{ name: 'Hyprland', exec: 'Hyprland' }, { name: 'Sway', exec: '/usr/bin/sway %u' }];\n"
+            "let sessionIdx = 0;\n"
+            f"{fn_src}\n"
+            "launchSession();\n"
+            "sessionIdx = 1;\n"
+            "launchSession();\n"
+            "console.log(JSON.stringify(calls));\n"
+        )
+        r = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True, timeout=20)
+        calls = json.loads(r.stdout)
+        self.assertEqual(len(calls), 2)
+        for entry in calls:
+            cmd = entry["cmd"]
+            self.assertIsInstance(cmd, list)
+            self.assertTrue(cmd and all(isinstance(arg, str) for arg in cmd))
+            joined = " ".join(cmd)
             self.assertNotRegex(
-                call,
-                r"\b(?:ba|z|da)?sh\s+-[a-zA-Z]*l",
-                f"Greetd.launch must not wrap session in a login shell (-l): {call}",
+                joined,
+                LOGIN_SHELL_RE,
+                f"Greetd.launch must not wrap session in a login shell (-l): {cmd!r}",
             )
+            if len(cmd) >= 2 and re.fullmatch(r"(?:/[^\s]*/)?(?:ba|z|da)?sh", cmd[0]):
+                self.assertNotRegex(
+                    cmd[1],
+                    r"^-[a-zA-Z]*l",
+                    f"Greetd.launch must not invoke login shell flag: {cmd!r}",
+                )
+        self.assertIn("start-hyprland", " ".join(calls[0]["cmd"]))
+        self.assertNotIn("%u", " ".join(calls[1]["cmd"]))
 
     def test_no_bytecode_or_archives(self):
         tracked = git_paths("ls-files", "-z")

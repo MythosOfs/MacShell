@@ -6,8 +6,10 @@ step() { printf '\n== %s\n' "$1"; }
 run() { "$@" || { echo "FAILED: $*"; fail=1; }; }
 
 step "python syntax"
-py_files=$(git ls-files '*.py'; echo MacShell/assets/mac-discord-ctl MacShell/assets/mac-earbuds-ctl contrib/genie/macshell-genie)
-for f in $py_files; do
+while IFS= read -r -d '' f; do
+    run python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f"
+done < <(git ls-files -z '*.py')
+for f in MacShell/assets/mac-discord-ctl MacShell/assets/mac-earbuds-ctl contrib/genie/macshell-genie; do
     run python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f"
 done
 
@@ -32,12 +34,12 @@ fi
 
 step "lua syntax"
 if command -v luac >/dev/null; then
-    while IFS= read -r f; do
+    while IFS= read -r -d '' f; do
         run luac -p "$f"
-    done < <(git ls-files --cached --others --exclude-standard '*.lua')
-    while IFS= read -r f; do
+    done < <(git ls-files -z --cached --others --exclude-standard '*.lua')
+    while IFS= read -r -d '' f; do
         run bash -c 'set -o pipefail; sed "s/@[A-Z0-9_]*@/stub/g" "$1" | luac -p -' _ "$f"
-    done < <(git ls-files --cached --others --exclude-standard '*.lua.in')
+    done < <(git ls-files -z --cached --others --exclude-standard '*.lua.in')
 else
     echo "skipped: luac not installed"
 fi
@@ -49,15 +51,21 @@ step "qmllint (errors only)"
 qmllint=/usr/lib/qt6/bin/qmllint
 [ -x "$qmllint" ] || qmllint=$(command -v qmllint)
 if [ -n "$qmllint" ]; then
-    mapfile -t qml_files < <(git ls-files --cached --others --exclude-standard '*.qml')
+    mapfile -d '' -t qml_files < <(git ls-files -z --cached --others --exclude-standard '*.qml')
     if [ "${#qml_files[@]}" -gt 0 ]; then
+        for f in "${qml_files[@]}"; do
+            if [ ! -r "$f" ]; then
+                echo "FAILED: unreadable QML file: $f"
+                fail=1
+            fi
+        done
         out=$("$qmllint" -I /usr/lib/qt6/qml --unqualified disable --missing-property disable \
             --missing-type disable --import disable --unused-imports disable \
             --attached-property-reuse disable --unresolved-type disable \
             --block-scope-var-declaration disable --incompatible-type disable \
             "${qml_files[@]}" 2>&1)
-        if printf '%s\n' "$out" | grep -q '^Error:'; then
-            printf '%s\n' "$out" | grep -A3 '^Error:'
+        if printf '%s\n' "$out" | grep -qE '^Error:|Failed to open file|Could not open|No such file or directory'; then
+            printf '%s\n' "$out" | grep -E -A3 '^Error:|Failed to open file|Could not open|No such file or directory'
             fail=1
         fi
         # Plan 002 fixed the only id-shadows-member; keep it locked out.
