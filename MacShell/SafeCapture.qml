@@ -56,7 +56,8 @@ ScreencopyView {
 
     // MACSHELL_CAPLOG=1 (environment): one line per capture event, to see what the compositor does while windows are re-tiled
     readonly property bool dbg: Quickshell.env("MACSHELL_CAPLOG") === "1"
-    function log(m) { if (dbg) console.log("[capture " + (held ? "held" : "free") + " " + Math.round(width) + "x" + Math.round(height) + "] " + m); }
+    property string tag: ""              // owner name in that log (tests/e2e/mission-control.sh counts Mission Control's captures by it)
+    function log(m) { if (dbg) console.log("[capture " + (tag ? tag + " " : "") + (held ? "held" : "free") + " " + Math.round(width) + "x" + Math.round(height) + "] " + m); }
 
     captureSource: held
     live: (wantLive || pulse) && !reviving && !dead && !hold && want !== null && held === want
@@ -163,7 +164,8 @@ ScreencopyView {
         if (want !== null) { releaseT.stop(); if (held !== want) attach(); else attachT.stop(); }
         else { attachT.stop(); if (held !== null) releaseT.restart(); }
     }
-    Component.onCompleted: { if (want !== null) attach(); }
+    Component.onCompleted: { log("created"); if (want !== null) attach(); }
+    Component.onDestruction: log("destroyed")
 
     Timer {
         id: releaseT

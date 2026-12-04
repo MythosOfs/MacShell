@@ -198,7 +198,10 @@ const Gate = loadJs(gateJsSrc);
     assert.match(wmQml, /Component\.onDestruction:\s*\{[\s\S]*restoreDesktop\(\)[\s\S]*restoreAllStaged\(\)/);
 
     // RAM & CPU optimization guards
-    assert.match(mcQml, /Loader\s*\{\s*id:\s*overlayLoader\s*active:\s*root\.open/);
+    // loaded while open and through the close animation only; the spring runs only while it moves
+    assert.match(mcQml, /Loader\s*\{\s*id:\s*overlayLoader\s*active:\s*root\.shown/);
+    assert.match(mcQml, /readonly property bool shown:\s*open \|\| progress > 0/);
+    assert.match(mcQml, /FrameAnimation\s*\{\s*running:\s*root\.shown && \(root\.progress !== root\.target \|\| root\.progressVel !== 0\)/);
     assert.match(wmQml, /Loader\s*\{\s*active:\s*root\.snapPreviewActive/);
     assert.match(wmQml, /Loader\s*\{\s*active:\s*root\.desktopRevealed/);
     assert.match(wmQml, /Loader\s*\{\s*active:\s*root\.quickNoteOpen/);
@@ -223,11 +226,45 @@ const Gate = loadJs(gateJsSrc);
     const shown = (picked) => Object.keys(active).map((n) => WM.missionWorkspace(picked, n, active[n]));
     assert.deepEqual(shown({}), [1, 2, 3]);
     assert.deepEqual(shown({ "DP-2": 5 }), [1, 5, 3]);
-    assert.match(mcQml, /viewWsId:\s*WM\.missionWorkspace\(root\.pickedWs,\s*modelData\.name,\s*activeWsId\)/);
-    assert.doesNotMatch(mcQml, /selectedWs/);
-    // previews are captured while Mission Control is open, independent of the Dock's live-capture switch
-    assert.doesNotMatch(mcQml, /windowCapture|allowCapture/);
-    assert.match(mcQml, /want:\s*wCard\.tl\b/);
+    // the wiring (pick per screen, capture off after close) is checked black-box in tests/e2e/mission-control.sh
 }
+
+// Mission Control open/close morph: one critically damped spring, the same curve at every refresh rate, no overshoot,
+// and SUPER+Up mid-way reverses from where it is instead of snapping.
+{
+    const run = (hz, steps, x0 = 0, v0 = 0, target = 1) => {
+        let s = { x: x0, v: v0 }, t = 0, out = [];
+        for (let i = 0; i < steps; i++) { s = WM.springStep(s.x, s.v, target, 1 / hz); t += 1 / hz; out.push({ t, x: s.x, v: s.v }); }
+        return out;
+    };
+    for (const hz of [60, 144, 170, 360]) {
+        const tr = run(hz, Math.round(hz * 1.0));
+        let prev = 0;
+        for (const f of tr) { assert.ok(f.x >= prev && f.x <= 1, `${hz} Hz monotonic, no overshoot`); prev = f.x; }
+        const at = (p) => tr.find((f) => f.x >= p).t;
+        assert.ok(at(0.99) > 0.25 && at(0.99) < 0.35, `${hz} Hz: 99 % at ${at(0.99)}`);
+        assert.ok(at(0.999) > 0.35 && at(0.999) < 0.47, `${hz} Hz: 99.9 % at ${at(0.999)}`);
+        const rest = tr.find((f) => f.x === 1 && f.v === 0);
+        assert.ok(rest && rest.t < 0.6, `${hz} Hz rests exactly on the target`);
+    }
+    // frame-rate independent: 144 and 360 Hz agree at the same time
+    const a = run(144, 36), b = run(360, 90);
+    assert.ok(Math.abs(a[35].x - b[89].x) < 1e-9);
+    // interrupt: opening for 0.12 s, then closed again -> continuous (no jump), never past either end, rests at 0
+    const open = run(144, Math.round(0.12 * 144));
+    const mid = open[open.length - 1];
+    assert.ok(mid.x > 0.3 && mid.x < 0.95 && mid.v > 0);
+    const back = run(144, 144, mid.x, mid.v, 0);
+    assert.ok(Math.abs(back[0].x - mid.x) < 0.05, "first reversed frame continues from where it was");
+    assert.ok(back.every((f) => f.x >= 0 && f.x <= 1));
+    assert.ok(back[back.length - 1].x === 0 && back[back.length - 1].v === 0);
+    // and reopened mid-close: rests at 1
+    const re = run(144, 144, back[20].x, back[20].v, 1);
+    assert.ok(re[re.length - 1].x === 1);
+    // a stalled frame (dt clamped to 50 ms by the caller) still lands exactly
+    assert.equal(WM.springStep(0.5, 0, 1, 0.05).x < 1, true);
+}
+
+// open/close state (interrupt, close while a window closes) is checked black-box in tests/e2e/mission-control.sh
 
 console.log("ok");

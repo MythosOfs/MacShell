@@ -27,6 +27,45 @@ Scope {
     property int selectedIdx: 0
     property int snapshotTick: 0               // forces refresh when windows move between spaces
 
+    // Open/close morph: 0 = every snapshot sits on its real window, 1 = Mission Control layout. Driven by a spring (WM.springStep) so
+    // SUPER+Up mid-way reverses from where it is. The overlay stays loaded while progress > 0, i.e. through the close animation.
+    property real progress: 0
+    property real progressVel: 0
+    property bool armed: false                 // snapshots (or the wait for them) are done: start moving
+    property var readyScreens: ({})
+    property var closeTarget: null             // { addr, ws } the close lands on: those windows fly home, the rest fade
+    property var goneAddrs: ({})               // windows closed from the overview fade out instead of flying home
+    readonly property bool shown: open || progress > 0
+    readonly property real target: open && armed ? 1 : 0
+    FrameAnimation {
+        running: root.shown && (root.progress !== root.target || root.progressVel !== 0)
+        onTriggered: {
+            var s = WM.springStep(root.progress, root.progressVel, root.target, Math.min(0.05, Math.max(0, frameTime)));
+            root.progressVel = s.v;
+            root.progress = s.x;
+        }
+    }
+    // a snapshot that takes longer than this shows its icon card instead of holding up the animation
+    Timer { id: armT; interval: 300; onTriggered: root.armed = true }
+    function screenReady(name) {
+        if (armed || !open) return;
+        var m = Object.assign({}, readyScreens);
+        m[name] = true;
+        readyScreens = m;
+        if (Object.keys(m).length >= Quickshell.screens.length) armed = true;
+    }
+    // registered at start, like the Dock's settings rule: Hyprland's layer fade would show the real windows through the snapshots
+    function registerLayerRule(force) {
+        var rule = 'hl.layer_rule({ name = "macshell-mc-noanim", match = { namespace = "^macmc$" }, no_anim = true })';
+        Quickshell.execDetached(["hyprctl", "eval", force ? ('macshell_mc_rule = ' + rule) : ('macshell_mc_rule = macshell_mc_rule or ' + rule)]);
+    }
+    Component.onCompleted: registerLayerRule(false)
+    Timer { id: ruleReload; interval: 400; onTriggered: root.registerLayerRule(true) }
+    Connections {
+        target: Hyprland
+        function onRawEvent(event) { if (event.name === "configreloaded") ruleReload.restart(); }
+    }
+
     // Deferred Hyprland focus/workspace switch after closing the exclusive-focus overlay
     property var pendingAction: null
     Timer {
@@ -52,11 +91,30 @@ Scope {
 
     function refreshNow() {
         try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
+        // window geometry comes from the hub, which only polls while a Liquid Glass bar/dock needs it: the morph starts from real places
+        if (hub && hub.kickGeo) hub.kickGeo();
         snapshotTick++;
     }
 
+    // while the overlay is still up (closing, or switching mode) the morph carries on from where it is
+    function startOpen() {
+        pendingT.stop();
+        pendingAction = null;
+        closeTarget = null;
+        if (shown) return;
+        armed = false;
+        readyScreens = ({});
+        closeTarget = null;
+        goneAddrs = ({});
+        progress = 0;
+        progressVel = 0;
+        armT.restart();
+    }
+
     function openMission(screenName) {
+        if (!open && shown && mode === "mission") { startOpen(); open = true; return; }     // SUPER+Up mid-close: reverse, keep what is on screen
         if (wm && wm.desktopRevealed) wm.restoreDesktop();
+        startOpen();
         refreshNow();
         mode = "mission";
         exposeAppKey = "";
@@ -72,6 +130,7 @@ Scope {
 
     function openExpose(appIdOrClass, screenName) {
         if (wm && wm.desktopRevealed) wm.restoreDesktop();
+        startOpen();
         refreshNow();
         var key = String(appIdOrClass || "").trim().toLowerCase();
         if (key === "") {
@@ -114,6 +173,8 @@ Scope {
     }
 
     function resolveMonitor(screenName) {
+        // the shared monitor list is only polled while something needs window geometry; the focused monitor is event-driven
+        if (!screenName && Hyprland.focusedMonitor) screenName = Hyprland.focusedMonitor.name;
         if (wm && wm.monitorFor) return wm.monitorFor(screenName || "");
         var hms = Hyprland.monitors.values;
         for (var i = 0; i < hms.length; i++) {
@@ -147,6 +208,7 @@ Scope {
 
     function focusWindowAndClose(addr, wsId, minimized) {
         pendingAction = { addr: WM.normAddr(addr), ws: wsId || 0, restore: !!minimized };
+        closeTarget = { addr: pendingAction.addr, ws: pendingAction.ws };
         close();
         pendingT.restart();
     }
@@ -154,6 +216,7 @@ Scope {
     function switchWorkspaceAndClose(wsId) {
         if (!wsId || wsId <= 0) { close(); return; }
         pendingAction = { addr: "", ws: wsId, restore: false };
+        closeTarget = { addr: "", ws: wsId };
         close();
         pendingT.restart();
     }
@@ -168,6 +231,9 @@ Scope {
     function closeWindowFromOverview(addr) {
         var norm = WM.normAddr(addr);
         if (!norm) return;
+        var g = Object.assign({}, goneAddrs);
+        g[norm] = true;
+        goneAddrs = g;
         var go = function () {
             Hyprland.dispatch('hl.dsp.window.close({ window = "address:' + norm + '" })');
             refreshDelayed.restart();
@@ -218,7 +284,7 @@ Scope {
     // Entire UI is lazy-loaded ONLY while Mission Control / App Exposé is open -> 0 RAM / 0 CPU when closed
     Loader {
         id: overlayLoader
-        active: root.open
+        active: root.shown
         sourceComponent: Variants {
             model: Quickshell.screens
             PanelWindow {
@@ -230,7 +296,7 @@ Scope {
                 color: "transparent"
                 WlrLayershell.namespace: "macmc"
                 WlrLayershell.layer: WlrLayer.Overlay
-                WlrLayershell.keyboardFocus: (root.targetScreen === "" || modelData.name === root.targetScreen)
+                WlrLayershell.keyboardFocus: root.open && (root.targetScreen === "" || modelData.name === root.targetScreen)
                                               ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
                 readonly property var mon: root.resolveMonitor(modelData.name)
@@ -262,6 +328,7 @@ Scope {
                             if (!root.showAllSpaces && c.workspace.id !== mcWin.viewWsId) continue;
                         }
                         var sz = Array.isArray(c.size) ? c.size : [1200, 800];
+                        var at = Array.isArray(c.at) ? c.at : [0, 0];
                         out.push({
                             addr: WM.normAddr(c.address),
                             cls: cls,
@@ -270,6 +337,9 @@ Scope {
                             wsName: String(c.workspace.name || c.workspace.id),
                             w: sz[0],
                             h: sz[1],
+                            rx: at[0] - (mcWin.mon ? mcWin.mon.x : 0),     // real place on this screen (open/close morph)
+                            ry: at[1] - (mcWin.mon ? mcWin.mon.y : 0),
+                            monId: c.monitor,
                             focusHistoryID: typeof c.focusHistoryID === "number" ? c.focusHistoryID : 999
                         });
                     }
@@ -298,12 +368,42 @@ Scope {
 
                 readonly property real topBandH: root.mode === "mission" ? 132 : 76
                 readonly property real bottomBandH: (root.mode === "expose" && exposeMinimized.length > 0) ? 116 : 36
-                readonly property var cards: WM.layoutWindowCards(
-                    spreadRaw,
-                    width,
-                    Math.max(120, height - topBandH - bottomBandH),
-                    { padX: 44, padY: 20, gapX: 24, gapY: 28, labelH: 30 }
-                )
+                property var cards: []
+                // frozen while closing: the workspace switch of a picked window must not re-lay out what is flying home
+                Binding on cards {
+                    when: root.open
+                    restoreMode: Binding.RestoreNone
+                    value: WM.layoutWindowCards(
+                        mcWin.spreadRaw,
+                        mcWin.width,
+                        Math.max(120, mcWin.height - mcWin.topBandH - mcWin.bottomBandH),
+                        { padX: 44, padY: 20, gapX: 24, gapY: 28, labelH: 30 }
+                    )
+                }
+
+                // Workspace this screen shows once Mission Control is gone: windows on it fly home, all others fade
+                readonly property int landingWsId: {
+                    var t = root.closeTarget;
+                    if (t && t.ws > 0) for (var i = 0; i < spaces.length; i++) if (spaces[i].id === t.ws) return t.ws;
+                    return activeWsId;
+                }
+                function landsHome(c) {
+                    return !!mon && c.monId === mon.id && c.wsId === landingWsId && !root.goneAddrs[c.addr];
+                }
+                // open: start moving once every window flying out of its real place has its snapshot and the wallpaper is decoded
+                property int snapTick: 0
+                readonly property bool ready: {
+                    var _t = snapTick;
+                    if (wpUrl !== "" && wpImg.status === Image.Loading) return false;
+                    if (cards.length === 0 && spreadRaw.length > 0) return false;     // not laid out yet (window still 0 px wide)
+                    for (var i = 0; i < cardRep.count; i++) {
+                        var it = cardRep.itemAt(i);
+                        if (it && !it.snapped) return false;
+                    }
+                    return cardRep.count === cards.length;
+                }
+                onReadyChanged: if (ready) root.screenReady(modelData.name)
+                Component.onCompleted: if (ready) root.screenReady(modelData.name)
 
                 // Drag-and-drop window -> workspace state
                 property var draggingCard: null
@@ -330,6 +430,9 @@ Scope {
                     id: mcRoot
                     anchors.fill: parent
                     focus: true
+                    // until armed the overlay is see-through: the real desktop stays on screen. A screen whose snapshots
+                    // missed the arm deadline crossfades instead: covering its windows with empty cards would flash
+                    opacity: !root.armed ? 0 : root.readyScreens[mcWin.modelData.name] ? 1 : root.progress
 
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true; return; }
@@ -366,17 +469,20 @@ Scope {
                         anchors.fill: parent
                         color: root.darkMode ? "#0D0E12" : "#1D1F26"
                     }
+                    // full resolution: at progress 0 it has to look exactly like the desktop wallpaper it covers
                     Image {
+                        id: wpImg
                         anchors.fill: parent
                         visible: mcWin.wpUrl !== ""
                         source: mcWin.wpUrl
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
-                        sourceSize.width: Math.min(1280, Math.max(640, Math.round(parent.width * 0.5)))
-                        opacity: 0.42
+                        sourceSize.width: parent.width     // same size as the Dock/bar glass copy: a pixmap-cache hit, no decode wait
+                        opacity: 1 - 0.58 * root.progress
                     }
                     Rectangle {
                         anchors.fill: parent
+                        opacity: root.progress
                         color: root.darkMode ? Qt.rgba(0.04, 0.05, 0.08, 0.56) : Qt.rgba(0.08, 0.09, 0.12, 0.46)
                     }
 
@@ -392,6 +498,8 @@ Scope {
                         anchors { top: parent.top; left: parent.left; right: parent.right }
                         height: mcWin.topBandH
                         color: Qt.rgba(0.06, 0.07, 0.10, 0.62)
+                        opacity: root.progress
+                        transform: Translate { y: -0.35 * mcWin.topBandH * (1 - root.progress) }
 
                         Rectangle {
                             anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
@@ -624,6 +732,7 @@ Scope {
 
                         Text {
                             visible: mcWin.cards.length === 0
+                            opacity: root.progress
                             anchors.centerIn: parent
                             text: root.mode === "expose" ? I18n.tr("No open windows for this application")
                                                          : I18n.tr("No open windows on this Desktop")
@@ -633,6 +742,7 @@ Scope {
                         }
 
                         Repeater {
+                            id: cardRep
                             model: mcWin.cards
                             delegate: Item {
                                 id: wCard
@@ -648,8 +758,24 @@ Scope {
                                     return root.hub.tlFor(modelData.addr);
                                 }
 
+                                // Open/close morph: the snapshot keeps its window's own size and is only moved, scaled and faded (GPU transforms,
+                                // nothing re-laid out or re-captured per frame). Windows that land on screen fly between their real place and the
+                                // tile; the others fade from a slightly smaller tile.
+                                readonly property real fit: Math.min(width / Math.max(1, modelData.w), modelData.height / Math.max(1, modelData.h))
+                                readonly property real tileX: (width - modelData.w * fit) / 2
+                                readonly property real tileY: (modelData.height - modelData.h * fit) / 2
+                                readonly property bool home: mcWin.landsHome(modelData)
+                                readonly property real fromS: home ? 1 : fit * 0.9
+                                readonly property real fromX: home ? modelData.rx - x : tileX + modelData.w * (fit - fromS) / 2
+                                readonly property real fromY: home ? modelData.ry - spreadArea.y - y : tileY + modelData.h * (fit - fromS) / 2
+                                readonly property real p: root.progress
+                                readonly property bool snapped: !home || cardCap.hasContent || cardCap.dead
+                                onSnappedChanged: mcWin.snapTick++
+
                                 x: modelData.x
                                 y: modelData.y
+                                // stacking while it flies: the picked window on top, then most recently focused first
+                                z: !home ? 0 : (root.closeTarget && root.closeTarget.addr === modelData.addr ? 2000 : 1000 - modelData.focusHistoryID)
                                 width: modelData.width
                                 height: modelData.height + 30
                                 opacity: isBeingDragged ? 0.35 : 1.0
@@ -659,32 +785,59 @@ Scope {
 
                                 HoverHandler { id: cardHover }
 
-                                Rectangle {
+                                Item {
                                     id: previewFrame
                                     anchors { top: parent.top; left: parent.left; right: parent.right }
                                     height: wCard.modelData.height
-                                    radius: 12
-                                    clip: true
-                                    scale: (cardHover.hovered || wCard.isSel) ? 1.025 : 1.0
-                                    Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
-                                    color: Qt.rgba(0.12, 0.13, 0.17, 0.92)
-                                    border.width: (cardHover.hovered || wCard.isSel) ? 2.5 : 1
-                                    border.color: (cardHover.hovered || wCard.isSel) ? root.accent : Qt.rgba(1, 1, 1, 0.22)
+                                    property real hotZoom: (cardHover.hovered || wCard.isSel) ? 1.025 : 1.0
+                                    Behavior on hotZoom { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+                                    scale: 1 + (hotZoom - 1) * wCard.p     // none while flying: at progress 0 the snapshot must sit exactly on its window
 
-                                    SafeCapture {
-                                        id: cardCap
-                                        anchors.fill: parent
-                                        anchors.margins: 2
-                                        visible: hasContent
-                                        want: wCard.tl
-                                        wantLive: cardHover.hovered && !wCard.isBeingDragged
-                                        onHeldChanged: if (held !== null && !wantLive) capSnap.restart()
-                                        Timer { id: capSnap; interval: Math.min(300, 35 * wCard.index + 60); onTriggered: cardCap.snap() }
+                                    Item {
+                                        id: morph
+                                        width: wCard.modelData.w
+                                        height: wCard.modelData.h
+                                        transformOrigin: Item.TopLeft
+                                        x: wCard.fromX + (wCard.tileX - wCard.fromX) * wCard.p
+                                        y: wCard.fromY + (wCard.tileY - wCard.fromY) * wCard.p
+                                        scale: wCard.fromS + (wCard.fit - wCard.fromS) * wCard.p
+                                        opacity: wCard.home && cardCap.hasContent ? 1 : wCard.p     // no snapshot yet: fade in, no grey slab flying
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            visible: !cardCap.visible
+                                            radius: 12 / Math.max(0.05, wCard.fit)
+                                            color: Qt.rgba(0.12, 0.13, 0.17, 0.92)
+                                        }
+                                        SafeCapture {
+                                            id: cardCap
+                                            tag: "mc"
+                                            anchors.fill: parent
+                                            visible: hasContent
+                                            want: wCard.tl
+                                            wantLive: cardHover.hovered && !wCard.isBeingDragged && root.progress === 1
+                                            onHeldChanged: if (held !== null && !wantLive) capSnap.restart()
+                                            Timer { id: capSnap; interval: Math.min(300, 35 * wCard.index + 60); onTriggered: cardCap.snap() }
+                                        }
+                                    }
+
+                                    // tile frame, drawn in tile coordinates so its line stays crisp; fades in as the snapshot arrives
+                                    Rectangle {
+                                        x: wCard.tileX
+                                        y: wCard.tileY
+                                        width: wCard.modelData.w * wCard.fit
+                                        height: wCard.modelData.h * wCard.fit
+                                        radius: 12
+                                        opacity: wCard.p
+                                        color: "transparent"
+                                        border.width: (cardHover.hovered || wCard.isSel) ? 2.5 : 1
+                                        border.color: (cardHover.hovered || wCard.isSel) ? root.accent : Qt.rgba(1, 1, 1, 0.22)
                                     }
 
                                     // Fallback when live capture is off or waiting for frame
                                     Column {
                                         visible: !cardCap.visible
+                                        opacity: wCard.p
                                         anchors.centerIn: parent
                                         spacing: 8
                                         Image {
@@ -709,6 +862,7 @@ Scope {
                                     // Space badge when viewing All Spaces or App Exposé
                                     Rectangle {
                                         visible: root.showAllSpaces || root.mode === "expose"
+                                        opacity: wCard.p
                                         anchors { top: parent.top; left: parent.left; margins: 8 }
                                         width: wsBadgeTxt.implicitWidth + 14; height: 20; radius: 10
                                         color: Qt.rgba(0, 0, 0, 0.65)
@@ -796,6 +950,7 @@ Scope {
 
                                 // Title pill below window preview
                                 Row {
+                                    opacity: Math.max(0, 2 * wCard.p - 1)
                                     anchors { bottom: parent.bottom; horizontalCenter: parent.horizontalCenter }
                                     height: 24
                                     spacing: 6
@@ -827,6 +982,7 @@ Scope {
                         id: bottomTray
                         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
                         height: mcWin.bottomBandH
+                        opacity: root.progress
 
                         Row {
                             visible: root.mode === "expose" && mcWin.exposeMinimized.length > 0

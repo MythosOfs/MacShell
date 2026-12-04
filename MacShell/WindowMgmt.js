@@ -296,6 +296,17 @@ function missionWorkspace(picked, screenName, activeWsId) {
     return id > 0 ? id : activeWsId;
 }
 
+// One step of the Mission Control open/close spring: critically damped (Apple-like, no overshoot wobble), solved exactly, so the curve is the
+// same at 60, 144 or 360 Hz and a retarget mid-way (SUPER+Up again) carries the current velocity instead of snapping. omega 22: 99 % after
+// ~0.3 s, 99.9 % after ~0.42 s; it rests (x === target) once it is within 2e-4 (< 1 px on a 2560 px move).
+function springStep(x, v, target, dt, omega) {
+    var w = omega || 22, d = x - target, c = v + w * d, e = Math.exp(-w * dt);
+    d = (d + c * dt) * e;
+    v = (v - w * c * dt) * e;
+    if (Math.abs(d) < 2e-4 && Math.abs(v) < 5e-3) return { x: target, v: 0 };
+    return { x: Math.max(0, Math.min(1, target + d)), v: v };
+}
+
 function nextFreeWorkspaceId(spaces) {
     var used = {};
     var list = Array.isArray(spaces) ? spaces : [];
