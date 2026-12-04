@@ -1986,19 +1986,27 @@ Scope {
                 opacity: Math.min(1, s.pressT * 1.6)
                 sourceComponent: Item {
                     GGlass { anchors.fill: parent; gx: s.gx; cornerR: knob.rad; thickness: 16; strengthMul: s.glassMul * 0.85; shadowAmt: 0.5 }
-                    // the slider bar seen through the glass: the part of the track that lies under the knob
+                    // the slider bar seen through the glass: the part of the track that lies under the knob.
+                    // Cut to the knob by geometry, not clip: the knob rotates, a rotated clip needs the stencil buffer and shell.qml renders without one.
                     Item {
+                        id: kTrack
                         anchors.fill: parent
-                        clip: true
+                        readonly property real a0: s.trackX - knob.x     // track start in knob coordinates
+                        readonly property real l: Math.max(0, a0)
+                        readonly property real lr: a0 >= 0 ? 2 : 0       // keep the rounded end only where the track really ends
                         Rectangle {
-                            x: s.trackX - knob.x; width: s.trackW; height: 4; radius: 2
+                            readonly property real a1: kTrack.a0 + s.trackW
+                            x: kTrack.l; width: Math.max(0, Math.min(kTrack.width, a1) - x); height: 4
+                            topLeftRadius: kTrack.lr; bottomLeftRadius: kTrack.lr
+                            topRightRadius: a1 <= kTrack.width ? 2 : 0; bottomRightRadius: topRightRadius
                             anchors.verticalCenter: parent.verticalCenter
                             color: Qt.rgba(s.t.fg.r, s.t.fg.g, s.t.fg.b, 0.35)
                         }
                         Rectangle {
-                            x: s.trackX - knob.x
-                            width: Math.max(0, Math.min(1, s.value)) * s.trackW
-                            height: 4; radius: 2
+                            readonly property real a1: kTrack.a0 + Math.max(0, Math.min(1, s.value)) * s.trackW
+                            x: kTrack.l; width: Math.max(0, Math.min(kTrack.width, a1) - x); height: 4
+                            topLeftRadius: kTrack.lr; bottomLeftRadius: kTrack.lr
+                            topRightRadius: a1 <= kTrack.width ? 2 : 0; bottomRightRadius: topRightRadius
                             anchors.verticalCenter: parent.verticalCenter
                             color: Qt.rgba(s.t.fg.r, s.t.fg.g, s.t.fg.b, 0.9)
                         }
