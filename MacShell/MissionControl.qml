@@ -15,7 +15,6 @@ Scope {
     readonly property bool darkMode: dock ? dock.darkMode : true
     readonly property color accent: dock ? dock.accent : "#0A84FF"
     readonly property string fam: dock ? dock.fontFamily : "Open Runde"
-    readonly property bool allowCapture: dock ? dock.windowCapture : true
 
     property bool open: false
     property string mode: "mission"            // "mission" | "expose"
@@ -23,7 +22,7 @@ Scope {
     property string exposeAppLabel: ""
     property string targetScreen: ""           // focused screen name (empty = all screens show their own)
     property bool showAllSpaces: false         // Mission Control: current space vs all spaces
-    property int selectedWs: 0                 // workspace currently inspected in Mission Control
+    property var pickedWs: ({})                // screen name -> workspace picked in Mission Control; unpicked screens show their own active one
     property var extraSpaces: []               // user-created empty workspace IDs while Mission Control is open
     property int selectedIdx: 0
     property int snapshotTick: 0               // forces refresh when windows move between spaces
@@ -65,9 +64,9 @@ Scope {
         showAllSpaces = false;
         extraSpaces = [];
         selectedIdx = 0;
+        pickedWs = ({});
         var mon = resolveMonitor(screenName);
         targetScreen = mon ? mon.name : String(screenName || "");
-        selectedWs = (mon && mon.activeWorkspace && mon.activeWorkspace.id > 0) ? mon.activeWorkspace.id : 1;
         open = true;
     }
 
@@ -106,6 +105,12 @@ Scope {
         var key = String(appIdOrClass || "").trim().toLowerCase();
         if (open && mode === "expose" && (key === "" || key === exposeAppKey)) close();
         else openExpose(appIdOrClass, screenName);
+    }
+
+    function pickWs(screenName, wsId) {
+        var m = Object.assign({}, pickedWs);
+        m[screenName] = wsId;
+        pickedWs = m;
     }
 
     function resolveMonitor(screenName) {
@@ -177,8 +182,9 @@ Scope {
         return nextId;
     }
 
+    // returns the workspace the removed one's windows went to (0 = nothing removed)
     function removeWorkspace(wsId, spaces) {
-        if (!spaces || spaces.length <= 1) return;
+        if (!spaces || spaces.length <= 1) return 0;
         var fallback = spaces[0].id === wsId ? spaces[1].id : spaces[0].id;
         var cs = allClients();
         for (var i = 0; i < cs.length; i++) {
@@ -189,8 +195,8 @@ Scope {
             }
         }
         extraSpaces = extraSpaces.filter(function (id) { return id !== wsId; });
-        if (selectedWs === wsId) selectedWs = fallback;
         refreshDelayed.restart();
+        return fallback;
     }
 
     Timer {
@@ -229,7 +235,7 @@ Scope {
 
                 readonly property var mon: root.resolveMonitor(modelData.name)
                 readonly property int activeWsId: (mon && mon.activeWorkspace && mon.activeWorkspace.id > 0) ? mon.activeWorkspace.id : 1
-                readonly property int viewWsId: root.selectedWs > 0 ? root.selectedWs : activeWsId
+                readonly property int viewWsId: WM.missionWorkspace(root.pickedWs, modelData.name, activeWsId)
                 readonly property string wpUrl: root.wallpaperUrlFor(modelData.name)
 
                 readonly property var spaces: {
@@ -344,7 +350,7 @@ Scope {
                             event.accepted = true;
                         } else if (root.mode === "mission" && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
                             var num = event.key - Qt.Key_0;
-                            root.selectedWs = num;
+                            root.pickWs(mcWin.modelData.name, num);
                             root.showAllSpaces = false;
                             root.selectedIdx = 0;
                             event.accepted = true;
@@ -467,10 +473,10 @@ Scope {
                                                 cursorShape: Qt.PointingHandCursor
                                                 onClicked: {
                                                     root.showAllSpaces = false;
-                                                    if (root.selectedWs === spCard.modelData.id) {
+                                                    if (mcWin.viewWsId === spCard.modelData.id) {
                                                         root.switchWorkspaceAndClose(spCard.modelData.id);
                                                     } else {
-                                                        root.selectedWs = spCard.modelData.id;
+                                                        root.pickWs(mcWin.modelData.name, spCard.modelData.id);
                                                         root.selectedIdx = 0;
                                                     }
                                                 }
@@ -487,7 +493,10 @@ Scope {
                                                 Text { anchors.centerIn: parent; text: "\u00d7"; color: "#FFFFFF"; font.pixelSize: 12 }
                                                 MouseArea {
                                                     id: rmSpMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                                    onClicked: root.removeWorkspace(spCard.modelData.id, mcWin.spaces)
+                                                    onClicked: {
+                                                        var gone = spCard.modelData.id, fb = root.removeWorkspace(gone, mcWin.spaces);
+                                                        if (fb > 0 && mcWin.viewWsId === gone) root.pickWs(mcWin.modelData.name, fb);
+                                                    }
                                                 }
                                             }
                                         }
@@ -531,7 +540,7 @@ Scope {
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
                                                 var nid = root.createWorkspace(mcWin.spaces);
-                                                root.selectedWs = nid;
+                                                root.pickWs(mcWin.modelData.name, nid);
                                                 root.showAllSpaces = false;
                                                 root.selectedIdx = 0;
                                             }
@@ -632,8 +641,9 @@ Scope {
                                 readonly property bool isSel: index === root.selectedIdx
                                 readonly property bool isBeingDragged: mcWin.draggingCard && mcWin.draggingCard.addr === modelData.addr
                                 readonly property string ico: root.iconFor(modelData.cls)
+                                // Mission Control captures only while it is open, so it does not follow the Dock's "Live window capture" switch
                                 readonly property var tl: {
-                                    if (!root.hub || !root.allowCapture) return null;
+                                    if (!root.hub) return null;
                                     var _t = root.hub.tlTick;
                                     return root.hub.tlFor(modelData.addr);
                                 }
@@ -665,8 +675,8 @@ Scope {
                                         id: cardCap
                                         anchors.fill: parent
                                         anchors.margins: 2
-                                        visible: root.allowCapture && hasContent
-                                        want: root.allowCapture ? wCard.tl : null
+                                        visible: hasContent
+                                        want: wCard.tl
                                         wantLive: cardHover.hovered && !wCard.isBeingDragged
                                         onHeldChanged: if (held !== null && !wantLive) capSnap.restart()
                                         Timer { id: capSnap; interval: Math.min(300, 35 * wCard.index + 60); onTriggered: cardCap.snap() }

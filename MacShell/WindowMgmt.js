@@ -290,6 +290,12 @@ function buildSpaces(clients, mon, activeWsId, extraWorkspaceIds) {
     return out;
 }
 
+// Workspace a screen shows in Mission Control: the one picked on that screen, else the screen's own active workspace.
+function missionWorkspace(picked, screenName, activeWsId) {
+    var id = picked ? Number(picked[screenName]) : 0;
+    return id > 0 ? id : activeWsId;
+}
+
 function nextFreeWorkspaceId(spaces) {
     var used = {};
     var list = Array.isArray(spaces) ? spaces : [];

@@ -216,4 +216,18 @@ const Gate = loadJs(gateJsSrc);
     assert.match(dockQml, /id:\s*iconTex[\s\S]*sourceItem:\s*needed \? iconFx : null/);
 }
 
+// Mission Control on several screens: each screen shows its OWN active workspace (3 monitors, WS 1/2/3);
+// a workspace picked on one screen must not leak to the others (the old shared selectedWs emptied the side screens).
+{
+    const active = { "DP-1": 1, "DP-2": 2, "DP-3": 3 };
+    const shown = (picked) => Object.keys(active).map((n) => WM.missionWorkspace(picked, n, active[n]));
+    assert.deepEqual(shown({}), [1, 2, 3]);
+    assert.deepEqual(shown({ "DP-2": 5 }), [1, 5, 3]);
+    assert.match(mcQml, /viewWsId:\s*WM\.missionWorkspace\(root\.pickedWs,\s*modelData\.name,\s*activeWsId\)/);
+    assert.doesNotMatch(mcQml, /selectedWs/);
+    // previews are captured while Mission Control is open, independent of the Dock's live-capture switch
+    assert.doesNotMatch(mcQml, /windowCapture|allowCapture/);
+    assert.match(mcQml, /want:\s*wCard\.tl\b/);
+}
+
 console.log("ok");
