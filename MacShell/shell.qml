@@ -1,3 +1,7 @@
+//@ pragma Env QSG_NO_DEPTH_BUFFER=1
+//@ pragma Env QSG_NO_STENCIL_BUFFER=1
+// No depth/stencil attachments on windows and layers: about -170 MiB VRAM. The shell has no 3D and no clip on rotated items
+// (only the slider knob tilts a few degrees while dragged, its track overlay is then not clipped).
 // macbar + macdock in ONE Quickshell process.
 //
 // Install (everything together in one config):
