@@ -52,8 +52,17 @@ armed() { timeout "${1:-1}" tail -n0 -F "$L/qs.log" 2> /dev/null | grep -q -m1 '
 TILE=30000  # a window tile is >100k px; a workspace-strip thumbnail stays well below this
 # how long one `qs ipc call` takes to land: the pick-then-reopen scene has to hit the 55 ms before the workspace switch
 ipc_ms=$( { for _ in 1 2 3; do s=$(date +%s%N); mc close; echo $(( ($(date +%s%N) - s) / 1000000 )); done; } | sort -n | sed -n 2p)
-echo "ipc call ${ipc_ms} ms" >> "$L/result.txt"
+wt_ms=$( { for _ in 1 2 3; do s=$(date +%s%N); wtype -s 1; echo $(( ($(date +%s%N) - s) / 1000000 )); done; } | sort -n | sed -n 2p)
+echo "ipc call ${ipc_ms} ms, wtype ${wt_ms} ms" >> "$L/result.txt"
 
+# Hyprland's window events with their time: a scene's change lands with its event, some ms after the step that asked for it
+python3 -B -u -c '
+import os, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+for l in s.makefile("r"):
+    if l.split(">>")[0] in ("openwindow", "closewindow", "movewindow", "fullscreen", "changefloatingmode"):
+        print(open("/proc/uptime").read().split()[0], l.strip(), flush=True)
+' "$R/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" > "$P/events.log" 2> "$L/events.err" &
 step rec
 for n in 1 2 3; do
   wf-recorder -o "DP-$n" -c libx264rgb -p preset=ultrafast -p crf=0 -F scale=1280:-2:flags=neighbor -f "$P/rec-DP-$n.mkv" > "$L/rec-$n.log" 2>&1 &
@@ -98,24 +107,28 @@ home
 
 # 4. pick WS4 on DP-2, Return, and SUPER+Up again: before the 55 ms workspace switch (early) and after it (late).
 # G is flying home when the reopen lands and must turn round from where it is
+dp2ws() { hyprctl monitors -j | python3 -c 'import json,sys; print([m["activeWorkspace"]["id"] for m in json.load(sys.stdin) if m["name"]=="DP-2"][0])'; }
 for v in early late; do
-  step "s4$v open"; mc open; sleep 1.5; wtype 4
-  for _ in $(seq 30); do [ "$(px DP-2 1e7f8b)" -gt $TILE ] && break; sleep 0.2; done
-  if [ $v = early ]; then
-    # the reopen must land after Return but within its 55 ms: when it overtook the key (Return then closed the overview), try again later
-    lead=35
-    for _ in 1 2 3 4; do
-      step "s4$v reopen"; mc open & sleep "$(awk -v m="$ipc_ms" -v l="$lead" 'BEGIN { print (m > l ? m - l : 0) / 1000 }')"; step "s4$v return"; wtype -k Return; wait $!
-      sleep 1; [ "$(layers)" = 3 ] && break
-      lead=$((lead - 25)); home; mc open; sleep 1.5; wtype 4
-      for _ in $(seq 30); do [ "$(px DP-2 1e7f8b)" -gt $TILE ] && break; sleep 0.2; done
-    done
-  else
-    step "s4$v return"; wtype -k Return; sleep 0.15; step "s4$v reopen"; mc open
-  fi
+  # early: the reopen must land after Return but within its 55 ms. Overtook the key (Return then closed the overview): reopen later;
+  # landed after the switch (DP-2 on 4): reopen sooner. No prep after the last try, so a miss stays visible to the checks.
+  # lead = ms from Return to the reopen landing; aim late in the window: 20 ms dips G by only 7 %, which a 15-25 fps recorder misses
+  lead=40
+  for try in 1 2 3 4 5 6 7 8; do
+    [ $try = 1 ] || { mc close; sleep 1.5; home; }
+    step "s4$v open"; mc open; sleep 1.5; wtype 4
+    for _ in $(seq 30); do [ "$(px DP-2 1e7f8b)" -gt $TILE ] && break; sleep 0.2; done
+    if [ $v = late ]; then step "s4$v return"; wtype -k Return; sleep 0.15; step "s4$v reopen"; mc open; break; fi
+    d=$((ipc_ms - wt_ms - lead))     # >= 0: the IPC call starts first, else the key
+    if [ $d -ge 0 ]; then step "s4$v reopen"; mc open & sleep "0.$(printf %03d $d)"; step "s4$v return"; wtype -k Return; wait $!
+    else step "s4$v return"; wtype -k Return & sleep "0.$(printf %03d $((-d)))"; step "s4$v reopen"; mc open; wait $!; fi
+    sleep 1; l=$(layers); w=$(dp2ws); echo "s4$v try $try: lead $lead ms, layers $l, DP-2 ws $w" >> "$L/result.txt"
+    [ "$l" = 3 ] && [ "$w" = 2 ] && break
+    if [ "$l" = 3 ]; then lead=$((lead - 10)); else lead=$((lead + 15)); fi
+  done
   sleep 1.5
-  hyprctl monitors -j | python3 -c 'import json,sys; print([m["activeWorkspace"]["id"] for m in json.load(sys.stdin) if m["name"]=="DP-2"][0])' > "$P/pick-$v.txt"
-  echo "s4$v: DP-2 on workspace $(cat "$P/pick-$v.txt") after the reopen (2 = switch cancelled, 4 = switch done)" >> "$L/result.txt"
+  dp2ws > "$P/pick-$v.txt"
+  want=4; [ $v = early ] && want=2
+  check "s4$v: DP-2 on workspace $(cat "$P/pick-$v.txt") after the reopen (want $want: 2 = switch cancelled, 4 = switch done)" [ "$(cat "$P/pick-$v.txt")" = $want ]
   check "s4$v: reopened" [ "$(layers)" = 3 ]
   step "s4$v close"; mc close; sleep 1.5; home
 done
@@ -127,16 +140,28 @@ for _ in $(seq 200); do [ -n "$(addr mcH)" ] && break; sleep 0.02; done
 step s5 open; mc open; sleep 3; shots s5; clients s5
 step s5 close; mc close; sleep 1.5; home
 
-# 6. a window closes while Mission Control closes: no crash, nothing left behind, reopens cleanly without it
+# 6. a window closes once the close flight runs (about 150 ms into it, p ~0.15): its card is seen flying before, then never lands on the
+# place the window had. Timed from the return of the close call, so the flight has started; mc_frames checks that it was seen mid-flight
 step s6 open; mc open; sleep 1.5; shots s6; clients s6pre
 e=$(addr mcE)
-step s6 closewin; hyprctl eval "hl.dispatch(hl.dsp.window.close({ window = \"address:$e\" }))" > /dev/null; sleep 0.05; step s6 close; mc toggle; sleep 1.5
+step s6 close; mc close; step s6 closing; sleep 0.15
+step s6 closewin; hyprctl eval "hl.dispatch(hl.dsp.window.close({ window = \"address:$e\" }))" > /dev/null; sleep 1.5
 check "close while window closes: overlays gone" [ "$(layers)" = 0 ]
 clients s6
-mc open; sleep 1.5
+step s6 reopen; mc open; sleep 1.5
 check "reopen after that" [ "$(layers)" = 3 ]
 check "closed window E not shown" [ "$(px DP-2 8b4a1e)" -lt 2000 ]
-mc close; sleep 1.5
+mc close; sleep 1.5; home
+
+# 6b. the same with a fullscreen toggle (D on DP-2, C then hidden behind it) and a float toggle (A on DP-1) after the close has begun
+step s6b open; mc open; sleep 1.5; shots s6b; clients s6bpre
+d=$(addr mcD); a=$(addr mcA)
+step s6b close; mc close; step s6b closing; sleep 0.15
+step s6b change; hyprctl eval "hl.dispatch(hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"toggle\", window = \"address:$d\" })); hl.dispatch(hl.dsp.window.float({ action = \"toggle\", window = \"address:$a\" }))" > /dev/null
+sleep 1.5; clients s6b
+check "fullscreen/float during close: overlays gone" [ "$(layers)" = 0 ]
+step s6b restore; hyprctl eval "hl.dispatch(hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"toggle\", window = \"address:$d\" })); hl.dispatch(hl.dsp.window.float({ action = \"toggle\", window = \"address:$a\" }))" > /dev/null
+sleep 1; home
 
 # 7. a fullscreen window on DP-3 with a tiled neighbour behind it
 f=$(addr mcF)
@@ -145,12 +170,28 @@ hyprctl eval "hl.dispatch(hl.dsp.window.fullscreen({ mode = \"fullscreen\", acti
 clients s7; step s7 open; mc open; sleep 1.5; shots s7; step s7 close; mc close; sleep 1.5
 home
 
-pkill -INT -x wf-recorder; for _ in $(seq 50); do pgrep -x wf-recorder > /dev/null || break; sleep 0.2; done
-
-# 8. open and close again before the snapshots are in (the overlay and its capture views are torn down with frames in flight),
-# and at 100 ms into the flight: the shell must survive it (a frame reply on a destroyed object kills its Wayland connection)
-for d in 0 0.05 0.15 0.4; do for _ in 1 2 3; do mc open; sleep $d; mc close; sleep 0.4; done; done
+# 8. open/close storm, still recorded: (a) closed while a capture's first frame is in flight (attached, no picture yet: a frame reply on a
+# destroyed object kills the shell's Wayland connection), (b) closed mid-flight after the start, so the overlay unloads at the end of the
+# turned-round flight. Each close is coupled to the state it needs; the counts say how often that state was really reached
+clients s8; mc open; sleep 1.5; shots s8; mc close; sleep 1.5
+caps() { grep '\[capture mc .*\] '"$1" <<< "$2" | grep -vc lost; }
+pend=0
+step s8a
+for _ in $(seq 6); do
+  n0=$(wc -l < "$L/qs.log"); mc open
+  for _ in $(seq 150); do tail -n +$((n0 + 1)) "$L/qs.log" | grep -q '\[capture mc .*\] attached' && break; sleep 0.01; done
+  s=$(tail -n +$((n0 + 1)) "$L/qs.log"); mc close
+  [ "$(caps attached "$s")" -gt "$(caps picture "$s")" ] && pend=$((pend + 1))
+  sleep 0.6
+done
+check "s8a: closed with a capture frame in flight ($pend of 6)" [ "$pend" -ge 3 ]
+fl=0
+step s8b
+for d in 0 0.1 0.2; do for _ in 1 2; do mc open; armed 3 && fl=$((fl + 1)); sleep $d; mc close; sleep 0.8; done; done
+check "s8b: closed mid-flight after the start ($fl of 6)" [ "$fl" = 6 ]
+step s8 end
 sleep 1
+pkill -INT -x wf-recorder; for _ in $(seq 50); do pgrep -x wf-recorder > /dev/null || break; sleep 0.2; done
 check "open/close storm before and right after the start: qs alive" kill -0 $QS
 check "qs alive" kill -0 $QS
 check "final close: overlays gone" [ "$(layers)" = 0 ]

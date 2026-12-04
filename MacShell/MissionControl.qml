@@ -36,6 +36,7 @@ Scope {
     property var readyScreens: ({})
     property var closeTarget: null             // { addr, ws } the close lands on: those windows fly home, the rest fade
     property var goneAddrs: ({})               // windows closed from the overview fade out instead of flying home
+    property var staleWs: ({})                 // workspace names whose windows changed while the cards fly frozen: those cards fade at once
     readonly property bool shown: open || progress > 0
     readonly property real target: open && armed ? 1 : 0
     onArmedChanged: if (armed && Quickshell.env("MACSHELL_CAPLOG") === "1") console.log("[mc] armed")     // the E2E syncs its mid-flight toggles on this
@@ -68,7 +69,7 @@ Scope {
         if (n >= Quickshell.screens.length) armed = true;
     }
     // the flight lands on closeTarget until it is back in the overview, also when SUPER+Up turns it round mid-way
-    onProgressChanged: if (progress >= 1 && closeTarget) closeTarget = null
+    onProgressChanged: if (progress >= 1) { if (closeTarget) closeTarget = null; if (Object.keys(staleWs).length) staleWs = ({}); }
 
     // monitors + windows read together in one hyprctl batch, on open and on every window event while shown: the morph starts from where
     // the windows are now, never from a cache another component polls on its own schedule
@@ -139,6 +140,7 @@ Scope {
         readyScreens = ({});
         closeTarget = null;
         goneAddrs = ({});
+        staleWs = ({});
         geo = null;
         progress = 0;
         progressVel = 0;
@@ -189,6 +191,7 @@ Scope {
     function close() {
         open = false;
         extraSpaces = [];
+        if (shown) refreshNow();     // the flight home starts from what the windows are now (a resize sends no event)
     }
 
     function toggleMission(screenName) {
@@ -220,6 +223,12 @@ Scope {
             if (m && screenName && m.name === screenName) return m;
         }
         return hms.length > 0 ? hms[0].lastIpcObject : null;
+    }
+
+    function wsNameOf(addr) {
+        var cs = geo ? geo.clients : [], a = WM.normAddr(addr);
+        for (var i = 0; i < cs.length; i++) if (WM.normAddr(cs[i].address) === a && cs[i].workspace) return String(cs[i].workspace.name || cs[i].workspace.id);
+        return "";
     }
 
     function allClients() {
@@ -314,9 +323,18 @@ Scope {
         target: Hyprland
         enabled: root.shown     // also while closing: a window that closes or re-tiles mid-flight fades instead of landing on its old place
         function onRawEvent(event) {
-            var en = event.name;
-            if (en === "openwindow" || en === "closewindow" || en === "movewindow" || en === "movewindowv2" || en === "workspace" || en === "workspacev2")
-                refreshDelayed.restart();
+            var en = event.name, d = String(event.data || "").split(",");
+            if (["openwindow", "closewindow", "movewindow", "movewindowv2", "workspace", "workspacev2", "fullscreen", "changefloatingmode"].indexOf(en) < 0) return;
+            if (!root.armed || (root.open && root.progress >= 1)) { refreshDelayed.restart(); return; }
+            // the cards fly frozen: a window that re-lays out its workspace fades that workspace's cards now, not after the re-read.
+            // shortcut: "fullscreen" names no window, so it counts for the focused workspace; one on another workspace waits for the re-read
+            var ws = en === "openwindow" ? [d[1]] : en === "movewindow" ? [root.wsNameOf(d[0]), d[1]]
+                   : en === "closewindow" || en === "changefloatingmode" ? [root.wsNameOf(d[0])]
+                   : en === "fullscreen" && Hyprland.focusedWorkspace ? [Hyprland.focusedWorkspace.name] : [];
+            var m = Object.assign({}, root.staleWs);
+            for (var i = 0; i < ws.length; i++) if (ws[i]) m[ws[i]] = true;
+            root.staleWs = m;
+            root.refreshNow();
         }
     }
 
@@ -352,7 +370,7 @@ Scope {
                 readonly property var spreadRaw: {
                     var cs = root.allClients(), out = [], m = mcWin.mon;
                     // the real place is only trusted from the fresh read, on this very output, inside its logical size
-                    var monOk = !!root.geo && !!m && m.name === modelData.name && m.scale > 0;
+                    var monOk = !!root.geo && root.geo.mons.indexOf(m) >= 0 && m.name === modelData.name && m.scale > 0;
                     var lw = monOk ? (m.transform % 2 ? m.height : m.width) / m.scale : 0, lh = monOk ? (m.transform % 2 ? m.width : m.height) / m.scale : 0;
                     var fs = {};     // workspace -> its fullscreen / maximized window: the others are hidden behind it and fade
                     for (var k = 0; k < cs.length; k++) if (cs[k] && cs[k].fullscreen > 0 && cs[k].workspace) fs[cs[k].workspace.id] = cs[k].address;
@@ -450,7 +468,7 @@ Scope {
                 }
                 function moved(c) {
                     var l = liveByAddr[c.addr];
-                    return !root.geo || !l || !mon || !Array.isArray(l.at) || !Array.isArray(l.size) || l.workspace.id !== c.wsId
+                    return !root.geo || !l || !mon || root.staleWs[c.wsName] || !Array.isArray(l.at) || !Array.isArray(l.size) || l.workspace.id !== c.wsId
                         || l.at[0] - mon.x !== c.rx || l.at[1] - mon.y !== c.ry || l.size[0] !== c.w || l.size[1] !== c.h;
                 }
                 // open: start moving once every window flying out of its real place has its snapshot and the wallpaper is decoded
