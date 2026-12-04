@@ -1,0 +1,2277 @@
+[
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 45,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 67,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MediaPlayer.source UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 85,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 113,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 136,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MediaPlayer.source UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 183,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 270,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 295,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 433,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 578,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 588,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 600,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 1530,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacLock/MorphText.qml",
+    "line": 111,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacLock/shell.qml",
+    "line": 121,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/AboutApp.qml",
+    "line": 251,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/AboutApp.qml",
+    "line": 261,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/CalendarWidget.qml",
+    "line": 175,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/CalendarWidget.qml",
+    "line": 203,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/CaptureSuite.qml",
+    "line": 250,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/CaptureSuite.qml",
+    "line": 422,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/CardWidget.qml",
+    "line": 145,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/CardWidget.qml",
+    "line": 173,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/ClockApp.qml",
+    "line": 92,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/ClockApp.qml",
+    "line": 110,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/ClockWidget.qml",
+    "line": 221,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/ClockWidget.qml",
+    "line": 263,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 270,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 282,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 298,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 500,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 783,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 974,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "DesktopIcon.source UI/data binding"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 997,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 1336,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 1346,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 1501,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 1586,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/DesktopIcon.qml",
+    "line": 85,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/DockGlassPanel.qml",
+    "line": 164,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "PathSvg.path UI/data binding"
+  },
+  {
+    "file": "MacShell/DockGlassPanel.qml",
+    "line": 169,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/EcosystemApps.qml",
+    "line": 403,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/EcosystemApps.qml",
+    "line": 650,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/ExtraWidgets.qml",
+    "line": 67,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/ExtraWidgets.qml",
+    "line": 69,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/ExtraWidgets.qml",
+    "line": 357,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/FeatherBlur.qml",
+    "line": 68,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/FeatherBlur.qml",
+    "line": 109,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/GifWidget.qml",
+    "line": 87,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "AnimatedImage.source UI/data binding"
+  },
+  {
+    "file": "MacShell/ImageWidget.qml",
+    "line": 63,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/Installer.qml",
+    "line": 179,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/LiveWall.qml",
+    "line": 26,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MediaPlayer.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 1366,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 1384,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 1501,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 2128,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 2958,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 2964,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5298,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5307,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5580,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 7025,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 7092,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "DesktopIcon.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 7428,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 7439,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 7683,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 8347,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 8363,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 10095,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "PopGlassCtx.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 10556,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "PopGlassCtx.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 11330,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 11698,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "PopGlassCtx.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 12002,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "PopGlassCtx.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 12579,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 12597,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 12835,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 13800,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 14094,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 14122,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "AnimatedImage.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 14433,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 14527,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 14662,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 14690,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 15011,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 15198,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 15667,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 76,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 568,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 743,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1306,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1423,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1528,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1937,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 2191,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 2209,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 2488,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 2503,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 2548,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 2671,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 3013,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 3085,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 3136,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MacWidgets.qml",
+    "line": 400,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/MacWidgets.qml",
+    "line": 630,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/MarqueeText.qml",
+    "line": 78,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MissionControl.qml",
+    "line": 477,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MissionControl.qml",
+    "line": 548,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MissionControl.qml",
+    "line": 703,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MissionControl.qml",
+    "line": 847,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MissionControl.qml",
+    "line": 961,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MissionControl.qml",
+    "line": 1053,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/MorphText.qml",
+    "line": 111,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/PictureSheet.qml",
+    "line": 125,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/PlayerArt.qml",
+    "line": 69,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "PathSvg.path UI/data binding"
+  },
+  {
+    "file": "MacShell/PlayerArt.qml",
+    "line": 77,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/PlayerArt.qml",
+    "line": 102,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "PathSvg.path UI/data binding"
+  },
+  {
+    "file": "MacShell/PlayerArt.qml",
+    "line": 108,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/PlayerArt.qml",
+    "line": 122,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/PlayerArt.qml",
+    "line": 132,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/PlayerWidget.qml",
+    "line": 298,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/PlayerWidget.qml",
+    "line": 326,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/QuickLook.qml",
+    "line": 179,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 62,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 771,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 961,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 1902,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 1910,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 4129,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "FontLoader.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 4130,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "FontLoader.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 4277,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 4420,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 4429,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "AnimatedImage.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 4625,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 4636,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "AnimatedImage.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 4835,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 4879,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SystemMonitorWidget.qml",
+    "line": 163,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/SystemMonitorWidget.qml",
+    "line": 183,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/WeatherWidget.qml",
+    "line": 169,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/WeatherWidget.qml",
+    "line": 197,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "MultiEffect.source UI/data binding"
+  },
+  {
+    "file": "MacShell/WidgetVisual.qml",
+    "line": 179,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "ImageWidget.source UI/data binding"
+  },
+  {
+    "file": "MacShell/WidgetVisual.qml",
+    "line": 191,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "GifWidget.source UI/data binding"
+  },
+  {
+    "file": "MacShell/WindowDecor.qml",
+    "line": 47,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 51,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 794,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 814,
+    "kind": "BIND",
+    "target": "source",
+    "reason": "Image.source UI/data binding"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 986,
+    "kind": "BIND",
+    "target": "path",
+    "reason": "FileView.path UI/data binding"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 656,
+    "kind": "ASSIGN",
+    "target": "cur.source",
+    "reason": "imperative non-loader cur.source update"
+  },
+  {
+    "file": "MacLock/LockScreen.qml",
+    "line": 657,
+    "kind": "ASSIGN",
+    "target": "(coverIdx === 0 ? coverB : coverA).source",
+    "reason": "imperative non-loader (coverIdx === 0 ? coverB : coverA).source update"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5588,
+    "kind": "ASSIGN",
+    "target": "store.path",
+    "reason": "imperative non-loader store.path update"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5590,
+    "kind": "ASSIGN",
+    "target": "store.path",
+    "reason": "imperative non-loader store.path update"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1935,
+    "kind": "ASSIGN",
+    "target": "wpShown.source",
+    "reason": "imperative non-loader wpShown.source update"
+  },
+  {
+    "file": "MacShell/AboutApp.qml",
+    "line": 56,
+    "kind": "COMP_ASSIGN",
+    "target": "o[ls[i].substring(0, p)]",
+    "reason": "JS map/array computed write o[ls[i].substring(0, p)]"
+  },
+  {
+    "file": "MacShell/ClockApp.qml",
+    "line": 179,
+    "kind": "COMP_ASSIGN",
+    "target": "o[p[0]]",
+    "reason": "JS map/array computed write o[p[0]]"
+  },
+  {
+    "file": "MacShell/ClockApp.qml",
+    "line": 255,
+    "kind": "COMP_ASSIGN",
+    "target": "a[i]",
+    "reason": "JS map/array computed write a[i]"
+  },
+  {
+    "file": "MacShell/ClockApp.qml",
+    "line": 764,
+    "kind": "COMP_ASSIGN",
+    "target": "tp.parts[parent.index]",
+    "reason": "JS map/array computed write tp.parts[parent.index]"
+  },
+  {
+    "file": "MacShell/ClockApp.qml",
+    "line": 765,
+    "kind": "COMP_ASSIGN",
+    "target": "tp.parts[parent.index]",
+    "reason": "JS map/array computed write tp.parts[parent.index]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 46,
+    "kind": "COMP_ASSIGN",
+    "target": "m[path]",
+    "reason": "JS map/array computed write m[path]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 49,
+    "kind": "COMP_ASSIGN",
+    "target": "m[k]",
+    "reason": "JS map/array computed write m[k]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 50,
+    "kind": "COMP_ASSIGN",
+    "target": "m[path]",
+    "reason": "JS map/array computed write m[path]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 62,
+    "kind": "COMP_ASSIGN",
+    "target": "alive[items[i].path]",
+    "reason": "JS map/array computed write alive[items[i].path]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 63,
+    "kind": "COMP_ASSIGN",
+    "target": "m[k]",
+    "reason": "JS map/array computed write m[k]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 201,
+    "kind": "COMP_ASSIGN",
+    "target": "result[name]",
+    "reason": "JS map/array computed write result[name]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 289,
+    "kind": "COMP_ASSIGN",
+    "target": "m[k]",
+    "reason": "JS map/array computed write m[k]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 290,
+    "kind": "COMP_ASSIGN",
+    "target": "m[paths[i]]",
+    "reason": "JS map/array computed write m[paths[i]]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 322,
+    "kind": "COMP_ASSIGN",
+    "target": "m[k]",
+    "reason": "JS map/array computed write m[k]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 323,
+    "kind": "COMP_ASSIGN",
+    "target": "m[paths[i]]",
+    "reason": "JS map/array computed write m[paths[i]]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 345,
+    "kind": "COMP_ASSIGN",
+    "target": "m[k]",
+    "reason": "JS map/array computed write m[k]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 346,
+    "kind": "COMP_ASSIGN",
+    "target": "m[paths[i]]",
+    "reason": "JS map/array computed write m[paths[i]]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 511,
+    "kind": "COMP_ASSIGN",
+    "target": "m[k]",
+    "reason": "JS map/array computed write m[k]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 512,
+    "kind": "COMP_ASSIGN",
+    "target": "m[positionKey(screenName, name)]",
+    "reason": "JS map/array computed write m[positionKey(screenName, name)]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 517,
+    "kind": "COMP_ASSIGN",
+    "target": "m[k]",
+    "reason": "JS map/array computed write m[k]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 518,
+    "kind": "COMP_ASSIGN",
+    "target": "m[positionKey(screenName, n)]",
+    "reason": "JS map/array computed write m[positionKey(screenName, n)]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 562,
+    "kind": "COMP_ASSIGN",
+    "target": "th[hk]",
+    "reason": "JS map/array computed write th[hk]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 563,
+    "kind": "COMP_ASSIGN",
+    "target": "th[paths[hi]]",
+    "reason": "JS map/array computed write th[paths[hi]]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 735,
+    "kind": "COMP_ASSIGN",
+    "target": "layout[k]",
+    "reason": "JS map/array computed write layout[k]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 737,
+    "kind": "COMP_ASSIGN",
+    "target": "start[moved[i].name]",
+    "reason": "JS map/array computed write start[moved[i].name]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 742,
+    "kind": "COMP_ASSIGN",
+    "target": "layout[n]",
+    "reason": "JS map/array computed write layout[n]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 742,
+    "kind": "COMP_ASSIGN",
+    "target": "result[n]",
+    "reason": "JS map/array computed write result[n]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 743,
+    "kind": "COMP_ASSIGN",
+    "target": "layout[n]",
+    "reason": "JS map/array computed write layout[n]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 852,
+    "kind": "COMP_ASSIGN",
+    "target": "m[k]",
+    "reason": "JS map/array computed write m[k]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 853,
+    "kind": "COMP_ASSIGN",
+    "target": "m[hit[i].path]",
+    "reason": "JS map/array computed write m[hit[i].path]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 1914,
+    "kind": "COMP_ASSIGN",
+    "target": "m[k]",
+    "reason": "JS map/array computed write m[k]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 1915,
+    "kind": "COMP_ASSIGN",
+    "target": "m[iconProc.pending]",
+    "reason": "JS map/array computed write m[iconProc.pending]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 1917,
+    "kind": "COMP_ASSIGN",
+    "target": "nm[k2]",
+    "reason": "JS map/array computed write nm[k2]"
+  },
+  {
+    "file": "MacShell/Desktop.qml",
+    "line": 1917,
+    "kind": "COMP_ASSIGN",
+    "target": "nm[iconProc.pending]",
+    "reason": "JS map/array computed write nm[iconProc.pending]"
+  },
+  {
+    "file": "MacShell/DesktopWidgets.js",
+    "line": 11,
+    "kind": "COMP_ASSIGN",
+    "target": "byApp[key]",
+    "reason": "JS map/array computed write byApp[key]"
+  },
+  {
+    "file": "MacShell/DesktopWidgets.js",
+    "line": 22,
+    "kind": "COMP_ASSIGN",
+    "target": "visibleIds[arr[0].nid]",
+    "reason": "JS map/array computed write visibleIds[arr[0].nid]"
+  },
+  {
+    "file": "MacShell/DesktopWidgets.js",
+    "line": 23,
+    "kind": "COMP_ASSIGN",
+    "target": "extraCounts[arr[0].nid]",
+    "reason": "JS map/array computed write extraCounts[arr[0].nid]"
+  },
+  {
+    "file": "MacShell/DesktopWidgets.js",
+    "line": 25,
+    "kind": "COMP_ASSIGN",
+    "target": "visibleIds[arr[j].nid]",
+    "reason": "JS map/array computed write visibleIds[arr[j].nid]"
+  },
+  {
+    "file": "MacShell/DesktopWidgets.js",
+    "line": 69,
+    "kind": "COMP_ASSIGN",
+    "target": "groups[cat]",
+    "reason": "JS map/array computed write groups[cat]"
+  },
+  {
+    "file": "MacShell/DockLogic.js",
+    "line": 36,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[p]",
+    "reason": "JS map/array computed write seen[p]"
+  },
+  {
+    "file": "MacShell/DockLogic.js",
+    "line": 52,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[key]",
+    "reason": "JS map/array computed write seen[key]"
+  },
+  {
+    "file": "MacShell/Ecosystem.js",
+    "line": 88,
+    "kind": "COMP_ASSIGN",
+    "target": "out[k]",
+    "reason": "JS map/array computed write out[k]"
+  },
+  {
+    "file": "MacShell/Ecosystem.js",
+    "line": 95,
+    "kind": "COMP_ASSIGN",
+    "target": "out[path]",
+    "reason": "JS map/array computed write out[path]"
+  },
+  {
+    "file": "MacShell/ExtraWidgets.qml",
+    "line": 59,
+    "kind": "COMP_ASSIGN",
+    "target": "m[o.s]",
+    "reason": "JS map/array computed write m[o.s]"
+  },
+  {
+    "file": "MacShell/ExtraWidgets.qml",
+    "line": 108,
+    "kind": "COMP_ASSIGN",
+    "target": "l[lineNo]",
+    "reason": "JS map/array computed write l[lineNo]"
+  },
+  {
+    "file": "MacShell/ExtraWidgets.qml",
+    "line": 132,
+    "kind": "COMP_ASSIGN",
+    "target": "l[lineNo]",
+    "reason": "JS map/array computed write l[lineNo]"
+  },
+  {
+    "file": "MacShell/FocusModes.js",
+    "line": 113,
+    "kind": "COMP_ASSIGN",
+    "target": "byId[DEFAULT_PROFILES[i].id]",
+    "reason": "JS map/array computed write byId[DEFAULT_PROFILES[i].id]"
+  },
+  {
+    "file": "MacShell/FocusModes.js",
+    "line": 121,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[id]",
+    "reason": "JS map/array computed write seen[id]"
+  },
+  {
+    "file": "MacShell/FocusModes.js",
+    "line": 209,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[low]",
+    "reason": "JS map/array computed write seen[low]"
+  },
+  {
+    "file": "MacShell/FocusModes.js",
+    "line": 228,
+    "kind": "COMP_ASSIGN",
+    "target": "merged[k]",
+    "reason": "JS map/array computed write merged[k]"
+  },
+  {
+    "file": "MacShell/FocusModes.js",
+    "line": 232,
+    "kind": "COMP_ASSIGN",
+    "target": "sc[sk]",
+    "reason": "JS map/array computed write sc[sk]"
+  },
+  {
+    "file": "MacShell/FocusModes.js",
+    "line": 233,
+    "kind": "COMP_ASSIGN",
+    "target": "sc[psk]",
+    "reason": "JS map/array computed write sc[psk]"
+  },
+  {
+    "file": "MacShell/FocusModes.js",
+    "line": 236,
+    "kind": "COMP_ASSIGN",
+    "target": "merged[pk]",
+    "reason": "JS map/array computed write merged[pk]"
+  },
+  {
+    "file": "MacShell/IconClass.qml",
+    "line": 92,
+    "kind": "COMP_ASSIGN",
+    "target": "cnt[key]",
+    "reason": "JS map/array computed write cnt[key]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 490,
+    "kind": "COMP_ASSIGN",
+    "target": "posOf[pp[0]]",
+    "reason": "JS map/array computed write posOf[pp[0]]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 497,
+    "kind": "COMP_ASSIGN",
+    "target": "occ[y]",
+    "reason": "JS map/array computed write occ[y]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 497,
+    "kind": "COMP_ASSIGN",
+    "target": "occ[y][x]",
+    "reason": "JS map/array computed write occ[y][x]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 509,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[d.id]",
+    "reason": "JS map/array computed write seen[d.id]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 528,
+    "kind": "COMP_ASSIGN",
+    "target": "sliderRow[rr]",
+    "reason": "JS map/array computed write sliderRow[rr]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 531,
+    "kind": "COMP_ASSIGN",
+    "target": "ys[r2]",
+    "reason": "JS map/array computed write ys[r2]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 2636,
+    "kind": "COMP_ASSIGN",
+    "target": "soundLast[name]",
+    "reason": "JS map/array computed write soundLast[name]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 2690,
+    "kind": "COMP_ASSIGN",
+    "target": "groups[key]",
+    "reason": "JS map/array computed write groups[key]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 2766,
+    "kind": "COMP_ASSIGN",
+    "target": "here[key]",
+    "reason": "JS map/array computed write here[key]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 2768,
+    "kind": "COMP_ASSIGN",
+    "target": "btSinkProf[key]",
+    "reason": "JS map/array computed write btSinkProf[key]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 2771,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[key]",
+    "reason": "JS map/array computed write seen[key]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 2771,
+    "kind": "COMP_ASSIGN",
+    "target": "btSinkProf[key]",
+    "reason": "JS map/array computed write btSinkProf[key]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 2774,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[k]",
+    "reason": "JS map/array computed write seen[k]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 3296,
+    "kind": "COMP_ASSIGN",
+    "target": "saved[MenuBar.splitNm(lines[i].substring(2))[0]]",
+    "reason": "JS map/array computed write saved[MenuBar.splitNm(lines[i].substring(2))[0]]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 3306,
+    "kind": "COMP_ASSIGN",
+    "target": "best[ssid]",
+    "reason": "JS map/array computed write best[ssid]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 4388,
+    "kind": "COMP_ASSIGN",
+    "target": "times[p[0]]",
+    "reason": "JS map/array computed write times[p[0]]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 4406,
+    "kind": "COMP_ASSIGN",
+    "target": "it[k]",
+    "reason": "JS map/array computed write it[k]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 4455,
+    "kind": "COMP_ASSIGN",
+    "target": "m[L[i][0]]",
+    "reason": "JS map/array computed write m[L[i][0]]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 4487,
+    "kind": "COMP_ASSIGN",
+    "target": "kw[key]",
+    "reason": "JS map/array computed write kw[key]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 4589,
+    "kind": "COMP_ASSIGN",
+    "target": "map[cat]",
+    "reason": "JS map/array computed write map[cat]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 4623,
+    "kind": "COMP_ASSIGN",
+    "target": "u[k]",
+    "reason": "JS map/array computed write u[k]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 4624,
+    "kind": "COMP_ASSIGN",
+    "target": "u[e.id]",
+    "reason": "JS map/array computed write u[e.id]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5486,
+    "kind": "COMP_ASSIGN",
+    "target": "ok[v]",
+    "reason": "JS map/array computed write ok[v]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5491,
+    "kind": "COMP_ASSIGN",
+    "target": "bad[v]",
+    "reason": "JS map/array computed write bad[v]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5550,
+    "kind": "COMP_ASSIGN",
+    "target": "o[k]",
+    "reason": "JS map/array computed write o[k]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5559,
+    "kind": "COMP_ASSIGN",
+    "target": "root[k]",
+    "reason": "JS map/array computed write root[k]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5788,
+    "kind": "COMP_ASSIGN",
+    "target": "counts[app]",
+    "reason": "JS map/array computed write counts[app]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5798,
+    "kind": "COMP_ASSIGN",
+    "target": "next[k]",
+    "reason": "JS map/array computed write next[k]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5807,
+    "kind": "COMP_ASSIGN",
+    "target": "next[k]",
+    "reason": "JS map/array computed write next[k]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5808,
+    "kind": "COMP_ASSIGN",
+    "target": "next[appKey]",
+    "reason": "JS map/array computed write next[appKey]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5888,
+    "kind": "COMP_ASSIGN",
+    "target": "root.notifRefs[id]",
+    "reason": "JS map/array computed write root.notifRefs[id]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5928,
+    "kind": "COMP_ASSIGN",
+    "target": "nc[ak]",
+    "reason": "JS map/array computed write nc[ak]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 5929,
+    "kind": "COMP_ASSIGN",
+    "target": "nc[appK]",
+    "reason": "JS map/array computed write nc[appK]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 6091,
+    "kind": "COMP_ASSIGN",
+    "target": "inDir[root.wpDirList[i]]",
+    "reason": "JS map/array computed write inDir[root.wpDirList[i]]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 6094,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[favs[i]]",
+    "reason": "JS map/array computed write seen[favs[i]]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 6109,
+    "kind": "COMP_ASSIGN",
+    "target": "th[l.substring(2, k)]",
+    "reason": "JS map/array computed write th[l.substring(2, k)]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 6110,
+    "kind": "COMP_ASSIGN",
+    "target": "pv[l.substring(2, k2)]",
+    "reason": "JS map/array computed write pv[l.substring(2, k2)]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 6111,
+    "kind": "COMP_ASSIGN",
+    "target": "ok[l.substring(2)]",
+    "reason": "JS map/array computed write ok[l.substring(2)]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 6141,
+    "kind": "COMP_ASSIGN",
+    "target": "th[lines[i].substring(2, k)]",
+    "reason": "JS map/array computed write th[lines[i].substring(2, k)]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 6758,
+    "kind": "COMP_ASSIGN",
+    "target": "o[k]",
+    "reason": "JS map/array computed write o[k]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 6759,
+    "kind": "COMP_ASSIGN",
+    "target": "o[name]",
+    "reason": "JS map/array computed write o[name]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 7250,
+    "kind": "COMP_ASSIGN",
+    "target": "want[cl.address]",
+    "reason": "JS map/array computed write want[cl.address]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 7560,
+    "kind": "COMP_ASSIGN",
+    "target": "pos[sid]",
+    "reason": "JS map/array computed write pos[sid]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 7581,
+    "kind": "COMP_ASSIGN",
+    "target": "root[spec.prop]",
+    "reason": "JS map/array computed write root[spec.prop]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 10395,
+    "kind": "COMP_ASSIGN",
+    "target": "m[k]",
+    "reason": "JS map/array computed write m[k]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 10396,
+    "kind": "COMP_ASSIGN",
+    "target": "m[toast.nid]",
+    "reason": "JS map/array computed write m[toast.nid]"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "line": 13323,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[r.c + r.glyph]",
+    "reason": "JS map/array computed write seen[r.c + r.glyph]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 127,
+    "kind": "COMP_ASSIGN",
+    "target": "mm[k]",
+    "reason": "JS map/array computed write mm[k]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 130,
+    "kind": "COMP_ASSIGN",
+    "target": "mm[pendingOut]",
+    "reason": "JS map/array computed write mm[pendingOut]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 173,
+    "kind": "COMP_ASSIGN",
+    "target": "root[k]",
+    "reason": "JS map/array computed write root[k]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 173,
+    "kind": "COMP_ASSIGN",
+    "target": "bar[k]",
+    "reason": "JS map/array computed write bar[k]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 336,
+    "kind": "COMP_ASSIGN",
+    "target": "next[bk]",
+    "reason": "JS map/array computed write next[bk]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 338,
+    "kind": "COMP_ASSIGN",
+    "target": "next[k]",
+    "reason": "JS map/array computed write next[k]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 560,
+    "kind": "COMP_ASSIGN",
+    "target": "root[keys[i]]",
+    "reason": "JS map/array computed write root[keys[i]]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 807,
+    "kind": "COMP_ASSIGN",
+    "target": "L[k]",
+    "reason": "JS map/array computed write L[k]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 808,
+    "kind": "COMP_ASSIGN",
+    "target": "L[item.key]",
+    "reason": "JS map/array computed write L[item.key]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 859,
+    "kind": "COMP_ASSIGN",
+    "target": "have[vis[v].key]",
+    "reason": "JS map/array computed write have[vis[v].key]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 961,
+    "kind": "COMP_ASSIGN",
+    "target": "running[k]",
+    "reason": "JS map/array computed write running[k]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 966,
+    "kind": "COMP_ASSIGN",
+    "target": "L[lk]",
+    "reason": "JS map/array computed write L[lk]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 984,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[ek]",
+    "reason": "JS map/array computed write seen[ek]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1071,
+    "kind": "COMP_ASSIGN",
+    "target": "liveKeys[list[lq].key]",
+    "reason": "JS map/array computed write liveKeys[list[lq].key]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1073,
+    "kind": "COMP_ASSIGN",
+    "target": "LV[lk2]",
+    "reason": "JS map/array computed write LV[lk2]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1079,
+    "kind": "COMP_ASSIGN",
+    "target": "LV[po.key]",
+    "reason": "JS map/array computed write LV[po.key]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1088,
+    "kind": "COMP_ASSIGN",
+    "target": "cp[f]",
+    "reason": "JS map/array computed write cp[f]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1106,
+    "kind": "COMP_ASSIGN",
+    "target": "nowKeys[it.key]",
+    "reason": "JS map/array computed write nowKeys[it.key]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1118,
+    "kind": "COMP_ASSIGN",
+    "target": "map[list[mi].key]",
+    "reason": "JS map/array computed write map[list[mi].key]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1242,
+    "kind": "COMP_ASSIGN",
+    "target": "busy[mon.name]",
+    "reason": "JS map/array computed write busy[mon.name]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1520,
+    "kind": "COMP_ASSIGN",
+    "target": "m[win.modelData.name]",
+    "reason": "JS map/array computed write m[win.modelData.name]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1562,
+    "kind": "COMP_ASSIGN",
+    "target": "map[String(c.modelData.key).toLowerCase()]",
+    "reason": "JS map/array computed write map[String(c.modelData.key).toLowerCase()]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 1563,
+    "kind": "COMP_ASSIGN",
+    "target": "map[String(c.modelData.appId).toLowerCase()]",
+    "reason": "JS map/array computed write map[String(c.modelData.appId).toLowerCase()]"
+  },
+  {
+    "file": "MacShell/MacDock.qml",
+    "line": 2056,
+    "kind": "COMP_ASSIGN",
+    "target": "want[cl.address]",
+    "reason": "JS map/array computed write want[cl.address]"
+  },
+  {
+    "file": "MacShell/MenuBar.js",
+    "line": 14,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[id]",
+    "reason": "JS map/array computed write seen[id]"
+  },
+  {
+    "file": "MacShell/MenuBar.js",
+    "line": 256,
+    "kind": "COMP_ASSIGN",
+    "target": "covered[m.name]",
+    "reason": "JS map/array computed write covered[m.name]"
+  },
+  {
+    "file": "MacShell/MenuBar.js",
+    "line": 257,
+    "kind": "COMP_ASSIGN",
+    "target": "fullscreen[m.name]",
+    "reason": "JS map/array computed write fullscreen[m.name]"
+  },
+  {
+    "file": "MacShell/MissionControl.qml",
+    "line": 53,
+    "kind": "COMP_ASSIGN",
+    "target": "m[name]",
+    "reason": "JS map/array computed write m[name]"
+  },
+  {
+    "file": "MacShell/MissionControl.qml",
+    "line": 171,
+    "kind": "COMP_ASSIGN",
+    "target": "m[screenName]",
+    "reason": "JS map/array computed write m[screenName]"
+  },
+  {
+    "file": "MacShell/MissionControl.qml",
+    "line": 235,
+    "kind": "COMP_ASSIGN",
+    "target": "g[norm]",
+    "reason": "JS map/array computed write g[norm]"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 3653,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[k]",
+    "reason": "JS map/array computed write seen[k]"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 3660,
+    "kind": "COMP_ASSIGN",
+    "target": "seen[r]",
+    "reason": "JS map/array computed write seen[r]"
+  },
+  {
+    "file": "MacShell/SystemDialogs.qml",
+    "line": 132,
+    "kind": "COMP_ASSIGN",
+    "target": "byApp[key]",
+    "reason": "JS map/array computed write byApp[key]"
+  },
+  {
+    "file": "MacShell/WindowDecor.qml",
+    "line": 126,
+    "kind": "COMP_ASSIGN",
+    "target": "monById[ms[i].id]",
+    "reason": "JS map/array computed write monById[ms[i].id]"
+  },
+  {
+    "file": "MacShell/WindowDecor.qml",
+    "line": 129,
+    "kind": "COMP_ASSIGN",
+    "target": "fsWs[c.workspace.id]",
+    "reason": "JS map/array computed write fsWs[c.workspace.id]"
+  },
+  {
+    "file": "MacShell/WindowDecor.qml",
+    "line": 163,
+    "kind": "COMP_ASSIGN",
+    "target": "map[addr]",
+    "reason": "JS map/array computed write map[addr]"
+  },
+  {
+    "file": "MacShell/WindowDecor.qml",
+    "line": 166,
+    "kind": "COMP_ASSIGN",
+    "target": "order[a.m.name]",
+    "reason": "JS map/array computed write order[a.m.name]"
+  },
+  {
+    "file": "MacShell/WindowDecor.qml",
+    "line": 169,
+    "kind": "COMP_ASSIGN",
+    "target": "applied[addr]",
+    "reason": "JS map/array computed write applied[addr]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.js",
+    "line": 221,
+    "kind": "COMP_ASSIGN",
+    "target": "card[key]",
+    "reason": "JS map/array computed write card[key]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.js",
+    "line": 243,
+    "kind": "COMP_ASSIGN",
+    "target": "wsMap[id]",
+    "reason": "JS map/array computed write wsMap[id]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.js",
+    "line": 313,
+    "kind": "COMP_ASSIGN",
+    "target": "used[Number(list[i].id)]",
+    "reason": "JS map/array computed write used[Number(list[i].id)]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.js",
+    "line": 340,
+    "kind": "COMP_ASSIGN",
+    "target": "groups[gid]",
+    "reason": "JS map/array computed write groups[gid]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 250,
+    "kind": "COMP_ASSIGN",
+    "target": "next[k]",
+    "reason": "JS map/array computed write next[k]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 251,
+    "kind": "COMP_ASSIGN",
+    "target": "next[addr]",
+    "reason": "JS map/array computed write next[addr]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 273,
+    "kind": "COMP_ASSIGN",
+    "target": "next[k]",
+    "reason": "JS map/array computed write next[k]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 528,
+    "kind": "COMP_ASSIGN",
+    "target": "alive[WM.normAddr(cs[ci].address)]",
+    "reason": "JS map/array computed write alive[WM.normAddr(cs[ci].address)]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 533,
+    "kind": "COMP_ASSIGN",
+    "target": "nextOrig[ok]",
+    "reason": "JS map/array computed write nextOrig[ok]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 542,
+    "kind": "COMP_ASSIGN",
+    "target": "byScr[m.name]",
+    "reason": "JS map/array computed write byScr[m.name]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 554,
+    "kind": "COMP_ASSIGN",
+    "target": "orig[pk]",
+    "reason": "JS map/array computed write orig[pk]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 556,
+    "kind": "COMP_ASSIGN",
+    "target": "orig[toPark[p]]",
+    "reason": "JS map/array computed write orig[toPark[p]]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 575,
+    "kind": "COMP_ASSIGN",
+    "target": "orig[pk]",
+    "reason": "JS map/array computed write orig[pk]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 581,
+    "kind": "COMP_ASSIGN",
+    "target": "orig[wa]",
+    "reason": "JS map/array computed write orig[wa]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 607,
+    "kind": "COMP_ASSIGN",
+    "target": "ov[k]",
+    "reason": "JS map/array computed write ov[k]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 609,
+    "kind": "COMP_ASSIGN",
+    "target": "ov[cur.active.windows[a].addr]",
+    "reason": "JS map/array computed write ov[cur.active.windows[a].addr]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 612,
+    "kind": "COMP_ASSIGN",
+    "target": "orig[pk]",
+    "reason": "JS map/array computed write orig[pk]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 617,
+    "kind": "COMP_ASSIGN",
+    "target": "ov[sa]",
+    "reason": "JS map/array computed write ov[sa]"
+  },
+  {
+    "file": "MacShell/WindowMgmt.qml",
+    "line": 663,
+    "kind": "COMP_ASSIGN",
+    "target": "next[k]",
+    "reason": "JS map/array computed write next[k]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 126,
+    "kind": "COMP_ASSIGN",
+    "target": "info[k]",
+    "reason": "JS map/array computed write info[k]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 127,
+    "kind": "COMP_ASSIGN",
+    "target": "info[norm]",
+    "reason": "JS map/array computed write info[norm]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 141,
+    "kind": "COMP_ASSIGN",
+    "target": "pendingMinimize[norm]",
+    "reason": "JS map/array computed write pendingMinimize[norm]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 155,
+    "kind": "COMP_ASSIGN",
+    "target": "cinfo[pk]",
+    "reason": "JS map/array computed write cinfo[pk]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 167,
+    "kind": "COMP_ASSIGN",
+    "target": "clean[ck]",
+    "reason": "JS map/array computed write clean[ck]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 181,
+    "kind": "COMP_ASSIGN",
+    "target": "info[k]",
+    "reason": "JS map/array computed write info[k]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 303,
+    "kind": "COMP_ASSIGN",
+    "target": "live[String(ts[i].address || \"\").replace(/^0x/i, \"\").trim().toLowerCase()]",
+    "reason": "JS map/array computed write live[String(ts[i].address || \"\").replace(/^0x/i, \"\").trim().toLowerCase()]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 338,
+    "kind": "COMP_ASSIGN",
+    "target": "cw[k]",
+    "reason": "JS map/array computed write cw[k]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 339,
+    "kind": "COMP_ASSIGN",
+    "target": "cw[a]",
+    "reason": "JS map/array computed write cw[a]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 350,
+    "kind": "COMP_ASSIGN",
+    "target": "mi[mk]",
+    "reason": "JS map/array computed write mi[mk]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 412,
+    "kind": "COMP_ASSIGN",
+    "target": "st.ready[a]",
+    "reason": "JS map/array computed write st.ready[a]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 423,
+    "kind": "COMP_ASSIGN",
+    "target": "st.ready[a]",
+    "reason": "JS map/array computed write st.ready[a]"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "line": 554,
+    "kind": "COMP_ASSIGN",
+    "target": "m[key]",
+    "reason": "JS map/array computed write m[key]"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 4835,
+    "kind": "RESOLVED_URL",
+    "target": "cr.modelData.img",
+    "reason": "SettingsWindow contributor image asset"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "line": 4879,
+    "kind": "RESOLVED_URL",
+    "target": "pal.dark ? \"apple-logo-white.svg\" : \"apple-logo-black.svg\"",
+    "reason": "SettingsWindow dark/light logo asset"
+  }
+]

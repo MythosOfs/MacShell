@@ -3,7 +3,9 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from urllib.parse import unquote, urlparse
@@ -15,6 +17,8 @@ except Exception:
 
 
 ROOT = Path(__file__).resolve().parents[1]
+ALLOWLIST_PATH = ROOT / "tests" / "qml_ast_allowlist.json"
+FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
 ARCHIVE_SUFFIXES = (
@@ -37,10 +41,21 @@ CODE_TOKEN_RE = re.compile(
 SHELL_NAMES = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh"})
 
 # Unified Qt6 C++ audit tool:
-#   --ast <cfg_dir> <other_name> <file...>
-#       Uses Qt6's own QQmlJS::Lexer + QQmlJS::Parser + QQmlJS::AST::Visitor (deny-by-default).
+#   --ast <cfg_dir> <other_name> <repo_root> <allowlist_tsv> <file...>
+#       Category-based deny-by-default audit using Qt6's own QQmlJS::Lexer + Parser + AST::Visitor:
+#       (1) Any binding or assignment to a property named source/url/path (qualified or unqualified,
+#           on any type incl. Binding, PropertyChanges, custom Loader subclasses, etc.) must be a
+#           repo-internal string literal unless explicitly allowlisted by file:line.
+#       (2) Any computed member assignment `x[expr] = ...` with non-literal key is rejected unless
+#           explicitly allowlisted by file:line; literal key "source"/"url"/"path" enforces (1).
+#       (3) Any reference (alias, value, destructuring, or call) to Qt.createComponent /
+#           Qt.createQmlObject / Qt.include / XMLHttpRequest / Qt[...] / incubateObject / setSource /
+#           Qt.resolvedUrl is rejected unless it is a direct call with a repo-internal string literal
+#           (or explicitly allowlisted).
+#       (4) Any .import (single- or double-quoted) or QML import must resolve inside cfg_dir.
 #   --runtime <stubs_dir> <file...>
-#       Instantiates QML files offscreen with QQmlEngine::addUrlInterceptor and reports every
+#       Instantiates QML files offscreen (including simulated initial properties for standalone
+#       required-property components) with QQmlEngine::addUrlInterceptor and reports every
 #       intercepted URL plus QQmlComponent::status() and create() success per file.
 QML_AUDIT_CPP = r"""
 #include <QCoreApplication>
@@ -52,6 +67,7 @@ QML_AUDIT_CPP = r"""
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QUrl>
+#include <QVariantMap>
 #include "stub_wlr.h"
 #include <private/qqmljsast_p.h>
 #include <private/qqmljsastvisitor_p.h>
@@ -124,7 +140,7 @@ static QString sliceSrc(const QString &src, Node *n) {
     quint32 end = e.offset + e.length;
     if (start > static_cast<quint32>(src.size()) || end > static_cast<quint32>(src.size()) || end < start)
         return QString();
-    return src.mid(start, end - start).trimmed();
+    return src.mid(start, end - start).simplified();
 }
 
 static ExpressionNode *unwrapExpr(ExpressionNode *e) {
@@ -157,27 +173,19 @@ static bool extractLiteralSource(ExpressionNode *e, QString &outLit) {
     return false;
 }
 
-class InlineLoaderCollector : public Visitor {
-public:
-    std::vector<std::pair<QString, QString>> derived;
-    void throwRecursionDepthError() override {}
-    bool visit(UiInlineComponent *node) override {
-        if (node->component && node->component->qualifiedTypeNameId) {
-            derived.emplace_back(node->name.toString(), qualifiedName(node->component->qualifiedTypeNameId));
-        }
-        return true;
-    }
-};
+static bool isSensitiveProp(const QString &prop) {
+    return prop == QLatin1String("source")
+        || prop == QLatin1String("url")
+        || prop == QLatin1String("path");
+}
 
-class StringFinder : public Visitor {
-public:
-    QStringList strings;
-    void throwRecursionDepthError() override {}
-    bool visit(StringLiteral *node) override {
-        strings.append(node->value.toString());
+static bool isSafeNonUrlPathLiteral(const QString &typeName, const QString &propLast, const QString &lit) {
+    if (propLast != QLatin1String("path")) return false;
+    if (typeName == QLatin1String("PathSvg")) return true;
+    if (lit.startsWith(QLatin1String("/proc/")) || lit.endsWith(QLatin1String(".json")) || lit.endsWith(QLatin1String(".md")))
         return true;
-    }
-};
+    return false;
+}
 
 class AstAuditor : public Visitor {
 public:
@@ -186,9 +194,18 @@ public:
     QString cfgDir;
     QString otherName;
     QString src;
-    std::set<QString> loaderTypes;
+    const std::set<QString> *allowlist = nullptr;
     std::vector<QString> typeStack;
+    std::set<Node *> allowedDirectQtCallees;
+    std::set<Node *> allowedDirectSetSourceCallees;
     std::vector<QString> violations;
+
+    bool isAllowlisted(const QString &kind, quint32 line, const QString &target) const {
+        if (!allowlist) return false;
+        QString key = relPath + QLatin1Char('\t') + QString::number(line)
+            + QLatin1Char('\t') + kind + QLatin1Char('\t') + target;
+        return allowlist->count(key) > 0;
+    }
 
     void addViolation(Node *n, const QString &msg) {
         quint32 line = n ? n->firstSourceLocation().startLine : 0;
@@ -198,7 +215,7 @@ public:
     void checkComponentSourceExpr(Node *n, ExpressionNode *expr, const QString &ctx) {
         QString lit;
         if (!extractLiteralSource(expr, lit)) {
-            addViolation(n, ctx + QStringLiteral(": non-literal component source rejected (deny-by-default): ") + sliceSrc(src, expr));
+            addViolation(n, ctx + QStringLiteral(": non-literal source rejected (deny-by-default): ") + sliceSrc(src, expr));
             return;
         }
         QString err = checkUrlInModule(filePath, lit, cfgDir);
@@ -206,114 +223,34 @@ public:
             addViolation(n, ctx + QStringLiteral(": ") + err);
     }
 
-    bool isAllowedImageSourceAssign(const QString &lhsText) const {
-        if (relPath == QLatin1String("MacShell/MacDock.qml") && lhsText == QLatin1String("wpShown.source"))
-            return true;
-        if (relPath == QLatin1String("MacLock/LockScreen.qml")
-            && (lhsText == QLatin1String("cur.source")
-                || lhsText == QLatin1String("(coverIdx === 0 ? coverB : coverA).source")))
-            return true;
-        return false;
-    }
-
-    bool isAllowedResolvedUrlCall(ExpressionNode *arg) const {
-        QString txt = sliceSrc(src, arg);
-        if (relPath == QLatin1String("MacShell/SettingsWindow.qml")
-            && (txt == QLatin1String("cr.modelData.img")
-                || txt == QLatin1String("pal.dark ? \"apple-logo-white.svg\" : \"apple-logo-black.svg\"")))
-            return true;
-        return false;
-    }
-
-    bool isAllowedFileViewPath(ExpressionNode *expr) const {
-        QString txt = sliceSrc(src, expr);
-        if (relPath == QLatin1String("MacShell/MacBar.qml")
-            && (txt == QLatin1String("modelData")
-                || txt == QLatin1String("root._sysResSrc && root._sysResSrc.gpu !== \"NVIDIA\" ? root._sysResSrc.gpuPath : \"\"")))
-            return true;
-        if (relPath == QLatin1String("MacShell/MacDock.qml") && txt == QLatin1String("root.genieHelper"))
-            return true;
-        // Safe non-QML literal or string-concatenation ending in .json / .md / /proc/*
-        if (auto *sl = cast<StringLiteral *>(unwrapExpr(expr))) {
-            QString v = sl->value.toString();
-            if (v.isEmpty() || v.startsWith(QLatin1String("/proc/"))
-                || v.endsWith(QLatin1String(".json")) || v.endsWith(QLatin1String(".md")))
-                return true;
-        }
-        if (auto *be = cast<BinaryExpression *>(unwrapExpr(expr))) {
-            if (be->op == QSOperator::Add) {
-                if (auto *rsl = cast<StringLiteral *>(unwrapExpr(be->right))) {
-                    QString rv = rsl->value.toString();
-                    if (rv.endsWith(QLatin1String(".json")) || rv.endsWith(QLatin1String(".md")))
-                        return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    void inspectObjectMembers(const QString &typeName, UiObjectInitializer *init) {
+    void inspectBindingObject(UiObjectInitializer *init) {
         if (!init) return;
-        // For Binding objects, inspect property & value siblings together
-        if (typeName == QLatin1String("Binding")) {
-            ExpressionNode *propExpr = nullptr;
-            ExpressionNode *valExpr = nullptr;
-            UiScriptBinding *valNode = nullptr;
-            for (auto *m = init->members; m; m = m->next) {
-                if (auto *sb = cast<UiScriptBinding *>(m->member)) {
-                    QString pn = qualifiedName(sb->qualifiedId);
-                    auto *es = cast<ExpressionStatement *>(sb->statement);
-                    if (pn == QLatin1String("property") && es) propExpr = es->expression;
-                    if (pn == QLatin1String("value") && es) { valExpr = es->expression; valNode = sb; }
-                }
-            }
-            if (propExpr) {
-                QString pLit;
-                auto *psl = cast<StringLiteral *>(unwrapExpr(propExpr));
-                bool targetsSource = !psl || psl->value == QLatin1String("source");
-                if (targetsSource) {
-                    if (!valExpr)
-                        addViolation(init, QStringLiteral("Binding targeting 'source' (or dynamic property) missing literal value"));
-                    else
-                        checkComponentSourceExpr(valNode, valExpr, QStringLiteral("Binding(source)"));
-                }
+        ExpressionNode *propExpr = nullptr;
+        ExpressionNode *valExpr = nullptr;
+        UiScriptBinding *valNode = nullptr;
+        for (auto *m = init->members; m; m = m->next) {
+            if (auto *sb = cast<UiScriptBinding *>(m->member)) {
+                QString pn = qualifiedName(sb->qualifiedId);
+                auto *es = cast<ExpressionStatement *>(sb->statement);
+                if (pn == QLatin1String("property") && es) propExpr = es->expression;
+                if (pn == QLatin1String("value") && es) { valExpr = es->expression; valNode = sb; }
             }
         }
-
-        for (auto *m = init->members; m; m = m->next) {
-            auto *sb = cast<UiScriptBinding *>(m->member);
-            if (!sb) continue;
-            QString prop = qualifiedName(sb->qualifiedId);
-            auto *es = cast<ExpressionStatement *>(sb->statement);
-            ExpressionNode *rhs = es ? es->expression : nullptr;
-
-            // Loader / LazyLoader / derived Loader `source:` or `sourceComponent:`
-            if (loaderTypes.count(typeName) && prop == QLatin1String("source")) {
-                checkComponentSourceExpr(sb, rhs, typeName + QStringLiteral(".source"));
-            }
-            // PropertyChanges inside State (`PropertyChanges { target: ldr; source: ... }`)
-            if (typeName == QLatin1String("PropertyChanges") && prop == QLatin1String("source")) {
-                checkComponentSourceExpr(sb, rhs, QStringLiteral("PropertyChanges.source"));
-            }
-            // FileView.path: forbid any .qml/.js/.frag/.qsb literal or un-allowlisted dynamic path
-            if (typeName == QLatin1String("FileView") && prop == QLatin1String("path")) {
-                StringFinder sf;
-                Node::accept(sb->statement, &sf);
-                for (const QString &lit : sf.strings) {
-                    if (hasQmlAssetSuffix(lit)) {
-                        QString err = checkUrlInModule(filePath, lit, cfgDir);
-                        addViolation(sb, QStringLiteral("FileView.path references QML/JS asset: ") + (err.isEmpty() ? lit : err));
-                    }
-                }
-                if (!rhs || !isAllowedFileViewPath(rhs)) {
-                    addViolation(sb, QStringLiteral("FileView.path non-allowlisted dynamic path rejected (deny-by-default): ") + sliceSrc(src, rhs));
-                }
+        if (propExpr) {
+            auto *psl = cast<StringLiteral *>(unwrapExpr(propExpr));
+            bool targetsSensitive = !psl || isSensitiveProp(psl->value.toString());
+            if (targetsSensitive) {
+                if (!valExpr)
+                    addViolation(init, QStringLiteral("Binding targeting source/url/path (or dynamic property) missing literal value"));
+                else
+                    checkComponentSourceExpr(valNode, valExpr, QStringLiteral("Binding(property)"));
             }
         }
     }
 
     void throwRecursionDepthError() override {}
 
+    // Category (4): QML imports (both quoted local paths and module URIs)
     bool visit(UiImport *node) override {
         if (!node->fileName.isEmpty()) {
             QString err = checkUrlInModule(filePath, node->fileName.toString().trimmed(), cfgDir);
@@ -331,11 +268,11 @@ public:
 
     bool visit(UiObjectDefinition *node) override {
         QString tname = qualifiedName(node->qualifiedTypeNameId);
-        // Strip namespace qualifier if any (e.g. QtQuick.Loader -> Loader)
         int dot = tname.lastIndexOf(QLatin1Char('.'));
         QString shortName = dot >= 0 ? tname.mid(dot + 1) : tname;
         typeStack.push_back(shortName);
-        inspectObjectMembers(shortName, node->initializer);
+        if (shortName == QLatin1String("Binding"))
+            inspectBindingObject(node->initializer);
         return true;
     }
     void endVisit(UiObjectDefinition *) override {
@@ -347,68 +284,127 @@ public:
         int dot = tname.lastIndexOf(QLatin1Char('.'));
         QString shortName = dot >= 0 ? tname.mid(dot + 1) : tname;
         typeStack.push_back(shortName);
-        inspectObjectMembers(shortName, node->initializer);
+        if (shortName == QLatin1String("Binding"))
+            inspectBindingObject(node->initializer);
         return true;
     }
     void endVisit(UiObjectBinding *) override {
         if (!typeStack.empty()) typeStack.pop_back();
     }
 
-    bool visit(ArrayMemberExpression *node) override {
-        // Deny-by-default: computed property access on Qt (`Qt["createComponent"]`, `Qt[x]`)
-        if (auto *id = cast<IdentifierExpression *>(unwrapExpr(node->base))) {
-            if (id->name == QLatin1String("Qt")) {
-                addViolation(node, QStringLiteral("computed access on Qt rejected (deny-by-default): ") + sliceSrc(src, node));
-            }
+    // Category (1a): ANY UiScriptBinding whose final property segment is source / url / path
+    // Covers unqualified `source:` on Loader, OwnedLoader, PropertyChanges, FileView, Image,
+    // AND qualified `sourceLoader.source:` inside Binding {} or anywhere else!
+    bool visit(UiScriptBinding *node) override {
+        QString prop = qualifiedName(node->qualifiedId);
+        QString last = prop.contains(QLatin1Char('.')) ? prop.section(QLatin1Char('.'), -1) : prop;
+        if (!isSensitiveProp(last)) return true;
+
+        QString curType = typeStack.empty() ? QString() : typeStack.back();
+        auto *es = cast<ExpressionStatement *>(node->statement);
+        ExpressionNode *rhs = es ? es->expression : nullptr;
+        QString lit;
+        if (extractLiteralSource(rhs, lit)) {
+            if (isSafeNonUrlPathLiteral(curType, last, lit))
+                return true;
+            QString err = checkUrlInModule(filePath, lit, cfgDir);
+            if (!err.isEmpty())
+                addViolation(node, prop + QStringLiteral(": ") + err);
+            return true;
         }
+        quint32 line = node->firstSourceLocation().startLine;
+        if (isAllowlisted(QStringLiteral("BIND"), line, prop))
+            return true;
+        addViolation(node, prop + QStringLiteral(": non-literal source/url/path binding rejected (deny-by-default): ") + sliceSrc(src, node->statement));
         return true;
     }
 
+    // Category (1b) & Category (2): Imperative assignments to .source/.url/.path AND computed x[expr] = ...
     bool visit(BinaryExpression *node) override {
         if (node->op != QSOperator::Assign) return true;
         ExpressionNode *lhs = unwrapExpr(node->left);
         ExpressionNode *rhs = unwrapExpr(node->right);
+        quint32 line = node->firstSourceLocation().startLine;
 
-        // `<obj>.source = <rhs>`
         if (auto *fm = cast<FieldMemberExpression *>(lhs)) {
-            if (fm->name == QLatin1String("source")) {
-                QString lhsText = sliceSrc(src, lhs);
-                if (auto *rsl = cast<StringLiteral *>(rhs); rsl && rsl->value.isEmpty())
+            QString prop = fm->name.toString();
+            if (isSensitiveProp(prop)) {
+                QString lit;
+                if (extractLiteralSource(rhs, lit)) {
+                    if (lit.isEmpty()) return true;
+                    QString err = checkUrlInModule(filePath, lit, cfgDir);
+                    if (!err.isEmpty())
+                        addViolation(node, sliceSrc(src, lhs) + QStringLiteral(" =: ") + err);
                     return true;
-                if (!isAllowedImageSourceAssign(lhsText))
-                    checkComponentSourceExpr(node, rhs, lhsText + QStringLiteral(" ="));
+                }
+                QString lhsText = sliceSrc(src, lhs);
+                if (isAllowlisted(QStringLiteral("ASSIGN"), line, lhsText))
+                    return true;
+                addViolation(node, lhsText + QStringLiteral(" =: non-literal source/url/path assignment rejected (deny-by-default): ") + sliceSrc(src, rhs));
             }
+            return true;
         }
-        // `<obj>["source"] = <rhs>` (or any decoded string literal equal to "source")
+
         if (auto *am = cast<ArrayMemberExpression *>(lhs)) {
             if (auto *ksl = cast<StringLiteral *>(unwrapExpr(am->expression))) {
-                if (ksl->value == QLatin1String("source")) {
-                    if (auto *rsl = cast<StringLiteral *>(rhs); rsl && rsl->value.isEmpty())
+                QString key = ksl->value.toString();
+                if (isSensitiveProp(key)) {
+                    QString lit;
+                    if (extractLiteralSource(rhs, lit)) {
+                        if (lit.isEmpty()) return true;
+                        QString err = checkUrlInModule(filePath, lit, cfgDir);
+                        if (!err.isEmpty())
+                            addViolation(node, sliceSrc(src, lhs) + QStringLiteral(" =: ") + err);
                         return true;
-                    checkComponentSourceExpr(node, rhs, sliceSrc(src, lhs) + QStringLiteral(" ="));
+                    }
+                    addViolation(node, sliceSrc(src, lhs) + QStringLiteral(" =: non-literal source/url/path bracket assignment rejected (deny-by-default): ") + sliceSrc(src, rhs));
                 }
+                return true;
             }
+            // Non-literal computed member assignment `x[expr] = ...` (deny-by-default unless allowlisted!)
+            QString lhsText = sliceSrc(src, lhs);
+            if (isAllowlisted(QStringLiteral("COMP_ASSIGN"), line, lhsText))
+                return true;
+            addViolation(node, QStringLiteral("computed member assignment rejected (deny-by-default): ") + lhsText + QStringLiteral(" = ") + sliceSrc(src, rhs));
         }
         return true;
     }
 
+    // Category (3): Direct call validation (marks valid direct literal callees BEFORE child visit!)
     bool visit(CallExpression *node) override {
         ExpressionNode *base = unwrapExpr(node->base);
         ExpressionNode *arg0 = node->arguments ? node->arguments->expression : nullptr;
+        quint32 line = node->firstSourceLocation().startLine;
 
         if (auto *fm = cast<FieldMemberExpression *>(base)) {
             QString mname = fm->name.toString();
             if (auto *id = cast<IdentifierExpression *>(unwrapExpr(fm->base))) {
                 if (id->name == QLatin1String("Qt")) {
-                    if (mname == QLatin1String("createComponent") || mname == QLatin1String("createQmlObject")) {
-                        checkComponentSourceExpr(node, arg0, QStringLiteral("Qt.") + mname + QStringLiteral("()"));
+                    if (mname == QLatin1String("createComponent")
+                        || mname == QLatin1String("createQmlObject")
+                        || mname == QLatin1String("include")) {
+                        QString lit;
+                        if (extractLiteralSource(arg0, lit) && checkUrlInModule(filePath, lit, cfgDir).isEmpty()) {
+                            allowedDirectQtCallees.insert(fm);
+                        } else {
+                            allowedDirectQtCallees.insert(fm); // emit specific diagnostic here once
+                            checkComponentSourceExpr(node, arg0, QStringLiteral("Qt.") + mname + QStringLiteral("()"));
+                        }
                     } else if (mname == QLatin1String("resolvedUrl")) {
-                        if (!isAllowedResolvedUrlCall(arg0))
+                        QString lit;
+                        QString argSlice = sliceSrc(src, arg0);
+                        if ((extractLiteralSource(arg0, lit) && checkUrlInModule(filePath, lit, cfgDir).isEmpty())
+                            || isAllowlisted(QStringLiteral("RESOLVED_URL"), line, argSlice)) {
+                            allowedDirectQtCallees.insert(fm);
+                        } else {
+                            allowedDirectQtCallees.insert(fm);
                             checkComponentSourceExpr(node, arg0, QStringLiteral("Qt.resolvedUrl()"));
+                        }
                     }
                 }
             }
             if (mname == QLatin1String("setSource")) {
+                allowedDirectSetSourceCallees.insert(fm);
                 checkComponentSourceExpr(node, arg0, sliceSrc(src, base) + QStringLiteral("()"));
             } else if (mname == QLatin1String("incubateObject")) {
                 addViolation(node, QStringLiteral("incubateObject() rejected (deny-by-default): ") + sliceSrc(src, node));
@@ -420,10 +416,55 @@ public:
             if (auto *ksl = cast<StringLiteral *>(unwrapExpr(am->expression))) {
                 QString k = ksl->value.toString();
                 if (k == QLatin1String("setSource") || k == QLatin1String("createComponent")
-                    || k == QLatin1String("createQmlObject") || k == QLatin1String("incubateObject")
-                    || k == QLatin1String("resolvedUrl")) {
+                    || k == QLatin1String("createQmlObject") || k == QLatin1String("include")
+                    || k == QLatin1String("incubateObject") || k == QLatin1String("resolvedUrl")) {
                     addViolation(node, QStringLiteral("computed call [\"") + k + QStringLiteral("\"]() rejected (deny-by-default): ") + sliceSrc(src, node));
                 }
+            }
+        }
+        return true;
+    }
+
+    // Category (3): ANY reference to Qt.createComponent / createQmlObject / include / resolvedUrl
+    // or .setSource / .incubateObject that is NOT an approved direct call (catches aliases & value passing!)
+    bool visit(FieldMemberExpression *node) override {
+        QString mname = node->name.toString();
+        if (auto *id = cast<IdentifierExpression *>(unwrapExpr(node->base))) {
+            if (id->name == QLatin1String("Qt")
+                && (mname == QLatin1String("createComponent")
+                    || mname == QLatin1String("createQmlObject")
+                    || mname == QLatin1String("include")
+                    || mname == QLatin1String("resolvedUrl"))) {
+                if (!allowedDirectQtCallees.count(node)) {
+                    addViolation(node, QStringLiteral("non-direct reference/alias to Qt.") + mname + QStringLiteral(" rejected (deny-by-default)"));
+                }
+            }
+        }
+        if (mname == QLatin1String("setSource") && !allowedDirectSetSourceCallees.count(node)) {
+            addViolation(node, QStringLiteral("non-direct reference/alias to .setSource rejected (deny-by-default)"));
+        }
+        if (mname == QLatin1String("incubateObject")) {
+            addViolation(node, QStringLiteral("reference to .incubateObject rejected (deny-by-default)"));
+        }
+        return true;
+    }
+
+    // Category (3): Destructuring from Qt (`const { createComponent } = Qt`)
+    bool visit(PatternElement *node) override {
+        if (node->bindingTarget && cast<ObjectPattern *>(node->bindingTarget) && node->initializer) {
+            if (auto *id = cast<IdentifierExpression *>(unwrapExpr(node->initializer))) {
+                if (id->name == QLatin1String("Qt")) {
+                    addViolation(node, QStringLiteral("destructuring Qt object rejected (deny-by-default)"));
+                }
+            }
+        }
+        return true;
+    }
+
+    bool visit(ArrayMemberExpression *node) override {
+        if (auto *id = cast<IdentifierExpression *>(unwrapExpr(node->base))) {
+            if (id->name == QLatin1String("Qt")) {
+                addViolation(node, QStringLiteral("computed access on Qt rejected (deny-by-default): ") + sliceSrc(src, node));
             }
         }
         return true;
@@ -439,14 +480,12 @@ public:
     bool visit(StringLiteral *node) override {
         QString val = node->value.toString().trimmed();
         if (!hasQmlAssetSuffix(val)) return true;
-        // Skip shell command strings containing whitespace unless file: URL
         bool hasSpace = false;
         for (QChar c : val) {
             if (c.isSpace()) { hasSpace = true; break; }
         }
         if (hasSpace && !val.toLower().startsWith(QLatin1String("file:")))
             return true;
-        // Skip suffix fragments concatenated onto a runtime dir like `dir + "/liquidglass.frag.qsb"`
         if (val.startsWith(QLatin1Char('/'))) {
             quint32 off = node->literalToken.offset;
             QString before = src.left(off).trimmed();
@@ -460,17 +499,33 @@ public:
     }
 };
 
+static std::set<QString> loadAllowlist(const QString &tsvPath) {
+    std::set<QString> out;
+    if (tsvPath.isEmpty() || tsvPath == QLatin1String("-"))
+        return out;
+    QFile f(tsvPath);
+    if (!f.open(QIODevice::ReadOnly))
+        return out;
+    const QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'));
+    for (const QString &ln : lines) {
+        if (!ln.trimmed().isEmpty())
+            out.insert(ln);
+    }
+    return out;
+}
+
 static int runAstMode(int argc, char **argv) {
-    if (argc < 5) {
-        std::fprintf(stderr, "usage: --ast <cfg_dir> <other_name> <repo_root> <file...>\n");
+    if (argc < 6) {
+        std::fprintf(stderr, "usage: --ast <cfg_dir> <other_name> <repo_root> <allowlist_tsv> <file...>\n");
         return 2;
     }
     QString cfgDir = QString::fromLocal8Bit(argv[2]);
     QString otherName = QString::fromLocal8Bit(argv[3]);
     QString repoRoot = QDir::cleanPath(QString::fromLocal8Bit(argv[4]));
+    std::set<QString> allowlist = loadAllowlist(QString::fromLocal8Bit(argv[5]));
     int totalViolations = 0;
 
-    for (int i = 5; i < argc; ++i) {
+    for (int i = 6; i < argc; ++i) {
         QString path = QString::fromLocal8Bit(argv[i]);
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) {
@@ -487,24 +542,35 @@ static int runAstMode(int argc, char **argv) {
         bool isQml = path.endsWith(QLatin1String(".qml"), Qt::CaseInsensitive);
         QString parseSrc = src;
         if (!isQml) {
-            // Strip QML-JS `.pragma` / `.import` directives for pure JS parsing (checked below if .import)
+            // Category (4): check JS `.import` with EITHER double OR single quotes!
             QStringList lines = src.split(QLatin1Char('\n'));
+            int lineno = 0;
             for (QString &ln : lines) {
+                ++lineno;
                 QString t = ln.trimmed();
                 if (t.startsWith(QLatin1String(".pragma ")) || t.startsWith(QLatin1String(".import "))) {
                     if (t.startsWith(QLatin1String(".import "))) {
-                        // Extract quoted path if present
-                        int q1 = t.indexOf(QLatin1Char('"'));
-                        int q2 = q1 >= 0 ? t.indexOf(QLatin1Char('"'), q1 + 1) : -1;
-                        if (q1 >= 0 && q2 > q1) {
-                            QString imp = t.mid(q1 + 1, q2 - q1 - 1);
-                            QString err = checkUrlInModule(path, imp, cfgDir);
+                        QString rest = t.mid(8).trimmed();
+                        if (!rest.isEmpty() && (rest[0] == QLatin1Char('"') || rest[0] == QLatin1Char('\''))) {
+                            QChar q = rest[0];
+                            QString decoded;
+                            int j = 1;
+                            while (j < rest.size() && rest[j] != q) {
+                                if (rest[j] == QLatin1Char('\\') && j + 1 < rest.size()) {
+                                    decoded.append(rest[j + 1]);
+                                    j += 2;
+                                } else {
+                                    decoded.append(rest[j]);
+                                    ++j;
+                                }
+                            }
+                            QString err = checkUrlInModule(path, decoded.trimmed(), cfgDir);
                             if (!err.isEmpty()) {
-                                std::printf("VIOLATION\t%s:1: .import: %s\n", rel.toUtf8().constData(), err.toUtf8().constData());
+                                std::printf("VIOLATION\t%s:%d: .import: %s\n", rel.toUtf8().constData(), lineno, err.toUtf8().constData());
                                 ++totalViolations;
                             }
-                        } else if (t.contains(otherName)) {
-                            std::printf("VIOLATION\t%s:1: .import references %s\n", rel.toUtf8().constData(), otherName.toUtf8().constData());
+                        } else if (rest.contains(otherName)) {
+                            std::printf("VIOLATION\t%s:%d: .import references %s\n", rel.toUtf8().constData(), lineno, otherName.toUtf8().constData());
                             ++totalViolations;
                         }
                     }
@@ -528,29 +594,13 @@ static int runAstMode(int argc, char **argv) {
             continue;
         }
 
-        // Collect transitive inline derived Loader types (`component Foo: Loader`, `component Bar: Foo`)
-        InlineLoaderCollector col;
-        Node::accept(parser.rootNode(), &col);
-        std::set<QString> loaderTypes = { QStringLiteral("Loader"), QStringLiteral("LazyLoader") };
-        bool changed = true;
-        while (changed) {
-            changed = false;
-            for (const auto &kv : col.derived) {
-                QString baseShort = kv.second.contains(QLatin1Char('.')) ? kv.second.section(QLatin1Char('.'), -1) : kv.second;
-                if (loaderTypes.count(baseShort) && !loaderTypes.count(kv.first)) {
-                    loaderTypes.insert(kv.first);
-                    changed = true;
-                }
-            }
-        }
-
         AstAuditor auditor;
         auditor.filePath = path;
         auditor.relPath = rel;
         auditor.cfgDir = cfgDir;
         auditor.otherName = otherName;
         auditor.src = parseSrc;
-        auditor.loaderTypes = loaderTypes;
+        auditor.allowlist = &allowlist;
         Node::accept(parser.rootNode(), &auditor);
 
         for (const QString &v : auditor.violations) {
@@ -573,6 +623,54 @@ public:
     }
 };
 
+static QVariantMap initialPropsForComponent(QQmlEngine &engine, const QString &fileName) {
+    QVariantMap props;
+    auto evalObj = [&](const QString &js) -> QVariant {
+        return engine.evaluate(QStringLiteral("(") + js + QStringLiteral(")")).toVariant();
+    };
+    if (fileName == QLatin1String("PlayerArt.qml") || fileName == QLatin1String("PlayerBtn.qml")) {
+        props.insert(QStringLiteral("wd"), evalObj(QStringLiteral(
+            "{ artSrc: '', playing: false, hasPlayer: false, accent: '#007aff', dark: true, text: '#ffffff', text2: '#aaaaaa' }"
+        )));
+    } else if (fileName == QLatin1String("SPopUp.qml")) {
+        props.insert(QStringLiteral("t"), evalObj(QStringLiteral(
+            "{ text: '#ffffff', text2: '#aaaaaa', accent: '#007aff', bg: '#222222', border: '#444444', dark: true, fam: 'sans-serif', hover: '#333333' }"
+        )));
+    } else if (fileName == QLatin1String("SettingsWindow.qml")) {
+        props.insert(QStringLiteral("dock"), evalObj(QStringLiteral(
+            "{ darkMode: true, appearanceMode: 'dark', accent: '#007aff', fontFamily: 'sans-serif', "
+            "glassOpacity: 0.7, glassRim: 0.2, glassGrain: 0.0, glassLiquid: 0.0, glassBlur: 0.0, "
+            "iconSize: 48, maxZoom: 1.5, autoHide: false, windowCapture: true, wallpaperPath: '', "
+            "barStyle: 'blur', dockStyle: 'blur', showRecents: true, wpDirList: [], favorites: [], "
+            "fileUrl: function(p) { return ''; }, wallpaperFor: function(n) { return ''; }, "
+            "iconSrc: function(n) { return ''; }, save: function() {}, setSetting: function() {} }"
+        )));
+    } else if (fileName == QLatin1String("WeatherHourCol.qml")) {
+        props.insert(QStringLiteral("info"), evalObj(QStringLiteral(
+            "{ t: '12:00', temp: 20, code: 0, isDay: 1, rain: 0, icon: 'sun' }"
+        )));
+        props.insert(QStringLiteral("wd"), evalObj(QStringLiteral(
+            "{ dark: true, text: '#ffffff', text2: '#aaaaaa', accent: '#007aff', unit: 'C', fam: 'sans-serif' }"
+        )));
+    } else if (fileName == QLatin1String("WidgetVisual.qml")) {
+        props.insert(QStringLiteral("host"), evalObj(QStringLiteral(
+            "{ dark: true, darkMode: true, accent: '#007aff', fontFamily: 'sans-serif', "
+            "glassOpacity: 0.7, glassRim: 0.2, glassGrain: 0.0, glassLiquid: 0.0, glassBlur: 0.0, "
+            "fileUrl: function(p) { return ''; }, wallpaperFor: function(n) { return ''; }, "
+            "weather: { temp: 20, code: 0, city: '', hourly: [], daily: [] }, "
+            "sysmon: { cpu: 0, mem: 0, gpu: 0, temp: 0 } }"
+        )));
+    } else if (fileName == QLatin1String("LockScreen.qml")) {
+        props.insert(QStringLiteral("st"), evalObj(QStringLiteral(
+            "{ unlocking: false, failed: false, authenticating: false, password: '', user: 'user', "
+            "wallpaper: '', avatar: '', mediaSlot: 'top', canvasMode: 'none', aerialVideo: '', "
+            "darkMode: true, accent: '#007aff', fontFamily: 'sans-serif', "
+            "submit: function() {}, unlock: function() {} }"
+        )));
+    }
+    return props;
+}
+
 static int runRuntimeMode(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     qmlRegisterUncreatableType<StubWlrLayershell>("Quickshell.Wayland", 1, 0, "WlrLayershell", QStringLiteral("attached only"));
@@ -590,7 +688,6 @@ static int runRuntimeMode(int argc, char **argv) {
         }
     }
     if (!stubsDir.isEmpty()) {
-        // Prepend stubs so stub Quickshell compositor modules take precedence over live plugins
         QStringList paths = engine.importPathList();
         paths.prepend(stubsDir);
         engine.setImportPathList(paths);
@@ -600,7 +697,10 @@ static int runRuntimeMode(int argc, char **argv) {
         QQmlComponent comp(&engine, QUrl::fromLocalFile(path));
         int created = 0;
         if (comp.status() == QQmlComponent::Ready) {
-            std::unique_ptr<QObject> obj(comp.create());
+            QVariantMap initProps = initialPropsForComponent(engine, QFileInfo(path).fileName());
+            std::unique_ptr<QObject> obj(
+                initProps.isEmpty() ? comp.create() : comp.createWithInitialProperties(initProps)
+            );
             created = obj ? 1 : 0;
             QCoreApplication::processEvents();
         }
@@ -688,8 +788,47 @@ def extract_js_function(src: str, name: str) -> str:
     return src[m.start() : i]
 
 
+def _strip_posix_line_continuations(script: str) -> str:
+    """Remove POSIX backslash-newline continuations outside single quotes (unquoted & double-quoted)."""
+    out: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(script)
+    while i < n:
+        ch = script[i]
+        if quote == "'":
+            out.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n and script[i + 1] == "\n":
+            # POSIX line continuation: discard both '\\' and '\n'
+            i += 2
+            continue
+        if quote == '"':
+            if ch == "\\" and i + 1 < n:
+                out.append(script[i : i + 2])
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(script[i : i + 2])
+            i += 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _has_unquoted_subst_or_subshell(script: str) -> str | None:
-    """Detect command substitution (`...` or $(...)) outside single quotes (quoting-aware)."""
+    """Detect command substitution (`...` or $(...)) outside single quotes (after POSIX line continuations)."""
     quote: str | None = None
     i = 0
     n = len(script)
@@ -733,8 +872,9 @@ def _has_unquoted_subst_or_subshell(script: str) -> str | None:
 
 def _shell_tokenize(script: str) -> list[tuple[str, bool]]:
     """Quoting-aware POSIX shell tokenizer returning (token, is_operator) pairs.
-    Preserves quoted characters like '|' inside words, while splitting unquoted control operators
-    (newline, ;, &, &&, |, ||, (, ), <, >, >>, >&)."""
+    Strips POSIX line continuations outside single quotes first, preserves quoted characters like '|'
+    inside words, and splits unquoted control operators (newline, ;, &, &&, |, ||, (, ), <, >, >>, >&)."""
+    script = _strip_posix_line_continuations(script)
     subst_err = _has_unquoted_subst_or_subshell(script)
     if subst_err:
         raise ValueError(subst_err)
@@ -755,7 +895,6 @@ def _shell_tokenize(script: str) -> list[tuple[str, bool]]:
             while i < n and script[i] != "\n":
                 i += 1
             continue
-        # Two-char unquoted shell operators
         two = script[i : i + 2]
         if two in ("&&", "||", ";;", ">>", "<<", ">&", "<&", ">|"):
             out.append((two, True))
@@ -765,7 +904,6 @@ def _shell_tokenize(script: str) -> list[tuple[str, bool]]:
             out.append((ch, True))
             i += 1
             continue
-        # Parse a single shell word (with quoting and backslash escapes)
         buf: list[str] = []
         while i < n:
             c = script[i]
@@ -819,7 +957,6 @@ def verify_exec_argv(argv: list[str], expected_exec: str, depth: int = 0) -> str
     if not argv:
         return "bare exec without program"
 
-    # Unwrap `env`, including `-S` / `--split-string`
     if Path(argv[0]).name == "env":
         j = 1
         while j < len(argv):
@@ -903,7 +1040,7 @@ def verify_greeter_launch_allowlist(cmd: list[str], expected_exec: str) -> str |
     """Strict quoting-aware allowlist for Greetd.launch:
     Accepts either direct argv [expected_exec, ...] or the exact logging wrapper
     `sh -c 'mkdir -p "$HOME/.cache" 2>/dev/null; exec <session_argv> >>"$HOME/.cache/macshell-session.log" 2>&1'`
-    with zero extra unquoted shell control operators (&, &&, |, ||, ;, newline, subshells, command substitution)."""
+    with POSIX line continuations stripped and zero extra unquoted shell control operators."""
     if not cmd or not all(isinstance(a, str) for a in cmd):
         return f"invalid Greetd.launch cmd: {cmd!r}"
     if len(cmd) == 1:
@@ -917,7 +1054,6 @@ def verify_greeter_launch_allowlist(cmd: list[str], expected_exec: str) -> str |
     else:
         outer = list(cmd)
 
-    # Direct argv form (no shell wrapper at all) is always allowed if it resolves cleanly to expected_exec
     if outer and Path(outer[0]).name not in SHELL_NAMES and Path(outer[0]).name != "env":
         return verify_exec_argv(outer, expected_exec)
 
@@ -930,7 +1066,6 @@ def verify_greeter_launch_allowlist(cmd: list[str], expected_exec: str) -> str |
     except ValueError as err:
         return f"unparseable inner script in Greetd.launch: {err}"
 
-    # Split top-level tokens ONLY on `;` — reject every other unquoted control operator (`\n`, `&`, `&&`, `|`, `||`, `(`, `)`)!
     forbidden_ops = {"\n", "&", "&&", "|", "||", "(", ")", ";;", "<", "<<", "<&", ">|"}
     for tok, is_op in toks:
         if is_op and tok in forbidden_ops:
@@ -981,7 +1116,8 @@ def verify_greeter_launch_allowlist(cmd: list[str], expected_exec: str) -> str |
 
 
 def build_qml_stubs(stubs_dir: Path, fake_home: Path) -> None:
-    """Stub Quickshell compositor modules so MacShell/shell.qml and MacLock/shell.qml instantiate offscreen."""
+    """Stub Quickshell compositor modules so MacShell/shell.qml and MacLock/shell.qml (incl. WlSessionLock surface)
+    instantiate offscreen."""
     qs = stubs_dir / "Quickshell"
     for rel in (
         "", "Wayland", "Hyprland", "Io", "Widgets",
@@ -1177,18 +1313,28 @@ def build_qml_stubs(stubs_dir: Path, fake_home: Path) -> None:
     (qs / "Wayland" / "WlrKeyboardFocus.qml").write_text(
         "pragma Singleton\nimport QtQuick\nQtObject { enum Values { None, Exclusive, OnDemand } }\n"
     )
-    (qs / "Wayland" / "WlrLayershell.qml").write_text(
-        "import QtQuick\nQtObject {\n"
-        "  property int layer: 2\n"
-        "  property int keyboardFocus: 0\n"
-        "  property string namespace: ''\n"
+    # Actually instantiate `surface` via Loader so LockScreen.qml initialization executes under the URL interceptor!
+    (qs / "Wayland" / "WlSessionLock.qml").write_text(
+        "import QtQuick\n"
+        "Item {\n"
+        "  id: lockStub\n"
+        "  property bool locked: false\n"
+        "  property bool secure: false\n"
+        "  default property Component surface\n"
+        "  Loader {\n"
+        "    id: surfaceLoader\n"
+        "    active: lockStub.surface !== null\n"
+        "    sourceComponent: lockStub.surface\n"
+        "  }\n"
         "}\n"
     )
-    (qs / "Wayland" / "WlSessionLock.qml").write_text(
-        "import QtQuick\nItem { property bool locked: false; property bool secure: false; default property Component surface }\n"
-    )
     (qs / "Wayland" / "WlSessionLockSurface.qml").write_text(
-        "import QtQuick\nItem { property var screen: null; property color color: 'transparent' }\n"
+        "import QtQuick\n"
+        "Item {\n"
+        "  property var screen: ({ name: 'DP-1', width: 1920, height: 1080 })\n"
+        "  property color color: 'transparent'\n"
+        "  width: 1920; height: 1080\n"
+        "}\n"
     )
     (qs / "Wayland" / "ScreencopyView.qml").write_text(
         "import QtQuick\nItem { property var captureSource: null; property bool live: false; property bool paintCursor: false; property bool hasContent: false; property size sourceSize: Qt.size(0, 0); function captureFrame() {} }\n"
@@ -1313,74 +1459,93 @@ def _qt6_private_include_flags() -> list[str]:
     return flags
 
 
+def _compile_qml_audit(td: Path) -> Path:
+    hdr = td / "stub_wlr.h"
+    moc_cpp = td / "moc_stub_wlr.cpp"
+    cpp = td / "qml_audit.cpp"
+    bin_path = td / "qml_audit"
+    hdr.write_text(
+        "#pragma once\n"
+        "#include <QObject>\n"
+        "#include <QString>\n"
+        "#include <QtQml/qqml.h>\n"
+        "class StubWlrLayershellAttached : public QObject {\n"
+        "    Q_OBJECT\n"
+        "    Q_PROPERTY(int layer READ layer WRITE setLayer)\n"
+        "    Q_PROPERTY(int keyboardFocus READ keyboardFocus WRITE setKeyboardFocus)\n"
+        "    Q_PROPERTY(QString namespace READ ns WRITE setNs)\n"
+        "public:\n"
+        "    explicit StubWlrLayershellAttached(QObject *parent = nullptr) : QObject(parent) {}\n"
+        "    int layer() const { return m_layer; }\n"
+        "    void setLayer(int v) { m_layer = v; }\n"
+        "    int keyboardFocus() const { return m_kb; }\n"
+        "    void setKeyboardFocus(int v) { m_kb = v; }\n"
+        "    QString ns() const { return m_ns; }\n"
+        "    void setNs(const QString &v) { m_ns = v; }\n"
+        "private:\n"
+        "    int m_layer = 2;\n"
+        "    int m_kb = 0;\n"
+        "    QString m_ns;\n"
+        "};\n"
+        "class StubWlrLayershell : public QObject {\n"
+        "    Q_OBJECT\n"
+        "public:\n"
+        "    static StubWlrLayershellAttached *qmlAttachedProperties(QObject *obj) {\n"
+        "        return new StubWlrLayershellAttached(obj);\n"
+        "    }\n"
+        "};\n"
+        "QML_DECLARE_TYPEINFO(StubWlrLayershell, QML_HAS_ATTACHED_PROPERTIES)\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["/usr/lib/qt6/moc", str(hdr), "-o", str(moc_cpp)], check=True, capture_output=True, text=True, timeout=20)
+    cpp.write_text(QML_AUDIT_CPP, encoding="utf-8")
+
+    pkg = subprocess.run(
+        ["pkg-config", "--cflags", "--libs", "Qt6Quick", "Qt6Qml"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    flags = shlex.split(pkg.stdout) + _qt6_private_include_flags()
+    comp = subprocess.run(
+        ["g++", "-std=c++17", "-fPIC", "-O1", f"-I{td}", str(cpp), str(moc_cpp), "-o", str(bin_path), *flags],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if comp.returncode != 0:
+        raise AssertionError(f"failed to compile qml_audit.cpp:\n{comp.stderr[:1200]}")
+    return bin_path
+
+
+def _write_allowlist_tsv(td: Path, allowlist_json: Path | None) -> Path:
+    tsv = td / "allowlist.tsv"
+    if allowlist_json is None or not allowlist_json.is_file():
+        tsv.write_text("", encoding="utf-8")
+        return tsv
+    entries = json.loads(allowlist_json.read_text(encoding="utf-8"))
+    lines = [f"{e['file']}\t{e['line']}\t{e['kind']}\t{e['target']}" for e in entries]
+    tsv.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return tsv
+
+
 def run_qt_two_stage_audit(
-    configs: list[tuple[Path, str, list[Path], list[Path]]]
+    configs: list[tuple[Path, str, list[Path], list[Path]]],
+    repo_root: Path = ROOT,
+    allowlist_json: Path | None = ALLOWLIST_PATH,
 ) -> tuple[list[tuple[Path, Path, int, str]], dict[str, tuple[int, int, str]], list[str]]:
     """Compile and run the unified Qt6 C++ audit tool:
-    - Stage A (runtime): QQmlEngine::addUrlInterceptor + real instantiation of MacShell/shell.qml & MacLock/shell.qml
-    - Stage B (static): Qt6 QQmlJS::Parser + QQmlJS::AST::Visitor (deny-by-default) across all QML & JS files."""
+    - Stage A (runtime): QQmlEngine::addUrlInterceptor + real instantiation of all QML components
+    - Stage B (static): category-based Qt6 QQmlJS::Parser AST audit (deny-by-default)."""
     with tempfile.TemporaryDirectory(prefix="qml-audit-") as td_str:
         td = Path(td_str)
-        hdr = td / "stub_wlr.h"
-        moc_cpp = td / "moc_stub_wlr.cpp"
-        cpp = td / "qml_audit.cpp"
-        bin_path = td / "qml_audit"
-        hdr.write_text(
-            "#pragma once\n"
-            "#include <QObject>\n"
-            "#include <QString>\n"
-            "#include <QtQml/qqml.h>\n"
-            "class StubWlrLayershellAttached : public QObject {\n"
-            "    Q_OBJECT\n"
-            "    Q_PROPERTY(int layer READ layer WRITE setLayer)\n"
-            "    Q_PROPERTY(int keyboardFocus READ keyboardFocus WRITE setKeyboardFocus)\n"
-            "    Q_PROPERTY(QString namespace READ ns WRITE setNs)\n"
-            "public:\n"
-            "    explicit StubWlrLayershellAttached(QObject *parent = nullptr) : QObject(parent) {}\n"
-            "    int layer() const { return m_layer; }\n"
-            "    void setLayer(int v) { m_layer = v; }\n"
-            "    int keyboardFocus() const { return m_kb; }\n"
-            "    void setKeyboardFocus(int v) { m_kb = v; }\n"
-            "    QString ns() const { return m_ns; }\n"
-            "    void setNs(const QString &v) { m_ns = v; }\n"
-            "private:\n"
-            "    int m_layer = 2;\n"
-            "    int m_kb = 0;\n"
-            "    QString m_ns;\n"
-            "};\n"
-            "class StubWlrLayershell : public QObject {\n"
-            "    Q_OBJECT\n"
-            "public:\n"
-            "    static StubWlrLayershellAttached *qmlAttachedProperties(QObject *obj) {\n"
-            "        return new StubWlrLayershellAttached(obj);\n"
-            "    }\n"
-            "};\n"
-            "QML_DECLARE_TYPEINFO(StubWlrLayershell, QML_HAS_ATTACHED_PROPERTIES)\n",
-            encoding="utf-8",
-        )
-        subprocess.run(["/usr/lib/qt6/moc", str(hdr), "-o", str(moc_cpp)], check=True, capture_output=True, text=True, timeout=20)
-        cpp.write_text(QML_AUDIT_CPP, encoding="utf-8")
-
-        pkg = subprocess.run(
-            ["pkg-config", "--cflags", "--libs", "Qt6Quick", "Qt6Qml"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=20,
-        )
-        flags = shlex.split(pkg.stdout) + _qt6_private_include_flags()
-        comp = subprocess.run(
-            ["g++", "-std=c++17", "-fPIC", "-O1", f"-I{td}", str(cpp), str(moc_cpp), "-o", str(bin_path), *flags],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        if comp.returncode != 0:
-            raise AssertionError(f"failed to compile qml_audit.cpp:\n{comp.stderr[:1200]}")
-
+        bin_path = _compile_qml_audit(td)
+        allow_tsv = _write_allowlist_tsv(td, allowlist_json)
         stubs = td / "stubs"
         build_qml_stubs(stubs, td)
         td_resolved = td.resolve()
+        root_resolved = repo_root.resolve()
         env = {
             "PATH": "/usr/lib/qt6/bin:/usr/bin:/bin",
             "HOME": str(td),
@@ -1397,7 +1562,6 @@ def run_qt_two_stage_audit(
         for cfg_dir, other_name, qml_files, code_files in configs:
             cfg_resolved = cfg_dir.resolve()
 
-            # Stage A: runtime QQmlEngine URL-interceptor + instantiation status
             if qml_files:
                 r = subprocess.run(
                     [str(bin_path), "--runtime", "-I", str(stubs), *[str(p.resolve()) for p in qml_files]],
@@ -1413,7 +1577,7 @@ def run_qt_two_stage_audit(
                         parts = line.split("\t", 4)
                         if len(parts) == 5:
                             _, src_s, st_s, cr_s, err_s = parts
-                            rel = Path(src_s).resolve().relative_to(ROOT.resolve()).as_posix()
+                            rel = Path(src_s).resolve().relative_to(root_resolved).as_posix()
                             runtime_statuses[rel] = (int(st_s), int(cr_s), err_s)
                     elif line.startswith("URL\t"):
                         parts = line.split("\t", 3)
@@ -1432,7 +1596,6 @@ def run_qt_two_stage_audit(
                             continue
                         runtime_violations.append((Path(src_s), target, dtype, url_s))
 
-            # Stage B: Qt6 QQmlJS::Parser AST audit (deny-by-default)
             if code_files:
                 ra = subprocess.run(
                     [
@@ -1440,7 +1603,8 @@ def run_qt_two_stage_audit(
                         "--ast",
                         str(cfg_resolved),
                         other_name,
-                        str(ROOT.resolve()),
+                        str(root_resolved),
+                        str(allow_tsv),
                         *[str(p.resolve()) for p in code_files],
                     ],
                     env=env,
@@ -1457,21 +1621,29 @@ def run_qt_two_stage_audit(
         return runtime_violations, runtime_statuses, ast_violations
 
 
-class RepoInvariantsTest(unittest.TestCase):
-    def assert_allowed_qml_url(self, source_file: Path, raw: str, src_resolved: Path, label: str):
-        if raw == "":
-            return
-        scheme, target = resolve_qml_url(source_file, raw)
+def check_qmldir_file(qmldir_path: Path, cfg_resolved: Path) -> list[str]:
+    errs: list[str] = []
+    for lineno, raw_line in enumerate(qmldir_path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        toks = line.split()
+        if toks[0] in (
+            "module", "classname", "plugin", "optional", "typeinfo",
+            "depends", "import", "prefer", "designersupported",
+        ):
+            continue
+        raw = toks[-1]
+        scheme, target = resolve_qml_url(qmldir_path, raw)
         if scheme == "qrc":
-            return
-        if scheme == "file" and target is not None:
-            self.assertTrue(
-                is_within(target, src_resolved),
-                f"{label}: {raw!r} resolves outside {src_resolved.name} ({target})",
-            )
-            return
-        self.fail(f"{label}: disallowed or invalid URL scheme {scheme!r} for {raw!r}")
+            continue
+        if scheme == "file" and target is not None and is_within(target, cfg_resolved):
+            continue
+        errs.append(f"{qmldir_path.name}:{lineno} escapes module: {raw!r} -> {target}")
+    return errs
 
+
+class RepoInvariantsTest(unittest.TestCase):
     def test_version_files_match(self):
         version = (ROOT / "MacShell" / "VERSION").read_text(encoding="utf-8").strip()
         self.assertRegex(version, SEMVER_RE, f"invalid MacShell/VERSION: {version!r}")
@@ -1503,7 +1675,7 @@ class RepoInvariantsTest(unittest.TestCase):
             entry = cfg / "shell.qml"
             self.assertTrue(entry.is_file() and not entry.is_symlink(), f"{entry} must be a regular file")
 
-        # --- Stage A (runtime startup paths) + Stage B (Qt QQmlJS AST deny-by-default) ---
+        # --- Stage A (runtime instantiation + URL interceptor) + Stage B (Qt QQmlJS category AST) ---
         audit_configs = [
             (
                 cfg_dir,
@@ -1515,9 +1687,19 @@ class RepoInvariantsTest(unittest.TestCase):
         ]
         runtime_violations, runtime_statuses, ast_violations = run_qt_two_stage_audit(audit_configs)
 
-        # Contract: both real entrypoints MUST actually load (Ready=1) and instantiate (created=1) offscreen,
-        # and no QML file in either config may fail with a missing type/plugin/syntax error (only standalone
-        # components requiring caller-supplied `Required property` may skip direct zero-arg instantiation).
+        # Report runtime instantiation coverage explicitly in gate output (never silently filter STATUS)
+        summary_parts: list[str] = []
+        not_instantiated: list[str] = []
+        for cfg_name in ("MacShell", "MacLock"):
+            items = [(rel, st) for rel, st in sorted(runtime_statuses.items()) if rel.startswith(cfg_name + "/")]
+            inst = [rel for rel, (st, cr, _) in items if (st, cr) == (1, 1)]
+            resolved_only = [f"{rel} (status={st}, created={cr}): {err}" for rel, (st, cr, err) in items if (st, cr) != (1, 1)]
+            summary_parts.append(f"{cfg_name}: {len(inst)}/{len(items)} instantiated ({len(resolved_only)} resolved-only)")
+            not_instantiated.extend(resolved_only)
+        print(f"\n[qml-runtime] {'; '.join(summary_parts)}", file=sys.stderr, flush=True)
+
+        # Contract: both real entrypoints AND all standalone components (with simulated required props)
+        # MUST reach (Ready=1, created=1) offscreen!
         for entry_rel in ("MacShell/shell.qml", "MacLock/shell.qml"):
             self.assertIn(entry_rel, runtime_statuses, f"runtime audit missing entrypoint {entry_rel}")
             st, created, err = runtime_statuses[entry_rel]
@@ -1526,16 +1708,10 @@ class RepoInvariantsTest(unittest.TestCase):
                 (1, 1),
                 f"entrypoint {entry_rel} failed runtime instantiation (status={st}, created={created}): {err}",
             )
-        unexpected_runtime_errors = [
-            f"{rel} (status={st}, created={cr}): {err}"
-            for rel, (st, cr, err) in sorted(runtime_statuses.items())
-            if (st, cr) != (1, 1) and "Required property " not in err
-        ]
         self.assertEqual(
-            unexpected_runtime_errors,
+            not_instantiated,
             [],
-            "QML component(s) failed offscreen runtime instantiation with non-Required-property errors:\n"
-            + "\n".join(f"  {e}" for e in unexpected_runtime_errors),
+            "QML component(s) were not instantiated in runtime audit:\n" + "\n".join(f"  {e}" for e in not_instantiated),
         )
 
         self.assertEqual(
@@ -1547,7 +1723,7 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(
             ast_violations,
             [],
-            "Qt QQmlJS AST deny-by-default audit found violation(s):\n"
+            "Qt QQmlJS category AST deny-by-default audit found violation(s):\n"
             + "\n".join(f"  {v}" for v in ast_violations),
         )
 
@@ -1562,19 +1738,9 @@ class RepoInvariantsTest(unittest.TestCase):
                 if path.is_symlink():
                     target = path.readlink()
                     resolved = (path.parent / target).resolve()
-                    self.assertNotIn(
-                        other_name,
-                        target.parts,
-                        f"symlink crosses configs: {rel} -> {target}",
-                    )
-                    self.assertFalse(
-                        is_within(resolved, other_resolved),
-                        f"symlink resolves into {other_name}: {rel} -> {target}",
-                    )
-                    self.assertTrue(
-                        is_within(resolved, src_resolved),
-                        f"symlink escapes {src_dir.name}: {rel} -> {target}",
-                    )
+                    self.assertNotIn(other_name, target.parts, f"symlink crosses configs: {rel} -> {target}")
+                    self.assertFalse(is_within(resolved, other_resolved), f"symlink resolves into {other_name}: {rel} -> {target}")
+                    self.assertTrue(is_within(resolved, src_resolved), f"symlink escapes {src_dir.name}: {rel} -> {target}")
                     continue
                 if path.is_file():
                     st = path.stat()
@@ -1585,17 +1751,7 @@ class RepoInvariantsTest(unittest.TestCase):
                     seen_inodes[key] = (src_dir.name, rel)
 
                 if path.name == "qmldir" and path.is_file():
-                    for lineno, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-                        line = raw_line.split("#", 1)[0].strip()
-                        if not line:
-                            continue
-                        toks = line.split()
-                        if toks[0] in (
-                            "module", "classname", "plugin", "optional", "typeinfo",
-                            "depends", "import", "prefer", "designersupported",
-                        ):
-                            continue
-                        self.assert_allowed_qml_url(path, toks[-1], src_resolved, f"{rel}:{lineno} qmldir")
+                    self.assertEqual(check_qmldir_file(path, src_resolved), [])
                     continue
 
                 if path.suffix in (".qml", ".js"):
@@ -1608,6 +1764,123 @@ class RepoInvariantsTest(unittest.TestCase):
                             r"\bMacLock/[^\s\"']+\.(?:qml|js|frag|qsb)\b",
                             f"{rel} references MacLock QML/JS/shader path",
                         )
+
+    def test_qml_isolation_counterexample_corpus(self):
+        """Regression corpus of every R3-R7 reviewer counterexample fixture (all negative fixtures MUST fail red,
+        positive controls MUST pass green, and LockScreen alias-load MUST be caught by runtime interceptor too)."""
+        self.assertTrue(FIXTURES_DIR.is_dir(), f"missing fixture corpus dir {FIXTURES_DIR}")
+        negative_ast_fixtures = [
+            "r3_file_url.qml",
+            "r3_abs_path.qml",
+            "r4_mixed_case_file.qml",
+            "r4_percent_escape.qml",
+            "r4_concat_source.qml",
+            "r5_unicode_escape.qml",
+            "r5_binding_property_source.qml",
+            "r5_imperative_resolved_url.qml",
+            "r5_derived_inline_loader.qml",
+            "r5_loader_setsource.qml",
+            "r6_delayed_bracket_resolved.qml",
+            "r6_state_propertychanges.qml",
+            "r6_qt_bracket_create.qml",
+            "r6_xhr_read.qml",
+            "r6_fileview_dynamic.qml",
+            "r6_shadowed_root_setsource.qml",
+            "r7_qualified_binding.qml",
+            "r7_generic_bracket_write.qml",
+            "r7_alias_create_component.qml",
+            "r7_owned_loader/UseOwnedLoader.qml",
+            "r7_js_include/Helper.js",
+            "r7_single_quote_import/ExtImport.js",
+            "r7_lockscreen_alias_snippet.qml",
+        ]
+        positive_controls = [
+            "ctrl_local_relative.qml",
+            "ctrl_qrc.qml",
+        ]
+
+        with tempfile.TemporaryDirectory(prefix="qml-corpus-") as td_s:
+            td = Path(td_s)
+            bin_path = _compile_qml_audit(td)
+            allow_tsv = _write_allowlist_tsv(td, None)
+            stubs = td / "stubs"
+            build_qml_stubs(stubs, td)
+            shutil.copytree(FIXTURES_DIR / "contrib", td / "contrib")
+
+            mod_root = td / "MacLock"
+            widgets_dir = mod_root / "widgets"
+            widgets_dir.mkdir(parents=True)
+            (mod_root / "Glass.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+
+            # 1. All R3-R7 AST negative fixtures must fail RED (rc == 1)
+            for rel in negative_ast_fixtures:
+                src = FIXTURES_DIR / rel
+                self.assertTrue(src.is_file(), f"missing fixture {rel}")
+                dst = widgets_dir / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                if rel == "r7_owned_loader/UseOwnedLoader.qml":
+                    shutil.copy2(FIXTURES_DIR / "r7_owned_loader/OwnedLoader.qml", dst.parent / "OwnedLoader.qml")
+                r = subprocess.run(
+                    [str(bin_path), "--ast", str(mod_root.resolve()), "MacShell", str(td.resolve()), str(allow_tsv), str(dst.resolve())],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(r.returncode, 1, f"counterexample fixture {rel} was falsely GREEN! stdout={r.stdout}")
+                self.assertIn("VIOLATION\t", r.stdout, f"counterexample fixture {rel} missing VIOLATION output")
+
+            # 2. qmldir external redirect fixture must fail RED
+            qmldir_dst = widgets_dir / "r5_qmldir" / "qmldir"
+            qmldir_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(FIXTURES_DIR / "r5_qmldir" / "qmldir", qmldir_dst)
+            self.assertTrue(check_qmldir_file(qmldir_dst, mod_root.resolve()), "r5_qmldir/qmldir was falsely GREEN")
+
+            # 3. Positive controls must stay GREEN
+            for rel in positive_controls:
+                dst = widgets_dir / rel
+                shutil.copy2(FIXTURES_DIR / rel, dst)
+                r = subprocess.run(
+                    [str(bin_path), "--ast", str(mod_root.resolve()), "MacShell", str(td.resolve()), str(allow_tsv), str(dst.resolve())],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(r.returncode, 0, f"positive control {rel} failed! stdout={r.stdout}")
+
+            # 4. Runtime counterprobe (R7 #2): LockScreen alias-load executed via WlSessionLock Loader stub
+            #    MUST be intercepted by QQmlEngine::addUrlInterceptor when running MacLock/shell.qml!
+            lock_copy = td / "MacLockRun"
+            shutil.copytree(ROOT / "MacLock", lock_copy)
+            ls_file = lock_copy / "LockScreen.qml"
+            ls_orig = ls_file.read_text(encoding="utf-8")
+            idx = ls_orig.rfind("}")
+            inject = (
+                '\n    Component.onCompleted: { const mk = Qt.createComponent; '
+                'var c = mk(["../contrib/r7fixture/", "Shared", ".qml"].join("")); if (c) c.createObject(null); }\n}\n'
+            )
+            ls_file.write_text(ls_orig[:idx] + inject, encoding="utf-8")
+            env = {
+                "PATH": "/usr/lib/qt6/bin:/usr/bin:/bin",
+                "HOME": str(td),
+                "XDG_RUNTIME_DIR": str(td),
+                "QT_QPA_PLATFORM": "offscreen",
+                "QT_QUICK_BACKEND": "software",
+                "QML_DISABLE_DISK_CACHE": "1",
+            }
+            rr = subprocess.run(
+                [str(bin_path), "--runtime", "-I", str(stubs), str((lock_copy / "shell.qml").resolve())],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(rr.returncode, 0, f"runtime counterprobe crashed: {rr.stderr[:400]}")
+            self.assertIn(
+                "contrib/r7fixture/Shared.qml",
+                rr.stdout,
+                f"WlSessionLock stub did not execute LockScreen.qml alias-load under URL interceptor! stdout={rr.stdout[:500]}",
+            )
 
     def test_greeter_launch_no_login_shell(self):
         greeter = strip_qml_comments((ROOT / "MacGreeter" / "shell.qml").read_text(encoding="utf-8"))
@@ -1633,13 +1906,28 @@ class RepoInvariantsTest(unittest.TestCase):
             self.assertIsNone(err, f"Greetd.launch rejected: {err}")
         self.assertNotIn("%u", " ".join(calls[1]["cmd"]))
 
-        # Parser contract self-checks: reject unquoted control operators/newlines, allow quoted literal '|'
+        # Parser contract self-checks:
+        # 1. R6: unquoted & + newline + second login-shell command -> RED
         self.assertIsNotNone(
             verify_greeter_launch_allowlist(
                 ["sh -c 'mkdir -p \"$HOME/.cache\" 2>/dev/null; exec start-hyprland &\n /bin/bash -lc \"shopt -q login_shell\" >>\"$HOME/.cache/macshell-session.log\" 2>&1'"],
                 "start-hyprland",
             )
         )
+        # 2. R7: POSIX backslash-newline continuation inside $(...) (double-quoted & unquoted) -> RED
+        self.assertIsNotNone(
+            verify_greeter_launch_allowlist(
+                ["sh -c 'mkdir -p \"$HOME/.cache\" 2>/dev/null; exec start-hyprland \"$\\\n(printf r7Marker)\" >>\"$HOME/.cache/macshell-session.log\" 2>&1'"],
+                "start-hyprland",
+            )
+        )
+        self.assertIsNotNone(
+            verify_greeter_launch_allowlist(
+                ["sh -c 'mkdir -p \"$HOME/.cache\" 2>/dev/null; exec start-hyprland $\\\n(printf r7Marker) >>\"$HOME/.cache/macshell-session.log\" 2>&1'"],
+                "start-hyprland",
+            )
+        )
+        # 3. Quoted literal '|' -> GREEN
         self.assertIsNone(
             verify_greeter_launch_allowlist(
                 ["sh -c 'mkdir -p \"$HOME/.cache\" 2>/dev/null; exec start-hyprland \"arg|pipe\" >>\"$HOME/.cache/macshell-session.log\" 2>&1'"],
