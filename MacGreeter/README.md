@@ -42,7 +42,6 @@ MACGREETER_PREVIEW=1 qs -p /usr/local/share/macshell-greeter      # any password
 - Press Ctrl+Alt+F2, log in, and run `macshell-install --remove-login-screen`: it puts the old display manager back.
 - Logs: `/var/lib/macshell-greeter/state/greeter.log` and `hyprland.log`.
 - The session you log in to writes its output to `~/.cache/macshell-session.log` (read it from a TTY if the screen drops back to the login).
-- greetd runs the session command through `sh -c` itself, so `Greetd.launch` must get a plain command line, never `sh -lc ...`.
 - Graphics problems: put `export QSG_RHI_BACKEND=opengl` (or `QT_QUICK_BACKEND=software`) in `/var/lib/macshell-greeter/env`.
 - Quickshell must be built with its greetd module (the default Arch package is).
 

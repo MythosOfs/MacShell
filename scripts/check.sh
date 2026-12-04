@@ -49,19 +49,22 @@ step "qmllint (errors only)"
 qmllint=/usr/lib/qt6/bin/qmllint
 [ -x "$qmllint" ] || qmllint=$(command -v qmllint)
 if [ -n "$qmllint" ]; then
-    out=$("$qmllint" -I /usr/lib/qt6/qml --unqualified disable --missing-property disable \
-        --missing-type disable --import disable --unused-imports disable \
-        --attached-property-reuse disable --unresolved-type disable \
-        --block-scope-var-declaration disable --incompatible-type disable \
-        MacShell/*.qml MacLock/*.qml MacGreeter/*.qml MacInstaller/*.qml compat/qt-6.8/*.qml 2>&1)
-    if printf '%s\n' "$out" | grep -q '^Error:'; then
-        printf '%s\n' "$out" | grep -A3 '^Error:'
-        fail=1
-    fi
-    # Plan 002 fixed the only id-shadows-member; keep it locked out.
-    if printf '%s\n' "$out" | grep -q '\[id-shadows-member\]'; then
-        printf '%s\n' "$out" | grep -B2 -A3 '\[id-shadows-member\]'
-        fail=1
+    mapfile -t qml_files < <(git ls-files --cached --others --exclude-standard '*.qml')
+    if [ "${#qml_files[@]}" -gt 0 ]; then
+        out=$("$qmllint" -I /usr/lib/qt6/qml --unqualified disable --missing-property disable \
+            --missing-type disable --import disable --unused-imports disable \
+            --attached-property-reuse disable --unresolved-type disable \
+            --block-scope-var-declaration disable --incompatible-type disable \
+            "${qml_files[@]}" 2>&1)
+        if printf '%s\n' "$out" | grep -q '^Error:'; then
+            printf '%s\n' "$out" | grep -A3 '^Error:'
+            fail=1
+        fi
+        # Plan 002 fixed the only id-shadows-member; keep it locked out.
+        if printf '%s\n' "$out" | grep -q '\[id-shadows-member\]'; then
+            printf '%s\n' "$out" | grep -B2 -A3 '\[id-shadows-member\]'
+            fail=1
+        fi
     fi
 else
     echo "skipped: qmllint not installed"
