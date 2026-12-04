@@ -4,7 +4,7 @@ This roadmap tracks features bringing **MacShell** (Hyprland + Quickshell) to fu
 
 ---
 
-## Quick Wins
+## Quick Wins (Partially Implemented)
 
 - [x] **Expose remaining extra widgets** — `batteries`, `notes`, `photos`, `alarms`, and `stocks` widgets are registered and selectable in Settings.
 - [x] **Built-in window decorations & minimize effects** — Opt-in Settings controls in *Desktop & Dock → Behavior*, `windecor` / `minimize` IPC handlers, and Dock/Menu Bar minimize & restore integration.

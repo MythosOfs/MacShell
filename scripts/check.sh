@@ -63,9 +63,14 @@ if [ -n "$qmllint" ]; then
             --missing-type disable --import disable --unused-imports disable \
             --attached-property-reuse disable --unresolved-type disable \
             --block-scope-var-declaration disable --incompatible-type disable \
-            "${qml_files[@]}" 2>&1)
-        if printf '%s\n' "$out" | grep -qE '^Error:|Failed to open file|Could not open|No such file or directory'; then
-            printf '%s\n' "$out" | grep -E -A3 '^Error:|Failed to open file|Could not open|No such file or directory'
+            -- "${qml_files[@]}" 2>&1)
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+            printf '%s\n' "$out"
+            echo "FAILED: qmllint exited with $rc"
+            fail=1
+        elif printf '%s\n' "$out" | grep -qE '^Error:|Failed to open file|Could not open|No such file or directory|Unknown option'; then
+            printf '%s\n' "$out" | grep -E -A3 '^Error:|Failed to open file|Could not open|No such file or directory|Unknown option'
             fail=1
         fi
         # Plan 002 fixed the only id-shadows-member; keep it locked out.

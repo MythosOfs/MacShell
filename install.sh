@@ -1568,7 +1568,7 @@ rung() { # rung <number of quick crashes so far>
 }
 # centiseconds since boot (/proc/uptime): monotonic and sub-second, unlike date +%s, whose truncated seconds can
 # credit up to a second extra
-cs() { read -r u _ < "${MACSHELL_UPTIME:-/proc/uptime}"; echo $(( ${u%.*} * 100 + 1${u#*.} - 100 )); }
+cs() { read -r u _ < /proc/uptime; echo $(( ${u%.*} * 100 + 1${u#*.} - 100 )); }
 fast=0
 while :; do
     rung "$fast"

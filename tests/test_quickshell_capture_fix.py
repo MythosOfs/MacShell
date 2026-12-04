@@ -150,6 +150,11 @@ class Launcher:
         self.bin.mkdir(parents=True)
         text = (ROOT / "install.sh").read_text()
         body = re.search(r"<<'START'\n(.*?)\nSTART\n", text, re.S).group(1)
+        self.uptime = d / "uptime"
+        if ipc == "subtick":
+            self.uptime.write_text("1000.08 0.00\n")
+            assert "< /proc/uptime" in body, "macshell-start missing '< /proc/uptime' read"
+            body = body.replace("< /proc/uptime", f'< "{self.uptime}"', 1)
         self.launcher = d / "macshell-start"
         self.launcher.write_text(body + "\n")
         local_bin = self.home / ".local/bin"  # the launcher puts this first in PATH
@@ -171,12 +176,8 @@ class Launcher:
                                     "late": f'[ -s "{self.layers}" ] && python3 -c "{ALIGN % 0.83}"; cat "{self.layers}" 2>/dev/null; exit 0',
                                     "subtick": f'cat "{self.layers}" 2>/dev/null; exit 0',
                                     }.get(ipc) or f'sleep {ipc[4:]}; cat "{self.layers}" 2>/dev/null; exit 0')
-        self.uptime = d / "uptime"
-        if ipc == "subtick":
-            self.uptime.write_text("1000.08 0.00\n")
         self.env_extra = 'kill() { if [ "$1" = -0 ]; then return 0; fi; command kill "$@"; }\n' if ipc == "reused" else \
-            f'python3 -c "{ALIGN % 0.7}"\n' if ipc == "down" else \
-            f'MACSHELL_UPTIME="{self.uptime}"\n' if ipc == "subtick" else ""
+            f'python3 -c "{ALIGN % 0.7}"\n' if ipc == "down" else ""
         # passes --version, fails to start a shell
         stub(self.bin, "qs-broken", f'[ "$1" = --version ] && {{ echo "Quickshell 0.3.2"; exit 0; }}; echo "broken $*" >> "{self.calls}"; exit 1')
         (self.home / ".config/macshell").mkdir(parents=True)

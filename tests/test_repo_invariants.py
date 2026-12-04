@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import subprocess
 import unittest
+from urllib.parse import unquote, urlparse
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +29,12 @@ CODE_TOKEN_RE = re.compile(
 QUOTED_IMPORT_RE = re.compile(r'(?m)^\s*import\s+(["\'])([^"\']+)\1')
 QUOTED_STRING_RE = re.compile(r'(["\'])((?:\\.|[^\\])*?)\1')
 URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-LOGIN_SHELL_RE = re.compile(r"(?:^|[\s'\"])(?:ba|z|da)?sh\s+-[a-zA-Z]*l[a-zA-Z]*\b")
+QML_ASSET_RE = re.compile(r"\.(?:qml|js|frag|qsb)(?:[?#].*)?$")
+SHELL_BIN_RE = re.compile(r"(?:/[^\s'\"]*/)?(?:ba|z|da|a|k)?sh$")
+LOGIN_SHELL_RE = re.compile(
+    r"(?:^|[\s'\"])(?:/[^\s'\"]*/)?(?:env\s+)?(?:ba|z|da|a|k)?sh\s+"
+    r"(?:[^\s'\"|;&]+\s+)*(?:-[a-zA-Z]*l[a-zA-Z]*|--login)(?=[\s'\";|&]|$)"
+)
 
 
 def strip_qml_comments(src: str) -> str:
@@ -143,29 +149,48 @@ class RepoInvariantsTest(unittest.TestCase):
                 # Quoted local/relative QML/JS imports: resolve relative to the source file
                 for m in QUOTED_IMPORT_RE.finditer(code):
                     imp = m.group(2).strip()
+                    if imp.startswith("file:"):
+                        resolved = Path(unquote(urlparse(imp).path)).resolve()
+                        self.assertTrue(
+                            is_within(resolved, src_resolved),
+                            f"{rel} imports external file URL {imp!r} -> {resolved}",
+                        )
+                        continue
                     if URL_SCHEME_RE.match(imp):
-                        if imp.startswith("file://"):
-                            resolved = Path(imp[len("file://") :]).resolve()
-                            self.assertTrue(
-                                is_within(resolved, src_resolved),
-                                f"{rel} imports external file URL {imp!r} -> {resolved}",
-                            )
                         continue
                     resolved = (path.parent / imp).resolve()
                     self.assertTrue(
                         is_within(resolved, src_resolved),
                         f"{rel} import {imp!r} resolves outside {src_dir.name} ({resolved})",
                     )
-                # Quoted relative file references to QML/JS/shader assets (e.g. Qt.resolvedUrl / source)
+                # Quoted file URLs, absolute local paths, or relative paths to QML/JS/shader assets
                 for m in QUOTED_STRING_RE.finditer(code):
-                    lit = m.group(2)
-                    if ".." in lit and re.search(r"\.(?:qml|js|frag|qsb)$", lit):
-                        if not URL_SCHEME_RE.match(lit):
-                            resolved = (path.parent / lit).resolve()
-                            self.assertTrue(
-                                is_within(resolved, src_resolved),
-                                f"{rel} path {lit!r} resolves outside {src_dir.name} ({resolved})",
-                            )
+                    lit = m.group(2).strip()
+                    if not QML_ASSET_RE.search(lit):
+                        continue
+                    clean = re.split(r"[?#]", lit, maxsplit=1)[0]
+                    if clean.startswith("file:"):
+                        resolved = Path(unquote(urlparse(clean).path)).resolve()
+                        self.assertTrue(
+                            is_within(resolved, src_resolved),
+                            f"{rel} file URL {lit!r} resolves outside {src_dir.name} ({resolved})",
+                        )
+                    elif URL_SCHEME_RE.match(clean):
+                        continue
+                    elif clean.startswith("/"):
+                        if re.search(r"\+\s*$", code[: m.start()]):
+                            continue
+                        resolved = Path(clean).resolve()
+                        self.assertTrue(
+                            is_within(resolved, src_resolved),
+                            f"{rel} absolute path {lit!r} resolves outside {src_dir.name} ({resolved})",
+                        )
+                    elif ".." in clean:
+                        resolved = (path.parent / clean).resolve()
+                        self.assertTrue(
+                            is_within(resolved, src_resolved),
+                            f"{rel} path {lit!r} resolves outside {src_dir.name} ({resolved})",
+                        )
                 if other_name == "MacShell":
                     self.assertNotRegex(code, r"\bMacShell/", f"{rel} references MacShell/ path")
                 else:
@@ -202,14 +227,20 @@ class RepoInvariantsTest(unittest.TestCase):
             self.assertNotRegex(
                 joined,
                 LOGIN_SHELL_RE,
-                f"Greetd.launch must not wrap session in a login shell (-l): {cmd!r}",
+                f"Greetd.launch must not wrap session in a login shell (-l/--login): {cmd!r}",
             )
-            if len(cmd) >= 2 and re.fullmatch(r"(?:/[^\s]*/)?(?:ba|z|da)?sh", cmd[0]):
-                self.assertNotRegex(
-                    cmd[1],
-                    r"^-[a-zA-Z]*l",
-                    f"Greetd.launch must not invoke login shell flag: {cmd!r}",
-                )
+            idx = 1 if len(cmd) >= 2 and Path(cmd[0]).name == "env" else 0
+            if len(cmd) > idx + 1 and SHELL_BIN_RE.fullmatch(cmd[idx]):
+                for flag in cmd[idx + 1 :]:
+                    if flag == "--" or not flag.startswith("-"):
+                        break
+                    self.assertNotRegex(
+                        flag,
+                        r"^(?:-[a-zA-Z]*l[a-zA-Z]*|--login)$",
+                        f"Greetd.launch must not invoke login shell flag: {cmd!r}",
+                    )
+                    if re.fullmatch(r"-[a-zA-Z]*c", flag):
+                        break
         self.assertIn("start-hyprland", " ".join(calls[0]["cmd"]))
         self.assertNotIn("%u", " ".join(calls[1]["cmd"]))
 

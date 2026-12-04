@@ -4,8 +4,9 @@ Stops MacShell from being disconnected by Hyprland (`invalid object N`, qs exits
 its glass is streaming, for example a video behind an open popover.
 
 Why: Quickshell 0.3.2 can send `destroy` for a capture frame Hyprland never created because the window unmapped just
-before the request arrived, which causes Hyprland to drop the client connection. `quickshell-capture-fix.patch` only
-sends `destroy` after the compositor answers the frame and frees unanswered frames client-side only.
+before the request arrived (when the window closes, a popover closes, or the glass switches windows), which causes
+Hyprland to drop the client connection. `quickshell-capture-fix.patch` only sends `destroy` after the compositor
+answers the frame and frees unanswered frames client-side only.
 libwayland keeps the id of an ignored frame reserved until the connection ends, so after 64 ignored captures the shell
 stops capturing windows until its next start (`no more window captures until restart` in the log). Requests still
 waiting for an answer count against those 64, so many views capturing at once stay within them too. The glass then keeps
