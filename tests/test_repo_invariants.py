@@ -1,0 +1,135 @@
+from pathlib import Path
+import re
+import subprocess
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
+ARCHIVE_SUFFIXES = (
+    ".tar",
+    ".tar.gz",
+    ".tar.bz2",
+    ".tar.xz",
+    ".tar.zst",
+    ".tgz",
+    ".tbz2",
+    ".txz",
+    ".zip",
+    ".7z",
+    ".rar",
+    ".gz",
+    ".xz",
+    ".zst",
+)
+BYTECODE_SUFFIXES = (".pyc", ".pyo", ".pyd")
+CODE_TOKEN_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*'
+)
+
+
+def strip_qml_comments(src: str) -> str:
+    return CODE_TOKEN_RE.sub(
+        lambda m: "" if m.group(0).startswith(("//", "/*")) else m.group(0),
+        src,
+    )
+
+
+def git_paths(*args: str) -> list[str]:
+    out = subprocess.check_output(["git", "-C", str(ROOT), *args])
+    return [p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p]
+
+
+class RepoInvariantsTest(unittest.TestCase):
+    def test_version_files_match(self):
+        version = (ROOT / "MacShell" / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertRegex(version, SEMVER_RE, f"invalid MacShell/VERSION: {version!r}")
+
+        about = (ROOT / "MacShell" / "AboutApp.qml").read_text(encoding="utf-8")
+        header = re.match(r"^//(\d+(?:\.\d+)+)//", about)
+        self.assertIsNotNone(header, "MacShell/AboutApp.qml missing leading //<version>// header")
+        self.assertEqual(
+            header.group(1),
+            version,
+            f"MacShell/AboutApp.qml header ({header.group(1)}) != MacShell/VERSION ({version})",
+        )
+
+        labels = re.findall(r"MacShell (\d+(?:\.\d+)+)", about)
+        self.assertTrue(labels, "MacShell/AboutApp.qml missing 'MacShell <version>' string")
+        for found in labels:
+            self.assertEqual(
+                found,
+                version,
+                f"MacShell/AboutApp.qml label ({found}) != MacShell/VERSION ({version})",
+            )
+
+    def test_macshell_and_maclock_configs_isolated(self):
+        shell_dir = ROOT / "MacShell"
+        lock_dir = ROOT / "MacLock"
+        for cfg in (shell_dir, lock_dir):
+            entry = cfg / "shell.qml"
+            self.assertTrue(entry.is_file() and not entry.is_symlink(), f"{entry} must be a regular file")
+
+        pairs = ((shell_dir, lock_dir, "MacLock"), (lock_dir, shell_dir, "MacShell"))
+        for src_dir, other_dir, other_name in pairs:
+            other_resolved = other_dir.resolve()
+            for path in sorted(src_dir.rglob("*")):
+                if path.is_symlink():
+                    target = path.readlink()
+                    resolved = (path.parent / target).resolve()
+                    self.assertNotIn(
+                        other_name,
+                        target.parts,
+                        f"symlink crosses configs: {path.relative_to(ROOT)} -> {target}",
+                    )
+                    self.assertFalse(
+                        resolved == other_resolved or other_resolved in resolved.parents,
+                        f"symlink resolves into {other_name}: {path.relative_to(ROOT)} -> {target}",
+                    )
+                    continue
+                if path.suffix not in (".qml", ".js"):
+                    continue
+                code = strip_qml_comments(path.read_text(encoding="utf-8"))
+                rel = path.relative_to(ROOT)
+                self.assertNotRegex(
+                    code,
+                    rf"(?m)^\s*import\s+[^\n]*\b{other_name}\b",
+                    f"{rel} imports from {other_name}",
+                )
+                self.assertNotRegex(
+                    code,
+                    rf"\.\./{other_name}\b",
+                    f"{rel} references ../{other_name}",
+                )
+                if other_name == "MacShell":
+                    self.assertNotRegex(code, r"\bMacShell/", f"{rel} references MacShell/ path")
+                else:
+                    self.assertNotRegex(
+                        code,
+                        r"\bMacLock/[^\s\"']+\.(?:qml|js|frag|qsb)\b",
+                        f"{rel} references MacLock QML/JS/shader path",
+                    )
+
+    def test_no_bytecode_or_archives(self):
+        tracked = git_paths("ls-files", "-z")
+        untracked = git_paths("ls-files", "--others", "--exclude-standard", "-z")
+        bad: list[str] = []
+        for rel in sorted(set(tracked) | set(untracked)):
+            lower = rel.lower()
+            parts = Path(rel).parts
+            if "__pycache__" in parts or lower.endswith(BYTECODE_SUFFIXES):
+                bad.append(f"bytecode: {rel}")
+            elif lower.endswith(ARCHIVE_SUFFIXES):
+                bad.append(f"archive: {rel}")
+
+        for path in ROOT.rglob("*"):
+            if ".git" in path.parts:
+                continue
+            if path.name == "__pycache__" or path.name.lower().endswith(BYTECODE_SUFFIXES):
+                bad.append(f"working-tree bytecode: {path.relative_to(ROOT)}")
+
+        self.assertEqual(bad, [], "disallowed bytecode or archive files found:\n" + "\n".join(bad))
+
+
+if __name__ == "__main__":
+    unittest.main()

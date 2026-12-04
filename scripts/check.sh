@@ -12,7 +12,7 @@ for f in $py_files; do
 done
 
 # Shell scripts, split by shebang.
-sh_files="install.sh MacShell/macshell-update MacShell/assets/*.sh MacGreeter/*.sh MacGreeter/macshell-greeter* MacLock/*.sh hypr-macshell/scripts/*.sh scripts/check.sh scripts/sync-shared.sh contrib/quickshell-capture-fix/manage"
+sh_files="install.sh MacShell/macshell-update MacShell/assets/*.sh MacGreeter/*.sh MacGreeter/macshell-greeter* MacLock/*.sh hypr-macshell/scripts/*.sh scripts/check.sh scripts/sync-shared.sh contrib/quickshell-capture-fix/manage tests/e2e/*.sh"
 
 step "shell syntax"
 for f in $sh_files; do
@@ -30,6 +30,18 @@ else
     echo "skipped: shellcheck not installed"
 fi
 
+step "lua syntax"
+if command -v luac >/dev/null; then
+    while IFS= read -r f; do
+        run luac -p "$f"
+    done < <(git ls-files --cached --others --exclude-standard '*.lua')
+    while IFS= read -r f; do
+        run bash -c 'set -o pipefail; sed "s/@[A-Z0-9_]*@/stub/g" "$1" | luac -p -' _ "$f"
+    done < <(git ls-files --cached --others --exclude-standard '*.lua.in')
+else
+    echo "skipped: luac not installed"
+fi
+
 step "shared-file sync"
 run bash scripts/sync-shared.sh --check
 
@@ -41,7 +53,7 @@ if [ -n "$qmllint" ]; then
         --missing-type disable --import disable --unused-imports disable \
         --attached-property-reuse disable --unresolved-type disable \
         --block-scope-var-declaration disable --incompatible-type disable \
-        MacShell/*.qml MacLock/*.qml MacGreeter/*.qml MacInstaller/*.qml 2>&1)
+        MacShell/*.qml MacLock/*.qml MacGreeter/*.qml MacInstaller/*.qml compat/qt-6.8/*.qml 2>&1)
     if printf '%s\n' "$out" | grep -q '^Error:'; then
         printf '%s\n' "$out" | grep -A3 '^Error:'
         fail=1
