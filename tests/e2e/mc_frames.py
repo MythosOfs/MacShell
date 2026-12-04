@@ -200,6 +200,7 @@ def main(d):
         turns = []
         for cls in track:
             seg = [x for x in during(track[cls], steps.get("s2 open", end), b) if x[1] == "M"]
+            seg = [x for i, x in enumerate(seg) if i == 0 or x[2] != seg[i - 1][2]]     # the recorder repeats frames: a flat top is still a turn
             for k in range(1, len(seg) - 1):
                 if seg[k][0] >= a and seg[k][2] > seg[k - 1][2] and seg[k][2] > seg[k + 1][2] + 0.01:
                     turns.append(seg[k][2])
