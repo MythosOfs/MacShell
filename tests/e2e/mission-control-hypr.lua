@@ -1,7 +1,4 @@
--- Mission Control e2e: 3 headless outputs at Leon's refresh rates, his layer + workspace animations
-hl.monitor({ output = "DP-1", mode = "2560x1440@170", position = "0x0",    scale = 1 })
-hl.monitor({ output = "DP-2", mode = "2560x1440@360", position = "2560x0", scale = 1 })
-hl.monitor({ output = "DP-3", mode = "2560x1440@144", position = "5120x0", scale = 1 })
+-- Mission Control e2e, shared part: mission-control.sh puts the profile's monitors (and gaps) above this. Leon's layer + workspace animations.
 hl.monitor({ output = "WAYLAND-1", disabled = true })
 hl.workspace_rule({ workspace = "1", monitor = "DP-1", default = true })
 hl.workspace_rule({ workspace = "2", monitor = "DP-2", default = true })
@@ -10,7 +7,7 @@ hl.workspace_rule({ workspace = "4", monitor = "DP-2" })
 hl.config({
     xwayland = { enabled = false },
     misc = { disable_hyprland_logo = true, disable_splash_rendering = true },
-    general = { gaps_in = 5, gaps_out = 20, border_size = 2 },
+    general = { gaps_in = MCE_GAPS_IN, gaps_out = MCE_GAPS_OUT, border_size = 2 },
     decoration = { rounding = 10, rounding_power = 2, shadow = { enabled = true, range = 4, render_power = 3, color = 0xee1a1a1a } },
 })
 hl.curve("easeOutQuint", { type = "bezier", points = { {0.23, 1}, {0.32, 1} } })
@@ -24,3 +21,5 @@ hl.animation({ leaf = "fadeLayersOut", enabled = true, speed = 1.39, bezier = "a
 hl.animation({ leaf = "workspaces",    enabled = true, speed = 1.94, bezier = "almostLinear", style = "fade" })
 hl.animation({ leaf = "workspacesIn",  enabled = true, speed = 1.21, bezier = "almostLinear", style = "fade" })
 hl.animation({ leaf = "workspacesOut", enabled = true, speed = 1.94, bezier = "almostLinear", style = "fade" })
+-- real windows snap: their own open/re-tile animation under a not yet visible overlay is not Mission Control's motion
+hl.animation({ leaf = "windows",       enabled = false })

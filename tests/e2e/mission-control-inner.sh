@@ -1,33 +1,39 @@
 #!/bin/bash
 # Runs inside mission-control.sh's private env: builds the stack, then checks Mission Control from the outside only.
-W="$1"; R="$XDG_RUNTIME_DIR"; L="$W/log"; fails=0
+# Every output is recorded (lossless) while the scenes run; mc_frames.py checks the motion afterwards from the videos,
+# the steady-state screenshots (shot-*.png) and the window lists (clients-*.json) left in $P.
+P="$1"; PROF="$2"; R="$XDG_RUNTIME_DIR"; L="$P/log"; fails=0
 ok() { echo "ok   $*" >> "$L/result.txt"; }
 bad() { echo "FAIL $*" >> "$L/result.txt"; fails=$((fails + 1)); }
 check() { local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
+step() { echo "$(cut -d' ' -f1 /proc/uptime) $*" >> "$P/steps.log"; }
 
 mutter --headless --no-x11 --wayland-display=wl-host --virtual-monitor 1280x720 > "$L/mutter.log" 2>&1 &
 for _ in $(seq 100); do [ -S "$R/wl-host" ] && break; sleep 0.1; done
-WAYLAND_DISPLAY=wl-host HYPRLAND_NO_SD_VARS=1 Hyprland -c "$2" > "$L/hypr.log" 2>&1 &
+WAYLAND_DISPLAY=wl-host HYPRLAND_NO_SD_VARS=1 Hyprland -c "$P/hypr.lua" > "$L/hypr.log" 2>&1 &
 for _ in $(seq 200); do sig=$(ls "$R/hypr" 2> /dev/null | head -1); [ -n "$sig" ] && [ -S "$R/hypr/$sig/.socket.sock" ] && break; sleep 0.1; done
 export HYPRLAND_INSTANCE_SIGNATURE="$sig"
 for n in 1 2 3; do hyprctl output create headless "DP-$n" > /dev/null; done; sleep 1
 wl=$(cd "$R" && ls wayland-* 2> /dev/null | grep -v lock | head -1)
 export WAYLAND_DISPLAY="$wl" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland QT_QPA_PLATFORM=wayland
+hyprctl monitors -j > "$P/monitors.json"
 # a headless seat has no keyboard; one that stays from before qs starts lets the shell bind wl_keyboard
 wtype -s 3600000 -k F24 &
 awww-daemon > "$L/awww.log" 2>&1 &
-# MACSHELL_CAPLOG names every capture view Mission Control creates and destroys: that is how "capture off after close" is observed
-MACSHELL_CAPLOG=1 qs -c MacShell > "$L/qs.log" 2>&1 &
+[ -f "$P/wall.jpg" ] && { sleep 0.5; awww img --transition-type none "$P/wall.jpg" > /dev/null 2>&1; }
+# MACSHELL_CAPLOG names every capture view Mission Control creates and destroys and when it starts moving ("[mc] armed");
+# MACSHELL_E2E_LATECAP holds mcH's snapshot back 2 s on its first open (s5), so that open starts on the 1.5 s cap and the picture lands late
+MACSHELL_CAPLOG=1 MACSHELL_E2E_LATECAP=mcH qs -c MacShell > "$L/qs.log" 2>&1 &
 QS=$!
 for _ in $(seq 200); do grep -q "Configuration Loaded" "$L/qs.log" 2> /dev/null && break; sleep 0.2; done
 sleep 4
-k() { kitty --class "$1" -o "background=$2" -o confirm_os_window_close=0 sh -c 'exec sleep 600' > /dev/null 2>&1 & }
-k mcA '#8b1e1e'; k mcB '#1e5a8b'; k mcC '#1e8b3a'; k mcD '#6a1e8b'; k mcE '#8b4a1e'; k mcF '#8b6d1e'; k mcG '#1e7f8b'
-for _ in $(seq 150); do [ "$(hyprctl clients -j | grep -c '"class": "mc')" -ge 7 ] && break; sleep 0.2; done
-# tiled, like Leon's desktop (the float-all rule does not match on Hyprland 0.57)
-for cw in mcA:1 mcB:1 mcC:2 mcD:2 mcE:2 mcF:3 mcG:4; do
-  a=$(hyprctl clients -j | python3 -c 'import json,sys; print([c["address"] for c in json.load(sys.stdin) if c["class"]==sys.argv[1]][0])' "${cw%:*}")
-  hyprctl eval "hl.dispatch(hl.dsp.window.move({ workspace = \"${cw#*:}\", follow = false, window = \"address:$a\" }))" > /dev/null
+k() { kitty --class "$1" -o "background=$2" -o confirm_os_window_close=0 sh -c 'exec sleep 900' > /dev/null 2>&1 & }
+addr() { hyprctl clients -j | python3 -c 'import json,sys; print(([c["address"] for c in json.load(sys.stdin) if c["class"]==sys.argv[1]]+[""])[0])' "$1"; }
+k mcA '#8b1e1e'; k mcB '#1e5a8b'; k mcC '#1e8b3a'; k mcD '#6a1e8b'; k mcE '#8b4a1e'; k mcF '#8b6d1e'; k mcG '#1e7f8b'; k mcI '#8b1e6d'
+for _ in $(seq 150); do [ "$(hyprctl clients -j | grep -c '"class": "mc')" -ge 8 ] && break; sleep 0.2; done
+# tiled, like Leon's desktop
+for cw in mcA:1 mcB:1 mcC:2 mcD:2 mcE:2 mcF:3 mcI:3 mcG:4; do
+  hyprctl eval "hl.dispatch(hl.dsp.window.move({ workspace = \"${cw#*:}\", follow = false, window = \"address:$(addr "${cw%:*}")\" }))" > /dev/null
 done
 home() { hyprctl eval 'hl.dispatch(hl.dsp.focus({ workspace = "2" }))' > /dev/null; hyprctl eval 'hl.dispatch(hl.dsp.focus({ monitor = "DP-2" }))' > /dev/null; sleep 1; }
 home
@@ -38,44 +44,114 @@ px() { grim -t ppm -o "$1" - | python3 -c '
 import sys
 d=sys.stdin.buffer.read(); f=d.split(maxsplit=4); w,h=int(f[1]),int(f[2]); p=d[len(d)-w*h*3:]
 c=bytes.fromhex(sys.argv[1]); print(sum(1 for i in range(0,len(p),3*7) if p[i:i+3]==c)*7)' "$2"; }
+shots() { for n in 1 2 3; do grim -o "DP-$n" "$P/shot-$1-DP-$n.png"; done; }
+clients() { hyprctl clients -j > "$P/clients-$1.json"; }
 # Mission Control capture views alive: created minus destroyed
 mccaps() { echo $(($(grep -c '\[capture mc .*\] created' "$L/qs.log") - $(grep -c '\[capture mc .*\] destroyed' "$L/qs.log"))); }
+armed() { timeout "${1:-1}" tail -n0 -F "$L/qs.log" 2> /dev/null | grep -q -m1 '\[mc\] armed'; }
 TILE=30000  # a window tile is >100k px; a workspace-strip thumbnail stays well below this
+# how long one `qs ipc call` takes to land: the pick-then-reopen scene has to hit the 55 ms before the workspace switch
+ipc_ms=$( { for _ in 1 2 3; do s=$(date +%s%N); mc close; echo $(( ($(date +%s%N) - s) / 1000000 )); done; } | sort -n | sed -n 2p)
+echo "ipc call ${ipc_ms} ms" >> "$L/result.txt"
 
-# 1. pick a workspace on one screen: only that screen changes, the pick lands on that monitor
-mc open; sleep 1.5
+step rec
+for n in 1 2 3; do
+  wf-recorder -o "DP-$n" -c libx264rgb -p preset=ultrafast -p crf=0 -F scale=1280:-2:flags=neighbor -f "$P/rec-DP-$n.mkv" > "$L/rec-$n.log" 2>&1 &
+done
+sleep 2
+# sync mark: every inactive window dims for a moment; mc_frames lines each video up on the first frame that changes
+step sync; hyprctl eval 'hl.config({ decoration = { dim_inactive = true, dim_strength = 0.6 } })' > /dev/null; sleep 0.6
+hyprctl eval 'hl.config({ decoration = { dim_inactive = false } })' > /dev/null; sleep 1.5
+
+# 1. plain open / close on all three outputs
+clients s1; step s1 open; mc open; sleep 1.5; shots s1; step s1 close; mc close; sleep 1.5
+check "open: one overlay per output (s1)" [ -s "$P/shot-s1-DP-1.png" ]
+
+# 2. SUPER+Up mid-open, again mid-close: ends open, the next toggle closes it. Sent once the motion runs, not after a fixed sleep
+step s2 open; mc open; armed 3; sleep 0.04; step s2 toggle1; mc toggle; sleep 0.06; step s2 toggle2; mc toggle; sleep 1.5
+check "interrupt open/close/open ends open" [ "$(layers)" = 3 ]
+step s2 close; mc toggle; sleep 1.5
+check "then toggle closes" [ "$(layers)" = 0 ]
+
+# 3. pick a workspace on one screen: only that screen changes, the pick lands on that monitor
+step s3 open; mc open; sleep 1.5
 check "open: one overlay per output" [ "$(layers)" = 3 ]
 open_caps=$(mccaps)
-wtype 4
+step s3 key4; wtype 4
 # the picked workspace's snapshots arrive with the capture gate's stagger (slower under load): wait for G's tile, up to 6 s
-for _ in $(seq 20); do [ "$(px DP-2 1e7f8b)" -gt $TILE ] && break; sleep 0.3; done
+for _ in $(seq 30); do [ "$(px DP-2 1e7f8b)" -gt $TILE ] && break; sleep 0.2; done
+shots s3
 a=$(px DP-1 8b1e1e); g1=$(px DP-1 1e7f8b); g2=$(px DP-2 1e7f8b); c2=$(px DP-2 1e8b3a); f3=$(px DP-3 8b6d1e); g3=$(px DP-3 1e7f8b)
 echo "pick px: A@1=$a G@1=$g1 G@2=$g2 C@2=$c2 F@3=$f3 G@3=$g3" >> "$L/result.txt"
 check "pick 4 on DP-2 shows WS4 there" test "$g2" -gt $TILE -a "$c2" -lt $TILE
 check "DP-1 and DP-3 keep their own workspace" test "$a" -gt $TILE -a "$f3" -gt $TILE -a "$g1" -lt $TILE -a "$g3" -lt $TILE
-wtype -k Return; sleep 1.5
+step s3 return; wtype -k Return; sleep 1.5
 ws=$(hyprctl monitors -j | python3 -c 'import json,sys; print(" ".join(f"{m["name"]}={m["activeWorkspace"]["id"]}" for m in sorted(json.load(sys.stdin),key=lambda m:m["name"])))')
 check "Return focuses the pick on its monitor ($ws)" [ "$ws" = "DP-1=1 DP-2=4 DP-3=3" ]
 check "focused window is G" sh -c 'hyprctl activewindow -j | grep -q "\"class\": \"mcG\""'
 check "close: overlays gone" [ "$(layers)" = 0 ]
-# 2. capture off after close: every capture view Mission Control made while open is gone again
+clients s3
+# capture off after close: every capture view Mission Control made while open is gone again
 sleep 1
 n=$(mccaps); check "capture views gone after close ($n left, $open_caps while open)" test "$n" = 0 -a "$open_caps" -gt 0
 home
-# 3. SUPER+Up mid-open, again mid-close: ends open; the next toggle closes it
-mc toggle; sleep 0.2; mc toggle; sleep 0.12; mc toggle; sleep 1.2
-check "interrupt open/close/open ends open" [ "$(layers)" = 3 ]
-mc toggle; sleep 1.2
-check "then toggle closes" [ "$(layers)" = 0 ]
-# 4. a window closes while Mission Control closes: no crash, nothing left behind, reopens cleanly without it
-mc open; sleep 1.5
-e=$(hyprctl clients -j | python3 -c 'import json,sys; print([c["address"] for c in json.load(sys.stdin) if c["class"]=="mcE"][0])')
-hyprctl eval "hl.dispatch(hl.dsp.window.close({ window = \"address:$e\" }))" > /dev/null; sleep 0.05; mc toggle; sleep 1.2
+
+# 4. pick WS4 on DP-2, Return, and SUPER+Up again: before the 55 ms workspace switch (early) and after it (late).
+# G is flying home when the reopen lands and must turn round from where it is
+for v in early late; do
+  step "s4$v open"; mc open; sleep 1.5; wtype 4
+  for _ in $(seq 30); do [ "$(px DP-2 1e7f8b)" -gt $TILE ] && break; sleep 0.2; done
+  if [ $v = early ]; then
+    # the reopen must land after Return but within its 55 ms: when it overtook the key (Return then closed the overview), try again later
+    lead=35
+    for _ in 1 2 3 4; do
+      step "s4$v reopen"; mc open & sleep "$(awk -v m="$ipc_ms" -v l="$lead" 'BEGIN { print (m > l ? m - l : 0) / 1000 }')"; step "s4$v return"; wtype -k Return; wait $!
+      sleep 1; [ "$(layers)" = 3 ] && break
+      lead=$((lead - 25)); home; mc open; sleep 1.5; wtype 4
+      for _ in $(seq 30); do [ "$(px DP-2 1e7f8b)" -gt $TILE ] && break; sleep 0.2; done
+    done
+  else
+    step "s4$v return"; wtype -k Return; sleep 0.15; step "s4$v reopen"; mc open
+  fi
+  sleep 1.5
+  hyprctl monitors -j | python3 -c 'import json,sys; print([m["activeWorkspace"]["id"] for m in json.load(sys.stdin) if m["name"]=="DP-2"][0])' > "$P/pick-$v.txt"
+  echo "s4$v: DP-2 on workspace $(cat "$P/pick-$v.txt") after the reopen (2 = switch cancelled, 4 = switch done)" >> "$L/result.txt"
+  check "s4$v: reopened" [ "$(layers)" = 3 ]
+  step "s4$v close"; mc close; sleep 1.5; home
+done
+
+# 5. a window opens right before Mission Control (its snapshot is held back past the start; its neighbours re-tile during the flight)
+hyprctl eval 'hl.dispatch(hl.dsp.focus({ monitor = "DP-1" }))' > /dev/null; sleep 0.5; clients s5pre
+k mcH '#5a8b1e'
+for _ in $(seq 200); do [ -n "$(addr mcH)" ] && break; sleep 0.02; done
+step s5 open; mc open; sleep 3; shots s5; clients s5
+step s5 close; mc close; sleep 1.5; home
+
+# 6. a window closes while Mission Control closes: no crash, nothing left behind, reopens cleanly without it
+step s6 open; mc open; sleep 1.5; shots s6; clients s6pre
+e=$(addr mcE)
+step s6 closewin; hyprctl eval "hl.dispatch(hl.dsp.window.close({ window = \"address:$e\" }))" > /dev/null; sleep 0.05; step s6 close; mc toggle; sleep 1.5
 check "close while window closes: overlays gone" [ "$(layers)" = 0 ]
+clients s6
 mc open; sleep 1.5
 check "reopen after that" [ "$(layers)" = 3 ]
 check "closed window E not shown" [ "$(px DP-2 8b4a1e)" -lt 2000 ]
-mc close; sleep 1.2
+mc close; sleep 1.5
+
+# 7. a fullscreen window on DP-3 with a tiled neighbour behind it
+f=$(addr mcF)
+hyprctl eval "hl.dispatch(hl.dsp.focus({ window = \"address:$f\" }))" > /dev/null
+hyprctl eval "hl.dispatch(hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"toggle\", window = \"address:$f\" }))" > /dev/null; sleep 1
+clients s7; step s7 open; mc open; sleep 1.5; shots s7; step s7 close; mc close; sleep 1.5
+home
+
+pkill -INT -x wf-recorder; for _ in $(seq 50); do pgrep -x wf-recorder > /dev/null || break; sleep 0.2; done
+
+# 8. open and close again before the snapshots are in (the overlay and its capture views are torn down with frames in flight),
+# and at 100 ms into the flight: the shell must survive it (a frame reply on a destroyed object kills its Wayland connection)
+for d in 0 0.05 0.15 0.4; do for _ in 1 2 3; do mc open; sleep $d; mc close; sleep 0.4; done; done
+sleep 1
+check "open/close storm before and right after the start: qs alive" kill -0 $QS
 check "qs alive" kill -0 $QS
 check "final close: overlays gone" [ "$(layers)" = 0 ]
 check "final close: capture views gone ($(mccaps) left)" [ "$(mccaps)" = 0 ]

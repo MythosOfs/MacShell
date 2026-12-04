@@ -1,0 +1,218 @@
+"""Frame-by-frame check of Mission Control's open/close morph, from the lossless recordings mission-control-inner.sh leaves.
+
+Every test window is one solid colour. Per output and frame the colour's bounding box is matched against the straight path
+between a real place R (hyprctl at/size, monitor offset and scale applied) and a tile T (bounding box in the steady-state
+screenshots). A fading card blends with what is behind it and is not seen at all, so fades count as "not seen" (N).
+Scene times come from steps.log (uptime); a recording's first changed frame is its "sync" step (a dim flash).
+Prints one "ok"/"FAIL" line per check, exit 1 on a failure. Usage: python3 -B mc_frames.py <profile dir>"""
+import glob
+import json
+import os
+import subprocess
+import sys
+
+import numpy as np
+from PIL import Image
+
+COLOURS = {"mcA": "8b1e1e", "mcB": "1e5a8b", "mcC": "1e8b3a", "mcD": "6a1e8b", "mcE": "8b4a1e",
+           "mcF": "8b6d1e", "mcG": "1e7f8b", "mcH": "5a8b1e", "mcI": "8b1e6d"}
+REC_W = 1280        # wf-recorder scales every output to this width
+TOL = 6             # px in the recording: rounding, scaling and the card's rounded corners
+SYNC = 12           # mean RGB change (sum) against the first frame that marks the sync flash
+POP = 120           # mean RGB distance (sum) to the window colour one frame before a late snapshot is fully there: a hard pop is ~180, a blend at 15-25 fps ~90
+PS = np.linspace(0, 1, 201)
+
+
+def rgb(h):
+    return np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)], np.int16)
+
+
+def bbox(img, col, minpx=4):
+    m = np.abs(img - col).sum(axis=2) <= 9
+    rows, cols = np.nonzero(m.sum(axis=1) >= minpx)[0], np.nonzero(m.sum(axis=0) >= minpx)[0]
+    if len(rows) < 3 or len(cols) < 3:
+        return None
+    return np.array([cols[0], rows[0], cols[-1] + 1, rows[-1] + 1], float)
+
+
+def frames(path, w, h):
+    pts = [float(x) for x in subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "frame=pts_time",
+                                             "-of", "csv=p=0", path], capture_output=True, text=True).stdout.split()]
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", path, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+    n = w * h * 3
+    for t in pts:
+        b = p.stdout.read(n)
+        if len(b) < n:
+            break
+        yield t, np.frombuffer(b, np.uint8).reshape(h, w, 3).astype(np.int16)
+    p.stdout.close()
+    p.wait()
+
+
+def fit(r, pairs):
+    """Best place on any R->T path: (outside px, p). outside = how far the box leaves the path's rect (shrinking is allowed)."""
+    best = None
+    for R, T in pairs:
+        d = r[None, :] - (R[None, :] + PS[:, None] * (T - R)[None, :])
+        out = np.maximum.reduce([-d[:, 0], -d[:, 1], d[:, 2], d[:, 3], np.zeros(len(PS))])
+        ins = np.maximum.reduce([d[:, 0], d[:, 1], -d[:, 2], -d[:, 3], np.zeros(len(PS))])
+        i = int(np.argmin(out + 0.25 * ins))
+        if best is None or out[i] + 0.25 * ins[i] < best[0]:
+            best = (out[i] + 0.25 * ins[i], out[i], PS[i], R, T)
+    return best[1:]
+
+
+def main(d):
+    mons = {m["name"]: m for m in json.load(open(os.path.join(d, "monitors.json")))}
+    snaps = {os.path.basename(f)[8:-5]: json.load(open(f)) for f in glob.glob(os.path.join(d, "clients-*.json"))}
+    steps = {}
+    for line in open(os.path.join(d, "steps.log")):
+        t, name = line.split(" ", 1)
+        steps.setdefault(name.strip(), float(t))
+    rec0 = steps["rec"]
+    end = max(steps.values()) + 3
+    fails = []
+
+    def check(name, good, info=""):
+        print(("ok   " if good else "FAIL ") + name + (f" ({info})" if info else ""))
+        if not good:
+            fails.append(name)
+
+    def span(a, b):
+        return steps.get(a, end), steps.get(b, end)
+
+    for name, m in sorted(mons.items()):
+        rec = os.path.join(d, f"rec-{name}.mkv")
+        if not os.path.exists(rec):
+            check(f"{name}: recording", False, "missing")
+            continue
+        f = REC_W / m["width"]
+        rh = int(round(m["height"] * f / 2) * 2)
+
+        def rect(c):
+            x, y = c["at"][0] - m["x"], c["at"][1] - m["y"]
+            return np.round(np.array([x, y, x + c["size"][0], y + c["size"][1]], float) * m["scale"] * f, 1)
+
+        pairs, real = {}, {}
+        for cls, hexc in COLOURS.items():
+            real[cls] = {s: rect(c) for s, cs in snaps.items() for c in cs if c["class"] == cls and c["monitor"] == m["id"]}
+            Rs = {tuple(r) for r in real[cls].values()}
+            Ts = set()
+            for shot in glob.glob(os.path.join(d, f"shot-*-{name}.png")):
+                b = bbox(np.asarray(Image.open(shot).convert("RGB")).astype(np.int16), rgb(hexc))
+                if b is not None:
+                    Ts.add(tuple(np.round(b * f, 1)))
+            if Rs and Ts:
+                pairs[cls] = (rgb(hexc), [(np.array(R), np.array(T)) for R in Rs for T in Ts])
+        # per colour, per frame: (pts, state, p, box). R/T = at an end, M = between, X = off every path, N = not seen
+        track = {cls: [] for cls in pairs}
+        late = []       # mcH coming into view: (pts, distance to its colour one frame before)
+        first = prev = None
+        sync = None
+        for t, img in frames(rec, REC_W, rh):
+            if first is None:
+                first = img
+            elif sync is None and np.abs(img - first).sum(axis=2).mean() > SYNC:
+                sync = t
+            for cls, (col, ps) in pairs.items():
+                b = bbox(img, col)
+                if b is None:
+                    track[cls].append((t, "N", None, None, 0))
+                    continue
+                out, p, R, T = fit(b, ps)
+                st = "X" if out > TOL else "R" if p <= 0.02 else "T" if p >= 0.98 else "M"
+                tr = track[cls]
+                if cls == "mcH" and prev is not None and tr and tr[-1][1] == "N" and st in "MT":
+                    w, h = (b[2] - b[0]) / 4, (b[3] - b[1]) / 4
+                    x0, y0, x1, y1 = int(b[0] + w), int(b[1] + h), int(b[2] - w), int(b[3] - h)
+                    late.append((t, float(np.abs(prev[y0:y1, x0:x1] - col).sum(axis=2).mean())))
+                tr.append((t, st, p, b, float(np.abs(T - R).max())))
+            prev = img
+        check(f"{name}: sync mark seen", sync is not None and "sync" in steps)
+        off = steps["sync"] - sync if sync is not None and "sync" in steps else rec0
+        track = {cls: [(t + off, *x) for t, *x in tr] for cls, tr in track.items()}
+        # a late snapshot (s5): how far from its colour the card was one frame before it is first fully there
+        pop = {"mcH": x} if (x := next(((t + off, dist) for t, dist in late
+                                        if steps.get("s5 open", end) <= t + off < steps.get("s5 close", end)), None)) else {}
+
+        def during(tr, a, b):
+            return [x for x in tr if a <= x[0] < b]
+
+        # every colour gets one entry per frame: a card whose box touches another card's box may be partly or wholly behind it
+        def hidden(cls, i):
+            b = track[cls][i][3]
+            return b is not None and any(o != cls and (c := track[o][i][3]) is not None and c[0] <= b[2] + TOL and b[0] <= c[2] + TOL
+                                         and c[1] <= b[3] + TOL and b[1] <= c[3] + TOL for o in track)
+
+        moving = []
+        for cls, tr in track.items():
+            xs = [x for x in tr if x[1] == "X"]
+            check(f"{name} {cls}: every frame on its real-place->tile path", not xs,
+                  f"{len(xs)} of {len(tr)} off, first t={xs[0][0] - rec0:.3f} box={xs[0][3].astype(int).tolist()}" if xs else f"{len(tr)} frames")
+            # vanishing mid-flight and coming back (a card rebuilt or popping) vs fading out for good
+            back, jumps = [], []
+            for i in range(1, len(tr) - 1):
+                if tr[i][1] == "N" and tr[i - 1][1] == "M" and not hidden(cls, i - 1):
+                    j = i
+                    while j < len(tr) and tr[j][1] == "N":
+                        j += 1
+                    if j < len(tr) and tr[j][1] == "M" and tr[j][0] - tr[i][0] < 0.3:
+                        back.append(f"t={tr[i][0] - rec0:.3f}")
+            # the spring (omega 22, critically damped) covers at most 22/e = 8.1 of its path per second: more between two frames is a jump.
+            # The recorder stamps frames up to ~40 ms late (bursts 20 ms apart after a 100 ms gap); a card partly behind another is no jump
+            for i, (a, b) in enumerate(zip(tr, tr[1:])):
+                if a[1] == "M" and b[1] == "M" and not hidden(cls, i) and not hidden(cls, i + 1):
+                    sz = max(1.0, float(np.abs(a[3][2:] - a[3][:2]).max()))
+                    if np.abs(b[3] - a[3]).max() > 0.12 * sz + 9 * (b[0] - a[0] + 0.04) * max(a[4], b[4]) + TOL:
+                        jumps.append(f"t={b[0] - rec0:.3f} p {a[2]:.2f}->{b[2]:.2f}")
+            check(f"{name} {cls}: never vanishes mid-flight and pops back", not back, ", ".join(back[:3]))
+            check(f"{name} {cls}: no jumps while moving", not jumps, ", ".join(jumps[:3]))
+            # 1. a settled desktop: every window on screen flies to its tile and back
+            for leg, (a, b), want in (("open", span("s1 open", "s1 close"), "T"), ("close", span("s1 close", "s2 open"), "R")):
+                before = [x for x in tr if x[0] < a][-3:]
+                if not before or before[-1][1] != "R":
+                    continue
+                seg = during(tr, a, b)
+                n = sum(1 for x in seg if x[1] == "M")
+                last = seg[-1][1] if seg else "-"
+                check(f"{name} {cls}: s1 {leg} morphs (>=2 frames between real place and tile, ends {want})", n >= 2 and last == want,
+                      f"{n} moving frames, ends {last}")
+            if any(x[1] == "M" for x in tr):
+                moving.append(cls)
+            # 6. closed and re-tiled windows: no opaque card lands on the place the window had before
+            if "s6pre" in real[cls]:
+                old, new = real[cls]["s6pre"], real[cls].get("s6")
+                if new is None or np.abs(old - new).max() > TOL:
+                    a, b = span("s6 closewin", "s7 open")
+                    stale = [x for x in during(tr, a, b) if x[1] != "N" and np.abs(x[3] - old).max() <= TOL
+                             and (new is None or np.abs(x[3] - new).max() > TOL)]
+                    check(f"{name} {cls}: s6 window closed/re-tiled mid-close, its card does not land on the old place", not stale,
+                          f"{len(stale)} frames at the old place, first t={stale[0][0] - rec0:.3f}" if stale else "")
+            # 7. behind a fullscreen window: never flies out of a place nobody can see
+            if cls == "mcI":
+                a, b = span("s7 open", "s7 close")
+                hid = [x for x in during(tr, a, b + 1.5) if x[1] in "RM"]
+                check(f"{name} mcI: s7 hidden behind fullscreen F, its card fades instead of flying", not hid,
+                      f"{len(hid)} frames at/near its hidden place" if hid else "")
+        check(f"{name}: windows morph at all", bool(moving), ", ".join(moving))
+        # 2. SUPER+Up mid-open turns round from where it is: the highest p of the open before the turn
+        a, b = span("s2 toggle1", "s2 close")
+        turns = []
+        for cls in track:
+            seg = [x for x in during(track[cls], steps.get("s2 open", end), b) if x[1] == "M"]
+            for k in range(1, len(seg) - 1):
+                if seg[k][0] >= a and seg[k][2] > seg[k - 1][2] and seg[k][2] > seg[k + 1][2] + 0.01:
+                    turns.append(seg[k][2])
+                    break
+        if track:
+            check(f"{name}: s2 open turned round mid-way", any(0.05 < x < 0.95 for x in turns),
+                  "turn at p=" + ", ".join(f"{x:.2f}" for x in turns) if turns else "no turn seen")
+        if "mcH" in track:
+            t, dist = pop.get("mcH", (None, None))
+            check(f"{name} mcH: s5 late snapshot blends in (one frame before: distance {dist if dist is None else round(dist)} <= {POP})",
+                  dist is not None and dist <= POP, f"at t={t - rec0:.3f}" if t else "never seen opaque")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))
