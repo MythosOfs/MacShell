@@ -1,0 +1,485 @@
+{
+  "qmltypes_files_scanned": [
+    "builtins.qmltypes",
+    "jsroot.qmltypes",
+    "QtQml/DesignSupport/plugins.qmltypes",
+    "QtQml/Models/plugins.qmltypes",
+    "QtQml/WorkerScript/plugins.qmltypes",
+    "QtQml/XmlListModel/plugins.qmltypes",
+    "QtQml/plugins.qmltypes",
+    "QtQuick/Controls/Basic/impl/plugins.qmltypes",
+    "QtQuick/Controls/Basic/plugins.qmltypes",
+    "QtQuick/Controls/FluentWinUI3/impl/plugins.qmltypes",
+    "QtQuick/Controls/FluentWinUI3/plugins.qmltypes",
+    "QtQuick/Controls/Fusion/impl/plugins.qmltypes",
+    "QtQuick/Controls/Fusion/plugins.qmltypes",
+    "QtQuick/Controls/Imagine/impl/QuickControls2ImagineStyleImpl.qmltypes",
+    "QtQuick/Controls/Imagine/plugins.qmltypes",
+    "QtQuick/Controls/Material/impl/plugins.qmltypes",
+    "QtQuick/Controls/Material/plugins.qmltypes",
+    "QtQuick/Controls/Native/QuickControls2Native.qmltypes",
+    "QtQuick/Controls/Universal/impl/plugins.qmltypes",
+    "QtQuick/Controls/Universal/plugins.qmltypes",
+    "QtQuick/Controls/impl/plugins.qmltypes",
+    "QtQuick/Controls/plugins.qmltypes",
+    "QtQuick/Dialogs/plugins.qmltypes",
+    "QtQuick/Dialogs/quickimpl/plugins.qmltypes",
+    "QtQuick/Effects/plugins.qmltypes",
+    "QtQuick/Layouts/plugins.qmltypes",
+    "QtQuick/LocalStorage/plugins.qmltypes",
+    "QtQuick/Particles/plugins.qmltypes",
+    "QtQuick/Shapes/DesignHelpers/plugins.qmltypes",
+    "QtQuick/Shapes/plugins.qmltypes",
+    "QtQuick/Templates/plugins.qmltypes",
+    "QtQuick/Timeline/BlendTrees/plugins.qmltypes",
+    "QtQuick/Timeline/plugins.qmltypes",
+    "QtQuick/VectorImage/Helpers/plugins.qmltypes",
+    "QtQuick/VectorImage/plugins.qmltypes",
+    "QtQuick/Window/quickwindow.qmltypes",
+    "QtQuick/plugins.qmltypes",
+    "QtQuick/tooling/quicktooling.qmltypes",
+    "QtMultimedia/plugins.qmltypes",
+    "QtCore/plugins.qmltypes",
+    "Quickshell/Bluetooth/quickshell-bluetooth.qmltypes",
+    "Quickshell/DBusMenu/quickshell-dbusmenu.qmltypes",
+    "Quickshell/Hyprland/_FocusGrab/quickshell-hyprland-focus-grab.qmltypes",
+    "Quickshell/Hyprland/_GlobalShortcuts/quickshell-hyprland-global-shortcuts.qmltypes",
+    "Quickshell/Hyprland/_Ipc/quickshell-hyprland-ipc.qmltypes",
+    "Quickshell/Hyprland/_SurfaceExtensions/quickshell-hyprland-surface-extensions.qmltypes",
+    "Quickshell/Hyprland/quickshell-hyprland.qmltypes",
+    "Quickshell/I3/_Ipc/quickshell-i3-ipc.qmltypes",
+    "Quickshell/I3/quickshell-i3.qmltypes",
+    "Quickshell/Io/quickshell-io.qmltypes",
+    "Quickshell/Networking/quickshell-network.qmltypes",
+    "Quickshell/Services/Greetd/quickshell-service-greetd.qmltypes",
+    "Quickshell/Services/Mpris/quickshell-service-mpris.qmltypes",
+    "Quickshell/Services/Notifications/quickshell-service-notifications.qmltypes",
+    "Quickshell/Services/Pam/quickshell-service-pam.qmltypes",
+    "Quickshell/Services/Pipewire/quickshell-service-pipewire.qmltypes",
+    "Quickshell/Services/Polkit/quickshell-service-polkit.qmltypes",
+    "Quickshell/Services/SystemTray/quickshell-service-statusnotifier.qmltypes",
+    "Quickshell/Services/UPower/quickshell-service-upower.qmltypes",
+    "Quickshell/Wayland/_BackgroundEffect/quickshell-wayland-background-effect.qmltypes",
+    "Quickshell/Wayland/_IdleInhibitor/quickshell-wayland-idle-inhibit.qmltypes",
+    "Quickshell/Wayland/_IdleNotify/quickshell-wayland-idle-notify.qmltypes",
+    "Quickshell/Wayland/_Screencopy/quickshell-wayland-screencopy.qmltypes",
+    "Quickshell/Wayland/_ShortcutsInhibitor/quickshell-wayland-shortcuts-inhibit.qmltypes",
+    "Quickshell/Wayland/_ToplevelManagement/quickshell-wayland-toplevel-management.qmltypes",
+    "Quickshell/Wayland/_WlrLayerShell/quickshell-wayland-layershell.qmltypes",
+    "Quickshell/Wayland/quickshell-wayland.qmltypes",
+    "Quickshell/Widgets/quickshell-widgets.qmltypes",
+    "Quickshell/WindowManager/quickshell-windowmanager.qmltypes",
+    "Quickshell/X11/quickshell-x11.qmltypes",
+    "Quickshell/_Window/quickshell-window.qmltypes",
+    "Quickshell/quickshell-core.qmltypes"
+  ],
+  "url_properties": [
+    "actualLocation",
+    "baseUrl",
+    "colorTable",
+    "currentFile",
+    "currentFiles",
+    "currentFolder",
+    "favoritePaths",
+    "file",
+    "fragmentShader",
+    "imageSource",
+    "initialItem",
+    "keyframeSource",
+    "location",
+    "noiseSource",
+    "opacityTable",
+    "outputLocation",
+    "path",
+    "selectedFile",
+    "selectedFiles",
+    "selectedFolder",
+    "sizeTable",
+    "source",
+    "url",
+    "urls",
+    "vertexShader"
+  ],
+  "component_properties": [
+    "addFavoriteDelegate",
+    "behind",
+    "bottomRightHandle",
+    "buttonDelegate",
+    "component",
+    "cursorDelegate",
+    "delegate",
+    "editDelegate",
+    "effect",
+    "footer",
+    "handle",
+    "handler",
+    "header",
+    "highlight",
+    "left",
+    "modal",
+    "modeless",
+    "right",
+    "separatorDelegate",
+    "sourceComponent",
+    "surface",
+    "topLeftHandle"
+  ],
+  "loader_methods": [
+    "QQuickStackViewArg",
+    "createComponent",
+    "createObject",
+    "createQmlObject",
+    "include",
+    "incubateObject",
+    "isImageError",
+    "isImageLoaded",
+    "isImageLoading",
+    "linkTo",
+    "loadImage",
+    "loadResource",
+    "loadUrl",
+    "openUrlExternally",
+    "push",
+    "pushItem",
+    "pushItems",
+    "replace",
+    "replaceCurrentItem",
+    "resolvedUrl",
+    "saveAs",
+    "saveToFile",
+    "setData",
+    "setDelegate",
+    "setNoiseSource",
+    "setSource",
+    "setSourceDevice",
+    "unloadImage",
+    "url"
+  ],
+  "url_property_sources": {
+    "actualLocation": [
+      "QMediaRecorder:QUrl"
+    ],
+    "baseUrl": [
+      "QQuickText:QUrl",
+      "QQuickTextEdit:QUrl"
+    ],
+    "colorTable": [
+      "QQuickImageParticle:QUrl"
+    ],
+    "currentFile": [
+      "QQuickFileDialog:QUrl"
+    ],
+    "currentFiles": [
+      "QQuickFileDialog:QUrl"
+    ],
+    "currentFolder": [
+      "QQuickFileDialog:QUrl",
+      "QQuickFileDialogImpl:QUrl",
+      "QQuickFolderDialog:QUrl",
+      "QQuickFolderDialogImpl:QUrl"
+    ],
+    "favoritePaths": [
+      "QQuickSideBar:QUrl"
+    ],
+    "file": [
+      "QQuickFileDialogDelegate:QUrl"
+    ],
+    "fragmentShader": [
+      "QQuickShaderEffect:QUrl"
+    ],
+    "imageSource": [
+      "QQuickDragAttached:QUrl"
+    ],
+    "initialItem": [
+      "QQuickStackView:QJSValue"
+    ],
+    "keyframeSource": [
+      "QQuickKeyframeGroup:QUrl"
+    ],
+    "location": [
+      "QQmlSettings:QUrl"
+    ],
+    "noiseSource": [
+      "QQuickTurbulenceAffector:QUrl"
+    ],
+    "opacityTable": [
+      "QQuickImageParticle:QUrl"
+    ],
+    "outputLocation": [
+      "QMediaRecorder:QUrl"
+    ],
+    "path": [
+      "FileView:QString"
+    ],
+    "selectedFile": [
+      "QQuickFileDialog:QUrl",
+      "QQuickFileDialogImpl:QUrl"
+    ],
+    "selectedFiles": [
+      "QQuickFileDialog:QUrl"
+    ],
+    "selectedFolder": [
+      "QQuickFolderDialog:QUrl",
+      "QQuickFolderDialogImpl:QUrl"
+    ],
+    "sizeTable": [
+      "QQuickImageParticle:QUrl"
+    ],
+    "source": [
+      "ColorQuantizer:QUrl",
+      "QMediaPlayer:QUrl",
+      "QQmlXmlListModel:QUrl",
+      "QQuickAnimatedSprite:QUrl",
+      "QQuickFontLoader:QUrl",
+      "QQuickIcon:QUrl",
+      "QQuickImageBase:QUrl",
+      "QQuickImageParticle:QUrl",
+      "QQuickImageSelector:QUrl",
+      "QQuickLoader:QUrl",
+      "QQuickMaskExtruder:QUrl",
+      "QQuickNativeIcon:QUrl",
+      "QQuickSprite:QUrl",
+      "QQuickTextDocument:QUrl",
+      "QQuickVectorImage:QUrl",
+      "QQuickWorkerScript:QUrl",
+      "QSoundEffect:QUrl"
+    ],
+    "url": [
+      "QQmlComponent:QUrl",
+      "QQuickImagineStyle:QUrl",
+      "QQuickItemGrabResult:QUrl"
+    ],
+    "urls": [
+      "QQuickDragEvent:QUrl"
+    ],
+    "vertexShader": [
+      "QQuickShaderEffect:QUrl"
+    ]
+  },
+  "component_property_sources": {
+    "addFavoriteDelegate": [
+      "QQuickSideBar:QQmlComponent"
+    ],
+    "behind": [
+      "QQuickSwipe:QQmlComponent"
+    ],
+    "bottomRightHandle": [
+      "QQuickSelectionRectangle:QQmlComponent"
+    ],
+    "buttonDelegate": [
+      "QQuickFolderBreadcrumbBar:QQmlComponent",
+      "QQuickSideBar:QQmlComponent"
+    ],
+    "component": [
+      "LazyLoader:QQmlComponent"
+    ],
+    "cursorDelegate": [
+      "QQuickTextEdit:QQmlComponent",
+      "QQuickTextInput:QQmlComponent"
+    ],
+    "delegate": [
+      "QQmlDelegateChoice:QQmlComponent",
+      "QQmlDelegateModel:QQmlComponent",
+      "QQmlInstantiator:QQmlComponent",
+      "QQuickColorInputs:QQmlComponent",
+      "QQuickComboBox:QQmlComponent",
+      "QQuickDayOfWeekRow:QQmlComponent",
+      "QQuickDialogButtonBox:QQmlComponent",
+      "QQuickItemParticle:QQmlComponent",
+      "QQuickItemView:QQmlComponent",
+      "QQuickMenu:QQmlComponent",
+      "QQuickMenuBar:QQmlComponent",
+      "QQuickMonthGrid:QQmlComponent",
+      "QQuickPageIndicator:QQmlComponent",
+      "QQuickPathView:QQmlComponent",
+      "QQuickRepeater:QQmlComponent",
+      "QQuickSearchField:QQmlComponent",
+      "QQuickTableView:QQmlComponent",
+      "QQuickTumbler:QQmlComponent",
+      "QQuickTumblerView:QQmlComponent",
+      "QQuickViewSection:QQmlComponent",
+      "QQuickWeekNumberColumn:QQmlComponent",
+      "Variants:QQmlComponent"
+    ],
+    "editDelegate": [
+      "QQuickTableViewAttached:QQmlComponent"
+    ],
+    "effect": [
+      "QQuickItemLayer:QQmlComponent"
+    ],
+    "footer": [
+      "QQuickItemView:QQmlComponent"
+    ],
+    "handle": [
+      "QQuickSplitView:QQmlComponent"
+    ],
+    "handler": [
+      "SocketServer:QQmlComponent"
+    ],
+    "header": [
+      "QQuickItemView:QQmlComponent"
+    ],
+    "highlight": [
+      "QQuickItemView:QQmlComponent",
+      "QQuickPathView:QQmlComponent"
+    ],
+    "left": [
+      "QQuickSwipe:QQmlComponent"
+    ],
+    "modal": [
+      "QQuickOverlay:QQmlComponent",
+      "QQuickOverlayAttached:QQmlComponent"
+    ],
+    "modeless": [
+      "QQuickOverlay:QQmlComponent",
+      "QQuickOverlayAttached:QQmlComponent"
+    ],
+    "right": [
+      "QQuickSwipe:QQmlComponent"
+    ],
+    "separatorDelegate": [
+      "QQuickFolderBreadcrumbBar:QQmlComponent",
+      "QQuickSideBar:QQmlComponent"
+    ],
+    "sourceComponent": [
+      "BoundComponent:QQmlComponent",
+      "QQuickLoader:QQmlComponent"
+    ],
+    "surface": [
+      "WlSessionLock:QQmlComponent"
+    ],
+    "topLeftHandle": [
+      "QQuickSelectionRectangle:QQmlComponent"
+    ]
+  },
+  "loader_method_sources": {
+    "QQuickStackViewArg": [
+      "QQuickStackViewArg(QQmlComponent)",
+      "QQuickStackViewArg(QUrl)"
+    ],
+    "createComponent": [
+      "QtObject(QString,QString)",
+      "QtObject(QString,QString,QObject)",
+      "QtObject(QString,QString,QQmlComponent::CompilationMode)",
+      "QtObject(QString,QString,QQmlComponent::CompilationMode,QObject)",
+      "QtObject(QUrl)",
+      "QtObject(QUrl,QObject)",
+      "QtObject(QUrl,QQmlComponent::CompilationMode)",
+      "QtObject(QUrl,QQmlComponent::CompilationMode,QObject)"
+    ],
+    "createObject": [
+      "QQmlComponent()",
+      "QQmlComponent(QObject)",
+      "QQmlComponent(QObject,QVariantMap)"
+    ],
+    "createQmlObject": [
+      "QtObject(QString,QObject)",
+      "QtObject(QString,QObject,QUrl)"
+    ],
+    "include": [
+      "QtObject(QString)",
+      "QtObject(QString,QJSValue)"
+    ],
+    "incubateObject": [
+      "QQmlComponent()"
+    ],
+    "isImageError": [
+      "QQuickCanvasItem(QUrl)"
+    ],
+    "isImageLoaded": [
+      "QQuickCanvasItem(QUrl)"
+    ],
+    "isImageLoading": [
+      "QQuickCanvasItem(QUrl)"
+    ],
+    "linkTo": [
+      "QQuickTextSelection(QUrl)"
+    ],
+    "loadImage": [
+      "QQuickCanvasItem(QUrl)",
+      "QQuickCanvasItem(QUrl,QSizeF)"
+    ],
+    "loadResource": [
+      "QQuickText(int,QUrl)",
+      "QQuickTextEdit(int,QUrl)"
+    ],
+    "loadUrl": [
+      "QQmlComponent(QUrl)",
+      "QQmlComponent(QUrl,CompilationMode)"
+    ],
+    "openUrlExternally": [
+      "QtObject(QUrl)"
+    ],
+    "push": [
+      "QQuickStackView()"
+    ],
+    "pushItem": [
+      "QQuickStackView(QQmlComponent)",
+      "QQuickStackView(QQmlComponent,QVariantMap)",
+      "QQuickStackView(QQmlComponent,QVariantMap,Operation)",
+      "QQuickStackView(QQuickItem)",
+      "QQuickStackView(QQuickItem,QVariantMap)",
+      "QQuickStackView(QQuickItem,QVariantMap,Operation)",
+      "QQuickStackView(QUrl)",
+      "QQuickStackView(QUrl,QVariantMap)",
+      "QQuickStackView(QUrl,QVariantMap,Operation)"
+    ],
+    "pushItems": [
+      "QQuickStackView(QQuickStackViewArg)",
+      "QQuickStackView(QQuickStackViewArg,Operation)"
+    ],
+    "replace": [
+      "QQuickStackView()"
+    ],
+    "replaceCurrentItem": [
+      "QQuickStackView(QQmlComponent)",
+      "QQuickStackView(QQmlComponent,QVariantMap)",
+      "QQuickStackView(QQmlComponent,QVariantMap,Operation)",
+      "QQuickStackView(QQuickItem)",
+      "QQuickStackView(QQuickItem,QVariantMap)",
+      "QQuickStackView(QQuickItem,QVariantMap,Operation)",
+      "QQuickStackView(QQuickStackViewArg)",
+      "QQuickStackView(QQuickStackViewArg,Operation)",
+      "QQuickStackView(QUrl)",
+      "QQuickStackView(QUrl,QVariantMap)",
+      "QQuickStackView(QUrl,QVariantMap,Operation)"
+    ],
+    "resolvedUrl": [
+      "QtObject(QUrl)",
+      "QtObject(QUrl,QObject)"
+    ],
+    "saveAs": [
+      "QQuickTextDocument(QUrl)"
+    ],
+    "saveToFile": [
+      "QQuickImageCapture(QUrl)",
+      "QQuickItemGrabResult(QUrl)"
+    ],
+    "setData": [
+      "QQmlComponent(QByteArray,QUrl)"
+    ],
+    "setDelegate": [
+      "QQuickItemParticle(QQmlComponent)"
+    ],
+    "setNoiseSource": [
+      "QQuickTurbulenceAffector(QUrl)"
+    ],
+    "setSource": [
+      "QMediaPlayer(QUrl)",
+      "QQuickAnimatedSprite(QUrl)",
+      "QQuickLoader(QUrl)",
+      "QQuickLoader(QUrl,QJSValue)",
+      "QQuickMaskExtruder(QUrl)",
+      "QQuickSprite(QUrl)"
+    ],
+    "setSourceDevice": [
+      "QMediaPlayer(QIODevice,QUrl)"
+    ],
+    "unloadImage": [
+      "QQuickCanvasItem(QUrl)"
+    ],
+    "url": [
+      "QtObject(QUrl)"
+    ]
+  }
+}
