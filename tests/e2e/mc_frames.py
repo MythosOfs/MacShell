@@ -36,7 +36,7 @@ def bbox(img, col, minpx=4):
 
 
 def frames(path, w, h):
-    pts = [float(x) for x in subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "frame=pts_time",
+    pts = [float(x.rstrip(",")) for x in subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "frame=pts_time",
                                              "-of", "csv=p=0", path], capture_output=True, text=True).stdout.split()]
     p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", path, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
     n = w * h * 3
@@ -62,13 +62,29 @@ def fit(r, pairs):
     return best[1:]
 
 
+def behind_fullscreen(snap, cls):
+    me = next((c for c in snap if c["class"] == cls), None)
+    return me is not None and any(c is not me and c["workspace"]["id"] == me["workspace"]["id"] and c.get("fullscreen", 0) > 0 for c in snap)
+
+
+def under_float(snap, cls, real, sc):
+    """cls tiled below a floating window that overlaps its new place: only part of the window is seen, which may be the old place"""
+    me = next((c for c in snap if c["class"] == cls), None)
+    a = real[cls].get(sc)
+    return me is not None and a is not None and not me["floating"] and any(
+        c["floating"] and (b := real.get(c["class"], {}).get(sc)) is not None and b[0] < a[2] and a[0] < b[2] and b[1] < a[3] and a[1] < b[3]
+        for c in snap if c is not me)
+
+
 def main(d):
     mons = {m["name"]: m for m in json.load(open(os.path.join(d, "monitors.json")))}
     snaps = {os.path.basename(f)[8:-5]: json.load(open(f)) for f in glob.glob(os.path.join(d, "clients-*.json"))}
     steps = {}
     for line in open(os.path.join(d, "steps.log")):
         t, name = line.split(" ", 1)
-        steps.setdefault(name.strip(), float(t))
+        steps[name.strip()] = float(t)      # a retried step (s4early) counts from its last, successful try
+    ev = os.path.join(d, "events.log")
+    events = [float(l.split(" ", 1)[0]) for l in open(ev)] if os.path.exists(ev) else []
     rec0 = steps["rec"]
     end = max(steps.values()) + 3
     fails = []
@@ -91,7 +107,8 @@ def main(d):
 
         def rect(c):
             x, y = c["at"][0] - m["x"], c["at"][1] - m["y"]
-            return np.round(np.array([x, y, x + c["size"][0], y + c["size"][1]], float) * m["scale"] * f, 1)
+            r = np.round(np.array([x, y, x + c["size"][0], y + c["size"][1]], float) * m["scale"] * f, 1)
+            return np.clip(r, 0, [REC_W, rh, REC_W, rh])     # a window partly off its output is seen only up to the edge
 
         pairs, real = {}, {}
         for cls, hexc in COLOURS.items():
@@ -144,9 +161,28 @@ def main(d):
             return b is not None and any(o != cls and (c := track[o][i][3]) is not None and c[0] <= b[2] + TOL and b[0] <= c[2] + TOL
                                          and c[1] <= b[3] + TOL and b[1] <= c[3] + TOL for o in track)
 
+        def flight(cls, a, b, start, want):
+            """One leg [a, b): at `start` in the last frame before it, >=2 frames between, at `want` in its last frame, on one path."""
+            if cls not in track:
+                return False, "never seen at both ends"
+            tr = track[cls]
+            before, seg = [x for x in tr if x[0] < a][-1:], during(tr, a, b)
+            if not before or before[0][1] != start or not seg or seg[-1][1] != want:
+                return False, f"{before[0][1] if before else '-'} before, ends {seg[-1][1] if seg else '-'}"
+            ends = (before[0][3], seg[-1][3]) if start == "R" else (seg[-1][3], before[0][3])
+            n, off = sum(1 for x in seg if x[1] == "M"), on_one_path(cls, seg, *ends)
+            return n >= 2 and not off, f"{n} moving frames, {len(off)} off the path, first at t={off[0][0] - rec0:.3f}" if off else f"{n} moving frames"
+
+        def on_one_path(cls, seg, R0, T0):
+            """frames seen off the one stored real-place->tile path whose ends are nearest R0/T0 (R0 None: by its tile only)"""
+            R, T = min(pairs[cls][1], key=lambda rt: max(0 if R0 is None else np.abs(rt[0] - R0).max(), np.abs(rt[1] - T0).max()))
+            idx = {id(x): i for i, x in enumerate(track[cls])}  # a card partly behind another fits a wrong p: skip those frames
+            return [x for x in seg if x[1] != "N" and not hidden(cls, idx[id(x)]) and fit(x[3], [(R, T)])[0] > TOL]
+
         moving = []
         for cls, tr in track.items():
-            xs = [x for x in tr if x[1] == "X"]
+            # a real window re-lays out right after a Hyprland event (restore from float/fullscreen): its rect is mid-change there
+            xs = [x for i, x in enumerate(tr) if x[1] == "X" and not hidden(cls, i) and not any(-0.1 <= x[0] - t < 0.3 for t in events)]
             check(f"{name} {cls}: every frame on its real-place->tile path", not xs,
                   f"{len(xs)} of {len(tr)} off, first t={xs[0][0] - rec0:.3f} box={xs[0][3].astype(int).tolist()}" if xs else f"{len(tr)} frames")
             # vanishing mid-flight and coming back (a card rebuilt or popping) vs fading out for good
@@ -158,36 +194,41 @@ def main(d):
                         j += 1
                     if j < len(tr) and tr[j][1] == "M" and tr[j][0] - tr[i][0] < 0.3:
                         back.append(f"t={tr[i][0] - rec0:.3f}")
-            # the spring (omega 22, critically damped) covers at most 22/e = 8.1 of its path per second: more between two frames is a jump.
-            # The recorder stamps frames up to ~40 ms late (bursts 20 ms apart after a 100 ms gap); a card partly behind another is no jump
+            # the spring (omega 22, critically damped) covers at most 22/e = 8.1 of its path per second: more between two frames is a jump,
+            # also off or onto an end. The recorder stamps frames up to ~40 ms late (bursts 20 ms apart after a 100 ms gap); a card partly
+            # behind another is no jump, nor is the last strip of a window a workspace switch slides away (M right before N, or right after)
+            gone = lambda k: 0 <= k < len(tr) and tr[k][1] == "N"
             for i, (a, b) in enumerate(zip(tr, tr[1:])):
-                if a[1] == "M" and b[1] == "M" and not hidden(cls, i) and not hidden(cls, i + 1):
+                if b[1] == "M" and gone(i + 2) or a[1] == "M" and gone(i - 1):
+                    continue
+                if a[1] in "RMT" and b[1] in "RMT" and "M" in (a[1], b[1]) and not hidden(cls, i) and not hidden(cls, i + 1):
                     sz = max(1.0, float(np.abs(a[3][2:] - a[3][:2]).max()))
                     if np.abs(b[3] - a[3]).max() > 0.12 * sz + 9 * (b[0] - a[0] + 0.04) * max(a[4], b[4]) + TOL:
                         jumps.append(f"t={b[0] - rec0:.3f} p {a[2]:.2f}->{b[2]:.2f}")
             check(f"{name} {cls}: never vanishes mid-flight and pops back", not back, ", ".join(back[:3]))
             check(f"{name} {cls}: no jumps while moving", not jumps, ", ".join(jumps[:3]))
-            # 1. a settled desktop: every window on screen flies to its tile and back
-            for leg, (a, b), want in (("open", span("s1 open", "s1 close"), "T"), ("close", span("s1 close", "s2 open"), "R")):
-                before = [x for x in tr if x[0] < a][-3:]
-                if not before or before[-1][1] != "R":
-                    continue
-                seg = during(tr, a, b)
-                n = sum(1 for x in seg if x[1] == "M")
-                last = seg[-1][1] if seg else "-"
-                check(f"{name} {cls}: s1 {leg} morphs (>=2 frames between real place and tile, ends {want})", n >= 2 and last == want,
-                      f"{n} moving frames, ends {last}")
             if any(x[1] == "M" for x in tr):
                 moving.append(cls)
-            # 6. closed and re-tiled windows: no opaque card lands on the place the window had before
-            if "s6pre" in real[cls]:
-                old, new = real[cls]["s6pre"], real[cls].get("s6")
-                if new is None or np.abs(old - new).max() > TOL:
-                    a, b = span("s6 closewin", "s7 open")
-                    stale = [x for x in during(tr, a, b) if x[1] != "N" and np.abs(x[3] - old).max() <= TOL
-                             and (new is None or np.abs(x[3] - new).max() > TOL)]
-                    check(f"{name} {cls}: s6 window closed/re-tiled mid-close, its card does not land on the old place", not stale,
-                          f"{len(stale)} frames at the old place, first t={stale[0][0] - rec0:.3f}" if stale else "")
+            # 6. a window closed (s6), made fullscreen or floating (s6b) once the close flight runs: every card whose window it moved, re-tiled
+            # or hid is seen flying before the change and never lands on the place its window had (it fades instead)
+            for sc, change, stop in (("s6", "s6 closewin", "s6 reopen"), ("s6b", "s6b change", "s6b restore")):
+                if sc + "pre" not in real[cls] or change not in steps:
+                    continue
+                old, new = real[cls][sc + "pre"], real[cls].get(sc)
+                hid = behind_fullscreen(snaps.get(sc, []), cls)
+                if not (new is None or hid or np.abs(old - new).max() > TOL) or under_float(snaps.get(sc, []), cls, real, sc):
+                    continue
+                a = steps.get(f"{sc} closing", end)     # a card partly behind another is off its path (X) but flying all the same
+                fly = [x for i, x in enumerate(tr) if a <= x[0] < steps[change] + 0.04 and (x[1] == "M" or x[1] == "X" and hidden(cls, i))]
+                check(f"{name} {cls}: {sc} card seen mid-flight when its window changes", bool(fly),
+                      f"p={fly[-1][2]:.2f}" if fly else "no moving frame between the close and the change")
+                # from the window event the change sent (its last within 0.5 s), plus the recorder's late stamps (up to 40 ms) and one
+                # qs frame to react, to a frame's sync error (~0.1 s) before the next step undoes it. The bug lands 150+ ms after the event
+                t0 = max([t for t in events if steps[change] <= t < steps[change] + 0.5], default=steps[change]) + 0.1
+                stale = [x for x in during(tr, t0, steps.get(stop, end) - 0.1) if x[1] != "N" and np.abs(x[3] - old).max() <= TOL
+                         and (new is None or hid or np.abs(x[3] - new).max() > TOL)]
+                check(f"{name} {cls}: {sc} its card does not land on the old place", not stale,
+                      f"{len(stale)} frames at the old place, first t={stale[0][0] - rec0:.3f}" if stale else "")
             # 7. behind a fullscreen window: never flies out of a place nobody can see
             if cls == "mcI":
                 a, b = span("s7 open", "s7 close")
@@ -195,14 +236,37 @@ def main(d):
                 check(f"{name} mcI: s7 hidden behind fullscreen F, its card fades instead of flying", not hid,
                       f"{len(hid)} frames at/near its hidden place" if hid else "")
         check(f"{name}: windows morph at all", bool(moving), ", ".join(moving))
+        # 1. a settled desktop: every window of the shown workspace flies from its real place to its tile and back, each leg seen from its
+        # start, on one path. A window never seen where a leg starts is a failure, not a skip
+        for cls in sorted(c["class"] for c in snaps.get("s1", []) if c["monitor"] == m["id"] and c["workspace"]["id"] == m["activeWorkspace"]["id"]):
+            for leg, (a, b), start, want in (("open", span("s1 open", "s1 close"), "R", "T"), ("close", span("s1 close", "s2 open"), "T", "R")):
+                good, info = flight(cls, a, b, start, want)
+                check(f"{name} {cls}: s1 {leg} morphs ({start} before, >=2 frames on one path, ends {want})", good, info)
+        # 4. Return on a picked workspace, then SUPER+Up before (early) / after (late) the pick's workspace switch (55 ms, 100 in the E2E): G flies home and turns round on its
+        # one path, seen in every frame, never reaching its real place
+        if "mcG" in pairs:
+            for v in ("early", "late"):
+                a, b = span(f"s4{v} return", f"s4{v} close")
+                seg = during(track["mcG"], a, b)
+                gone = [x for x in seg if x[1] in "NXR"]
+                n = sum(1 for x in seg if x[1] == "M")
+                off = on_one_path("mcG", seg, None, seg[-1][3]) if seg and seg[-1][1] == "T" else seg
+                check(f"{name} mcG: s4{v} flies home and turns round on one path (>=1 frame between, never N/X/R, ends T)",
+                      seg and not gone and not off and n >= 1 and seg[-1][1] == "T",
+                      f"{n} moving, {len(gone)} N/X/R, {len(off)} off the path, ends {seg[-1][1] if seg else '-'}")
+        # 8b. the storm's mid-flight closes: cards really are flying when the overlay goes
+        if track:
+            a, b = span("s8b", "s8 end")
+            fl = [cls for cls in track if any(x[1] == "M" for x in during(track[cls], a, b))]
+            check(f"{name}: s8b cards seen mid-flight in the storm", bool(fl), ", ".join(fl))
         # 2. SUPER+Up mid-open turns round from where it is: the highest p of the open before the turn
         a, b = span("s2 toggle1", "s2 close")
         turns = []
         for cls in track:
-            seg = [x for x in during(track[cls], steps.get("s2 open", end), b) if x[1] == "M"]
+            seg = [x for x in during(track[cls], steps.get("s2 open", end), b) if x[1] in "RM"]     # R (p 0) before a peak in the first M frame
             seg = [x for i, x in enumerate(seg) if i == 0 or x[2] != seg[i - 1][2]]     # the recorder repeats frames: a flat top is still a turn
             for k in range(1, len(seg) - 1):
-                if seg[k][0] >= a and seg[k][2] > seg[k - 1][2] and seg[k][2] > seg[k + 1][2] + 0.01:
+                if seg[k][1] == "M" and seg[k][0] >= a and seg[k][2] > seg[k - 1][2] and seg[k][2] > seg[k + 1][2] + 0.01:
                     turns.append(seg[k][2])
                     break
         if track:
