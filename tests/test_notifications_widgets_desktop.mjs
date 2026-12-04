@@ -60,6 +60,26 @@ assert.ok(bar.includes("notifWidgetsStrip") && bar.includes("sidebarWidgets"), "
 
 const widgets = readFileSync(new URL("../MacShell/MacWidgets.qml", import.meta.url), "utf8");
 assert.ok(widgets.includes("? Quickshell.screens : []") && widgets.includes("widgetMatchesScreen"), "Multi-monitor widgets missing");
+{
+    const fnAt = widgets.indexOf("function setImageSource(");
+    assert.ok(fnAt >= 0, "MacWidgets.qml missing setImageSource");
+    const open = widgets.indexOf("{", fnAt) + 1;
+    let end = open;
+    for (let d = 1; d > 0; end++) d += widgets[end] === "{" ? 1 : widgets[end] === "}" ? -1 : 0;
+    const setImageSource = new Function("wmodel", "scheduleSave", "id", "src", widgets.slice(open, end - 1));
+    const items = [{ wid: "w1", wsrc: "" }, { wid: "w2", wsrc: "/old.png" }];
+    let saved = 0;
+    const wmodel = {
+        get count() { return items.length; },
+        get(i) { return items[i]; },
+        setProperty(i, k, v) { items[i][k] = v; },
+    };
+    setImageSource(wmodel, () => { saved++; }, "w2", "/new.png");
+    assert.equal(items[0].wsrc, "");
+    assert.equal(items[1].wsrc, "/new.png");
+    assert.equal(saved, 1);
+    assert.ok(!/\bsetSource\s*\(/.test(widgets), "MacWidgets.qml should use setImageSource, not Loader-colliding setSource");
+}
 
 const desk = readFileSync(new URL("../MacShell/Desktop.qml", import.meta.url), "utf8");
 assert.ok(desk.includes("buildDesktopStacks") && desk.includes("deskStackPop"), "Desktop Stacks missing");

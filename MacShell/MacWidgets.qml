@@ -211,7 +211,7 @@ Scope {
             if (wmodel.get(i).wid === id) { wmodel.setProperty(i, "wstyle", style); break; }
         recount(); scheduleSave();
     }
-    function setSource(id, src) {
+    function setImageSource(id, src) {
         for (var i = 0; i < wmodel.count; i++)
             if (wmodel.get(i).wid === id) { wmodel.setProperty(i, "wsrc", src); break; }
         scheduleSave();
@@ -308,7 +308,7 @@ Scope {
                 if (t.indexOf("OK:") === 0) {
                     var p = t.substring(3);
                     if (root.pickTargetId === "") { if (!root.addWidget("image", "normal", root.pickTargetSize, p)) root.pickError = "No free space on the desktop for another widget."; }
-                    else root.setSource(root.pickTargetId, p);
+                    else root.setImageSource(root.pickTargetId, p);
                 } else if (t.indexOf("ERR:") === 0) {
                     root.pickError = t.substring(4);
                     console.log("[macwidgets] image:", root.pickError);
@@ -342,7 +342,7 @@ Scope {
                 if (t.indexOf("OK:") === 0) {
                     var p = t.substring(3);
                     if (root.pickTargetId === "") { if (!root.addWidget("gif", "normal", root.pickTargetSize, p)) root.pickError = "No free space on the desktop for another widget."; }
-                    else root.setSource(root.pickTargetId, p);
+                    else root.setImageSource(root.pickTargetId, p);
                 } else if (t.indexOf("ERR:") === 0) {
                     root.pickError = t.substring(4);
                     console.log("[macwidgets] gif:", root.pickError);
