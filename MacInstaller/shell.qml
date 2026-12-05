@@ -248,7 +248,7 @@ Scope {
             "if command -v $t >/dev/null 2>&1; then exec $t -e bash -c \"$c\"; fi; done; " +
             "command -v gnome-terminal >/dev/null 2>&1 && exec gnome-terminal -- bash -c \"$c\"; " +
             "notify-send 'MacShell Installer' 'No terminal emulator found: run the command yourself' 2>/dev/null",
-            "sh", cmd + "; echo; read -r -p 'Done. Press Enter to close ' _"]);
+            "sh", cmd + "; echo; printf 'Done. Press Enter to close '; read -r _"]);
     }
     function openPath(p) { Quickshell.execDetached(["xdg-open", p]); }
     function shellDetached(cmd) { Quickshell.execDetached(["sh", "-c", cmd]); }

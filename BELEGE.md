@@ -1,0 +1,76 @@
+# BELEGE — Fehler unmöglich machen (MacShell)
+
+Auftrag 05.12.2026. Arbeitet auf Branch `MythosOfs/fehler-unmoeglich`.
+Vorgehen: erst Hypothesen, dann je Klasse Beweis (rot auf altem Fehler, grün auf HEAD).
+Befehlsprotokoll steht am Ende.
+
+## Hypothesenliste
+
+| # | Ansatz | Status | Beleg / Grund |
+|---|--------|--------|---------------|
+| H1 | Veralteter Config-Name in Anleitungen/Befehlen (`qs -c macbar`, `~/.config/quickshell/macbar/`), obwohl die Config `MacShell` heißt. Fix-Commit 926af85 übersetzte die Hilfetexte, ließ aber Kopfkommentare stehen. | offen → gemessen | siehe unten, Klasse K1 |
+| H2 | i18n-Drift: es/ru-Schlüsselmengen divergieren, doppelte JSON-Schlüssel, und der übersetzte Versionsschlüssel `"Version X.Y.Z …"` bleibt beim Release-Bump stehen. Fix-Commits c8f6287 (Duplikate/Schlüssel), 9c742a9 (Version 0.4.3→0.5.3, Sync). | offen → gemessen | Klasse K2 |
+| H3 | Bash-only `read -p` in generierten `sh -c`-Befehlen. e6ce4a1 reparierte MacBar + MacDock und testete sie; `MacInstaller/shell.qml` blieb stehen und ist ungetestet. | offen → gemessen | Klasse K3 |
+| H4 | Predictable `/tmp` für Zustands-/Cache-Dateien (brightness.sh, tone.sh, MacBar-Recorder, setwall, wallpause). 2c98962 reparierte das Ausführungs-Problem (sourcing) in greeter/gaming, aber nicht diese. | verworfen (nicht ausreichend getestet) | nur 1 belegte Fix-Runde mit Ausführungsrisiko; übrige sind Datenfiles ohne Quelle für eine zweite Messung. Prüfe unten: 2 Varianten gemessen, keine zweite Ausführungsklasse im Log → bleibt „nicht ausreichend getestet“ |
+| H5 | Property-Tests für eingabeabhängige Fix-Bugs: Genius-Parser/Cache-Key, `parseWifiStatus`/splitNm, `normalizeModeEntry`, CaptureGate-Sturm. | offen → gemessen (Genius), offen (Rest) | Phase 2 |
+| H6 | Kommentare, die Code wiederholen vs. echte Einschränkung. | offen → gemessen | Phase 3 |
+
+## Klasse K1 — Veralteter Config-Name in Anleitungen
+
+Vorkommen (Fix 926af85 übersetzte ~23 Hilfetext-Zeilen über 5 Dateien; Reste heute):
+- `MacShell/MacBar.qml:4` `qs -c macbar`
+- `MacShell/MacDock.qml:4` `qs -c macbar`
+- `MacShell/shell.qml:12,13,14,16` `~/.config/quickshell/macbar/` ×3 und `qs -c macbar`
+- `MacShell/shell.qml:16` `qs -c macdock` (im „entferne deinen Autostart“-Satz)
+
+Die echte Config heißt `MacShell` (install.sh:14,89,92). `macbar`/`macdock` sind nur noch Layer-Namespaces (bleiben korrekt).
+
+Status: **gemessen.** Check `test_no_stale_config_name_in_shipped_sources` (tests/test_repo_invariants.py).
+- Grün auf HEAD: `Ran 4 tests ... OK` (unittest-Ausgabe oben).
+- Rot auf altem Stand: Worktree auf HEAD 423b1e5, Check kopiert → Ausgabe listet
+  `MacShell/MacBar.qml:4: ... quickshell/macbar/ and run: qs -c macbar`,
+  `MacShell/MacDock.qml:4`, `MacShell/shell.qml:12..15`, `FAILED (failures=1)`.
+
+
+## Klasse K2 — i18n/Version-Drift
+
+Vorkommen:
+- c8f6287: doppelte Schlüssel (`No wallpapers match “`, `★ Favourites`) entfernt, 17 fehlende ru-Schlüssel ergänzt; fügte `"Version 0.4.2 …"` in ru ein.
+- 9c742a9: „Sync drifted translations“, `"Version 0.4.3"` → `"Version 0.5.3"` in MacInstaller/lang (war über etliche Releases stale: VERSION 0.4.5…0.5.3, Übersetzung 0.4.3).
+- Heute: es hat 18 Schlüssel mehr als ru (Processor, Graphics, … Loading…) → echte Drift.
+
+Status: **gemessen.** Check `test_i18n_key_parity_and_version_labels`.
+- Grün auf HEAD: `Ran 4 tests ... OK`.
+- Rot auf altem Stand (HEAD-Copy): `MacShell/lang: es-only=[18 keys]`, `MacInstaller/lang: es-only=[18 keys]`, `FAILED`.
+- Version-Drift-Rot: alle vier lang-Dateien auf `0.4.3` gesetzt → `MacShell/lang/es.js version key 0.4.3 != VERSION 0.5.3` usw., `FAILED`.
+- Duplikate: der Check zählt Dubletten je Datei; c8f6287-Beispiel (`No wallpapers match “` doppelt) würde `duplicate keys` melden (im Red-Proof nicht separat angefahren, Logik identisch zur Parity).
+
+
+## Klasse K3 — `read -p` in POSIX-`sh`-Befehl
+
+Vorkommen:
+- e6ce4a1: MacBar.qml + MacDock.qml (2 Stellen) von `read -p`/`read -r -p` befreit, Test `test_input_safety.mjs` prüft MacBar/MacDock/SettingsWindow.
+- `MacInstaller/shell.qml:251`: weiterhin `read -r -p 'Done. Press Enter to close ' _` in `sh -c`; vom Test nicht erfasst.
+
+Status: **gemessen.** Check `test_no_bash_read_p_in_sh_commands`.
+- Grün auf HEAD: `Ran 4 tests ... OK`.
+- Rot auf altem Stand (HEAD-Copy): `MacInstaller/shell.qml:251: ... read -r -p 'Done. Press Enter to close ' _`, `FAILED (failures=1)`.
+- Verhaltensbeleg: Auf diesem Rechner ist `/bin/sh -> bash` und `dash`/`busybox` fehlen (Befehl `command -v busybox dash posh mksh yash` leer). `bash --posix -c "<new>"` gibt den Prompt aus, `<old>` nicht — nicht ausreichend getestet, echter `dash`-Lauf fehlt (siehe „Nicht geprüft“).
+
+### Hinweis `.artifacts/`
+Die Checks lesen jetzt nur `git ls-files`. `.artifacts/` (große Artefakt-Kopien) steht in `.gitignore`; die frühere `rglob`-Variante hätte die Red-Proof-Kopien mitgezählt.
+
+
+## Phase 2 — Property-Tests (Genius-Parser + Cache-Key, 7ea5d6e)
+
+Neue Tests in `tests/test_genius_lyrics.py`: `GeniusParserPropertyTests`, `GeniusCacheKeyPropertyTests`.
+
+- Parser-Property (500 deterministische Zufallsfälle, `random.Random(7)`): ausgeschlossener Teilbaum (`data-exclude-from-selection`) leakt keinen Text, erlaubter Text bleibt. **Rot auf altem Stand**: `OLD parser property fails 500/500`. **Grün auf HEAD**: `Ran 10 tests ... OK`.
+- Cache-Key-Property: 8 nicht-ASCII-Paare kollidieren nicht; Normalisierung idempotent. **Rot alt**: `OLD cache-key collisions: [('______', ('周杰伦','稻香'), ('周杰伦','晴天'))]` (alter `re.sub([^a-zA-Z0-9])`-Schlüssel). **Grün HEAD**: Test bestanden.
+- Grenzen: nur die Extraktion aus `data-lyrics-container`/`data-exclude-from-selection` (HTMLParser); echte Genius-HTML-Struktur nicht abgedeckt; Cache-Key-Property testet Kollisionsfreiheit auf einer festen Paarliste, nicht kryptografisch auf allen Eingaben.
+
+### Nicht als Property umgesetzt (mit Grund)
+- `buildFocusLua` (e6ce4a1): bereits durch `test_input_safety.mjs` mit konkreten Hostile-Inputs belegt (keine Eingabeklasse offen außer „beliebiger String“, schon abgedeckt). Kein Zusatz nötig.
+- `select_variant` (canvas_fetcher): Fix in 7ea5d6e ist *nicht* im `select_variant` — die Funktion ist seit ab02aea unverändert; heutige Version ist korrekt (Cap + Host-Filter). Kein alter Fehler reproduzierbar → kein Property-Test (siehe unten, geprüft).
+- `parseWifiStatus`/`splitNm` (6de444f): reine Refaktorierung + Fixture-Tests (`test_menubar_cc.mjs`) decken die Formate; `splitNm`-Roundtrip-Property hier gemessen (0 Fehler alte+neue Fassung identisch, da Funktion unverändert), also kein Regressionswert.
+- `normalizeModeEntry` (cd60474): Sicherheits-Injektionen sind in `test_dock_settings.mjs` als konkrete Fälle abgedeckt; Property-Zusatz getestet (siehe unten).
