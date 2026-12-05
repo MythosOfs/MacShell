@@ -3,6 +3,20 @@
 Stops MacShell from being disconnected by Hyprland (`invalid object N`, qs exits with 255) when a window closes while
 its glass is streaming, for example a video behind an open popover.
 
+v2/v3 (2026-12-05) add a **zero-sized buffer guard**: a toplevel being unmapped (a window closing, e.g. during Mission
+Control's close flight) can answer a capture request with a degenerate frame size - 0, or a width that underflowed past 0 and wrapped to a huge uint32 (e.g. 4294967288 = (uint32)-8). Quickshell then builds a `wl_shm_pool` of
+size 0 / a zero-stride buffer, a protocol error (`wl_shm_pool: error 1: Invalid stride, w, h, or offset`, and the
+analogous dmabuf failure) that again disconnects the shell — the same root cause as the `invalid object N` crash above
+(capturing a window that is being torn down), one layer deeper.
+
+`WlBufferManager::createBuffer()` already rejects a zero-sized *request*, but that check runs before the dmabuf attempt;
+the request is mutated to 0×0 by a reentrant buffer event **during** `createDmabuf`, so the dmabuf path then falls back
+to `createShmbuf()` with the now-zero request and the early guard never fires. The fix therefore guards at the point the
+buffer is actually built — `ShmbufManager::createShmbuf()` and the inner `LinuxDmabufManager::createDmabuf()` reject a
+0×0 request — plus an early drop in `hyprland_toplevel_export_frame_v1_buffer_done()`. Reproduced with the Mission
+Control open/close + window-close loop (`tests/e2e/mission-control.sh`, scene s6); QML-side capture guards alone could
+not prevent it (the degenerate buffer is built inside Quickshell regardless of which owner holds the capture).
+
 Why: MacShell asks Hyprland for a frame of a window (`capture_toplevel_with_wlr_toplevel_handle`). If the window was
 unmapped a moment before the request arrives, Hyprland creates no frame and sends nothing. Quickshell 0.3.2 sends
 `destroy` for that frame when the glass stops capturing the window (the window closed, the popover closed, the glass
