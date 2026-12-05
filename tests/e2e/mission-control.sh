@@ -5,6 +5,7 @@
 # Usage: gpu-job tests/e2e/mission-control.sh [MacShell dir]   (exit 0 = pass, 77 = skipped; artifacts in $MC_E2E_KEEP if set)
 # Profiles (MC_E2E_PROFILES, default both): leon = Leon's monitors (hyprctl monitors -j) + Liquid Glass bar/dock + wallpaper,
 # odd = negative and vertical monitor offsets, scale 1.25 on one output, default settings.
+# MC_E2E_ONLY=lat: only the preview-latency scene (keypress -> every preview shown, vs. the end of the open morph).
 set -e
 H=$(cd "$(dirname "$0")" && pwd); SRC=$(cd "${1:-$H/../../MacShell}" && pwd)
 # the stack must stay in the cgroup gpu-job guards (and kills on a GPU fault), so no systemd scope of its own
@@ -70,7 +71,7 @@ for prof in ${MC_E2E_PROFILES:-leon odd}; do
     set +e
     # own session: the whole stack is one process group the trap can end, inside gpu-job's cgroup
     setsid -w env -i HOME="$P/home" USER="$USER" LANG=C.UTF-8 PATH="$W/stubs:/usr/local/bin:/usr/bin:/bin" \
-      XDG_RUNTIME_DIR="$R" XDG_CONFIG_HOME="$P/home/.config" XDG_DATA_HOME="$P/home/.local/share" \
+      MC_E2E_ONLY="${MC_E2E_ONLY:-}" XDG_RUNTIME_DIR="$R" XDG_CONFIG_HOME="$P/home/.config" XDG_DATA_HOME="$P/home/.local/share" \
       XDG_CACHE_HOME="$P/home/.cache" XDG_STATE_HOME="$P/home/.local/state" XDG_DATA_DIRS=/usr/local/share:/usr/share \
       dbus-run-session --config-file="$P/bus.conf" -- "$H/mission-control-inner.sh" "$P" "$prof" > "$P/log/scope.log" 2>&1 &
     PG=$!

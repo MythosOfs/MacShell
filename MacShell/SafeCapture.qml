@@ -36,6 +36,7 @@ ScreencopyView {
     property var want: null              // the window (toplevel) the owner wants captured, or null
     property bool wantLive: false        // the owner wants a continuous stream
     property int graceMs: 250            // how long the source outlives `want` (>> one compositor frame)
+    property bool stagger: true          // false: the first attach is at once, not in CaptureGate's 45 ms slots; rebuilds (a re-layout) stay staggered
 
     property var held: null              // what is actually attached
     property bool dead: false            // rebuilt too often without ever getting a picture: stop asking (see above)
@@ -57,7 +58,7 @@ ScreencopyView {
     // MACSHELL_CAPLOG=1 (environment): one line per capture event, to see what the compositor does while windows are re-tiled
     readonly property bool dbg: Quickshell.env("MACSHELL_CAPLOG") === "1"
     property string tag: ""              // owner name in that log (tests/e2e/mission-control.sh counts Mission Control's captures by it)
-    function log(m) { if (dbg) console.log("[capture " + (tag ? tag + " " : "") + (held ? "held" : "free") + " " + Math.round(width) + "x" + Math.round(height) + "] " + m); }
+    function log(m) { if (dbg) console.log("[capture " + (tag ? tag + " " : "") + (held ? "held" : "free") + " " + Math.round(width) + "x" + Math.round(height) + "] " + m + " t=" + Date.now()); }
 
     captureSource: held
     live: (wantLive || pulse) && !reviving && !dead && !hold && want !== null && held === want
@@ -150,7 +151,7 @@ ScreencopyView {
     // a batch of new windows or the shell's own start never creates dozens of contexts in the same instant.
     function attach() {
         if (want === null) return;
-        var d = Gate.slotDelay();
+        var d = stagger || tries > 0 ? Gate.slotDelay() : 0;
         if (held !== null && held !== want && !ended) d = Math.max(d, graceMs);
         if (d <= 0) { held = want; return; }
         attachT.interval = d;

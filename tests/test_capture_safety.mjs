@@ -190,6 +190,8 @@ function extractFn(src, name) {
         hadContent: true,
         ended: false,
         graceMs: 250,
+        stagger: true,
+        tries: 0,
     };
     const attachT = {
         set interval(v) { attachInterval = v; },
@@ -198,12 +200,26 @@ function extractFn(src, name) {
     const Gate = { slotDelay: () => 0, noteFailCalls: 0, noteFail() { this.noteFailCalls++; } };
     const attach = new Function(
         "Gate", "attachT", "s",
-        attachSpec.body.replace(/\b(want|held|ended|graceMs)\b/g, "s.$1"),
+        attachSpec.body.replace(/\b(want|held|ended|graceMs|stagger|tries)\b/g, "s.$1"),
     );
     attach(Gate, attachT, st);
     assert.equal(attachRestarted, true, "switching active captureSource must be delayed by graceMs");
     assert.equal(attachInterval, 250);
     assert.deepEqual(st.held, { id: 1 }, "held must not be overwritten synchronously");
+
+    // stagger false (Mission Control's cards): the first attach skips the gate's slot, a rebuild (tries > 0) waits for it
+    let slots = 0;
+    const busyGate = { slotDelay: () => { slots++; return 45; } };
+    const fresh = { want: { id: 3 }, held: null, ended: false, graceMs: 250, stagger: false, tries: 0 };
+    attach(busyGate, attachT, fresh);
+    assert.deepEqual(fresh.held, { id: 3 }, "unstaggered first attach must be immediate");
+    assert.equal(slots, 0);
+    attachRestarted = false;
+    const rebuilt = { want: { id: 3 }, held: null, ended: false, graceMs: 250, stagger: false, tries: 1 };
+    attach(busyGate, attachT, rebuilt);
+    assert.equal(rebuilt.held, null, "a rebuild must keep the gate's stagger");
+    assert.equal(slots, 1);
+    assert.equal(attachInterval, 45);
 
     // recover() must not double-count failures when ended === true, and must wait >= graceMs when !ended or recentSnap
     const rState = {

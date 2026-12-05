@@ -74,6 +74,22 @@ echo "ipc call ${ipc_ms} ms, wtype ${wt_ms} ms" >> "$L/result.txt"
 # qs stamps its "[mc]" lines in epoch ms; steps.log runs on uptime
 clk=$(python3 -B -c 'import time; print(time.time() - float(open("/proc/uptime").read().split()[0]))')
 inrange() { [ -n "$1" ] && awk "BEGIN { exit !($1 >= $2 && $1 <= $3) }"; }
+# preview latency: from the ipc call (the keypress) to every card on every output showing its window's picture ("[mc] pics"), and to the end
+# of the open morph ("[mc] landed"); the median of 9 opens, before the recorders load the machine
+lat=""; land=""
+for _ in $(seq 9); do
+  n0=$(wc -l < "$L/qs.log"); t0=$(date +%s%3N); mc open; tp=""; tl=""
+  for _ in $(seq 150); do
+    s=$(tail -n +$((n0 + 1)) "$L/qs.log"); tp=$(grep -o -m1 '\[mc\] pics t=[0-9]*' <<< "$s" | cut -d= -f2); tl=$(grep -o -m1 '\[mc\] landed t=[0-9]*' <<< "$s" | cut -d= -f2)
+    [ -n "$tp" ] && [ -n "$tl" ] && break; sleep 0.02
+  done
+  lat="$lat $([ -n "$tp" ] && echo $((tp - t0)) || echo none)"; land="$land $([ -n "$tl" ] && echo $((tl - t0)) || echo none)"
+  sleep 0.5; mc close; gone; sleep 0.8
+done
+med() { tr ' ' '\n' <<< "$1" | grep . | sort -n | sed -n 5p; }
+echo "preview latency ms:$lat (median $(med "$lat")); morph end ms:$land (median $(med "$land"))" >> "$L/result.txt"
+check "previews all there before the open morph ends (median $(med "$lat") <= $(med "$land") ms)" test "$(med "$lat")" -le "$(med "$land")"
+[ "$MC_E2E_ONLY" = lat ] && { kill $(jobs -p) 2> /dev/null; exit "$fails"; }
 # after qs.log line $1: "<p> <pending captures>" of the last "[mc] close #k" whose overlay then unloaded ("[mc] unload #k"), waits up to 2 s
 closed() {
   local s k

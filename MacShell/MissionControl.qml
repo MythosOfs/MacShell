@@ -50,6 +50,19 @@ Scope {
     property int closeSeq: 0
     property int pendingCaps: 0                // E2E only: card captures attached without a picture yet (a frame in flight)
     onArmedChanged: if (armed && capLog) console.log("[mc] armed")     // the E2E syncs its mid-flight toggles on this
+    // E2E preview latency: "[mc] pics" once every screen's cards all show their window's picture, "[mc] landed" when the open morph ends
+    property var picScreens: ({})
+    property bool picsLogged: false
+    property bool landLogged: false
+    function screenPics(name, r) {
+        if (!capLog || picsLogged || !open) return;
+        var m = Object.assign({}, picScreens);
+        m[name] = r;
+        picScreens = m;
+        var n = 0;
+        for (var k in m) if (m[k]) n++;
+        if (n >= Quickshell.screens.length) { picsLogged = true; console.log("[mc] pics t=" + Date.now()); }
+    }
     FrameAnimation {
         running: root.shown && (root.progress !== root.target || root.progressVel !== 0)
         onTriggered: {
@@ -79,7 +92,7 @@ Scope {
         if (n >= Quickshell.screens.length) armed = true;
     }
     // the flight lands on closeTarget until it is back in the overview, also when SUPER+Up turns it round mid-way
-    onProgressChanged: if (progress >= 1) { if (closeTarget) closeTarget = null; if (Object.keys(staleWs).length) staleWs = ({}); }
+    onProgressChanged: if (progress >= 1) { if (capLog && !landLogged) { landLogged = true; console.log("[mc] landed t=" + Date.now()); } if (closeTarget) closeTarget = null; if (Object.keys(staleWs).length) staleWs = ({}); }
 
     // monitors + windows read together in one hyprctl batch, on open and on every window event while shown: the morph starts from where
     // the windows are now, never from a cache another component polls on its own schedule
@@ -156,6 +169,9 @@ Scope {
         staleWs = ({});
         dirtyWs = ({});
         pendingCaps = 0;
+        picScreens = ({});
+        picsLogged = false;
+        landLogged = false;
         geo = null;
         progress = 0;
         progressVel = 0;
@@ -509,6 +525,16 @@ Scope {
                     return cardRep.count === cards.length;
                 }
                 onReadyChanged: root.screenReady(modelData.name, ready)
+                readonly property bool pics: {
+                    var _t = snapTick;
+                    if (!root.capLog || !root.geo || (cards.length === 0 && spreadRaw.length > 0) || cardRep.count !== cards.length) return false;
+                    for (var i = 0; i < cardRep.count; i++) {
+                        var it = cardRep.itemAt(i);
+                        if (!it || !it.pic) return false;
+                    }
+                    return true;
+                }
+                onPicsChanged: root.screenPics(modelData.name, pics)
                 Component.onCompleted: root.screenReady(modelData.name, ready)
 
                 // Drag-and-drop window -> workspace state
@@ -891,6 +917,7 @@ Scope {
                                 readonly property bool capPending: cardCap.held !== null && cardCap.hasContent !== true
                                 onCapPendingChanged: if (root.capLog) root.pendingCaps += capPending ? 1 : -1
                                 Component.onDestruction: if (root.capLog && capPending) root.pendingCaps -= 1
+                                onPicChanged: mcWin.snapTick++
                                 onSnappedChanged: { mcWin.snapTick++; if (snapped && !root.armed) armT.restart(); }
 
                                 x: modelData.x
@@ -933,6 +960,9 @@ Scope {
                                         SafeCapture {
                                             id: cardCap
                                             tag: "mc"
+                                            // all at once: the windows sit still while it opens, and the slots (45 ms each, ~90 ms under load)
+                                            // were most of the wait from the keypress to the last preview
+                                            stagger: false
                                             anchors.fill: parent
                                             visible: hasContent
                                             // a snapshot arriving mid-flight blends over the placeholder
