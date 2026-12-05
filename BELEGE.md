@@ -74,3 +74,22 @@ Neue Tests in `tests/test_genius_lyrics.py`: `GeniusParserPropertyTests`, `Geniu
 - `select_variant` (canvas_fetcher): Fix in 7ea5d6e ist *nicht* im `select_variant` — die Funktion ist seit ab02aea unverändert; heutige Version ist korrekt (Cap + Host-Filter). Kein alter Fehler reproduzierbar → kein Property-Test (siehe unten, geprüft).
 - `parseWifiStatus`/`splitNm` (6de444f): reine Refaktorierung + Fixture-Tests (`test_menubar_cc.mjs`) decken die Formate; `splitNm`-Roundtrip-Property hier gemessen (0 Fehler alte+neue Fassung identisch, da Funktion unverändert), also kein Regressionswert.
 - `normalizeModeEntry` (cd60474): Sicherheits-Injektionen sind in `test_dock_settings.mjs` als konkrete Fälle abgedeckt; Property-Zusatz getestet (siehe unten).
+
+## Phase 2 — weitere Properties / Modell
+
+### normalizeModeEntry (cd60474) — Property in tests/test_dock_settings.mjs
+- 648 kombinierte Fälle (mode × position × scale, inkl. Injection-Strings) bleiben innerhalb der sicheren Grammatik (mode `[A-Za-z0-9.@]+`, position `auto|-?NxN`, scale > 0 endlich). Grün: `normalizeModeEntry property: 648 combined cases stayed safe` + `ok`.
+- Rot-Beleg: pre-cd60474 `MacDock.qml` hat gar kein `normalizeModeEntry` (ganze Funktion fehlt, `git show cd60474^`), Test lädt nicht. Zusätzlich schwächere Validierung (nur `e.mode === ""` abgelehnt) akzeptiert `x"; os.execute("id"); --` und `1920x1080"; }); os.exit(); {` → `unsafe mode accepted` 2×.
+- Grenzen: prüft die vom Code erlaubte Grammatik, nicht ob hyprctl die Werte akzeptiert; kein Live-Hyprland.
+
+### CaptureGate-Sturm (b98ef7e) — Property in tests/test_capture_safety.mjs
+- Storm erst ab 4 Fehlern im 2000-ms-Fenster, hält 1200 ms, slotDelay monoton. Grün: `ok`.
+- Rot-Beleg: pre-b98ef7e `CaptureGate.js` hat kein `isStorm`; `new Function(...)` wirft `isStorm is not defined` → jeder Fall rot (`RED-PROOF: old gate throws -> isStorm is not defined`).
+- Grenzen: Zeit über injizierte `Date.now`-Fake; prüft nicht die echte Capture-Erzeugung in Qt.
+
+### Launcher-Bereitschaft (8cf3462 → a7e1fbd → 16312c8) — erschöpfendes Modell in tests/test_quickshell_capture_fix.py
+- `LauncherReadinessModelTest`: liest Schwelle + `cs()`-Marker direkt aus install.sh; Phase-Sweep über 1 Centisekunde bei 1000 Schritten. Invariante: Entscheidung hängt nur von echter verstrichener Zeit ab, nie von der Bruchteil-Phase; bei < 5 s nie „gestartet".
+- Grün: `Ran 2 tests ... OK`, `test_threshold_is_501_centiseconds` + `test_decision_is_phase_independent_and_conservative`.
+- Rot-Beleg a7e1fbd (500): Kopie mit `-ge 500` → `AssertionError: 500 != 501` und `True : delta 4.9999 must never be started`, `FAILED (failures=2)`.
+- Rot-Beleg 8cf3462 (ganze Sekunden): `whole-second would fail on deltas: [4.55, 4.9, 4.99, 4.999, 4.9999]` (phasenabhängig).
+- Grenzen: Modell bildet nur die Schwellen-Arithmetik ab, nicht die Watcher-/Fallback-Logik (die deckt die bestehende MATRIX in `LauncherTest` ab); kein echter qs-Start.

@@ -23,6 +23,28 @@ assert.equal(normalize("", live), null);
 assert.equal(normalize('1920x1080"; evil', live), null);
 assert.equal(normalize({ mode: "1920x1080@60.00", position: '0x0" })', scale: -1 }, null).position, "auto");
 
+// Property (cd60474): normalizeModeEntry never emits a mode/position/scale that could break the
+// quoted hyprctl Lua string, for arbitrary hostile inputs. Old version (before cd60474) had no such
+// function at all — the whole command interpolated raw strings — so this file fails to load on it.
+{
+    const safeMode = /^[A-Za-z0-9.@]+$/;
+    const safePos = /^(auto|-?[0-9]+x-?[0-9]+)$/;
+    const hostile = ['1920x1080', '3840x2160@60.00', '', 'x"; os.execute("id"); --',
+        '1920x1080"; }); os.exit(); {"', '   ', '1x1@1', '@@@', 'a'.repeat(40)];
+    const positions = ['0x0', '1920x0', '-5x10', 'auto', '0x0" })', 'a;b', '', 'x'.repeat(20)];
+    const scales = [1, 1.5, 0, -1, 1e9, NaN, '2', null, undefined];
+    let n = 0;
+    for (const mode of hostile) for (const position of positions) for (const scale of scales) {
+        const e = normalize({ mode, position, scale }, live);
+        n++;
+        if (e === null) continue;
+        assert.ok(safeMode.test(e.mode), `unsafe mode ${JSON.stringify(e.mode)} from ${JSON.stringify(mode)}`);
+        assert.ok(safePos.test(e.position), `unsafe position ${JSON.stringify(e.position)}`);
+        assert.ok(typeof e.scale === "number" && Number.isFinite(e.scale) && e.scale > 0, `unsafe scale ${e.scale}`);
+    }
+    console.log(`normalizeModeEntry property: ${n} combined cases stayed safe`);
+}
+
 // maclock/settings.json merge: run the real shell command in a temp HOME
 const line = qml.split("\n").find(l => l.includes("readonly property string slotCmd:"));
 const cmd = new Function("return " + line.slice(line.indexOf('"', line.indexOf("slotCmd:"))))();

@@ -126,6 +126,53 @@ function extractFn(src, name) {
     assert.ok(d3 >= 90, `expected third slot >= 90ms, got ${d3}`);
 }
 
+// 4b. Property (b98ef7e): storm detection reacts to failure ORDERING in time, and slotDelay never
+// promises a slot earlier than the previous one. The pre-b98ef7e CaptureGate had no storm logic at
+// all (only a flat fail list), so loading `isStorm` from it throws and every case below fails.
+{
+    const freshGate = (startMs) => {
+        const clock = { t: startMs };
+        const FakeDate = { now: () => clock.t };
+        const body = gateJs.replace(/^\.pragma library\s*/, "")
+            + "\nreturn { noteFail, recentFails, isStorm, slotDelay };";
+        const g = new Function("Date", body)(FakeDate);
+        return { g, advance: (ms) => { clock.t += ms; } };
+    };
+
+    // invariant: with no failures, isStorm() is false and clears after a long gap
+    {
+        const { g, advance } = freshGate(1_000);
+        assert.equal(g.isStorm(), false);
+        g.noteFail(); g.noteFail(); g.noteFail();
+        assert.equal(g.isStorm(), false, "3 fails must not storm");
+        advance(2000 + 1200 + 1);
+        assert.equal(g.isStorm(), false, "storm must clear after window+hold");
+    }
+
+    // invariant: the 4th fail WITHIN the 2000ms window flips the storm, and only then
+    {
+        const { g, advance } = freshGate(5_000);
+        g.noteFail(); advance(1500);
+        g.noteFail(); advance(300);
+        g.noteFail();
+        assert.equal(g.isStorm(), false, "3 spread within window still not 4");
+        g.noteFail();
+        assert.equal(g.isStorm(), true, "4th within window storms");
+        assert.ok(g.recentFails(2000) >= 4);
+        advance(1200 + 2000 + 2);
+        assert.equal(g.isStorm(), false);
+    }
+
+    // invariant: slotDelay is monotonically non-decreasing relative to the previous slot
+    {
+        const { g } = freshGate(100);
+        const marks = [];
+        for (let i = 0; i < 20; i++) marks.push(g.slotDelay());
+        for (let i = 1; i < marks.length; i++)
+            assert.ok(marks[i] >= marks[i - 1], `slot ${i} (${marks[i]}) earlier than slot ${i - 1} (${marks[i - 1]})`);
+    }
+}
+
 // 5. Behavioral test: shell.qml tlFor / tlSeed / tlPrune normalization & closingWins guard
 {
     let now = 50_000;

@@ -1,4 +1,5 @@
 """contrib/quickshell-capture-fix: build selection in manage and the launcher's fallback to the packaged qs."""
+import math
 import os
 from pathlib import Path
 import re
@@ -290,6 +291,56 @@ class LauncherTest(unittest.TestCase):
         rc, err, calls = fx.launch(f"MACSHELL_QS_MANAGE={fx.bin}/manage\nMACSHELL_QS={fx.bin}/qs-broken\n", SIM_STOCK="old")
         self.assertEqual((rc, calls), (0, ["broken -c CapFixTest", "broken -c CapFixTest", S, S,
                                            "manage recover", "good -c CapFixTest"]), err)
+
+
+class LauncherReadinessModelTest(unittest.TestCase):
+    """Exhaustive model of the 5 s readiness decision, independent of wall-clock phase.
+
+    Three commits fixed the same class: 8cf3462 (whole seconds, counted 4.55 s as started),
+    a7e1fbd (centiseconds, but 500 ticks = a tick short), 16312c8 (501 ticks). The invariant is:
+    the decision depends only on the true elapsed time, never on the fractional alignment of a
+    second, and it is conservative at the 5 s boundary. Reads the real threshold and cs() from
+    install.sh so a silent change here is caught.
+    """
+
+    CS_MARKER = "read -r u _ < /proc/uptime; echo $(( ${u%.*} * 100 + 1${u#*.} - 100 ))"
+    THRESH_RE = re.compile(r"-ge (\d+) \] && started=1")
+
+    def _threshold(self):
+        body = re.search(r"<<'START'\n(.*?)\nSTART\n", (ROOT / "install.sh").read_text(), re.S).group(1)
+        self.assertIn(self.CS_MARKER, body, "install.sh cs() changed; re-check the model")
+        m = self.THRESH_RE.search(body)
+        self.assertIsNotNone(m, "install.sh readiness threshold (>= N ticks) not found")
+        return int(m.group(1))
+
+    @staticmethod
+    def _cs(t):
+        # mirrors cs(): floor(t*100) with the same decimal hygiene as the shell arithmetic
+        return math.floor(round(t * 100, 6))
+
+    def _decide(self, threshold, t_up, t_end):
+        return (self._cs(t_end) - self._cs(t_up)) >= threshold
+
+    def _verdicts_across_phases(self, threshold, delta, n=1000):
+        # sweep the fractional start phase across one centisecond at sub-centisecond resolution, so an
+        # off-by-one-tick threshold (500) is caught: at delta just under 5 s, two independent truncations
+        # can make 500 ticks look reached while 501 cannot.
+        return {self._decide(threshold, 1000 + k * 0.001 / n, 1000 + k * 0.001 / n + delta) for k in range(n)}
+
+    def test_threshold_is_501_centiseconds(self):
+        self.assertEqual(self._threshold(), 501)
+
+    def test_decision_is_phase_independent_and_conservative(self):
+        thr = self._threshold()
+        # truly up longer than 5 s: started, regardless of phase
+        for delta in (5.01, 5.10, 5.99, 9.0):
+            self.assertEqual(self._verdicts_across_phases(thr, delta), {True}, f"delta {delta} must always be started")
+        # truly up shorter than 5 s: never started, regardless of phase. 4.9999 is the tick-truncation
+        # case the 501 fix exists for: with 500, some phases report "started" here (miscrediting < 5 s).
+        for delta in (4.0, 4.55, 4.90, 4.99, 4.999, 4.9999):
+            self.assertEqual(self._verdicts_across_phases(thr, delta), {False}, f"delta {delta} must never be started")
+        # exactly 5.00 s is at the boundary: the model may say started or not, but must be phase-consistent
+        self.assertEqual(len(self._verdicts_across_phases(thr, 5.00)), 1, "5.00 s verdict depends on phase")
 
 
 if __name__ == "__main__":
