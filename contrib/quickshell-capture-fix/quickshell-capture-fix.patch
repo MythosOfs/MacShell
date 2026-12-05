@@ -1,5 +1,32 @@
+diff --git a/src/wayland/buffer/dmabuf.cpp b/src/wayland/buffer/dmabuf.cpp
+index ada2874..f7f284d 100644
+--- a/src/wayland/buffer/dmabuf.cpp
++++ b/src/wayland/buffer/dmabuf.cpp
+@@ -743,6 +743,7 @@ WlBuffer* LinuxDmabufManager::createDmabuf(
+     uint32_t width,
+     uint32_t height
+ ) {
++	if (static_cast<int>(width) <= 0 || static_cast<int>(height) <= 0) return nullptr; // never ask gbm for a zero-sized buffer (a window being torn down)
+ 	auto buffer = std::unique_ptr<WlDmaBuffer>(new WlDmaBuffer());
+ 	auto& bo = buffer->bo;
+ 
+diff --git a/src/wayland/buffer/shm.cpp b/src/wayland/buffer/shm.cpp
+index 6a8c642..22834e9 100644
+--- a/src/wayland/buffer/shm.cpp
++++ b/src/wayland/buffer/shm.cpp
+@@ -72,6 +72,10 @@ void WlShmBufferQSGTexture::sync(const WlBuffer* /*unused*/, QQuickWindow* windo
+ 
+ WlBuffer* ShmbufManager::createShmbuf(const WlBufferRequest& request) {
+ 	if (request.shm.formats.isEmpty()) return nullptr;
++	// A capture whose source toplevel is being torn down can reach here with a 0-sized request (directly, or after the
++	// dmabuf path fell back to SHM). Building a wl_shm_pool for QSize(0, N) is a protocol error (error 1: Invalid
++	// stride, w, h, or offset) that disconnects the shell. Reject it at the point the buffer is actually built.
++	if (static_cast<int>(request.width) <= 0 || static_cast<int>(request.height) <= 0) return nullptr;
+ 
+ 	static const auto* waylandIntegration = QtWaylandClient::QWaylandIntegration::instance();
+ 	auto* display = waylandIntegration->display();
 diff --git a/src/wayland/screencopy/hyprland_screencopy/hyprland_screencopy.cpp b/src/wayland/screencopy/hyprland_screencopy/hyprland_screencopy.cpp
-index 678c000..d20864d 100644
+index 678c000..3208fbd 100644
 --- a/src/wayland/screencopy/hyprland_screencopy/hyprland_screencopy.cpp
 +++ b/src/wayland/screencopy/hyprland_screencopy/hyprland_screencopy.cpp
 @@ -6,6 +6,8 @@
@@ -161,7 +188,24 @@ index 678c000..d20864d 100644
  	// While different sizes can technically be requested, that would be insane.
  	this->request.width = width;
  	this->request.height = height;
-@@ -128,6 +231,7 @@ void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_ready(
+@@ -102,6 +205,16 @@ void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_flags(uint32_t
+ }
+ 
+ void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_buffer_done() {
++	if (static_cast<int>(this->request.width) <= 0 || static_cast<int>(this->request.height) <= 0) {
++		// A toplevel being unmapped (a window closing, e.g. during Mission Control's close flight) can answer the capture
++		// request with a zero-sized frame. Allocating a buffer for QSize(0, N) is a protocol error (wl_shm_pool "Invalid
++		// stride, w, h, or offset", or an invalid dmabuf) that ends the Wayland connection and exits qs with 255. Drop it.
++		qCWarning(logScreencopy) << "Ignoring a zero-sized capture frame for" << this;
++		this->destroy(); // the frame was answered (markAnswered), so destroying it is safe
++		emit this->stopped();
++		return;
++	}
++
+ 	auto* backbuffer = this->mSwapchain.createBackbuffer(this->request);
+ 
+ 	if (!backbuffer || !backbuffer->buffer()) {
+@@ -128,6 +241,7 @@ void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_ready(
  }
  
  void HyprlandScreencopyContext::hyprland_toplevel_export_frame_v1_failed() {

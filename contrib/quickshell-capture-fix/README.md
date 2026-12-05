@@ -3,6 +3,19 @@
 Stops MacShell from being disconnected by Hyprland (`invalid object N`, qs exits with 255) when a window closes while
 its glass is streaming, for example a video behind an open popover.
 
+v4 (2026-12-05) adds a **non-positive buffer size guard**: a toplevel being unmapped (a window closing, e.g. during
+Mission Control's close flight) can answer a capture request with a degenerate frame size, 0 or a width that underflowed
+past 0 and wrapped to a huge uint32 (observed 4294967288x9 = (uint32)-8 x 9). Quickshell casts the request size to int
+for the `QSize`, so the wrapped width becomes negative and the `wl_shm_pool` or dmabuf is built with an invalid stride:
+protocol error `wl_shm_pool: error 1: Invalid stride, w, h, or offset`, qs exits with 255. Same root cause as above
+(capturing a window that is being torn down), one layer deeper.
+
+The stock `createBuffer()` guard only checks `width == 0` and runs before the dmabuf attempt, so it misses the wrap and
+the dmabuf-to-SHM fallback (the request is mutated during `createDmabuf`). The patch therefore rejects any dimension
+whose int cast is `<= 0` where the buffer is built: `ShmbufManager::createShmbuf()`, the inner
+`LinuxDmabufManager::createDmabuf()` and `hyprland_toplevel_export_frame_v1_buffer_done()`. QML-side guards alone cannot
+prevent it, the buffer is built inside Quickshell.
+
 Why: if a window unmaps just before a capture request arrives, Hyprland creates no frame; when the glass later stops
 capturing (the window closed, the popover closed, or the glass switched windows), Quickshell 0.3.2 sends `destroy` for
 that nonexistent frame and Hyprland drops the connection. `quickshell-capture-fix.patch` only sends `destroy` after the
