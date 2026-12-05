@@ -93,3 +93,26 @@ Neue Tests in `tests/test_genius_lyrics.py`: `GeniusParserPropertyTests`, `Geniu
 - Rot-Beleg a7e1fbd (500): Kopie mit `-ge 500` → `AssertionError: 500 != 501` und `True : delta 4.9999 must never be started`, `FAILED (failures=2)`.
 - Rot-Beleg 8cf3462 (ganze Sekunden): `whole-second would fail on deltas: [4.55, 4.9, 4.99, 4.999, 4.9999]` (phasenabhängig).
 - Grenzen: Modell bildet nur die Schwellen-Arithmetik ab, nicht die Watcher-/Fallback-Logik (die deckt die bestehende MATRIX in `LauncherTest` ab); kein echter qs-Start.
+
+## Phase 3 — Kommentare
+
+Durchsucht: `MacShell/*.qml|*.js`, `MacLock/*.qml`, `MacInstaller/*.qml`, `MacGreeter/*.qml` auf (a) reine Wiederholung des
+Codes, (b) echte Einschränkung, (c) externe/Spec-Kommentare. Skripte in der Kommandoliste unten.
+
+Gelöscht (reine Wiederholung; die Zuweisung darunter sagt dasselbe):
+- `MacShell/GlassSwitch.qml`, `MacInstaller/GlassSwitch.qml`, `MacShell/GlassSegmented.qml`,
+  `MacInstaller/GlassSegmented.qml`, `MacShell/GlassSlider.qml`: je `// glass` direkt über `property bool glass`.
+- `MacShell/MacBar.qml`: `// brightness` direkt über `property real brightness`.
+  (Die danebenstehenden Werte-Kommentare wie `// false: the knob stays…` bleiben — sie erklären Verhalten, nicht den Namen.)
+
+Umgewandelt (Kommentar → Check, dann gelöscht):
+- `MacLock/shell.qml:22` `// never hot-reload while holding the session lock: a half-edited config must not touch a live lock`
+  über `settings.watchFiles: false`. Neuer Check `test_maclock_does_not_hot_reload` in tests/test_repo_invariants.py.
+  Rot-Beleg: Kopie mit `settings.watchFiles: true` → `Regex didn't match ... must set settings.watchFiles: false`, FAILED. Grün auf HEAD.
+
+Behalten mit Grund (Auszug):
+- `MacLock/shell.qml:9-11` Prozessisolation, `MacGreeter/shell.qml:57-59` (greetd `sh -c`/kein `sh -lc`, externe Vorgabe),
+  `MacShell/MacBar.qml:3336` (Passwort nur über stdin/`--ask`, Sicherheitseigenschaft), alle Kopfblöcke mit Installations-/
+  IPC-Anleitungen (Nutzerdoku, keine Code-Wiederholung), `settings.watchFiles`-Nachbar in `shell.qml`-Kopf (Bedienhinweise).
+- `MacLock/genius-lyrics.py:48,152`, `MacLock/canvas_fetcher.py:90` (externe Genius-/Apple-Struktur, nicht prüfbar).
+- `install.sh:1582-1584` (Bereitschafts-Semantik; wird jetzt zusätzlich vom Modell geprüft) bleibt als Erklärung.

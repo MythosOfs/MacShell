@@ -2946,6 +2946,16 @@ class RepoInvariantsTest(unittest.TestCase):
             self.assertEqual(rr.returncode, 0, f"runtime counterprobe crashed: {rr.stderr[:400]}")
             self.assertIn("contrib/r8fixture/Shared.qml", rr.stdout)
 
+    def test_maclock_does_not_hot_reload(self):
+        """MacLock holds the session lock, so a half-edited config must never be reloaded under it.
+
+        This used to be a prose comment next to `settings.watchFiles: false`; the check makes the
+        constraint impossible to drop silently (Phase 3: a constraint comment becomes a test).
+        """
+        code = strip_qml_comments((ROOT / "MacLock" / "shell.qml").read_text(encoding="utf-8"))
+        self.assertRegex(code, r"\bsettings\.watchFiles:\s*false\b",
+                         "MacLock/shell.qml must set settings.watchFiles: false (no hot reload under the lock)")
+
     def test_greeter_launch_no_login_shell(self):
         greeter = strip_qml_comments((ROOT / "MacGreeter" / "shell.qml").read_text(encoding="utf-8"))
         fn_src = extract_js_function(greeter, "launchSession")

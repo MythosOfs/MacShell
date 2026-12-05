@@ -35,7 +35,6 @@ Item {
     property color dividerColor: dark ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0, 0, 0, 0.14)
     property color pillColor: dark ? "#636366" : "#FFFFFF"
     property color baseColor: dark ? "#2B2B2D" : "#FFFFFF"       // what lies under the control (the lens refracts it)
-    // glass
     property bool glass: false                // false: the marker stays a plain capsule
     property url shaderUrl: ""
     property real glassLiquid: 1.0

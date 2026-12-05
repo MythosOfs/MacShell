@@ -24,7 +24,6 @@ Item {
     property color knobColor: "#DCDDDA"      // soft light grey, like the reference (not pure white)
     property color baseColor: "#2B2B2D"      // what lies under the switch (the lens refracts it)
     property bool dark: true
-    // glass
     property bool glass: false               // false: the knob stays a plain white capsule
     property url shaderUrl: ""
     property real glassLiquid: 1.0

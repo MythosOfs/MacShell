@@ -3512,7 +3512,6 @@ Scope {
     Timer { id: settleTimer; interval: 900; onTriggered: { root.refreshWifi(); root.refreshBt(); } }
     Timer { interval: root.popCount > 0 ? 6000 : 20000; repeat: true; running: root.barEnabled && !root.gaming; triggeredOnStart: true; onTriggered: { root.refreshWifi(); root.refreshBt(); } }
 
-    // brightness
     property real brightness: 0.5
     property string brightMode: "bl"      // "bl" = laptop backlight (brightnessctl), "ddc" = external monitor (ddcutil), "none"
     property real brightPending: -1       // value waiting for the running write to finish (DDC writes are slow)
