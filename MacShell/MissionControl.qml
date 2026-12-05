@@ -48,6 +48,14 @@ Scope {
     // frame in flight is another way the shell gets disconnected; the Dock does the same with backdropDraining)
     property bool captureDrain: false
     Timer { id: drainT; interval: 400; onTriggered: root.captureDrain = false }
+    // when the drain began: the delegates may only be destroyed a capture grace (SafeCapture graceMs) after it
+    property real drainStartT: 0
+    function startDrain() {
+        captureDrain = true;
+        drainStartT = Date.now();
+        drainT.restart();
+        if (capLog) console.log("[mc] drain t=" + drainStartT);     // the E2E times its drain checks on this
+    }
     // an open during the drain is a fresh open (unload now), not a turn from the old geometry
     function endDrain() { drainT.stop(); captureDrain = false; }
     readonly property bool shown: open || progress > 0 || captureDrain
@@ -75,7 +83,7 @@ Scope {
         onTriggered: {
             var s = WM.springStep(root.progress, root.progressVel, root.target, Math.min(0.05, Math.max(0, frameTime)));
             root.progressVel = s.v;
-            if (!root.open && s.x <= 0 && !root.captureDrain) { root.captureDrain = true; drainT.restart(); }     // before progress 0 unloads
+            if (!root.open && s.x <= 0 && !root.captureDrain) root.startDrain();     // before progress 0 unloads
             root.progress = s.x;
         }
     }

@@ -102,6 +102,68 @@ closed() {
     sleep 0.02
   done
 }
+# waits for a log line (pattern, with its t=) after qs.log line $2, echoes the t= (epoch ms), empty after ~$3 ms
+mcwait() {
+  local m
+  for _ in $(seq $((($3 + 19) / 20))); do
+    m=$(tail -n +$(($2 + 1)) "$L/qs.log" | grep -o -m1 "$1")
+    [ -z "$m" ] || { echo "${m##*t=}"; return; }
+    sleep 0.02
+  done
+}
+
+# follow-ups of the animation review (REVIEW-r5): a settled close's drain must let clicks through (no macmc surface
+# while it runs, the delegates it drains stay alive), a reopen inside the drain's grace window must not cut the capture
+# grace short (the unload waits the rest of SafeCapture's grace out), and a close before the flight ever started drains
+# too (attached, pictureless captures get their grace instead of an instant unload)
+mc_followups() {
+  local n0 dt u l c ct ctt cp
+  # s9. during the 400 ms drain the overlay is invisible; a click then has to reach the desktop
+  step s9 open; mc open; sleep 1.5
+  n0=$(wc -l < "$L/qs.log")
+  step s9 close; mc close
+  dt=$(mcwait '\[mc\] drain t=[0-9]*' "$n0" 2000)
+  check "s9: a settled close ends in a drain" [ -n "$dt" ]
+  l=3
+  for _ in 1 2 3 4 5 6 7 8; do [ "$(layers)" = 0 ] && { l=0; break; }; sleep 0.02; done     # inside the drain window
+  u=$(tail -n +$((n0 + 1)) "$L/qs.log" | grep -c '\[mc\] unload')
+  c=$(mccaps)
+  check "s9: no macmc surface during the drain (a click reaches the desktop)" [ "$l" = 0 ]
+  check "s9: the drain really holds the delegates (captures alive, no unload yet)" test "$c" -gt 0 -a "$u" = 0
+  sleep 1.5
+  check "s9: overlays gone after the drain" [ "$(layers)" = 0 ]
+  check "s9: capture views gone after the drain ($(mccaps) left)" [ "$(mccaps)" = 0 ]
+  # s10. reopen right in the drain's grace window: the delegates' unload keeps the capture grace
+  step s10 open; mc open; sleep 1.5
+  n0=$(wc -l < "$L/qs.log")
+  step s10 close; mc close
+  dt=$(mcwait '\[mc\] drain t=[0-9]*' "$n0" 2000)
+  step s10 reopen; mc open
+  u=$(mcwait '\[mc\] unload #[0-9]* pending=[0-9-]* t=[0-9]*' "$n0" 2000)
+  [ -n "$dt" ] && [ -n "$u" ] && echo "s10: unload $((u - dt)) ms after the drain began (want >= 240)" >> "$L/result.txt"
+  check "s10: reopen in the early drain keeps the capture grace (unload >= 240 ms after the drain)" \
+        test -n "$dt" -a -n "$u" -a $((u - dt)) -ge 240
+  sleep 1.5
+  check "s10: reopened after the drain" [ "$(layers)" = 3 ]
+  step s10 end; mc close; sleep 1
+  # s11. close before armed (progress 0, a card capture attached without a picture yet): drains instead of unloading at once
+  step s11 open; mc open
+  n0=$(wc -l < "$L/qs.log")
+  for _ in $(seq 150); do tail -n +$((n0 + 1)) "$L/qs.log" | grep -q '\[capture mc .*\] attached' && break; sleep 0.01; done
+  step s11 close; mc close
+  ct=$(tail -n +$((n0 + 1)) "$L/qs.log" | grep -o '\[mc\] close #[0-9]* p=[0-9.]* pending=[0-9-]* t=[0-9]*' | head -1)
+  ctt=${ct##*t=}; cp=${ct#*p=}; cp=${cp%% *}
+  u=$(mcwait '\[mc\] unload #[0-9]* pending=[0-9-]* t=[0-9]*' "$n0" 2000)
+  [ -n "$ctt" ] && [ -n "$u" ] && echo "s11: close at p=${cp:--}, unload $((u - ctt)) ms later (want >= 300)" >> "$L/result.txt"
+  check "s11: a close before the flight (p=${cp:--}) drains: unload >= 300 ms after the close" \
+        test -n "$ctt" -a -n "$u" -a $((u - ctt)) -ge 300 -a "$(awk "BEGIN { print (${cp:-2} < 0.05) }")" = 1
+  sleep 1.5
+  check "s9-s11: overlays gone" [ "$(layers)" = 0 ]
+  check "s9-s11: qs alive" kill -0 $QS
+  check "s9-s11: capture views gone ($(mccaps) left)" [ "$(mccaps)" = 0 ]
+}
+
+[ "$MC_E2E_ONLY" = drain ] && { mc_followups; kill $(jobs -p) 2> /dev/null; sleep 1; exit "$fails"; }
 
 # Hyprland's window events with their time: a scene's change lands with its event, some ms after the step that asked for it
 python3 -B -u -c '
@@ -323,5 +385,6 @@ check "open/close storm before and right after the start: qs alive" kill -0 $QS
 check "qs alive" kill -0 $QS
 check "final close: overlays gone" [ "$(layers)" = 0 ]
 check "final close: capture views gone ($(mccaps) left)" [ "$(mccaps)" = 0 ]
+mc_followups
 kill $(jobs -p) 2> /dev/null; sleep 1
 [ "$fails" = 0 ]
