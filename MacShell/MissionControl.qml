@@ -37,8 +37,15 @@ Scope {
     property var closeTarget: null             // { addr, ws } the close lands on: those windows fly home, the rest fade
     property var goneAddrs: ({})               // windows closed from the overview fade out instead of flying home
     property var staleWs: ({})                 // workspace names whose windows changed while the cards fly frozen: those cards fade at once
-    readonly property bool shown: open || progress > 0
+    // Capture drain: once the close animation has reached its end (progress ~0, overlay closed), keep the overlay loaded a
+    // short moment longer with every card capture already quiet (tl -> null above), so each SafeCapture's grace releases its
+    // source before its delegate is destroyed. Destroying a card capture that still holds a source with a frame in flight is
+    // another way the shell gets disconnected. The Dock does the same with backdropDraining.
+    property bool captureDrain: false
+    readonly property bool shown: open || progress > 0 || captureDrain
     readonly property real target: open && armed ? 1 : 0
+    onOpenChanged: if (open) { captureDrain = false; drainT.stop(); }
+    Timer { id: drainT; interval: 400; onTriggered: root.captureDrain = false }
     onArmedChanged: if (armed && Quickshell.env("MACSHELL_CAPLOG") === "1") console.log("[mc] armed")     // the E2E syncs its mid-flight toggles on this
     FrameAnimation {
         running: root.shown && (root.progress !== root.target || root.progressVel !== 0)
@@ -46,6 +53,7 @@ Scope {
             var s = WM.springStep(root.progress, root.progressVel, root.target, Math.min(0.05, Math.max(0, frameTime)));
             root.progressVel = s.v;
             root.progress = s.x;
+            if (!root.open && root.progress <= 0.02 && !root.captureDrain) { root.captureDrain = true; drainT.restart(); }
         }
     }
     // start once every screen is ready, or 300 ms after the last new snapshot (a stuck one then joins mid-flight), at the latest after 1.5 s.
@@ -834,9 +842,16 @@ Scope {
                                 readonly property bool isSel: index === root.selectedIdx
                                 readonly property bool isBeingDragged: mcWin.draggingCard && mcWin.draggingCard.addr === modelData.addr
                                 readonly property string ico: root.iconFor(modelData.cls)
+                                // A window closing (reactive on closingWins, like the Dock's and Menu Bar's capture guards): its capture must go
+                                // quiet AT ONCE, before Hyprland answers a capture request for the vanishing toplevel with a never-created /
+                                // zero-sized frame. The Dock (MacDock.qml) and Menu Bar (MacBar.qml) captures already guard on this; the Mission
+                                // Control cards were the only capture owner that did not. (Defence in depth: the Quickshell capture fix is what
+                                // actually prevents the disconnect; this keeps MacShell from asking for the bad frame in the first place.)
+                                readonly property bool closing: !!root.hub && root.hub.closingWins[String(modelData.addr || "").replace(/^0x/i, "").trim().toLowerCase()] === true
                                 // Mission Control captures only while it is open, so it does not follow the Dock's "Live window capture" switch
                                 readonly property var tl: {
                                     if (!root.hub) return null;
+                                    if (wCard.closing || root.captureDrain) return null;     // quiet the capture the instant the window closes / the overlay drains
                                     var _t = root.hub.tlTick;
                                     return root.hub.tlFor(modelData.addr);
                                 }
@@ -910,10 +925,10 @@ Scope {
                                             // a snapshot arriving mid-flight blends over the placeholder
                                             opacity: wCard.pic ? 1 : 0
                                             Behavior on opacity { enabled: root.progress > 0; NumberAnimation { duration: 150 } }
-                                            want: wCard.late ? null : wCard.tl
-                                            wantLive: cardHover.hovered && !wCard.isBeingDragged && root.progress === 1
-                                            onHeldChanged: if (held !== null && !wantLive) capSnap.restart()
-                                            Timer { id: capSnap; interval: Math.min(300, 35 * wCard.index + 60); onTriggered: cardCap.snap() }
+                                            want: (wCard.late || wCard.closing) ? null : wCard.tl
+                                            wantLive: cardHover.hovered && !wCard.isBeingDragged && root.progress === 1 && !wCard.closing && !root.captureDrain
+                                            onHeldChanged: if (held !== null && !wantLive && !wCard.closing && !root.captureDrain) capSnap.restart()
+                                            Timer { id: capSnap; interval: Math.min(300, 35 * wCard.index + 60); onTriggered: if (!wCard.closing && !root.captureDrain) cardCap.snap() }
                                         }
                                     }
 
