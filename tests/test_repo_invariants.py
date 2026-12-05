@@ -553,13 +553,13 @@ public:
     QString src;
     std::map<QString, QString> idTypes;
     std::map<QString, QString> propDecls;
-    bool hasStackView = false;
+    // R12: file properties that can hold a StackView -> true if declared as StackView, false if an untyped/Item value
+    // without a literal initializer
+    std::map<QString, bool> stackViewProps;
     void throwRecursionDepthError() override {}
     void inspectObj(const QString &typeName, UiObjectInitializer *init) {
         QString shortTy = shortTypeName(typeName);
         QString rootTy = localRoots ? resolveType(*localRoots, shortTy) : shortTy;
-        if (shortTy == QLatin1String("StackView") || rootTy == QLatin1String("StackView"))
-            hasStackView = true;
         if (!init) return;
         for (auto *m = init->members; m; m = m->next) {
             if (auto *sb = cast<UiScriptBinding *>(m->member)) {
@@ -573,6 +573,17 @@ public:
             } else if (auto *pm = cast<UiPublicMember *>(m->member)) {
                 if (pm->type == UiPublicMember::Property && !pm->name.isEmpty()) {
                     propDecls[pm->name.toString()] = sliceSrc(src, pm);
+                    QString ty = pm->memberType ? shortTypeName(qualifiedName(pm->memberType)) : QString();
+                    QString tyRoot = localRoots ? resolveType(*localRoots, ty) : ty;
+                    auto *es = cast<ExpressionStatement *>(pm->statement);
+                    ExpressionNode *init0 = es ? unwrapExpr(es->expression) : nullptr;
+                    bool literalInit = init0 && (cast<ArrayPattern *>(init0) || cast<ObjectPattern *>(init0)
+                        || cast<StringLiteral *>(init0) || cast<NumericLiteral *>(init0) || cast<TemplateLiteral *>(init0));
+                    if (tyRoot == QLatin1String("StackView"))
+                        stackViewProps[pm->name.toString()] = true;
+                    else if ((ty == QLatin1String("var") || ty == QLatin1String("variant") || ty == QLatin1String("Item")
+                              || ty == QLatin1String("QtObject")) && !literalInit)
+                        stackViewProps[pm->name.toString()] = false;
                 }
             }
         }
@@ -606,12 +617,14 @@ public:
     std::set<QString> allLocalVars;
     std::set<Node *> topDeclNodes;
     std::map<QString, std::set<QString>> localVarInitRefs;
+    std::map<QString, std::vector<ExpressionNode *>> localVarSources;
     void throwRecursionDepthError() override {}
     bool visit(PatternElement *n) override {
         if (!n->bindingIdentifier.isEmpty()) {
             QString vn = n->bindingIdentifier.toString();
             allLocalVars.insert(vn);
             if (n->initializer) {
+                localVarSources[vn].push_back(n->initializer);
                 IdentCollector ic;
                 Node::accept(n->initializer, &ic);
                 for (const QString &r : ic.names) localVarInitRefs[vn].insert(r);
@@ -625,7 +638,7 @@ public:
         if (isAssignmentOp(n->op)) {
             DirectRebindIdentCollector ic;
             Node::accept(n->left, &ic);
-            for (const QString &nm : ic.names) disqualified.insert(nm);
+            for (const QString &nm : ic.names) { disqualified.insert(nm); localVarSources[nm].push_back(n->right); }
         }
         return true;
     }
@@ -633,7 +646,7 @@ public:
         if (n->lhs) {
             IdentCollector ic;
             Node::accept(n->lhs, &ic);
-            for (const QString &nm : ic.names) disqualified.insert(nm);
+            for (const QString &nm : ic.names) { disqualified.insert(nm); localVarSources[nm].push_back(n->expression); }
         }
         return true;
     }
@@ -665,6 +678,7 @@ struct ScopeFrame {
     std::set<QString> plainLocalMaps;
     std::set<QString> localVars;
     std::map<QString, std::set<QString>> localVarInitRefs;
+    std::map<QString, std::vector<ExpressionNode *>> localVarSources;  // initializers and rebinds (R12)
 };
 
 static ScopeFrame analyzeScopeFrame(
@@ -723,6 +737,7 @@ static ScopeFrame analyzeScopeFrame(
     }
     fr.localVars = std::move(disq.allLocalVars);
     fr.localVarInitRefs = std::move(disq.localVarInitRefs);
+    fr.localVarSources = std::move(disq.localVarSources);
     return fr;
 }
 
@@ -753,12 +768,14 @@ public:
     bool dumpAllowlist = false;
     std::map<QString, QString> idTypes;
     std::map<QString, QString> propDecls;
-    bool hasStackView = false;
+    std::map<QString, bool> stackViewProps;
 
     std::vector<QString> typeStack;
     std::vector<ScopeFrame> scopeStack;
     std::set<Node *> allowedQtIdentifiers;
     std::set<Node *> allowedStackViewIdentifiers;
+    std::set<Node *> allowedStackViewViewNodes;
+    std::set<QString> jsTopLevelVars;
     std::set<Node *> allowedObjectAssignFields;
     std::vector<QString> violations;
 
@@ -996,6 +1013,84 @@ public:
     }
 
     // Unified method-call enforcement used for BOTH `x.name(...)` AND `x["name"](...)` (R10 #1)!
+    static bool isStringMethod(const QString &m) {
+        static const std::set<QString> names = {
+            QStringLiteral("toString"), QStringLiteral("toLowerCase"), QStringLiteral("toUpperCase"), QStringLiteral("trim"),
+            QStringLiteral("replace"), QStringLiteral("replaceAll"), QStringLiteral("substring"), QStringLiteral("substr"),
+            QStringLiteral("padStart"), QStringLiteral("padEnd"), QStringLiteral("join"), QStringLiteral("arg")};
+        return names.count(m) > 0;
+    }
+
+    // `StackView.view` or `<x>.StackView.view` (attached property naming the enclosing StackView)
+    bool isAttachedStackViewView(ExpressionNode *e) const {
+        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(e));
+        if (!fm || fm->name != QLatin1String("view")) return false;
+        ExpressionNode *b = unwrapExpr(fm->base);
+        if (auto *bid = cast<IdentifierExpression *>(b))
+            return bid->name == QLatin1String("StackView") && !isShadowedLocalVar(QStringLiteral("StackView"));
+        if (auto *bfm = cast<FieldMemberExpression *>(b))
+            return bfm->name == QLatin1String("StackView");
+        return false;
+    }
+
+    static bool isNavMember(const QString &m) {
+        return m == QLatin1String("parent") || m == QLatin1String("children")
+            || m == QLatin1String("visibleChildren") || m == QLatin1String("contentChildren")
+            || m == QLatin1String("itemAt") || m == QLatin1String("childAt");
+    }
+
+    // R12: the StackView sink is bound to the receiver, not the file. A value can be a StackView if it is a StackView id
+    // (or, as receiver, any QML id called directly), the attached `StackView.view`, a file property that can hold a
+    // StackView, a chain through parent/children/itemAt, `this`, or a local var with such a source (init or rebind).
+    // As a receiver (`asRecv`), untyped `property var`/Item values and any other non-local root (unknown/context names
+    // like model, globals) count too; as a local's source only StackView-typed properties do.
+    // Parameters, plain local arrays/strings, other file properties and plain member chains off ids are no sinks.
+    bool mayBeStackView(ExpressionNode *expr, bool asRecv, int depth = 0) const {
+        ExpressionNode *e = unwrapExpr(expr);
+        if (!e || depth > 8) return false;
+        if (auto *ce = cast<ConditionalExpression *>(e))
+            return mayBeStackView(ce->ok, asRecv, depth + 1) || mayBeStackView(ce->ko, asRecv, depth + 1);
+        if (auto *be = cast<BinaryExpression *>(e); be && (be->op == QSOperator::And || be->op == QSOperator::Or || be->op == QSOperator::Coalesce))
+            return mayBeStackView(be->left, asRecv, depth + 1) || mayBeStackView(be->right, asRecv, depth + 1);
+        bool chained = false;
+        for (;;) {
+            if (isAttachedStackViewView(e)) return true;
+            if (auto *fm = cast<FieldMemberExpression *>(e)) {
+                if (isNavMember(fm->name.toString())) return true;
+                e = unwrapExpr(fm->base); chained = true; continue;
+            }
+            if (auto *am = cast<ArrayMemberExpression *>(e)) { e = unwrapExpr(am->base); chained = true; continue; }
+            if (auto *ce = cast<CallExpression *>(e)) {
+                ExpressionNode *callee = unwrapExpr(ce->base);
+                // a string value is never a StackView: String(x), x.toString(), x.replace(...), ...
+                if (auto *cid = cast<IdentifierExpression *>(callee); cid && cid->name == QLatin1String("String")) return false;
+                if (auto *cfm = cast<FieldMemberExpression *>(callee); cfm && isStringMethod(cfm->name.toString())) return false;
+                e = callee; chained = true; continue;
+            }
+            break;
+        }
+        if (cast<ThisExpression *>(e)) return true;
+        auto *id = cast<IdentifierExpression *>(e);
+        if (!id) return false;
+        const QString n = id->name.toString();
+        for (auto it = scopeStack.rbegin(); it != scopeStack.rend(); ++it) {
+            if (!it->localVars.count(n)) continue;
+            auto src = it->localVarSources.find(n);
+            if (src != it->localVarSources.end())
+                for (ExpressionNode *v : src->second)
+                    if (mayBeStackView(v, false, depth + 1)) return true;
+            return false;
+        }
+        if (jsTopLevelVars.count(n)) return false;
+        auto it = idTypes.find(n);
+        if (it != idTypes.end()) return it->second == QLatin1String("StackView") || (asRecv && !chained);
+        if (propDecls.count(n)) {
+            auto sp = stackViewProps.find(n);
+            return sp != stackViewProps.end() && (asRecv || sp->second);
+        }
+        return asRecv || n == QLatin1String("parent");
+    }
+
     void checkNamedMethodCall(CallExpression *node, ExpressionNode *recvExpr, Node *baseFieldNode, const QString &mname, const std::vector<ExpressionNode *> &args) {
         ExpressionNode *arg0 = args.empty() ? nullptr : args[0];
         auto *recvId = cast<IdentifierExpression *>(unwrapExpr(recvExpr));
@@ -1066,13 +1161,13 @@ public:
             bool isStackViewRecv = recvId && idTypes.count(recvId->name.toString())
                 && idTypes[recvId->name.toString()] == QLatin1String("StackView")
                 && !isShadowedLocalVar(recvId->name.toString());
-            bool isOtherQmlId = recvId && idTypes.count(recvId->name.toString())
-                && !isShadowedLocalVar(recvId->name.toString());
-            // No receiver exemption (R10 Info 9): StackView.parseElements skips invalid args and loads later ones,
-            // so in a StackView file every argument is checked by checkStackViewArg.
-            if (isStackViewRecv || isOtherQmlId || (hasStackView && !(recvId && isPlainLocalMap(recvId->name.toString())))) {
+            // R12: no file mode; every argument of a call on a StackView-capable receiver is checked (StackView.parseElements
+            // skips invalid args and loads later ones, R10 Info 9).
+            if (isStackViewRecv || mayBeStackView(recvExpr, true)) {
                 if (isStackViewRecv)
                     allowedStackViewIdentifiers.insert(recvId);
+                if (isAttachedStackViewView(recvExpr))
+                    allowedStackViewViewNodes.insert(unwrapExpr(recvExpr));
                 const QString ctx = QStringLiteral("StackView.") + mname + QStringLiteral("()");
                 if (!arg0)
                     addViolation(node, ctx + QStringLiteral(": missing item argument"));
@@ -1086,9 +1181,25 @@ public:
             if (mname == QLatin1String("pop") || mname == QLatin1String("clear"))
                 allowedStackViewIdentifiers.insert(recvId);
         }
+        if (isAttachedStackViewView(recvExpr) && (mname == QLatin1String("pop") || mname == QLatin1String("clear")))
+            allowedStackViewViewNodes.insert(unwrapExpr(recvExpr));
     }
 
     void throwRecursionDepthError() override {}
+
+    // R12: top-level `var`/`function` names of a .js file are file-local like QML properties
+    bool visit(Program *node) override {
+        struct TopLevelNames : Visitor {
+            std::set<QString> *out;
+            void throwRecursionDepthError() override {}
+            bool visit(PatternElement *n) override { if (!n->bindingIdentifier.isEmpty()) out->insert(n->bindingIdentifier.toString()); return true; }
+            bool visit(FunctionDeclaration *n) override { out->insert(n->name.toString()); return false; }
+            bool visit(FunctionExpression *) override { return false; }
+        } tl;
+        tl.out = &jsTopLevelVars;
+        Node::accept(node->statements, &tl);
+        return true;
+    }
 
     bool visit(FunctionDeclaration *node) override {
         scopeStack.push_back(analyzeScopeFrame(functionSig(node), src, node, node->body, node->formals, idTypes));
@@ -1277,6 +1388,19 @@ public:
             checkNamedMethodCall(node, fm->base, fm, fm->name.toString(), args);
             return true;
         }
+        // R12: unqualified `push(u)` / `replace(u)` inside a StackView object resolves to the StackView's own method
+        if (auto *bid = cast<IdentifierExpression *>(base)) {
+            const QString fn = bid->name.toString();
+            if ((fn == QLatin1String("push") || fn == QLatin1String("replace")) && !isShadowedLocalVar(fn)
+                && std::find(typeStack.begin(), typeStack.end(), QStringLiteral("StackView")) != typeStack.end()) {
+                const QString ctx = QStringLiteral("StackView.") + fn + QStringLiteral("()");
+                if (args.empty())
+                    addViolation(node, ctx + QStringLiteral(": missing item argument"));
+                for (ExpressionNode *x : args)
+                    checkStackViewArg(node, x, ctx);
+            }
+            return true;
+        }
         // R10 #1: ANY call with ArrayMemberExpression base `x[expr](...)`
         if (auto *am = cast<ArrayMemberExpression *>(base)) {
             if (auto *ksl = cast<StringLiteral *>(unwrapExpr(am->expression))) {
@@ -1294,8 +1418,20 @@ public:
         return true;
     }
 
+    static bool isStackViewSafeMember(const QString &m) {
+        return m == QLatin1String("depth") || m == QLatin1String("currentItem")
+            || m == QLatin1String("busy") || m == QLatin1String("empty")
+            || m == QLatin1String("anchors") || m == QLatin1String("visible")
+            || m == QLatin1String("width") || m == QLatin1String("height");
+    }
+
     bool visit(FieldMemberExpression *node) override {
         QString mname = node->name.toString();
+        if (isAttachedStackViewView(node->base) && isStackViewSafeMember(mname))
+            allowedStackViewViewNodes.insert(unwrapExpr(node->base));
+        // R12: `StackView.view` as a value (alias, argument, return) escapes the receiver-bound check
+        if (isAttachedStackViewView(node) && !allowedStackViewViewNodes.count(node))
+            addViolation(node, QStringLiteral("aliased/non-allowlisted use of StackView.view rejected (deny-by-default): ") + sliceSrc(src, node));
         if (auto *id = cast<IdentifierExpression *>(unwrapExpr(node->base))) {
             if (id->name == QLatin1String("Qt")) {
                 if (isQtSafeMember(mname)) {
@@ -1313,12 +1449,8 @@ public:
                     addViolation(node, QStringLiteral("Object.") + mname + QStringLiteral(" rejected (deny-by-default)"));
                 }
             } else if (idTypes.count(id->name.toString()) && idTypes[id->name.toString()] == QLatin1String("StackView")) {
-                if (mname == QLatin1String("depth") || mname == QLatin1String("currentItem")
-                    || mname == QLatin1String("busy") || mname == QLatin1String("empty")
-                    || mname == QLatin1String("anchors") || mname == QLatin1String("visible")
-                    || mname == QLatin1String("width") || mname == QLatin1String("height")) {
+                if (isStackViewSafeMember(mname))
                     allowedStackViewIdentifiers.insert(id);
-                }
             }
         }
         if (mname == QLatin1String("setSource") || mname == QLatin1String("incubateObject")) {
@@ -1518,7 +1650,7 @@ static int runAstMode(int argc, char **argv, bool dumpAllowlist) {
         auditor.dumpAllowlist = dumpAllowlist;
         auditor.idTypes = std::move(meta.idTypes);
         auditor.propDecls = std::move(meta.propDecls);
-        auditor.hasStackView = meta.hasStackView;
+        auditor.stackViewProps = std::move(meta.stackViewProps);
         Node::accept(parser.rootNode(), &auditor);
 
         for (const QString &v : auditor.violations) {
@@ -2514,6 +2646,12 @@ class RepoInvariantsTest(unittest.TestCase):
             "r11_probe_ternary_push.qml": "r11_probe_ternary_push.qml:7: StackView.push(): non-literal expression rejected (deny-by-default): r11u",
             "r11_probe_callback_rebind.qml": "r11_probe_callback_rebind.qml:9: StackView.push(): non-literal expression rejected (deny-by-default): r11u",
             "r11_probe_callback_shadow.qml": "r11_probe_callback_shadow.qml:8: StackView.push(): non-literal expression rejected (deny-by-default): r11u",
+            # R12: the sink is bound to the receiver; page files without their own StackView are checked too
+            "r12_probe_attached_view.qml": "r12_probe_attached_view.qml:12: StackView.push(): non-literal expression rejected (deny-by-default): page",
+            "r12_probe_typed_property.qml": "r12_probe_typed_property.qml:5: StackView.push(): non-literal expression rejected (deny-by-default): page",
+            "r12_probe_parent_push.qml": "r12_probe_parent_push.qml:4: StackView.push(): non-literal expression rejected (deny-by-default): page",
+            "r12_probe_unqualified_push.qml": "r12_probe_unqualified_push.qml:4: StackView.push(): non-literal expression rejected (deny-by-default): page",
+            "r12_probe_view_alias.qml": "r12_probe_view_alias.qml:4: aliased/non-allowlisted use of StackView.view rejected",
         }
         """Regression corpus of every R3-R10 counterexample fixture + positive-list proof on generated unknown forms."""
         self.assertTrue(FIXTURES_DIR.is_dir(), f"missing fixture corpus dir {FIXTURES_DIR}")
@@ -2564,6 +2702,7 @@ class RepoInvariantsTest(unittest.TestCase):
             "ctrl_local_relative.qml",
             "ctrl_qrc.qml",
             "r11_ctrl_stackview_nav.qml",  # normal StackView navigation (R11)
+            "r12_ctrl_local_receivers.qml",  # local arrays/strings next to a StackView are no sink (R12)
         ]
 
         generated_unknown_exprs = [
@@ -2743,6 +2882,27 @@ class RepoInvariantsTest(unittest.TestCase):
             self.assertEqual(r.returncode, 1, f"SettingsWindow twin with dynamic push was falsely GREEN! stdout={r.stdout}")
             self.assertEqual(r.stdout.count("VIOLATION\t"), 1, r.stdout)
             self.assertIn("StackView.push(): non-literal expression rejected (deny-by-default): u", r.stdout)
+            # 5c. R12 sweep: a StackView in every product QML file adds no violation, since local arrays and strings are no sink
+            sweep_repo = td / "Sweep"
+            swept = 0
+            for mod in ("MacShell", "MacLock"):
+                shutil.copytree(ROOT / mod, sweep_repo / mod)
+                for qml in sorted((sweep_repo / mod).rglob("*.qml")):
+                    q_src = qml.read_text(encoding="utf-8").rstrip()
+                    self.assertTrue(q_src.endswith("}"), qml)
+                    qml.write_text(q_src[:-1] + "    StackView { id: r12nav; visible: false }\n}\n", encoding="utf-8")
+                    swept += 1
+            self.assertGreaterEqual(swept, 74)
+            for mod, other in (("MacShell", "MacLock"), ("MacLock", "MacShell")):
+                files = sorted(str(f.resolve()) for f in (sweep_repo / mod).rglob("*") if f.suffix in (".qml", ".js"))
+                r = subprocess.run(
+                    [str(bin_path), "--ast", str((sweep_repo / mod).resolve()), other, str(sweep_repo.resolve()), str(sinks_tsv), str(real_tsv), *files],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                self.assertEqual(r.returncode, 0, f"R12 sweep ({mod}) is red! stdout={r.stdout}")
+                self.assertNotIn("VIOLATION\t", r.stdout)
             concat_ok = widgets_dir / "ctrl_pure_concat_local.qml"
             concat_ok.write_text('import QtQuick\nLoader { source: "../" + "Glass.qml" }\n', encoding="utf-8")
             r = subprocess.run(
