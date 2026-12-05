@@ -56,7 +56,22 @@ Scope {
         drainT.restart();
         if (capLog) console.log("[mc] drain t=" + drainStartT);     // the E2E times its drain checks on this
     }
-    // an open during the drain is a fresh open (unload now), not a turn from the old geometry
+    // an open during the drain is a fresh open (unload now), not a turn from the old geometry — except that unloading
+    // sooner than a capture grace (graceMs) after the drain began would destroy delegates whose sources SafeCapture has
+    // not released yet: a reopen inside that window waits the rest out first (the overlay is invisible either way), then
+    // opens fresh. A close cancels it.
+    property var reopenAfter: null
+    Timer { id: reopenT; onTriggered: { var f = root.reopenAfter; root.reopenAfter = null; if (f) f(); } }
+    function openWithDrainGrace(f) {
+        if (!captureDrain) return false;
+        var rem = 250 - (Date.now() - drainStartT);
+        if (rem <= 0) return false;
+        drainT.stop();
+        reopenAfter = f;
+        reopenT.interval = rem;
+        reopenT.restart();
+        return true;
+    }
     function endDrain() { drainT.stop(); captureDrain = false; }
     readonly property bool shown: open || progress > 0 || captureDrain
     readonly property real target: open && armed ? 1 : 0
@@ -197,6 +212,7 @@ Scope {
     }
 
     function openMission(screenName) {
+        if (openWithDrainGrace(function () { openMission(screenName); })) return;
         endDrain();
         if (!open && shown && mode === "mission") {     // SUPER+Up mid-close: reverse, keep what is on screen
             if (capLog) console.log("[mc] turn " + progress.toFixed(2) + " t=" + Date.now());     // the E2E checks how far it flew
@@ -218,6 +234,7 @@ Scope {
     }
 
     function openExpose(appIdOrClass, screenName) {
+        if (openWithDrainGrace(function () { openExpose(appIdOrClass, screenName); })) return;
         endDrain();
         if (wm && wm.desktopRevealed) wm.restoreDesktop();
         startOpen();
@@ -243,7 +260,15 @@ Scope {
     function close() {
         closeSeq++;
         if (capLog) console.log("[mc] close #" + closeSeq + " p=" + progress.toFixed(3) + " pending=" + pendingCaps + " t=" + Date.now());     // before open=false unloads
-        if (shown) staleWs = Object.assign({}, staleWs, WM.mcStaleSince(dirtyWs, geoSeq));     // events the last read began before: unverified
+        reopenT.stop();
+        reopenAfter = null;
+        if (shown) {
+            staleWs = Object.assign({}, staleWs, WM.mcStaleSince(dirtyWs, geoSeq));     // events the last read began before: unverified
+            // a close before the flight ever started (progress 0, spring at rest — armed or not) would unload at once and
+            // destroy delegates with attached, pictureless captures; no FrameAnimation iteration will begin the drain, so
+            // it begins here
+            if (!captureDrain && progress <= 0 && progressVel === 0) startDrain();
+        }
         open = false;
         extraSpaces = [];
         if (shown) refreshNow();     // the flight home starts from what the windows are now (a resize sends no event)
@@ -402,6 +427,10 @@ Scope {
                 id: mcWin
                 required property var modelData
                 screen: modelData
+                // during the drain the surface is unmapped, not just drawn see-through: an invisible layer surface still
+                // covers its output's input region, so every click in the 400 ms after a close would land on it and go
+                // nowhere. Unmapping hands the clicks back to the desktop at once; the delegates it drains stay loaded.
+                visible: !root.captureDrain
                 anchors { top: true; bottom: true; left: true; right: true }
                 exclusionMode: ExclusionMode.Ignore
                 color: "transparent"

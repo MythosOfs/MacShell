@@ -2327,7 +2327,7 @@
     "file": "MacShell/MissionControl.qml",
     "object_type": "Scope",
     "enclosing_scope": "fn:close()",
-    "scope_sha256": "9df957812c76a17ceda78f68e0136aec7d7fd3c4019f1b6004fe0999a439547c",
+    "scope_sha256": "8ca41d70e1bbbb0f25e8a99eb49f4ad712b534528759c217df35ee4761e77d0e",
     "target_type": "Object",
     "kind": "OBJECT_ASSIGN",
     "property": "Object.assign",
