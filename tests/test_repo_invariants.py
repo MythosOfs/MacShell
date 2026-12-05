@@ -24,8 +24,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 233
-EXPECTED_ALLOWLIST_SHA256 = "f1450982d73573b1a08265e049de9539201961860d10a18935cf3cd28e849afd"
+EXPECTED_ALLOWLIST_COUNT = 223
+EXPECTED_ALLOWLIST_SHA256 = "8ef05307db1b930409b969d52a1fe18fe13c5a4f6a505d33cfbd9ddee36370ed"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -429,6 +429,11 @@ static bool isPlainMapOrArrayInit(ExpressionNode *init) {
         return !ap->elements;
     if (auto *ce = cast<CallExpression *>(init)) {
         if (auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base))) {
+            // R11: copies like `xs.filter(f)` / `(xs || []).slice()` count as fresh arrays. Threat model is agent
+            // mistakes, not deliberate bypass: a receiver whose own filter/slice returns a StackView is a known hole.
+            if (fm->name == QLatin1String("filter") || fm->name == QLatin1String("slice")
+                || fm->name == QLatin1String("map") || fm->name == QLatin1String("concat"))
+                return true;
             if (auto *id = cast<IdentifierExpression *>(unwrapExpr(fm->base))) {
                 if (id->name == QLatin1String("Object") && fm->name == QLatin1String("assign") && ce->arguments) {
                     auto *a0 = cast<ObjectPattern *>(unwrapExpr(ce->arguments->expression));
@@ -769,9 +774,14 @@ public:
         return scopeStack.empty() ? QStringLiteral("top") : scopeStack.back().scopeSha256;
     }
 
+    // Resolved in the nearest frame that declares the name, so a callback (`forEach(x => out.push(x))`) sees the
+    // outer plain local; RebindDisqualifier walks nested functions, so any rebinding or shadowing there disqualifies.
     bool isPlainLocalMap(const QString &varName) const {
-        if (scopeStack.empty()) return false;
-        return scopeStack.back().plainLocalMaps.count(varName) > 0;
+        for (auto it = scopeStack.rbegin(); it != scopeStack.rend(); ++it) {
+            if (it->localVars.count(varName) > 0)
+                return it->plainLocalMaps.count(varName) > 0;
+        }
+        return false;
     }
 
     bool isShadowedLocalVar(const QString &varName) const {
@@ -962,6 +972,29 @@ public:
             checkPureLiteralSink(valNode, valExpr, typeName + QStringLiteral(" on ") + onProp, last == QLatin1String("initialItem"));
     }
 
+    // One StackView.push/replace argument (R11 #2): regex/function/number/bool/null are neither URL, Component nor Item
+    // for StackView.parseElements; a ternary is allowed when both branches are; strings stay literal-checked.
+    void checkStackViewArg(Node *n, ExpressionNode *a, const QString &ctx) {
+        ExpressionNode *u = unwrapExpr(a);
+        if (cast<ObjectPattern *>(u)) {
+            inspectObjectLiteralProps(a, ctx);
+            return;
+        }
+        if (cast<RegExpLiteral *>(u) || cast<FunctionExpression *>(u) || cast<NumericLiteral *>(u)
+            || cast<TrueLiteral *>(u) || cast<FalseLiteral *>(u) || cast<NullExpression *>(u))
+            return;
+        if (auto *ce = cast<ConditionalExpression *>(u)) {
+            checkStackViewArg(n, ce->ok, ctx);
+            checkStackViewArg(n, ce->ko, ctx);
+            return;
+        }
+        auto *fm = cast<FieldMemberExpression *>(u);
+        auto *fmBase = fm ? cast<IdentifierExpression *>(fm->base) : nullptr;
+        if (fmBase && fmBase->name == QLatin1String("StackView") && !isShadowedLocalVar(QStringLiteral("StackView")))
+            return;
+        checkPureLiteralSink(n, a, ctx, true);
+    }
+
     // Unified method-call enforcement used for BOTH `x.name(...)` AND `x["name"](...)` (R10 #1)!
     void checkNamedMethodCall(CallExpression *node, ExpressionNode *recvExpr, Node *baseFieldNode, const QString &mname, const std::vector<ExpressionNode *> &args) {
         ExpressionNode *arg0 = args.empty() ? nullptr : args[0];
@@ -1035,26 +1068,16 @@ public:
                 && !isShadowedLocalVar(recvId->name.toString());
             bool isOtherQmlId = recvId && idTypes.count(recvId->name.toString())
                 && !isShadowedLocalVar(recvId->name.toString());
-            // No regex/receiver exemption (R10 Info 9): StackView.parseElements skips invalid args and loads later ones,
-            // so in a StackView file every argument is a sink: literal URL/local Component id, object literal or StackView.<op>.
+            // No receiver exemption (R10 Info 9): StackView.parseElements skips invalid args and loads later ones,
+            // so in a StackView file every argument is checked by checkStackViewArg.
             if (isStackViewRecv || isOtherQmlId || (hasStackView && !(recvId && isPlainLocalMap(recvId->name.toString())))) {
                 if (isStackViewRecv)
                     allowedStackViewIdentifiers.insert(recvId);
                 const QString ctx = QStringLiteral("StackView.") + mname + QStringLiteral("()");
                 if (!arg0)
                     addViolation(node, ctx + QStringLiteral(": missing item argument"));
-                for (ExpressionNode *a : args) {
-                    ExpressionNode *u = unwrapExpr(a);
-                    if (cast<ObjectPattern *>(u)) {
-                        inspectObjectLiteralProps(a, ctx);
-                        continue;
-                    }
-                    auto *fm = cast<FieldMemberExpression *>(u);
-                    auto *fmBase = fm ? cast<IdentifierExpression *>(fm->base) : nullptr;
-                    if (fmBase && fmBase->name == QLatin1String("StackView") && !isShadowedLocalVar(QStringLiteral("StackView")))
-                        continue;
-                    checkPureLiteralSink(node, a, ctx, true);
-                }
+                for (ExpressionNode *a : args)
+                    checkStackViewArg(node, a, ctx);
             }
             return;
         }
@@ -1095,6 +1118,9 @@ public:
     }
 
     bool visit(UiPublicMember *node) override {
+        // R11 #3: `property var x: { var out = []; ... }` gets the same plain-local scope frame as a script binding
+        if (auto *blk = cast<Block *>(node->statement))
+            scopeStack.push_back(analyzeScopeFrame(QStringLiteral("bind:") + node->name.toString(), src, node, blk->statements, nullptr, idTypes));
         if (node->type == UiPublicMember::Property && node->memberType
             && qualifiedName(node->memberType) == QLatin1String("alias")) {
             QString target = sliceSrc(src, node->statement);
@@ -1106,6 +1132,9 @@ public:
             }
         }
         return true;
+    }
+    void endVisit(UiPublicMember *node) override {
+        if (cast<Block *>(node->statement) && !scopeStack.empty()) scopeStack.pop_back();
     }
 
     bool visit(UiObjectDefinition *node) override {
@@ -1136,6 +1165,13 @@ public:
         StatementList *topStmts = nullptr;
         if (auto *blk = cast<Block *>(node->statement)) topStmts = blk->statements;
         scopeStack.push_back(analyzeScopeFrame(QStringLiteral("bind:") + prop, src, node, topStmts, nullptr, idTypes));
+        if (prop == QLatin1String("id")) {
+            // R11 #1: the `id:` declaration itself is not a use of the StackView
+            if (auto *es = cast<ExpressionStatement *>(node->statement))
+                if (auto *idExpr = cast<IdentifierExpression *>(unwrapExpr(es->expression)))
+                    allowedStackViewIdentifiers.insert(idExpr);
+            return true;
+        }
 
         QString last = prop.contains(QLatin1Char('.')) ? prop.section(QLatin1Char('.'), -1) : prop;
         if (!isUrlSinkProp(prop) && !isUrlSinkProp(last)) return true;
@@ -2467,12 +2503,17 @@ class RepoInvariantsTest(unittest.TestCase):
             "r10_probe_a2_literal_bracket_call.qml": "setSource() rejected",
             "r10_probe_b_block_shadow.qml": "computed member assignment rejected",
             "r10_probe_c_for_of_rebind.qml": "computed member assignment rejected",
-            "r10_probe_d_wrapper/UseR10Stack.qml": "StackView id 'r10st'",
-            "r10_probe_d2_inline_component.qml": "StackView id 'r10ist'",
-            "r10_probe_d3_qmldir_alias/UseAliasStack.qml": "StackView id 'r10as'",
+            # line of the alias, not the `id:` declaration (R11 Info 2)
+            "r10_probe_d_wrapper/UseR10Stack.qml": "UseR10Stack.qml:4: aliased/non-allowlisted use of StackView id 'r10st'",
+            "r10_probe_d2_inline_component.qml": "r10_probe_d2_inline_component.qml:6: aliased/non-allowlisted use of StackView id 'r10ist'",
+            "r10_probe_d3_qmldir_alias/UseAliasStack.qml": "UseAliasStack.qml:4: aliased/non-allowlisted use of StackView id 'r10as'",
             "r10_probe_d4_multiarg_push.qml": "StackView.push(): non-literal expression rejected",
             "r10_probe_d5_regex_replace.qml": "StackView.replace(): non-literal expression rejected",
             "r10_p3_textdocument_source.qml": "textDocument.source",
+            # R11 loosening (ternary args, plain locals in property blocks/callbacks) keeps these red
+            "r11_probe_ternary_push.qml": "r11_probe_ternary_push.qml:7: StackView.push(): non-literal expression rejected (deny-by-default): r11u",
+            "r11_probe_callback_rebind.qml": "r11_probe_callback_rebind.qml:9: StackView.push(): non-literal expression rejected (deny-by-default): r11u",
+            "r11_probe_callback_shadow.qml": "r11_probe_callback_shadow.qml:8: StackView.push(): non-literal expression rejected (deny-by-default): r11u",
         }
         """Regression corpus of every R3-R10 counterexample fixture + positive-list proof on generated unknown forms."""
         self.assertTrue(FIXTURES_DIR.is_dir(), f"missing fixture corpus dir {FIXTURES_DIR}")
@@ -2516,12 +2557,13 @@ class RepoInvariantsTest(unittest.TestCase):
             "r9_p2_create_object_props.qml",
             "r9_p3_stackview_push.qml",
             "r9_p4_comp_assign_reuse.qml",
-            # All R10 counterexamples (Probes A-D, their variants, P3 nested sink)
+            # All R10 counterexamples (Probes A-D, their variants, P3 nested sink) and R11 probes
             *R10_EXPECTED,
         ]
         positive_controls = [
             "ctrl_local_relative.qml",
             "ctrl_qrc.qml",
+            "r11_ctrl_stackview_nav.qml",  # normal StackView navigation (R11)
         ]
 
         generated_unknown_exprs = [
@@ -2676,6 +2718,31 @@ class RepoInvariantsTest(unittest.TestCase):
                     timeout=30,
                 )
                 self.assertEqual(r.returncode, 0, f"positive control {rel} failed! stdout={r.stdout}")
+            # 5b. Real SettingsWindow.qml plus a StackView stays GREEN against the real allowlist (R11)
+            sw_repo = td / "SwCtl"
+            shutil.copytree(ROOT / "MacShell", sw_repo / "MacShell")
+            sw = sw_repo / "MacShell" / "SettingsWindow.qml"
+            sw_src = sw.read_text(encoding="utf-8").rstrip()
+            self.assertTrue(sw_src.endswith("}"))
+            sw.write_text(sw_src[:-1] + "    StackView { id: paneStack; visible: false }\n}\n", encoding="utf-8")
+            r = subprocess.run(
+                [str(bin_path), "--ast", str((sw_repo / "MacShell").resolve()), "MacLock", str(sw_repo.resolve()), str(sinks_tsv), str(real_tsv), str(sw.resolve())],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(r.returncode, 0, f"SettingsWindow + StackView control failed! stdout={r.stdout}")
+            # twin: the same file with one dynamic push must be red, so the control really runs the StackView rules
+            sw.write_text(sw_src[:-1] + "    StackView { id: paneStack; visible: false }\n    function r11leak(u) { paneStack.push(u); }\n}\n", encoding="utf-8")
+            r = subprocess.run(
+                [str(bin_path), "--ast", str((sw_repo / "MacShell").resolve()), "MacLock", str(sw_repo.resolve()), str(sinks_tsv), str(real_tsv), str(sw.resolve())],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(r.returncode, 1, f"SettingsWindow twin with dynamic push was falsely GREEN! stdout={r.stdout}")
+            self.assertEqual(r.stdout.count("VIOLATION\t"), 1, r.stdout)
+            self.assertIn("StackView.push(): non-literal expression rejected (deny-by-default): u", r.stdout)
             concat_ok = widgets_dir / "ctrl_pure_concat_local.qml"
             concat_ok.write_text('import QtQuick\nLoader { source: "../" + "Glass.qml" }\n', encoding="utf-8")
             r = subprocess.run(
