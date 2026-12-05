@@ -2887,12 +2887,16 @@ class RepoInvariantsTest(unittest.TestCase):
             swept = 0
             for mod in ("MacShell", "MacLock"):
                 shutil.copytree(ROOT / mod, sweep_repo / mod)
+                if mod == "MacShell":  # R13: one-line root object and a comment after the last `}` must not break the sweep
+                    for rel in ("r13_sweep_one_line.qml", "r13_sweep_trailing_comment.qml"):
+                        shutil.copy2(FIXTURES_DIR / rel, sweep_repo / mod / rel)
                 for qml in sorted((sweep_repo / mod).rglob("*.qml")):
-                    q_src = qml.read_text(encoding="utf-8").rstrip()
-                    self.assertTrue(q_src.endswith("}"), qml)
-                    qml.write_text(q_src[:-1] + "    StackView { id: r12nav; visible: false }\n}\n", encoding="utf-8")
+                    q_src = qml.read_text(encoding="utf-8")
+                    end = q_src.rfind("}")
+                    self.assertGreater(end, 0, qml)
+                    qml.write_text(q_src[:end] + "\n    StackView { id: r12nav; visible: false }\n" + q_src[end:], encoding="utf-8")
                     swept += 1
-            self.assertGreaterEqual(swept, 74)
+            self.assertGreaterEqual(swept, 76)
             for mod, other in (("MacShell", "MacLock"), ("MacLock", "MacShell")):
                 files = sorted(str(f.resolve()) for f in (sweep_repo / mod).rglob("*") if f.suffix in (".qml", ".js"))
                 r = subprocess.run(
