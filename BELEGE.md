@@ -8,12 +8,12 @@ Befehlsprotokoll steht am Ende.
 
 | # | Ansatz | Status | Beleg / Grund |
 |---|--------|--------|---------------|
-| H1 | Veralteter Config-Name in Anleitungen/Befehlen (`qs -c macbar`, `~/.config/quickshell/macbar/`), obwohl die Config `MacShell` heißt. Fix-Commit 926af85 übersetzte die Hilfetexte, ließ aber Kopfkommentare stehen. | offen → gemessen | siehe unten, Klasse K1 |
-| H2 | i18n-Drift: es/ru-Schlüsselmengen divergieren, doppelte JSON-Schlüssel, und der übersetzte Versionsschlüssel `"Version X.Y.Z …"` bleibt beim Release-Bump stehen. Fix-Commits c8f6287 (Duplikate/Schlüssel), 9c742a9 (Version 0.4.3→0.5.3, Sync). | offen → gemessen | Klasse K2 |
-| H3 | Bash-only `read -p` in generierten `sh -c`-Befehlen. e6ce4a1 reparierte MacBar + MacDock und testete sie; `MacInstaller/shell.qml` blieb stehen und ist ungetestet. | offen → gemessen | Klasse K3 |
-| H4 | Predictable `/tmp` für Zustands-/Cache-Dateien (brightness.sh, tone.sh, MacBar-Recorder, setwall, wallpause). 2c98962 reparierte das Ausführungs-Problem (sourcing) in greeter/gaming, aber nicht diese. | verworfen (nicht ausreichend getestet) | nur 1 belegte Fix-Runde mit Ausführungsrisiko; übrige sind Datenfiles ohne Quelle für eine zweite Messung. Prüfe unten: 2 Varianten gemessen, keine zweite Ausführungsklasse im Log → bleibt „nicht ausreichend getestet“ |
-| H5 | Property-Tests für eingabeabhängige Fix-Bugs: Genius-Parser/Cache-Key, `parseWifiStatus`/splitNm, `normalizeModeEntry`, CaptureGate-Sturm. | offen → gemessen (Genius), offen (Rest) | Phase 2 |
-| H6 | Kommentare, die Code wiederholen vs. echte Einschränkung. | offen → gemessen | Phase 3 |
+| H1 | Veralteter Config-Name in Anleitungen/Befehlen (`qs -c macbar`, `~/.config/quickshell/macbar/`), obwohl die Config `MacShell` heißt. Fix-Commit 926af85 übersetzte die Hilfetexte, ließ aber Kopfkommentare stehen. | gemessen | siehe unten, Klasse K1 |
+| H2 | i18n-Drift: es/ru-Schlüsselmengen divergieren, doppelte JSON-Schlüssel, und der übersetzte Versionsschlüssel `"Version X.Y.Z …"` bleibt beim Release-Bump stehen. Fix-Commits c8f6287 (Duplikate/Schlüssel), 9c742a9 (Version 0.4.3→0.5.3, Sync). | gemessen | Klasse K2 |
+| H3 | Bash-only `read -p` in generierten `sh -c`-Befehlen. e6ce4a1 reparierte MacBar + MacDock und testete sie; `MacInstaller/shell.qml` blieb stehen und ist ungetestet. | gemessen | Klasse K3 |
+| H4 | Predictable `/tmp` für Zustands-/Cache-Dateien (brightness.sh, tone.sh, MacBar-Recorder, setwall, wallpause). 2c98962 reparierte das Ausführungs-Problem (sourcing) in greeter/gaming, aber nicht diese. | offen — nicht ausreichend getestet | Nur eine Fix-Runde (2c98962) mit Ausführungsrisiko belegt; die übrigen Fundstellen sind Datenfiles. Keine zweite unabhängige Fehlerklasse im Log gemessen, daher nicht als Check umgesetzt. |
+| H5 | Property-Tests für eingabeabhängige Fix-Bugs: Genius-Parser/Cache-Key, `parseWifiStatus`/splitNm, `normalizeModeEntry`, CaptureGate-Sturm. | gemessen | Phase 2: Genius + normalizeModeEntry + CaptureGate als Property (rot auf alt), splitNm-Roundtrip gemessen |
+| H6 | Kommentare, die Code wiederholen vs. echte Einschränkung. | gemessen | Phase 3 |
 
 ## Klasse K1 — Veralteter Config-Name in Anleitungen
 
@@ -116,3 +116,28 @@ Behalten mit Grund (Auszug):
   IPC-Anleitungen (Nutzerdoku, keine Code-Wiederholung), `settings.watchFiles`-Nachbar in `shell.qml`-Kopf (Bedienhinweise).
 - `MacLock/genius-lyrics.py:48,152`, `MacLock/canvas_fetcher.py:90` (externe Genius-/Apple-Struktur, nicht prüfbar).
 - `install.sh:1582-1584` (Bereitschafts-Semantik; wird jetzt zusätzlich vom Modell geprüft) bleibt als Erklärung.
+
+## Befehlsprotokoll (in Reihenfolge)
+
+1. `git log --stat`, `git log --oneline`, `git show --stat <commits>` — Commit-/Fix-Historie.
+2. Reviews gelesen: `~/agent-doc-ablation/macshell/review-r*.md`, `scripts/check.sh`,
+   `tests/test_repo_invariants.py`.
+3. `grep` über `qs -c mac(bar|dock)`, `quickshell/mac(bar|dock)`, i18n-Versionen, `read -p`,
+   `XDG_RUNTIME_DIR:-/tmp` → Klassenbildung (K1–K3, H4).
+4. `bash scripts/check.sh` (Baseline) → `Ran 56 tests … ALL CHECKS PASSED EXIT=0`.
+5. Fixes K1 (MacBar/MacDock/shell), K3 (MacInstaller), K2 (ru-Schlüssel) + `sync-shared.sh --apply`.
+6. Neue Checks in tests/test_repo_invariants.py; gezielt:
+   `python3 -B -m unittest tests.test_repo_invariants.RepoInvariantsTest.test_no_stale_config_name_in_shipped_sources test_...test_i18n_key_parity_and_version_labels test_...test_no_bash_read_p_in_sh_commands` → OK.
+7. Rot-Belege: `git worktree add --detach .artifacts/redk1b HEAD`, Check kopieren, K1/K3/K2
+   gegen alte Dateien → je FAILED (Ausgaben in den Klassenabschnitten zitiert).
+8. Phase-2-Property-Tests: `MacLock` alt via `git show 7ea5d6e^:…`, Parser 500/500 rot,
+   Cache-Key-Kollision; `node tests/test_capture_safety.mjs`, `node tests/test_dock_settings.mjs`;
+   Modell `python3 -B -m unittest tests.test_quickshell_capture_fix.LauncherReadinessModelTest`
+   (grün) und Kopie mit `-ge 500` (rot).
+9. Phase-3-Suche (Python-Skripte) für Wiederholungs-Kommentare; `// glass`/`// brightness`
+   entfernt; `test_maclock_does_not_hot_reload` ergänzt, rot bei `watchFiles: true`.
+10. `find … -name __pycache__ … -exec rm -rf` (der eigene Import legte `MacLock/__pycache__` an —
+    vom `test_no_bytecode_or_archives` korrekt als rot gemeldet).
+11. Volle Suite nach Phase 2 und 3: `flock … systemd-run … bash scripts/check.sh` → 65/66 Tests,
+    `ALL CHECKS PASSED EXIT=0`.
+12. Drei Commits (751f947, e58bfe4, f31b0da). Kein Push, kein Merge.
