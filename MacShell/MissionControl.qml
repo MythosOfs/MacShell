@@ -43,7 +43,14 @@ Scope {
     property int geoSeq: 0
     property var dirtyWs: ({})
     property var geoQ: []                      // event number at the start of each running read, in order
-    readonly property bool shown: open || progress > 0
+    // Capture drain: when the close flight reaches 0 the overlay stays loaded 400 ms more, see-through and with every card capture quiet
+    // (tl -> null), so each SafeCapture's grace releases its source before its delegate is destroyed (a card capture destroyed with a
+    // frame in flight is another way the shell gets disconnected; the Dock does the same with backdropDraining)
+    property bool captureDrain: false
+    Timer { id: drainT; interval: 400; onTriggered: root.captureDrain = false }
+    // an open during the drain is a fresh open (unload now), not a turn from the old geometry
+    function endDrain() { drainT.stop(); captureDrain = false; }
+    readonly property bool shown: open || progress > 0 || captureDrain
     readonly property real target: open && armed ? 1 : 0
     // MACSHELL_CAPLOG=1: "[mc] ..." lines the E2E reads (t = epoch ms)
     readonly property bool capLog: Quickshell.env("MACSHELL_CAPLOG") === "1"
@@ -68,6 +75,7 @@ Scope {
         onTriggered: {
             var s = WM.springStep(root.progress, root.progressVel, root.target, Math.min(0.05, Math.max(0, frameTime)));
             root.progressVel = s.v;
+            if (!root.open && s.x <= 0 && !root.captureDrain) { root.captureDrain = true; drainT.restart(); }     // before progress 0 unloads
             root.progress = s.x;
         }
     }
@@ -181,6 +189,7 @@ Scope {
     }
 
     function openMission(screenName) {
+        endDrain();
         if (!open && shown && mode === "mission") {     // SUPER+Up mid-close: reverse, keep what is on screen
             if (capLog) console.log("[mc] turn " + progress.toFixed(2) + " t=" + Date.now());     // the E2E checks how far it flew
             startOpen(); open = true; return;
@@ -201,6 +210,7 @@ Scope {
     }
 
     function openExpose(appIdOrClass, screenName) {
+        endDrain();
         if (wm && wm.desktopRevealed) wm.restoreDesktop();
         startOpen();
         refreshNow();
@@ -564,7 +574,7 @@ Scope {
                     focus: true
                     // until armed the overlay is see-through: the real desktop stays on screen. A screen whose snapshots
                     // missed the arm deadline crossfades instead: covering its windows with empty cards would flash
-                    opacity: !root.armed ? 0 : root.readyScreens[mcWin.modelData.name] ? 1 : root.progress
+                    opacity: !root.armed || root.captureDrain ? 0 : root.readyScreens[mcWin.modelData.name] ? 1 : root.progress
 
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true; return; }
@@ -884,9 +894,16 @@ Scope {
                                 readonly property bool isSel: index === root.selectedIdx
                                 readonly property bool isBeingDragged: mcWin.draggingCard && mcWin.draggingCard.addr === modelData.addr
                                 readonly property string ico: root.iconFor(modelData.cls)
+                                // A window closing (reactive on closingWins, like the Dock's and Menu Bar's capture guards): its capture must go
+                                // quiet AT ONCE, before Hyprland answers a capture request for the vanishing toplevel with a never-created /
+                                // zero-sized frame. The Dock (MacDock.qml) and Menu Bar (MacBar.qml) captures already guard on this; the Mission
+                                // Control cards were the only capture owner that did not. (Defence in depth: the Quickshell capture fix is what
+                                // actually prevents the disconnect; this keeps MacShell from asking for the bad frame in the first place.)
+                                readonly property bool closing: !!root.hub && root.hub.closingWins[String(modelData.addr || "").replace(/^0x/i, "").trim().toLowerCase()] === true
                                 // Mission Control captures only while it is open, so it does not follow the Dock's "Live window capture" switch
                                 readonly property var tl: {
                                     if (!root.hub) return null;
+                                    if (wCard.closing || root.captureDrain) return null;     // quiet the capture the instant the window closes / the overlay drains
                                     var _t = root.hub.tlTick;
                                     return root.hub.tlFor(modelData.addr);
                                 }
@@ -968,10 +985,10 @@ Scope {
                                             // a snapshot arriving mid-flight blends over the placeholder
                                             opacity: wCard.pic ? 1 : 0
                                             Behavior on opacity { enabled: root.progress > 0; NumberAnimation { duration: 150 } }
-                                            want: wCard.late ? null : wCard.tl
-                                            wantLive: cardHover.hovered && !wCard.isBeingDragged && root.progress === 1
-                                            onHeldChanged: if (held !== null && !wantLive) capSnap.restart()
-                                            Timer { id: capSnap; interval: Math.min(300, 35 * wCard.index + 60); onTriggered: cardCap.snap() }
+                                            want: (wCard.late || wCard.closing) ? null : wCard.tl
+                                            wantLive: cardHover.hovered && !wCard.isBeingDragged && root.progress === 1 && !wCard.closing && !root.captureDrain
+                                            onHeldChanged: if (held !== null && !wantLive && !wCard.closing && !root.captureDrain) capSnap.restart()
+                                            Timer { id: capSnap; interval: Math.min(300, 35 * wCard.index + 60); onTriggered: if (!wCard.closing && !root.captureDrain) cardCap.snap() }
                                         }
                                     }
 
