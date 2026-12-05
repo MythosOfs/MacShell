@@ -2298,8 +2298,8 @@
   {
     "file": "MacShell/MissionControl.qml",
     "object_type": "Scope",
-    "enclosing_scope": "fn:screenReady(name)",
-    "scope_sha256": "e60ad7bbdfb69b5c6a664cdef119a2768be6efeff0b71b8e081b19696e018726",
+    "enclosing_scope": "fn:screenReady(name,r)",
+    "scope_sha256": "43dfde36ccd8b2db3662385091c4f3844ecd688fd15c3a7510d630789db0165e",
     "target_type": "Object",
     "kind": "OBJECT_ASSIGN",
     "property": "Object.assign",
@@ -2307,7 +2307,35 @@
     "rhs_deps_sha256": "none",
     "expected_count": 1,
     "expr_preview": "Object.assign({}, readyScreens)",
-    "reason": "shallow clone into fresh {} literal in Scope (fn:screenReady(name))"
+    "reason": "shallow clone into fresh {} literal in Scope (fn:screenReady(name,r))"
+  },
+  {
+    "file": "MacShell/MissionControl.qml",
+    "object_type": "Scope",
+    "enclosing_scope": "fn:screenPics(name,r)",
+    "scope_sha256": "509bc59062895bf58c6b5c028ce03403f58a7b7c1a2f835ab4c0ecb0303814d8",
+    "target_type": "Object",
+    "kind": "OBJECT_ASSIGN",
+    "property": "Object.assign",
+    "expr_sha256": "18e211acfa4c26d4aab348108177e687ab39935441baf97bf371454267383f2f",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "Object.assign({}, picScreens)",
+    "reason": "shallow clone into fresh {} literal in Scope (fn:screenPics(name,r))"
+  },
+  {
+    "file": "MacShell/MissionControl.qml",
+    "object_type": "Scope",
+    "enclosing_scope": "fn:close()",
+    "scope_sha256": "9df957812c76a17ceda78f68e0136aec7d7fd3c4019f1b6004fe0999a439547c",
+    "target_type": "Object",
+    "kind": "OBJECT_ASSIGN",
+    "property": "Object.assign",
+    "expr_sha256": "d1c3db2636cec9cbc74cd6ecdbe47e04a630c2f66eb6a823833573191fc0b605",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "Object.assign({}, staleWs, WM.mcStaleSince(dirtyWs, geoSeq))",
+    "reason": "shallow clone into fresh {} literal in Scope (fn:close())"
   },
   {
     "file": "MacShell/MorphText.qml",
@@ -2882,6 +2910,20 @@
     "expected_count": 1,
     "expr_preview": "orig[key]",
     "reason": "non-plain-map computed write card[key] (js) in JS (fn:layoutWindowCards(windows,areaW,areaH,opts))"
+  },
+  {
+    "file": "MacShell/WindowMgmt.js",
+    "object_type": "JS",
+    "enclosing_scope": "fn:mcMark(map,scopes,v)",
+    "scope_sha256": "45f8668caafd4eb0f4125542a182575b679214820e6286f73f1aaadb6c0223ab",
+    "target_type": "Object",
+    "kind": "OBJECT_ASSIGN",
+    "property": "Object.assign",
+    "expr_sha256": "ec7550840c679f44d65a6d9b91a0a443fe98341f9ff5be8a0dc8fd6e392cec38",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "Object.assign({}, map)",
+    "reason": "shallow clone into fresh {} literal in JS (fn:mcMark(map,scopes,v))"
   },
   {
     "file": "MacShell/WindowMgmt.qml",
