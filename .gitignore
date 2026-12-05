@@ -3,3 +3,15 @@ __pycache__/
 *.bak
 *.qml.bak
 .DS_Store
+*.tar
+*.tar.*
+*.tgz
+*.tbz2
+*.txz
+*.zip
+*.7z
+*.rar
+*.gz
+*.xz
+*.zst
+*.lzma

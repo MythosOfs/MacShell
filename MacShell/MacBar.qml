@@ -1986,19 +1986,27 @@ Scope {
                 opacity: Math.min(1, s.pressT * 1.6)
                 sourceComponent: Item {
                     GGlass { anchors.fill: parent; gx: s.gx; cornerR: knob.rad; thickness: 16; strengthMul: s.glassMul * 0.85; shadowAmt: 0.5 }
-                    // the slider bar seen through the glass: the part of the track that lies under the knob
+                    // the slider bar seen through the glass: the part of the track that lies under the knob.
+                    // Cut to the knob by geometry, not clip: the knob rotates, a rotated clip needs the stencil buffer and shell.qml renders without one.
                     Item {
+                        id: kTrack
                         anchors.fill: parent
-                        clip: true
+                        readonly property real a0: s.trackX - knob.x     // track start in knob coordinates
+                        readonly property real l: Math.max(0, a0)
+                        readonly property real lr: a0 >= 0 ? 2 : 0       // keep the rounded end only where the track really ends
                         Rectangle {
-                            x: s.trackX - knob.x; width: s.trackW; height: 4; radius: 2
+                            readonly property real a1: kTrack.a0 + s.trackW
+                            x: kTrack.l; width: Math.max(0, Math.min(kTrack.width, a1) - x); height: 4
+                            topLeftRadius: kTrack.lr; bottomLeftRadius: kTrack.lr
+                            topRightRadius: a1 <= kTrack.width ? 2 : 0; bottomRightRadius: topRightRadius
                             anchors.verticalCenter: parent.verticalCenter
                             color: Qt.rgba(s.t.fg.r, s.t.fg.g, s.t.fg.b, 0.35)
                         }
                         Rectangle {
-                            x: s.trackX - knob.x
-                            width: Math.max(0, Math.min(1, s.value)) * s.trackW
-                            height: 4; radius: 2
+                            readonly property real a1: kTrack.a0 + Math.max(0, Math.min(1, s.value)) * s.trackW
+                            x: kTrack.l; width: Math.max(0, Math.min(kTrack.width, a1) - x); height: 4
+                            topLeftRadius: kTrack.lr; bottomLeftRadius: kTrack.lr
+                            topRightRadius: a1 <= kTrack.width ? 2 : 0; bottomRightRadius: topRightRadius
                             anchors.verticalCenter: parent.verticalCenter
                             color: Qt.rgba(s.t.fg.r, s.t.fg.g, s.t.fg.b, 0.9)
                         }
@@ -6979,6 +6987,8 @@ Scope {
                         // false = nothing is drawing the glass right now (no menu open, no glass bar, no volume popup): the flattened copy below then
                         // stops re-rendering the whole screen every frame (with real-time glass every window streams, so it used to do that all day)
                         property bool needed: true
+                        // the glass only reads this copy through a blur of >= 8 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
+                        readonly property real ts: root.glassBlur >= 8 ? 0.5 * win.devicePixelRatio : 0
                         x: 0; y: 0
                         width: win.modelData.width
                         height: win.modelData.height
@@ -6986,16 +6996,17 @@ Scope {
                         ShaderEffectSource {
                             id: flatSrc
                             anchors.fill: parent
+                            textureSize: flatRoot.ts > 0 ? Qt.size(Math.round(width * flatRoot.ts), Math.round(height * flatRoot.ts)) : Qt.size(0, 0)
                             sourceItem: bd
                             live: bd.hostShown && flatRoot.needed
                             hideSource: false
                         }
                         // Edge padding: the glass blurs and refracts up to ~64 px beyond the screen edge, where the backdrop used to be empty (alpha 0),
                         // which pulled the blur toward see-through near the screen edges (e.g. popovers on the right). Mirror the edge pixels outward instead.
-                        ShaderEffectSource { x: flatRoot.width; y: 0; width: 160; height: flatRoot.height; sourceItem: flatSrc; sourceRect: Qt.rect(flatRoot.width - 160, 0, 160, flatRoot.height); textureMirroring: ShaderEffectSource.MirrorHorizontally; live: bd.hostShown && flatRoot.needed; hideSource: false }
-                        ShaderEffectSource { x: -160; y: 0; width: 160; height: flatRoot.height; sourceItem: flatSrc; sourceRect: Qt.rect(0, 0, 160, flatRoot.height); textureMirroring: ShaderEffectSource.MirrorHorizontally; live: bd.hostShown && flatRoot.needed; hideSource: false }
-                        ShaderEffectSource { x: 0; y: -160; width: flatRoot.width; height: 160; sourceItem: flatSrc; sourceRect: Qt.rect(0, 0, flatRoot.width, 160); textureMirroring: ShaderEffectSource.MirrorVertically; live: bd.hostShown && flatRoot.needed; hideSource: false }
-                        ShaderEffectSource { x: 0; y: flatRoot.height; width: flatRoot.width; height: 160; sourceItem: flatSrc; sourceRect: Qt.rect(0, flatRoot.height - 160, flatRoot.width, 160); textureMirroring: ShaderEffectSource.MirrorVertically; live: bd.hostShown && flatRoot.needed; hideSource: false }
+                        ShaderEffectSource { x: flatRoot.width; y: 0; width: 160; height: flatRoot.height; sourceItem: flatSrc; textureSize: flatRoot.ts > 0 ? Qt.size(Math.round(width * flatRoot.ts), Math.round(height * flatRoot.ts)) : Qt.size(0, 0); sourceRect: Qt.rect(flatRoot.width - 160, 0, 160, flatRoot.height); textureMirroring: ShaderEffectSource.MirrorHorizontally; live: bd.hostShown && flatRoot.needed; hideSource: false }
+                        ShaderEffectSource { x: -160; y: 0; width: 160; height: flatRoot.height; sourceItem: flatSrc; textureSize: flatRoot.ts > 0 ? Qt.size(Math.round(width * flatRoot.ts), Math.round(height * flatRoot.ts)) : Qt.size(0, 0); sourceRect: Qt.rect(0, 0, 160, flatRoot.height); textureMirroring: ShaderEffectSource.MirrorHorizontally; live: bd.hostShown && flatRoot.needed; hideSource: false }
+                        ShaderEffectSource { x: 0; y: -160; width: flatRoot.width; height: 160; sourceItem: flatSrc; textureSize: flatRoot.ts > 0 ? Qt.size(Math.round(width * flatRoot.ts), Math.round(height * flatRoot.ts)) : Qt.size(0, 0); sourceRect: Qt.rect(0, 0, flatRoot.width, 160); textureMirroring: ShaderEffectSource.MirrorVertically; live: bd.hostShown && flatRoot.needed; hideSource: false }
+                        ShaderEffectSource { x: 0; y: flatRoot.height; width: flatRoot.width; height: 160; sourceItem: flatSrc; textureSize: flatRoot.ts > 0 ? Qt.size(Math.round(width * flatRoot.ts), Math.round(height * flatRoot.ts)) : Qt.size(0, 0); sourceRect: Qt.rect(0, flatRoot.height - 160, flatRoot.width, 160); textureMirroring: ShaderEffectSource.MirrorVertically; live: bd.hostShown && flatRoot.needed; hideSource: false }
                     Item {
                         id: bd
                         // never drawn on screen: only captured by the glass (a ShaderEffectSource ignores its source's own
@@ -7025,7 +7036,7 @@ Scope {
                             source: root.fileUrl(root.wallpaperFor(win.modelData.name))
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
-                            sourceSize.width: bd.width
+                            sourceSize.width: flatRoot.ts > 0 ? bd.width * flatRoot.ts : bd.width
                             smooth: true
                         }
                         // animated wallpaper: plays behind the glass (menus, bar, Spotlight, switcher) only while "Animated wallpaper in glass" is on

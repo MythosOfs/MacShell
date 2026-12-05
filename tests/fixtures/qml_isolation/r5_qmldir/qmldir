@@ -1,0 +1,2 @@
+module R5Link
+External 1.0 ../../../contrib/r7fixture/Shared.qml

@@ -150,6 +150,11 @@ class Launcher:
         self.bin.mkdir(parents=True)
         text = (ROOT / "install.sh").read_text()
         body = re.search(r"<<'START'\n(.*?)\nSTART\n", text, re.S).group(1)
+        self.uptime = d / "uptime"
+        if ipc == "subtick":
+            self.uptime.write_text("1000.08 0.00\n")
+            assert "< /proc/uptime" in body, "macshell-start missing '< /proc/uptime' read"
+            body = body.replace("< /proc/uptime", f'< "{self.uptime}"', 1)
         self.launcher = d / "macshell-start"
         self.launcher.write_text(body + "\n")
         local_bin = self.home / ".local/bin"  # the launcher puts this first in PATH
@@ -169,7 +174,7 @@ class Launcher:
                                     "foreign": 'echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: 1"',
                                     "reused": f'cat "{self.layers}" 2>/dev/null; exit 0',
                                     "late": f'[ -s "{self.layers}" ] && python3 -c "{ALIGN % 0.83}"; cat "{self.layers}" 2>/dev/null; exit 0',
-                                    "subtick": f'[ -s "{self.layers}" ] && python3 -c "{TICK}"; cat "{self.layers}" 2>/dev/null; exit 0',
+                                    "subtick": f'cat "{self.layers}" 2>/dev/null; exit 0',
                                     }.get(ipc) or f'sleep {ipc[4:]}; cat "{self.layers}" 2>/dev/null; exit 0')
         self.env_extra = 'kill() { if [ "$1" = -0 ]; then return 0; fi; command kill "$@"; }\n' if ipc == "reused" else \
             f'python3 -c "{ALIGN % 0.7}"\n' if ipc == "down" else ""
@@ -184,17 +189,18 @@ class Launcher:
     def candidate(self, layer, seq):
         """qs-cand: maps its menu bar layer `layer` s after it starts (None: never), then per start n does seq[n-1]:
         e = exit 1 2 s after that point, l = exit 1 after 9 s, h = exit 1 after 12 s, b / a = exit 1 4.55 / 5.45 s after
-        the launcher noted the layer (no layer: after the start), s = exit 1 0.1 ms into the 500th centisecond after the
-        one the launcher noted for the layer, c or past the end = exit 0."""
+        the launcher noted the layer (no layer: after the start), s / t = advance MACSHELL_UPTIME by 500 / 501 ticks
+        after the launcher noted the layer and exit 1, c or past the end = exit 0."""
         count = self.dir / "count"
         noted = "" if layer is None else \
             f'while ! grep -q "^up " "{self.home}/.local/state/macshell/.seen-CapFixTest"; do sleep .01; done; '
 
+        seen = f"{self.home}/.local/state/macshell/.seen-CapFixTest"
         stub(self.bin, "qs-cand", f'n=$(($(cat "{count}" 2>/dev/null || echo 0) + 1)); echo $n > "{count}"\n'
              f': > "{self.fail_next}"; echo cand >> "{self.calls}"\n'
              + ("" if layer is None else
                 f'sleep {layer}; echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: $$" >> "{self.layers}"\n')
-             + f'case "$(printf %s "{seq}" | cut -c$n)" in e) sleep 2;; l) sleep 9;; h) sleep 12;; b) {noted}sleep 4.55;; a) {noted}sleep 5.45;; s) {noted}exec python3 -c "{EXIT500}" "$(sed -n "s/^up //p" "{self.home}/.local/state/macshell/.seen-CapFixTest")";; *) exit 0;; esac; exit 1')
+             + f'case "$(printf %s "{seq}" | cut -c$n)" in e) sleep 2;; l) sleep 9;; h) sleep 12;; b) {noted}sleep 4.55;; a) {noted}sleep 5.45;; s) {noted}python3 -B -c "{ADVANCE}" "{self.uptime}" "$(sed -n "s/^up //p" "{seen}")" 500;; t) {noted}python3 -B -c "{ADVANCE}" "{self.uptime}" "$(sed -n "s/^up //p" "{seen}")" 501;; *) exit 0;; esac; exit 1')
         return self.bin / "qs-cand"
 
     def launch(self, env_file, **env):
@@ -212,9 +218,8 @@ class Launcher:
 
 C, S = "cand", "stock -c CapFixTest"
 ALIGN = "import time; time.sleep((%s - time.time()) %% 1)"  # wait until that fraction of a wall-clock second
-TICK = "import time; c = time.clock_gettime(time.CLOCK_BOOTTIME); time.sleep((0.008 - c) % 0.01)"
-EXIT500 = ("import sys, time; time.sleep(max(0, int(sys.argv[1]) / 100 + 5.0001 - time.clock_gettime(time.CLOCK_BOOTTIME)));"
-           " sys.exit(1)")
+ADVANCE = ("import os, sys; p, u, d = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]); "
+           "t = p + '.tmp'; open(t, 'w').write(f'{(u + d) / 100:.2f} 0.00\\n'); os.replace(t, p)")
 # Readiness matrix (hyprctl, layer after s, per start, expected qs starts). A start counts as failed unless a layer of
 # its pid was up for 5 s; only while hyprctl never answered do 5 s alive count instead (then the layer is invisible).
 # e71eb6c fails the "flaky" rows marked *: one failed query there gave time-only readiness.
@@ -246,7 +251,8 @@ MATRIX = [(ipc, layer, seq, exp) for ipc in ("ok", "flaky") for layer, seq, exp 
     ("late", 0,    "bb",  [C, C, S]),  # exit 4.55 s after a reply late in the second              *
     ("late", 0,    "aac", [C, C, C]),  # 5.45 s: started
     # round 7 (review R6): 500 truncated centiseconds can be just under 5 s; a7e1fbd fails the row marked *
-    ("subtick", 0, "ss",  [C, C, S]),  # exit just after the tick 500 counts after the noted reply    *
+    ("subtick", 0, "ss",  [C, C, S]),  # exit at exact tick +500 after noted reply (not ready)    *
+    ("subtick", 0, "ttc", [C, C, C]),  # exit at exact tick +501 after noted reply (ready)
     ("down", None, "bb",  [C, C, S]),  # no IPC, exit 4.55 s after a start late in the second      *
     ("down", None, "aac", [C, C, C]),
 ]
