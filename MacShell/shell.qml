@@ -9,11 +9,11 @@
 // macbar + macdock in ONE Quickshell process.
 //
 // Install (everything together in one config):
-//   ~/.config/quickshell/macbar/shell.qml       (this file)
-//   ~/.config/quickshell/macbar/MacBar.qml      (the menu bar)
-//   ~/.config/quickshell/macbar/MacDock.qml     (the Dock)
-//   ~/.config/quickshell/macbar/liquidglass.frag
-// Run:  qs -c macbar        (remove your separate `qs -c macdock` autostart)
+//   ~/.config/quickshell/MacShell/shell.qml       (this file)
+//   ~/.config/quickshell/MacShell/MacBar.qml      (the menu bar)
+//   ~/.config/quickshell/MacShell/MacDock.qml     (the Dock)
+//   ~/.config/quickshell/MacShell/liquidglass.frag
+// Run:  qs -c MacShell        (remove your separate `qs -c macdock` autostart)
 //
 // Settings stay where they were: ~/.config/macbar/settings.json and ~/.config/macdock/settings.json (+ pinned.json).
 // Layer namespaces are unchanged ("macbar" / "macdock"), so your existing layerrule / windowrule lines keep working.

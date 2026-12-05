@@ -1,4 +1,5 @@
 import importlib.util
+import random
 import json
 import os
 import tempfile
@@ -68,6 +69,73 @@ class GeniusTests(unittest.TestCase):
     def test_scripts_identical(self):
         self.assertEqual((ROOT / "MacLock/genius-lyrics.py").read_bytes(),
                          (ROOT / "MacShell/genius-lyrics.py").read_bytes())
+
+
+class GeniusParserPropertyTests(unittest.TestCase):
+    """Property: an excluded (data-exclude-from-selection) subtree never leaks its text, and every
+    text node outside it survives. Commit 7ea5d6e fixed a parser that only tracked one flat depth and
+    leaked contributor/"Read More" text; these properties fail on that version."""
+
+    def _gen(self, rng):
+        tags = ["div", "span", "p", "a", "section"]
+        excluded = "".join(
+            f"<{rng.choice(tags)}>FORBID_{rng.randint(0, 999)}</{rng.choice(tags)}>"
+            for _ in range(rng.randint(1, 4))
+        )
+        allowed = [f"ALLOW_{rng.randint(0, 999)}" for _ in range(rng.randint(1, 3))]
+        sep = rng.choice(["<br/>", " "])
+        html = (f'<div data-lyrics-container="true"><div data-exclude-from-selection="true">{excluded}</div>'
+                f'{sep}{sep.join(allowed)}</div>')
+        return html, allowed
+
+    def test_excluded_subtree_never_leaks_and_allowed_survives(self):
+        rng = random.Random(7)
+        for _ in range(500):
+            html, allowed = self._gen(rng)
+            p = genius.GeniusLyricsParser()
+            p.feed(html)
+            out = p.get_lyrics()
+            self.assertNotIn("FORBID_", out, html)
+            for token in allowed:
+                self.assertIn(token, out, html)
+
+    def test_exclude_inside_ignored_tag_still_works(self):
+        # a data-lyrics-container that sits inside <header> is ignored wholesale, but an excluded subtree
+        # after it inside the container must not leak either
+        p = genius.GeniusLyricsParser()
+        p.feed('<div data-lyrics-container="true">A'
+               '<span data-exclude-from-selection="true"><b>X</b><i>Y</i></span>B</div>')
+        out = p.get_lyrics()
+        self.assertNotIn("X", out)
+        self.assertNotIn("Y", out)
+        self.assertIn("A", out)
+        self.assertIn("B", out)
+
+
+class GeniusCacheKeyPropertyTests(unittest.TestCase):
+    """Property: distinct (artist, title) inputs with non-ASCII letters get distinct cache keys.
+    Commit 7ea5d6e replaced `re.sub(...,[a-zA-Z0-9])` (which squashed all CJK/Cyrillic to `_`) with a hash."""
+
+    def test_non_ascii_pairs_do_not_collide(self):
+        pairs = [
+            ("米津玄師", "Lemon"), ("米津玄師", "Kick Back"),
+            ("Кино", "Группа крови"), ("Кино", "Звезда"),
+            ("周杰伦", "稻香"), ("周杰伦", "晴天"),
+            ("あいうえおかきくけこさしすせそたちつて", "A"),
+            ("あいうえおかきくけこさしすせそたちつて", "B"),
+        ]
+        seen = {}
+        for artist, title in pairs:
+            key = genius.cache_key_for(artist, title)
+            self.assertRegex(key, r"^[0-9a-f]{32}$")
+            self.assertNotIn(key, seen, f"{artist!r}/{title!r} collided with {seen.get(key)!r}")
+            seen[key] = (artist, title)
+
+    def test_normalisation_is_idempotent(self):
+        k = genius.cache_key_for
+        for artist, title in [("Queen", "Bohemian Rhapsody"), ("Кино", "Звезда"), ("米津玄師", "Lemon")]:
+            self.assertEqual(k(artist, title), k(artist, title))
+            self.assertEqual(k(f" {artist} ", f"{title} "), k(artist, title))
 
 
 if __name__ == "__main__":

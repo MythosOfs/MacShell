@@ -33,7 +33,6 @@ Item {
     property real knobSize: 1.0                         // knob size multiplier (the settings sliders use a bigger one)
     property real pressGrow: 1.0                        // how much the knob grows (and turns to glass) while held
     property bool tileHover: false                      // the pointer is anywhere over the row that holds this slider
-    // glass
     property bool glass: false                          // false: the knob stays a plain rounded square
     property url shaderUrl: ""
     property real glassLiquid: 1.0

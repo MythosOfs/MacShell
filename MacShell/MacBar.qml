@@ -1,7 +1,7 @@
 // macbar — a macOS Tahoe style menu bar for Hyprland, built on Quickshell.
 //
 // Part of the combined macbar + macdock shell (see shell.qml). Keep this file, MacDock.qml, shell.qml,
-// liquidglass.frag and apple-logo-*.svg together in ~/.config/quickshell/macbar/ and run:  qs -c macbar
+// liquidglass.frag and apple-logo-*.svg together in ~/.config/quickshell/MacShell/ and run:  qs -c MacShell
 //
 // Settings live in ~/.config/macbar/settings.json (Apple menu → System Settings…, or Control Center → Edit Controls).
 // On first run, appearance (dark mode, accent, font, glass tuning, wallpaper) is inherited from macdock's settings.json.
@@ -3512,7 +3512,6 @@ Scope {
     Timer { id: settleTimer; interval: 900; onTriggered: { root.refreshWifi(); root.refreshBt(); } }
     Timer { interval: root.popCount > 0 ? 6000 : 20000; repeat: true; running: root.barEnabled && !root.gaming; triggeredOnStart: true; onTriggered: { root.refreshWifi(); root.refreshBt(); } }
 
-    // brightness
     property real brightness: 0.5
     property string brightMode: "bl"      // "bl" = laptop backlight (brightnessctl), "ddc" = external monitor (ddcutil), "none"
     property real brightPending: -1       // value waiting for the running write to finish (DDC writes are slow)

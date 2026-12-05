@@ -2946,6 +2946,16 @@ class RepoInvariantsTest(unittest.TestCase):
             self.assertEqual(rr.returncode, 0, f"runtime counterprobe crashed: {rr.stderr[:400]}")
             self.assertIn("contrib/r8fixture/Shared.qml", rr.stdout)
 
+    def test_maclock_does_not_hot_reload(self):
+        """MacLock holds the session lock, so a half-edited config must never be reloaded under it.
+
+        This used to be a prose comment next to `settings.watchFiles: false`; the check makes the
+        constraint impossible to drop silently (Phase 3: a constraint comment becomes a test).
+        """
+        code = strip_qml_comments((ROOT / "MacLock" / "shell.qml").read_text(encoding="utf-8"))
+        self.assertRegex(code, r"\bsettings\.watchFiles:\s*false\b",
+                         "MacLock/shell.qml must set settings.watchFiles: false (no hot reload under the lock)")
+
     def test_greeter_launch_no_login_shell(self):
         greeter = strip_qml_comments((ROOT / "MacGreeter" / "shell.qml").read_text(encoding="utf-8"))
         fn_src = extract_js_function(greeter, "launchSession")
@@ -2978,6 +2988,93 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertIsNotNone(verify_greeter_launch_allowlist(["sh -c 'mkdir -p \"$HOME/.cache\" 2>/dev/null; exec env -iu start-hyprland touch \"$HOME/r9GreetMarker\" >>\"$HOME/.cache/macshell-session.log\" 2>&1'"], "start-hyprland"))
         self.assertIsNotNone(verify_greeter_launch_allowlist(["sh -c 'mkdir -p \"$HOME/.cache\" 2>/dev/null; exec env FOO=1 start-hyprland >>\"$HOME/.cache/macshell-session.log\" 2>&1'"], "start-hyprland"))
         self.assertIsNone(verify_greeter_launch_allowlist(["sh -c 'mkdir -p \"$HOME/.cache\" 2>/dev/null; exec start-hyprland \"arg|pipe\" >>\"$HOME/.cache/macshell-session.log\" 2>&1'"], "start-hyprland"))
+
+    def test_no_stale_config_name_in_shipped_sources(self):
+        """Shipped QML/installer must not tell users to run the old `macbar`/`macdock` config or install into its dir.
+
+        The concrete config is MacShell (install.sh NAME/DEST); `macbar`/`macdock` survive only as layer namespaces.
+        Commit 926af85 fixed the help texts but left the file header blocks at `qs -c macbar`.
+        """
+        stale = re.compile(r"(?:qs\s+-c\s+mac(?:bar|dock)\b)|(?:quickshell/mac(?:bar|dock)/)")
+        offenders: list[str] = []
+        for rel in git_paths("ls-files", "-z", "--", "MacShell", "MacLock", "MacGreeter", "MacInstaller", "compat"):
+            if not rel.endswith(".qml"):
+                continue
+            path = ROOT / rel
+            if path.is_symlink():
+                continue
+            for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if not stale.search(line):
+                    continue
+                # `remove your separate qs -c macdock autostart` is a historical note, not an instruction
+                if "remove your separate" in line or "autostart" in line:
+                    continue
+                offenders.append(f"{rel}:{no}: {line.strip()}")
+        self.assertEqual(offenders, [], "stale macbar/macdock config name (the config is MacShell):\n" + "\n".join(offenders))
+
+    def test_i18n_key_parity_and_version_labels(self):
+        """es/ru must cover the same keys, no duplicate JSON keys, and every visible version label matches VERSION.
+
+        Fix c8f6287 removed duplicates and back-filled ru keys; 9c742a9 bumped a stale translated version string.
+        Both drifts reappeared until now (es had 18 keys ru lacked, MacInstaller/lang/es carried 0.4.3 at VERSION 0.5.3).
+        """
+        version = (ROOT / "MacShell" / "VERSION").read_text(encoding="utf-8").strip()
+
+        def js_object_keys(src: str) -> list[str]:
+            # keys of the single `var strings = {...}` object, in file order
+            body = re.search(r"var\s+strings\s*=\s*\{(.*?)\n\};", src, re.S)
+            self.assertIsNotNone(body, "lang file missing `var strings = { ... };`")
+            return [json.loads('"' + m.group(1) + '"') for m in re.finditer(r'"((?:\\.|[^"\\])*)"\s*:', body.group(1))]
+
+        dup_reports: list[str] = []
+        parity_reports: list[str] = []
+        version_reports: list[str] = []
+        for base in ("MacShell/lang", "MacInstaller/lang"):
+            es = js_object_keys((ROOT / base / "es.js").read_text(encoding="utf-8"))
+            ru = js_object_keys((ROOT / base / "ru.js").read_text(encoding="utf-8"))
+            for lang, keys in (("es", es), ("ru", ru)):
+                dups = sorted({k for k in keys if keys.count(k) > 1})
+                if dups:
+                    dup_reports.append(f"{base}/{lang}.js duplicate keys: {dups}")
+            only_es = [k for k in es if k not in set(ru)]
+            only_ru = [k for k in ru if k not in set(es)]
+            if only_es or only_ru:
+                parity_reports.append(f"{base}: es-only={only_es} ru-only={only_ru}")
+            for lang, keys in (("es", es), ("ru", ru)):
+                for k in keys:
+                    m = re.fullmatch(r"Version (\d+\.\d+\.\d+) • Hyprland • Quickshell", k)
+                    if m and m.group(1) != version:
+                        version_reports.append(f"{base}/{lang}.js version key {m.group(1)} != VERSION {version}")
+
+        # the Settings window shows a translated literal whose key must also match VERSION
+        sw = (ROOT / "MacShell" / "SettingsWindow.qml").read_text(encoding="utf-8")
+        for m in re.finditer(r'I18n\.tr\("Version (\d+\.\d+\.\d+)', sw):
+            if m.group(1) != version:
+                version_reports.append(f"MacShell/SettingsWindow.qml version label {m.group(1)} != VERSION {version}")
+        about = (ROOT / "MacShell" / "AboutApp.qml").read_text(encoding="utf-8")
+        for m in re.finditer(r"MacShell (\d+\.\d+\.\d+)", about):
+            if m.group(1) != version:
+                version_reports.append(f"MacShell/AboutApp.qml version label {m.group(1)} != VERSION {version}")
+
+        self.assertEqual(dup_reports, [], "duplicate translation keys:\n" + "\n".join(dup_reports))
+        self.assertEqual(parity_reports, [], "es/ru key drift:\n" + "\n".join(parity_reports))
+        self.assertEqual(version_reports, [], "stale version label:\n" + "\n".join(version_reports))
+
+    def test_no_bash_read_p_in_sh_commands(self):
+        """Generated `sh -c` prompts must not use `read -p` (a Bash extension; dash rejects it).
+
+        Commit e6ce4a1 fixed MacBar/MacDock and added a test for them, but MacInstaller/shell.qml kept a `read -r -p`.
+        """
+        offenders: list[str] = []
+        pattern = re.compile(r"read\s+(?:-[A-Za-z]+\s+)*-p\b")
+        for rel in git_paths("ls-files", "-z", "--", "*.qml"):
+            path = ROOT / rel
+            if path.is_symlink():
+                continue
+            for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if pattern.search(line):
+                    offenders.append(f"{rel}:{no}: {line.strip()}")
+        self.assertEqual(offenders, [], "`read -p` is Bash-only and fails under `sh` (dash):\n" + "\n".join(offenders))
 
     def test_no_bytecode_or_archives(self):
         tracked = git_paths("ls-files", "-z")

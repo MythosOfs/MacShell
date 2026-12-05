@@ -19,7 +19,6 @@ ShellRoot {
     FontLoader { id: uiFontLoader; source: Qt.resolvedUrl("fonts/OpenRunde-Regular.otf") }
     FontLoader { id: uiBoldFontLoader; source: Qt.resolvedUrl("fonts/OpenRunde-Semibold.otf") }
 
-    // never hot-reload while holding the session lock: a half-edited config must not touch a live lock
     settings.watchFiles: false
     id: root
     readonly property bool preview: Quickshell.env("MACLOCK_PREVIEW") === "1"
