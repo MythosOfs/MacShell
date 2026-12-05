@@ -307,6 +307,43 @@ function springStep(x, v, target, dt, omega) {
     return { x: Math.max(0, Math.min(1, target + d)), v: v };
 }
 
+// Mission Control's close flight lands a card opaque on its window's real place only from a hyprctl read that began after every Hyprland
+// event that may have moved that window; anything else fades. mcEventScopes: the workspaces an event may have changed, "*" = any on any
+// output (fullscreen names no window; a move or a window the last read does not know may have changed both ends before the read saw it)
+function mcEventScopes(name, data, wsNameOf) {
+    var d = String(data || "").split(",");
+    if (name === "openwindow") return [d[1] || "*"];
+    if (name === "closewindow" || name === "changefloatingmode") return [wsNameOf(d[0]) || "*"];
+    if (name === "fullscreen" || name === "movewindow" || name === "movewindowv2") return ["*"];
+    return [];
+}
+
+// copy of `map` with every scope set to `v`
+function mcMark(map, scopes, v) {
+    var m = Object.assign({}, map);
+    for (var i = 0; i < scopes.length; i++) m[scopes[i]] = v;
+    return m;
+}
+
+// scopes whose last event (sequence number) is newer than the start of the read the geometry comes from
+function mcStaleSince(dirty, readSeq) {
+    var o = {};
+    for (var k in dirty) if (dirty[k] > readSeq) o[k] = true;
+    return o;
+}
+
+function mcIsStale(stale, wsName) {
+    return !!(stale["*"] || stale[wsName]);
+}
+
+// card `c` (frozen layout) against its live client `l` from the read: gone, other workspace, other place/size, or now behind another window's
+// fullscreen (`fsAddr`: the fullscreen window on its workspace) all mean its real place is no longer where the card would land
+function mcMoved(c, l, mon, fsAddr) {
+    return !l || !mon || !l.workspace || !Array.isArray(l.at) || !Array.isArray(l.size) || l.workspace.id !== c.wsId
+        || l.at[0] - mon.x !== c.rx || l.at[1] - mon.y !== c.ry || l.size[0] !== c.w || l.size[1] !== c.h
+        || (!!fsAddr && normAddr(fsAddr) !== normAddr(l.address));
+}
+
 function nextFreeWorkspaceId(spaces) {
     var used = {};
     var list = Array.isArray(spaces) ? spaces : [];

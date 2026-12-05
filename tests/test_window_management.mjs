@@ -267,4 +267,75 @@ const Gate = loadJs(gateJsSrc);
 
 // open/close state (interrupt, close while a window closes) is checked black-box in tests/e2e/mission-control.sh
 
+// Mission Control close: a card lands opaque on its window's old place only from a read begun after every event that may have moved it.
+// Matrix: fullscreen / close / move on the focused (DP-2) and another output (DP-1), standing open just before close ("pre") or mid-flight,
+// checked before the IPC answer, after a racing read begun before the event, and after a fresh read. Mirrors MissionControl.qml's wiring.
+{
+    const mons = [{ id: 1, name: "DP-1", x: 0, y: 0 }, { id: 2, name: "DP-2", x: 2560, y: 0 }];
+    const cl = (addr, ws, at, size, fs = 0) => ({ address: addr, workspace: { id: ws, name: String(ws) }, at, size, fullscreen: fs });
+    const before = [cl("0xa", 1, [10, 46], [1265, 1376]), cl("0xb", 1, [1285, 46], [1265, 1376]),
+        cl("0xd", 2, [2570, 46], [1269, 1376]), cl("0xc", 2, [3849, 46], [1253, 688]), cl("0xe", 2, [3849, 744], [1253, 678])];
+    const monOf = (c) => mons[c.workspace.id === 1 ? 0 : 1];
+    const cards = before.map((c) => ({ addr: WM.normAddr(c.address), wsId: c.workspace.id, wsName: c.workspace.name,
+        rx: c.at[0] - monOf(c).x, ry: c.at[1] - monOf(c).y, w: c.size[0], h: c.size[1] }));
+    const edit = (f) => { const cs = plain(before); f(cs); return cs.filter((c) => c.address); };
+    const by = (cs, a) => cs.find((c) => c.address === a);
+    const cells = {
+        "fs-focused": { ev: [["fullscreen", "1"]], after: edit((cs) => Object.assign(by(cs, "0xd"), { at: [2560, 0], size: [2560, 1440], fullscreen: 1 })), hit: "cde" },
+        "fs-other": { ev: [["fullscreen", "1"]], after: edit((cs) => Object.assign(by(cs, "0xa"), { at: [0, 0], size: [2560, 1440], fullscreen: 1 })), hit: "ab" },
+        "close-focused": { ev: [["closewindow", "e"]], after: edit((cs) => { by(cs, "0xe").address = ""; by(cs, "0xc").size = [1253, 1376]; }), hit: "ce", keep: "ab" },
+        "close-other": { ev: [["closewindow", "b"]], after: edit((cs) => { by(cs, "0xb").address = ""; by(cs, "0xa").size = [2540, 1376]; }), hit: "ab", keep: "cde" },
+        "move-focused": { ev: [["movewindow", "e,4"], ["movewindowv2", "e,4,4"]], after: edit((cs) => { by(cs, "0xe").workspace = { id: 4, name: "4" }; by(cs, "0xc").size = [1253, 1376]; }), hit: "ce" },
+        "move-other": { ev: [["movewindow", "b,3"], ["movewindowv2", "b,3,3"]], after: edit((cs) => { by(cs, "0xb").workspace = { id: 3, name: "3" }; by(cs, "0xa").size = [2540, 1376]; }), hit: "ab" },
+    };
+    const sim = () => {
+        const st = { evSeq: 0, geoSeq: 0, dirty: {}, stale: {}, geo: before, armed: true, open: true, p: 1 };
+        const wsNameOf = (a) => { const c = st.geo.find((x) => WM.normAddr(x.address) === WM.normAddr(a)); return c ? c.workspace.name : ""; };
+        return {
+            st,
+            event(name, data) {     // Connections.onRawEvent
+                const sc = WM.mcEventScopes(name, data, wsNameOf);
+                st.evSeq++;
+                if (sc.length) st.dirty = WM.mcMark(st.dirty, sc, st.evSeq);
+                if (!st.armed || (st.open && st.p >= 1)) return;
+                if (sc.length) st.stale = WM.mcMark(st.stale, sc, true);
+            },
+            read() { return st.evSeq; },     // geoRead(): the read remembers the event number it began at
+            answer(seq, geo) { st.geoSeq = seq; st.geo = geo; },
+            close() { st.open = false; st.p = 0.9; st.stale = Object.assign({}, st.stale, WM.mcStaleSince(st.dirty, st.geoSeq)); },
+            lands(card) {     // home && !stale && pic && !moved
+                const l = st.geo.find((x) => WM.normAddr(x.address) === card.addr), mon = l && monOf(l);
+                const fs = l && st.geo.find((x) => x.fullscreen > 0 && x.workspace.id === l.workspace.id);
+                return !WM.mcIsStale(st.stale, card.wsName) && !WM.mcMoved(card, l, mon, fs ? fs.address : "");
+            },
+        };
+    };
+    const fails = [];
+    for (const [name, cell] of Object.entries(cells)) for (const phase of ["pre", "early", "late"]) {
+        const s = sim(), check = (when, cardsToCheck, want) => {
+            for (const card of cards) if (cardsToCheck.includes(card.addr.slice(2)) && s.lands(card) !== want) fails.push(`${name}/${phase}/${when}: ${card.addr} ${want ? "fades" : "lands opaque on its old place"}`);
+        };
+        s.answer(s.read(), before);     // the overview stands on a read of the old layout
+        let racing;
+        if (phase === "pre") { racing = s.read(); for (const e of cell.ev) s.event(...e); s.close(); s.read(); }
+        else { s.close(); racing = s.read(); s.st.p = phase === "early" ? 0.48 : 0.02; for (const e of cell.ev) s.event(...e); }
+        check("before the answer", cell.hit, false);
+        s.answer(racing, before);     // begun before the event: still shows the old layout
+        check("racing read", cell.hit, false);
+        s.answer(s.read(), cell.after);
+        check("fresh read", cell.hit, false);
+        if (cell.keep) check("fresh read", cell.keep, true);     // a scoped event leaves the other workspaces landing
+    }
+    assert.deepEqual(fails, []);
+    // the QML wires exactly these: event -> dirty/stale, read start -> its event number, close -> unverified scopes stale, card -> no opaque landing
+    assert.match(mcQml, /var sc = WM\.mcEventScopes\(en, event\.data, root\.wsNameOf\);\s*root\.evSeq\+\+;\s*if \(sc\.length\) root\.dirtyWs = WM\.mcMark\(root\.dirtyWs, sc, root\.evSeq\);/);
+    assert.match(mcQml, /if \(sc\.length\) root\.staleWs = WM\.mcMark\(root\.staleWs, sc, true\);/);
+    assert.match(mcQml, /function geoRead\(\) \{ geoQ\.push\(evSeq\); geoProc\.running = true; \}/);
+    assert.match(mcQml, /var s = root\.geoQ\.shift\(\);\s*if \(s !== undefined\) root\.geoSeq = s;/);
+    assert.match(mcQml, /staleWs = Object\.assign\(\{\}, staleWs, WM\.mcStaleSince\(dirtyWs, geoSeq\)\);/);
+    assert.match(mcQml, /return !root\.geo \|\| WM\.mcMoved\(c, l, mon, l && l\.workspace \? liveFs\[l\.workspace\.id\] : ""\);/);
+    assert.match(mcQml, /readonly property real solid: home && !stale \? fade : 0/);
+    assert.equal((mcQml.match(/geoProc\.running = true/g) || []).length, 1, "every read goes through geoRead()");
+}
+
 console.log("ok");

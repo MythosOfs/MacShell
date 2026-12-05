@@ -36,10 +36,20 @@ Scope {
     property var readyScreens: ({})
     property var closeTarget: null             // { addr, ws } the close lands on: those windows fly home, the rest fade
     property var goneAddrs: ({})               // windows closed from the overview fade out instead of flying home
-    property var staleWs: ({})                 // workspace names whose windows changed while the cards fly frozen: those cards fade at once
+    property var staleWs: ({})                 // workspace names ("*" = all) whose windows may have changed under the frozen cards: those fade at once
+    // landing only on fresh geometry: every window event gets a number, dirtyWs keeps the last one per workspace it may have changed, geoSeq the
+    // number current when the read behind `geo` began. A scope dirty after geoSeq is unverified (WindowMgmt.js mcEventScopes)
+    property int evSeq: 0
+    property int geoSeq: 0
+    property var dirtyWs: ({})
+    property var geoQ: []                      // event number at the start of each running read, in order
     readonly property bool shown: open || progress > 0
     readonly property real target: open && armed ? 1 : 0
-    onArmedChanged: if (armed && Quickshell.env("MACSHELL_CAPLOG") === "1") console.log("[mc] armed")     // the E2E syncs its mid-flight toggles on this
+    // MACSHELL_CAPLOG=1: "[mc] ..." lines the E2E reads (t = epoch ms)
+    readonly property bool capLog: Quickshell.env("MACSHELL_CAPLOG") === "1"
+    property int closeSeq: 0
+    property int pendingCaps: 0                // E2E only: card captures attached without a picture yet (a frame in flight)
+    onArmedChanged: if (armed && capLog) console.log("[mc] armed")     // the E2E syncs its mid-flight toggles on this
     FrameAnimation {
         running: root.shown && (root.progress !== root.target || root.progressVel !== 0)
         onTriggered: {
@@ -81,14 +91,17 @@ Scope {
         command: ["hyprctl", "--batch", "j/monitors; j/clients"]
         stdout: StdioCollector {
             onStreamFinished: {
+                var s = root.geoQ.shift();
+                if (s !== undefined) root.geoSeq = s;     // unchanged text is fresh all the same
                 if (root.geo && text === root.geoText) return;     // unchanged: keep the cards (a new array rebuilds every card and its capture)
                 root.geoText = text;
                 var i = text.indexOf("\n\n\n[");     // the batch prints the two JSON arrays separated by blank lines
                 try { root.geo = { mons: JSON.parse(text.slice(0, i)), clients: JSON.parse(text.slice(i)) }; } catch (err) { }
             }
         }
-        onRunningChanged: if (!running && root.geoAgain) { root.geoAgain = false; running = true; }
+        onRunningChanged: if (!running && root.geoAgain) { root.geoAgain = false; root.geoRead(); }
     }
+    function geoRead() { geoQ.push(evSeq); geoProc.running = true; }
     // registered at start, like the Dock's settings rule: Hyprland's layer fade would show the real windows through the snapshots
     function registerLayerRule(force) {
         var rule = 'hl.layer_rule({ name = "macshell-mc-noanim", match = { namespace = "^macmc$" }, no_anim = true })';
@@ -127,7 +140,7 @@ Scope {
     function refreshNow() {
         try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
         if (geoProc.running) geoAgain = true;
-        else geoProc.running = true;
+        else geoRead();
         snapshotTick++;
     }
 
@@ -141,6 +154,8 @@ Scope {
         closeTarget = null;
         goneAddrs = ({});
         staleWs = ({});
+        dirtyWs = ({});
+        pendingCaps = 0;
         geo = null;
         progress = 0;
         progressVel = 0;
@@ -151,7 +166,7 @@ Scope {
 
     function openMission(screenName) {
         if (!open && shown && mode === "mission") {     // SUPER+Up mid-close: reverse, keep what is on screen
-            if (Quickshell.env("MACSHELL_CAPLOG") === "1") console.log("[mc] turn " + progress.toFixed(2));     // the E2E checks how far it flew
+            if (capLog) console.log("[mc] turn " + progress.toFixed(2) + " t=" + Date.now());     // the E2E checks how far it flew
             startOpen(); open = true; return;
         }
         if (wm && wm.desktopRevealed) wm.restoreDesktop();
@@ -192,6 +207,9 @@ Scope {
     }
 
     function close() {
+        closeSeq++;
+        if (capLog) console.log("[mc] close #" + closeSeq + " p=" + progress.toFixed(3) + " pending=" + pendingCaps + " t=" + Date.now());     // before open=false unloads
+        if (shown) staleWs = Object.assign({}, staleWs, WM.mcStaleSince(dirtyWs, geoSeq));     // events the last read began before: unverified
         open = false;
         extraSpaces = [];
         if (shown) refreshNow();     // the flight home starts from what the windows are now (a resize sends no event)
@@ -326,17 +344,15 @@ Scope {
         target: Hyprland
         enabled: root.shown     // also while closing: a window that closes or re-tiles mid-flight fades instead of landing on its old place
         function onRawEvent(event) {
-            var en = event.name, d = String(event.data || "").split(",");
+            var en = event.name;
             if (["openwindow", "closewindow", "movewindow", "movewindowv2", "workspace", "workspacev2", "fullscreen", "changefloatingmode"].indexOf(en) < 0) return;
+            var sc = WM.mcEventScopes(en, event.data, root.wsNameOf);
+            root.evSeq++;
+            if (sc.length) root.dirtyWs = WM.mcMark(root.dirtyWs, sc, root.evSeq);
+            if (root.capLog) console.log("[mc] event " + en + " p=" + root.progress.toFixed(3) + " t=" + Date.now());
             if (!root.armed || (root.open && root.progress >= 1)) { refreshDelayed.restart(); return; }
-            // the cards fly frozen: a window that re-lays out its workspace fades that workspace's cards now, not after the re-read.
-            // shortcut: "fullscreen" names no window, so it counts for the focused workspace; one on another workspace waits for the re-read
-            var ws = en === "openwindow" ? [d[1]] : en === "movewindow" ? [root.wsNameOf(d[0]), d[1]]
-                   : en === "closewindow" || en === "changefloatingmode" ? [root.wsNameOf(d[0])]
-                   : en === "fullscreen" && Hyprland.focusedWorkspace ? [Hyprland.focusedWorkspace.name] : [];
-            var m = Object.assign({}, root.staleWs);
-            for (var i = 0; i < ws.length; i++) if (ws[i]) m[ws[i]] = true;
-            root.staleWs = m;
+            // the cards fly frozen: a window that may have changed fades its workspace's cards now, not after the re-read
+            if (sc.length) root.staleWs = WM.mcMark(root.staleWs, sc, true);
             root.refreshNow();
         }
     }
@@ -345,6 +361,7 @@ Scope {
     Loader {
         id: overlayLoader
         active: root.shown
+        onActiveChanged: if (!active && root.capLog) console.log("[mc] unload #" + root.closeSeq + " pending=" + root.pendingCaps + " t=" + Date.now())
         sourceComponent: Variants {
             model: Quickshell.screens
             PanelWindow {
@@ -469,10 +486,14 @@ Scope {
                     for (var i = 0; i < cs.length; i++) o[WM.normAddr(cs[i].address)] = cs[i];
                     return o;
                 }
+                readonly property var liveFs: {     // workspace id -> its fullscreen window in the read: the others are behind it now
+                    var o = {}, cs = root.geo ? root.geo.clients : [];
+                    for (var i = 0; i < cs.length; i++) if (cs[i].fullscreen > 0 && cs[i].workspace) o[cs[i].workspace.id] = cs[i].address;
+                    return o;
+                }
                 function moved(c) {
                     var l = liveByAddr[c.addr];
-                    return !root.geo || !l || !mon || root.staleWs[c.wsName] || !Array.isArray(l.at) || !Array.isArray(l.size) || l.workspace.id !== c.wsId
-                        || l.at[0] - mon.x !== c.rx || l.at[1] - mon.y !== c.ry || l.size[0] !== c.w || l.size[1] !== c.h;
+                    return !root.geo || WM.mcMoved(c, l, mon, l && l.workspace ? liveFs[l.workspace.id] : "");
                 }
                 // open: start moving once every window flying out of its real place has its snapshot and the wallpaper is decoded
                 property int snapTick: 0
@@ -865,7 +886,11 @@ Scope {
                                 // opaque at its tile) does not
                                 property real fade: pic && !mcWin.moved(modelData) ? 1 : 0
                                 Behavior on fade { enabled: root.progress > 0; NumberAnimation { duration: 150 } }
-                                readonly property real solid: home ? fade : 0
+                                readonly property bool stale: WM.mcIsStale(root.staleWs, modelData.wsName)     // an event its last read may not show: drop now
+                                readonly property real solid: home && !stale ? fade : 0
+                                readonly property bool capPending: cardCap.held !== null && cardCap.hasContent !== true
+                                onCapPendingChanged: if (root.capLog) root.pendingCaps += capPending ? 1 : -1
+                                Component.onDestruction: if (root.capLog && capPending) root.pendingCaps -= 1
                                 onSnappedChanged: { mcWin.snapTick++; if (snapped && !root.armed) armT.restart(); }
 
                                 x: modelData.x

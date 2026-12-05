@@ -41,12 +41,27 @@ home() { hyprctl eval 'hl.dispatch(hl.dsp.focus({ workspace = "2" }))' > /dev/nu
 home
 mc() { qs -c MacShell ipc call missioncontrol "$1" > /dev/null; }
 layers() { hyprctl layers -j | grep -o '"namespace": "macmc"' | wc -l; }
+gone() { for _ in $(seq 60); do [ "$(layers)" = 0 ] && return; sleep 0.05; done; false; }     # a loaded laptop can take 2 s to finish a close
 # pixels of a window's kitty background on one output (cards are drawn above the dim, so their colour is exact)
 px() { grim -t ppm -o "$1" - | python3 -c '
 import sys
 d=sys.stdin.buffer.read(); f=d.split(maxsplit=4); w,h=int(f[1]),int(f[2]); p=d[len(d)-w*h*3:]
 c=bytes.fromhex(sys.argv[1]); print(sum(1 for i in range(0,len(p),3*7) if p[i:i+3]==c)*7)' "$2"; }
-shots() { for n in 1 2 3; do grim -o "DP-$n" "$P/shot-$1-DP-$n.png"; done; }
+# every output's picture once it settled (two grabs 0.3 s apart agree): a snapshot still cross-fading in is not its tile's colour yet. A
+# cut-off PNG (grim under load) is taken again
+same() { python3 -c 'import sys; sys.exit(open(sys.argv[1], "rb").read() != open(sys.argv[2], "rb").read())' "$1" "$2" 2> /dev/null; }
+shots() {
+  local n f
+  for n in 1 2 3; do
+    f="$P/shot-$1-DP-$n.png"; rm -f "$f"
+    for _ in 1 2 3 4 5 6; do
+      grim -o "DP-$n" "$f.new" && tail -c 12 "$f.new" | grep -qa IEND || continue
+      same "$f.new" "$f" && break
+      mv "$f.new" "$f"; sleep 0.3
+    done
+    rm -f "$f.new"
+  done
+}
 clients() { hyprctl clients -j > "$P/clients-$1.json"; }
 # Mission Control capture views alive: created minus destroyed
 mccaps() { echo $(($(grep -c '\[capture mc .*\] created' "$L/qs.log") - $(grep -c '\[capture mc .*\] destroyed' "$L/qs.log"))); }
@@ -56,6 +71,21 @@ TILE=30000  # a window tile is >100k px; a workspace-strip thumbnail stays well 
 ipc_ms=$( { for _ in 1 2 3; do s=$(date +%s%N); mc close; echo $(( ($(date +%s%N) - s) / 1000000 )); done; } | sort -n | sed -n 2p)
 wt_ms=$( { for _ in 1 2 3; do s=$(date +%s%N); wtype -s 1; echo $(( ($(date +%s%N) - s) / 1000000 )); done; } | sort -n | sed -n 2p)
 echo "ipc call ${ipc_ms} ms, wtype ${wt_ms} ms" >> "$L/result.txt"
+# qs stamps its "[mc]" lines in epoch ms; steps.log runs on uptime
+clk=$(python3 -B -c 'import time; print(time.time() - float(open("/proc/uptime").read().split()[0]))')
+inrange() { [ -n "$1" ] && awk "BEGIN { exit !($1 >= $2 && $1 <= $3) }"; }
+# after qs.log line $1: "<p> <pending captures>" of the last "[mc] close #k" whose overlay then unloaded ("[mc] unload #k"), waits up to 2 s
+closed() {
+  local s k
+  for _ in $(seq 100); do
+    s=$(tail -n +$(($1 + 1)) "$L/qs.log")
+    k=$(grep -o '\[mc\] close #[0-9]*' <<< "$s" | tail -1 | cut -d'#' -f2)
+    if [ -n "$k" ] && grep -q "\[mc\] unload #$k " <<< "$s"; then
+      grep -o "\[mc\] close #$k p=[0-9.]* pending=[0-9-]*" <<< "$s" | sed 's/.*p=\([0-9.]*\) pending=\(.*\)/\1 \2/'; return
+    fi
+    sleep 0.02
+  done
+}
 
 # Hyprland's window events with their time: a scene's change lands with its event, some ms after the step that asked for it
 python3 -B -u -c '
@@ -114,7 +144,7 @@ for v in early late; do
   # The reopen must land after Return, and before the switch (early, DP-2 stays on 2) or after it (late, on 4), while G is still
   # flying: it turns at p (the "[mc] turn" log) no higher than 0.8, or a 15-25 fps recorder sees no frame of the dip, and no lower than
   # 0.1, or G is home (R) and the turn looks like a fresh open. lead = ms from Return to the reopen landing, steered by each miss.
-  # No prep after the last try, so a miss stays visible to the checks. No log (a build without it): any p is taken
+  # No prep after the last try, so a miss stays visible to the checks; a try without a logged turn is a miss
   if [ $v = early ]; then want=2 lead=60 lo=0 hi=0.8; else want=4 lead=150 lo=0.1 hi=1; fi
   for try in 1 2 3 4 5 6 7 8; do
     [ $try = 1 ] || { mc close; sleep 1.5; home; }
@@ -124,14 +154,19 @@ for v in early late; do
     n0=$(wc -l < "$L/qs.log")
     if [ $d -ge 0 ]; then step "s4$v reopen"; mc open & sleep "0.$(printf %03d $d)"; step "s4$v return"; wtype -k Return; wait $!
     else step "s4$v return"; wtype -k Return & sleep "0.$(printf %03d $((-d)))"; step "s4$v reopen"; mc open; wait $!; fi
-    sleep 1; l=$(layers); w=$(dp2ws); p=$(tail -n +$((n0 + 1)) "$L/qs.log" | grep -o '\[mc\] turn [0-9.]*' | tail -1 | cut -d' ' -f3)
+    sleep 1; l=$(layers); w=$(dp2ws); tl=$(tail -n +$((n0 + 1)) "$L/qs.log" | grep -o '\[mc\] turn [0-9.]* t=[0-9]*' | tail -1)
+    p=$(cut -d' ' -f3 <<< "$tl"); tt=${tl##*t=}
     echo "s4$v try $try: lead $lead ms, layers $l, DP-2 ws $w, turned at p ${p:--}" >> "$L/result.txt"
     if [ "$l" != 3 ]; then lead=$((lead + 15))                      # overtook Return, which then closed the overview
     elif [ "$w" != $want ]; then [ "$w" = 4 ] && lead=$((lead - 10)) || lead=$((lead + 15))
-    elif awk "BEGIN { exit !(${p:-$lo} > $hi) }"; then lead=$((lead + 5))
-    elif awk "BEGIN { exit !(${p:-$lo} < $lo) }"; then lead=$((lead - 15))
+    elif [ -z "$p" ]; then lead=$((lead - 15))                      # no turn: G was home before the reopen
+    elif awk "BEGIN { exit !($p > $hi) }"; then lead=$((lead + 5))
+    elif awk "BEGIN { exit !($p < $lo) }"; then lead=$((lead - 15))
     else break; fi
   done
+  # the turn of the try the checks see, on the steps' clock: mc_frames looks for G's dip and rise around it
+  [ -n "$tt" ] && awk "BEGIN { printf \"%.3f s4$v turn\\n\", $tt / 1000 - $clk }" >> "$P/steps.log"
+  check "s4$v: turned round at p=${p:--} (want $lo..$hi)" inrange "$p" $lo $hi
   sleep 1.5
   dp2ws > "$P/pick-$v.txt"
   check "s4$v: DP-2 on workspace $(cat "$P/pick-$v.txt") after the reopen (want $want: 2 = switch cancelled, 4 = switch done)" [ "$(cat "$P/pick-$v.txt")" = $want ]
@@ -169,6 +204,70 @@ check "fullscreen/float during close: overlays gone" [ "$(layers)" = 0 ]
 step s6b restore; hyprctl eval "hl.dispatch(hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"toggle\", window = \"address:$d\" })); hl.dispatch(hl.dsp.window.float({ action = \"toggle\", window = \"address:$a\" }))" > /dev/null
 sleep 1; home
 
+# 6c. close vs. a window event, every cell of {fullscreen, close, move} x {focused output DP-2, other output DP-1} x {just before the
+# close (pre), early in the flight (early), late in it (late)}: no card whose window the event moved, re-tiled or hid lands opaque on the
+# old place (mc_frames). The phase is checked from qs's own "[mc] event/close" lines. In flight, the event is sent alongside the close
+# (hyprctl lands slower than qs's ipc, one after the other the event comes too late), its offset steered by how far qs saw it from target
+respawn() {     # $1 class, $2 workspace, $3 colour: a closed window back, tiled (a kitty started again can come up maximized)
+  hyprctl eval "hl.dispatch(hl.dsp.focus({ workspace = \"$2\" }))" > /dev/null; k "$1" "#$3"
+  for _ in $(seq 150); do [ -n "$(addr "$1")" ] && break; sleep 0.02; done
+  hyprctl eval "hl.dispatch(hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"unset\", window = \"address:$(addr "$1")\" }))" > /dev/null; sleep 0.2
+  check "$1 back tiled" [ "$(hyprctl clients -j | python3 -c 'import json,sys; print([c["fullscreen"] for c in json.load(sys.stdin) if c["class"]==sys.argv[1]])' "$1")" = "[0]" ]
+}
+ev() {     # $1 kind, $2 window class, $3 its workspace: the event the cell sends
+  local x; x=$(addr "$2")
+  case $1 in
+    fs) hyprctl eval "hl.dispatch(hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"toggle\", window = \"address:$x\" }))" ;;
+    close) hyprctl eval "hl.dispatch(hl.dsp.window.close({ window = \"address:$x\" }))" ;;
+    move) hyprctl eval "hl.dispatch(hl.dsp.window.move({ workspace = \"$([ "$3" = 1 ] && echo 3 || echo 4)\", follow = false, window = \"address:$x\" }))" ;;
+  esac > /dev/null
+}
+undo() {   # puts the cell's window back where it was
+  case $1 in
+    fs) ev fs "$2" ;;
+    close) respawn "$2" "$3" "$4" ;;
+    move) hyprctl eval "hl.dispatch(hl.dsp.window.move({ workspace = \"$3\", follow = false, window = \"address:$(addr "$2")\" }))" > /dev/null ;;
+  esac
+  sleep 0.5; home
+}
+respawn mcE 2 8b4a1e; sleep 0.5; home     # s6 closed it: the matrix starts from the full tiled desktop
+for cell in fs:f:mcD:2:6a1e8b fs:o:mcA:1:8b1e1e close:f:mcE:2:8b4a1e close:o:mcB:1:1e5a8b move:f:mcE:2:8b4a1e move:o:mcB:1:1e5a8b; do
+  IFS=: read -r kind out w ws hex <<< "$cell"
+  evn=$(case $kind in fs) echo fullscreen ;; close) echo closewindow ;; move) echo movewindow ;; esac)
+  for ph in pre early late; do
+    id="m-$kind-$out-$ph"; off=0; tgt=$([ $ph = late ] && echo 265 || echo 50)     # ms after the close: p 0.018 / 0.70
+    for try in 1 2 3 4 5 6; do
+      [ $try = 1 ] || undo "$kind" "$w" "$ws" "$hex"
+      step "$id open"; mc open; sleep 1.5; shots "$id"; clients "${id}pre"; cp "$P/clients-${id}pre.json" "$P/clients-${id}pre-t$try.json"     # a respawn can tile elsewhere: every try's real places stay on the paths
+      n0=$(wc -l < "$L/qs.log")
+      if [ $ph = pre ]; then step "$id change"; ev $kind $w $ws; step "$id close"; mc close
+      else
+        step "$id close"
+        ( sleep "$(awk -v o="$off" 'BEGIN { print (o > 0 ? o : 0) }')"; step "$id change"; ev $kind $w $ws ) &
+        sleep "$(awk -v o="$off" 'BEGIN { print (o < 0 ? -o : 0) }')"; mc close; wait $!
+      fi
+      sleep 1.5; clients "$id"; cp "$P/clients-$id.json" "$P/clients-$id-t$try.json"; step "$id end"
+      s=$(tail -n +$((n0 + 1)) "$L/qs.log")
+      e=$(grep -o "\[mc\] event $evn p=[0-9.]* t=[0-9]*" <<< "$s" | head -1); c=$(grep -o '\[mc\] close #[0-9]* p=[0-9.]* .*t=[0-9]*' <<< "$s" | head -1)
+      ep=$(sed 's/.* p=\([0-9.]*\) .*/\1/' <<< "$e"); et=${e##*t=}; ct=${c##*t=}
+      echo "$id try $try: offset ${off}s, event ${e:--} / close ${c:--}" >> "$L/result.txt"
+      case $ph in
+        pre) [ -n "$e" ] && [ -n "$c" ] && [ $((ct - et)) -ge 0 ] && [ $((ct - et)) -lt 120 ] && break ;;     # qs got the event standing open, closed before the 120 ms debounced re-read
+        early) inrange "$ep" 0.3 0.999 && break ;;
+        late) inrange "$ep" 0.008 0.04 && break ;;
+      esac
+      [ -n "$e" ] && [ -n "$c" ] && off=$(awk -v o="$off" -v d=$((tgt - (et - ct))) -v g=$([ $try = 1 ] && echo 1 || echo 0.5) 'BEGIN { print o + g * d / 1000 }')     # damped: the lag jitters ~50 ms
+    done
+    case $ph in
+      pre) check "$id: window event right before the close ($((ct - et)) ms)" [ -n "$e" -a -n "$c" -a $((ct - et)) -ge 0 -a $((ct - et)) -lt 120 ] ;;
+      early) check "$id: window event early in the close flight (p=${ep:--})" inrange "$ep" 0.3 0.999 ;;
+      late) check "$id: window event late in the close flight (p=${ep:--})" inrange "$ep" 0.008 0.04 ;;
+    esac
+    check "$id: overlays gone" gone
+    undo "$kind" "$w" "$ws" "$hex"
+  done
+done
+
 # 7. a fullscreen window on DP-3 with a tiled neighbour behind it
 f=$(addr mcF)
 hyprctl eval "hl.dispatch(hl.dsp.focus({ window = \"address:$f\" }))" > /dev/null
@@ -178,23 +277,29 @@ home
 
 # 8. open/close storm, still recorded: (a) closed while a capture's first frame is in flight (attached, no picture yet: a frame reply on a
 # destroyed object kills the shell's Wayland connection), (b) closed mid-flight after the start, so the overlay unloads at the end of the
-# turned-round flight. Each close is coupled to the state it needs; the counts say how often that state was really reached
+# turned-round flight. Each close is coupled to the state it needs; qs logs that state as the close arrives ("[mc] close #k p= pending=")
+# and the overlay's unload after it ("[mc] unload #k"); the counts say how often both were really reached
 clients s8; mc open; sleep 1.5; shots s8; mc close; sleep 1.5
-caps() { grep '\[capture mc .*\] '"$1" <<< "$2" | grep -vc lost; }
 pend=0
 step s8a
-for _ in $(seq 6); do
+for i in 1 2 3 4 5 6; do
   n0=$(wc -l < "$L/qs.log"); mc open
   for _ in $(seq 150); do tail -n +$((n0 + 1)) "$L/qs.log" | grep -q '\[capture mc .*\] attached' && break; sleep 0.01; done
-  s=$(tail -n +$((n0 + 1)) "$L/qs.log"); mc close
-  [ "$(caps attached "$s")" -gt "$(caps picture "$s")" ] && pend=$((pend + 1))
+  mc close; c=$(closed "$n0")
+  echo "s8a try $i: close at p/pending ${c:-- (no unload)}" >> "$L/result.txt"
+  [ -n "$c" ] && [ "${c#* }" -gt 0 ] && pend=$((pend + 1))
   sleep 0.6
 done
-check "s8a: closed with a capture frame in flight ($pend of 6)" [ "$pend" -ge 3 ]
+check "s8a: closed with a capture frame in flight, then unloaded ($pend of 6)" [ "$pend" -ge 3 ]
 fl=0
 step s8b
-for d in 0 0.1 0.2; do for _ in 1 2; do mc open; armed 3 && fl=$((fl + 1)); sleep $d; mc close; sleep 0.8; done; done
-check "s8b: closed mid-flight after the start ($fl of 6)" [ "$fl" = 6 ]
+for d in 0 0.1 0.2; do for _ in 1 2; do
+  n0=$(wc -l < "$L/qs.log"); mc open; a=0; armed 3 && a=1; sleep $d; mc close; c=$(closed "$n0")
+  echo "s8b try: armed $a, close at p/pending ${c:-- (no unload)}" >> "$L/result.txt"
+  [ $a = 1 ] && [ -n "$c" ] && awk "BEGIN { exit !(${c% *} > 0 && ${c% *} < 1) }" && fl=$((fl + 1))
+  sleep 0.8
+done; done
+check "s8b: closed mid-flight after the start (0 < p < 1), then unloaded ($fl of 6)" [ "$fl" = 6 ]
 step s8 end
 sleep 1
 pkill -INT -x wf-recorder; for _ in $(seq 50); do pgrep -x wf-recorder > /dev/null || break; sleep 0.2; done
