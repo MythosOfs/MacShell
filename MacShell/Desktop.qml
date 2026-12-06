@@ -31,7 +31,11 @@ Scope {
 
     readonly property bool enabled: dock ? dock.desktopIcons : true
 
-    onXdgDesktopChanged: if (enabled) scan()
+    onXdgDesktopChanged: {
+        root.lastScanText = "";
+        if (root.deskWatchReady) root.deskWatchReady = false;
+    }
+    onEnabledChanged: if (enabled && deskWatchReady) scan()
     property var rawItems: []               // ungrouped files on Desktop
     property bool useStacks: false          // macOS Desktop Stacks
     property string stackGroupBy: "kind"    // "kind" | "date"
@@ -81,8 +85,13 @@ Scope {
 
     Process {
         running: true
-        command: ["sh", "-c", "if command -v xdg-user-dir >/dev/null 2>&1; then xdg-user-dir DESKTOP; else printf '%s/Desktop' \"$HOME\"; fi"]
-        stdout: StdioCollector { onStreamFinished: if (text.trim() !== "") root.xdgDesktop = text.trim() }
+        command: ["sh", "-c", "d=''; if command -v xdg-user-dir >/dev/null 2>&1; then d=$(xdg-user-dir DESKTOP 2>/dev/null); fi; printf '%s' \"${d:-$HOME/Desktop}\""]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var t = text.trim();
+                root.xdgDesktop = t !== "" ? t : root.home + "/Desktop";
+            }
+        }
     }
 
     function positionKey(screenName, name) { return screenName + "::" + name; }
@@ -448,8 +457,11 @@ Scope {
     }
 
 
+    property bool scanPending: false
     function scan() {
-        lsProc.running = false;
+        if (!root.enabled || root.xdgDesktop === "") return;
+        if (lsProc.running) { scanPending = true; return; }
+        scanPending = false;
         lsProc.command = ["sh", "-c",
             "mkdir -p \"$1\"; cd \"$1\" && find . -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%Y\\t%y\\t%T@\\t%f\\n' 2>/dev/null | LC_ALL=C sort -t\"$(printf '\\t')\" -k1,1 -k4,4f | head -200", "sh", root.dir];
         lsProc.running = true;
@@ -459,6 +471,7 @@ Scope {
     property bool deskWatchReady: false
     Process {
         id: lsProc
+        onExited: if (root.scanPending) { root.scanPending = false; root.scan(); }
         stdout: StdioCollector {
             onStreamFinished: {
                 if (text === root.lastScanText) return;
@@ -479,7 +492,7 @@ Scope {
     }
     Process {
         id: deskWatchProbe
-        running: root.enabled
+        running: root.enabled && root.xdgDesktop !== "" && !root.deskWatchReady && !deskWatch.running
         command: ["sh", "-c", "mkdir -p \"$1\"; command -v inotifywait >/dev/null 2>&1 && echo w || echo p", "sh", root.dir]
         stdout: StdioCollector {
             onStreamFinished: {
@@ -491,7 +504,7 @@ Scope {
     }
     Process {
         id: deskWatch
-        running: root.enabled && root.deskWatchReady && !root.deskPoll
+        running: root.enabled && root.xdgDesktop !== "" && root.deskWatchReady && !root.deskPoll
         command: ["inotifywait", "-m", "-q", "-e", "create", "-e", "delete", "-e", "moved_to", "-e", "moved_from", "-e", "attrib", root.dir]
         stdout: SplitParser { onRead: data => rescan.restart() }
     }
@@ -567,7 +580,7 @@ Scope {
         rescan.restart();
     }
     Timer { id: rescan; interval: 400; onTriggered: root.scan() }
-    Timer { interval: 3000; repeat: true; running: root.enabled && root.deskPoll; triggeredOnStart: true; onTriggered: root.scan() }
+    Timer { interval: 3000; repeat: true; running: root.enabled && root.deskPoll && root.xdgDesktop !== ""; triggeredOnStart: true; onTriggered: root.scan() }
 
     Variants {
         model: root.enabled ? Quickshell.screens : []
