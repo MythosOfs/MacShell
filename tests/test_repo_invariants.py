@@ -24,8 +24,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 227
-EXPECTED_ALLOWLIST_SHA256 = "93b8df9276b5d73fc3313c0d332891eda24aaed98c2c9adda0b80849ec7187c8"
+EXPECTED_ALLOWLIST_COUNT = 235
+EXPECTED_ALLOWLIST_SHA256 = "0cf41c1f58db382d55dd681da7fc69bce05d9be9bfc05c0e7fadbea21f01a47a"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -407,7 +407,7 @@ static bool isQtSafeMember(const QString &name) {
         QStringLiteral("ControlModifier"), QStringLiteral("CopyAction"), QStringLiteral("CrossCursor"), QStringLiteral("darker"),
         QStringLiteral("fontFamilies"), QStringLiteral("formatDate"), QStringLiteral("formatDateTime"),
         QStringLiteral("formatTime"), QStringLiteral("FramelessWindowHint"), QStringLiteral("hsla"),
-        QStringLiteral("IBeamCursor"), QStringLiteral("LeftButton"), QStringLiteral("LeftEdge"),
+        QStringLiteral("IBeamCursor"), QStringLiteral("IgnoreAction"), QStringLiteral("LeftButton"), QStringLiteral("LeftEdge"),
         QStringLiteral("LinkAction"), QStringLiteral("locale"), QStringLiteral("MetaModifier"), QStringLiteral("MiddleButton"),
         QStringLiteral("MoveAction"), QStringLiteral("NoButton"), QStringLiteral("OpenHandCursor"), QStringLiteral("point"),
         QStringLiteral("PointingHandCursor"), QStringLiteral("quit"), QStringLiteral("rect"),

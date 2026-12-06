@@ -22,7 +22,8 @@ Item {
     readonly property int iconH: isPicture ? Math.round(iconSize * 0.6) : iconSize
     readonly property int boxH: iconH + 2 * pad
 
-    opacity: dragging ? 0.82 : 1.0
+    opacity: dragging ? 0.36 : 1.0
+    Behavior on opacity { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
     // ── selection / drop highlight ──
     Item {

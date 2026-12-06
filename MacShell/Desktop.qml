@@ -45,6 +45,8 @@ Scope {
     property bool internalDragActive: false
     property string internalDragScreen: ""
     property var internalDragPaths: []
+    property var internalDragDirs: ({})
+    property var screenWindows: ({})
     function collectDragPaths(list) {
         var out = [], seen = {};
         if (!Array.isArray(list)) return out;
@@ -64,6 +66,37 @@ Scope {
             }
         }
         return out;
+    }
+    function collectDragDirs(list) {
+        var dirs = {};
+        if (!Array.isArray(list)) return dirs;
+        for (var i = 0; i < list.length; i++) {
+            var it = list[i];
+            if (!it) continue;
+            if (it.isStack && Array.isArray(it.stackItems)) {
+                for (var j = 0; j < it.stackItems.length; j++) {
+                    var sub = it.stackItems[j];
+                    if (sub && sub.isDir && sub.path) dirs[sub.path] = true;
+                }
+            } else if (it.isDir && it.path) {
+                dirs[it.path] = true;
+            }
+        }
+        return dirs;
+    }
+    function updateDragCursor(screenName, sx, sy) {
+        var sw = screenWindows[internalDragScreen || screenName];
+        if (!sw) return;
+        if (screenName === sw.modelData.name) {
+            sw.lastDragX = sx;
+            sw.lastDragY = sy;
+            sw.dragLeftShell = false;
+        }
+    }
+    function handleDockTrashDrop(screenName, sx, sy) {
+        var sw = screenWindows[internalDragScreen || screenName];
+        if (sw && sw.performDockTrashDrop) return sw.performDockTrashDrop(screenName, sx, sy);
+        return false;
     }
     readonly property int selectionCount: Object.keys(selection).length
     function isSelected(path) { return selection[path] === true; }
@@ -666,12 +699,94 @@ Scope {
             property real dragStartY: 0
             property real dragDX: 0
             property real dragDY: 0
+            property real lastDragX: 0
+            property real lastDragY: 0
+            property bool dragLeftShell: false
+            property bool dragHandledInternally: false
+            property real dragHotX: root.cellW / 2
+            property real dragHotY: root.iconSize / 2 + 10
+            property real dragOriginX: 0
+            property real dragOriginY: 0
+            property var draggedPathsMap: ({})   // path → true while dragged or flying back (survives Esc clearSelection)
             property string dropPath: ""         // icon the dragged ones would land on
             property bool marqueeActive: false
             property real mqX0: 0
             property real mqY0: 0
             property real mqX1: 0
             property real mqY1: 0
+            property var dropSnapOffsets: ({})   // name → { dx, dy } for smooth short grid-snap after desktop drop
+
+            // ── pre-grabbed translucent drag preview + cancel fly-back + overlay trash flight ──
+            property bool previewRenderActive: false
+            property int previewGen: 0
+            property string previewPrimarySrc: ""
+            property string previewBack1Src: ""
+            property string previewBack2Src: ""
+            property string previewLabel: ""
+            property string previewEmoji: ""
+            property bool previewIsPic: false
+            property int previewCount: 0
+            property var preparedGrab: null
+            property url preparedGrabUrl: ""
+            property var pendingDrag: null
+            property bool preDragBridge: false
+            property bool flyBackActive: false
+            property real flyBackFromX: 0
+            property real flyBackFromY: 0
+            property real flyBackToX: 0
+            property real flyBackToY: 0
+            property bool trashFlyActive: false
+            property var trashFlyItems: []
+            readonly property bool fxOverlayNeeded: preDragBridge || flyBackActive || trashFlyActive
+
+            Component.onCompleted: {
+                var m = {};
+                for (var k in root.screenWindows) m[k] = root.screenWindows[k];
+                m[modelData.name] = w;
+                root.screenWindows = m;
+            }
+            Component.onDestruction: {
+                var m = {};
+                for (var k in root.screenWindows) if (k !== modelData.name) m[k] = root.screenWindows[k];
+                root.screenWindows = m;
+            }
+
+            Process {
+                id: cursorPosProc
+                command: ["hyprctl", "cursorpos"]
+                stdout: StdioCollector {
+                    onStreamFinished: {
+                        if (!w.pendingCursorFlyBack) return;
+                        w.pendingCursorFlyBack = false;
+                        cursorPosFallback.stop();
+                        var parts = text.trim().split(",");
+                        var gx = parts.length >= 2 ? Number(parts[0]) : NaN;
+                        var gy = parts.length >= 2 ? Number(parts[1]) : NaN;
+                        if (!isNaN(gx) && !isNaN(gy)) {
+                            w.startFlyBack(gx - w.modelData.x, gy - w.modelData.y);
+                        } else {
+                            w.startFlyBack(w.lastDragX, w.lastDragY);
+                        }
+                    }
+                }
+            }
+            property bool pendingCursorFlyBack: false
+            Timer {
+                id: cursorPosFallback
+                interval: 45
+                onTriggered: {
+                    if (!w.pendingCursorFlyBack) return;
+                    w.pendingCursorFlyBack = false;
+                    w.startFlyBack(w.lastDragX, w.lastDragY);
+                }
+            }
+            Timer {
+                id: trashFlyClear
+                onTriggered: {
+                    w.trashFlyActive = false;
+                    w.trashFlyItems = [];
+                }
+            }
 
             Item {
                 id: dragCarrier
@@ -679,16 +794,89 @@ Scope {
                 Drag.dragType: Drag.Automatic
                 Drag.supportedActions: Qt.CopyAction | Qt.MoveAction | Qt.LinkAction
                 Drag.proposedAction: Qt.CopyAction
-                Drag.hotSpot: Qt.point(root.iconSize / 2, root.iconSize / 2)
-                Drag.imageSourceSize: Qt.size(root.iconSize, root.iconSize)
+                Drag.hotSpot: Qt.point(w.dragHotX, w.dragHotY)
                 Drag.onDragFinished: dropAction => w.endExternalDrag(dropAction)
             }
 
-            function startIconDrag(pressedItem, startX, startY, curX, curY) {
+            function prepareDragPreview(pressedItem, px, py) {
+                if (!pressedItem) return;
+                var moved = root.selectedItems().filter(function (it) { return !!layoutMap[it.name]; });
+                if (moved.length === 0) moved = [pressedItem];
+                var paths = root.collectDragPaths(moved);
+                var count = Math.max(moved.length, paths.length);
+                var back1 = "", back2 = "";
+                for (var i = 0; i < moved.length; i++) {
+                    if (moved[i].path === pressedItem.path) continue;
+                    var s = root.iconSourceFor(moved[i]);
+                    if (!back1) back1 = s;
+                    else if (!back2) { back2 = s; break; }
+                }
+                if (count > 1 && !back1) back1 = root.iconSourceFor(pressedItem);
+                if (count > 2 && !back2) back2 = back1;
+
+                var pl = layoutMap[pressedItem.name];
+                var ox = pl ? pl.x : (px - dragPreviewBox.width / 2);
+                var oy = pl ? pl.y : (py - dragPreviewBox.height / 2);
+                var hs = DockLogic.clampHotSpot(px - ox, py - oy, dragPreviewBox.width, dragPreviewBox.height);
+                dragOriginX = ox;
+                dragOriginY = oy;
+                dragHotX = hs.x;
+                dragHotY = hs.y;
+
+                previewPrimarySrc = root.iconSourceFor(pressedItem);
+                previewBack1Src = count > 1 ? back1 : "";
+                previewBack2Src = count > 2 ? back2 : "";
+                previewLabel = pressedItem.isStack ? (pressedItem.stackName || pressedItem.name)
+                             : (pressedItem.isApp ? pressedItem.name.replace(/\.desktop$/i, "") : pressedItem.name);
+                previewEmoji = pressedItem.isDir ? (root.folderEmoji[pressedItem.path] || "") : "";
+                previewIsPic = pressedItem.kind === "Image";
+                previewCount = count;
+                preparedGrab = null;
+                preparedGrabUrl = "";
+                pendingDrag = null;
+                previewGen++;
+                var gen = previewGen;
+                previewRenderActive = true;
+                Qt.callLater(function () { w.grabPreparedPreview(gen); });
+            }
+            function grabPreparedPreview(gen) {
+                if (gen !== previewGen || !previewRenderActive) return;
+                var tw = Math.max(1, Math.round(dragPreviewBox.width));
+                var th = Math.max(1, Math.round(dragPreviewBox.height));
+                dragPreviewBox.grabToImage(function (res) {
+                    if (gen !== w.previewGen) return;
+                    w.preparedGrab = res;
+                    w.preparedGrabUrl = res ? res.url : "";
+                    w.previewRenderActive = false;
+                    if (w.pendingDrag !== null) {
+                        var pd = w.pendingDrag;
+                        w.pendingDrag = null;
+                        w.preDragBridge = false;
+                        w.launchWaylandDrag(pd.item, pd.startX, pd.startY, w.lastDragX, w.lastDragY);
+                    }
+                }, Qt.size(tw, th));
+            }
+            function cancelPreparedPreview() {
+                previewGen++;
+                previewRenderActive = false;
+                pendingDrag = null;
+                preDragBridge = false;
+                if (!dragActive && !flyBackActive) {
+                    preparedGrab = null;
+                    preparedGrabUrl = "";
+                }
+            }
+            function launchWaylandDrag(pressedItem, startX, startY, curX, curY) {
                 var moved = root.selectedItems().filter(function (it) { return !!layoutMap[it.name]; });
                 var paths = root.collectDragPaths(moved);
+                var dm = {};
+                for (var di = 0; di < moved.length; di++) dm[moved[di].path] = true;
+                draggedPathsMap = dm;
                 dragStartX = startX; dragStartY = startY;
                 dragDX = curX - startX; dragDY = curY - startY;
+                lastDragX = curX; lastDragY = curY;
+                dragLeftShell = false;
+                dragHandledInternally = false;
                 dragActive = true;
                 if (paths.length === 0) return false;
                 var uriList = DockLogic.encodeUriList(paths);
@@ -696,20 +884,100 @@ Scope {
                 root.internalDragActive = true;
                 root.internalDragScreen = modelData.name;
                 root.internalDragPaths = paths;
+                root.internalDragDirs = root.collectDragDirs(moved);
                 dragCarrier.Drag.mimeData = { "text/uri-list": uriList };
-                dragCarrier.Drag.imageSource = pressedItem ? root.iconSourceFor(pressedItem) : "";
+                dragCarrier.Drag.hotSpot = Qt.point(dragHotX, dragHotY);
+                if (String(preparedGrabUrl) !== "") {
+                    dragCarrier.Drag.imageSource = preparedGrabUrl;
+                } else {
+                    dragCarrier.Drag.imageSourceSize = Qt.size(root.iconSize, root.iconSize);
+                    dragCarrier.Drag.imageSource = pressedItem ? root.iconSourceFor(pressedItem) : "";
+                }
                 dragCarrier.Drag.active = true;
                 return true;
             }
+            function startIconDrag(pressedItem, startX, startY, curX, curY) {
+                var moved = root.selectedItems().filter(function (it) { return !!layoutMap[it.name]; });
+                var paths = root.collectDragPaths(moved);
+                if (paths.length === 0) return false;
+                var dm = {};
+                for (var di = 0; di < moved.length; di++) dm[moved[di].path] = true;
+                draggedPathsMap = dm;
+                dragStartX = startX; dragStartY = startY;
+                dragDX = curX - startX; dragDY = curY - startY;
+                lastDragX = curX; lastDragY = curY;
+                if (String(preparedGrabUrl) !== "") {
+                    return launchWaylandDrag(pressedItem, startX, startY, curX, curY);
+                }
+                // Grab not ready yet (sub-frame flick): bridge visibly for ~1 frame, then hand off
+                dragActive = true;
+                preDragBridge = true;
+                pendingDrag = { item: pressedItem, startX: startX, startY: startY };
+                if (!previewRenderActive) prepareDragPreview(pressedItem, startX, startY);
+                return true;
+            }
+            function startFlyBack(curX, curY) {
+                // Hyprland renders the Wayland DnD icon surface with its top-left at the cursor
+                var fx = Math.max(0, Math.min(width - dragPreviewBox.width, curX));
+                var fy = Math.max(0, Math.min(height - dragPreviewBox.height, curY));
+                var tx = dragOriginX;
+                var ty = dragOriginY;
+                var dist = Math.hypot(fx - tx, fy - ty);
+                if (dist <= 6 || previewPrimarySrc === "") {
+                    flyBackActive = false;
+                    draggedPathsMap = ({});
+                    preparedGrab = null;
+                    preparedGrabUrl = "";
+                    return;
+                }
+                flyBackFromX = fx;
+                flyBackFromY = fy;
+                flyBackToX = tx;
+                flyBackToY = ty;
+                flyBackActive = true;
+            }
             function endExternalDrag(dropAction) {
+                var shouldFlyBack = (dropAction === Qt.IgnoreAction) && !dragHandledInternally;
+                var leftShell = dragLeftShell;
+                var lx = lastDragX, ly = lastDragY;
                 dragCarrier.Drag.active = false;
                 dragCarrier.Drag.imageSource = "";
                 updateTrashArmOff();
                 dragActive = false; dragDX = 0; dragDY = 0; dropPath = "";
+                preDragBridge = false;
+                pendingDrag = null;
+                dragHandledInternally = false;
+                dragLeftShell = false;
                 root.internalDragActive = false;
                 root.internalDragScreen = "";
                 root.internalDragPaths = [];
+                root.internalDragDirs = ({});
+                if (root.dock && root.dock.onFileDragEnded) root.dock.onFileDragEnded();
+                if (shouldFlyBack) {
+                    if (leftShell) {
+                        pendingCursorFlyBack = true;
+                        cursorPosProc.running = false;
+                        cursorPosProc.running = true;
+                        cursorPosFallback.restart();
+                    } else {
+                        startFlyBack(lx, ly);
+                    }
+                } else {
+                    draggedPathsMap = ({});
+                    preparedGrab = null;
+                    preparedGrabUrl = "";
+                }
                 if (dropAction === Qt.MoveAction) rescan.restart();
+            }
+            function performDockTrashDrop(screenName, sx, sy) {
+                var moved = root.selectedItems().filter(function (it) { return !!layoutMap[it.name]; });
+                var dragPaths = root.collectDragPaths(moved);
+                if (dragPaths.length === 0) return false;
+                dragHandledInternally = true;
+                updateTrashArmOff();
+                flyToTrash(moved, sx - dragStartX, sy - dragStartY, sx, sy);
+                root.trashMany(dragPaths);
+                return true;
             }
 
             // the icon under a point (the whole cell counts), or null
@@ -766,15 +1034,29 @@ Scope {
                 if (root.dock && root.dock.trashExpect) root.dock.trashExpect();     // this one already animates: the Dock must not hop a second time
                 var tc = root.dock && root.dock.trashCenter ? root.dock.trashCenter(modelData.name) : null;
                 var tx = tc ? tc.x : px, ty = tc ? tc.y : py;
-                for (var i = 0; i < list.length; i++) {
-                    var p = layoutMap[list[i].name];
-                    if (!p) continue;
-                    flyComp.createObject(flyLayer, { src: root.iconSourceFor(list[i]), size: root.iconSize,
-                                                     sx: p.x + dx + root.cellW / 2, sy: p.y + dy + 10 + root.iconSize / 2,
-                                                     tx: tx, ty: ty, delay: Math.min(i, 8) * 55 });
+                var out = [];
+                var maxCount = Math.min(list.length, 9);
+                for (var i = 0; i < maxCount; i++) {
+                    var sx = px + (i % 3 - 1) * (i === 0 ? 0 : 12);
+                    var sy = py - 24 - Math.floor(i / 3) * 10;
+                    out.push({
+                        src: root.iconSourceFor(list[i]),
+                        size: root.iconSize,
+                        sx: sx,
+                        sy: sy,
+                        tx: tx,
+                        ty: ty,
+                        delay: i * 55
+                    });
                 }
-                pulseT.interval = 380 + Math.min(list.length - 1, 8) * 55;
+                if (out.length === 0) return;
+                trashFlyItems = out;
+                trashFlyActive = true;
+                var totalMs = 380 + (out.length - 1) * 55;
+                pulseT.interval = totalMs;
                 pulseT.restart();
+                trashFlyClear.interval = totalMs + 80;
+                trashFlyClear.restart();
             }
             Timer { id: pulseT; onTriggered: if (root.dock && root.dock.trashPulse) root.dock.trashPulse(w.modelData.name) }
             // drop the dragged icons: onto a folder / another icon, or snap each to the nearest free cell
@@ -786,6 +1068,7 @@ Scope {
                 var overTrash = !!(root.dock && root.dock.trashHit && root.dock.trashHit(modelData.name, px, py));
                 var overAppKey = (!overTrash && root.dock && root.dock.appDropHit) ? root.dock.appDropHit(modelData.name, px, py) : "";
                 updateTrashArmOff();
+                dragHandledInternally = true;
                 dragActive = false; dragDX = 0; dragDY = 0; dropPath = "";
                 if (moved.length === 0) return;
                 var dragPaths = root.collectDragPaths(moved);
@@ -809,14 +1092,25 @@ Scope {
                 for (k in layoutMap) layout[k] = layoutMap[k];
                 var start = {};
                 for (var i = 0; i < moved.length; i++) { start[moved[i].name] = layout[moved[i].name]; delete layout[moved[i].name]; }
-                var result = {}, any = false;
+                var result = {}, snapOff = {}, any = false;
                 for (var j = 0; j < moved.length; j++) {
                     var n = moved[j].name, o = start[n];
                     var f = root.nearestFreePlace(n, modelData.name, o.x + dx, o.y + dy, width, height, layout);
-                    if (f) { layout[n] = f; result[n] = { x: f.x, y: f.y }; any = true; }
-                    else layout[n] = o;
+                    if (f) {
+                        layout[n] = f;
+                        result[n] = { x: f.x, y: f.y };
+                        // Start the grid-snap from the release pixel, not the old grid slot
+                        snapOff[n] = { dx: (o.x + dx) - f.x, dy: (o.y + dy) - f.y };
+                        any = true;
+                    } else {
+                        layout[n] = o;
+                    }
                 }
-                if (any) root.setPlaces(modelData.name, result);
+                if (any) {
+                    dropSnapOffsets = snapOff;
+                    root.setPlaces(modelData.name, result);
+                    Qt.callLater(function () { w.dropSnapOffsets = ({}); });
+                }
             }
 
             Item {
@@ -865,29 +1159,149 @@ Scope {
                     }
                 }
 
+                // Offscreen template grabbed on mouse press for crisp translucent Wayland drag preview (icon + label + multi-select stack/badge)
+                Item {
+                    id: dragPreviewBox
+                    readonly property int padX: 0
+                    readonly property int padY: 0
+                    readonly property int iconH: w.previewIsPic ? Math.round(root.iconSize * 0.6) : root.iconSize
+                    readonly property int boxH: iconH + 20
+                    x: -width - 64
+                    y: -height - 64
+                    width: root.cellW
+                    height: root.cellH
+                    visible: w.previewRenderActive
+
+                    Item {
+                        anchors.fill: parent
+                        opacity: 0.85
+
+                        // Multi-select stacked back-card #2
+                        Item {
+                            visible: w.previewCount > 2 && w.previewBack2Src !== ""
+                            x: (root.cellW - root.iconSize) / 2 - 7
+                            y: 7
+                            width: root.iconSize; height: dragPreviewBox.iconH
+                            rotation: -7
+                            opacity: 0.72
+                            Image {
+                                anchors.fill: parent
+                                source: w.previewRenderActive ? w.previewBack2Src : ""
+                                sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
+                                fillMode: Image.PreserveAspectFit
+                                asynchronous: false; cache: true; smooth: true; mipmap: true
+                            }
+                        }
+                        // Multi-select stacked back-card #1
+                        Item {
+                            visible: w.previewCount > 1 && w.previewBack1Src !== ""
+                            x: (root.cellW - root.iconSize) / 2 + 7
+                            y: 8
+                            width: root.iconSize; height: dragPreviewBox.iconH
+                            rotation: 6
+                            opacity: 0.84
+                            Image {
+                                anchors.fill: parent
+                                source: w.previewRenderActive ? w.previewBack1Src : ""
+                                sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
+                                fillMode: Image.PreserveAspectFit
+                                asynchronous: false; cache: true; smooth: true; mipmap: true
+                            }
+                        }
+                        // Soft shadow under primary icon
+                        Rectangle {
+                            x: (root.cellW - root.iconSize) / 2 + 1
+                            y: 13
+                            width: root.iconSize - 2
+                            height: dragPreviewBox.iconH - 2
+                            radius: w.previewIsPic ? 5 : 10
+                            color: Qt.rgba(0, 0, 0, 0.24)
+                        }
+                        // Primary icon
+                        Image {
+                            id: prevMainImg
+                            x: (root.cellW - root.iconSize) / 2
+                            y: 10
+                            width: root.iconSize; height: dragPreviewBox.iconH
+                            source: w.previewRenderActive ? w.previewPrimarySrc : ""
+                            sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
+                            fillMode: w.previewIsPic ? Image.PreserveAspectCrop : Image.PreserveAspectFit
+                            asynchronous: false; cache: true; smooth: true; mipmap: true
+                        }
+                        // Optional folder emoji
+                        Text {
+                            visible: w.previewEmoji !== ""
+                            anchors.horizontalCenter: prevMainImg.horizontalCenter
+                            y: 10 + Math.round(dragPreviewBox.iconH * 0.34)
+                            text: w.previewEmoji
+                            font.pixelSize: Math.round(root.iconSize * 0.42)
+                            renderType: Text.QtRendering
+                        }
+                        // Filename label with subtle translucent pill for contrast on any window
+                        Rectangle {
+                            visible: w.previewLabel !== ""
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: dragPreviewBox.boxH + 1
+                            width: Math.min(root.cellW - 4, prevLblTxt.implicitWidth + 12)
+                            height: prevLblTxt.implicitHeight + 4
+                            radius: 6
+                            color: Qt.rgba(0.08, 0.08, 0.10, 0.56)
+                            Text {
+                                id: prevLblTxt
+                                anchors.centerIn: parent
+                                width: Math.min(implicitWidth, root.cellW - 14)
+                                horizontalAlignment: Text.AlignHCenter
+                                maximumLineCount: 2; wrapMode: Text.Wrap; elide: Text.ElideMiddle
+                                text: w.previewLabel
+                                color: "#FFFFFF"
+                                font.family: root.fam
+                                font.pixelSize: 11
+                            }
+                        }
+                        // macOS red count badge for multi-selection
+                        Rectangle {
+                            visible: w.previewCount > 1
+                            x: prevMainImg.x + prevMainImg.width - width * 0.55
+                            y: prevMainImg.y - height * 0.35
+                            height: 20
+                            width: Math.max(20, prevBadgeTxt.implicitWidth + 10)
+                            radius: 10
+                            color: "#FF3B30"
+                            border.width: 1.5
+                            border.color: Qt.rgba(1, 1, 1, 0.85)
+                            Text {
+                                id: prevBadgeTxt
+                                anchors.centerIn: parent
+                                text: DockLogic.formatBadgeText(w.previewCount)
+                                color: "#FFFFFF"
+                                font.family: Fonts.forWeight(Font.Bold, root.fam)
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                            }
+                        }
+                    }
+                }
+
                 DropArea {
                     id: deskDrop
                     anchors.fill: parent
-                    property bool skipEnterPos: false
-                    property real enterX: -1
-                    property real enterY: -1
                     onEntered: drag => {
                         if (!root.internalDragActive) { drag.accepted = false; return; }
                         drag.accept(Qt.MoveAction);
-                        skipEnterPos = true;
-                        enterX = drag.x;
-                        enterY = drag.y;
+                        root.updateDragCursor(w.modelData.name, drag.x, drag.y);
+                        if (root.internalDragScreen === w.modelData.name) {
+                            w.dragDX = drag.x - w.dragStartX;
+                            w.dragDY = drag.y - w.dragStartY;
+                        }
+                        w.updateTrashArm(drag.x, drag.y);
+                        var t = w.iconAt(drag.x, drag.y);
+                        w.dropPath = (t && !root.isSelected(t.path) && !t.isStack && (t.isDir || root.selectionCount === 1)) ? t.path : "";
                     }
                     onPositionChanged: drag => {
                         if (!root.internalDragActive) return;
-                        if (skipEnterPos && Math.abs(drag.x - enterX) < 1 && Math.abs(drag.y - enterY) < 1) {
-                            skipEnterPos = false;
-                            return;
-                        }
-                        skipEnterPos = false;
                         drag.accept(Qt.MoveAction);
+                        root.updateDragCursor(w.modelData.name, drag.x, drag.y);
                         if (root.internalDragScreen === w.modelData.name) {
-                            w.dragActive = true;
                             w.dragDX = drag.x - w.dragStartX;
                             w.dragDY = drag.y - w.dragStartY;
                         }
@@ -896,11 +1310,8 @@ Scope {
                         w.dropPath = (t && !root.isSelected(t.path) && !t.isStack && (t.isDir || root.selectionCount === 1)) ? t.path : "";
                     }
                     onExited: {
-                        skipEnterPos = false;
                         w.dropPath = "";
-                        w.dragActive = false;
-                        w.dragDX = 0;
-                        w.dragDY = 0;
+                        if (root.internalDragScreen === w.modelData.name) w.dragLeftShell = true;
                     }
                     onDropped: drop => {
                         if (!root.internalDragActive) { drop.accepted = false; return; }
@@ -946,6 +1357,7 @@ Scope {
                             if (addMode) root.toggleSelect(pressedItem.path);
                             else if (!root.isSelected(pressedItem.path)) root.selectOnly(pressedItem.path);
                             else if (root.selectionCount > 1) collapseTo = pressedItem.path;
+                            if (root.isSelected(pressedItem.path)) w.prepareDragPreview(pressedItem, mouse.x, mouse.y);
                         } else {
                             baseSel = addMode ? root.selection : ({});
                             if (!addMode) root.clearSelection();
@@ -953,17 +1365,24 @@ Scope {
                     }
                     onPositionChanged: mouse => {
                         if (ignoring || !pressed || !(mouse.buttons & Qt.LeftButton)) return;
-                        if (!moved && Math.abs(mouse.x - px) + Math.abs(mouse.y - py) < 6) return;
+                        if (!moved && !DockLogic.dragExceedsThreshold(mouse.x - px, mouse.y - py, 4)) return;
                         var firstMove = !moved;
                         moved = true;
                         if (pressedItem) {
                             if (!root.isSelected(pressedItem.path)) return;   // Ctrl-click that deselected it: nothing to drag
                             if (root.internalDragActive) return;
+                            if (w.pendingDrag !== null) {
+                                w.lastDragX = mouse.x;
+                                w.lastDragY = mouse.y;
+                                return;
+                            }
                             if (firstMove && w.startIconDrag(pressedItem, px, py, mouse.x, mouse.y)) return;
                             w.dragStartX = px; w.dragStartY = py;
                             w.dragActive = true;
                             w.dragDX = mouse.x - px;
                             w.dragDY = mouse.y - py;
+                            w.lastDragX = mouse.x;
+                            w.lastDragY = mouse.y;
                             var t = w.iconAt(mouse.x, mouse.y);
                             w.updateTrashArm(mouse.x, mouse.y);
                             w.dropPath = (t && !root.isSelected(t.path) && !t.isStack && (t.isDir || root.selectionCount === 1)) ? t.path : "";
@@ -978,17 +1397,28 @@ Scope {
                     }
                     onReleased: mouse => {
                         if (ignoring) return;
-                        if (w.dragActive && !root.internalDragActive) w.finishDrag(mouse.x, mouse.y);
-                        else if (!moved && collapseTo !== "") root.selectOnly(collapseTo);
-                        else if (!moved && !pressedItem && mouse.button === Qt.LeftButton && !hadSelectionAtPress
-                                 && !addMode && !w.sheetOpen && !dctx.open && root.hub && root.hub.wm && root.hub.wm.handleWallpaperClick)
-                            root.hub.wm.handleWallpaperClick(w.modelData.name);
+                        if (w.pendingDrag !== null) {
+                            w.cancelPreparedPreview();
+                            w.dragActive = false;
+                            w.finishDrag(mouse.x, mouse.y);
+                        } else if (w.dragActive && !root.internalDragActive) {
+                            w.finishDrag(mouse.x, mouse.y);
+                        } else if (!moved && collapseTo !== "") {
+                            w.cancelPreparedPreview();
+                            root.selectOnly(collapseTo);
+                        } else {
+                            w.cancelPreparedPreview();
+                            if (!moved && !pressedItem && mouse.button === Qt.LeftButton && !hadSelectionAtPress
+                                     && !addMode && !w.sheetOpen && !dctx.open && root.hub && root.hub.wm && root.hub.wm.handleWallpaperClick)
+                                root.hub.wm.handleWallpaperClick(w.modelData.name);
+                        }
                         w.marqueeActive = false;
                         pressedItem = null;
                         w.keyFocusHeld = root.selectionCount > 0;
                     }
                     onCanceled: {
                         if (!root.internalDragActive) {
+                            w.cancelPreparedPreview();
                             w.updateTrashArmOff();
                             w.dragActive = false; w.dragDX = 0; w.dragDY = 0; w.dropPath = "";
                         }
@@ -1088,66 +1518,205 @@ Scope {
                         id: icon
                         required property var modelData
                         readonly property var place: w.layoutMap[modelData.name] || null
-                        readonly property bool moving: w.dragActive && selected
+                        readonly property var snapOff: w.dropSnapOffsets[modelData.name] || null
+                        readonly property bool beingDragged: (w.dragActive || w.flyBackActive) && (w.draggedPathsMap[modelData.path] === true || selected)
                         visible: place !== null && root.trashHidden[modelData.path] !== true
-                        x: (place ? place.x : 0) + (moving ? w.dragDX : 0)
-                        y: (place ? place.y : 0) + (moving ? w.dragDY : 0)
-                        Behavior on x { enabled: !icon.moving; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                        Behavior on y { enabled: !icon.moving; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                        x: (place ? place.x : 0) + (snapOff ? snapOff.dx : 0)
+                        y: (place ? place.y : 0) + (snapOff ? snapOff.dy : 0)
+                        Behavior on x { enabled: icon.snapOff === null; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                        Behavior on y { enabled: icon.snapOff === null; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                         width: root.cellW; height: root.cellH
-                        z: moving ? 10 : 1
+                        z: beingDragged ? 2 : 1
                         item: modelData
                         fam: root.fam
                         iconSize: root.iconSize
                         selected: root.isSelected(modelData.path)
                         dropTarget: w.dropPath === modelData.path
-                        dragging: moving
+                        dragging: beingDragged
                         source: root.iconSourceFor(modelData)
                         emoji: modelData.isDir ? (root.folderEmoji[modelData.path] || "") : ""
                     }
                 }
 
-                // icons flying into the Trash
-                Item { id: flyLayer; anchors.fill: parent; z: 80 }
-                Component {
-                    id: flyComp
-                    Item {
-                        id: g
-                        property string src: ""
-                        property real size: 48
-                        property real sx: 0
-                        property real sy: 0
-                        property real tx: 0
-                        property real ty: 0
-                        property int delay: 0
-                        width: size; height: size
-                        x: sx - size / 2; y: sy - size / 2
-                        transformOrigin: Item.Center
-                        Image {
-                            anchors.fill: parent
-                            source: g.src
-                            sourceSize: Qt.size(g.size * 2, g.size * 2)
-                            fillMode: Image.PreserveAspectFit
-                            smooth: true
+                // Lazy overlay for cancel fly-back, trash flight above the Dock, and 1-frame pre-drag bridge (0 VRAM when idle)
+                Loader {
+                    id: dragFxOverlay
+                    active: w.fxOverlayNeeded
+                    sourceComponent: PanelWindow {
+                        id: fxWin
+                        screen: w.modelData
+                        anchors { top: true; bottom: true; left: true; right: true }
+                        exclusionMode: ExclusionMode.Ignore
+                        color: "transparent"
+                        mask: Region {}
+                        WlrLayershell.namespace: "macdrag-fx"
+                        WlrLayershell.layer: WlrLayer.Overlay
+                        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+                        // 1-frame bridge before grabToImage hands off to Wayland drag surface
+                        Item {
+                            visible: w.preDragBridge && w.previewPrimarySrc !== ""
+                            x: w.lastDragX - w.dragHotX + dragPreviewBox.padX + (root.cellW - root.iconSize) / 2
+                            y: w.lastDragY - w.dragHotY + dragPreviewBox.padY + 10
+                            width: root.iconSize
+                            height: dragPreviewBox.iconH
+                            opacity: 0.85
+                            Image {
+                                anchors.fill: parent
+                                source: w.preDragBridge ? w.previewPrimarySrc : ""
+                                sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
+                                fillMode: w.previewIsPic ? Image.PreserveAspectCrop : Image.PreserveAspectFit
+                                smooth: true; mipmap: true
+                            }
                         }
-                        SequentialAnimation {
-                            running: true
-                            PauseAnimation { duration: g.delay }
-                            ParallelAnimation {
-                                NumberAnimation { target: g; property: "x"; to: g.tx - g.size / 2; duration: 380; easing.type: Easing.InOutQuad }
-                                // up a little first, then down into the Dock: a short arc instead of a straight line
-                                SequentialAnimation {
-                                    NumberAnimation { target: g; property: "y"; to: Math.min(g.sy, g.ty) - g.size * 0.35 - g.size / 2; duration: 140; easing.type: Easing.OutCubic }
-                                    NumberAnimation { target: g; property: "y"; to: g.ty - g.size / 2; duration: 240; easing.type: Easing.InCubic }
-                                }
-                                NumberAnimation { target: g; property: "scale"; to: 0.28; duration: 380; easing.type: Easing.InCubic }
-                                NumberAnimation { target: g; property: "rotation"; to: -14; duration: 380; easing.type: Easing.InOutQuad }
-                                SequentialAnimation {
-                                    PauseAnimation { duration: 230 }
-                                    NumberAnimation { target: g; property: "opacity"; to: 0; duration: 150 }
+
+                        // Declarative cancel fly-back preview (identical to drag preview: translucent icon + label + multi-select stack/badge)
+                        Item {
+                            id: flyBackImg
+                            visible: w.flyBackActive
+                            x: w.flyBackFromX
+                            y: w.flyBackFromY
+                            width: dragPreviewBox.width
+                            height: dragPreviewBox.height
+                            opacity: 0.85
+
+                            Item {
+                                visible: w.previewCount > 2 && w.previewBack2Src !== ""
+                                x: (root.cellW - root.iconSize) / 2 - 7
+                                y: 7
+                                width: root.iconSize; height: dragPreviewBox.iconH
+                                rotation: -7
+                                opacity: 0.72
+                                Image {
+                                    anchors.fill: parent
+                                    source: w.flyBackActive ? w.previewBack2Src : ""
+                                    sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true; mipmap: true
                                 }
                             }
-                            ScriptAction { script: g.destroy() }
+                            Item {
+                                visible: w.previewCount > 1 && w.previewBack1Src !== ""
+                                x: (root.cellW - root.iconSize) / 2 + 7
+                                y: 8
+                                width: root.iconSize; height: dragPreviewBox.iconH
+                                rotation: 6
+                                opacity: 0.84
+                                Image {
+                                    anchors.fill: parent
+                                    source: w.flyBackActive ? w.previewBack1Src : ""
+                                    sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true; mipmap: true
+                                }
+                            }
+                            Image {
+                                id: fbMainImg
+                                x: (root.cellW - root.iconSize) / 2
+                                y: 10
+                                width: root.iconSize; height: dragPreviewBox.iconH
+                                source: w.flyBackActive ? w.previewPrimarySrc : ""
+                                sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
+                                fillMode: w.previewIsPic ? Image.PreserveAspectCrop : Image.PreserveAspectFit
+                                smooth: true; mipmap: true
+                            }
+                            Text {
+                                visible: w.previewEmoji !== ""
+                                anchors.horizontalCenter: fbMainImg.horizontalCenter
+                                y: 10 + Math.round(dragPreviewBox.iconH * 0.34)
+                                text: w.previewEmoji
+                                font.pixelSize: Math.round(root.iconSize * 0.42)
+                                renderType: Text.QtRendering
+                            }
+                            Rectangle {
+                                visible: w.previewLabel !== ""
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                y: dragPreviewBox.boxH + 1
+                                width: Math.min(root.cellW - 4, fbLblTxt.implicitWidth + 12)
+                                height: fbLblTxt.implicitHeight + 4
+                                radius: 6
+                                color: Qt.rgba(0.08, 0.08, 0.10, 0.56)
+                                Text {
+                                    id: fbLblTxt
+                                    anchors.centerIn: parent
+                                    width: Math.min(implicitWidth, root.cellW - 14)
+                                    horizontalAlignment: Text.AlignHCenter
+                                    maximumLineCount: 2; wrapMode: Text.Wrap; elide: Text.ElideMiddle
+                                    text: w.previewLabel
+                                    color: "#FFFFFF"
+                                    font.family: root.fam
+                                    font.pixelSize: 11
+                                }
+                            }
+                            Rectangle {
+                                visible: w.previewCount > 1
+                                x: fbMainImg.x + fbMainImg.width - width * 0.55
+                                y: fbMainImg.y - height * 0.35
+                                height: 20
+                                width: Math.max(20, fbBadgeTxt.implicitWidth + 10)
+                                radius: 10
+                                color: "#FF3B30"
+                                border.width: 1.5
+                                border.color: Qt.rgba(1, 1, 1, 0.85)
+                                Text {
+                                    id: fbBadgeTxt
+                                    anchors.centerIn: parent
+                                    text: DockLogic.formatBadgeText(w.previewCount)
+                                    color: "#FFFFFF"
+                                    font.family: Fonts.forWeight(Font.Bold, root.fam)
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                }
+                            }
+                            ParallelAnimation {
+                                id: flyBackAnim
+                                running: w.flyBackActive
+                                NumberAnimation { target: flyBackImg; property: "x"; from: w.flyBackFromX; to: w.flyBackToX; duration: 280; easing.type: Easing.OutCubic }
+                                NumberAnimation { target: flyBackImg; property: "y"; from: w.flyBackFromY; to: w.flyBackToY; duration: 280; easing.type: Easing.OutCubic }
+                                onFinished: {
+                                    w.flyBackActive = false;
+                                    w.draggedPathsMap = ({});
+                                    w.preparedGrab = null;
+                                    w.preparedGrabUrl = "";
+                                }
+                            }
+                        }
+
+                        // Icons arcing into the Dock Trash above the Dock layer
+                        Repeater {
+                            model: w.trashFlyActive ? w.trashFlyItems : []
+                            delegate: Item {
+                                id: g
+                                required property var modelData
+                                width: modelData.size; height: modelData.size
+                                x: modelData.sx - modelData.size / 2
+                                y: modelData.sy - modelData.size / 2
+                                transformOrigin: Item.Center
+                                Image {
+                                    anchors.fill: parent
+                                    source: g.modelData.src
+                                    sourceSize: Qt.size(g.modelData.size * 2, g.modelData.size * 2)
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
+                                }
+                                SequentialAnimation {
+                                    running: true
+                                    PauseAnimation { duration: g.modelData.delay }
+                                    ParallelAnimation {
+                                        NumberAnimation { target: g; property: "x"; to: g.modelData.tx - g.modelData.size / 2; duration: 380; easing.type: Easing.InOutQuad }
+                                        SequentialAnimation {
+                                            NumberAnimation { target: g; property: "y"; to: Math.min(g.modelData.sy, g.modelData.ty) - g.modelData.size * 0.35 - g.modelData.size / 2; duration: 140; easing.type: Easing.OutCubic }
+                                            NumberAnimation { target: g; property: "y"; to: g.modelData.ty - g.modelData.size / 2; duration: 240; easing.type: Easing.InCubic }
+                                        }
+                                        NumberAnimation { target: g; property: "scale"; to: 0.28; duration: 380; easing.type: Easing.InCubic }
+                                        NumberAnimation { target: g; property: "rotation"; to: -14; duration: 380; easing.type: Easing.InOutQuad }
+                                        SequentialAnimation {
+                                            PauseAnimation { duration: 230 }
+                                            NumberAnimation { target: g; property: "opacity"; to: 0; duration: 150 }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

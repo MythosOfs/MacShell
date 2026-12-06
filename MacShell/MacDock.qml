@@ -369,6 +369,36 @@ Scope {
     property string stackScreen: ""
     property real stackAnchorX: 0
     property real stackAnchorY: 0
+    property bool springOpenedStack: false
+    property var appMimeMap: ({})
+    Process {
+        id: mimeScanProc
+        running: true
+        command: ["sh", "-c",
+            "set --; for d in /var/lib/flatpak/exports/share/applications \"$HOME/.local/share/flatpak/exports/share/applications\" /usr/share/applications /usr/local/share/applications \"${XDG_DATA_HOME:-$HOME/.local/share}/applications\"; do [ -d \"$d\" ] || continue; for f in \"$d\"/*.desktop; do [ -r \"$f\" ] && set -- \"$@\" \"$f\"; done; done; [ $# -gt 0 ] || exit 0; awk 'FNR==1{if(fn!=\"\"){print fn \"\\t\" m} fn=FILENAME; sub(/^.*\\//,\"\",fn); sub(/\\.desktop$/,\"\",fn); in_e=0; m=\"\"} /^\\[/{in_e=($0==\"[Desktop Entry]\");next} in_e && /^MimeType=/{if(m==\"\") m=substr($0,10)} END{if(fn!=\"\") print fn \"\\t\" m}' \"$@\""]
+        stdout: StdioCollector {
+            onStreamFinished: root.appMimeMap = DockLogic.parseDesktopMimeTable(text)
+        }
+    }
+    Timer { id: mimeRescan; interval: 500; onTriggered: { mimeScanProc.running = false; mimeScanProc.running = true; } }
+    function mimeTypesForItem(item) {
+        if (!item) return [];
+        var cands = [];
+        if (item.entry && item.entry.id) cands.push(String(item.entry.id).toLowerCase().replace(/\.desktop$/, ""));
+        if (item.appId) cands.push(String(item.appId).toLowerCase().replace(/\.desktop$/, ""));
+        if (item.key) cands.push(String(item.key).toLowerCase().replace(/\.desktop$/, ""));
+        for (var i = 0; i < cands.length; i++) {
+            var k = cands[i];
+            if (k && appMimeMap[k] !== undefined) return appMimeMap[k];
+        }
+        return [];
+    }
+    function appAcceptsDragPaths(item, paths, dirSet) {
+        if (!item || item.kind === "sep" || item.special === "apps") return false;
+        if (item.special === "trash" || item.special === "folder") return true;
+        if (item.kind !== "app") return false;
+        return DockLogic.appAcceptsDropPaths(mimeTypesForItem(item), paths, dirSet);
+    }
     Process {
         id: stackListProc
         property string targetPath: ""
@@ -381,12 +411,13 @@ Scope {
         }
         onExited: root.stackLoading = false
     }
-    function openFolderStack(folder, screenName, ax, ay) {
+    function openFolderStack(folder, screenName, ax, ay, fromSpring) {
         if (!folder || !folder.path) return;
-        if (stackFolder && stackFolder.path === folder.path && stackScreen === screenName) {
-            stackFolder = null;
+        if (!fromSpring && stackFolder && stackFolder.path === folder.path && stackScreen === screenName) {
+            closeFolderStack();
             return;
         }
+        springOpenedStack = fromSpring === true;
         stackFolder = folder;
         stackScreen = screenName || "";
         stackAnchorX = ax || 0;
@@ -397,7 +428,14 @@ Scope {
         stackListProc.targetPath = folder.path;
         stackListProc.running = true;
     }
-    function closeFolderStack() { stackFolder = null; }
+    function closeFolderStack() { stackFolder = null; springOpenedStack = false; }
+    function onFileDragEnded() {
+        if (springOpenedStack) closeFolderStack();
+        for (var k in trashProbes) {
+            var p = trashProbes[k];
+            if (p && typeof p.clearDragHover === "function") p.clearDragHover();
+        }
+    }
 
     function openFilesWithApp(item, paths) {
         if (!item || !Array.isArray(paths) || paths.length === 0) return;
@@ -431,8 +469,12 @@ Scope {
             else Quickshell.execDetached(cmd);
         }
     }
-    function springLoadItem(item) {
+    function springLoadItem(item, screenName, ax, ay) {
         if (!item) return;
+        if (item.special === "folder" && item.folderPath) {
+            openFolderStack({ path: item.folderPath, name: item.name, view: item.folderView || "fan" }, screenName || "", ax || 0, ay || 0, true);
+            return;
+        }
         try { Hyprland.refreshToplevels(); } catch (e) {}
         if (item.kind === "win") {
             var wAddr = item.tl ? genieAddr(item.tl) : "";
@@ -467,12 +509,7 @@ Scope {
         activate(item, false);
     }
     function trashDroppedFiles(paths) {
-        if (!Array.isArray(paths) || paths.length === 0) return;
-        var localPaths = [];
-        for (var i = 0; i < paths.length; i++) {
-            var p = DockLogic.decodeFileUri(paths[i]);
-            if (p) localPaths.push(p);
-        }
+        var localPaths = DockLogic.toLocalPaths(paths);
         if (localPaths.length === 0) return;
         if (hub && hub.desktop && hub.desktop.trashMany) {
             hub.desktop.trashMany(localPaths);
@@ -486,11 +523,7 @@ Scope {
         var it = itemMap[appKey];
         if (!it) return;
         if (it.special === "folder" && it.folderPath) {
-            var localPaths = [];
-            for (var i = 0; i < paths.length; i++) {
-                var p = DockLogic.decodeFileUri(paths[i]);
-                if (p) localPaths.push(p);
-            }
+            var localPaths = DockLogic.toLocalPaths(paths);
             if (localPaths.length === 0) return;
             Quickshell.execDetached(["sh", "-c", "dest=\"$1\"; shift; for f in \"$@\"; do mv -n -- \"$f\" \"$dest/\"; done", "sh", it.folderPath].concat(localPaths));
             return;
@@ -1401,7 +1434,7 @@ Scope {
     }
     Connections {
         target: DesktopEntries.applications
-        function onValuesChanged() { root.rebuild(); }
+        function onValuesChanged() { root.rebuild(); mimeRescan.restart(); }
     }
     Timer { id: settle; interval: 350; onTriggered: root.rebuild() }
     Timer { id: pruneTimer; interval: 8200; onTriggered: root.rebuild() }
@@ -1567,43 +1600,236 @@ Scope {
                 property string dropAppKey: ""
                 property string springKey: ""
                 property var springItem: null
+                property real springAnchorX: 0
+                property real springAnchorY: 0
                 property string springFiredKey: ""
-                readonly property bool dockDragActive: springKey !== "" || dropAppKey !== "" || trashArmed
+                property string springBlinkKey: ""
+                property real springBlinkPulse: 0
+                property bool dragHovered: false
+                property real dragHoverX: 0
+                property real dragHoverY: 0
+                readonly property bool dockDragActive: dragHovered || springKey !== "" || dropAppKey !== "" || trashArmed
                 Timer {
                     id: springTimer
-                    interval: 700
+                    interval: 480
                     repeat: false
                     onTriggered: {
                         if (!ui.springKey || !ui.springItem || ui.springFiredKey === ui.springKey) return;
-                        ui.springFiredKey = ui.springKey;
-                        root.springLoadItem(ui.springItem);
+                        ui.springBlinkKey = ui.springKey;
+                        springBlinkAnim.restart();
                     }
                 }
-                function beginSpringHover(item) {
+                // macOS spring-loading double-blink (~160 ms), then brings the app / folder forward (~640 ms total)
+                SequentialAnimation {
+                    id: springBlinkAnim
+                    NumberAnimation { target: ui; property: "springBlinkPulse"; from: 0; to: 1; duration: 40 }
+                    NumberAnimation { target: ui; property: "springBlinkPulse"; from: 1; to: 0; duration: 40 }
+                    NumberAnimation { target: ui; property: "springBlinkPulse"; from: 0; to: 1; duration: 40 }
+                    NumberAnimation { target: ui; property: "springBlinkPulse"; from: 1; to: 0; duration: 40 }
+                    onFinished: {
+                        var k = ui.springBlinkKey;
+                        ui.springBlinkKey = "";
+                        ui.springBlinkPulse = 0;
+                        if (k !== "" && ui.springKey === k && ui.springItem && ui.springFiredKey !== k) {
+                            ui.springFiredKey = k;
+                            root.springLoadItem(ui.springItem, win.modelData.name, ui.springAnchorX, ui.springAnchorY);
+                        }
+                    }
+                }
+                function beginSpringHover(item, ax, ay) {
                     var k = String(item && item.key || "");
                     if (!k) return;
                     hideTimer.stop();
                     revealed = true;
-                    if (springKey === k) return;
+                    if (springKey === k) {
+                        springAnchorX = ax;
+                        springAnchorY = ay;
+                        return;
+                    }
+                    springBlinkAnim.stop();
+                    springBlinkKey = "";
+                    springBlinkPulse = 0;
                     springKey = k;
                     springItem = item;
+                    springAnchorX = ax;
+                    springAnchorY = ay;
                     springFiredKey = "";
                     springTimer.restart();
                 }
                 function endSpringHover(key) {
                     var k = String(key || "");
                     if (springKey !== k) return;
-                    springTimer.stop();
-                    springKey = "";
-                    springItem = null;
-                    springFiredKey = "";
+                    cancelSpring();
                     hideTimer.restart();
                 }
                 function cancelSpring() {
                     springTimer.stop();
+                    springBlinkAnim.stop();
+                    springBlinkKey = "";
+                    springBlinkPulse = 0;
                     springKey = "";
                     springItem = null;
                     springFiredKey = "";
+                }
+                function updateDragHover(lx, ly) {
+                    hideTimer.stop();
+                    revealed = true;
+                    dragHovered = true;
+                    dragHoverX = lx;
+                    dragHoverY = ly;
+                    rawMx = lx;
+                    rawMy = ly;
+                    if (strength < 0.02) { mx = lx; my = ly; }
+                    if (root.hub && root.hub.desktop && root.hub.desktop.updateDragCursor) {
+                        var sx = root.dockPosition === "right" ? (lx + (win.modelData.width - win.width)) : lx;
+                        var sy = root.isVertical ? ly : (ly + (win.modelData.height - win.height));
+                        root.hub.desktop.updateDragCursor(win.modelData.name, sx, sy);
+                    }
+                }
+                function clearDragHover() {
+                    dragHovered = false;
+                    trashArmed = false;
+                    dropAppKey = "";
+                    cancelSpring();
+                    hideTimer.restart();
+                }
+                function cellAtUiPoint(lx, ly) {
+                    for (var i = 0; i < rep.count; i++) {
+                        var c = rep.itemAt(i);
+                        if (!c || c.isSep || !c.modelData) continue;
+                        var p = c.mapToItem(ui, 0, 0);
+                        var ic = c.iconImg;
+                        var topY = ic ? Math.min(p.y, ic.mapToItem(ui, 0, 0).y) : p.y;
+                        var leftX = ic ? Math.min(p.x, ic.mapToItem(ui, 0, 0).x) : p.x;
+                        var rightX = ic ? Math.max(p.x + c.width, ic.mapToItem(ui, ic.width, 0).x) : (p.x + c.width);
+                        var botY = Math.max(p.y + c.height, dock.y + dock.height);
+                        if (lx >= leftX - 4 && lx <= rightX + 4 && ly >= topY - 12 && ly <= botY + 8) return c;
+                    }
+                    return null;
+                }
+                function dragInspectInfo(drag) {
+                    if (root.hub && root.hub.desktop && root.hub.desktop.internalDragActive
+                            && root.hub.desktop.internalDragPaths && root.hub.desktop.internalDragPaths.length > 0) {
+                        return { paths: root.hub.desktop.internalDragPaths, dirs: root.hub.desktop.internalDragDirs || ({}) };
+                    }
+                    if (drag && drag.hasUrls && drag.urls && drag.urls.length > 0) {
+                        var u = [];
+                        for (var i = 0; i < drag.urls.length; i++) u.push(String(drag.urls[i]));
+                        return { paths: DockLogic.toLocalPaths(u), dirs: ({}) };
+                    }
+                    if (drag && typeof drag.getDataAsString === "function") {
+                        var parsed = DockLogic.decodeUriList(drag.getDataAsString("text/uri-list"));
+                        if (parsed.length > 0) return { paths: parsed, dirs: ({}) };
+                    }
+                    return { paths: null, dirs: ({}) };
+                }
+                function handleDockDragMove(drag) {
+                    if (!dropHasFileUris(drag)) { drag.accepted = false; return; }
+                    var pt = maskItem.mapToItem(ui, drag.x, drag.y);
+                    updateDragHover(pt.x, pt.y);
+                    // Spring-opened stack popover accepts drops directly into that folder
+                    if (ui.stackOpen && stackPopLoader.item && root.stackFolder && root.stackFolder.path) {
+                        var sp = stackPopLoader.item;
+                        if (pt.x >= sp.x && pt.x <= sp.x + sp.width && pt.y >= sp.y && pt.y <= sp.y + sp.height) {
+                            trashArmed = false;
+                            dropAppKey = "folder:" + root.stackFolder.path;
+                            drag.accept(Qt.MoveAction);
+                            return;
+                        }
+                    }
+                    var cell = cellAtUiPoint(pt.x, pt.y);
+                    if (!cell || !cell.modelData || cell.isSep || cell.modelData.special === "apps") {
+                        trashArmed = false;
+                        dropAppKey = "";
+                        cancelSpring();
+                        drag.accept(Qt.IgnoreAction);
+                        return;
+                    }
+                    var md = cell.modelData;
+                    var cp = cell.mapToItem(ui, cell.width / 2, cell.height / 2);
+                    if (md.special === "trash") {
+                        trashArmed = true;
+                        dropAppKey = "";
+                        cancelSpring();
+                        drag.accept(Qt.MoveAction);
+                        return;
+                    }
+                    trashArmed = false;
+                    if (md.kind === "win") {
+                        dropAppKey = "";
+                        beginSpringHover(md, cp.x, cp.y);
+                        drag.accept(Qt.IgnoreAction);
+                        return;
+                    }
+                    if (md.special === "folder") {
+                        dropAppKey = String(md.key || "");
+                        beginSpringHover(md, cp.x, cp.y);
+                        drag.accept(Qt.MoveAction);
+                        return;
+                    }
+                    var info = dragInspectInfo(drag);
+                    if (root.appAcceptsDragPaths(md, info.paths, info.dirs)) {
+                        dropAppKey = String(md.key || "");
+                        beginSpringHover(md, cp.x, cp.y);
+                        drag.accept(Qt.CopyAction);
+                    } else {
+                        dropAppKey = "";
+                        cancelSpring();
+                        drag.accept(Qt.IgnoreAction);
+                    }
+                }
+                function handleDockDrop(drop) {
+                    var pt = maskItem.mapToItem(ui, drop.x, drop.y);
+                    var sx = root.dockPosition === "right" ? (pt.x + (win.modelData.width - win.width)) : pt.x;
+                    var sy = root.isVertical ? pt.y : (pt.y + (win.modelData.height - win.height));
+                    var stackTarget = (ui.stackOpen && stackPopLoader.item && root.stackFolder && root.stackFolder.path
+                        && pt.x >= stackPopLoader.item.x && pt.x <= stackPopLoader.item.x + stackPopLoader.item.width
+                        && pt.y >= stackPopLoader.item.y && pt.y <= stackPopLoader.item.y + stackPopLoader.item.height)
+                        ? ("folder:" + root.stackFolder.path) : "";
+                    var cell = stackTarget ? null : cellAtUiPoint(pt.x, pt.y);
+                    clearDragHover();
+                    if (root.springOpenedStack) root.closeFolderStack();
+                    var paths = dropPathsFrom(drop);
+                    if (paths.length === 0) { drop.accepted = false; return; }
+                    if (stackTarget !== "") {
+                        root.dropFilesOnApp(stackTarget, paths);
+                        drop.accept(Qt.MoveAction);
+                        return;
+                    }
+                    if (!cell || !cell.modelData || cell.isSep || cell.modelData.special === "apps") {
+                        drop.accepted = false;
+                        return;
+                    }
+                    var md = cell.modelData;
+                    if (md.special === "trash") {
+                        var internalTrash = !!(root.hub && root.hub.desktop && root.hub.desktop.internalDragActive
+                            && root.hub.desktop.handleDockTrashDrop
+                            && root.hub.desktop.handleDockTrashDrop(win.modelData.name, sx, sy));
+                        if (!internalTrash) {
+                            root.trashExpect();
+                            root.trashDroppedFiles(paths);
+                            trashKick++;
+                        }
+                        drop.accept(Qt.MoveAction);
+                        return;
+                    }
+                    if (md.kind === "win") {
+                        drop.accepted = false;
+                        return;
+                    }
+                    if (md.special === "folder") {
+                        root.dropFilesOnApp(md.key, paths);
+                        drop.accept(Qt.MoveAction);
+                        return;
+                    }
+                    var dirs = (root.hub && root.hub.desktop && root.hub.desktop.internalDragActive)
+                        ? (root.hub.desktop.internalDragDirs || ({})) : ({});
+                    if (root.appAcceptsDragPaths(md, paths, dirs)) {
+                        root.dropFilesOnApp(md.key, paths);
+                        drop.accept(Qt.CopyAction);
+                    } else {
+                        drop.accepted = false;
+                    }
                 }
                 function dropHasFileUris(drag) {
                     if (!drag) return false;
@@ -1612,13 +1838,15 @@ Scope {
                     return false;
                 }
                 function dropPathsFrom(drop) {
-                    var paths = [];
                     if (drop && drop.hasUrls && drop.urls && drop.urls.length > 0) {
-                        for (var i = 0; i < drop.urls.length; i++) paths.push(String(drop.urls[i]));
-                    } else if (drop && typeof drop.getDataAsString === "function") {
-                        paths = DockLogic.decodeUriList(drop.getDataAsString("text/uri-list"));
+                        var raw = [];
+                        for (var i = 0; i < drop.urls.length; i++) raw.push(String(drop.urls[i]));
+                        return DockLogic.toLocalPaths(raw);
                     }
-                    return paths;
+                    if (drop && typeof drop.getDataAsString === "function") {
+                        return DockLogic.decodeUriList(drop.getDataAsString("text/uri-list"));
+                    }
+                    return [];
                 }
                 function screenToUi(sx, sy) {
                     var lx = root.dockPosition === "right" ? (sx - (win.modelData.width - win.width)) : sx;
@@ -1639,13 +1867,19 @@ Scope {
                 function appDropHit(sx, sy) {
                     if (tucked) return "";
                     var pt = screenToUi(sx, sy);
+                    var dragPaths = (root.hub && root.hub.desktop && root.hub.desktop.internalDragActive)
+                        ? root.hub.desktop.internalDragPaths : null;
+                    var dragDirs = (root.hub && root.hub.desktop && root.hub.desktop.internalDragActive)
+                        ? (root.hub.desktop.internalDragDirs || ({})) : ({});
                     for (var i = 0; i < rep.count; i++) {
                         var c = rep.itemAt(i);
                         if (!c || c.isSep || !c.modelData) continue;
                         if (c.modelData.special === "trash" || c.modelData.special === "apps" || c.modelData.kind === "win") continue;
                         var p = c.mapToItem(ui, 0, 0), pad = 10;
-                        if (pt.x >= p.x - pad && pt.x <= p.x + c.width + pad && pt.y >= p.y - pad && pt.y <= p.y + c.height + pad)
+                        if (pt.x >= p.x - pad && pt.x <= p.x + c.width + pad && pt.y >= p.y - pad && pt.y <= p.y + c.height + pad) {
+                            if (dragPaths && !root.appAcceptsDragPaths(c.modelData, dragPaths, dragDirs)) return "";
                             return String(c.modelData.key || "");
+                        }
                     }
                     return "";
                 }
@@ -1661,7 +1895,9 @@ Scope {
                         var c = rep.itemAt(i);
                         if (!c || !c.modelData || c.modelData.special !== "trash") continue;
                         var p = c.mapToItem(ui, c.width / 2, c.height / 2);
-                        return Qt.point(p.x, p.y + (win.modelData.height - win.height));
+                        var sx = root.dockPosition === "right" ? (p.x + (win.modelData.width - win.width)) : p.x;
+                        var sy = root.isVertical ? p.y : (p.y + (win.modelData.height - win.height));
+                        return Qt.point(sx, sy);
                     }
                     return null;
                 }
@@ -1721,7 +1957,7 @@ Scope {
                 property real rawMy: 0
                 FrameAnimation {
                     readonly property bool moveX: ui.mx !== ui.rawMx && (!ui.menuOpen || hh.point.position.y > ui.activeTop)
-                    running: hh.hovered && !ui.dragging && (moveX || ui.my !== ui.rawMy)
+                    running: (hh.hovered || ui.dragHovered) && !ui.dragging && (moveX || ui.my !== ui.rawMy)
                     onTriggered: {
                         if (moveX) ui.mx = ui.rawMx;
                         if (ui.my !== ui.rawMy) ui.my = ui.rawMy;
@@ -1997,7 +2233,11 @@ Scope {
                 readonly property real refTop: (height - root.totalW0) / 2
                 readonly property real activeTop: height - root.margin - root.bgHeight
                                                   - root.iconSize * (root.effMag - 1) - 12
-                readonly property bool active: dragging || (hh.hovered && !tucked && (root.isVertical
+                readonly property bool dragActiveHover: dragHovered && !tucked && (root.isVertical
+                                                  ? (root.dockPosition === "left" ? dragHoverX < root.margin + root.bgHeight + root.iconSize * (root.effMag - 1) + 16
+                                                                                  : dragHoverX > width - (root.margin + root.bgHeight + root.iconSize * (root.effMag - 1) + 16))
+                                                  : (dragHoverY > activeTop))
+                readonly property bool active: dragging || dragActiveHover || (hh.hovered && !tucked && (root.isVertical
                                                   ? (root.dockPosition === "left" ? hh.point.position.x < root.margin + root.bgHeight + root.iconSize * (root.effMag - 1) + 16
                                                                                   : hh.point.position.x > width - (root.margin + root.bgHeight + root.iconSize * (root.effMag - 1) + 16))
                                                   : (hh.point.position.y > activeTop || (menuOpen && hh.point.position.y > menu.y))))
@@ -2272,16 +2512,14 @@ Scope {
                        : (ui.tucked ? ui.height - 3 : (maskHover ? ui.activeTop : dock.y)))
                     height: (ui.menuOpen || ui.stackOpen) ? ui.height
                             : (root.isVertical ? maskH : ui.height - y)
-                    // Reveals an auto-hidden Dock when dragging files from external apps to the screen edge
+                    // Unified Wayland file drag & drop area: drives smooth Dock magnification, MimeType filtering, spring-loading, and Trash/app/folder drops
                     DropArea {
-                        id: dockRevealDrop
+                        id: dockDrop
                         anchors.fill: parent
-                        onEntered: drag => {
-                            if (!ui.dropHasFileUris(drag)) { drag.accepted = false; return; }
-                            ui.revealed = true;
-                            hideTimer.restart();
-                            drag.accepted = false;
-                        }
+                        onEntered: drag => ui.handleDockDragMove(drag)
+                        onPositionChanged: drag => ui.handleDockDragMove(drag)
+                        onExited: ui.clearDragHover()
+                        onDropped: drop => ui.handleDockDrop(drop)
                     }
                 }
 
@@ -2624,17 +2862,19 @@ Scope {
                                     color: root.dockDark ? Qt.rgba(1, 1, 1, 0.28) : Qt.rgba(0, 0, 0, 0.22)
                                 }
 
+                                readonly property bool isDropTarget: !cell.isSep && ((ui.trashArmed && cell.modelData.special === "trash")
+                                                                     || (ui.dropAppKey !== "" && ui.dropAppKey === cell.modelData.key))
+                                readonly property bool isSpringBlinking: !cell.isSep && ui.springBlinkKey !== "" && ui.springBlinkKey === cell.modelData.key
+
                                 Image {
                                     id: img
                                     visible: false
                                     property real lift: 0
                                     // Empty Trash shake: rotation (deg), pivot at the icon's bottom
                                     property real wob: 0
-                                    // lifted while an icon from the desktop is held over Trash or over this app icon
-                                    property real armLift: ((ui.trashArmed && cell.modelData.special === "trash")
-                                                            || (ui.dropAppKey !== "" && ui.dropAppKey === cell.modelData.key)
-                                                            || cellDrop.containsDrag) ? root.iconSize * 0.22 : 0
-                                    Behavior on armLift { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                                    // subtle tactile lift while a compatible file is held over Trash or this accepting app/folder
+                                    property real armLift: cell.isDropTarget ? Math.round(root.iconSize * 0.10) : 0
+                                    Behavior on armLift { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                                     // icon art drawn at ~99%: the dock and the cells keep their size. Whole pixels only: at rest this was
                                     // 51.48 px wide and centred on a fractional x, so the GPU re-sampled the icon texture (blurry) until the
                                     // magnification made it big enough that the blur was no longer noticeable
@@ -2676,7 +2916,10 @@ Scope {
                                         // icon tint: desaturate, then colourise (no shader build needed)
                                         saturation: root.iconTint ? -0.75 * root.iconTintStrength : 0.0
                                         colorization: root.iconTint ? 1.0 * root.iconTintStrength : 0.0
-                                        brightness: (ma.pressed ? -0.3 : 0.0) + (root.iconTint ? 0.14 * root.iconTintStrength : 0.0)
+                                        brightness: (ma.pressed ? -0.3 : 0.0)
+                                                    + (cell.isDropTarget ? -0.22 : 0.0)
+                                                    + (cell.isSpringBlinking ? ui.springBlinkPulse * 0.55 : 0.0)
+                                                    + (root.iconTint ? 0.14 * root.iconTintStrength : 0.0)
                                         contrast: root.iconTint ? 0.04 * root.iconTintStrength : 0.0
                                         colorizationColor: root.iconTintColor
                                 }
@@ -2715,7 +2958,10 @@ Scope {
                                     height: width
                                     saturation: root.iconTint ? -0.75 * root.iconTintStrength : 0.0
                                     colorization: root.iconTint ? 1.0 * root.iconTintStrength : 0.0
-                                    brightness: (ma.pressed ? -0.3 : 0.0) + (root.iconTint ? 0.14 * root.iconTintStrength : 0.0)
+                                    brightness: (ma.pressed ? -0.3 : 0.0)
+                                                + (cell.isDropTarget ? -0.22 : 0.0)
+                                                + (cell.isSpringBlinking ? ui.springBlinkPulse * 0.55 : 0.0)
+                                                + (root.iconTint ? 0.14 * root.iconTintStrength : 0.0)
                                     contrast: root.iconTint ? 0.04 * root.iconTintStrength : 0.0
                                     colorizationColor: root.iconTintColor
                                 }
@@ -3009,54 +3255,24 @@ Scope {
                                     }
                                 }
 
-                                // Wayland drag & drop from Desktop or external apps onto any Dock app / folder / Trash / window
-                                DropArea {
-                                    id: cellDrop
-                                    anchors.fill: parent
-                                    enabled: !cell.isSep && cell.modelData.special !== "apps"
-                                    onEntered: drag => {
-                                        if (!ui.dropHasFileUris(drag)) { drag.accepted = false; return; }
-                                        hideTimer.stop();
-                                        ui.revealed = true;
-                                        if (cell.modelData.special === "trash") {
-                                            ui.trashArmed = true;
-                                            ui.cancelSpring();
-                                            drag.accept(Qt.MoveAction);
-                                        } else if (cell.modelData.kind === "win") {
-                                            ui.beginSpringHover(cell.modelData);
-                                            drag.accept(Qt.CopyAction);
-                                        } else {
-                                            ui.dropAppKey = String(cell.modelData.key || "");
-                                            if (!cell.modelData.special) ui.beginSpringHover(cell.modelData);
-                                            else ui.cancelSpring();
-                                            drag.accept(Qt.CopyAction);
-                                        }
-                                    }
-                                    onExited: {
-                                        if (cell.modelData.special === "trash") ui.trashArmed = false;
-                                        if (ui.dropAppKey === String(cell.modelData.key || "")) ui.dropAppKey = "";
-                                        ui.endSpringHover(cell.modelData.key);
-                                    }
-                                    onDropped: drop => {
-                                        ui.cancelSpring();
-                                        if (cell.modelData.special === "trash") ui.trashArmed = false;
-                                        if (ui.dropAppKey === String(cell.modelData.key || "")) ui.dropAppKey = "";
-                                        hideTimer.restart();
-                                        var paths = ui.dropPathsFrom(drop);
-                                        if (paths.length === 0) { drop.accepted = false; return; }
-                                        if (cell.modelData.special === "trash") {
-                                            root.trashExpect();
-                                            root.trashDroppedFiles(paths);
-                                            ui.trashKick++;
-                                            drop.accept(Qt.MoveAction);
-                                        } else if (cell.modelData.kind === "win") {
-                                            root.springLoadItem(cell.modelData);
-                                            drop.accepted = false;
-                                        } else {
-                                            root.dropFilesOnApp(cell.modelData.key, paths);
-                                            drop.accept(Qt.CopyAction);
-                                        }
-                                    }
+                                // Crisp macOS drop-target highlight halo & spring-loading blink ring (only for compatible icons/folders/Trash)
+                                Rectangle {
+                                    id: dropHalo
+                                    visible: !cell.isSep && (cell.isDropTarget || cell.isSpringBlinking || opacity > 0.01)
+                                    z: 4
+                                    anchors.centerIn: img
+                                    width: img.width + 6
+                                    height: img.height + 6
+                                    radius: Math.round(width * 0.25)
+                                    color: cell.isSpringBlinking
+                                           ? Qt.rgba(1, 1, 1, 0.22 + ui.springBlinkPulse * 0.35)
+                                           : Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.20)
+                                    border.width: 2
+                                    border.color: cell.isSpringBlinking
+                                                  ? Qt.rgba(1, 1, 1, 0.65 + ui.springBlinkPulse * 0.35)
+                                                  : Qt.rgba(1, 1, 1, 0.72)
+                                    opacity: (cell.isDropTarget || cell.isSpringBlinking) ? 1 : 0
+                                    Behavior on opacity { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
                                 }
 
                                 MouseArea {

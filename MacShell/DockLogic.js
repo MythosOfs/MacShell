@@ -153,6 +153,248 @@ function decodeUriList(text) {
     return out;
 }
 
+function toLocalPath(raw) {
+    var s = String(raw || "").replace(/[\r\n]+$/g, "");
+    if (!s) return "";
+    if (s.indexOf("file://") === 0) return decodeFileUri(s);
+    if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(s)) return "";
+    return s;
+}
+
+function toLocalPaths(paths) {
+    var out = [], seen = {};
+    if (!Array.isArray(paths)) return out;
+    for (var i = 0; i < paths.length; i++) {
+        var p = toLocalPath(paths[i]);
+        if (!p || seen[p]) continue;
+        seen[p] = true;
+        out.push(p);
+    }
+    return out;
+}
+
+function parseDesktopMimeLine(line) {
+    var raw = String(line || "");
+    if (raw.indexOf("MimeType=") === 0) raw = raw.substring(9);
+    var parts = raw.split(";"), out = [], seen = {};
+    for (var i = 0; i < parts.length; i++) {
+        var m = parts[i].trim().toLowerCase();
+        if (!m || m.indexOf("/") < 1 || seen[m]) continue;
+        seen[m] = true;
+        out.push(m);
+    }
+    return out;
+}
+
+function parseDesktopMimeTable(stdoutText) {
+    var map = {};
+    var lines = String(stdoutText || "").split("\n");
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        if (!line) continue;
+        var tab = line.indexOf("\t");
+        if (tab <= 0) continue;
+        var id = line.substring(0, tab).trim().toLowerCase().replace(/\.desktop$/, "");
+        if (!id) continue;
+        map[id] = parseDesktopMimeLine(line.substring(tab + 1));
+    }
+    return map;
+}
+
+var _EXT_MIMES = {
+    "png": ["image/png"],
+    "jpg": ["image/jpeg"],
+    "jpeg": ["image/jpeg"],
+    "jpe": ["image/jpeg"],
+    "webp": ["image/webp"],
+    "gif": ["image/gif"],
+    "bmp": ["image/bmp"],
+    "svg": ["image/svg+xml"],
+    "avif": ["image/avif"],
+    "ico": ["image/vnd.microsoft.icon", "image/x-icon"],
+    "tif": ["image/tiff"],
+    "tiff": ["image/tiff"],
+    "heic": ["image/heic", "image/heif"],
+    "heif": ["image/heif", "image/heic"],
+    "jxl": ["image/jxl"],
+    "psd": ["image/vnd.adobe.photoshop"],
+    "xcf": ["image/x-xcf"],
+    "pdf": ["application/pdf"],
+    "html": ["text/html"],
+    "htm": ["text/html"],
+    "xhtml": ["application/xhtml+xml", "text/html"],
+    "xml": ["application/xml", "text/xml"],
+    "md": ["text/markdown", "text/plain"],
+    "markdown": ["text/markdown", "text/plain"],
+    "csv": ["text/csv", "text/plain"],
+    "tsv": ["text/tab-separated-values", "text/plain"],
+    "txt": ["text/plain"],
+    "text": ["text/plain"],
+    "log": ["text/plain"],
+    "ini": ["text/plain"],
+    "conf": ["text/plain"],
+    "cfg": ["text/plain"],
+    "json": ["application/json", "text/plain"],
+    "yaml": ["application/x-yaml", "text/yaml", "text/plain"],
+    "yml": ["application/x-yaml", "text/yaml", "text/plain"],
+    "toml": ["application/toml", "text/plain"],
+    "rtf": ["application/rtf", "text/rtf"],
+    "epub": ["application/epub+zip"],
+    "js": ["text/javascript", "application/javascript", "text/plain"],
+    "mjs": ["text/javascript", "application/javascript", "text/plain"],
+    "cjs": ["text/javascript", "application/javascript", "text/plain"],
+    "ts": ["text/typescript", "text/plain"],
+    "tsx": ["text/tsx", "text/plain"],
+    "jsx": ["text/jsx", "text/plain"],
+    "py": ["text/x-python", "text/plain"],
+    "sh": ["application/x-shellscript", "text/x-shellscript", "text/plain"],
+    "bash": ["application/x-shellscript", "text/x-shellscript", "text/plain"],
+    "zsh": ["application/x-shellscript", "text/x-shellscript", "text/plain"],
+    "c": ["text/x-csrc", "text/plain"],
+    "h": ["text/x-chdr", "text/plain"],
+    "cpp": ["text/x-c++src", "text/plain"],
+    "cc": ["text/x-c++src", "text/plain"],
+    "cxx": ["text/x-c++src", "text/plain"],
+    "hpp": ["text/x-c++hdr", "text/plain"],
+    "rs": ["text/rust", "text/plain"],
+    "go": ["text/x-go", "text/plain"],
+    "java": ["text/x-java", "text/plain"],
+    "css": ["text/css", "text/plain"],
+    "qml": ["text/x-qml", "text/plain"],
+    "lua": ["text/x-lua", "text/plain"],
+    "sql": ["application/sql", "text/plain"],
+    "php": ["application/x-php", "text/plain"],
+    "rb": ["application/x-ruby", "text/plain"],
+    "mp3": ["audio/mpeg"],
+    "flac": ["audio/flac"],
+    "wav": ["audio/wav", "audio/x-wav"],
+    "ogg": ["audio/ogg"],
+    "oga": ["audio/ogg"],
+    "opus": ["audio/opus", "audio/ogg"],
+    "m4a": ["audio/mp4"],
+    "aac": ["audio/aac"],
+    "wma": ["audio/x-ms-wma"],
+    "mp4": ["video/mp4"],
+    "m4v": ["video/mp4"],
+    "mkv": ["video/x-matroska"],
+    "webm": ["video/webm"],
+    "mov": ["video/quicktime"],
+    "avi": ["video/x-msvideo"],
+    "wmv": ["video/x-ms-wmv"],
+    "flv": ["video/x-flv"],
+    "zip": ["application/zip"],
+    "tar": ["application/x-tar"],
+    "tgz": ["application/x-compressed-tar", "application/gzip"],
+    "gz": ["application/gzip"],
+    "tbz2": ["application/x-bzip-compressed-tar", "application/x-bzip2"],
+    "bz2": ["application/x-bzip2", "application/bzip2"],
+    "txz": ["application/x-xz-compressed-tar", "application/x-xz"],
+    "xz": ["application/x-xz"],
+    "zst": ["application/zstd"],
+    "7z": ["application/x-7z-compressed"],
+    "rar": ["application/vnd.rar", "application/x-rar"],
+    "docx": ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    "xlsx": ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+    "pptx": ["application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+    "odt": ["application/vnd.oasis.opendocument.text"],
+    "ods": ["application/vnd.oasis.opendocument.spreadsheet"],
+    "odp": ["application/vnd.oasis.opendocument.presentation"],
+    "doc": ["application/msword"],
+    "xls": ["application/vnd.ms-excel"],
+    "ppt": ["application/vnd.ms-powerpoint"],
+    "torrent": ["application/x-bittorrent"],
+    "desktop": ["application/x-desktop"],
+    "appimage": ["application/x-executable"],
+    "iso": ["application/x-cd-image"]
+};
+
+var _COMPOUND_EXT_MIMES = {
+    ".tar.gz": ["application/x-compressed-tar", "application/gzip"],
+    ".tar.bz2": ["application/x-bzip-compressed-tar", "application/x-bzip2"],
+    ".tar.xz": ["application/x-xz-compressed-tar", "application/x-xz"],
+    ".tar.zst": ["application/x-zstd-compressed-tar", "application/zstd"]
+};
+
+function mimeTypesForPath(path, isDir) {
+    var local = toLocalPath(path);
+    if (!local) return [];
+    if (isDir === true || (local.length > 1 && local.charAt(local.length - 1) === "/")) {
+        return ["inode/directory"];
+    }
+    var base = folderBaseName(local).toLowerCase();
+    for (var ce in _COMPOUND_EXT_MIMES) {
+        if (base.length > ce.length && base.substring(base.length - ce.length) === ce) {
+            return _COMPOUND_EXT_MIMES[ce].slice();
+        }
+    }
+    var dot = base.lastIndexOf(".");
+    if (dot > 0 && dot < base.length - 1) {
+        var ext = base.substring(dot + 1);
+        if (_EXT_MIMES[ext]) return _EXT_MIMES[ext].slice();
+        return ["application/octet-stream"];
+    }
+    if (base === "readme" || base === "license" || base === "makefile" || base === "changelog" || base === "notes") {
+        return ["text/plain"];
+    }
+    return ["application/octet-stream"];
+}
+
+function mimeMatchesPattern(fileMime, pattern) {
+    var fm = String(fileMime || "").trim().toLowerCase();
+    var pat = String(pattern || "").trim().toLowerCase();
+    if (!fm || !pat) return false;
+    if (pat.indexOf("x-scheme-handler/") === 0) return false;
+    if (pat === fm) return true;
+    if (pat === "*/*") return true;
+    if (pat === "application/octet-stream" && fm !== "inode/directory") return true;
+    var slash = pat.indexOf("/*");
+    if (slash > 0 && slash === pat.length - 2) {
+        var prefix = pat.substring(0, slash + 1);
+        return fm.indexOf(prefix) === 0;
+    }
+    return false;
+}
+
+function appAcceptsDropPaths(appMimeTypes, paths, dirSet) {
+    if (!Array.isArray(appMimeTypes) || appMimeTypes.length === 0) return false;
+    var filePatterns = [];
+    for (var i = 0; i < appMimeTypes.length; i++) {
+        var pat = String(appMimeTypes[i] || "").trim().toLowerCase();
+        if (!pat || pat.indexOf("x-scheme-handler/") === 0) continue;
+        filePatterns.push(pat);
+    }
+    if (filePatterns.length === 0) return false;
+    // Opaque external drag where Qt did not expose URLs before drop: allow apps with file MimeTypes
+    if (paths === null || paths === undefined) return true;
+    if (!Array.isArray(paths) || paths.length === 0) return false;
+    for (var j = 0; j < paths.length; j++) {
+        var lp = toLocalPath(paths[j]);
+        if (!lp) continue;
+        var isDir = !!(dirSet && dirSet[lp] === true);
+        var mimes = mimeTypesForPath(lp, isDir);
+        for (var k = 0; k < mimes.length; k++) {
+            for (var p = 0; p < filePatterns.length; p++) {
+                if (mimeMatchesPattern(mimes[k], filePatterns[p])) return true;
+            }
+        }
+    }
+    return false;
+}
+
+function dragExceedsThreshold(dx, dy, thresholdPx) {
+    var t = (typeof thresholdPx === "number" && thresholdPx > 0) ? thresholdPx : 4;
+    return (dx * dx + dy * dy) >= (t * t);
+}
+
+function clampHotSpot(x, y, width, height) {
+    var w = Math.max(1, Number(width) || 1);
+    var h = Math.max(1, Number(height) || 1);
+    return {
+        x: Math.max(4, Math.min(w - 4, Math.round(Number(x) || w / 2))),
+        y: Math.max(4, Math.min(h - 4, Math.round(Number(y) || h / 2)))
+    };
+}
+
 function tokenizeDesktopExec(execStr) {
     var s = String(execStr || "");
     var tokens = [], cur = "", inToken = false, quote = "";
