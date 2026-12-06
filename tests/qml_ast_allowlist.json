@@ -731,7 +731,7 @@
     "file": "MacShell/Desktop.qml",
     "object_type": "MouseArea",
     "enclosing_scope": "fn:<anon>(mouse)",
-    "scope_sha256": "3cad6d9f265cd2eb2d18f4128998d7117bdaea4ddae6ef5cea9de96dd8bee615",
+    "scope_sha256": "2255c248ef0e36eab55e19151790b83f27978b85a949bbe24b1f5a5e7401282c",
     "target_type": "js",
     "kind": "COMP_ASSIGN",
     "property": "m[hit[i].path]",
@@ -745,7 +745,7 @@
     "file": "MacShell/Desktop.qml",
     "object_type": "MouseArea",
     "enclosing_scope": "fn:<anon>(mouse)",
-    "scope_sha256": "3cad6d9f265cd2eb2d18f4128998d7117bdaea4ddae6ef5cea9de96dd8bee615",
+    "scope_sha256": "2255c248ef0e36eab55e19151790b83f27978b85a949bbe24b1f5a5e7401282c",
     "target_type": "js",
     "kind": "COMP_ASSIGN",
     "property": "m[k]",
@@ -754,20 +754,6 @@
     "expected_count": 1,
     "expr_preview": "true",
     "reason": "non-plain-map computed write m[k] (js) in MouseArea (fn:<anon>(mouse))"
-  },
-  {
-    "file": "MacShell/Desktop.qml",
-    "object_type": "PanelWindow",
-    "enclosing_scope": "fn:startIconDrag(pressedItem,startX,startY,curX,curY)",
-    "scope_sha256": "9f94835f1aa1d01c97aeacc810bdb19b127af3b3994755beb61c5476151e13a5",
-    "target_type": "Item",
-    "kind": "ASSIGN",
-    "property": "dragCarrier.Drag.imageSource",
-    "expr_sha256": "4fd74c8cb531341f28a4cb14ea0b713aae040f43f8cf114574f24ec61513c2f2",
-    "rhs_deps_sha256": "d35467332086d7dde1359b11dbea8ae5862797a285c8089dc4dec9a3ea03f88a",
-    "expected_count": 1,
-    "expr_preview": "pressedItem ? root.iconSourceFor(pressedItem) : \"\"",
-    "reason": "Wayland drag preview icon URL from iconSourceFor(pressedItem) in Desktop.qml (fn:startIconDrag)"
   },
   {
     "file": "MacShell/Desktop.qml",

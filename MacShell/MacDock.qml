@@ -401,98 +401,21 @@ Scope {
 
     function openFilesWithApp(item, paths) {
         if (!item || !Array.isArray(paths) || paths.length === 0) return;
-        var execSrc = "";
+        var execStr = "";
         var ent = null;
         var rid = item.appId || item.key;
         try { ent = DesktopEntries.byId(rid); } catch (e) {}
         if (!ent && DesktopEntries.heuristicLookup) { try { ent = DesktopEntries.heuristicLookup(item.key); } catch (e2) {} }
-        if (ent && ent.execString && String(ent.execString).trim() !== "") execSrc = ent.execString;
-        else if (ent && ent.command && ent.command.length > 0) execSrc = ent.command;
-        var cmds = DockLogic.buildOpenFilesCommands(execSrc, paths, {
-            icon: ent ? ent.icon : "",
-            name: ent ? ent.name : (item.name || "")
-        });
-        if (cmds.length === 0) return;
-        var wins = windowsFor(item.key);
-        if (hub && hub.wm && hub.wm.desktopRevealed) {
-            var focusAddr = wins.length > 0 ? genieAddr(thumbWindow(item.key) || wins[0]) : "";
-            hub.wm.restoreDesktop(focusAddr);
-        }
-        var runInTerm = !!(ent && ent.runInTerminal);
-        var workDir = (ent && ent.workingDirectory) ? String(ent.workingDirectory) : "";
-        for (var i = 0; i < cmds.length; i++) {
-            var cmd = cmds[i];
-            if (runInTerm) {
-                cmd = ["sh", "-c",
-                    'for t in x-terminal-emulator kitty foot alacritty wezterm konsole xfce4-terminal xterm; do c=$(command -v "$t" 2>/dev/null) && exec "$c" -e "$@"; done',
-                    "sh"].concat(cmd);
-            }
-            if (workDir !== "") Quickshell.execDetached({ command: cmd, workingDirectory: workDir });
-            else Quickshell.execDetached(cmd);
-        }
-    }
-    function springLoadItem(item) {
-        if (!item) return;
-        try { Hyprland.refreshToplevels(); } catch (e) {}
-        if (item.kind === "win") {
-            var wAddr = item.tl ? genieAddr(item.tl) : "";
-            if (hub && hub.wm && hub.wm.desktopRevealed) hub.wm.restoreDesktop(wAddr);
-            if (item.tl && !restoreNativeTracked(item.tl) && !genieDock(item.tl, [item.tl]) && !restoreIfMinimized(item.tl)) {
-                if (wAddr) {
-                    Hyprland.dispatch('hl.dsp.focus({ window = "address:' + wAddr + '" })');
-                    Hyprland.dispatch('hl.dsp.window.alter_zorder({ mode = "top", window = "address:' + wAddr + '" })');
-                    Hyprland.dispatch('hl.dsp.window.bring_to_top()');
-                }
-                item.tl.activate();
-            }
-            return;
-        }
-        if (item.kind !== "app" || item.special) return;
-        var wins = windowsFor(item.key);
-        if (wins.length > 0) {
-            var chosen = thumbWindow(item.key) || wins[0];
-            var addr = genieAddr(chosen);
-            if (hub && hub.wm && hub.wm.desktopRevealed) hub.wm.restoreDesktop(addr);
-            if (!restoreNativeTracked(chosen) && !genieDock(chosen, wins) && !restoreIfMinimized(chosen)) {
-                if (addr) {
-                    Hyprland.dispatch('hl.dsp.focus({ window = "address:' + addr + '" })');
-                    Hyprland.dispatch('hl.dsp.window.alter_zorder({ mode = "top", window = "address:' + addr + '" })');
-                    Hyprland.dispatch('hl.dsp.window.bring_to_top()');
-                }
-                chosen.activate();
-            }
-            return;
-        }
-        if (hub && hub.wm && hub.wm.desktopRevealed) hub.wm.restoreDesktop("");
-        activate(item, false);
-    }
-    function trashDroppedFiles(paths) {
-        if (!Array.isArray(paths) || paths.length === 0) return;
-        var localPaths = [];
-        for (var i = 0; i < paths.length; i++) {
-            var p = DockLogic.decodeFileUri(paths[i]);
-            if (p) localPaths.push(p);
-        }
-        if (localPaths.length === 0) return;
-        if (hub && hub.desktop && hub.desktop.trashMany) {
-            hub.desktop.trashMany(localPaths);
-            return;
-        }
-        Quickshell.execDetached(["sh", "-c",
-            "for f in \"$@\"; do gio trash \"$f\" 2>/dev/null || { mkdir -p \"$HOME/.local/share/Trash/files\" && mv -- \"$f\" \"$HOME/.local/share/Trash/files/\"; }; done",
-            "sh"].concat(localPaths));
+        if (ent && ent.command && ent.command.length > 0) execStr = ent.command.join(" ");
+        else if (ent && ent.execString) execStr = ent.execString;
+        var args = DockLogic.buildOpenFilesArgs(execStr, paths);
+        if (args) Quickshell.execDetached(args);
     }
     function dropFilesOnApp(appKey, paths) {
         var it = itemMap[appKey];
         if (!it) return;
         if (it.special === "folder" && it.folderPath) {
-            var localPaths = [];
-            for (var i = 0; i < paths.length; i++) {
-                var p = DockLogic.decodeFileUri(paths[i]);
-                if (p) localPaths.push(p);
-            }
-            if (localPaths.length === 0) return;
-            Quickshell.execDetached(["sh", "-c", "dest=\"$1\"; shift; for f in \"$@\"; do mv -n -- \"$f\" \"$dest/\"; done", "sh", it.folderPath].concat(localPaths));
+            Quickshell.execDetached(["sh", "-c", "dest=\"$1\"; shift; for f in \"$@\"; do mv -n -- \"$f\" \"$dest/\"; done", "sh", it.folderPath].concat(paths));
             return;
         }
         openFilesWithApp(it, paths);
@@ -1565,61 +1488,6 @@ Scope {
                 // Is the screen point (sx, sy) over this Dock's Trash cell? (the Dock's surface only covers the bottom of the screen,
                 // so the point is turned into this surface's own coordinates first)
                 property string dropAppKey: ""
-                property string springKey: ""
-                property var springItem: null
-                property string springFiredKey: ""
-                readonly property bool dockDragActive: springKey !== "" || dropAppKey !== "" || trashArmed
-                Timer {
-                    id: springTimer
-                    interval: 700
-                    repeat: false
-                    onTriggered: {
-                        if (!ui.springKey || !ui.springItem || ui.springFiredKey === ui.springKey) return;
-                        ui.springFiredKey = ui.springKey;
-                        root.springLoadItem(ui.springItem);
-                    }
-                }
-                function beginSpringHover(item) {
-                    var k = String(item && item.key || "");
-                    if (!k) return;
-                    hideTimer.stop();
-                    revealed = true;
-                    if (springKey === k) return;
-                    springKey = k;
-                    springItem = item;
-                    springFiredKey = "";
-                    springTimer.restart();
-                }
-                function endSpringHover(key) {
-                    var k = String(key || "");
-                    if (springKey !== k) return;
-                    springTimer.stop();
-                    springKey = "";
-                    springItem = null;
-                    springFiredKey = "";
-                    hideTimer.restart();
-                }
-                function cancelSpring() {
-                    springTimer.stop();
-                    springKey = "";
-                    springItem = null;
-                    springFiredKey = "";
-                }
-                function dropHasFileUris(drag) {
-                    if (!drag) return false;
-                    if (drag.hasUrls && drag.urls && drag.urls.length > 0) return true;
-                    if (drag.formats && drag.formats.indexOf("text/uri-list") >= 0) return true;
-                    return false;
-                }
-                function dropPathsFrom(drop) {
-                    var paths = [];
-                    if (drop && drop.hasUrls && drop.urls && drop.urls.length > 0) {
-                        for (var i = 0; i < drop.urls.length; i++) paths.push(String(drop.urls[i]));
-                    } else if (drop && typeof drop.getDataAsString === "function") {
-                        paths = DockLogic.decodeUriList(drop.getDataAsString("text/uri-list"));
-                    }
-                    return paths;
-                }
                 function screenToUi(sx, sy) {
                     var lx = root.dockPosition === "right" ? (sx - (win.modelData.width - win.width)) : sx;
                     var ly = root.isVertical ? sy : (sy - (win.modelData.height - win.height));
@@ -1992,7 +1860,7 @@ Scope {
                 }
 
                 readonly property bool stackOpen: root.stackFolder !== null && (root.stackScreen === "" || root.stackScreen === win.modelData.name)
-                readonly property bool tucked: wantsHide && !revealed && !menuOpen && !stackOpen && !dragging && !tearing && !dockDragActive
+                readonly property bool tucked: wantsHide && !revealed && !menuOpen && !stackOpen && !dragging && !tearing
                 readonly property real refLeft: (width - root.totalW0) / 2
                 readonly property real refTop: (height - root.totalW0) / 2
                 readonly property real activeTop: height - root.margin - root.bgHeight
@@ -2017,7 +1885,7 @@ Scope {
                         else hideTimer.restart();
                     }
                 }
-                Timer { id: hideTimer; interval: root.hideDelay; onTriggered: if (!ui.dragging && !ui.dockDragActive) ui.revealed = false }
+                Timer { id: hideTimer; interval: root.hideDelay; onTriggered: if (!ui.dragging) ui.revealed = false }
 
                 // ── Liquid Glass backdrop: wallpaper + the live windows behind the Dock, in screen coordinates ──
                 // Built from per-window captures (not a screen capture) so the Dock never ends up refracting itself.
@@ -2257,32 +2125,20 @@ Scope {
 
                 Item {
                     id: maskItem
-                    readonly property bool maskHover: hh.hovered || ui.dockDragActive
-                    readonly property real maskW: maskHover ? Math.min(ui.width, Math.ceil((dock.width + 8) / 64) * 64) : dock.width
-                    readonly property real maskH: maskHover ? Math.min(ui.height, Math.ceil((dock.height + 8) / 64) * 64) : dock.height
+                    readonly property real maskW: hh.hovered ? Math.min(ui.width, Math.ceil((dock.width + 8) / 64) * 64) : dock.width
+                    readonly property real maskH: hh.hovered ? Math.min(ui.height, Math.ceil((dock.height + 8) / 64) * 64) : dock.height
                     x: (ui.menuOpen || ui.stackOpen) ? 0
                        : (root.dockPosition === "left" ? 0
-                       : (root.dockPosition === "right" ? (ui.tucked ? ui.width - 3 : Math.max(0, dock.x - (maskHover ? root.iconSize * (root.effMag - 1) + 16 : 0)))
+                       : (root.dockPosition === "right" ? (ui.tucked ? ui.width - 3 : Math.max(0, dock.x - (hh.hovered ? root.iconSize * (root.effMag - 1) + 16 : 0)))
                        : (ui.width - maskW) / 2))
                     width: (ui.menuOpen || ui.stackOpen) ? ui.width
-                           : (root.dockPosition === "left" ? (ui.tucked ? 3 : Math.min(ui.width, dock.x + dock.width + (maskHover ? root.iconSize * (root.effMag - 1) + 16 : 0)))
+                           : (root.dockPosition === "left" ? (ui.tucked ? 3 : Math.min(ui.width, dock.x + dock.width + (hh.hovered ? root.iconSize * (root.effMag - 1) + 16 : 0)))
                            : (root.dockPosition === "right" ? ui.width - x : maskW))
                     y: (ui.menuOpen || ui.stackOpen) ? 0
                        : (root.isVertical ? (ui.height - maskH) / 2
-                       : (ui.tucked ? ui.height - 3 : (maskHover ? ui.activeTop : dock.y)))
+                       : (ui.tucked ? ui.height - 3 : (hh.hovered ? ui.activeTop : dock.y)))
                     height: (ui.menuOpen || ui.stackOpen) ? ui.height
                             : (root.isVertical ? maskH : ui.height - y)
-                    // Reveals an auto-hidden Dock when dragging files from external apps to the screen edge
-                    DropArea {
-                        id: dockRevealDrop
-                        anchors.fill: parent
-                        onEntered: drag => {
-                            if (!ui.dropHasFileUris(drag)) { drag.accepted = false; return; }
-                            ui.revealed = true;
-                            hideTimer.restart();
-                            drag.accepted = false;
-                        }
-                    }
                 }
 
                 Item {
@@ -3009,53 +2865,23 @@ Scope {
                                     }
                                 }
 
-                                // Wayland drag & drop from Desktop or external apps onto any Dock app / folder / Trash / window
+                                // External drag & drop from file managers onto any Dock app / folder / Trash
                                 DropArea {
                                     id: cellDrop
-                                    anchors.fill: parent
-                                    enabled: !cell.isSep && cell.modelData.special !== "apps"
-                                    onEntered: drag => {
-                                        if (!ui.dropHasFileUris(drag)) { drag.accepted = false; return; }
-                                        hideTimer.stop();
-                                        ui.revealed = true;
-                                        if (cell.modelData.special === "trash") {
-                                            ui.trashArmed = true;
-                                            ui.cancelSpring();
-                                            drag.accept(Qt.MoveAction);
-                                        } else if (cell.modelData.kind === "win") {
-                                            ui.beginSpringHover(cell.modelData);
-                                            drag.accept(Qt.CopyAction);
-                                        } else {
-                                            ui.dropAppKey = String(cell.modelData.key || "");
-                                            if (!cell.modelData.special) ui.beginSpringHover(cell.modelData);
-                                            else ui.cancelSpring();
-                                            drag.accept(Qt.CopyAction);
-                                        }
-                                    }
-                                    onExited: {
-                                        if (cell.modelData.special === "trash") ui.trashArmed = false;
-                                        if (ui.dropAppKey === String(cell.modelData.key || "")) ui.dropAppKey = "";
-                                        ui.endSpringHover(cell.modelData.key);
-                                    }
+                                    anchors.fill: img
+                                    enabled: !cell.isSep && cell.modelData.kind !== "win" && cell.modelData.special !== "apps"
                                     onDropped: drop => {
-                                        ui.cancelSpring();
-                                        if (cell.modelData.special === "trash") ui.trashArmed = false;
-                                        if (ui.dropAppKey === String(cell.modelData.key || "")) ui.dropAppKey = "";
-                                        hideTimer.restart();
-                                        var paths = ui.dropPathsFrom(drop);
-                                        if (paths.length === 0) { drop.accepted = false; return; }
+                                        if (!drop.hasUrls || drop.urls.length === 0) return;
+                                        var paths = [];
+                                        for (var ui2 = 0; ui2 < drop.urls.length; ui2++) paths.push(String(drop.urls[ui2]));
                                         if (cell.modelData.special === "trash") {
-                                            root.trashExpect();
-                                            root.trashDroppedFiles(paths);
-                                            ui.trashKick++;
-                                            drop.accept(Qt.MoveAction);
-                                        } else if (cell.modelData.kind === "win") {
-                                            root.springLoadItem(cell.modelData);
-                                            drop.accepted = false;
+                                            if (root.hub && root.hub.desktop && root.hub.desktop.trashMany) {
+                                                root.hub.desktop.trashMany(paths.map(function (u) { return u.indexOf("file://") === 0 ? decodeURIComponent(u.substring(7)) : u; }));
+                                            }
                                         } else {
                                             root.dropFilesOnApp(cell.modelData.key, paths);
-                                            drop.accept(Qt.CopyAction);
                                         }
+                                        drop.accept();
                                     }
                                 }
 
