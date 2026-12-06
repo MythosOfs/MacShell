@@ -1286,7 +1286,11 @@ Scope {
     // force = false keeps it idempotent (one rule per Hyprland session); a config reload drops it, so that re-registers it.
     function registerSettingsRule(force) {
         var rule = 'hl.window_rule({ name = "macshell-settings-float", match = { title = "^(macshell Settings)$" }, float = true, center = true, border_size = 0 })';
-        Quickshell.execDetached(["hyprctl", "eval", force ? ('macshell_settings_rule = ' + rule) : ('macshell_settings_rule = macshell_settings_rule or ' + rule)]);
+        var dockRule = 'hl.layer_rule({ name = "macshell-dock-noanim", match = { namespace = "^macdock$" }, no_anim = true })';
+        var lua = force
+            ? ('macshell_settings_rule = ' + rule + '; macshell_dock_rule = ' + dockRule)
+            : ('macshell_settings_rule = macshell_settings_rule or ' + rule + '; macshell_dock_rule = macshell_dock_rule or ' + dockRule);
+        Quickshell.execDetached(["hyprctl", "eval", lua]);
     }
     Timer { id: ruleReload; interval: 400; onTriggered: root.registerSettingsRule(true) }
     Connections {

@@ -18,6 +18,7 @@
 // Hyprland (Lua):
 //   hl.layer_rule({ name = "macspot", match = { namespace = "macspot" }, blur = true, ignore_alpha = 0.05, no_anim = true })
 //   hl.layer_rule({ name = "macbarbg", match = { namespace = "macbarbg" }, blur = true, ignore_alpha = 0.05, no_anim = true })
+//   hl.layer_rule({ name = "macbar", match = { namespace = "macbar" }, no_anim = true })
 //
 // Optional tools used by the Control Center:
 //   nmcli (Wi-Fi / VPN / Ethernet), pactl (audio device routing), hyprctl (keyboard layouts), pw-dump (privacy dots),
@@ -3810,7 +3811,10 @@ Scope {
                 var lay = d.substring(c + 1).trim();
                 root.kbSetActive(lay, undefined);
                 kbEventRefresh.restart();
-            } else if (event.name === "configreloaded") root.refreshKeyboardLayout();
+            } else if (event.name === "configreloaded") {
+                root.refreshKeyboardLayout();
+                barRuleReload.restart();
+            }
         }
     }
 
@@ -5765,9 +5769,18 @@ Scope {
     Binding { target: root.hub; property: "barWantsGeo"; value: root.liquidActive }
     // window captures are admitted by the shared gate in shell.qml (hub.tlFor): 0.2 s after a window appears, one every 110 ms
 
+    // macbar resizes between bar height (idle) and bar + popRoom (popovers / toasts): without no_anim,
+    // Hyprland animates the layer resize and stretches the 28 px glass bar buffer across the shrinking box.
+    function registerLayerRule(force) {
+        var rule = 'hl.layer_rule({ name = "macshell-bar-noanim", match = { namespace = "^macbar$" }, no_anim = true })';
+        Quickshell.execDetached(["hyprctl", "eval", force ? ('macshell_bar_rule = ' + rule) : ('macshell_bar_rule = macshell_bar_rule or ' + rule)]);
+    }
+    Timer { id: barRuleReload; interval: 400; onTriggered: root.registerLayerRule(true) }
+
     Component.onCompleted: {
         syncAppKeys();
         Quickshell.execDetached(["mkdir", "-p", configDir]);
+        registerLayerRule(false);
         wallpaperColorTimer.start();
         refreshWifi();
         refreshKeyboardLayout();

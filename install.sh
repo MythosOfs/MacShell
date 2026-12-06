@@ -1970,6 +1970,7 @@ lua_block() { # lua_block <with-rules 0|1>
         printf '%s\n' 'hl.layer_rule({ name = "macdock",  match = { namespace = "macdock"  }, blur = true, ignore_alpha = 0.2,  no_anim = true })'
         printf '%s\n' 'hl.layer_rule({ name = "macspot",  match = { namespace = "macspot"  }, blur = true, ignore_alpha = 0.05, no_anim = true })'
         printf '%s\n' 'hl.layer_rule({ name = "macbarbg", match = { namespace = "macbarbg" }, blur = true, ignore_alpha = 0.05, no_anim = true })'
+        printf '%s\n' 'hl.layer_rule({ name = "macbar",   match = { namespace = "macbar"   }, no_anim = true })'
         printf '%s\n' 'hl.layer_rule({ name = "macshot",  match = { namespace = "macshot"  }, no_anim = true })'
         printf '%s\n' 'hl.layer_rule({ name = "macmc",    match = { namespace = "macmc"    }, no_anim = true })'
         printf '%s\n' 'hl.layer_rule({ name = "macsnap",  match = { namespace = "macsnap"  }, no_anim = true })'
