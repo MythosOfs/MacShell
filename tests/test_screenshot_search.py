@@ -114,6 +114,21 @@ class ScreenshotSearchTest(unittest.TestCase):
         self.assertIn(renamed, self.paths("#dashboard"))
         self.assertEqual(len(received), 3)
 
+    def test_capture_name_starts_with_the_visible_app(self):
+        captures = [self.desktop / f"Screenshot-2026-12-06_19-0{n}-00.png" for n in range(3)]
+        before = time.time_ns() // 1_000_000
+        for path in captures:
+            self.write_text_capture(path, path.name)
+            stamp = (before + 2000) * 1_000_000
+            os.utime(path, ns=(stamp, stamp))
+        labels = [{"app": "GitHub", "title": "Error page"}, {"app": "GitHub", "title": "GitHub error page"},
+                  {"app": "", "title": "Foggy trees"}]
+        port = self.serve_vision(iter((200, {**label, "description": "A capture", "tags": ["capture"]})
+                                      for label in labels), [])
+        self.run_tool("index", "--rename-since-ms", str(before), port=port)
+        names = sorted(path.name.split(" -- ")[1] for path in self.desktop.iterdir())
+        self.assertEqual(names, ["foggy-trees.png", "github-error-page.png", "github-error-page.png"])
+
     @unittest.skipUnless(shutil.which("tesseract"), "requires Tesseract and English language data")
     def test_finds_text_in_original_and_reindexes_changed_file(self):
         shot = self.desktop / "Screenshot-2026-11-22_16-25-00.png"
