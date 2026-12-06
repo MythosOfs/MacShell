@@ -436,7 +436,8 @@ Scope {
     readonly property int sepWidth: 9
     readonly property real magRadius: (iconSize + spacing) * 2.6
     readonly property int menuRoom: 300
-    readonly property int windowHeight: Math.ceil(margin + bgHeight + iconSize * (effMag - 1) + 72 + menuRoom)
+    readonly property int dockHeight: Math.ceil(margin + bgHeight + iconSize * (effMag - 1) + 72)
+    readonly property int windowHeight: dockHeight + menuRoom
     readonly property string configDir: Quickshell.env("HOME") + "/.config/macdock"
 
     property var items: []
@@ -1341,8 +1342,19 @@ Scope {
                 bottom: true
             }
             margins.top: (root.isVertical && root.bar && root.bar.barEnabled) ? root.bar.barH : 0
-            implicitWidth: root.isVertical ? root.windowHeight : modelData.width
-            implicitHeight: root.isVertical ? Math.max(100, modelData.height - margins.top) : root.windowHeight
+            readonly property bool popupOpen: ui.menuOpen || menu.visible || ui.stackOpen
+            readonly property bool tuckedCollapsed: ui.tucked && !popupOpen && (root.isVertical
+                ? Math.abs(dock.tuckOffX) >= dock.width + root.margin + 5
+                : dock.tuckOffY >= dock.height + root.margin + 5)
+            property bool tuckedSmall: false
+            onTuckedCollapsedChanged: {
+                if (tuckedCollapsed) tuckShrinkT.restart();
+                else { tuckShrinkT.stop(); tuckedSmall = false; }
+            }
+            Timer { id: tuckShrinkT; interval: 350; onTriggered: if (win.tuckedCollapsed) win.tuckedSmall = true }
+            readonly property int effDepth: popupOpen ? root.windowHeight : (tuckedSmall ? 4 : root.dockHeight)
+            implicitWidth: root.isVertical ? effDepth : modelData.width
+            implicitHeight: root.isVertical ? Math.max(100, modelData.height - margins.top) : effDepth
             color: "transparent"
 
             exclusionMode: ExclusionMode.Normal
@@ -2133,16 +2145,18 @@ Scope {
                            ? (height > (ui.height - 24) ? Math.max(0.55, (ui.height - 24) / height) : 1.0)
                            : (width > (ui.width - 24) ? Math.max(0.55, (ui.width - 24) / width) : 1.0)
                     transformOrigin: root.dockPosition === "left" ? Item.Left : (root.dockPosition === "right" ? Item.Right : Item.Bottom)
+                    property real tuckOffX: (root.dockPosition === "left" ? -1 : 1) * (ui.tucked ? width + root.margin + 6 : 0)
+                    property real tuckOffY: ui.tucked ? height + root.margin + 6 : 0
+                    Behavior on tuckOffX { enabled: root.isVertical; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                    Behavior on tuckOffY { enabled: !root.isVertical; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
                     x: root.dockPosition === "left"
-                       ? (root.margin - (ui.tucked ? width + root.margin + 6 : 0))
+                       ? (root.margin + tuckOffX)
                        : (root.dockPosition === "right"
-                          ? (ui.width - root.margin - width + (ui.tucked ? width + root.margin + 6 : 0))
+                          ? (ui.width - root.margin - width + tuckOffX)
                           : (ui.width - width) / 2)
                     y: root.isVertical
                        ? (ui.height - height) / 2
-                       : (ui.height - root.margin - height + (ui.tucked ? height + root.margin + 6 : 0))
-                    Behavior on x { enabled: root.isVertical; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
-                    Behavior on y { enabled: !root.isVertical; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                       : (ui.height - root.margin - height + tuckOffY)
 
                     // ── Apple Liquid Glass: real-time refraction of the backdrop (see liquidglass.frag) ──
                     Loader {
