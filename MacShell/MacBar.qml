@@ -6613,16 +6613,35 @@ Scope {
             Timer { id: popCollapseT; interval: 400; onTriggered: if (!win.popOpen) win.popExpanded = false }
 
             anchors { left: true; right: true; top: true }
-            implicitHeight: popExpanded ? (root.barH + root.popRoom) : (barFeather.visible ? (root.barH + 14) : root.barH)
+            readonly property int wantH: popExpanded ? (root.barH + root.popRoom) : (barFeather.visible ? (root.barH + 14) : root.barH)
             color: "transparent"
-            // Hyprland sizes a layer to its new set_size with the very commit that carries it, and that commit still holds the old
-            // 28 px buffer, which it stretches over the new box for a frame (the grey bar on the first toast). That one frame goes
-            // out empty: the counter drops once per frame, the frame that sends set_size renders with ui hidden, the next is normal.
-            property int resizeHide: 0
-            onImplicitHeightChanged: resizeHide = 2
+            // Hyprland sizes a layer to a new set_size with the very commit that carries it, and that commit still holds the old
+            // buffer, which it stretches over the new box for a frame (the grey bar on the first toast). A commit without layer
+            // state takes the buffer's own size. So the buffer changes first (the Qt window is resized, no set_size yet) and
+            // set_size follows two presented frames later, when the layer already has that size: nothing is stretched or hidden.
+            property int layerH: root.barH
+            implicitHeight: layerH
+            property int layerLag: 0
+            onWantHChanged: {
+                layerH = layerH;     // drop the start-up binding: from here layerH only follows wantH through the lag
+                if (!ui.Window.window) { layerH = wantH; return; }
+                layerLag = 2;
+                ui.Window.window.update();
+            }
             Connections {
-                target: win.resizeHide > 0 ? ui.Window.window : null
-                function onAfterAnimating() { win.resizeHide--; }
+                target: win.layerLag > 0 ? ui.Window.window : null
+                // The window is resized only here, on the GUI thread right before polish and sync. Resized at any other moment the
+                // render thread can start its frame with the new buffer size but the old scene size: a 28 px buffer then shows the
+                // empty bottom of the 928 px scene, a frame without the bar.
+                function onAfterAnimating() {
+                    var w = ui.Window.window;
+                    if (w.height !== win.wantH) { w.height = win.wantH; win.layerLag = 2; }     // also when a configure with the old size won
+                }
+                function onFrameSwapped() {
+                    var w = ui.Window.window;
+                    if (w.height === win.wantH && --win.layerLag === 0) win.layerH = win.wantH;
+                    w.update();
+                }
             }
 
             exclusionMode: ExclusionMode.Ignore
@@ -6641,7 +6660,6 @@ Scope {
             Item {
                 id: ui
                 anchors.fill: parent
-                opacity: win.resizeHide > 0 ? 0 : 1
                 transform: Translate { y: -root.barH * root.mcSlide }
 
                 property string pop: ""          // "", apple, app, file, edit, view, window, help, cc, cal
