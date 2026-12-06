@@ -59,14 +59,13 @@ Scope {
     // an open during the drain is a fresh open (unload now), not a turn from the old geometry — except that unloading
     // sooner than a capture grace (graceMs) after the drain began would destroy delegates whose sources SafeCapture has
     // not released yet: a reopen inside that window waits the rest out first (the overlay is invisible either way), then
-    // opens fresh. A close cancels it.
+    // opens fresh. A close cancels it — and drainT keeps running, so the overlay can never stay loaded on captureDrain.
     property var reopenAfter: null
     Timer { id: reopenT; onTriggered: { var f = root.reopenAfter; root.reopenAfter = null; if (f) f(); } }
     function openWithDrainGrace(f) {
         if (!captureDrain) return false;
         var rem = 250 - (Date.now() - drainStartT);
         if (rem <= 0) return false;
-        drainT.stop();
         reopenAfter = f;
         reopenT.interval = rem;
         reopenT.restart();
