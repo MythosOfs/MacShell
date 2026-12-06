@@ -434,7 +434,7 @@ Scope {
         return true;
     }
 
-    function restoreDesktop() {
+    function restoreDesktop(preferredAddr) {
         var recs = revealedRecords.slice();
         revealedRecords = [];
         desktopRevealed = false;
@@ -442,8 +442,11 @@ Scope {
         for (var i = recs.length - 1; i >= 0; i--) {
             Hyprland.dispatch('hl.dsp.window.move({ workspace = "' + recs[i].ws + '", follow = false, window = "address:' + recs[i].addr + '" })');
         }
-        if (recs.length > 0) {
-            Hyprland.dispatch('hl.dsp.focus({ window = "address:' + recs[0].addr + '" })');
+        var focusAddr = (typeof preferredAddr === "string" && /^0x[0-9a-fA-F]+$/.test(preferredAddr)) ? preferredAddr : recs[0].addr;
+        if (focusAddr) {
+            Hyprland.dispatch('hl.dsp.focus({ window = "address:' + focusAddr + '" })');
+            Hyprland.dispatch('hl.dsp.window.alter_zorder({ mode = "top", window = "address:' + focusAddr + '" })');
+            Hyprland.dispatch('hl.dsp.window.bring_to_top()');
         }
         return true;
     }
@@ -477,11 +480,12 @@ Scope {
                 WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
                 readonly property int edgeW: 16
+                readonly property bool dragThrough: !!(root.hub && root.hub.desktop && root.hub.desktop.internalDragActive)
                 mask: Region {
-                    Region { x: 0; y: 0; width: revWin.width; height: revWin.edgeW }
-                    Region { x: 0; y: revWin.height - revWin.edgeW; width: revWin.width; height: revWin.edgeW }
-                    Region { x: 0; y: 0; width: revWin.edgeW; height: revWin.height }
-                    Region { x: revWin.width - revWin.edgeW; y: 0; width: revWin.edgeW; height: revWin.height }
+                    Region { x: 0; y: 0; width: revWin.dragThrough ? 0 : revWin.width; height: revWin.edgeW }
+                    Region { x: 0; y: revWin.height - revWin.edgeW; width: revWin.dragThrough ? 0 : revWin.width; height: revWin.edgeW }
+                    Region { x: 0; y: 0; width: revWin.edgeW; height: revWin.dragThrough ? 0 : revWin.height }
+                    Region { x: revWin.width - revWin.edgeW; y: 0; width: revWin.edgeW; height: revWin.dragThrough ? 0 : revWin.height }
                 }
 
                 Rectangle {
