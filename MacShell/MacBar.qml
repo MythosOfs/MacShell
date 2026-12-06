@@ -4220,7 +4220,13 @@ Scope {
     }
     function shotWindow(aw) {
         if (!aw || !aw.at || !aw.size) return;
-        shot(Math.round(aw.at[0]) + "," + Math.round(aw.at[1]) + " " + Math.round(aw.size[0]) + "x" + Math.round(aw.size[1]));
+        var geom = Math.round(aw.at[0]) + "," + Math.round(aw.at[1]) + " " + Math.round(aw.size[0]) + "x" + Math.round(aw.size[1]);
+        shotFinish(geom, "", {
+            mode: "window",
+            arg1: aw.address || "",
+            arg2: aw["class"] || "",
+            arg3: aw.title || ""
+        });
     }
     function aboutActive(aw, n) {
         var l = [];
@@ -5180,7 +5186,7 @@ Scope {
     property int shotId: 0
     readonly property string shotTmp: Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"
     readonly property string shotFinishScript: [
-        "d=\"$1\"; sv=\"$2\"; cl=\"$3\"; nt=\"$4\"; tmp=\"$5\"; g=\"$6\"; dk=\"$7\"",
+        "d=\"$1\"; sv=\"$2\"; cl=\"$3\"; nt=\"$4\"; tmp=\"$5\"; g=\"$6\"; dk=\"$7\"; ss=\"$8\"; wm=\"$9\"; wa=\"${10}\"; wb=\"${11}\"; wc=\"${12}\"",
         "if [ \"$g\" = '@' ]; then :; elif [ -n \"$g\" ]; then grim -g \"$g\" \"$tmp\"; else grim \"$tmp\"; fi || exit 1",
         "[ -s \"$tmp\" ] || exit 1",
         "f=\"$tmp\"",
@@ -5190,7 +5196,13 @@ Scope {
         "  { [ -z \"$d\" ] || [ \"$d\" = \"$HOME\" ]; } && d=\"$HOME/Desktop\"",
         "  case \"$d\" in '~') d=\"$HOME\";; '~/'*) d=\"$HOME/${d#'~/'}\";; esac",
         "  n=\"$d/Screenshot-$(date +%F_%H-%M-%S).png\"",
-        "  mkdir -p \"$d\" && mv -f \"$tmp\" \"$n\" && f=\"$n\"",
+        "  stage=\"$d/.macshot-$$.png.part\"",
+        "  if mkdir -p \"$d\" && mv -f \"$tmp\" \"$stage\"; then",
+        "    [ -n \"$ss\" ] && [ -n \"$wm\" ] && python3 -B \"$ss\" tag -- \"$stage\" \"$wm\" \"$wa\" \"$wb\" \"$wc\" 2>/dev/null || true",
+        "    if mv -f \"$stage\" \"$n\"; then f=\"$n\"; else rm -f \"$stage\"; exit 1; fi",
+        "  else",
+        "    rm -f \"$stage\"; exit 1",
+        "  fi",
         "fi",
         "[ \"$cl\" = 1 ] && wl-copy --type image/png < \"$f\"",
         "if [ \"$nt\" = 1 ]; then if [ \"$f\" = \"$tmp\" ]; then notify-send -a macbar 'Screenshot copied' 'Copied to the clipboard'; else notify-send -a macbar 'Screenshot saved' \"$f\"; fi; fi",
@@ -5207,13 +5219,18 @@ Scope {
         }
     }
     // geom: "" = whole screen, "x,y WxH" = that area, "@" = `tmpPath` already holds the finished PNG (from the picker)
-    function shotFinish(geom, tmpPath) {
+    function shotFinish(geom, tmpPath, meta) {
         playSound("shutter", 0.8);
         var tmp = tmpPath || (shotTmp + "/macshot-out-" + Date.now() + ".png");
         var save = screenshotSave || !screenshotClipboard;          // never end up with nowhere to put it
+        var wm = meta && meta.mode ? String(meta.mode) : (geom === "" ? "screen" : (geom === "@" ? "" : "geom"));
+        var wa = meta && meta.arg1 !== undefined ? String(meta.arg1) : (wm === "geom" ? String(geom) : "");
+        var wb = meta && meta.arg2 !== undefined ? String(meta.arg2) : "";
+        var wc = meta && meta.arg3 !== undefined ? String(meta.arg3) : "";
         shotSaveProc.running = false;
         shotSaveProc.command = ["sh", "-c", shotFinishScript, "sh", screenshotDir, save ? "1" : "0", screenshotClipboard ? "1" : "0",
-                                screenshotNotify ? "1" : "0", tmp, geom, screenshotDesktop ? "1" : "0"];
+                                screenshotNotify ? "1" : "0", tmp, geom, screenshotDesktop ? "1" : "0",
+                                screenshotSearch.script, wm, wa, wb, wc];
         shotSaveProc.running = true;
     }
     function shotStart() {
@@ -5244,6 +5261,7 @@ Scope {
     IpcHandler {
         target: "screenshot"
         function region(): void { root.shotStart(); }
+        function area(geom: string): void { root.shotFinish(geom, ""); }
         function screen(): void { root.shotFinish("", ""); }
         function window(): void { root.shotWindow(root.activeWin); }
     }
@@ -5287,10 +5305,16 @@ Scope {
                 onTriggered: {
                     var out = root.shotTmp + "/macshot-out-" + Date.now() + ".png";
                     var kk = shw.k;
+                    var meta = {
+                        mode: "region",
+                        arg1: shw.modelData ? (shw.modelData.name || "") : "",
+                        arg2: String(Math.round(shw.selX + shw.selW / 2)),
+                        arg3: String(Math.round(shw.selY + shw.selH / 2))
+                    };
                     var ok = cut.grabToImage(function (res) {
                         var saved = res.saveToFile(out);
                         root.shotClose();
-                        if (saved) root.shotFinish("@", out);
+                        if (saved) root.shotFinish("@", out, meta);
                     }, Qt.size(Math.max(1, Math.round(shw.selW * kk)), Math.max(1, Math.round(shw.selH * kk))));
                     if (!ok) root.shotClose();
                 }
