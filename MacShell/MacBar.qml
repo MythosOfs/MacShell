@@ -6625,7 +6625,7 @@ Scope {
             onWantHChanged: {
                 layerH = layerH;     // drop the start-up binding: from here layerH only follows wantH through the lag
                 if (!ui.Window.window) { layerH = wantH; return; }
-                layerLag = 2;
+                layerLag = 3;
                 ui.Window.window.update();
             }
             Connections {
@@ -6633,13 +6633,12 @@ Scope {
                 // The window is resized only here, on the GUI thread right before polish and sync. Resized at any other moment the
                 // render thread can start its frame with the new buffer size but the old scene size: a 28 px buffer then shows the
                 // empty bottom of the 928 px scene, a frame without the bar.
+                // The frames are counted here too, not in frameSwapped: that one is emitted on the render thread and its QML
+                // handler would run there. When the third frame after the resize is synced, the first two have been swapped.
                 function onAfterAnimating() {
                     var w = ui.Window.window;
-                    if (w.height !== win.wantH) { w.height = win.wantH; win.layerLag = 2; }     // also when a configure with the old size won
-                }
-                function onFrameSwapped() {
-                    var w = ui.Window.window;
-                    if (w.height === win.wantH && --win.layerLag === 0) win.layerH = win.wantH;
+                    if (w.height !== win.wantH) { w.height = win.wantH; win.layerLag = 3; }     // also when a configure with the old size won
+                    else if (--win.layerLag === 0) { win.layerH = win.wantH; return; }
                     w.update();
                 }
             }
