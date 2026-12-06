@@ -6906,6 +6906,8 @@ Scope {
                     onLoaded: {
                         item.region = Qt.binding(function () { return ui.glassRect; });
                         item.needed = Qt.binding(function () { return ui.anyVisible || root.barGlass || ui.pop !== ""; });
+                        item.hostShown = Qt.binding(function () { return !(root.screenFullscreen[win.modelData.name] === true) || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown; });
+                        item.captureDemand = Qt.binding(function () { return root.glassRealtime || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown || ui.barCaptureWarm; });
                     }
                 }
                 // ── Layered glass, cheaply: one snapshot of the WHOLE screen (wallpaper, widgets, every window and layer) ──
@@ -6952,15 +6954,20 @@ Scope {
                 // The live backdrop (wallpaper + desktop widgets + live window captures) is always the source, so a window dragged
                 // under an open menu keeps moving. The one-shot screen snapshot is only a fallback while the backdrop is not up.
                 readonly property Item glassSrc: glassBackdrop.item ? glassBackdrop.item : ((snapFresh && screenSnap.hasContent === true && screenSnap.held === screenSnap.want) ? screenSnap : null)
+                property bool barCaptureWarm: false
+                Timer { id: barCaptureWarmT; interval: 5000; onTriggered: if (!barHover.hovered) ui.barCaptureWarm = false }
                 HoverHandler {
                     id: barHover
                     onHoveredChanged: {
                         if (hovered) {
                             barAutoHideT.stop();
+                            barCaptureWarmT.stop();
+                            ui.barCaptureWarm = true;
                             if (win.barAutoHidden) win.barEdgeHover = true;
                             if (ui.pop === "") screenSnap.grab();
-                        } else if (win.barAutoHidden) {
-                            barAutoHideT.restart();
+                        } else {
+                            barCaptureWarmT.restart();
+                            if (win.barAutoHidden) barAutoHideT.restart();
                         }
                     }
                 }
@@ -6990,6 +6997,7 @@ Scope {
                         property alias hostShown: bd.hostShown
                         property alias region: bd.region
                         property alias regionOnly: bd.regionOnly
+                        property alias captureDemand: bd.captureDemand
                         property bool streamOk: true
                         // false = nothing is drawing the glass right now (no menu open, no glass bar, no volume popup): the flattened copy below then
                         // stops re-rendering the whole screen every frame (with real-time glass every window streams, so it used to do that all day)
@@ -7022,6 +7030,7 @@ Scope {
                         property bool hostShown: true      // false while the window hosting this backdrop is hidden (set by its Loader)
                         property rect region: Qt.rect(0, 0, 0, 0)      // the glass that is on screen right now (set by its Loader); windows behind it stay live while recording
                         property bool regionOnly: false    // overlay backdrops (Spotlight, switcher, OSD, wallpaper picker) only capture windows overlapping `region` while visible
+                        property bool captureDemand: true  // false while idle with glassRealtime off: only windows directly behind the bar stay captured until hover/popover
                         x: 0; y: 0
                         width: win.modelData.width
                         height: win.modelData.height
@@ -7140,7 +7149,8 @@ Scope {
                                 // behind the glass that is on screen right now (popover / panel + refraction margin)?
                                 readonly property bool onGlass: bd.region.width > 0 && x < bd.region.x + bd.region.width && x + width > bd.region.x
                                                                 && y < bd.region.y + bd.region.height && y + height > bd.region.y
-                                readonly property bool captureActive: bd.hostShown && !root.backdropDraining && (!bd.regionOnly || onGlass)
+                                readonly property bool overBar: root.barGlass && gw.y < root.barH
+                                readonly property bool captureActive: bd.hostShown && !root.backdropDraining && (bd.regionOnly ? onGlass : (bd.captureDemand || overBar))
                                 readonly property var tl: { if (!root.hub || gone || closing || !startOk || !captureActive) return null; var t = root.hub.tlTick; return root.hub.tlFor(addr); }
                                 // SafeCapture: the source outlives `want` by a moment, so a capture is never destroyed with a frame in flight
                                 // (that was the "closed a window right after opening it -> the shell dies" crash)
@@ -7148,7 +7158,7 @@ Scope {
                                     id: sv
                                     anchors.fill: parent
                                     placeholder: root.darkMode ? "#1e1e20" : "#f2f2f7"
-                                    glassOn: bd.hostShown && flatRoot.needed
+                                    glassOn: gw.captureActive && bd.hostShown && flatRoot.needed
                                     want: gw.captureActive ? gw.tl : null
                                     // While a screen recording / screen share runs the window captures sit out (root.captureQuiet). `hush` follows it
                                     // with a random 0.6 s spread, so dozens of captures never start or stop in the same instant (that burst, with a
