@@ -212,6 +212,49 @@ function makeSignal() {
     assert.equal(root.notifRefs[1], undefined);
 }
 
+// System notifications show a toast without playing the notification sound
+{
+    const hist = makeListModel();
+    const toasts = makeListModel();
+    const idxOf = (m, id) => m.rows.findIndex((r) => r.nid === id);
+    const played = [];
+    const root = {
+        notifSeq: 0,
+        notifRefs: {},
+        notifDnd: false,
+        notifOpen: false,
+        notifUnread: 0,
+        notifAppCounts: {},
+        notifReplyNid: -1,
+        notifExtractActions,
+        notifClearReply() {},
+        notifHandleClosed() {},
+        isSystemNotif: () => true,
+        playSound: (...args) => played.push(args),
+    };
+    const n = {
+        appName: "notify-send",
+        summary: "test",
+        body: "chief",
+        image: "",
+        appIcon: "",
+        urgency: 1,
+        expireTimeout: 0,
+        actions: [],
+        hasInlineReply: false,
+        inlineReplyPlaceholder: "",
+        closed: makeSignal(),
+        summaryChanged: makeSignal(),
+        bodyChanged: makeSignal(),
+        actionsChanged: makeSignal(),
+        hasInlineReplyChanged: makeSignal(),
+        inlineReplyPlaceholderChanged: makeSignal(),
+    };
+    notifReceiveFn(n, root, { iconPath: () => "" }, { Low: 0, Critical: 2 }, hist, toasts, idxOf);
+    assert.equal(toasts.count, 1);
+    assert.deepEqual(played, []);
+}
+
 // Hidden monitor toast delegates must not run auto-dismiss timers or expire an active reply
 {
     const timerBlock = qml.slice(qml.indexOf("interval: toast.life"), qml.indexOf("onTriggered: toast.dismiss()") + 30);
