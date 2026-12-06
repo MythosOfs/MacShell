@@ -157,10 +157,25 @@ mc_followups() {
   [ -n "$ctt" ] && [ -n "$u" ] && echo "s11: close at p=${cp:--}, unload $((u - ctt)) ms later (want >= 300)" >> "$L/result.txt"
   check "s11: a close before the flight (p=${cp:--}) drains: unload >= 300 ms after the close" \
         test -n "$ctt" -a -n "$u" -a $((u - ctt)) -ge 300 -a "$(awk "BEGIN { print (${cp:-2} < 0.05) }")" = 1
+  # s12. (R6) a close while an early reopen still waits out the grace: the reopen is canceled, and the drain timer
+  # itself must still unload the overlay — no input sequence may leave it loaded on captureDrain
+  step s12 open; mc open; sleep 1.5
+  n0=$(wc -l < "$L/qs.log")
+  step s12 close; mc close
+  dt=$(mcwait '\[mc\] drain t=[0-9]*' "$n0" 2000)
+  step s12 reopen; mc open
+  step s12 close2; mc close      # lands before the grace is over: cancels the pending reopen
+  u=$(mcwait '\[mc\] unload #[0-9]* pending=[0-9-]* t=[0-9]*' "$n0" 2000)
+  [ -n "$dt" ] && [ -n "$u" ] && echo "s12: close in the grace wait, unload $((u - dt)) ms after the drain began" >> "$L/result.txt"
+  check "s12: a close in the grace wait unloads anyway (drain timer kept running, <= 450 ms)" \
+        test -n "$dt" -a -n "$u" -a $((u - dt)) -le 450
+  sleep 1
+  check "s12: overlays gone" [ "$(layers)" = 0 ]
+  check "s12: capture views gone ($(mccaps) left)" [ "$(mccaps)" = 0 ]
   sleep 1.5
-  check "s9-s11: overlays gone" [ "$(layers)" = 0 ]
-  check "s9-s11: qs alive" kill -0 $QS
-  check "s9-s11: capture views gone ($(mccaps) left)" [ "$(mccaps)" = 0 ]
+  check "s9-s12: overlays gone" [ "$(layers)" = 0 ]
+  check "s9-s12: qs alive" kill -0 $QS
+  check "s9-s12: capture views gone ($(mccaps) left)" [ "$(mccaps)" = 0 ]
 }
 
 [ "$MC_E2E_ONLY" = drain ] && { mc_followups; kill $(jobs -p) 2> /dev/null; sleep 1; exit "$fails"; }
