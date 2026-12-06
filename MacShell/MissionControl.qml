@@ -941,6 +941,8 @@ Scope {
                                 required property int index
                                 readonly property var modelData: mcWin.cards[index] || ({})
                                 readonly property bool isSel: index === root.selectedIdx
+                                // selection frame and close button go the moment Mission Control closes, not with the flight home
+                                readonly property bool hot: root.open && (cardHover.hovered || isSel)
                                 readonly property bool isBeingDragged: mcWin.draggingCard && mcWin.draggingCard.addr === modelData.addr
                                 readonly property string ico: root.iconFor(modelData.cls)
                                 // A window closing (reactive on closingWins, like the Dock's and Menu Bar's capture guards): its capture must go
@@ -1050,8 +1052,8 @@ Scope {
                                         radius: 12
                                         opacity: wCard.p
                                         color: "transparent"
-                                        border.width: (cardHover.hovered || wCard.isSel) ? 2.5 : 1
-                                        border.color: (cardHover.hovered || wCard.isSel) ? root.accent : Qt.rgba(1, 1, 1, 0.22)
+                                        border.width: wCard.hot ? 2.5 : 1
+                                        border.color: wCard.hot ? root.accent : Qt.rgba(1, 1, 1, 0.22)
                                     }
 
                                     // Fallback when live capture is off or waiting for frame
@@ -1155,7 +1157,7 @@ Scope {
 
                                     // Hover close button
                                     Rectangle {
-                                        visible: cardHover.hovered && !mcWin.draggingCard
+                                        visible: root.open && cardHover.hovered && !mcWin.draggingCard
                                         anchors { top: parent.top; right: parent.right; margins: 8 }
                                         width: 24; height: 24; radius: 12
                                         color: clsMa.containsMouse ? "#FF5F57" : Qt.rgba(0, 0, 0, 0.65)
