@@ -562,11 +562,11 @@ Scope {
                 readonly property bool ready: {
                     var _t = snapTick;
                     if (!root.geo) return false;
-                    if (wpUrl !== "" && wpImg.status === Image.Loading) return false;
+                    if (wpUrl !== "" && wpImg.status !== Image.Ready && wpImg.status !== Image.Error) return false;
                     if (cards.length === 0 && spreadRaw.length > 0) return false;     // not laid out yet (window still 0 px wide)
                     for (var i = 0; i < cardRep.count; i++) {
                         var it = cardRep.itemAt(i);
-                        if (it && !it.snapped) return false;
+                        if (!it || !it.snapped) return false;
                     }
                     return cardRep.count === cards.length;
                 }
@@ -655,7 +655,8 @@ Scope {
                         source: mcWin.wpUrl
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
-                        sourceSize.width: parent.width     // same size as the Dock/bar glass copy: a pixmap-cache hit, no decode wait
+                        // modelData.width is known before configure: parent.width starts at 0 and would trigger a second decode
+                        sourceSize.width: Math.max(1, Math.round(mcWin.modelData.width))
                         opacity: 1 - 0.58 * root.progress
                     }
                     Rectangle {
