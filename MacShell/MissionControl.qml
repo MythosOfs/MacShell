@@ -1043,13 +1043,14 @@ Scope {
                                         }
                                     }
 
-                                    // tile frame, drawn in tile coordinates so its line stays crisp; fades in as the snapshot arrives
+                                    // tile frame on the flying snapshot's rectangle (at progress 1 exactly the tile), unscaled so its line stays crisp
                                     Rectangle {
-                                        x: wCard.tileX
-                                        y: wCard.tileY
-                                        width: wCard.modelData.w * wCard.fit
-                                        height: wCard.modelData.h * wCard.fit
-                                        radius: 12
+                                        id: tileFrame
+                                        x: morph.x
+                                        y: morph.y
+                                        width: wCard.modelData.w * morph.scale
+                                        height: wCard.modelData.h * morph.scale
+                                        radius: 12 * morph.scale / Math.max(0.05, wCard.fit)
                                         opacity: wCard.p
                                         color: "transparent"
                                         border.width: wCard.hot ? 2.5 : 1
@@ -1158,7 +1159,8 @@ Scope {
                                     // Hover close button
                                     Rectangle {
                                         visible: root.open && cardHover.hovered && !mcWin.draggingCard
-                                        anchors { top: parent.top; right: parent.right; margins: 8 }
+                                        opacity: wCard.p
+                                        anchors { top: tileFrame.top; right: tileFrame.right; margins: 8 }
                                         width: 24; height: 24; radius: 12
                                         color: clsMa.containsMouse ? "#FF5F57" : Qt.rgba(0, 0, 0, 0.65)
                                         border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.35)
