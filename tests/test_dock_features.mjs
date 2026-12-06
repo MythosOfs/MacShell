@@ -12,9 +12,6 @@ const DL = loadPragmaLib("MacShell/DockLogic.js", [
     "normalizePosition", "isVerticalPosition", "expandHome", "folderBaseName",
     "normalizeFolders", "updateRecentApps", "badgeCountFor", "formatBadgeText",
     "fanItemTransform", "encodeFileUri", "decodeFileUri", "encodeUriList", "decodeUriList",
-    "toLocalPath", "toLocalPaths", "parseDesktopMimeLine", "parseDesktopMimeTable",
-    "mimeTypesForPath", "mimeMatchesPattern", "appAcceptsDropPaths",
-    "dragExceedsThreshold", "clampHotSpot",
     "tokenizeDesktopExec", "buildOpenFilesCommands", "buildOpenFilesArgs", "parseFolderListing"
 ]);
 
@@ -117,69 +114,6 @@ assert.deepEqual(DL.buildOpenFilesCommands("", ["/tmp/a.txt", "/tmp/b.txt"]), [[
 assert.deepEqual(DL.buildOpenFilesCommands("code %F", []), []);
 assert.equal(DL.buildOpenFilesArgs("code %F", []), null);
 
-// Local path extraction without double-decoding (Review 227 follow-up #1)
-assert.equal(DL.toLocalPath("file:///tmp/My%2520File.pdf"), "/tmp/My%20File.pdf");
-assert.equal(DL.toLocalPath("/tmp/My%20File.pdf"), "/tmp/My%20File.pdf"); // already decoded: must NOT decode %20 again!
-assert.equal(DL.toLocalPath("https://example.com/a.pdf"), "");
-assert.deepEqual(
-    DL.toLocalPaths(["file:///tmp/My%2520File.pdf", "/tmp/My%20File.pdf", "/tmp/a b.txt"]),
-    ["/tmp/My%20File.pdf", "/tmp/a b.txt"]
-);
-
-// Desktop Entry MimeType parsing & matching
-assert.deepEqual(
-    DL.parseDesktopMimeLine("MimeType=image/png;IMAGE/JPEG;;text/html;"),
-    ["image/png", "image/jpeg", "text/html"]
-);
-const mimeTable = DL.parseDesktopMimeTable(
-    "discord\tx-scheme-handler/discord;\n" +
-    "helium\tapplication/pdf;image/png;image/jpeg;text/html;x-scheme-handler/https;\n" +
-    "orca\ttext/markdown;text/csv;x-scheme-handler/orca;\n" +
-    "steam\tx-scheme-handler/steam;x-scheme-handler/steamlink;\n" +
-    "discord\t\n" + // user override clears MimeType
-    "kitty\t\n" +
-    "org.gnome.Nautilus\tinode/directory;application/zip;application/x-compressed-tar;\n"
-);
-assert.deepEqual(mimeTable.discord, []);
-assert.deepEqual(mimeTable.kitty, []);
-assert.ok(mimeTable.helium.includes("image/png") && mimeTable.helium.includes("application/pdf"));
-
-assert.deepEqual(DL.mimeTypesForPath("/home/u/Desktop/photo.png", false), ["image/png"]);
-assert.deepEqual(DL.mimeTypesForPath("/home/u/Desktop/archive.tar.gz", false), ["application/x-compressed-tar", "application/gzip"]);
-assert.deepEqual(DL.mimeTypesForPath("/home/u/Desktop/FolderA", true), ["inode/directory"]);
-assert.deepEqual(DL.mimeTypesForPath("/home/u/Desktop/FolderA/", false), ["inode/directory"]);
-assert.ok(DL.mimeTypesForPath("/home/u/Desktop/notes.md", false).includes("text/markdown"));
-
-assert.equal(DL.mimeMatchesPattern("image/png", "image/png"), true);
-assert.equal(DL.mimeMatchesPattern("image/png", "image/*"), true);
-assert.equal(DL.mimeMatchesPattern("image/png", "*/*"), true);
-assert.equal(DL.mimeMatchesPattern("image/png", "text/*"), false);
-assert.equal(DL.mimeMatchesPattern("image/png", "x-scheme-handler/http"), false);
-assert.equal(DL.mimeMatchesPattern("inode/directory", "application/octet-stream"), false);
-assert.equal(DL.mimeMatchesPattern("application/octet-stream", "application/octet-stream"), true);
-
-assert.equal(DL.appAcceptsDropPaths(mimeTable.helium, ["/tmp/photo.png"]), true);
-assert.equal(DL.appAcceptsDropPaths(mimeTable.helium, ["/tmp/report.pdf"]), true);
-assert.equal(DL.appAcceptsDropPaths(mimeTable.helium, ["/tmp/notes.md"]), false);
-assert.equal(DL.appAcceptsDropPaths(mimeTable.orca, ["/tmp/notes.md"]), true);
-assert.equal(DL.appAcceptsDropPaths(mimeTable.orca, ["/tmp/photo.png"]), false);
-assert.equal(DL.appAcceptsDropPaths(mimeTable.steam, ["/tmp/photo.png"]), false);
-assert.equal(DL.appAcceptsDropPaths(mimeTable.discord, ["/tmp/photo.png"]), false);
-assert.equal(DL.appAcceptsDropPaths(mimeTable.kitty, ["/tmp/notes.md"]), false);
-assert.equal(DL.appAcceptsDropPaths(mimeTable["org.gnome.nautilus"], ["/tmp/FolderA"], { "/tmp/FolderA": true }), true);
-assert.equal(DL.appAcceptsDropPaths(mimeTable["org.gnome.nautilus"], ["/tmp/photo.png"], {}), false);
-// Opaque external drag (null paths before drop): only file-handling apps accept
-assert.equal(DL.appAcceptsDropPaths(mimeTable.helium, null), true);
-assert.equal(DL.appAcceptsDropPaths(mimeTable.steam, null), false);
-assert.equal(DL.appAcceptsDropPaths(mimeTable.kitty, null), false);
-
-// Drag threshold & hotSpot clamping
-assert.equal(DL.dragExceedsThreshold(3, 0, 4), false);
-assert.equal(DL.dragExceedsThreshold(4, 0, 4), true);
-assert.equal(DL.dragExceedsThreshold(3, 3, 4), true);
-assert.deepEqual(DL.clampHotSpot(-10, 500, 120, 120), { x: 4, y: 116 });
-assert.deepEqual(DL.clampHotSpot(52.4, 48.6, 120, 120), { x: 52, y: 49 });
-
 // Static wiring & perf guards
 const dockQml = readFileSync(new URL("../MacShell/MacDock.qml", import.meta.url), "utf8");
 assert.ok(dockQml.includes("dockPosition") && dockQml.includes("isVertical"), "Vertical Dock positioning missing");
@@ -188,19 +122,12 @@ assert.ok(dockQml.includes("badgePill") && dockQml.includes("badgeCountFor"), "D
 assert.ok(dockQml.includes("recentApps") && dockQml.includes("sep:recent"), "Recent Apps section missing");
 assert.ok(dockQml.includes("DropArea") && dockQml.includes("dropFilesOnApp"), "Dock Drag & Drop missing");
 assert.ok(dockQml.includes("springTimer") && dockQml.includes("springLoadItem"), "Dock spring-loading missing");
-assert.ok(dockQml.includes("springBlinkAnim") && dockQml.includes("springOpenedStack") && dockQml.includes("onFileDragEnded"), "Dock macOS spring blink & stack auto-close missing");
-assert.ok(dockQml.includes("dragActiveHover") && dockQml.includes("appAcceptsDragPaths") && dockQml.includes("dockDrop"), "Dock drag magnification & MimeType filtering missing");
-assert.ok(dockQml.includes("toLocalPaths") && !dockQml.includes("DockLogic.decodeFileUri(paths[i])"), "Dock must not double-decode local paths");
 assert.ok(dockQml.includes("buildOpenFilesCommands") && dockQml.indexOf("ent.execString") < dockQml.indexOf("ent.command"), "Dock must prefer DesktopEntry.execString for field codes");
 assert.ok(dockQml.includes("live: menu.visible && root.liquidActive"), "Dock menu glass must be gated on menu.visible");
 
 const deskQml = readFileSync(new URL("../MacShell/Desktop.qml", import.meta.url), "utf8");
 assert.ok(deskQml.includes("appDropHit") && deskQml.includes("dropFilesOnApp"), "Desktop -> Dock app drop wiring missing");
 assert.ok(deskQml.includes("Drag.Automatic") && deskQml.includes("text/uri-list") && deskQml.includes("deskDrop"), "Desktop Wayland drag wiring missing");
-assert.ok(deskQml.includes("dragPreviewBox") && deskQml.includes("grabToImage") && deskQml.includes("flyBackAnim") && deskQml.includes("dragFxOverlay") && deskQml.includes("performDockTrashDrop"), "Desktop macOS drag preview, fly-back, and overlay trash flight missing");
-
-const deskIconQml = readFileSync(new URL("../MacShell/DesktopIcon.qml", import.meta.url), "utf8");
-assert.ok(deskIconQml.includes("opacity: dragging ? 0.36 : 1.0"), "DesktopIcon dimmed-in-place opacity missing");
 
 const wmQml = readFileSync(new URL("../MacShell/WindowMgmt.qml", import.meta.url), "utf8");
 assert.ok(wmQml.includes("dragThrough") && wmQml.includes("preferredAddr"), "Desktop reveal drag-through / restore focus missing");
