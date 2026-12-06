@@ -6536,10 +6536,12 @@ Scope {
             // fill off it shrinks to 1 px and stays fully transparent, so nothing is blurred.
             visible: true
             readonly property bool fillOn: root.barBgOpacity > 0.001 && win.barShown
+            readonly property bool separateStrut: !!(root.hub && root.hub.dock && root.hub.dock.isVertical)
             anchors { left: true; right: true; top: true }
             implicitHeight: fillOn ? root.barH : 1
             color: "transparent"
-            exclusionMode: ExclusionMode.Ignore
+            exclusionMode: separateStrut ? ExclusionMode.Ignore : ExclusionMode.Normal
+            exclusiveZone: (!separateStrut && root.barEnabled && !win.barAutoHidden) ? root.barH : 0
             mask: Region { }
 
             WlrLayershell.namespace: "macbarbg"
@@ -6553,17 +6555,18 @@ Scope {
                 color: !barBgWin.fillOn ? "transparent" : Qt.rgba(0.10, 0.10, 0.11, root.barBgOpacity)
             }
         }
-        // Dedicated top exclusive-zone strut so the visual Menu Bar (`win`) can use ExclusionMode.Ignore
-        // and ALWAYS span 100% of the monitor width even when a vertical Left/Right Dock reserves an edge.
+        // Dedicated top exclusive-zone strut only while a vertical Left/Right Dock reserves an edge,
+        // so `barBgWin` and `win` can use ExclusionMode.Ignore and still span 100% of the monitor width.
         PanelWindow {
             id: barStrut
             screen: perScreen.modelData
-            visible: root.barEnabled && !win.barAutoHidden
-            anchors { left: true; right: true; top: true }
+            visible: barBgWin.separateStrut && root.barEnabled && !win.barAutoHidden
+            anchors { top: true }
+            implicitWidth: 1
             implicitHeight: 1
             color: "transparent"
             exclusionMode: ExclusionMode.Normal
-            exclusiveZone: (root.barEnabled && !win.barAutoHidden) ? root.barH : 0
+            exclusiveZone: (barBgWin.separateStrut && root.barEnabled && !win.barAutoHidden) ? root.barH : 0
             mask: Region { }
             WlrLayershell.namespace: "macbarstrut"
             WlrLayershell.layer: WlrLayer.Top
