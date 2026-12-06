@@ -13,6 +13,15 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "MacShell" / "assets" / "screenshot-search.py"
+MACBAR = Path(__file__).resolve().parents[1] / "MacShell" / "MacBar.qml"
+
+
+def extract_shot_finish_script():
+    text = MACBAR.read_text(encoding="utf-8")
+    marker = "readonly property string shotFinishScript: ["
+    start = text.index(marker) + len(marker) - 1
+    end = text.index('].join("\\n")', start) + 1
+    return "\n".join(json.loads(text[start:end]))
 
 
 @unittest.skipUnless(shutil.which("magick"), "requires ImageMagick")
@@ -369,6 +378,194 @@ class ScreenshotSearchTest(unittest.TestCase):
         hit, = self.run_tool("search", "blauer graph")
         self.assertTrue(hit["title"] and hit["description"] and hit["tags"])
         self.assertEqual(self.paths("#" + hit["tags"][0].split()[0]), [shot])
+
+
+class ShotFinishScriptTest(unittest.TestCase):
+    PAYLOAD = b"\x89PNG\r\n\x1a\nfake-capture-bytes"
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.clip = self.root / "clipboard.png"
+        self.notify = self.root / "notify.log"
+        self.real_mv = shutil.which("mv") or "/usr/bin/mv"
+
+        self.stub("wl-copy", f'cat > "{self.clip}"')
+        self.stub("notify-send", f'printf "%s\\n" "$*" >> "{self.notify}"')
+        self.stub("xdg-user-dir", f'printf "%s\\n" "{self.home / "Desktop"}"')
+        self.stub("hyprctl", 'printf \'{"address":"0x1","class":"helium","title":"Home / X — Helium"}\\n\'')
+
+    def stub(self, name, body):
+        path = self.bin / name
+        path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def _xattrs_supported(self):
+        probe = self.root / ".xattr-probe"
+        probe.write_bytes(b"")
+        try:
+            os.setxattr(probe, "user.macshell.window_class", b"probe")
+            return True
+        except OSError:
+            return False
+        finally:
+            probe.unlink(missing_ok=True)
+
+    def run_shot(self, dest_dir, tmp_path, *, save="1", clip="1", notify="1",
+                 geom="@", desktop="0", ss="", wm="", wa="", wb="", wc=""):
+        script = extract_shot_finish_script()
+        env = {
+            **os.environ,
+            "HOME": str(self.home),
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+        }
+        return subprocess.run(
+            ["sh", "-c", script, "sh", str(dest_dir), save, clip, notify,
+             str(tmp_path), geom, desktop, ss, wm, wa, wb, wc],
+            env=env, capture_output=True, text=True, timeout=30, check=False,
+        )
+
+    def saved_path(self, stdout):
+        for line in stdout.splitlines():
+            if line.startswith("SAVED:"):
+                return Path(line.split("SAVED:", 1)[1])
+        return None
+
+    def test_second_mv_failure_preserves_staged_capture_and_reports_real_path(self):
+        dest = self.home / "Shots"
+        dest.mkdir()
+        tmp = self.root / "macshot-out-1.png"
+        tmp.write_bytes(self.PAYLOAD)
+        counter = self.root / "mv-count"
+        self.stub(
+            "mv",
+            f'c=0; [ -f "{counter}" ] && read -r c < "{counter}"\n'
+            f'c=$((c + 1)); printf "%s\\n" "$c" > "{counter}"\n'
+            f'[ "$c" -eq 2 ] && exit 1\n'
+            f'exec "{self.real_mv}" "$@"',
+        )
+
+        res = self.run_shot(dest, tmp, ss=str(SCRIPT), wm="screen")
+        remaining = [p for p in dest.iterdir() if p.is_file()]
+        self.assertTrue(remaining or tmp.is_file(), "capture was deleted when second mv failed")
+        saved = self.saved_path(res.stdout)
+        self.assertIsNotNone(saved, f"missing SAVED: line (rc={res.returncode}, out={res.stdout!r}, err={res.stderr!r})")
+        self.assertTrue(saved.is_file(), f"reported SAVED path does not exist: {saved}")
+        self.assertEqual(saved.parent, dest)
+        self.assertEqual(saved.read_bytes(), self.PAYLOAD)
+        self.assertEqual(self.clip.read_bytes(), self.PAYLOAD)
+        self.assertIn(str(saved), self.notify.read_text(encoding="utf-8"))
+        if self._xattrs_supported():
+            self.assertEqual(os.getxattr(saved, "user.macshell.window_class"), b"helium")
+
+    def test_first_mv_failure_via_wrapper_preserves_tmp_capture_and_reports_real_path(self):
+        dest = self.home / "Shots"
+        dest.mkdir()
+        tmp = self.root / "macshot-out-2.png"
+        tmp.write_bytes(self.PAYLOAD)
+        self.stub("mv", "exit 1")
+
+        res = self.run_shot(dest, tmp)
+        saved = self.saved_path(res.stdout)
+        self.assertEqual(saved, tmp, f"expected SAVED:{tmp} (rc={res.returncode}, out={res.stdout!r}, err={res.stderr!r})")
+        self.assertTrue(tmp.is_file())
+        self.assertEqual(tmp.read_bytes(), self.PAYLOAD)
+        self.assertEqual(self.clip.read_bytes(), self.PAYLOAD)
+
+    def test_readonly_destination_preserves_tmp_capture_and_reports_real_path(self):
+        dest = self.home / "ReadOnlyShots"
+        dest.mkdir()
+        dest.chmod(0o555)
+        self.addCleanup(lambda: dest.chmod(0o755))
+        tmp = self.root / "macshot-out-ro.png"
+        tmp.write_bytes(self.PAYLOAD)
+
+        res = self.run_shot(dest, tmp)
+        saved = self.saved_path(res.stdout)
+        self.assertEqual(saved, tmp, f"expected SAVED:{tmp} (rc={res.returncode}, out={res.stdout!r}, err={res.stderr!r})")
+        self.assertTrue(tmp.is_file())
+        self.assertEqual(tmp.read_bytes(), self.PAYLOAD)
+        self.assertEqual(self.clip.read_bytes(), self.PAYLOAD)
+
+    def test_mkdir_failure_preserves_tmp_capture_and_reports_real_path(self):
+        blocker = self.home / "NotADir"
+        blocker.write_text("file blocking mkdir", encoding="utf-8")
+        dest = blocker / "sub"
+        tmp = self.root / "macshot-out-3.png"
+        tmp.write_bytes(self.PAYLOAD)
+
+        res = self.run_shot(dest, tmp)
+        saved = self.saved_path(res.stdout)
+        self.assertEqual(saved, tmp, f"expected SAVED:{tmp} (rc={res.returncode}, out={res.stdout!r}, err={res.stderr!r})")
+        self.assertTrue(tmp.is_file())
+        self.assertEqual(tmp.read_bytes(), self.PAYLOAD)
+
+    def test_second_mv_failure_with_existing_target_reports_stage_not_old_target(self):
+        dest = self.home / "Shots"
+        dest.mkdir()
+        self.stub("date", 'printf "2026-12-06_20-00-00\\n"')
+        existing = dest / "Screenshot-2026-12-06_20-00-00.png"
+        existing.write_bytes(b"OLD_CAPTURE")
+        tmp = self.root / "macshot-out-4.png"
+        tmp.write_bytes(self.PAYLOAD)
+        counter = self.root / "mv-count-4"
+        self.stub(
+            "mv",
+            f'c=0; [ -f "{counter}" ] && read -r c < "{counter}"\n'
+            f'c=$((c + 1)); printf "%s\\n" "$c" > "{counter}"\n'
+            f'[ "$c" -eq 2 ] && exit 1\n'
+            f'exec "{self.real_mv}" "$@"',
+        )
+
+        res = self.run_shot(dest, tmp)
+        saved = self.saved_path(res.stdout)
+        self.assertIsNotNone(saved, f"missing SAVED: line (rc={res.returncode}, out={res.stdout!r})")
+        self.assertNotEqual(saved, existing)
+        self.assertTrue(saved.is_file())
+        self.assertEqual(saved.read_bytes(), self.PAYLOAD)
+        self.assertEqual(existing.read_bytes(), b"OLD_CAPTURE")
+
+    def test_save_happy_path_moves_tags_and_removes_stage(self):
+        dest = self.home / "Shots"
+        tmp = self.root / "macshot-out-ok.png"
+        tmp.write_bytes(self.PAYLOAD)
+
+        res = self.run_shot(dest, tmp, ss=str(SCRIPT), wm="screen")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        saved = self.saved_path(res.stdout)
+        self.assertIsNotNone(saved)
+        self.assertEqual(saved.parent, dest)
+        self.assertTrue(saved.name.startswith("Screenshot-"))
+        self.assertTrue(saved.name.endswith(".png"))
+        self.assertEqual(saved.read_bytes(), self.PAYLOAD)
+        self.assertFalse(tmp.exists())
+        self.assertEqual(list(dest.glob(".macshot-*.part")), [])
+        self.assertEqual(self.clip.read_bytes(), self.PAYLOAD)
+        if self._xattrs_supported():
+            self.assertEqual(os.getxattr(saved, "user.macshell.window_class"), b"helium")
+
+    def test_clipboard_only_removes_tmp_only_when_copy_succeeds(self):
+        tmp_ok = self.root / "macshot-clip-ok.png"
+        tmp_ok.write_bytes(self.PAYLOAD)
+        res_ok = self.run_shot(self.home / "Unused", tmp_ok, save="0", clip="1")
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        self.assertIsNone(self.saved_path(res_ok.stdout))
+        self.assertFalse(tmp_ok.exists())
+        self.assertEqual(self.clip.read_bytes(), self.PAYLOAD)
+
+        self.stub("wl-copy", "exit 1")
+        tmp_fail = self.root / "macshot-clip-fail.png"
+        tmp_fail.write_bytes(self.PAYLOAD)
+        res_fail = self.run_shot(self.home / "Unused", tmp_fail, save="0", clip="1")
+        self.assertEqual(self.saved_path(res_fail.stdout), tmp_fail)
+        self.assertTrue(tmp_fail.is_file())
+        self.assertEqual(tmp_fail.read_bytes(), self.PAYLOAD)
 
 
 if __name__ == "__main__":
