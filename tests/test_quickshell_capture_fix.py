@@ -382,5 +382,20 @@ class ReloadExitE2E(unittest.TestCase):
             self.skipTest(r.stdout.strip())
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+
+@unittest.skipUnless(os.environ.get("MACSHELL_E2E") == "1", "set MACSHELL_E2E=1 to run the compositor test")
+@unittest.skipUnless(shutil.which("gpu-job"), "needs gpu-job")
+class MemGrowthE2E(unittest.TestCase):
+    """tests/e2e/mem-growth.sh: with the start script's MALLOC_CONF the shell keeps no freed memory after 10 reloads."""
+    def test_reloads_keep_no_freed_memory(self):
+        qs = selected_qs()
+        if not qs:
+            self.skipTest("no capture-fix build selected and RX_QS unset")
+        r = subprocess.run(["gpu-job", "--shared", str(ROOT / "tests/e2e/mem-growth.sh")], env={**os.environ, "MG_QS": qs},
+                           capture_output=True, text=True, timeout=1800)
+        if r.returncode == 77:
+            self.skipTest(r.stdout.strip())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
 if __name__ == "__main__":
     unittest.main()

@@ -1519,6 +1519,9 @@ export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-wayland}"
 export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Hyprland}"
 export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-Hyprland}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
+# Quickshell's allocator (jemalloc) hands freed memory back to the system only while the same arena keeps allocating, so
+# after a reload or an image burst it keeps 40-160 MiB it no longer uses; a background thread returns it within seconds
+export MALLOC_CONF="${MALLOC_CONF:-background_thread:true}"
 # graphics settings this script picked by itself after crashes (lowest priority), then your own settings, which win
 if [ -f "$AUTO" ]; then set -a; . "$AUTO"; set +a; fi
 if [ -f "$CONF/macshell/env" ]; then set -a; . "$CONF/macshell/env"; set +a; fi
