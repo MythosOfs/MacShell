@@ -5935,8 +5935,6 @@ Scope {
             ? FocusModes.shouldAllowNotification(root.activeFocusProfile, rec.app, urg)
             : (!root.notifDnd || urg === 2);
         if (focusAllows && !root.notifOpen) {
-            // the screenshot has its own shutter sound
-            if (root.isSystemNotif(n) && !(rec.app === "macbar" && rec.summary.indexOf("Screenshot") === 0)) root.playSound("glass", 0.7);
             notifToasts.insert(0, rec);
             while (notifToasts.count > 4) {
                 var oldT = notifToasts.get(notifToasts.count - 1).nid;
