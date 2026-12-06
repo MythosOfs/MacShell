@@ -24,8 +24,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 226
-EXPECTED_ALLOWLIST_SHA256 = "5d94d4de2946fdfaddcd22241122543944df8ecef2ee069430f01e200f09b9c1"
+EXPECTED_ALLOWLIST_COUNT = 227
+EXPECTED_ALLOWLIST_SHA256 = "93b8df9276b5d73fc3313c0d332891eda24aaed98c2c9adda0b80849ec7187c8"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -404,12 +404,12 @@ static bool isQtSafeMember(const QString &name) {
         QStringLiteral("AllButtons"), QStringLiteral("AltModifier"), QStringLiteral("ArrowCursor"),
         QStringLiteral("binding"), QStringLiteral("BottomEdge"), QStringLiteral("callLater"),
         QStringLiteral("Checked"), QStringLiteral("ClosedHandCursor"), QStringLiteral("color"),
-        QStringLiteral("ControlModifier"), QStringLiteral("CrossCursor"), QStringLiteral("darker"),
+        QStringLiteral("ControlModifier"), QStringLiteral("CopyAction"), QStringLiteral("CrossCursor"), QStringLiteral("darker"),
         QStringLiteral("fontFamilies"), QStringLiteral("formatDate"), QStringLiteral("formatDateTime"),
         QStringLiteral("formatTime"), QStringLiteral("FramelessWindowHint"), QStringLiteral("hsla"),
         QStringLiteral("IBeamCursor"), QStringLiteral("LeftButton"), QStringLiteral("LeftEdge"),
-        QStringLiteral("locale"), QStringLiteral("MetaModifier"), QStringLiteral("MiddleButton"),
-        QStringLiteral("NoButton"), QStringLiteral("OpenHandCursor"), QStringLiteral("point"),
+        QStringLiteral("LinkAction"), QStringLiteral("locale"), QStringLiteral("MetaModifier"), QStringLiteral("MiddleButton"),
+        QStringLiteral("MoveAction"), QStringLiteral("NoButton"), QStringLiteral("OpenHandCursor"), QStringLiteral("point"),
         QStringLiteral("PointingHandCursor"), QStringLiteral("quit"), QStringLiteral("rect"),
         QStringLiteral("rgba"), QStringLiteral("RightButton"), QStringLiteral("RightEdge"),
         QStringLiteral("ShiftModifier"), QStringLiteral("size"), QStringLiteral("SizeBDiagCursor"),

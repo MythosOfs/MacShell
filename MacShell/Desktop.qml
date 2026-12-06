@@ -15,6 +15,7 @@ import "I18n.js" as I18n
 import "Fonts.js" as Fonts
 import "EmojiData.js" as EmojiData
 import "DesktopWidgets.js" as DesktopWidgets
+import "DockLogic.js" as DockLogic
 
 Scope {
     id: root
@@ -41,6 +42,29 @@ Scope {
 
     // ── selection (path → true) ──
     property var selection: ({})
+    property bool internalDragActive: false
+    property string internalDragScreen: ""
+    property var internalDragPaths: []
+    function collectDragPaths(list) {
+        var out = [], seen = {};
+        if (!Array.isArray(list)) return out;
+        function add(p) {
+            var s = String(p || "");
+            if (!s || s.charAt(0) !== "/" || seen[s]) return;
+            seen[s] = true;
+            out.push(s);
+        }
+        for (var i = 0; i < list.length; i++) {
+            var it = list[i];
+            if (!it) continue;
+            if (it.isStack && Array.isArray(it.stackItems)) {
+                for (var j = 0; j < it.stackItems.length; j++) add(it.stackItems[j] && it.stackItems[j].path);
+            } else {
+                add(it.path);
+            }
+        }
+        return out;
+    }
     readonly property int selectionCount: Object.keys(selection).length
     function isSelected(path) { return selection[path] === true; }
     function selectOnly(path) { var m = {}; m[path] = true; selection = m; }
@@ -444,7 +468,7 @@ Scope {
         return Quickshell.iconPath("text-x-generic", "application-x-executable");
     }
     function fileUrl(path) {
-        return "file://" + encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F");
+        return DockLogic.encodeFileUri(path);
     }
 
 
@@ -584,11 +608,18 @@ Scope {
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
+            property bool keyFocusHeld: false
+            Connections {
+                target: root
+                function onSelectionCountChanged() {
+                    if (!ptr.pressed) w.keyFocusHeld = root.selectionCount > 0;
+                }
+            }
             WlrLayershell.namespace: "macdesktop"
             WlrLayershell.layer: WlrLayer.Bottom
             WlrLayershell.keyboardFocus: ((renameSheet.open || linkSheet.open || emojiSheet.open) && !root.picking)
                                          ? WlrKeyboardFocus.Exclusive
-                                         : (root.selectionCount > 0 ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None)
+                                         : (w.keyFocusHeld ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None)
 
             // The whole screen takes the pointer (empty desktop: selection rectangle, right-click menu) EXCEPT
             //   * interactive widgets' buttons (Player, Reminders), which live in the widgets window and still have to be clickable, and
@@ -631,6 +662,8 @@ Scope {
 
             // ── interaction state of this screen ──
             property bool dragActive: false      // icons are being dragged
+            property real dragStartX: 0
+            property real dragStartY: 0
             property real dragDX: 0
             property real dragDY: 0
             property string dropPath: ""         // icon the dragged ones would land on
@@ -639,6 +672,45 @@ Scope {
             property real mqY0: 0
             property real mqX1: 0
             property real mqY1: 0
+
+            Item {
+                id: dragCarrier
+                width: 1; height: 1
+                Drag.dragType: Drag.Automatic
+                Drag.supportedActions: Qt.CopyAction | Qt.MoveAction | Qt.LinkAction
+                Drag.proposedAction: Qt.CopyAction
+                Drag.hotSpot: Qt.point(root.iconSize / 2, root.iconSize / 2)
+                Drag.imageSourceSize: Qt.size(root.iconSize, root.iconSize)
+                Drag.onDragFinished: dropAction => w.endExternalDrag(dropAction)
+            }
+
+            function startIconDrag(pressedItem, startX, startY, curX, curY) {
+                var moved = root.selectedItems().filter(function (it) { return !!layoutMap[it.name]; });
+                var paths = root.collectDragPaths(moved);
+                dragStartX = startX; dragStartY = startY;
+                dragDX = curX - startX; dragDY = curY - startY;
+                dragActive = true;
+                if (paths.length === 0) return false;
+                var uriList = DockLogic.encodeUriList(paths);
+                if (!uriList) return false;
+                root.internalDragActive = true;
+                root.internalDragScreen = modelData.name;
+                root.internalDragPaths = paths;
+                dragCarrier.Drag.mimeData = { "text/uri-list": uriList };
+                dragCarrier.Drag.imageSource = pressedItem ? root.iconSourceFor(pressedItem) : "";
+                dragCarrier.Drag.active = true;
+                return true;
+            }
+            function endExternalDrag(dropAction) {
+                dragCarrier.Drag.active = false;
+                dragCarrier.Drag.imageSource = "";
+                updateTrashArmOff();
+                dragActive = false; dragDX = 0; dragDY = 0; dropPath = "";
+                root.internalDragActive = false;
+                root.internalDragScreen = "";
+                root.internalDragPaths = [];
+                if (dropAction === Qt.MoveAction) rescan.restart();
+            }
 
             // the icon under a point (the whole cell counts), or null
             function iconAt(x, y) {
@@ -708,28 +780,30 @@ Scope {
             // drop the dragged icons: onto a folder / another icon, or snap each to the nearest free cell
             function finishDrag(px, py) {
                 var moved = root.selectedItems().filter(function (it) { return !!layoutMap[it.name]; });
-                var dx = dragDX, dy = dragDY;
+                var dx = (root.internalDragScreen === modelData.name || !root.internalDragActive) ? (px - dragStartX) : dragDX;
+                var dy = (root.internalDragScreen === modelData.name || !root.internalDragActive) ? (py - dragStartY) : dragDY;
                 // decided at the moment of release, before the Dock is allowed to slide away again
                 var overTrash = !!(root.dock && root.dock.trashHit && root.dock.trashHit(modelData.name, px, py));
                 var overAppKey = (!overTrash && root.dock && root.dock.appDropHit) ? root.dock.appDropHit(modelData.name, px, py) : "";
                 updateTrashArmOff();
                 dragActive = false; dragDX = 0; dragDY = 0; dropPath = "";
                 if (moved.length === 0) return;
+                var dragPaths = root.collectDragPaths(moved);
                 // let go over the Dock's Trash: only now are the dragged icons thrown away
-                if (overTrash) {
+                if (overTrash && dragPaths.length > 0) {
                     flyToTrash(moved, dx, dy, px, py);
-                    root.trashMany(moved.map(function (it) { return it.path; }));
+                    root.trashMany(dragPaths);
                     return;
                 }
                 // let go over any Dock app icon: open the dragged files with that application
-                if (overAppKey !== "" && root.dock && root.dock.dropFilesOnApp) {
-                    root.dock.dropFilesOnApp(overAppKey, moved.map(function (it) { return it.path; }));
+                if (overAppKey !== "" && dragPaths.length > 0 && root.dock && root.dock.dropFilesOnApp) {
+                    root.dock.dropFilesOnApp(overAppKey, dragPaths);
                     return;
                 }
                 var target = iconAt(px, py);
                 if (target && root.isSelected(target.path)) target = null;
-                if (target && target.isDir) { root.moveMany(moved.map(function (it) { return it.path; }), target.path); return; }
-                if (target && moved.length === 1) { root.combine(moved[0].path, target.path); return; }
+                if (target && target.isDir && !target.isStack && dragPaths.length > 0) { root.moveMany(dragPaths, target.path); return; }
+                if (target && !target.isStack && moved.length === 1 && !moved[0].isStack) { root.combine(moved[0].path, target.path); return; }
 
                 var layout = {}, k;
                 for (k in layoutMap) layout[k] = layoutMap[k];
@@ -791,6 +865,50 @@ Scope {
                     }
                 }
 
+                DropArea {
+                    id: deskDrop
+                    anchors.fill: parent
+                    property bool skipEnterPos: false
+                    property real enterX: -1
+                    property real enterY: -1
+                    onEntered: drag => {
+                        if (!root.internalDragActive) { drag.accepted = false; return; }
+                        drag.accept(Qt.MoveAction);
+                        skipEnterPos = true;
+                        enterX = drag.x;
+                        enterY = drag.y;
+                    }
+                    onPositionChanged: drag => {
+                        if (!root.internalDragActive) return;
+                        if (skipEnterPos && Math.abs(drag.x - enterX) < 1 && Math.abs(drag.y - enterY) < 1) {
+                            skipEnterPos = false;
+                            return;
+                        }
+                        skipEnterPos = false;
+                        drag.accept(Qt.MoveAction);
+                        if (root.internalDragScreen === w.modelData.name) {
+                            w.dragActive = true;
+                            w.dragDX = drag.x - w.dragStartX;
+                            w.dragDY = drag.y - w.dragStartY;
+                        }
+                        w.updateTrashArm(drag.x, drag.y);
+                        var t = w.iconAt(drag.x, drag.y);
+                        w.dropPath = (t && !root.isSelected(t.path) && !t.isStack && (t.isDir || root.selectionCount === 1)) ? t.path : "";
+                    }
+                    onExited: {
+                        skipEnterPos = false;
+                        w.dropPath = "";
+                        w.dragActive = false;
+                        w.dragDX = 0;
+                        w.dragDY = 0;
+                    }
+                    onDropped: drop => {
+                        if (!root.internalDragActive) { drop.accepted = false; return; }
+                        drop.accept(Qt.MoveAction);
+                        w.finishDrag(drop.x, drop.y);
+                    }
+                }
+
                 // ── the one pointer handler: select, marquee, drag, open, menu ──
                 MouseArea {
                     id: ptr
@@ -836,15 +954,19 @@ Scope {
                     onPositionChanged: mouse => {
                         if (ignoring || !pressed || !(mouse.buttons & Qt.LeftButton)) return;
                         if (!moved && Math.abs(mouse.x - px) + Math.abs(mouse.y - py) < 6) return;
+                        var firstMove = !moved;
                         moved = true;
                         if (pressedItem) {
                             if (!root.isSelected(pressedItem.path)) return;   // Ctrl-click that deselected it: nothing to drag
+                            if (root.internalDragActive) return;
+                            if (firstMove && w.startIconDrag(pressedItem, px, py, mouse.x, mouse.y)) return;
+                            w.dragStartX = px; w.dragStartY = py;
                             w.dragActive = true;
                             w.dragDX = mouse.x - px;
                             w.dragDY = mouse.y - py;
                             var t = w.iconAt(mouse.x, mouse.y);
                             w.updateTrashArm(mouse.x, mouse.y);
-                            w.dropPath = (t && !root.isSelected(t.path) && (t.isDir || root.selectionCount === 1)) ? t.path : "";
+                            w.dropPath = (t && !root.isSelected(t.path) && !t.isStack && (t.isDir || root.selectionCount === 1)) ? t.path : "";
                         } else {
                             w.marqueeActive = true;
                             w.mqX0 = px; w.mqY0 = py; w.mqX1 = mouse.x; w.mqY1 = mouse.y;
@@ -856,15 +978,24 @@ Scope {
                     }
                     onReleased: mouse => {
                         if (ignoring) return;
-                        if (w.dragActive) w.finishDrag(mouse.x, mouse.y);
+                        if (w.dragActive && !root.internalDragActive) w.finishDrag(mouse.x, mouse.y);
                         else if (!moved && collapseTo !== "") root.selectOnly(collapseTo);
                         else if (!moved && !pressedItem && mouse.button === Qt.LeftButton && !hadSelectionAtPress
                                  && !addMode && !w.sheetOpen && !dctx.open && root.hub && root.hub.wm && root.hub.wm.handleWallpaperClick)
                             root.hub.wm.handleWallpaperClick(w.modelData.name);
                         w.marqueeActive = false;
                         pressedItem = null;
+                        w.keyFocusHeld = root.selectionCount > 0;
                     }
-                    onCanceled: { w.updateTrashArmOff(); w.dragActive = false; w.dragDX = 0; w.dragDY = 0; w.dropPath = ""; w.marqueeActive = false; pressedItem = null; }
+                    onCanceled: {
+                        if (!root.internalDragActive) {
+                            w.updateTrashArmOff();
+                            w.dragActive = false; w.dragDX = 0; w.dragDY = 0; w.dropPath = "";
+                        }
+                        w.marqueeActive = false;
+                        pressedItem = null;
+                        w.keyFocusHeld = root.selectionCount > 0;
+                    }
                     onDoubleClicked: mouse => {
                         if (ignoring || mouse.button !== Qt.LeftButton || addMode) return;
                         var it = w.iconAt(mouse.x, mouse.y);
