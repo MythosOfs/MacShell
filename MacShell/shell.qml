@@ -1,9 +1,10 @@
 //@ pragma Env QSG_NO_DEPTH_BUFFER=1
 //@ pragma Env QSG_NO_STENCIL_BUFFER=1
+//@ pragma Env QSG_ATLAS_WIDTH=1024
 //@ pragma Env QSG_ATLAS_HEIGHT=512
 // Qt gives every window a texture atlas the size of the window rounded up to a power of two: 4096x2048 = 32 MiB for each full-screen
 // Mission Control / Launchpad window, and Mesa keeps those buffers in the process after the window closes until its next allocation.
-// 512 rows caps an atlas at 8 MiB; an image taller than that gets its own texture of its own size.
+// 1024x512 caps an atlas at 2 MiB (enough for ~128 64px icons per window); anything larger gets its own texture of its own size.
 // No depth/stencil attachments on windows and layers: about -170 MiB VRAM. The shell has no 3D and no clip on rotated items
 // (the slider knob tilts a few degrees while dragged; its track overlay is cut by geometry instead of a clip, see MacBar.qml).
 // macbar + macdock in ONE Quickshell process.
