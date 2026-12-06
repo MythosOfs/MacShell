@@ -6584,8 +6584,16 @@ Scope {
                 onTriggered: if (!barRevealEdge.hovered && !barHover.hovered && ui.pop === "") win.barEdgeHover = false
             }
 
+            readonly property bool popOpen: (ui.pop !== "" && ui.pop !== "spot") || ui.anyVisible || ui.toastsShown
+            property bool popExpanded: popOpen
+            onPopOpenChanged: {
+                if (popOpen) { popCollapseT.stop(); popExpanded = true; }
+                else popCollapseT.restart();
+            }
+            Timer { id: popCollapseT; interval: 400; onTriggered: if (!win.popOpen) win.popExpanded = false }
+
             anchors { left: true; right: true; top: true }
-            implicitHeight: root.barH + root.popRoom
+            implicitHeight: popExpanded ? (root.barH + root.popRoom) : (barFeather.visible ? (root.barH + 14) : root.barH)
             color: "transparent"
 
             exclusionMode: ExclusionMode.Ignore
@@ -6818,7 +6826,7 @@ Scope {
                 Timer {
                     id: spotToneT
                     interval: 330
-                    onTriggered: if (ui.pop === "spot" && ui.toastScreen) root.measureTone(win.modelData.x + ui.width / 2 - 320, win.modelData.y + ui.height * 0.4 - 30, 640, 60)
+                    onTriggered: if (ui.pop === "spot" && ui.toastScreen) root.measureTone(win.modelData.x + ui.width / 2 - 320, win.modelData.y + (root.barH + root.popRoom) * 0.4 - 30, 640, 60)
                 }
                 Connections {
                     target: root
@@ -8316,7 +8324,7 @@ Scope {
                     readonly property real capLeft: Math.max(0, hubPop.x - 64)
                     readonly property real capTop: Math.max(0, hubPop.y - 64)
                     readonly property real capW: Math.min(ui.width - capLeft, hubPop.width + 128)
-                    readonly property real capH: Math.min(ui.height - capTop, Math.max(200, hubPop.height) + 128)
+                    readonly property real capH: Math.min((root.barH + root.popRoom) - capTop, Math.max(200, hubPop.height) + 128)
                     readonly property rect capLocal: Qt.rect(capLeft, capTop, capW, capH)
                     readonly property real capS: root.barPopupScale
                     readonly property rect capScreen: Qt.rect(hubPop.x + (capLocal.x - hubPop.x) * capS,
@@ -10060,7 +10068,7 @@ Scope {
                     // same morph as the Wi-Fi popover, growing out of the speaker icon (menuX is the icon's centre here)
     readonly property real ps: root.barPopupScale
                     readonly property real fullW: 330
-                    readonly property real fullH: Math.min(volCol.height + 28, ui.height - root.barH - 40)
+                    readonly property real fullH: Math.min(volCol.height + 28, root.popRoom - 40)
                     // the rectangle it grows from (the bar icon, in screen px) and the one it grows into
                     readonly property real srcW: 26
                     readonly property real srcH: 22
