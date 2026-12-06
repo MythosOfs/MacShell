@@ -512,6 +512,9 @@ Scope {
                 }
 
                 readonly property real topBandH: root.mode === "mission" ? 132 : 76
+                // the menu bar's strip stays open while the overlay flies: MacBar slides the real bar out (open) and back in (close) by
+                // the same progress, so the bar never pops when the overlay goes
+                readonly property real barHole: (root.bar && root.bar.barShownOn(modelData.name) ? root.bar.barH : 0) * (1 - Math.max(0, Math.min(1, root.progress)))
                 readonly property real bottomBandH: (root.mode === "expose" && exposeMinimized.length > 0) ? 116 : 36
                 property var cards: []
                 // frozen while flying either way: a late read or the workspace switch of a picked window must not swap what is on screen.
@@ -642,27 +645,36 @@ Scope {
                         }
                     }
 
-                    // Dimmed wallpaper backdrop
-                    Rectangle {
-                        anchors.fill: parent
-                        color: root.darkMode ? "#0D0E12" : "#1D1F26"
-                    }
-                    // full resolution: at progress 0 it has to look exactly like the desktop wallpaper it covers
-                    Image {
-                        id: wpImg
-                        anchors.fill: parent
-                        visible: mcWin.wpUrl !== ""
-                        source: mcWin.wpUrl
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        // modelData.width is known before configure: parent.width starts at 0 and would trigger a second decode
-                        sourceSize.width: Math.max(1, Math.round(mcWin.modelData.width))
-                        opacity: 1 - 0.58 * root.progress
-                    }
-                    Rectangle {
-                        anchors.fill: parent
-                        opacity: root.progress
-                        color: root.darkMode ? Qt.rgba(0.04, 0.05, 0.08, 0.56) : Qt.rgba(0.08, 0.09, 0.12, 0.46)
+                    // Dimmed wallpaper backdrop, cut off above mcWin.barHole (the backdrop keeps its full size, so the crop never shifts)
+                    Item {
+                        y: mcWin.barHole
+                        width: parent.width
+                        height: parent.height - y
+                        clip: true
+                        Rectangle {
+                            y: -parent.y
+                            width: mcRoot.width; height: mcRoot.height
+                            color: root.darkMode ? "#0D0E12" : "#1D1F26"
+                        }
+                        // full resolution: at progress 0 it has to look exactly like the desktop wallpaper it covers
+                        Image {
+                            id: wpImg
+                            y: -parent.y
+                            width: mcRoot.width; height: mcRoot.height
+                            visible: mcWin.wpUrl !== ""
+                            source: mcWin.wpUrl
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                            // modelData.width is known before configure: parent.width starts at 0 and would trigger a second decode
+                            sourceSize.width: Math.max(1, Math.round(mcWin.modelData.width))
+                            opacity: 1 - 0.58 * root.progress
+                        }
+                        Rectangle {
+                            y: -parent.y
+                            width: mcRoot.width; height: mcRoot.height
+                            opacity: root.progress
+                            color: root.darkMode ? Qt.rgba(0.04, 0.05, 0.08, 0.56) : Qt.rgba(0.08, 0.09, 0.12, 0.46)
+                        }
                     }
 
                     // Click empty background to dismiss

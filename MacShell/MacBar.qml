@@ -138,6 +138,10 @@ Scope {
     }
     readonly property real uiScale: Math.max(0.5, Math.min(1.25, (uiScaleAuto ? autoUiScale : 1) * uiScaleManual))
     readonly property int barH: Math.max(14, Math.round(barHeight * uiScale))
+    // Mission Control: the bar slides up as the overlay opens and back down as it closes, in step with its flight (MissionControl.qml
+    // leaves the bar's strip open by the same amount, mcWin.barHole)
+    readonly property real mcSlide: hub && hub.mc && hub.mc.shown ? Math.max(0, Math.min(1, hub.mc.progress)) : 0
+    function barShownOn(name) { return barEnabled && !MenuBar.shouldAutoHideBar(barAutoHide, screenFullscreen[name] === true); }
     // The bar changed size: tiled windows move, so everything that captures the wallpaper / apps behind the bar and its popovers
     // (window geometry, the live backdrop, the screen snapshot, the measured tone behind panels) is refreshed once Hyprland has settled.
     signal barRelayout()
@@ -6628,6 +6632,7 @@ Scope {
             Item {
                 id: ui
                 anchors.fill: parent
+                transform: Translate { y: -root.barH * root.mcSlide }
 
                 property string pop: ""          // "", apple, app, file, edit, view, window, help, cc, cal
                 property real menuX: 0
