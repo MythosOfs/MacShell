@@ -6615,6 +6615,15 @@ Scope {
             anchors { left: true; right: true; top: true }
             implicitHeight: popExpanded ? (root.barH + root.popRoom) : (barFeather.visible ? (root.barH + 14) : root.barH)
             color: "transparent"
+            // Hyprland sizes a layer to its new set_size with the very commit that carries it, and that commit still holds the old
+            // 28 px buffer, which it stretches over the new box for a frame (the grey bar on the first toast). That one frame goes
+            // out empty: the counter drops once per frame, the frame that sends set_size renders with ui hidden, the next is normal.
+            property int resizeHide: 0
+            onImplicitHeightChanged: resizeHide = 2
+            Connections {
+                target: win.resizeHide > 0 ? ui.Window.window : null
+                function onAfterAnimating() { win.resizeHide--; }
+            }
 
             exclusionMode: ExclusionMode.Ignore
 
@@ -6632,6 +6641,7 @@ Scope {
             Item {
                 id: ui
                 anchors.fill: parent
+                opacity: win.resizeHide > 0 ? 0 : 1
                 transform: Translate { y: -root.barH * root.mcSlide }
 
                 property string pop: ""          // "", apple, app, file, edit, view, window, help, cc, cal
