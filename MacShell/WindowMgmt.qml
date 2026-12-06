@@ -408,6 +408,13 @@ Scope {
     property bool desktopRevealed: false
     property var revealedRecords: []
     property real revealedAt: 0
+    Timer {
+        id: revealRefreshT
+        interval: 180
+        onTriggered: {
+            try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
+        }
+    }
 
     function revealDesktop(screenName) {
         try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
@@ -448,6 +455,8 @@ Scope {
             Hyprland.dispatch('hl.dsp.window.alter_zorder({ mode = "top", window = "address:' + focusAddr + '" })');
             Hyprland.dispatch('hl.dsp.window.bring_to_top()');
         }
+        try { Hyprland.refreshToplevels(); } catch (err) { }
+        revealRefreshT.restart();
         return true;
     }
 
@@ -668,8 +677,10 @@ Scope {
                     root.preTileRects = next;
                 }
             }
-            if (root.desktopRevealed && Date.now() - root.revealedAt > 350) {
-                if (en === "openwindow") root.restoreDesktop();
+            if (root.desktopRevealed) {
+                var dragAct = !!(root.hub && root.hub.desktop && root.hub.desktop.internalDragActive);
+                var act = WM.revealRestoreAction(en, event.data, Date.now() - root.revealedAt, dragAct);
+                if (act.restore) root.restoreDesktop(act.focusAddr);
             }
             if (root.stageManager && (en === "openwindow" || en === "closewindow" || en === "workspace" || en === "workspacev2" || en === "movewindow" || en === "movewindowv2")) {
                 stageSyncSoon.restart();

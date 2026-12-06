@@ -159,6 +159,20 @@ const Gate = loadJs(gateJsSrc);
     ];
     const targets = WM.collectRevealTargets(clients, 1, 1);
     assert.deepEqual(plain(targets).map((t) => t.addr), ["0xa2", "0xa1"]);
+
+    // Auto-restore decision on Hyprland events while desktop is revealed:
+    // - openwindow restores immediately (no 350ms dead zone) and focuses the newly opened window
+    assert.deepEqual(plain(WM.revealRestoreAction("openwindow", "561ce370df00,3,kitty,Term", 50, false)), { restore: true, focusAddr: "0x561ce370df00" });
+    assert.deepEqual(plain(WM.revealRestoreAction("openwindow", "561ce370df00,special:desktop-peek,kitty,Term", 500, false)), { restore: false, focusAddr: "" });
+    // - activewindowv2 restores after 350ms grace when a real window gets focus (not empty desktop, not mid-drag)
+    assert.deepEqual(plain(WM.revealRestoreAction("activewindowv2", "561ce370df00", 120, false)), { restore: false, focusAddr: "" });
+    assert.deepEqual(plain(WM.revealRestoreAction("activewindowv2", "", 500, false)), { restore: false, focusAddr: "" });
+    assert.deepEqual(plain(WM.revealRestoreAction("activewindowv2", "561ce370df00", 500, true)), { restore: false, focusAddr: "" });
+    assert.deepEqual(plain(WM.revealRestoreAction("activewindowv2", "561ce370df00", 500, false)), { restore: true, focusAddr: "0x561ce370df00" });
+    // - workspace switch restores after 350ms grace
+    assert.deepEqual(plain(WM.revealRestoreAction("workspacev2", "2,2", 100, false)), { restore: false, focusAddr: "" });
+    assert.deepEqual(plain(WM.revealRestoreAction("workspacev2", "2,2", 500, false)), { restore: true, focusAddr: "" });
+    assert.ok(wmQml.includes("WM.revealRestoreAction("), "WindowMgmt must use revealRestoreAction on Hyprland events");
 }
 
 // 7. CaptureGate event-driven storm listener (zero polling timer needed)

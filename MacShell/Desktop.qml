@@ -1016,7 +1016,8 @@ Scope {
             }
             function updateTrashArm(x, y) {
                 var pos = (root.dock && root.dock.dockPosition) ? root.dock.dockPosition : "bottom";
-                var nearEdge = (pos === "left" && x <= 28) || (pos === "right" && x >= width - 28) || (pos === "bottom" && y >= height - 28);
+                var edgeDist = dockRevealed ? Math.max(120, (root.dock && root.dock.dockHeight) ? root.dock.dockHeight : 140) : 28;
+                var nearEdge = (pos === "left" && x <= edgeDist) || (pos === "right" && x >= width - edgeDist) || (pos === "bottom" && y >= height - edgeDist);
                 if (nearEdge) setDockReveal(true);
                 else if (!trashArmed && dockAppArmedKey === "") setDockReveal(false);
                 var on = !!(root.dock && root.dock.trashHit && root.dock.trashHit(modelData.name, x, y));
@@ -1024,7 +1025,7 @@ Scope {
                     trashArmed = on;
                     if (root.dock && root.dock.trashArm) root.dock.trashArm(modelData.name, on);
                 }
-                var appKey = (!on && root.dock && root.dock.appDropHit) ? root.dock.appDropHit(modelData.name, x, y) : "";
+                var appKey = (!on && root.dock && root.dock.appDropHit) ? root.dock.appDropHit(modelData.name, x, y, true) : "";
                 if (appKey !== dockAppArmedKey) {
                     dockAppArmedKey = appKey;
                     if (root.dock && root.dock.appDropArm) root.dock.appDropArm(modelData.name, appKey);

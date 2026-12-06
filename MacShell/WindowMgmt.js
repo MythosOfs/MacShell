@@ -443,3 +443,25 @@ function collectRevealTargets(clients, monId, activeWsId) {
     out.sort(function (a, b) { return a.focusHistoryID - b.focusHistoryID; });
     return out;
 }
+
+function revealRestoreAction(eventName, eventData, elapsedMs, dragActive) {
+    var en = String(eventName || "");
+    var elapsed = Number(elapsedMs) || 0;
+    if (en === "openwindow") {
+        var parts = String(eventData || "").split(",");
+        var wsName = String(parts[1] || "").trim();
+        if (wsName === "special:desktop-peek") return { restore: false, focusAddr: "" };
+        return { restore: true, focusAddr: normAddr(parts[0]) };
+    }
+    if (en === "activewindowv2") {
+        if (elapsed <= 350 || dragActive === true) return { restore: false, focusAddr: "" };
+        var actAddr = normAddr(eventData);
+        if (!actAddr) return { restore: false, focusAddr: "" };
+        return { restore: true, focusAddr: actAddr };
+    }
+    if (en === "workspace" || en === "workspacev2") {
+        if (elapsed <= 350) return { restore: false, focusAddr: "" };
+        return { restore: true, focusAddr: "" };
+    }
+    return { restore: false, focusAddr: "" };
+}
