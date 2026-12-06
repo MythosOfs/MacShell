@@ -10,6 +10,13 @@ for the `QSize`, so the wrapped width becomes negative and the `wl_shm_pool` or 
 protocol error `wl_shm_pool: error 1: Invalid stride, w, h, or offset`, qs exits with 255. Same root cause as above
 (capturing a window that is being torn down), one layer deeper.
 
+v5 (2026-12-06) adds a **quit-after-reload fix**: `qs kill` (deploys, the installer's shell restart) within a few
+seconds of a live config reload segfaulted in the teardown (`QShortcutMap::removeShortcut` or `QQuickItemView` destructor
+under `RootWrapper::~RootWrapper`). After a reload the reload popup has an engine generation of its own and the previous
+one may still be tearing down; with more than one generation Quickshell 0.3.2's kill leaves the event loop directly, so
+the shell's windows are deleted after the application. The patch makes the kill quit the shell's generation instead,
+which exits once its root is gone. `tests/e2e/reload-exit.sh` reproduces it (stock: 0 of 4 rounds pass, patched: 10 of 10).
+
 The stock `createBuffer()` guard only checks `width == 0` and runs before the dmabuf attempt, so it misses the wrap and
 the dmabuf-to-SHM fallback (the request is mutated during `createDmabuf`). The patch therefore rejects any dimension
 whose int cast is `<= 0` where the buffer is built: `ShmbufManager::createShmbuf()`, the inner

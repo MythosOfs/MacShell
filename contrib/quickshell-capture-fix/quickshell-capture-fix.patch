@@ -231,3 +231,49 @@ index b3f588e..f1241c1 100644
  
  	toplevel::wlr::ToplevelHandle* handle;
  	bool paintCursors;
+diff --git a/src/core/generation.hpp b/src/core/generation.hpp
+--- a/src/core/generation.hpp
++++ b/src/core/generation.hpp
+@@ -54,6 +54,9 @@
+ 	// otherwise null.
+ 	static EngineGeneration* currentGeneration();
+ 
++	// Returns the shell's generation that is not being torn down (not a reload popup's), or null.
++	static EngineGeneration* shellGeneration();
++
+ 	RootWrapper* wrapper = nullptr;
+ 	QDir rootPath;
+ 	QmlScanner scanner;
+diff --git a/src/core/generation.cpp b/src/core/generation.cpp
+--- a/src/core/generation.cpp
++++ b/src/core/generation.cpp
+@@ -334,6 +334,14 @@
+ 	} else return nullptr;
+ }
+ 
++EngineGeneration* EngineGeneration::shellGeneration() {
++	for (auto* generation: g_generations.values()) {
++		if (generation->wrapper != nullptr && !generation->destroying) return generation;
++	}
++
++	return nullptr;
++}
++
+ EngineGeneration* EngineGeneration::findEngineGeneration(const QQmlEngine* engine) {
+ 	return g_generations.value(engine);
+ }
+diff --git a/src/ipc/ipc.cpp b/src/ipc/ipc.cpp
+--- a/src/ipc/ipc.cpp
++++ b/src/ipc/ipc.cpp
+@@ -137,7 +137,10 @@
+ 
+ void IpcKillCommand::exec(IpcServerConnection* /*unused*/) {
+ 	qInfo() << "Exiting due to IPC request.";
+-	auto* generation = EngineGeneration::currentGeneration();
++	// After a reload the reload popup has a generation of its own, and the previous one may still be
++	// tearing down. Leaving the event loop then deletes the shell's windows after the application and
++	// crashes in their destructors, so quit the shell's generation: it exits once its root is gone.
++	auto* generation = EngineGeneration::shellGeneration();
+ 	if (generation) generation->quit();
+ 	else QCoreApplication::exit(0);
+ }

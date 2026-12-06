@@ -3,6 +3,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -342,6 +343,44 @@ class LauncherReadinessModelTest(unittest.TestCase):
         # exactly 5.00 s is at the boundary: the model may say started or not, but must be phase-consistent
         self.assertEqual(len(self._verdicts_across_phases(thr, 5.00)), 1, "5.00 s verdict depends on phase")
 
+
+SOURCES = sorted((Path.home() / ".local/state/quickshell-capture-fix").glob("quickshell-*.tar.gz"))
+
+
+@unittest.skipUnless(SOURCES and shutil.which("git"), "needs the Quickshell source manage refresh keeps")
+class PatchApplies(unittest.TestCase):
+    """The hand-maintained patch still applies to the source manage builds from (a broken hunk means the stock qs)."""
+    def test_patch_applies_to_kept_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["tar", "-xzf", str(SOURCES[-1]), "-C", d], check=True)
+            subprocess.run(["git", "-C", d, "init", "-q"], check=True)
+            r = subprocess.run(["git", "-C", d, "apply", "--check", str(MANAGE.parent / "quickshell-capture-fix.patch")],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+
+def selected_qs():
+    """The qs MacShell runs: RX_QS, else the capture-fix build the installed manage selects."""
+    if os.environ.get("RX_QS"):
+        return os.environ["RX_QS"]
+    m = Path.home() / ".local/share/quickshell-capture-fix/manage"
+    r = subprocess.run([str(m), "select"], capture_output=True, text=True) if m.exists() else None
+    return r.stdout.strip() if r and r.returncode == 0 else None
+
+
+@unittest.skipUnless(os.environ.get("MACSHELL_E2E") == "1", "set MACSHELL_E2E=1 to run the compositor test")
+@unittest.skipUnless(shutil.which("gpu-job"), "needs gpu-job")
+class ReloadExitE2E(unittest.TestCase):
+    """tests/e2e/reload-exit.sh: `qs kill` right after a live reload ends the shell without a crash."""
+    def test_kill_right_after_reload(self):
+        qs = selected_qs()
+        if not qs:
+            self.skipTest("no capture-fix build selected and RX_QS unset")
+        r = subprocess.run(["gpu-job", "--shared", str(ROOT / "tests/e2e/reload-exit.sh")], env={**os.environ, "RX_QS": qs},
+                           capture_output=True, text=True, timeout=900)
+        if r.returncode == 77:
+            self.skipTest(r.stdout.strip())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 if __name__ == "__main__":
     unittest.main()
