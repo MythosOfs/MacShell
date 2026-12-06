@@ -25,7 +25,7 @@ FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
 EXPECTED_ALLOWLIST_COUNT = 235
-EXPECTED_ALLOWLIST_SHA256 = "cce04a2774260c6c2519d3c5683952eb354325244dfc00c7138110c9391c7a59"
+EXPECTED_ALLOWLIST_SHA256 = "0cf41c1f58db382d55dd681da7fc69bce05d9be9bfc05c0e7fadbea21f01a47a"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")

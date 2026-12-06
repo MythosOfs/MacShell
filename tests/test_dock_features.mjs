@@ -190,8 +190,6 @@ assert.ok(dockQml.includes("DropArea") && dockQml.includes("dropFilesOnApp"), "D
 assert.ok(dockQml.includes("springTimer") && dockQml.includes("springLoadItem"), "Dock spring-loading missing");
 assert.ok(dockQml.includes("springBlinkAnim") && dockQml.includes("springOpenedStack") && dockQml.includes("onFileDragEnded"), "Dock macOS spring blink & stack auto-close missing");
 assert.ok(dockQml.includes("dragActiveHover") && dockQml.includes("appAcceptsDragPaths") && dockQml.includes("dockDrop"), "Dock drag magnification & MimeType filtering missing");
-assert.ok(dockQml.includes('dropAppKey = root.appAcceptsDragPaths(md, info.paths, info.dirs) ? String(md.key || "") : "";\n                    beginSpringHover(md, cp.x, cp.y);\n                    drag.accept(Qt.CopyAction);'), "Dock must highlight only matching apps while still allowing spring-loading and drops on all app icons");
-assert.ok(dockQml.includes("if (hub && hub.wm && hub.wm.desktopRevealed) hub.wm.restoreDesktop(genieAddr(chosen));"), "Dock activate must restore desktop reveal border when activating a running app");
 assert.ok(dockQml.includes("toLocalPaths") && !dockQml.includes("DockLogic.decodeFileUri(paths[i])"), "Dock must not double-decode local paths");
 assert.ok(dockQml.includes("buildOpenFilesCommands") && dockQml.indexOf("ent.execString") < dockQml.indexOf("ent.command"), "Dock must prefer DesktopEntry.execString for field codes");
 assert.ok(dockQml.includes("live: menu.visible && root.liquidActive"), "Dock menu glass must be gated on menu.visible");

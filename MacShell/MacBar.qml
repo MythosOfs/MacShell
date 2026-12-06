@@ -4645,7 +4645,6 @@ Scope {
     // Those entries are run inside the configured terminal instead ("$@" keeps every argument intact, no quoting issues).
     function runEntry(e) {
         if (!e) return;
-        if (hub && hub.wm && hub.wm.desktopRevealed) hub.wm.restoreDesktop("");
         var cmd = [];
         try { cmd = e.command ? Array.prototype.slice.call(e.command) : []; } catch (err) { cmd = []; }
         if (e.runInTerminal === true && cmd.length > 0) {

@@ -530,9 +530,9 @@ Scope {
         }
         openFilesWithApp(it, paths);
     }
-    function appDropHit(screenName, sx, sy, matchingOnly) {
+    function appDropHit(screenName, sx, sy) {
         var p = trashProbes[screenName];
-        return (p && typeof p.appDropHit === "function") ? p.appDropHit(sx, sy, matchingOnly === true) : "";
+        return (p && typeof p.appDropHit === "function") ? p.appDropHit(sx, sy) : "";
     }
     function appDropArm(screenName, key) {
         var p = trashProbes[screenName];
@@ -884,14 +884,12 @@ Scope {
     }
     function activate(item, forceNew) {
         if (item.kind === "win") {
-            if (hub && hub.wm && hub.wm.desktopRevealed) hub.wm.restoreDesktop(item.tl ? genieAddr(item.tl) : "");
             if (item.tl && !restoreNativeTracked(item.tl) && !genieDock(item.tl, [item.tl]) && !restoreIfMinimized(item.tl)) item.tl.activate();
             return;
         }
         if (item.special === "apps") { if (bar) bar.spotOpen("apps"); return; }
         if (item.special === "folder" && item.folderPath) {
             if (forceNew) {
-                if (hub && hub.wm && hub.wm.desktopRevealed) hub.wm.restoreDesktop("");
                 Quickshell.execDetached(["xdg-open", item.folderPath]);
             } else {
                 openFolderStack({ path: item.folderPath, name: item.name, view: item.folderView || "fan" },
@@ -900,7 +898,6 @@ Scope {
             return;
         }
         if (item.special === "trash") {
-            if (hub && hub.wm && hub.wm.desktopRevealed) hub.wm.restoreDesktop("");
             // the file manager first (Dolphin understands trash:/ natively); xdg-open only as the last resort
             Quickshell.execDetached(["sh", "-c",
                 "if command -v dolphin >/dev/null 2>&1; then exec dolphin trash:/; fi; "
@@ -913,12 +910,10 @@ Scope {
             var idx = -1;
             for (var i = 0; i < wins.length; i++) if (wins[i].activated) idx = i;
             var chosen = wins[(idx + 1) % wins.length];
-            if (hub && hub.wm && hub.wm.desktopRevealed) hub.wm.restoreDesktop(genieAddr(chosen));
             if (!restoreNativeTracked(chosen) && !genieDock(chosen, wins) && !restoreIfMinimized(chosen)) chosen.activate();
             return;
         }
         if (item.entry || item.key) {
-            if (hub && hub.wm && hub.wm.desktopRevealed) hub.wm.restoreDesktop("");
             var L = {};
             for (var k in launching) L[k] = launching[k];
             L[item.key] = Date.now();
@@ -1624,13 +1619,13 @@ Scope {
                         springBlinkAnim.restart();
                     }
                 }
-                // macOS spring-loading double-blink (~220 ms), then brings the app / folder forward (~700 ms total)
+                // macOS spring-loading double-blink (~160 ms), then brings the app / folder forward (~640 ms total)
                 SequentialAnimation {
                     id: springBlinkAnim
-                    NumberAnimation { target: ui; property: "springBlinkPulse"; from: 0; to: 1; duration: 55 }
-                    NumberAnimation { target: ui; property: "springBlinkPulse"; from: 1; to: 0; duration: 55 }
-                    NumberAnimation { target: ui; property: "springBlinkPulse"; from: 0; to: 1; duration: 55 }
-                    NumberAnimation { target: ui; property: "springBlinkPulse"; from: 1; to: 0; duration: 55 }
+                    NumberAnimation { target: ui; property: "springBlinkPulse"; from: 0; to: 1; duration: 40 }
+                    NumberAnimation { target: ui; property: "springBlinkPulse"; from: 1; to: 0; duration: 40 }
+                    NumberAnimation { target: ui; property: "springBlinkPulse"; from: 0; to: 1; duration: 40 }
+                    NumberAnimation { target: ui; property: "springBlinkPulse"; from: 1; to: 0; duration: 40 }
                     onFinished: {
                         var k = ui.springBlinkKey;
                         ui.springBlinkKey = "";
@@ -1773,9 +1768,15 @@ Scope {
                         return;
                     }
                     var info = dragInspectInfo(drag);
-                    dropAppKey = root.appAcceptsDragPaths(md, info.paths, info.dirs) ? String(md.key || "") : "";
-                    beginSpringHover(md, cp.x, cp.y);
-                    drag.accept(Qt.CopyAction);
+                    if (root.appAcceptsDragPaths(md, info.paths, info.dirs)) {
+                        dropAppKey = String(md.key || "");
+                        beginSpringHover(md, cp.x, cp.y);
+                        drag.accept(Qt.CopyAction);
+                    } else {
+                        dropAppKey = "";
+                        cancelSpring();
+                        drag.accept(Qt.IgnoreAction);
+                    }
                 }
                 function handleDockDrop(drop) {
                     var pt = maskItem.mapToItem(ui, drop.x, drop.y);
@@ -1821,8 +1822,14 @@ Scope {
                         drop.accept(Qt.MoveAction);
                         return;
                     }
-                    root.dropFilesOnApp(md.key, paths);
-                    drop.accept(Qt.CopyAction);
+                    var dirs = (root.hub && root.hub.desktop && root.hub.desktop.internalDragActive)
+                        ? (root.hub.desktop.internalDragDirs || ({})) : ({});
+                    if (root.appAcceptsDragPaths(md, paths, dirs)) {
+                        root.dropFilesOnApp(md.key, paths);
+                        drop.accept(Qt.CopyAction);
+                    } else {
+                        drop.accepted = false;
+                    }
                 }
                 function dropHasFileUris(drag) {
                     if (!drag) return false;
@@ -1857,7 +1864,7 @@ Scope {
                     }
                     return false;
                 }
-                function appDropHit(sx, sy, matchingOnly) {
+                function appDropHit(sx, sy) {
                     if (tucked) return "";
                     var pt = screenToUi(sx, sy);
                     var dragPaths = (root.hub && root.hub.desktop && root.hub.desktop.internalDragActive)
@@ -1870,7 +1877,7 @@ Scope {
                         if (c.modelData.special === "trash" || c.modelData.special === "apps" || c.modelData.kind === "win") continue;
                         var p = c.mapToItem(ui, 0, 0), pad = 10;
                         if (pt.x >= p.x - pad && pt.x <= p.x + c.width + pad && pt.y >= p.y - pad && pt.y <= p.y + c.height + pad) {
-                            if (matchingOnly && dragPaths && !root.appAcceptsDragPaths(c.modelData, dragPaths, dragDirs)) return "";
+                            if (dragPaths && !root.appAcceptsDragPaths(c.modelData, dragPaths, dragDirs)) return "";
                             return String(c.modelData.key || "");
                         }
                     }
@@ -2250,11 +2257,7 @@ Scope {
                         else hideTimer.restart();
                     }
                 }
-                Timer {
-                    id: hideTimer
-                    interval: (root.hub && root.hub.desktop && root.hub.desktop.internalDragActive) ? Math.max(260, root.hideDelay) : root.hideDelay
-                    onTriggered: if (!ui.dragging && !ui.dockDragActive) ui.revealed = false
-                }
+                Timer { id: hideTimer; interval: root.hideDelay; onTriggered: if (!ui.dragging && !ui.dockDragActive) ui.revealed = false }
 
                 // ── Liquid Glass backdrop: wallpaper + the live windows behind the Dock, in screen coordinates ──
                 // Built from per-window captures (not a screen capture) so the Dock never ends up refracting itself.
@@ -3269,7 +3272,7 @@ Scope {
                                                   ? Qt.rgba(1, 1, 1, 0.65 + ui.springBlinkPulse * 0.35)
                                                   : Qt.rgba(1, 1, 1, 0.72)
                                     opacity: (cell.isDropTarget || cell.isSpringBlinking) ? 1 : 0
-                                    Behavior on opacity { enabled: !cell.isSpringBlinking; NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
+                                    Behavior on opacity { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
                                 }
 
                                 MouseArea {
