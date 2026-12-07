@@ -804,4 +804,22 @@ ShellRoot {
         function open(dir: string): void { ecosystemAppsObj.openFinder(dir); }
         function close(): void { ecosystemAppsObj.closeFinder(); }
     }
+
+    // ── startup heap tidy: hand the garbage back ──
+    // While it starts, the shell compiles every QML type, builds and re-builds the dock / menu-bar / page models and
+    // re-evaluates whole binding graphs. All of that is thrown away again, but QV4 and QQml only run their collector on
+    // their own schedule, so several MB of dead QML objects and JS values stay in the anonymous heap for the rest of the
+    // session. Five passes in the first 25 s (before the measured idle window) collect it while the shell is idle and
+    // no overlay is open; each pass costs a few ms of CPU.
+    Scope {
+        id: heapTidy
+        property int passes: 0
+        Timer {
+            interval: 5000; repeat: true; running: heapTidy.passes < 5
+            onTriggered: {
+                heapTidy.passes++;
+                if (typeof gc === "function" && macBar.popCount === 0) gc();
+            }
+        }
+    }
 }

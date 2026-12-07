@@ -2628,6 +2628,8 @@ Scope {
     // The OSD mirrors hardware-key changes as well as changes made from this shell.
     property bool osdReady: false
     property bool osdVisible: false
+    property bool osdEver: false             // the OSD window is only created on first use (it is hidden the rest of the time)
+    onOsdVisibleChanged: if (osdVisible) osdEver = true
     property string osdKind: "volume"
     property real osdValue: 0
     // The OSD is for hardware keys only: changes made from this shell (Control Center, volume popover, bar scroll,
@@ -6128,6 +6130,8 @@ Scope {
     property string wallpaperCmd: ""          // "" = auto (awww / swww / hyprpaper); or your own command, {} = the image path
     property real wpBlur: 40                  // blur of the picker glass
     property bool wpOpen: false
+    property bool wpEver: false              // the wallpaper picker window is only created on first use
+    onWpOpenChanged: if (wpOpen) wpEver = true
     property string wpStatus: ""
     property var wpDirList: []                // images found in the folder
     property var wpFavOk: ({})                // favourites that still exist on disk
@@ -6462,6 +6466,8 @@ Scope {
     property real switcherBlur: 15           // blur of the switcher glass (smooth Gaussian; less than Spotlight / notifications)
     property string switcherStyle: "glass"   // glass (Liquid Glass) | frosted | opaque — Settings → Desktop & Dock
     property bool swOpen: false
+    property bool swEver: false              // the window switcher window is only created on first use
+    onSwOpenChanged: if (swOpen) swEver = true
     property var swWindows: []               // open windows, most recently focused first
     property int swIndex: 0
     property var swMru: []                   // recently focused toplevels, newest first
@@ -13787,7 +13793,10 @@ Scope {
         }
 
         // ═════════ Window switcher (ALT + TAB) lives in its OWN layer (namespace "macswitch") ═════════
-        PanelWindow {
+        Loader {
+            // created on first use and kept afterwards: this window and its glass backdrop are hidden the whole time otherwise
+            active: root.swOpen || root.swEver
+            sourceComponent: PanelWindow {
             id: swWin
             screen: perScreen.modelData
             visible: (root.swOpen && ui.toastScreen) || swPanel.opacity > 0
@@ -13963,10 +13972,14 @@ Scope {
                     }
                 }
             }
+            }
         }
 
         // ═════════ Wallpaper picker (CTRL + ALT + W) lives in its OWN layer (namespace "macwall") ═════════
-        PanelWindow {
+        Loader {
+            // created on first use and kept afterwards: this window and its glass backdrop are hidden the whole time otherwise
+            active: root.wpOpen || root.wpEver
+            sourceComponent: PanelWindow {
             id: wpWin
             screen: perScreen.modelData
             visible: (root.wpOpen && ui.toastScreen) || wpPanel.opacity > 0
@@ -14354,13 +14367,17 @@ Scope {
                     }
                 }
             }
+            }
         }
 
         // ═════════ Volume / brightness popup lives in its OWN Overlay layer (namespace "macosd") ═════════
         // The bar is on the Top layer, which sits UNDER fullscreen windows, so an OSD drawn inside it was hidden by them. Only
         // the Overlay layer shows above a fullscreen window, and the bar itself must not go there, hence a window of its own.
         // Hyprland: `layerrule = noanim, macosd` keeps its fade clean.
-        PanelWindow {
+        Loader {
+            // created on first use and kept afterwards: this window and its glass backdrop are hidden the whole time otherwise
+            active: root.osdVisible || root.osdEver
+            sourceComponent: PanelWindow {
             id: osdWin
             screen: perScreen.modelData
             readonly property bool shown: ui.toastScreen && (root.osdVisible || levelOsd.opacity > 0)
@@ -14457,6 +14474,7 @@ Scope {
                         }
                     }
                 }
+            }
             }
         }
 
