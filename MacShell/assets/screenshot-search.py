@@ -414,9 +414,30 @@ def read_image(path, stamp):
         return data
 
 
+def tessdata_dirs():
+    prefix = os.environ.get("TESSDATA_PREFIX")
+    if prefix:
+        p = Path(prefix)
+        yield p / "tessdata" if (p / "tessdata").is_dir() else p
+    yield Path.home() / ".local/share/tessdata"
+    yield Path("/usr/share/tessdata")
+    yield Path("/usr/local/share/tessdata")
+
+
 def ocr_languages():
-    output = subprocess.check_output(["tesseract", "--list-langs"], text=True, timeout=5)
-    installed = output.splitlines()[1:]
+    installed = None
+    for directory in tessdata_dirs():
+        try:
+            langs = sorted(entry.name[:-len(".traineddata")] for entry in directory.iterdir()
+                           if entry.name.endswith(".traineddata"))
+        except OSError:
+            continue
+        if langs:
+            installed = langs
+            break
+    if installed is None:
+        output = subprocess.check_output(["tesseract", "--list-langs"], text=True, timeout=5)
+        installed = output.splitlines()[1:]
     preferred = [lang for lang in ("eng", "deu") if lang in installed]
     return "+".join(preferred or [lang for lang in installed if lang != "osd"][:1])
 
