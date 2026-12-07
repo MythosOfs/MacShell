@@ -1,0 +1,144 @@
+From 08b68936694467980a666bb8b15fb347a5886454 Mon Sep 17 00:00:00 2001
+From: MythosOfs <noreply@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 00:41:59 +0100
+Subject: [PATCH 4/4] feat(status-bar): show_path_in_status_bar prefixes the
+ status bar with the folder path
+
+Text path like '~ > folder > subfolder' (not clickable), off by default.
+---
+ assets/translations/de.json            |  4 ++++
+ assets/translations/en.json            |  4 ++++
+ docs/user/configuration.md             |  1 +
+ src/app/page/status_bar_controller.cpp | 17 +++++++++++++++++
+ src/config/settings.cpp                |  1 +
+ src/config/settings.h                  |  3 +++
+ src/ui/dialogs/settings_dialog.cpp     |  3 +++
+ 7 files changed, 33 insertions(+)
+
+diff --git a/assets/translations/de.json b/assets/translations/de.json
+index 556646c..b4dcfaa 100644
+--- a/assets/translations/de.json
++++ b/assets/translations/de.json
+@@ -2232,6 +2232,10 @@
+       "hint": "Objektanzahl und freier Speicherplatz, auch im Leerlauf",
+       "label": "Statusleiste immer anzeigen"
+     },
++    "status-path": {
++      "hint": "Zeigt den Pfad des aktuellen Ordners in der Statusleiste, wie die Pfadleiste im Finder",
++      "label": "Pfad in der Statusleiste"
++    },
+     "switch-new-tab": {
+       "hint": "Sonst im aktuellen Tab weiterbrowsen",
+       "label": "Zu neuen Ordner-Tabs wechseln"
+diff --git a/assets/translations/en.json b/assets/translations/en.json
+index 3ea7426..031ad58 100644
+--- a/assets/translations/en.json
++++ b/assets/translations/en.json
+@@ -2232,6 +2232,10 @@
+       "hint": "Item count and free space, even when idle",
+       "label": "Always Show Status Bar"
+     },
++    "status-path": {
++      "hint": "Show the current folder's path in the status bar, like the Finder path bar",
++      "label": "Show Path in Status Bar"
++    },
+     "switch-new-tab": {
+       "hint": "Otherwise keep browsing the current tab",
+       "label": "Switch to New Folder Tabs"
+diff --git a/docs/user/configuration.md b/docs/user/configuration.md
+index 277fdb0..da76e72 100644
+--- a/docs/user/configuration.md
++++ b/docs/user/configuration.md
+@@ -113,6 +113,7 @@ All keys belong in `[browser]`. Dimensions are logical pixels. View, zoom, sorti
+ | `sort_descending` | `false` | Reverse sort direction |
+ | `directories_first` | `true` | Group folders, and links to local folders, before files |
+ | `hidden_last` | `false` | Sort shown hidden items after visible ones; `directories_first` applies within each group |
++| `show_path_in_status_bar` | `false` | Prefix the status bar with the folder path as `~ › folder › subfolder`, like the Finder path bar (text, not clickable) |
+ | `show_sidebar` | `true` | Show the docked sidebar in wide windows; narrow windows use a temporary drawer |
+ | `sidebar_width` | `206` | Integer `160` through `400` |
+ | `sidebar_tree` | `false` | Sidebar folder tree |
+diff --git a/src/app/page/status_bar_controller.cpp b/src/app/page/status_bar_controller.cpp
+index 535f9c2..d5a0a68 100644
+--- a/src/app/page/status_bar_controller.cpp
++++ b/src/app/page/status_bar_controller.cpp
+@@ -219,6 +219,23 @@ void StatusBarController::sync(bool miller) {
+     needed = true;
+     status = i18n::tr("status-bar.typeahead.select", "text", typed) + (status.empty() ? "" : " · " + status);
+   }
++  if (m_page.settings().showPathInStatusBar && snapshot.location && snapshot.location->isNative() && message.empty()) {
++    needed = true;
++    std::string path = *snapshot.location->nativePath();
++    const std::string home = g_get_home_dir();
++    if (path == home || path.starts_with(home + "/")) {
++      path = "~" + path.substr(home.size());
++    }
++    std::string shown;
++    for (std::size_t start = 0; start <= path.size();) {
++      const auto end = std::min(path.find('/', start), path.size());
++      if (end > start) {
++        shown += (shown.empty() ? "" : " › ") + path.substr(start, end - start);
++      }
++      start = end + 1;
++    }
++    status = (path.starts_with('/') ? "/ › " : "") + shown + (status.empty() ? "" : " · " + status);
++  }
+   // A hiding tab keeps its last message while it fades out.
+   if (needed) {
+     m_message->setText(message);
+diff --git a/src/config/settings.cpp b/src/config/settings.cpp
+index a125d7c..75554d7 100644
+--- a/src/config/settings.cpp
++++ b/src/config/settings.cpp
+@@ -369,6 +369,7 @@ namespace {
+           [](S& s) -> auto& { return s.confirmPermanentDeletion; }
+       ),
+       describe(P::ConfirmDriveRemoval, "confirm_drive_removal", [](S& s) -> auto& { return s.confirmDriveRemoval; }),
++      describe(P::ShowPathInStatusBar, "show_path_in_status_bar", [](S& s) -> auto& { return s.showPathInStatusBar; }),
+       describe(P::AltDragCopies, "alt_drag_copies", [](S& s) -> auto& { return s.altDragCopies; }),
+       describe(
+           P::ShowPermanentDeletion, "show_permanent_deletion", [](S& s) -> auto& { return s.showPermanentDeletion; }
+diff --git a/src/config/settings.h b/src/config/settings.h
+index ff37d45..6fe5324 100644
+--- a/src/config/settings.h
++++ b/src/config/settings.h
+@@ -39,6 +39,7 @@ namespace luciole {
+     bool alwaysShowTabBar = true;
+     bool centerTabs = false;
+     bool alwaysShowStatusBar = false;
++    bool showPathInStatusBar = false; // Prefix the status bar with the folder path, like the Finder path bar.
+     bool compactMenus = true;
+     bool contextMenuIcons = true;
+     bool showCloseButtons = true;
+@@ -114,6 +115,7 @@ namespace luciole {
+     BrowseArchives,
+     ConfirmPermanentDeletion,
+     ConfirmDriveRemoval,
++    ShowPathInStatusBar,
+     AltDragCopies,
+     ShowPermanentDeletion,
+     SwitchToNewTab,
+@@ -240,6 +242,7 @@ namespace luciole {
+     static constexpr PreferenceKey<bool> ConfirmPermanentDeletion{Id::ConfirmPermanentDeletion};
+     static constexpr PreferenceKey<bool> ConfirmDriveRemoval{Id::ConfirmDriveRemoval};
+     static constexpr PreferenceKey<bool> AltDragCopies{Id::AltDragCopies};
++    static constexpr PreferenceKey<bool> ShowPathInStatusBar{Id::ShowPathInStatusBar};
+     static constexpr PreferenceKey<bool> ShowPermanentDeletion{Id::ShowPermanentDeletion};
+     static constexpr PreferenceKey<bool> SwitchToNewTab{Id::SwitchToNewTab};
+     static constexpr PreferenceKey<bool> RestoreLastWindow{Id::RestoreLastWindow};
+diff --git a/src/ui/dialogs/settings_dialog.cpp b/src/ui/dialogs/settings_dialog.cpp
+index 00d0041..98a1488 100644
+--- a/src/ui/dialogs/settings_dialog.cpp
++++ b/src/ui/dialogs/settings_dialog.cpp
+@@ -286,6 +286,9 @@ void SettingsDialog::addGeneralPage() {
+   addBool(
+       P::ConfirmDriveRemoval, i18n::tr("settings.confirm-removal.label"), i18n::tr("settings.confirm-removal.hint")
+   );
++  addBool(
++      P::ShowPathInStatusBar, i18n::tr("settings.status-path.label"), i18n::tr("settings.status-path.hint")
++  );
+   addBool(P::AltDragCopies, i18n::tr("settings.alt-drag-copies.label"), i18n::tr("settings.alt-drag-copies.hint"));
+   card(i18n::tr("settings.card.terminal"));
+   addTerminal();
+-- 
+2.56.1
+

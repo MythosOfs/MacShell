@@ -1,0 +1,250 @@
+From 7ec1c8d13928147a34cd78f80f083dfa099a4ad0 Mon Sep 17 00:00:00 2001
+From: MythosOfs <noreply@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 00:35:15 +0100
+Subject: [PATCH 1/4] feat(browser): add Go to Desktop, Documents, Downloads
+ and Applications commands
+
+Four unassigned-by-default keybind commands (go_desktop, go_documents, go_downloads,
+go_applications) so a config can bind Finder-style Go menu shortcuts.
+---
+ assets/translations/de.json     |  8 ++++++++
+ assets/translations/en.json     |  8 ++++++++
+ docs/user/keybinds.md           |  4 ++++
+ src/app/page/browser_page.cpp   | 15 ++++++++++++++-
+ src/app/page/browser_page.h     |  2 ++
+ src/browser/action_registry.cpp | 12 ++++++++++++
+ src/browser/action_registry.h   |  4 ++++
+ src/config/keybinds.cpp         |  6 +++++-
+ src/config/keybinds.h           |  6 +++++-
+ 9 files changed, 62 insertions(+), 3 deletions(-)
+
+diff --git a/assets/translations/de.json b/assets/translations/de.json
+index 3d0946a..0a2881b 100644
+--- a/assets/translations/de.json
++++ b/assets/translations/de.json
+@@ -126,6 +126,10 @@
+     },
+     "navigation": {
+       "edit-location": "Speicherort bearbeiten",
++      "go-applications": "Zu Programme",
++      "go-desktop": "Zum Schreibtisch",
++      "go-documents": "Zu Dokumente",
++      "go-downloads": "Zu Downloads",
+       "home": "Persönlicher Ordner",
+       "no-next": "Es gibt keinen nächsten Ordner.",
+       "no-parent": "Dieser Speicherort hat keinen übergeordneten Ordner.",
+@@ -2299,6 +2303,10 @@
+       "focus-next": "Nächster Fokus",
+       "focus-previous": "Vorheriger Fokus",
+       "fullscreen": "Vollbild",
++      "go-applications": "Zu Programme",
++      "go-desktop": "Zum Schreibtisch",
++      "go-documents": "Zu Dokumente",
++      "go-downloads": "Zu Downloads",
+       "grid-view": "Rasteransicht",
+       "home-folder": "Persönlicher Ordner",
+       "invert-selection": "Auswahl umkehren",
+diff --git a/assets/translations/en.json b/assets/translations/en.json
+index 198cf7c..086e747 100644
+--- a/assets/translations/en.json
++++ b/assets/translations/en.json
+@@ -126,6 +126,10 @@
+     },
+     "navigation": {
+       "edit-location": "Edit Location",
++      "go-applications": "Go to Applications",
++      "go-desktop": "Go to Desktop",
++      "go-documents": "Go to Documents",
++      "go-downloads": "Go to Downloads",
+       "home": "Home",
+       "no-next": "There is no next folder.",
+       "no-parent": "This location has no parent folder.",
+@@ -2299,6 +2303,10 @@
+       "focus-next": "Focus Next",
+       "focus-previous": "Focus Previous",
+       "fullscreen": "Fullscreen",
++      "go-applications": "Go to Applications",
++      "go-desktop": "Go to Desktop",
++      "go-documents": "Go to Documents",
++      "go-downloads": "Go to Downloads",
+       "grid-view": "Grid View",
+       "home-folder": "Home Folder",
+       "invert-selection": "Invert Selection",
+diff --git a/docs/user/keybinds.md b/docs/user/keybinds.md
+index 834b41d..c1302d3 100644
+--- a/docs/user/keybinds.md
++++ b/docs/user/keybinds.md
+@@ -37,6 +37,10 @@ Chords use key names such as `Return`, `Escape`, `Tab`, `space`, `BackSpace`, `D
+ | Forward | `Alt+Right` | `forward` |
+ | Up | `Alt+Up` | `up` |
+ | Home Folder | `Alt+Home` | `home_folder` |
++| Go to Desktop | unassigned | `go_desktop` |
++| Go to Documents | unassigned | `go_documents` |
++| Go to Downloads | unassigned | `go_downloads` |
++| Go to Applications (`/usr/share/applications`) | unassigned | `go_applications` |
+ | Refresh | `F5` | `refresh` |
+ | Edit Location | `Ctrl+L` | `edit_location` |
+ | Search | `Ctrl+F` / `Ctrl+K` | `search` |
+diff --git a/src/app/page/browser_page.cpp b/src/app/page/browser_page.cpp
+index eda4a72..ffce851 100644
+--- a/src/app/page/browser_page.cpp
++++ b/src/app/page/browser_page.cpp
+@@ -1459,7 +1459,8 @@ bool BrowserPage::windowKey(const KeyboardEvent& event) {
+ }
+ 
+ bool BrowserPage::navigationKey(const KeyboardEvent& event, bool editing) {
+-  if (!editing && dispatchShortcut(event, {Action::Back, Action::Forward, Action::Up, Action::Home, Action::Refresh})) {
++  if (!editing && dispatchShortcut(event, {Action::Back, Action::Forward, Action::Up, Action::Home, Action::GoDesktop, Action::GoDocuments,
++       Action::GoDownloads, Action::GoApplications, Action::Refresh})) {
+     return true;
+   }
+   if (!editing && m_detailsHeader.widthKey(event)) {
+@@ -1706,6 +1707,11 @@ void BrowserPage::runAction(
+       {Action::Up, [](BrowserPage& page, const Call&) { page.leaveFolder(); }},
+       {Action::Home, [](BrowserPage& page, const Call&) { page.browser().home(); }},
+       {Action::Root, [](BrowserPage& page, const Call&) { page.browser().open(luciole::Location::fromPath("/")); }},
++      {Action::GoDesktop, [](BrowserPage& page, const Call&) { page.goToUserDirectory(G_USER_DIRECTORY_DESKTOP); }},
++      {Action::GoDocuments, [](BrowserPage& page, const Call&) { page.goToUserDirectory(G_USER_DIRECTORY_DOCUMENTS); }},
++      {Action::GoDownloads, [](BrowserPage& page, const Call&) { page.goToUserDirectory(G_USER_DIRECTORY_DOWNLOAD); }},
++      {Action::GoApplications,
++       [](BrowserPage& page, const Call&) { page.browser().open(luciole::Location::fromPath("/usr/share/applications")); }},
+       {Action::Refresh, [](BrowserPage& page, const Call&) { page.browser().refresh(); }},
+       {Action::Stop, [](BrowserPage& page, const Call&) { page.browser().stop(); }},
+       {Action::EditLocation, [](BrowserPage& page, const Call&) { page.m_locationBar.beginLocationEdit(); }},
+@@ -2047,6 +2053,13 @@ void BrowserPage::revealOnReload(std::vector<luciole::Location> targets) {
+   m_revealScannedGeneration.reset();
+ }
+ 
++void BrowserPage::goToUserDirectory(GUserDirectory directory) {
++  if (const char* path = g_get_user_special_dir(directory); path != nullptr) {
++    m_renameController.commitOrCancelInline();
++    m_browser.open(luciole::Location::fromPath(path));
++  }
++}
++
+ void BrowserPage::navigateHistory(bool back) {
+   if (!m_miller.enabled()) {
+     (void)(back ? m_browser.back() : m_browser.forward());
+diff --git a/src/app/page/browser_page.h b/src/app/page/browser_page.h
+index ce73ade..a654764 100644
+--- a/src/app/page/browser_page.h
++++ b/src/app/page/browser_page.h
+@@ -76,6 +76,7 @@
+ #include <chrono>
+ #include <cstdlib>
+ #include <functional>
++#include <glib.h>
+ #include <initializer_list>
+ #include <memory>
+ #include <string>
+@@ -356,6 +357,7 @@ private:
+   void leaveFolder();
+   // Back or forward through the column history in Column view, otherwise the folder history.
+   void navigateHistory(bool back);
++  void goToUserDirectory(GUserDirectory directory);
+ 
+   // Frame: prepareFrame() syncs the page and its controllers, then layoutFrame() lays them out.
+   void syncBrowser();
+diff --git a/src/browser/action_registry.cpp b/src/browser/action_registry.cpp
+index 9fea9b4..4ebc48b 100644
+--- a/src/browser/action_registry.cpp
++++ b/src/browser/action_registry.cpp
+@@ -478,6 +478,10 @@ namespace {
+                   const R&) { return require(c.canUp, "actions.navigation.no-parent"); }},
+       {.action = A::Home, .labelKey = "actions.navigation.home", .glyph = "home", .keybind = K::HomeFolder},
+       {.action = A::Root, .labelKey = "common.file-system", .glyph = "folders"},
++      {.action = A::GoDesktop, .labelKey = "actions.navigation.go-desktop", .glyph = "device-desktop", .keybind = K::GoDesktop},
++      {.action = A::GoDocuments, .labelKey = "actions.navigation.go-documents", .glyph = "file-text", .keybind = K::GoDocuments},
++      {.action = A::GoDownloads, .labelKey = "actions.navigation.go-downloads", .glyph = "download", .keybind = K::GoDownloads},
++      {.action = A::GoApplications, .labelKey = "actions.navigation.go-applications", .glyph = "apps", .keybind = K::GoApplications},
+       {.action = A::Refresh,
+        .labelKey = "actions.navigation.refresh",
+        .glyph = "refresh",
+@@ -1031,6 +1035,10 @@ bool luciole::chooserAction(BrowserAction action) {
+   case A::Up:
+   case A::Home:
+   case A::Root:
++  case A::GoDesktop:
++  case A::GoDocuments:
++  case A::GoDownloads:
++  case A::GoApplications:
+   case A::Refresh:
+   case A::Stop:
+   case A::EditLocation:
+@@ -1130,6 +1138,10 @@ bool luciole::recentAction(BrowserAction action) {
+   case A::Up:
+   case A::Home:
+   case A::Root:
++  case A::GoDesktop:
++  case A::GoDocuments:
++  case A::GoDownloads:
++  case A::GoApplications:
+   case A::Refresh:
+   case A::Stop:
+   case A::EditLocation:
+diff --git a/src/browser/action_registry.h b/src/browser/action_registry.h
+index 535a405..ae73261 100644
+--- a/src/browser/action_registry.h
++++ b/src/browser/action_registry.h
+@@ -20,6 +20,10 @@ namespace luciole {
+     Up,
+     Home,
+     Root,
++    GoDesktop,
++    GoDocuments,
++    GoDownloads,
++    GoApplications,
+     Refresh,
+     Stop,
+     EditLocation,
+diff --git a/src/config/keybinds.cpp b/src/config/keybinds.cpp
+index 432fa45..6bcbc97 100644
+--- a/src/config/keybinds.cpp
++++ b/src/config/keybinds.cpp
+@@ -195,6 +195,10 @@ namespace {
+        "home_folder",
+        "shortcuts.command.home-folder",
+        {"Alt+Home"}},
++      {KeybindCommand::GoDesktop, KeybindScope::FileBrowser, "go_desktop", "shortcuts.command.go-desktop", {}},
++      {KeybindCommand::GoDocuments, KeybindScope::FileBrowser, "go_documents", "shortcuts.command.go-documents", {}},
++      {KeybindCommand::GoDownloads, KeybindScope::FileBrowser, "go_downloads", "shortcuts.command.go-downloads", {}},
++      {KeybindCommand::GoApplications, KeybindScope::FileBrowser, "go_applications", "shortcuts.command.go-applications", {}},
+       {KeybindCommand::Refresh, KeybindScope::FileBrowser, "refresh", "shortcuts.command.refresh", {"F5"}},
+       {KeybindCommand::EditLocation,
+        KeybindScope::FileBrowser,
+@@ -450,7 +454,7 @@ namespace {
+   );
+ 
+   constexpr std::size_t kControlKeybindCount = 12;
+-  constexpr std::size_t kFileBrowserKeybindCount = 46;
++  constexpr std::size_t kFileBrowserKeybindCount = 50;
+   constexpr std::size_t kTabsAndWindowsKeybindCount = 22;
+   static_assert(kControlKeybindCount + kFileBrowserKeybindCount + kTabsAndWindowsKeybindCount == kKeybindSpecs.size());
+ } // namespace
+diff --git a/src/config/keybinds.h b/src/config/keybinds.h
+index 2779d13..30dca26 100644
+--- a/src/config/keybinds.h
++++ b/src/config/keybinds.h
+@@ -48,6 +48,10 @@ namespace luciole {
+     Forward,
+     Up,
+     HomeFolder,
++    GoDesktop,
++    GoDocuments,
++    GoDownloads,
++    GoApplications,
+     Refresh,
+     EditLocation,
+     Search,
+@@ -115,7 +119,7 @@ namespace luciole {
+     SelectTab8,
+     SelectTab9,
+   };
+-  inline constexpr std::size_t kKeybindCommandCount = 80;
++  inline constexpr std::size_t kKeybindCommandCount = 84;
+   inline constexpr std::size_t kMaxKeybindChords = 4;
+   inline constexpr std::array<KeybindScope, 3> kKeybindScopes{
+       KeybindScope::Controls, KeybindScope::FileBrowser, KeybindScope::TabsAndWindows
+-- 
+2.56.1
+

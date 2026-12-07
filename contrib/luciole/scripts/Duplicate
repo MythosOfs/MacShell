@@ -1,4 +1,5 @@
 #!/bin/sh
+# luciole-shortcut: Ctrl+D
 # Finder's Duplicate (Cmd+D): "name copy.ext", then "name copy 2.ext", next to the original. Never overwrites.
 for src in "$@"; do
     dir=$(dirname -- "$src"); base=$(basename -- "$src")

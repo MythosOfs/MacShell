@@ -27,6 +27,8 @@ sidebar_width = 200
 show_network = true
 miller_show_parents = true
 calculate_folder_sizes = true
+show_path_in_status_bar = true  # needs the patches in contrib/luciole/patches
+alt_drag_copies = true          # needs the patches
 color_scheme = "dark"
 
 [browser.keybinds]
@@ -43,3 +45,8 @@ toggle_hidden = ["Ctrl+Shift+period"]         # Cmd+Shift+.
 quick_preview = ["space", "Ctrl+y"]           # Quick Look
 toggle_sidebar = ["Ctrl+Alt+s", "F9"]         # Cmd+Opt+S
 toggle_preview = ["Ctrl+Shift+p", "F8"]       # Cmd+Shift+P
+go_desktop = ["Ctrl+Shift+d"]                 # needs the patches (Cmd+Shift+D)
+go_documents = ["Ctrl+Shift+o"]               # Cmd+Shift+O
+go_downloads = ["Ctrl+Shift+l"]               # Cmd+Shift+L
+go_applications = ["Ctrl+Shift+a"]            # Cmd+Shift+A
+duplicate_tab = ["Ctrl+Alt+Shift+d"]          # frees Ctrl+Shift+D for Go to Desktop

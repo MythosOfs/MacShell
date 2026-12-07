@@ -1,0 +1,171 @@
+From 695a90ff7a594911468bfb5f368b97d06bd95a65 Mon Sep 17 00:00:00 2001
+From: MythosOfs <noreply@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 00:39:11 +0100
+Subject: [PATCH 3/4] feat(browser): alt_drag_copies makes Alt+drag copy like
+ Ctrl+drag
+
+Off by default; the Alt action menu stays unless the setting is on.
+---
+ assets/translations/de.json           |  4 ++++
+ assets/translations/en.json           |  4 ++++
+ docs/user/configuration.md            |  1 +
+ src/app/page/drag_drop_controller.cpp | 13 +++++++------
+ src/config/settings.cpp               |  1 +
+ src/config/settings.h                 |  3 +++
+ src/ui/dialogs/settings_dialog.cpp    |  1 +
+ 7 files changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/assets/translations/de.json b/assets/translations/de.json
+index 0a2881b..556646c 100644
+--- a/assets/translations/de.json
++++ b/assets/translations/de.json
+@@ -1851,6 +1851,10 @@
+     }
+   },
+   "settings": {
++    "alt-drag-copies": {
++      "hint": "Beim Ablegen mit Alt kopieren, wie mit Strg, statt das Aktionsmenü zu öffnen",
++      "label": "Alt+Ziehen kopiert"
++    },
+     "browse-archives": {
+       "hint": "Ansonsten öffnet „Öffnen“ die Standardanwendung; „Archiv durchsuchen“ bleibt im Kontextmenü",
+       "label": "Archive in Luciole durchsuchen"
+diff --git a/assets/translations/en.json b/assets/translations/en.json
+index 086e747..3ea7426 100644
+--- a/assets/translations/en.json
++++ b/assets/translations/en.json
+@@ -1851,6 +1851,10 @@
+     }
+   },
+   "settings": {
++    "alt-drag-copies": {
++      "hint": "Copy dropped files when Alt is held, as Ctrl does, instead of opening the action menu",
++      "label": "Alt+Drag Copies"
++    },
+     "browse-archives": {
+       "hint": "Otherwise Open uses the default application; Browse Archive stays in the context menu",
+       "label": "Browse Archives in Luciole"
+diff --git a/docs/user/configuration.md b/docs/user/configuration.md
+index 6ef69b7..277fdb0 100644
+--- a/docs/user/configuration.md
++++ b/docs/user/configuration.md
+@@ -97,6 +97,7 @@ All keys belong in `[browser]`. Dimensions are logical pixels. View, zoom, sorti
+ | `activation_mode` | `"double_click"` | `"single_click"`, `"double_click"` |
+ | `typing_mode` | `"search"` | `"search"` searches filenames recursively; `"filter"` filters the current folder only; `"typeahead"` selects names |
+ | `drop_action` | `"menu"` | Drop without a modifier: `"menu"` opens a menu at the pointer, `"copy"` copies, `"move"` moves. `Ctrl`, `Shift` and `Alt` take priority; Trash, items from Trash and non-native folders keep fixed behavior |
++| `alt_drag_copies` | `false` | `Alt`+drag copies like `Ctrl`+drag instead of opening the action menu (macOS Option-drag) |
+ | `always_show_full_path` | `false` | Show the current folder's absolute path or location URI in an editable field. Applies live |
+ | `single_click_location_edit` | `false` | When breadcrumbs are shown, edit the path with a single click on the current breadcrumb or unused space |
+ | `browse_archives` | `true` | Open browses supported archives in Luciole; `false` opens them in the default application. **Browse Archive** stays in the context menu |
+diff --git a/src/app/page/drag_drop_controller.cpp b/src/app/page/drag_drop_controller.cpp
+index c748c3f..069d273 100644
+--- a/src/app/page/drag_drop_controller.cpp
++++ b/src/app/page/drag_drop_controller.cpp
+@@ -35,13 +35,13 @@
+ namespace {
+   luciole::DragAction resolveDropAction(
+       std::uint32_t modifiers, const luciole::Location& destination, bool forcedMove, bool remoteSource,
+-      luciole::DropAction preference
++      luciole::DropAction preference, bool altCopies
+   ) {
+     if (forcedMove || destination == luciole::Location::trash()) {
+       return luciole::DragAction::Move;
+     }
+     if ((modifiers & KeyMod::Alt) != 0) {
+-      return luciole::DragAction::Ask;
++      return altCopies ? luciole::DragAction::Copy : luciole::DragAction::Ask;
+     }
+     if ((modifiers & KeyMod::Ctrl) != 0) {
+       return luciole::DragAction::Copy;
+@@ -389,7 +389,7 @@ luciole::FileDropTarget DragDropController::externalDestination(const luciole::L
+             }
+           },
+       .preferred = resolveDropAction(
+-          m_connection.keyboardModifiers(), destination, fromTrash, false, m_page.settings().dropAction
++          m_connection.keyboardModifiers(), destination, fromTrash, false, m_page.settings().dropAction, m_page.settings().altDragCopies
+       ),
+       .moveOnly = fromTrash || destination == luciole::Location::trash()
+   };
+@@ -684,7 +684,8 @@ void DragDropController::startFileDrag(const std::vector<luciole::EntryId>& ids)
+       // Recent only lists files, so dragging one out copies it rather than moving the original.
+       fromRecent                                                    ? std::optional(luciole::DragAction::Copy)
+           : m_drag->entries.front().location.isTrash()              ? std::optional(luciole::DragAction::Move)
+-          : (m_connection.keyboardModifiers() & KeyMod::Alt) != 0   ? std::optional(luciole::DragAction::Ask)
++          : (m_connection.keyboardModifiers() & KeyMod::Alt) != 0
++              ? std::optional(m_page.settings().altDragCopies ? luciole::DragAction::Copy : luciole::DragAction::Ask)
+           : (m_connection.keyboardModifiers() & KeyMod::Ctrl) != 0  ? std::optional(luciole::DragAction::Copy)
+           : (m_connection.keyboardModifiers() & KeyMod::Shift) != 0 ? std::optional(luciole::DragAction::Move)
+                                                                     : std::nullopt,
+@@ -893,7 +894,7 @@ void DragDropController::layout(Renderer& renderer) {
+     action = m_drag->copyOnly ? luciole::DragAction::Copy
+                               : resolveDropAction(
+                                     m_connection.keyboardModifiers(), m_lastDropTarget->location, fromTrash,
+-                                    remoteSource, m_page.settings().dropAction
++                                    remoteSource, m_page.settings().dropAction, m_page.settings().altDragCopies
+                                 );
+   }
+   const auto shape = slot
+@@ -928,7 +929,7 @@ void DragDropController::finishDrag() {
+     const auto action = drag.copyOnly
+         ? luciole::DragAction::Copy
+         : resolveDropAction(
+-              m_connection.keyboardModifiers(), target->location, fromTrash, remoteSource, m_page.settings().dropAction
++              m_connection.keyboardModifiers(), target->location, fromTrash, remoteSource, m_page.settings().dropAction, m_page.settings().altDragCopies
+           );
+     luciole::DropOptions options{
+         .action = action,
+diff --git a/src/config/settings.cpp b/src/config/settings.cpp
+index a7c9815..a125d7c 100644
+--- a/src/config/settings.cpp
++++ b/src/config/settings.cpp
+@@ -369,6 +369,7 @@ namespace {
+           [](S& s) -> auto& { return s.confirmPermanentDeletion; }
+       ),
+       describe(P::ConfirmDriveRemoval, "confirm_drive_removal", [](S& s) -> auto& { return s.confirmDriveRemoval; }),
++      describe(P::AltDragCopies, "alt_drag_copies", [](S& s) -> auto& { return s.altDragCopies; }),
+       describe(
+           P::ShowPermanentDeletion, "show_permanent_deletion", [](S& s) -> auto& { return s.showPermanentDeletion; }
+       ),
+diff --git a/src/config/settings.h b/src/config/settings.h
+index c541fab..ff37d45 100644
+--- a/src/config/settings.h
++++ b/src/config/settings.h
+@@ -27,6 +27,7 @@ namespace luciole {
+     bool browseArchives = true; // Open browses archives in Luciole instead of the default application.
+     bool confirmPermanentDeletion = true;
+     bool confirmDriveRemoval = true;
++    bool altDragCopies = false; // Alt+drag copies like Ctrl+drag instead of opening the action menu.
+     bool showPermanentDeletion = false;
+     bool switchToNewTab = true;
+     bool restoreLastWindow = false;
+@@ -113,6 +114,7 @@ namespace luciole {
+     BrowseArchives,
+     ConfirmPermanentDeletion,
+     ConfirmDriveRemoval,
++    AltDragCopies,
+     ShowPermanentDeletion,
+     SwitchToNewTab,
+     RestoreLastWindow,
+@@ -237,6 +239,7 @@ namespace luciole {
+     static constexpr PreferenceKey<bool> BrowseArchives{Id::BrowseArchives};
+     static constexpr PreferenceKey<bool> ConfirmPermanentDeletion{Id::ConfirmPermanentDeletion};
+     static constexpr PreferenceKey<bool> ConfirmDriveRemoval{Id::ConfirmDriveRemoval};
++    static constexpr PreferenceKey<bool> AltDragCopies{Id::AltDragCopies};
+     static constexpr PreferenceKey<bool> ShowPermanentDeletion{Id::ShowPermanentDeletion};
+     static constexpr PreferenceKey<bool> SwitchToNewTab{Id::SwitchToNewTab};
+     static constexpr PreferenceKey<bool> RestoreLastWindow{Id::RestoreLastWindow};
+diff --git a/src/ui/dialogs/settings_dialog.cpp b/src/ui/dialogs/settings_dialog.cpp
+index 8d7a72f..00d0041 100644
+--- a/src/ui/dialogs/settings_dialog.cpp
++++ b/src/ui/dialogs/settings_dialog.cpp
+@@ -286,6 +286,7 @@ void SettingsDialog::addGeneralPage() {
+   addBool(
+       P::ConfirmDriveRemoval, i18n::tr("settings.confirm-removal.label"), i18n::tr("settings.confirm-removal.hint")
+   );
++  addBool(P::AltDragCopies, i18n::tr("settings.alt-drag-copies.label"), i18n::tr("settings.alt-drag-copies.hint"));
+   card(i18n::tr("settings.card.terminal"));
+   addTerminal();
+ }
+-- 
+2.56.1
+

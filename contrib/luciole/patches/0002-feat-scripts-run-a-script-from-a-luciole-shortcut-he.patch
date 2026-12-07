@@ -1,0 +1,245 @@
+From 43dd7c672c53318f3045335cbed61c233d671be3 Mon Sep 17 00:00:00 2001
+From: MythosOfs <noreply@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 00:37:23 +0100
+Subject: [PATCH 2/4] feat(scripts): run a script from a luciole-shortcut
+ header chord
+
+A script with a 'luciole-shortcut: Ctrl+D' line in its first 1 KiB runs on the selection
+when that chord is pressed. The list is read at start and whenever the Scripts menu opens.
+---
+ docs/user/scripts.md                | 12 ++++++++
+ src/app/page/browser_page.cpp       |  7 +++++
+ src/app/page/program_controller.cpp | 47 ++++++++++++++++++++++++++++-
+ src/app/page/program_controller.h   | 11 ++++++-
+ src/platform/program_launcher.cpp   | 29 +++++++++++++++++-
+ src/platform/program_launcher.h     |  2 ++
+ 6 files changed, 105 insertions(+), 3 deletions(-)
+
+diff --git a/docs/user/scripts.md b/docs/user/scripts.md
+index f47c585..2d7877b 100644
+--- a/docs/user/scripts.md
++++ b/docs/user/scripts.md
+@@ -23,6 +23,18 @@ exec my-editor "$@"
+ 
+ Replace `my-editor` with your program. Keep `"$@"` quoted so names with spaces stay single arguments. Luciole never builds a shell command from file names. Interpreters and commands must exist on your system.
+ 
++## Bind a script to a shortcut
++
++A script that has a `luciole-shortcut:` line in its first 1 KiB runs on the selected items when you press that chord:
++
++```sh
++#!/bin/sh
++# luciole-shortcut: Ctrl+D
++exec my-duplicate-tool "$@"
++```
++
++The chord uses the spelling of [keybinds](keybinds.md). Built-in File Browser shortcuts win over a script's chord, and the shortcut does nothing when no item is selected. Luciole reads the line when it starts and each time the **Scripts** menu opens.
++
+ ## Safety rules
+ 
+ The scripts folder, its `luciole` parent and each executable target must be owned by you or root, and not writable by group or others. Symbolic links to qualifying targets work, including read-only declarative scripts. Luciole never makes an unsafe folder writable for you.
+diff --git a/src/app/page/browser_page.cpp b/src/app/page/browser_page.cpp
+index ffce851..acb4a52 100644
+--- a/src/app/page/browser_page.cpp
++++ b/src/app/page/browser_page.cpp
+@@ -1361,6 +1361,13 @@ bool BrowserPage::shortcutKey(const KeyboardEvent& event) {
+   if (!editing && !event.repeat && dispatchShortcut(event, {Action::Terminal})) {
+     return true;
+   }
++  if (!editing
++      && !event.repeat
++      && !choosing()
++      && m_programs.hasShortcut(event.sym, event.modifiers)
++      && m_programs.runShortcut(actionRequest(true), event.sym, event.modifiers)) {
++    return true;
++  }
+   if (!editing
+       && !event.repeat
+       && dispatchShortcut(
+diff --git a/src/app/page/program_controller.cpp b/src/app/page/program_controller.cpp
+index 6718cca..66289ab 100644
+--- a/src/app/page/program_controller.cpp
++++ b/src/app/page/program_controller.cpp
+@@ -22,11 +22,55 @@
+ #include <utility>
+ 
+ ProgramController::ProgramController(PageContext& page, SubmenuController& submenus, WaylandConnection& connection)
+-    : m_page(page), m_submenus(submenus), m_connection(connection) {}
++    : m_page(page), m_submenus(submenus), m_connection(connection) {
++  refreshShortcuts();
++}
+ ProgramController::~ProgramController() { cancel(); }
+ void ProgramController::cancel() {
+   m_listing.cancel();
+   m_launch.cancel();
++  m_shortcutListing.cancel();
++}
++
++void ProgramController::refreshShortcuts() {
++  m_shortcutListing.cancel();
++  m_shortcutListing = luciole::CancelToken{};
++  const auto token = m_shortcutListing;
++  const std::weak_ptr<int> lifetime = m_lifetime;
++  luciole::runJob<luciole::ScriptListing>(
++      token, [token] { return luciole::listScripts(token); },
++      [this, lifetime, token](auto result) {
++        if (!lifetime.expired() && !token.cancelled() && result) {
++          storeShortcuts(result->items);
++        }
++      }
++  );
++}
++
++void ProgramController::storeShortcuts(const std::vector<luciole::PreparedProgram>& programs) {
++  m_shortcuts.clear();
++  for (const auto& program : programs) {
++    if (const auto chord = luciole::parseKeybindChord(program.shortcut)) {
++      m_shortcuts.emplace_back(luciole::normalizeKeybindChord(*chord), program);
++    }
++  }
++}
++
++bool ProgramController::hasShortcut(std::uint32_t sym, std::uint32_t modifiers) const {
++  return std::ranges::any_of(m_shortcuts, [&](const auto& entry) {
++    return luciole::keybindChordMatches(entry.first, sym, modifiers);
++  });
++}
++
++bool ProgramController::runShortcut(const luciole::ActionRequest& request, std::uint32_t sym, std::uint32_t modifiers) {
++  const auto found = std::ranges::find_if(m_shortcuts, [&](const auto& entry) {
++    return luciole::keybindChordMatches(entry.first, sym, modifiers);
++  });
++  if (found == m_shortcuts.end() || request.targets.empty()) {
++    return false;
++  }
++  launch(request, found->second, false, true);
++  return true;
+ }
+ void ProgramController::closeScripts() { m_listing.cancel(); }
+ bool ProgramController::current(const luciole::ActionRequest& request) const {
+@@ -257,6 +301,7 @@ void ProgramController::scripts(const luciole::ActionRequest& request) {
+           --m_pending;
+           if (!token.cancelled() && generation == m_submenus.generation()) {
+             if (result) {
++              storeShortcuts(result->items);
+               showScripts(request, std::move(*result), false);
+             } else {
+               showScripts(request, {{}, result.error(), false}, false);
+diff --git a/src/app/page/program_controller.h b/src/app/page/program_controller.h
+index 1d1d353..c1a606b 100644
+--- a/src/app/page/program_controller.h
++++ b/src/app/page/program_controller.h
+@@ -1,12 +1,15 @@
+ #pragma once
+ 
+ #include "browser/action_registry.h"
++#include "config/keybinds.h"
+ #include "fs/cancel_token.h"
+ #include "platform/program_launcher.h"
+ 
+ #include <cstddef>
+ #include <functional>
+ #include <memory>
++#include <utility>
++#include <vector>
+ 
+ class PageContext;
+ class SubmenuController;
+@@ -20,6 +23,9 @@ public:
+   void run(const luciole::ActionRequest& request, bool terminal);
+   void scripts(const luciole::ActionRequest& request);
+   void closeScripts();
++  // Scripts that declare a "luciole-shortcut:" chord; runShortcut runs the one bound to the key on the targets.
++  bool hasShortcut(std::uint32_t sym, std::uint32_t modifiers) const;
++  bool runShortcut(const luciole::ActionRequest& request, std::uint32_t sym, std::uint32_t modifiers);
+   void cancel();
+   bool busy() const { return m_pending != 0; }
+ 
+@@ -28,13 +34,16 @@ private:
+   void launch(const luciole::ActionRequest& request, luciole::PreparedProgram program, bool terminal, bool script);
+   void showScripts(const luciole::ActionRequest& request, luciole::ScriptListing listing, bool loading);
+   void openScriptsFolder(const luciole::ActionRequest& request);
++  void refreshShortcuts();
++  void storeShortcuts(const std::vector<luciole::PreparedProgram>& programs);
+   bool current(const luciole::ActionRequest& request) const;
+   // The file a target names: a Recent item's own file, so it runs as from that file's folder.
+   luciole::Location fileOf(const luciole::ActionTarget& target) const;
+   PageContext& m_page;
+   SubmenuController& m_submenus;
+   WaylandConnection& m_connection;
+-  luciole::CancelToken m_listing, m_launch;
++  luciole::CancelToken m_listing, m_launch, m_shortcutListing;
++  std::vector<std::pair<luciole::KeybindChord, luciole::PreparedProgram>> m_shortcuts;
+   std::size_t m_pending = 0;
+   std::shared_ptr<int> m_lifetime = std::make_shared<int>(0);
+ };
+diff --git a/src/platform/program_launcher.cpp b/src/platform/program_launcher.cpp
+index c28e7bb..10a2261 100644
+--- a/src/platform/program_launcher.cpp
++++ b/src/platform/program_launcher.cpp
+@@ -156,7 +156,7 @@ luciole::PreparedProgram luciole::prepareProgram(const Location& location, const
+       location, std::move(fd), target, stamp, GioPtr<GDesktopAppInfo>{}, std::nullopt, std::nullopt
+   );
+   const auto name = location.basename().value_or("");
+-  PreparedProgram result{filenameDisplayText(name), filenameDisplayText(path), name.ends_with(".desktop"), data};
++  PreparedProgram result{filenameDisplayText(name), filenameDisplayText(path), name.ends_with(".desktop"), data, {}};
+   if (result.desktop) {
+     loadDesktop(result, *data);
+   } else {
+@@ -303,6 +303,32 @@ luciole::Location luciole::scriptsDirectory() {
+   return Location::fromPath((base / "luciole/scripts").native());
+ }
+ 
++namespace {
++  // The chord a script declares in a "luciole-shortcut:" line among its first 1 KiB, or an empty string.
++  std::string scriptShortcut(int descriptor) {
++    constexpr std::string_view kTag = "luciole-shortcut:";
++    std::string header(1024, '\0');
++    const auto count = ::pread(descriptor, header.data(), header.size(), 0);
++    if (count <= 0) {
++      return {};
++    }
++    header.resize(static_cast<std::size_t>(count));
++    const auto at = header.find(kTag);
++    if (at == std::string::npos) {
++      return {};
++    }
++    auto value = std::string_view(header).substr(at + kTag.size());
++    value = value.substr(0, value.find('\n'));
++    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
++      value.remove_prefix(1);
++    }
++    while (!value.empty() && (value.back() == ' ' || value.back() == '\t' || value.back() == '\r')) {
++      value.remove_suffix(1);
++    }
++    return std::string(value);
++  }
++} // namespace
++
+ luciole::ScriptListing luciole::listScripts(const CancelToken& token) {
+   ScriptListing result;
+   try {
+@@ -337,6 +363,7 @@ luciole::ScriptListing luciole::listScripts(const CancelToken& token) {
+             program.data->stamp, program.data->pathStamp, GioPtr<GDesktopAppInfo>{}, root, stamp
+         );
+         program.data = std::move(data);
++        program.shortcut = scriptShortcut(program.data->descriptor.get());
+         result.items.push_back(std::move(program));
+       } catch (const FileErrorException& failure) {
+         if (failure.error().kind == FileErrorKind::Cancelled) {
+diff --git a/src/platform/program_launcher.h b/src/platform/program_launcher.h
+index ea567a9..7d9a1f4 100644
+--- a/src/platform/program_launcher.h
++++ b/src/platform/program_launcher.h
+@@ -15,6 +15,8 @@ namespace luciole {
+     std::string name, command;
+     bool desktop = false;
+     std::shared_ptr<const ProgramData> data;
++    // A script header line "luciole-shortcut: Ctrl+D" binds the script to that chord (empty: none).
++    std::string shortcut;
+   };
+   struct ScriptListing {
+     std::vector<PreparedProgram> items;
+-- 
+2.56.1
+
