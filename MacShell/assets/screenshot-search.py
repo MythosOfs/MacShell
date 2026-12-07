@@ -1,121 +1,6 @@
 #!/usr/bin/env python3
 """Index saved screenshots and serve ranked Spotlight results as JSON."""
 
-# ---- fast change check for "index": runs before the heavy imports below ----
-# Indexing every 20 s should cost almost nothing while no screenshot appeared. This
-# pre-check only needs os/sys/fcntl/stat and exits early when the file list, the OCR
-# tools and the queue state are unchanged. The full pass writes the stamp again.
-import os as _os
-import sys as _sys
-
-
-def _fast_desktop(home):
-    cfg = _os.environ.get("XDG_CONFIG_HOME") or _os.path.join(home, ".config")
-    try:
-        with open(_os.path.join(cfg, "user-dirs.dirs")) as lines:
-            for line in lines:
-                line = line.strip()
-                if line.startswith("XDG_DESKTOP_DIR="):
-                    return line.split("=", 1)[1].strip().strip('"').replace("$HOME", home)
-    except OSError:
-        pass
-    return home
-
-
-def _fast_signature(home, folder):
-    import stat as _stat
-    desktop = _os.path.realpath(_fast_desktop(home))
-    path = _os.path.realpath(_os.path.expanduser(folder) if folder else _os.path.join(home, "Pictures", "Screenshots"))
-    files = []
-    for source in dict.fromkeys((desktop, path)):
-        try:
-            entries = _os.listdir(source)
-        except OSError:
-            continue
-        for name in entries:
-            if _os.path.splitext(name)[1].lower() not in (".png", ".jpg", ".jpeg"):
-                continue
-            if source in (desktop, _os.path.realpath(home)) and not name.lower().startswith("screenshot-"):
-                continue
-            full = _os.path.join(source, name)
-            try:
-                info = _os.lstat(full)
-            except OSError:
-                continue
-            if _stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 16 * 1024 * 1024:
-                files.append([full, f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"])
-    tools = []
-    for tool in ("tesseract", "/usr/share/tessdata", "/usr/local/share/tessdata"):
-        if tool == "tesseract":
-            found = None
-            for directory in _os.environ.get("PATH", "").split(":"):
-                candidate = _os.path.join(directory, tool)
-                if _os.access(candidate, _os.X_OK):
-                    found = candidate
-                    break
-            tool = found
-            if not tool:
-                continue
-        try:
-            info = _os.stat(tool)
-            tools.append([tool, info.st_mtime_ns, info.st_size])
-        except OSError:
-            tools.append([tool, 0, 0])
-    return repr([sorted(files), tools])
-
-
-def _fast_index(argv):
-    """Returns the signature when the full pass must run, else exits."""
-    if not argv or argv[0] != "index":
-        return None
-    folder = ""
-    rest = argv[1:]
-    i = 0
-    while i < len(rest):
-        arg = rest[i]
-        if arg == "--folder" and i + 1 < len(rest):
-            folder = rest[i + 1]; i += 2
-        elif arg.startswith("--folder="):
-            folder = arg.split("=", 1)[1]; i += 1
-        elif arg == "--rename-since-ms" and i + 1 < len(rest):
-            i += 2
-        elif arg.startswith("--rename-since-ms="):
-            i += 1
-        else:
-            return None  # unknown option: let argparse handle it
-    import fcntl
-    home = _os.environ.get("HOME") or _os.path.expanduser("~")
-    cache = _os.environ.get("XDG_CACHE_HOME") or _os.path.join(home, ".cache")
-    directory = _os.path.join(cache, "macbar", "screenshot-search")
-    try:
-        _os.makedirs(directory, mode=0o700, exist_ok=True)
-        lock = open(_os.path.join(directory, "index.lock"), "a")
-    except OSError:
-        return None
-    try:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        raise SystemExit(0)  # another shell instance is already updating the same index
-    signature = _fast_signature(home, folder)
-    stamp = _os.path.join(directory, "scan.stamp")
-    try:
-        with open(stamp) as cached:
-            lines = cached.read().split("\n")
-    except OSError:
-        lines = []
-    if (len(lines) >= 2 and lines[0] == signature and lines[1] == "clean"
-            and _os.path.exists(_os.path.join(directory, "index.sqlite3"))):
-        if len(lines) > 2 and lines[2]:
-            print(lines[2])  # same JSON as a full pass would print
-        raise SystemExit(0)
-    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
-    lock.close()
-    return signature
-
-
-_FAST_SIG = _fast_index(_sys.argv[1:])
-# ---- end fast check ----
-
 
 import errno
 import fcntl
@@ -1096,10 +981,11 @@ def main():
                     result = index(db, args.folder, port, args.rename_since_ms)
                     pending = db.execute(
                         "SELECT 1 FROM shots WHERE ocr_lang IS NULL OR vision_done IS NULL LIMIT 1").fetchone() is not None
-                if _FAST_SIG is not None:
+                signature = os.environ.get("MACSHELL_INDEX_SIG")
+                if signature:  # set by assets/screenshot-index-check.py: remember the state for the next cheap check
                     stamp = directory / "scan.stamp"
                     temp = stamp.with_name("scan.stamp.tmp")
-                    temp.write_text(_FAST_SIG + "\n" + ("pending" if pending else "clean") + "\n" + json.dumps(result) + "\n")
+                    temp.write_text(signature + "\n" + ("pending" if pending else "clean") + "\n" + json.dumps(result) + "\n")
                     temp.replace(stamp)
                 print(json.dumps(result))
     except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:

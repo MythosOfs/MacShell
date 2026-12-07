@@ -16,6 +16,8 @@ Scope {
     property bool indexFailed: false
     readonly property bool indexing: indexer.running
     readonly property string script: decodeURIComponent(String(Qt.resolvedUrl("assets/screenshot-search.py")).replace(/^file:\/\//, ""))
+    // tiny gate in front of the indexer: exits before the 1100-line script is even compiled when nothing changed
+    readonly property string checkScript: decodeURIComponent(String(Qt.resolvedUrl("assets/screenshot-index-check.py")).replace(/^file:\/\//, ""))
 
     function refresh() {
         if (enabled && request !== "") debounce.restart();
@@ -49,7 +51,7 @@ Scope {
     }
     Process {
         id: indexer
-        command: ["python3", "-B", root.script, "index", "--folder=" + root.folder,
+        command: ["python3", "-B", root.checkScript, "index", "--folder=" + root.folder,
                   "--rename-since-ms=" + root.renameSinceMs.toFixed(0)]
         onExited: (code, status) => {
             if (!root.enabled) return;
