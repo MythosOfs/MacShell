@@ -18,6 +18,7 @@
 # Usage: gpu-job --shared tests/e2e/mem-growth.sh [MacShell dir]   (exit 0 = pass, 1 = fail, 77 = skipped)
 #   MG_QS     qs binary (default: qs in PATH)    MG_PLAN  modes (default "reload")   MG_REPS sessions per mode (3)
 #   MG_N      reloads / action rounds (10)       MG_ENV   extra env for qs, e.g. "MALLOC_CONF=narenas:2" ("MALLOC_CONF=" = jemalloc defaults)
+#   MG_TEST_KILL=1  kills qs before the liveness check (proves a dead shell fails the run)
 #   MG_KEEP   directory that keeps logs + samples (default: deleted)
 #   MG_MAXFREE_MB  pass/fail gate: the median "free but kept" anon (after - purged) must stay below this (default 32;
 #                  measured 40-160 with jemalloc's defaults, 0 with background_thread:true)
@@ -126,7 +127,7 @@ EOF
 EOF
     set +e
     setsid -w env -i HOME="$W/home" USER="$USER" LANG=C.UTF-8 PATH="$W/stubs:/usr/local/bin:/usr/bin:/bin" \
-      MG_PLAN="${MG_PLAN:-reload}" MG_REPS="${MG_REPS:-3}" MG_N="${MG_N:-10}" MG_ENV="MALLOC_CONF=$START_MC $MG_ENV" \
+      MG_PLAN="${MG_PLAN:-reload}" MG_REPS="${MG_REPS:-3}" MG_N="${MG_N:-10}" MG_ENV="MALLOC_CONF=$START_MC $MG_ENV" MG_TEST_KILL="$MG_TEST_KILL" \
       XDG_RUNTIME_DIR="$R" XDG_CONFIG_HOME="$W/home/.config" XDG_DATA_HOME="$W/home/.local/share" \
       XDG_CACHE_HOME="$W/home/.cache" XDG_STATE_HOME="$W/home/.local/state" XDG_DATA_DIRS=/usr/local/share:/usr/share \
       dbus-run-session --config-file="$W/bus.conf" -- "$H/$(basename "$0")" --inner "$W" > "$W/log/scope.log" 2>&1 &
@@ -151,7 +152,7 @@ for mode in dict.fromkeys(m for m, _ in rows):
           f"purged {med('purged','anon')+med('purged','swap'):.0f} | je allocated start {med('start','alloc'):.0f} after {med('after','alloc'):.0f} "
           f"| je dirty+muzzy after {med('after','dirty')+med('after','muzzy'):.0f} | free-but-kept {free:.0f}")
     if free > float(sys.argv[2]): print(f"FAIL {mode}: {free:.0f} MiB of freed memory stays in the process (> {sys.argv[2]})"); ok = False
-hang = [l for l in open(sys.argv[1]) if " exit " in l and "ok" not in l]
+hang = [l for l in open(sys.argv[1]) if " exit " in l and " exit ok " not in l]
 for l in hang: print("FAIL", l.strip()); ok = False
 print("PASS" if ok else "FAIL")
 EOF
@@ -233,6 +234,19 @@ for mode in $MG_PLAN; do
         esac
         sleep 20; mark "$mode" "$s" after
         touch "$J.purge"; sleep 2; mark "$mode" "$s" purged
+        # a qs that died (or never purged) leaves a stale last sample: after == purged would read as "nothing kept"
+        [ -n "$MG_TEST_KILL" ] && kill -KILL $QS 2> /dev/null && sleep 1
+        dead=""
+        kill -0 $QS 2> /dev/null || dead="$dead qs-not-running"
+        grep -qi "has crashed" "$log" && dead="$dead crash-in-log"
+        [ -e "$J.purge" ] && dead="$dead purge-not-consumed"
+        [ "$mode" = reload ] && [ "$(loaded "$log")" -lt $((MG_N + 1)) ] && dead="$dead loads=$(loaded "$log")/$((MG_N + 1))"
+        if [ -n "$dead" ]; then
+            echo "$mode $s exit invalid:$dead" >> "$L/marks.txt"
+            kill -KILL $QS 2> /dev/null; wait $QS 2> /dev/null
+            pkill -KILL -f "(^|/)(qs|quickshell)( |\$)" 2> /dev/null
+            continue
+        fi
         t0=$(date +%s); qs -c MacShell kill > /dev/null 2>&1
         for _ in $(seq 300); do kill -0 $QS 2> /dev/null || break; sleep 0.1; done
         if kill -0 $QS 2> /dev/null; then echo "$mode $s exit hang>30s" >> "$L/marks.txt"; kill -KILL $QS
