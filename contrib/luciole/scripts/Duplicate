@@ -1,0 +1,10 @@
+#!/bin/sh
+# Finder's Duplicate (Cmd+D): "name copy.ext", then "name copy 2.ext", next to the original. Never overwrites.
+for src in "$@"; do
+    dir=$(dirname -- "$src"); base=$(basename -- "$src")
+    if [ -d "$src" ] || [ "${base#.}" = "$base" -a "${base%.*}" = "$base" ] || [ "${base%.*}" = "" ]; then stem=$base; ext=""
+    else stem=${base%.*}; ext=.${base##*.}; fi
+    n=1; dst="$dir/$stem copy$ext"
+    while [ -e "$dst" ] || [ -L "$dst" ]; do n=$((n + 1)); dst="$dir/$stem copy $n$ext"; done
+    cp -a -- "$src" "$dst" || exit 1
+done

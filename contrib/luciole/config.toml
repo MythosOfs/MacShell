@@ -1,0 +1,45 @@
+# Luciole settings in the style of the macOS Finder. Installed by contrib/luciole/macshell-luciole.
+# Luciole never writes this file; your own changes go through Luciole's Settings (settings.toml) or into this file.
+# Cmd on a Mac is Ctrl here: Luciole rejects Super chords because the compositor owns them.
+schema_version = 1
+
+[browser]
+view_mode = "grid"              # Finder opens in Icon view
+remember_folder_views = true    # Finder remembers the view per folder
+density = "comfortable"
+filename_truncation = "middle"
+date_format = "friendly"        # "Today, 05:05" like Finder's relative dates
+time_format = "24h"
+show_hidden = false
+show_preview = false            # the preview pane is off until View > Show Preview
+always_show_tab_bar = false     # Finder shows the tab bar only with more than one tab
+center_tabs = true
+always_show_status_bar = true   # item count and free space, like View > Show Status Bar
+show_parent_button = false
+show_new_folder_button = false
+show_sort_button = true
+toolbar_order = ["sidebar", "back", "forward", "location", "view", "sort", "search", "operations", "menu"]
+activation_mode = "double_click"
+typing_mode = "typeahead"       # typing selects a name, as in Finder
+drop_action = "move"            # a drag inside one volume moves; Ctrl copies
+corner_radius_scale = 1.5
+sidebar_width = 200
+show_network = true
+miller_show_parents = true
+calculate_folder_sizes = true
+color_scheme = "dark"
+
+[browser.keybinds]
+rename = ["Return", "F2"]                     # Enter renames
+open = ["Ctrl+o", "Ctrl+Down"]                # Cmd+O, Cmd+Down
+up = ["Ctrl+Up", "Alt+Up"]                    # Cmd+Up: enclosing folder
+back = ["Ctrl+bracketleft", "Alt+Left"]       # Cmd+[
+forward = ["Ctrl+bracketright", "Alt+Right"]  # Cmd+]
+trash = ["Ctrl+BackSpace", "Delete"]          # Cmd+Delete
+properties = ["Ctrl+i", "Alt+Return"]         # Cmd+I: Get Info
+edit_location = ["Ctrl+Shift+g", "Ctrl+l"]    # Cmd+Shift+G: Go to Folder
+home_folder = ["Ctrl+Shift+h", "Alt+Home"]    # Cmd+Shift+H
+toggle_hidden = ["Ctrl+Shift+period"]         # Cmd+Shift+.
+quick_preview = ["space", "Ctrl+y"]           # Quick Look
+toggle_sidebar = ["Ctrl+Alt+s", "F9"]         # Cmd+Opt+S
+toggle_preview = ["Ctrl+Shift+p", "F8"]       # Cmd+Shift+P

@@ -35,6 +35,8 @@
 #   (macshell-update still exists for the daily timer and for scripts; "macshell-update rollback" restores both.)
 #
 # Login screen
+#   ./install.sh --luciole          opt-in: Luciole as the file manager, Finder-style config, folder default, "Show in Folder" and
+#   Open/Save dialogs (contrib/luciole). --remove-luciole puts everything back; --luciole-status shows what is set.
 #   ./install.sh --login-screen     (or switch on "Login screen" in the graphical installer) replaces your display manager with
 #   greetd and shows MacLock's lock screen as the login screen. Nothing changes until you reboot; --remove-login-screen undoes it.
 #   See MacGreeter/README.md.
@@ -100,6 +102,7 @@ GREETER_DEST="$STATE_DIR/$GREETER_NAME"
 GREETER_SYS="/usr/local/share/macshell-greeter"
 GREETER_VAR="/var/lib/macshell-greeter"
 LOGIN_ACTION=""   # setup | remove | status | sync
+LUCIOLE_ACTION="" # install | remove | status (opt-in file manager, contrib/luciole)
 BIN_DIR="$STATE_DIR/bin"
 BACKUP_DIR="$STATE_DIR/backups"
 HYPR_MAC_DIR="$CONFIG_HOME/hypr-macshell"
@@ -204,6 +207,9 @@ while [ $# -gt 0 ]; do
         --remove-login-screen) LOGIN_ACTION=remove; SKIP_DEPS=1; MODE_FLAG=1 ;;
         --login-status) LOGIN_ACTION=status; SKIP_DEPS=1; ASSUME_YES=1; MODE_FLAG=1 ;;
         --login-sync) LOGIN_ACTION=sync; SKIP_DEPS=1; ASSUME_YES=1; MODE_FLAG=1 ;;
+        --luciole) LUCIOLE_ACTION=install; SKIP_DEPS=1; MODE_FLAG=1 ;;
+        --remove-luciole) LUCIOLE_ACTION=remove; SKIP_DEPS=1; MODE_FLAG=1 ;;
+        --luciole-status) LUCIOLE_ACTION=status; SKIP_DEPS=1; MODE_FLAG=1 ;;
         --gui) GUI=yes; MODE_FLAG=1 ;;
         --no-gui) GUI=no ;;
         --check) CHECK_ONLY=1; SKIP_DEPS=1; MODE_FLAG=1 ;;
@@ -2205,6 +2211,19 @@ login_remove() {
     ok "the login screen was removed: the previous one is back at the next boot"
 }
 
+# opt-in: Luciole (https://github.com/noctalia-dev/luciole) as the folder handler, styled like the Finder (contrib/luciole)
+luciole_run() {
+    local tool; tool="$(cd "$(dirname "$0")" && pwd)/contrib/luciole/macshell-luciole"
+    [ -x "$tool" ] || die "contrib/luciole/macshell-luciole was not found: run this from a MacShell clone"
+    if [ "$1" = install ] && ! have luciole; then
+        [ -n "$PM" ] || detect_pm
+        if [ "$PM" = pacman ] && confirm "Install the luciole package with pacman?"; then
+            install_packages luciole || die "installing luciole failed"
+        else die "luciole is not installed: install it first (Arch: pacman -S luciole), then run this again"; fi
+    fi
+    bash "$tool" "$1"
+}
+
 # ───────────────────────── main ─────────────────────────
 [ "$DEPS_PLAN" = 1 ] && { run_deps_plan; exit 0; }
 case "$LOGIN_ACTION" in
@@ -2213,6 +2232,7 @@ case "$LOGIN_ACTION" in
     status) login_status; exit 0 ;;
     sync)   login_sync; exit 0 ;;
 esac
+[ -n "$LUCIOLE_ACTION" ] && { luciole_run "$LUCIOLE_ACTION"; exit 0; }
 [ "$DOCTOR" = 1 ] && { run_doctor; exit 0; }
 [ "$CHECK_ONLY" = 1 ] && run_check
 maybe_menu

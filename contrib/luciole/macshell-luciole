@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# macshell-luciole install|remove|status: Luciole as MacShell's file manager, in the style of the macOS Finder. Opt-in.
+#   install  config.toml + colors.toml + Finder scripts, the folder default (inode/directory), the FileManager1 service
+#            ("Show in Folder"), and Luciole as the Open/Save dialog (xdg-desktop-portal). Needs the luciole package.
+#   remove   puts everything back from the backups kept in the state folder.
+#   status   shows what is set.
+# It never restarts the portal or the Dock: log out and in, or run `systemctl --user restart xdg-desktop-portal`.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+state="${XDG_STATE_HOME:-$HOME/.local/state}/macshell/luciole"
+backup="$state/backup"
+manifest="$state/manifest"
+marker="# Installed by MacShell (contrib/luciole/macshell-luciole)."
+desktop_id="dev.noctalia.luciole.desktop"
+chooser_key="org.freedesktop.impl.portal.FileChooser"
+fm1="$data/dbus-1/services/org.freedesktop.FileManager1.service"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'macshell-luciole: %s\n' "$*" >&2; exit 1; }
+recorded() { [[ -f "$manifest" ]] && grep -qxF "$1" "$manifest"; }
+record() { recorded "$1" || printf '%s\n' "$1" >> "$manifest"; }
+
+# a file we may overwrite: absent, or carrying our marker. Anything else is moved into the backup folder first.
+place() { # place <source> <destination>
+    local src="$1" dst="$2" name
+    if [[ -e "$dst" ]] && ! grep -qxF "$marker" "$dst" 2>/dev/null; then
+        name="$(printf '%s' "$dst" | tr '/' '_')"
+        [[ -e "$backup/$name" ]] || cp -a -- "$dst" "$backup/$name"
+        record "file-backup:$dst"
+    fi
+    mkdir -p "$(dirname "$dst")"
+    { printf '%s\n' "$marker"; cat -- "$src"; } > "$dst.tmp.$$" && mv -f -- "$dst.tmp.$$" "$dst"
+    record "file:$dst"
+}
+
+portal_conf() { # the user file that is in effect, else the one to create
+    local d names=() f
+    IFS=: read -ra d <<< "${XDG_CURRENT_DESKTOP:-}"
+    for f in "${d[@]}"; do [[ -n "$f" ]] && names+=("${f,,}-portals.conf"); done
+    names+=("portals.conf")
+    for f in "${names[@]}"; do [[ -f "$cfg/xdg-desktop-portal/$f" ]] && { printf '%s\n' "$cfg/xdg-desktop-portal/$f"; return; }; done
+    for f in "${names[@]}"; do
+        if [[ -f "/usr/share/xdg-desktop-portal/$f" ]]; then printf '%s\n' "$cfg/xdg-desktop-portal/$f"; return; fi
+    done
+    printf '%s\n' "$cfg/xdg-desktop-portal/${names[0]}"
+}
+
+set_chooser() { # set_chooser <file> <value|-> : sets or removes the FileChooser preference
+    python3 -I - "$1" "$2" "$chooser_key" <<'PY'
+import sys, os
+path, value, key = sys.argv[1:4]
+lines = open(path).read().splitlines() if os.path.exists(path) else []
+out, done, in_pref = [], False, False
+for line in lines:
+    s = line.strip()
+    if s.startswith("["):
+        if in_pref and not done and value != "-": out.append(f"{key}={value}"); done = True
+        in_pref = s == "[preferred]"
+    elif in_pref and s.split("=", 1)[0].strip() == key:
+        if value != "-": out.append(f"{key}={value}"); done = True
+        continue
+    out.append(line)
+if not done and value != "-":
+    if not any(l.strip() == "[preferred]" for l in out): out += ["[preferred]", "default=gtk"]
+    i = max(i for i, l in enumerate(out) if l.strip() == "[preferred]")
+    out.insert(i + 1, f"{key}={value}")
+tmp = path + ".tmp"
+open(tmp, "w").write("\n".join(out) + "\n"); os.replace(tmp, path)
+PY
+}
+chooser_value() { # current FileChooser value of a file, empty if none
+    [[ -f "$1" ]] || return 0
+    sed -n "s/^$chooser_key=//p" "$1" | head -n1
+}
+
+do_install() {
+    command -v luciole >/dev/null || die "luciole is not installed (Arch: sudo pacman -S luciole)"
+    local lbin; lbin="$(command -v luciole)"
+    [[ -f "$here/config.toml" && -f "$here/colors.toml" ]] || die "config.toml/colors.toml are missing next to this script"
+    luciole config validate "$here/config.toml" >/dev/null || die "config.toml is not valid for this Luciole version"
+    mkdir -p "$state" "$backup"; : >> "$manifest"
+
+    place "$here/config.toml" "$cfg/luciole/config.toml"
+    place "$here/colors.toml" "$cfg/luciole/colors.toml"
+    local s
+    for s in "$here"/scripts/*; do
+        [[ -e "$data/luciole/scripts/$(basename "$s")" ]] && ! recorded "script:$(basename "$s")" && { say "kept your own script $(basename "$s")"; continue; }
+        install -D -m 755 -- "$s" "$data/luciole/scripts/$(basename "$s")"; record "script:$(basename "$s")"
+    done
+
+    # folder default: remember the previous one
+    if ! recorded "mime-set"; then
+        printf 'mime-prev:%s\n' "$(xdg-mime query default inode/directory 2>/dev/null || true)" >> "$manifest"
+        record "mime-set"
+    fi
+    xdg-mime default "$desktop_id" inode/directory
+
+    # "Show in Folder" (org.freedesktop.FileManager1): a user service wins over the system ones, e.g. Nautilus's
+    if [[ ! -e "$fm1" ]] || grep -qxF "$marker" "$fm1"; then
+        mkdir -p "$(dirname "$fm1")"
+        printf '%s\n[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=%s --file-manager-service\n' "$marker" "$lbin" > "$fm1"
+        record "file:$fm1"
+    else say "kept the FileManager1 service you already have: $fm1"; fi
+
+    # Open/Save dialogs
+    local pc cur
+    pc="$(portal_conf)"; cur="$(chooser_value "$pc")"
+    if [[ "$cur" != luciole\;* && "$cur" != "luciole" ]]; then
+        if ! recorded "portal:$pc"; then
+            if [[ -f "$pc" ]]; then cp -a -- "$pc" "$backup/portal.orig"; record "portal-had-file"; fi
+            record "portal:$pc"
+        fi
+        local rest="${cur:-gtk}"
+        [[ -f "$pc" ]] || { [[ -f "/usr/share/xdg-desktop-portal/$(basename "$pc")" ]] && { mkdir -p "$(dirname "$pc")"; cp -- "/usr/share/xdg-desktop-portal/$(basename "$pc")" "$pc"; }; }
+        mkdir -p "$(dirname "$pc")"; set_chooser "$pc" "luciole;$rest"
+    fi
+    say "Luciole is set up. Log out and in (or restart xdg-desktop-portal) for the Open/Save dialogs, and restart open apps for the folder default."
+}
+
+do_remove() {
+    [[ -f "$manifest" ]] || { say "nothing to remove"; return 0; }
+    local line f name
+    while IFS= read -r line; do
+        case "$line" in
+            file:*) f="${line#file:}"
+                if grep -qxF "$marker" "$f" 2>/dev/null; then rm -f -- "$f"; fi ;;
+        esac
+    done < "$manifest"
+    while IFS= read -r line; do
+        case "$line" in
+            file-backup:*) f="${line#file-backup:}"; name="$(printf '%s' "$f" | tr '/' '_')"
+                [[ -e "$backup/$name" ]] && { mkdir -p "$(dirname "$f")"; cp -a -- "$backup/$name" "$f"; } ;;
+            script:*) rm -f -- "$data/luciole/scripts/${line#script:}" ;;
+            mime-prev:*) f="${line#mime-prev:}"
+                if [[ -n "$f" && "$f" != "$desktop_id" ]]; then xdg-mime default "$f" inode/directory
+                else sed -i '/^inode\/directory=/d' "$cfg/mimeapps.list" 2>/dev/null || true; fi ;;
+            portal:*) f="${line#portal:}"
+                if grep -qxF "portal-had-file" "$manifest"; then cp -a -- "$backup/portal.orig" "$f"
+                else rm -f -- "$f"; fi ;;
+        esac
+    done < "$manifest"
+    rmdir "$data/luciole/scripts" 2>/dev/null || true
+    rm -rf -- "$state"
+    say "Luciole settings removed; the previous folder default and portal choice are back."
+}
+
+do_status() {
+    local pc; pc="$(portal_conf)"
+    say "luciole:        $(command -v luciole || echo 'not installed')"
+    say "folder default: $(xdg-mime query default inode/directory 2>/dev/null || echo '?')"
+    say "config.toml:    $([[ -f "$cfg/luciole/config.toml" ]] && { grep -qxF "$marker" "$cfg/luciole/config.toml" && echo MacShell || echo yours; } || echo none)"
+    say "FileManager1:   $([[ -f "$fm1" ]] && { grep -qxF "$marker" "$fm1" && echo MacShell || echo yours; } || echo 'system default')"
+    say "file dialogs:   $(chooser_value "$pc" || true) ($pc)"
+    say "installed:      $([[ -f "$manifest" ]] && echo yes || echo no)"
+}
+
+case "${1:-}" in
+    install) do_install ;;
+    remove) do_remove ;;
+    status) do_status ;;
+    *) echo "usage: macshell-luciole install|remove|status" >&2; exit 2 ;;
+esac

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Finder's "New Folder with Selection" (Ctrl+Cmd+N): moves the selected items into a new folder next to the first one.
+[ "$#" -gt 0 ] || exit 0
+dir=$(dirname -- "$1"); dst="$dir/New Folder With Items"; n=1
+while [ -e "$dst" ]; do n=$((n + 1)); dst="$dir/New Folder With Items $n"; done
+mkdir -- "$dst" || exit 1
+mv -n -- "$@" "$dst"/
