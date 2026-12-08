@@ -665,6 +665,7 @@ Scope {
                             source: mcWin.wpUrl
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
+                            mipmap: true      // same texture key as the space thumbnail (which minifies it), so both share one decode
                             // modelData.width is known before configure: parent.width starts at 0 and would trigger a second decode
                             sourceSize.width: Math.max(1, Math.round(mcWin.modelData.width))
                             opacity: 1 - 0.58 * root.progress
@@ -738,7 +739,12 @@ Scope {
                                                 visible: mcWin.wpUrl !== ""
                                                 source: mcWin.wpUrl
                                                 fillMode: Image.PreserveAspectCrop
-                                                sourceSize.width: 304
+                                                // same url + sourceSize (+ mipmap) as the dimmed wallpaper backdrop below, so Qt
+                                                // reuses its decoded pixmap instead of decoding the large JPEG a second time
+                                                // for this 152x84 thumbnail (perf: that decode was ~38 % of Mission Control's
+                                                // instructions). The item only references the shared pixmap, no extra memory.
+                                                sourceSize.width: Math.max(1, Math.round(mcWin.modelData.width))
+                                                mipmap: true      // minified 152 px wide from the shared full-res pixmap: needs mip levels
                                                 opacity: 0.65
                                             }
 
