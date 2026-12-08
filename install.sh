@@ -59,6 +59,10 @@
 #       --no-float        do not make all windows float by default (saved, so updates keep it)
 #       --terminal-glass  Liquid Glass look for the terminal (kitty), no blur: see-through kitty, rounded edge, hairline, faint rim
 #                         (saved, so updates keep it; --no-terminal-glass removes it again)
+#       --glass-plugin    on top of the terminal glass: a small Hyprland plugin (built here against your Hyprland, needs cmake + g++)
+#                         refracts the window edge like the Dock, still without blur. Never loaded for another Hyprland build
+#                         (it would crash the session): then the plain terminal glass stays. Takes effect at the next login.
+#                         --no-glass-plugin removes it again (saved, so updates keep it)
 #       --channel CH      release (default: latest release, else the main branch) or main (always the newest commit)
 #       --ref REF         install a specific tag / commit instead of the latest
 #       --from-dir DIR    install from a local folder instead of downloading
@@ -140,6 +144,7 @@ SKIP_AUTOSTART=0
 SKIP_RULES=0
 SKIP_FLOAT=""
 TERM_GLASS=""
+GLASS_PLUGIN=""
 SKIP_LOCK=0
 CHECK_ONLY=0
 LOCAL_ONLY=0
@@ -227,6 +232,8 @@ while [ $# -gt 0 ]; do
         --no-float) SKIP_FLOAT=1 ;;
         --terminal-glass) TERM_GLASS=1 ;;
         --no-terminal-glass) TERM_GLASS=0 ;;
+        --glass-plugin) GLASS_PLUGIN=1; TERM_GLASS=1 ;;
+        --no-glass-plugin) GLASS_PLUGIN=0 ;;
         *) die "unknown option: $1 (try --help)" ;;
     esac
     shift
@@ -248,6 +255,11 @@ GLASS_ASKED=$TERM_GLASS
 if [ -z "$TERM_GLASS" ]; then
     [ "$(state_get terminal_glass)" = on ] && TERM_GLASS=1 || TERM_GLASS=0
 fi
+# the plugin is opt-in on top of the terminal glass (kitty has to be see-through for it)
+if [ -z "$GLASS_PLUGIN" ]; then
+    [ "$(state_get glass_plugin)" = on ] && GLASS_PLUGIN=1 || GLASS_PLUGIN=0
+fi
+[ "$TERM_GLASS" = 1 ] || GLASS_PLUGIN=0
 
 [ "$(id -u)" -eq 0 ] && warn "running as root: MacShell is installed per user, run this as your normal user instead."
 
@@ -354,6 +366,31 @@ KITTY_GLASS
     return 0
 }
 
+# the glass plugin: source + build script go to ~/.local/share/macshell/glass-plugin, built against the installed Hyprland.
+# Nothing is loaded here (a live session is never touched): the autostart runs  macshell-glass-plugin load  at the next login.
+GLASS_PLUGIN_HOME="$STATE_DIR/glass-plugin"
+install_glass_plugin() { # install_glass_plugin <source root>
+    local src="$1/contrib/hypr-terminal-glass" tool="$BIN_DIR/macshell-glass-plugin"
+    if [ ! -f "$src/CMakeLists.txt" ]; then warn "no contrib/hypr-terminal-glass in the source: glass plugin skipped (blur-free terminal glass stays)"; return 0; fi
+    mkdir -p "$GLASS_PLUGIN_HOME/src" "$BIN_DIR" "$LINK_DIR"
+    cp -rf "$src/CMakeLists.txt" "$src/src" "$GLASS_PLUGIN_HOME/src/"
+    cp -f "$src/macshell-glass-plugin" "$tool.new" && chmod +x "$tool.new" && mv -f "$tool.new" "$tool" && ln -sf "$tool" "$LINK_DIR/macshell-glass-plugin"
+    ok "glass plugin tool -> $LINK_DIR/macshell-glass-plugin"
+    if MACSHELL_GLASS_HOME="$GLASS_PLUGIN_HOME" "$tool" check >/dev/null 2>&1; then
+        ok "glass plugin is built for this Hyprland"
+    elif MACSHELL_GLASS_HOME="$GLASS_PLUGIN_HOME" "$tool" build >/dev/null 2>&1; then
+        ok "glass plugin built against this Hyprland (loads at the next login)"
+    else
+        warn "glass plugin could not be built (needs cmake, g++ and the Hyprland headers; details: macshell-glass-plugin build): the blur-free terminal glass stays, the plugin retries at the next login"
+    fi
+    return 0
+}
+remove_glass_plugin() {
+    [ -d "$GLASS_PLUGIN_HOME" ] || [ -e "$LINK_DIR/macshell-glass-plugin" ] || return 0
+    rm -rf "$GLASS_PLUGIN_HOME"; rm -f "$LINK_DIR/macshell-glass-plugin" "$BIN_DIR/macshell-glass-plugin"
+    ok "removed the glass plugin (a session that already loaded it keeps it until the next login)"
+}
+
 do_uninstall() {
     step "Uninstalling MacShell"
     if [ -d "$DEST" ]; then
@@ -369,6 +406,7 @@ do_uninstall() {
     remove_auto_update quiet
     remove_hypr_blocks
     TERM_GLASS=0 terminal_glass_kitty
+    remove_glass_plugin
     if [ -f "$GREETER_SYS/shell.qml" ]; then
         warn "the login screen is still set up: run  macshell-install --remove-login-screen  first if you want your old login screen back"
     fi
@@ -1127,6 +1165,11 @@ run_doctor() {
     # session
     have qs && d_ok "quickshell: $(qs --version 2>/dev/null | head -n1)" || d_bad "quickshell (qs) is not installed"
     check_hyprland_version
+    if [ "$(state_get glass_plugin)" = on ]; then
+        if [ ! -x "$BIN_DIR/macshell-glass-plugin" ]; then d_bad "glass plugin is on but its tool is missing: run  macshell-install --glass-plugin"
+        elif MACSHELL_GLASS_HOME="$GLASS_PLUGIN_HOME" "$BIN_DIR/macshell-glass-plugin" check; then d_ok "glass plugin is built for this Hyprland"
+        else d_bad "glass plugin does not match this Hyprland build: it stays unloaded (blur-free terminal glass) until rebuilt, the next login or  macshell-glass-plugin build  does that"; fi
+    fi
     if [ -f "$HYPR_DIR/hyprland.lua" ]; then
         if autostart_present "$HYPR_DIR/hyprland.lua"; then d_ok "autostart is in hyprland.lua"
         else d_bad "hyprland.lua does not start MacShell: run  bash install.sh  to add the autostart"; fi
@@ -1884,6 +1927,7 @@ install_extras() {
     fi
     write_start_script
     ok "start script -> $BIN_DIR/macshell-start"
+    if [ "$GLASS_PLUGIN" = 1 ] && glass_capable; then install_glass_plugin "$root"; else remove_glass_plugin; fi
     if [ "$SKIP_AUTOSTART" != 1 ] || [ "$UPDATE_MODE" = 1 ]; then write_macshell_lua
     elif [ -n "$GLASS_ASKED" ]; then warn "--no-autostart leaves the Hyprland and kitty config alone: the terminal glass setting is saved and the next update applies it"; fi
     # a copy of this installer: run  macshell-install  any time to update, check dependencies or run the doctor
@@ -1928,6 +1972,7 @@ write_state() {
         echo "lock_installed=$([ -n "${LOCK_ROOT:-}" ] && echo yes || echo no)"
         echo "float=$([ "$SKIP_FLOAT" = 1 ] && echo off || echo on)"
         echo "terminal_glass=$([ "$TERM_GLASS" = 1 ] && echo on || echo off)"
+        echo "glass_plugin=$([ "$GLASS_PLUGIN" = 1 ] && echo on || echo off)"
     } > "$STATE_DIR/state.env"
 }
 
@@ -1935,6 +1980,24 @@ write_state() {
 # Hyprland 0.55+ reads hyprland.lua and ignores hyprland.conf when both exist, so the autostart goes where Hyprland
 # actually looks. (The old installer always wrote "exec-once" into hyprland.conf, which a Lua session never reads.)
 START_CMD() { printf 'sh %s' "$LINK_DIR/macshell-start"; }
+
+# the blur-free terminal glass (variant A), as Lua: shared by the plain block and the plugin's fallback branch
+glass_lua_blur_free() {
+    cat <<'TERMGLASS_LUA'
+-- Liquid Glass look for the terminal that needs no background capture: Hyprland's own setting for it stays as the user has it.
+-- kitty is see-through (macshell-glass.conf), the glass comes from the window edge: Dock corner radius, a dark
+-- hairline outside and a faint light inner rim. Layer rules and every other window are not touched.
+-- Disable with: macshell-install --no-terminal-glass
+hl.config({ decoration = {
+    glow = { enabled = true, range = 2, render_power = 1,
+        color = { colors = { "rgba(ffffff12)", "rgba(ffffff08)", "rgba(ffffff08)", "rgba(ffffff18)" }, angle = 90 } },
+} })
+-- the terminal gets the Dock's corner radius and a dark hairline instead of the coloured border; only the terminal glows
+hl.window_rule({ name = "macshell-glass-kitty", match = { class = "^(kitty)$" }, rounding = 18, border_size = 1,
+    border_color = "rgba(00000033) rgba(00000033)" })
+hl.window_rule({ name = "macshell-glass-noglow", match = { class = "negative:^(kitty)$" }, no_glow = true })
+TERMGLASS_LUA
+}
 
 write_macshell_lua() {
     mkdir -p "$HYPR_DIR"
@@ -2020,21 +2083,25 @@ MACSHELL_LUA
 hl.window_rule({ name = "macshell-float-all", match = {}, float = true })
 FLOAT_LUA
         fi
-        if [ "$glass" = 1 ]; then
-            cat <<'TERMGLASS_LUA'
--- Liquid Glass look for the terminal that needs no background capture: Hyprland's own setting for it stays as the user has it.
--- kitty is see-through (macshell-glass.conf), the glass comes from the window edge: Dock corner radius, a dark
--- hairline outside and a faint light inner rim. Layer rules and every other window are not touched.
--- Disable with: macshell-install --no-terminal-glass
-hl.config({ decoration = {
-    glow = { enabled = true, range = 2, render_power = 1,
-        color = { colors = { "rgba(ffffff12)", "rgba(ffffff08)", "rgba(ffffff08)", "rgba(ffffff18)" }, angle = 90 } },
-} })
--- the terminal gets the Dock's corner radius and a dark hairline instead of the coloured border; only the terminal glows
-hl.window_rule({ name = "macshell-glass-kitty", match = { class = "^(kitty)$" }, rounding = 18, border_size = 1,
-    border_color = "rgba(00000033) rgba(00000033)" })
-hl.window_rule({ name = "macshell-glass-noglow", match = { class = "negative:^(kitty)$" }, no_glow = true })
-TERMGLASS_LUA
+        if [ "$glass" = 1 ] && [ "$GLASS_PLUGIN" = 1 ]; then
+            cat <<'GLASSPLUGIN_HEAD'
+-- Liquid Glass look for the terminal (kitty) and Luciole: the termglass plugin refracts the window edge like the Dock, still without
+-- Hyprland's blur. macshell-glass-plugin loads it at the start, only for the Hyprland build it was made for; until then, and whenever it
+-- is not loaded (new Hyprland build, build failed), the blur-free variant in the else branch applies: rim, rounding and hairline only.
+-- Disable with: macshell-install --no-glass-plugin
+GLASSPLUGIN_HEAD
+            printf 'hl.on("hyprland.start", function() hl.exec_cmd("sh %s/macshell-glass-plugin load") end)\n' "$LINK_DIR"
+            cat <<'GLASSPLUGIN_ON'
+if hl.plugin and hl.plugin.termglass ~= nil then
+    hl.config({ plugin = { termglass = { classes = "^(kitty|dev\\.noctalia\\.luciole)$" } } })
+    hl.window_rule({ name = "macshell-glass-kitty", match = { class = "^(kitty|dev\\.noctalia\\.luciole)$" }, rounding = 18, border_size = 1,
+        border_color = "rgba(00000033) rgba(00000033)" })
+else
+GLASSPLUGIN_ON
+            glass_lua_blur_free | sed 's/^/    /'
+            printf 'end\n'
+        elif [ "$glass" = 1 ]; then
+            glass_lua_blur_free
         fi
         printf '%s\n' "$MACLUA_END"
     } >> "$f"
