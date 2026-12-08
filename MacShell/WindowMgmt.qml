@@ -979,6 +979,9 @@ Scope {
 
     function openQuickNote() { quickNoteOpen = true; }
     function closeQuickNote() { quickNoteOpen = false; }
+    // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
+    onQuickNoteOpenChanged: if (!quickNoteOpen) qnKeep.restart()
+    Timer { id: qnKeep; interval: 400 }
     function toggleQuickNote() { quickNoteOpen = !quickNoteOpen; }
 
     FileView {
@@ -998,9 +1001,11 @@ Scope {
     }
 
     Loader {
-        active: root.quickNoteOpen
+        active: root.quickNoteOpen || qnKeep.running
         sourceComponent: PanelWindow {
             id: qnWin
+            visible: root.quickNoteOpen
+            contentItem.opacity: qnGlass.ready ? 1 : 0
             anchors { bottom: true; right: true }
             margins { bottom: 96; right: 24 }
             implicitWidth: 340
@@ -1011,13 +1016,16 @@ Scope {
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
-            Rectangle {
+            Item {
                 anchors.fill: parent
-                radius: 16
-                color: root.darkMode ? Qt.rgba(0.14, 0.14, 0.16, 0.94) : Qt.rgba(0.99, 0.98, 0.94, 0.96)
-                border.width: 1
-                border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12)
                 clip: true
+                ScreenGlass {
+                    id: qnGlass
+                    anchors.fill: parent
+                    bar: root.bar; screen: qnWin.screen; dark: root.darkMode; cornerR: 18
+                    veil: root.darkMode ? 1.4 : 0      // no scrim around the note: a denser dark layer keeps it readable over a bright wallpaper
+                    origin: qnWin.screen ? Qt.point(qnWin.screen.width - qnWin.width - 24, qnWin.screen.height - qnWin.height - 96) : Qt.point(0, 0)
+                }
 
                 Rectangle {
                     id: qnHead

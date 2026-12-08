@@ -36,6 +36,9 @@ Scope {
     property string continuityNotice: ""
     function openContinuity() { continuityOpen = true; continuityNotice = ""; if (!kdeProc.running) kdeProc.running = true; }
     function closeContinuity() { continuityOpen = false; }
+    // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
+    onContinuityOpenChanged: if (!continuityOpen) contKeep.restart()
+    Timer { id: contKeep; interval: 400 }
     function toggleContinuity() { if (continuityOpen) closeContinuity(); else openContinuity(); }
     function shareFile(path) {
         var p = String(path || "").trim();
@@ -69,8 +72,10 @@ Scope {
 
     Loader {
         id: continuityLoader
-        active: root.continuityOpen
+        active: root.continuityOpen || contKeep.running
         sourceComponent: PanelWindow {
+            id: contWin
+            visible: root.continuityOpen
             screen: root.focusedScreen()
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
@@ -81,13 +86,13 @@ Scope {
 
             Item {
                 anchors.fill: parent; focus: true
+                opacity: contGlass.ready ? 1 : 0
                 Keys.onEscapePressed: root.closeContinuity()
                 Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.30); MouseArea { anchors.fill: parent; onClicked: root.closeContinuity() } }
 
-                Rectangle {
-                    anchors.centerIn: parent; width: 420; height: contCol.implicitHeight + 36; radius: 18
-                    color: root.darkMode ? Qt.rgba(0.11, 0.11, 0.13, 0.96) : Qt.rgba(0.97, 0.97, 0.98, 0.98)
-                    border.width: 1; border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.12)
+                Item {
+                    anchors.centerIn: parent; width: 420; height: contCol.implicitHeight + 36
+                    ScreenGlass { id: contGlass; anchors.fill: parent; bar: root.bar; screen: contWin.screen; dark: root.darkMode; cornerR: 18; scrim: 0.30 }
                     MouseArea { anchors.fill: parent }
 
                     Column {
@@ -194,6 +199,8 @@ Scope {
         if (!tmListProc.running) tmListProc.running = true;
     }
     function closeTimeMachine() { timeMachineOpen = false; }
+    onTimeMachineOpenChanged: if (!timeMachineOpen) tmKeep.restart()
+    Timer { id: tmKeep; interval: 400 }
     function toggleTimeMachine() { if (timeMachineOpen) closeTimeMachine(); else openTimeMachine(); }
     function tmBrowseCurrent() {
         if (tmSnapshots.length === 0) { tmFiles = []; return; }
@@ -246,8 +253,10 @@ Scope {
 
     Loader {
         id: tmLoader
-        active: root.timeMachineOpen
+        active: root.timeMachineOpen || tmKeep.running
         sourceComponent: PanelWindow {
+            id: tmWin
+            visible: root.timeMachineOpen
             screen: root.focusedScreen()
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
@@ -258,16 +267,15 @@ Scope {
 
             Item {
                 anchors.fill: parent; focus: true
+                opacity: tmGlass.ready ? 1 : 0
                 Keys.onEscapePressed: root.closeTimeMachine()
                 Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.48); MouseArea { anchors.fill: parent; onClicked: root.closeTimeMachine() } }
 
-                Rectangle {
+                Item {
                     anchors.centerIn: parent
                     width: Math.min(parent.width - 60, 820)
                     height: Math.min(parent.height - 80, 560)
-                    radius: 18
-                    color: root.darkMode ? Qt.rgba(0.10, 0.10, 0.13, 0.96) : Qt.rgba(0.97, 0.97, 0.98, 0.98)
-                    border.width: 1; border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.12)
+                    ScreenGlass { id: tmGlass; anchors.fill: parent; bar: root.bar; screen: tmWin.screen; dark: root.darkMode; cornerR: 18; scrim: 0.48 }
                     MouseArea { anchors.fill: parent }
 
                     Column {

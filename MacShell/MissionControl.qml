@@ -677,6 +677,7 @@ Scope {
 
                     // Dimmed wallpaper backdrop, cut off above mcWin.barHole (the backdrop keeps its full size, so the crop never shifts)
                     Item {
+                        id: mcBackdrop
                         y: mcWin.barHole
                         width: parent.width
                         height: parent.height - y
@@ -719,18 +720,20 @@ Scope {
                     }
 
                     // ── TOP BAND: Mission Control Spaces Bar OR App Exposé Header ──
-                    Rectangle {
+                    Item {
                         id: topBand
                         anchors { top: parent.top; left: parent.left; right: parent.right }
                         height: mcWin.topBandH
-                        color: Qt.rgba(0.06, 0.07, 0.10, 0.62)
                         opacity: root.progress
                         transform: Translate { y: -0.35 * mcWin.topBandH * (1 - root.progress) }
 
-                        Rectangle {
-                            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                            height: 1
-                            color: Qt.rgba(1, 1, 1, 0.14)
+                        // Liquid Glass over the dimmed wallpaper backdrop; it reaches past the screen's top and sides,
+                        // so only its straight bottom edge shows
+                        ScreenGlass {
+                            x: -cornerR; y: -cornerR
+                            width: parent.width + 2 * cornerR; height: parent.height + cornerR
+                            bar: root.bar; screen: mcWin.screen; dark: true; cornerR: 18
+                            backdrop: mcBackdrop
                         }
 
                         // Mode A: Mission Control Spaces Bar
