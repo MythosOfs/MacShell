@@ -130,5 +130,44 @@ class StartGuardTest(unittest.TestCase):
         self.assertFalse(self.started.exists())
 
 
+class TerminalGlassKittyTest(unittest.TestCase):
+    """--terminal-glass adds a marked include to kitty.conf; --no-terminal-glass gives back the file exactly as it was."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.kitty = Path(self.tmp.name) / "kitty"
+        text = (ROOT / "install.sh").read_text()
+        lines = [l for l in text.splitlines() if l.startswith(("sedi() ", "KGLASS_BEGIN=", "KGLASS_END="))]
+        func = "terminal_glass_kitty() {" + text.split("\nterminal_glass_kitty() {", 1)[1].split("\n}\n", 1)[0] + "\n}"
+        self.script = "\n".join(lines + ["ok() { :; }", f'KITTY_DIR="{self.kitty}"', func]) + "\n"
+
+    def step(self, on):
+        r = subprocess.run(["bash", "-c", self.script + f"TERM_GLASS={on} terminal_glass_kitty"],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_on_twice_then_off_restores_user_config(self):
+        self.kitty.mkdir()
+        conf = self.kitty / "kitty.conf"
+        user = "include themes/x.conf\nbackground_opacity 1.0\n"
+        conf.write_text(user)
+        self.step(1)
+        self.step(1)
+        text = conf.read_text()
+        self.assertEqual(text.count("include macshell-glass.conf"), 1)
+        self.assertTrue(text.rstrip().endswith("<<< MacShell terminal glass <<<"), "the include must come last to win")
+        self.assertIn("background_opacity", (self.kitty / "macshell-glass.conf").read_text())
+        self.step(0)
+        self.assertEqual(conf.read_text(), user)
+        self.assertFalse((self.kitty / "macshell-glass.conf").exists())
+
+    def test_without_kitty_config_leaves_nothing_behind(self):
+        self.step(1)
+        self.assertTrue((self.kitty / "kitty.conf").exists())
+        self.step(0)
+        self.assertEqual(sorted(p.name for p in self.kitty.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

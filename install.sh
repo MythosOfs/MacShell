@@ -57,6 +57,8 @@
 #       --no-autostart    do not touch the Hyprland config
 #       --no-rules        do not add the Liquid Glass layer rules to the Hyprland config
 #       --no-float        do not make all windows float by default (saved, so updates keep it)
+#       --terminal-glass  Liquid Glass behind the terminal (kitty): Hyprland's acrylic blur for see-through windows
+#                         (saved, so updates keep it; --no-terminal-glass removes it again)
 #       --channel CH      release (default: latest release, else the main branch) or main (always the newest commit)
 #       --ref REF         install a specific tag / commit instead of the latest
 #       --from-dir DIR    install from a local folder instead of downloading
@@ -110,6 +112,9 @@ FONTCONF_DIR="$CONFIG_HOME/fontconfig/conf.d"
 SOUNDS_DIR="$DATA_HOME/sounds/macshell"
 LINK_DIR="$HOME/.local/bin"
 HYPR_DIR="$CONFIG_HOME/hypr"
+KITTY_DIR="$CONFIG_HOME/kitty"
+KGLASS_BEGIN="# >>> MacShell terminal glass (added by install.sh) >>>"
+KGLASS_END="# <<< MacShell terminal glass <<<"
 MARK_BEGIN="-- >>> MacShell (added by install.sh) >>>"
 MARK_END="-- <<< MacShell <<<"
 MACLUA_BEGIN="-- >>> MacShell module (added by install.sh) >>>"
@@ -134,6 +139,7 @@ SKIP_SERVICES=0
 SKIP_AUTOSTART=0
 SKIP_RULES=0
 SKIP_FLOAT=""
+TERM_GLASS=""
 SKIP_LOCK=0
 CHECK_ONLY=0
 LOCAL_ONLY=0
@@ -219,6 +225,8 @@ while [ $# -gt 0 ]; do
         --resolved-type) RESOLVED_TYPE="${2:-}"; shift ;;
         -h|--help) usage; exit 0 ;;
         --no-float) SKIP_FLOAT=1 ;;
+        --terminal-glass) TERM_GLASS=1 ;;
+        --no-terminal-glass) TERM_GLASS=0 ;;
         *) die "unknown option: $1 (try --help)" ;;
     esac
     shift
@@ -234,6 +242,10 @@ case "$CHANNEL" in release|main) ;; *) die "--channel must be 'release' or 'main
 # floating windows: an explicit --no-float wins, otherwise keep what was saved by a previous install
 if [ -z "$SKIP_FLOAT" ]; then
     [ "$(state_get float)" = off ] && SKIP_FLOAT=1 || SKIP_FLOAT=0
+fi
+# terminal glass is opt-in: only an explicit --terminal-glass (now or in an earlier install) turns it on
+if [ -z "$TERM_GLASS" ]; then
+    [ "$(state_get terminal_glass)" = on ] && TERM_GLASS=1 || TERM_GLASS=0
 fi
 
 [ "$(id -u)" -eq 0 ] && warn "running as root: MacShell is installed per user, run this as your normal user instead."
@@ -300,6 +312,33 @@ remove_hypr_blocks() {
     return 0
 }
 
+# kitty only has to be see-through for the glass: a small snippet, included at the end of kitty.conf so it wins
+terminal_glass_kitty() {
+    local conf="$KITTY_DIR/kitty.conf" snip="$KITTY_DIR/macshell-glass.conf"
+    if [ "$TERM_GLASS" = 1 ]; then
+        mkdir -p "$KITTY_DIR"
+        cat > "$snip" <<'KITTY_GLASS'
+# MacShell terminal glass, written by install.sh. Turn it off with: macshell-install --no-terminal-glass
+# Hyprland draws the glass behind the window, kitty only lets it show through.
+background_opacity 0.8
+background_blur 1
+KITTY_GLASS
+        if ! grep -qF -- "$KGLASS_BEGIN" "$conf" 2>/dev/null; then
+            { [ -s "$conf" ] && echo; printf '%s\ninclude macshell-glass.conf\n%s\n' "$KGLASS_BEGIN" "$KGLASS_END"; } >> "$conf"
+        fi
+        ok "terminal glass for kitty -> $snip (new kitty windows pick it up)"
+    else
+        if [ -f "$conf" ] && grep -qF -- "$KGLASS_BEGIN" "$conf"; then
+            sedi "\|$KGLASS_BEGIN|,\|$KGLASS_END|d" "$conf"
+            sedi -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$conf"   # and the empty line put before it
+            ok "removed the terminal glass from $conf"
+        fi
+        [ -s "$conf" ] || rm -f "$conf"   # it only held our include
+        rm -f "$snip"
+    fi
+    return 0
+}
+
 do_uninstall() {
     step "Uninstalling MacShell"
     if [ -d "$DEST" ]; then
@@ -314,6 +353,7 @@ do_uninstall() {
     fi
     remove_auto_update quiet
     remove_hypr_blocks
+    TERM_GLASS=0 terminal_glass_kitty
     if [ -f "$GREETER_SYS/shell.qml" ]; then
         warn "the login screen is still set up: run  macshell-install --remove-login-screen  first if you want your old login screen back"
     fi
@@ -1865,6 +1905,7 @@ write_state() {
         echo "lock_dest=$LOCK_DEST"
         echo "lock_installed=$([ -n "${LOCK_ROOT:-}" ] && echo yes || echo no)"
         echo "float=$([ "$SKIP_FLOAT" = 1 ] && echo off || echo on)"
+        echo "terminal_glass=$([ "$TERM_GLASS" = 1 ] && echo on || echo off)"
     } > "$STATE_DIR/state.env"
 }
 
@@ -1952,10 +1993,21 @@ MACSHELL_LUA
 hl.window_rule({ name = "macshell-float-all", match = {}, float = true })
 FLOAT_LUA
         fi
+        if [ "$TERM_GLASS" = 1 ]; then
+            cat <<'TERMGLASS_LUA'
+-- Liquid Glass behind see-through windows such as the terminal: Hyprland's acrylic blur (curved refracting rim,
+-- highlight, sharp centre). It replaces the plain blur everywhere blur is on, layers included.
+-- Disable with: macshell-install --no-terminal-glass
+hl.config({ decoration = { blur = { enabled = true, variant = 8,
+    acrylic = { refraction = 24, bulb = 48, clarity = 0.82, aberration = 0.025 } } } })
+TERMGLASS_LUA
+        fi
         printf '%s\n' "$MACLUA_END"
     } >> "$f"
     ok "MacShell autostart and keybinds -> $f"
+    terminal_glass_kitty
 }
+
 
 # a refreshed block is appended after an empty line: drop the empty lines left at the end first, or every run adds one
 trim_blank_tail() {
