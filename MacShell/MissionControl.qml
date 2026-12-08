@@ -697,7 +697,11 @@ Scope {
                             asynchronous: true
                             mipmap: true      // same texture key as the space thumbnail (which minifies it), so both share one decode
                             // modelData.width is known before configure: parent.width starts at 0 and would trigger a second decode
-                            sourceSize.width: Math.max(1, Math.round(mcWin.modelData.width))
+                            // Same size as the Menu Bar / Dock glass wallpaper (0.5 x device pixels, MacBar.qml ts):
+                            // Qt's pixmap cache is process-wide, so this reuses that already decoded pixmap instead
+                            // of decoding the 24 MP JPEG again on every open. Half resolution is plenty for this
+                            // transient, dimmed backdrop (and the 152 px thumbnails), and the texture is 4x smaller.
+                            sourceSize.width: Math.max(1, Math.round(mcWin.modelData.width * 0.5 * (mcWin.modelData.devicePixelRatio || 1)))
                             opacity: 1 - 0.58 * root.progress
                         }
                         Rectangle {
@@ -773,7 +777,11 @@ Scope {
                                                 // reuses its decoded pixmap instead of decoding the large JPEG a second time
                                                 // for this 152x84 thumbnail (perf: that decode was ~38 % of Mission Control's
                                                 // instructions). The item only references the shared pixmap, no extra memory.
-                                                sourceSize.width: Math.max(1, Math.round(mcWin.modelData.width))
+                                                // Same size as the Menu Bar / Dock glass wallpaper (0.5 x device pixels, MacBar.qml ts):
+                            // Qt's pixmap cache is process-wide, so this reuses that already decoded pixmap instead
+                            // of decoding the 24 MP JPEG again on every open. Half resolution is plenty for this
+                            // transient, dimmed backdrop (and the 152 px thumbnails), and the texture is 4x smaller.
+                            sourceSize.width: Math.max(1, Math.round(mcWin.modelData.width * 0.5 * (mcWin.modelData.devicePixelRatio || 1)))
                                                 mipmap: true      // minified 152 px wide from the shared full-res pixmap: needs mip levels
                                                 opacity: 0.65
                                             }
