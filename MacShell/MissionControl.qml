@@ -48,10 +48,18 @@ Scope {
     // frame in flight is another way the shell gets disconnected; the Dock does the same with backdropDraining)
     property bool captureDrain: false
     Timer { id: drainT; interval: 400; onTriggered: root.captureDrain = false }
+    // Warm hold: after the drain the loaded overlay (and with it the decoded wallpaper pixmaps) is kept for a
+    // while, invisible and with its captures quiet, so a quick reopen does not decode the wallpaper again.
+    // Costs no GPU work while held (the surface is unmapped); the decoded pixmaps stay in RAM/PSS.
+    property bool warmHold: false
+    readonly property int warmMs: 120000
+    Timer { id: warmT; interval: root.warmMs; onTriggered: root.warmHold = false }
     // when the drain began: the delegates may only be destroyed a capture grace (SafeCapture graceMs) after it
     property real drainStartT: 0
     function startDrain() {
         captureDrain = true;
+        warmHold = true;
+        warmT.restart();
         drainStartT = Date.now();
         drainT.restart();
         if (capLog) console.log("[mc] drain t=" + drainStartT);     // the E2E times its drain checks on this
@@ -71,8 +79,8 @@ Scope {
         reopenT.restart();
         return true;
     }
-    function endDrain() { drainT.stop(); captureDrain = false; }
-    readonly property bool shown: open || progress > 0 || captureDrain
+    function endDrain() { drainT.stop(); captureDrain = false; warmHold = false; warmT.stop(); }
+    readonly property bool shown: open || progress > 0 || captureDrain || warmHold
     readonly property real target: open && armed ? 1 : 0
     // MACSHELL_CAPLOG=1: "[mc] ..." lines the E2E reads (t = epoch ms)
     readonly property bool capLog: Quickshell.env("MACSHELL_CAPLOG") === "1"
@@ -210,8 +218,26 @@ Scope {
         if (lateCap !== "") lateT.restart();
     }
 
+    // A reopen inside the warm hold: the overlay is still loaded with its cards, captures and the decoded
+    // wallpaper. Fly it back in instead of rebuilding (a rebuild would drop the pixmaps and decode again).
+    // open is set before endDrain so the Loader never sees shown false and unloads in between.
+    function tryWarmReopen() {
+        if (open || !warmHold) return false;
+        open = true;
+        endDrain();
+        if (!armed) { armT.restart(); armCap.restart(); }
+        refreshNow();
+        return true;
+    }
+
     function openMission(screenName) {
         if (openWithDrainGrace(function () { openMission(screenName); })) return;
+        if (mode === "mission" && tryWarmReopen()) {     // quick reopen: keep the loaded overlay, only reset what an open resets
+            showAllSpaces = false; extraSpaces = []; selectedIdx = 0; pickedWs = ({});
+            var monw = resolveMonitor(screenName);
+            targetScreen = monw ? monw.name : String(screenName || "");
+            return;
+        }
         endDrain();
         if (!open && shown && mode === "mission") {     // SUPER+Up mid-close: reverse, keep what is on screen
             if (capLog) console.log("[mc] turn " + progress.toFixed(2) + " t=" + Date.now());     // the E2E checks how far it flew
@@ -234,6 +260,10 @@ Scope {
 
     function openExpose(appIdOrClass, screenName) {
         if (openWithDrainGrace(function () { openExpose(appIdOrClass, screenName); })) return;
+        if (mode === "expose" && tryWarmReopen()) {
+            var keyw = String(appIdOrClass || "").trim().toLowerCase();
+            if (keyw !== "") { exposeAppKey = keyw; exposeAppLabel = wm ? wm.appNameForClass(keyw) : keyw; selectedIdx = 0; return; }
+        }
         endDrain();
         if (wm && wm.desktopRevealed) wm.restoreDesktop();
         startOpen();
@@ -400,7 +430,7 @@ Scope {
 
     Connections {
         target: Hyprland
-        enabled: root.shown     // also while closing: a window that closes or re-tiles mid-flight fades instead of landing on its old place
+        enabled: root.shown && !root.warmHold     // also while closing: a window that closes or re-tiles mid-flight fades instead of landing on its old place
         function onRawEvent(event) {
             var en = event.name;
             if (["openwindow", "closewindow", "movewindow", "movewindowv2", "workspace", "workspacev2", "fullscreen", "changefloatingmode"].indexOf(en) < 0) return;
@@ -429,7 +459,7 @@ Scope {
                 // during the drain the surface is unmapped, not just drawn see-through: an invisible layer surface still
                 // covers its output's input region, so every click in the 400 ms after a close would land on it and go
                 // nowhere. Unmapping hands the clicks back to the desktop at once; the delegates it drains stay loaded.
-                visible: !root.captureDrain
+                visible: !root.captureDrain && !root.warmHold
                 anchors { top: true; bottom: true; left: true; right: true }
                 exclusionMode: ExclusionMode.Ignore
                 color: "transparent"
@@ -665,8 +695,13 @@ Scope {
                             source: mcWin.wpUrl
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
+                            mipmap: true      // same texture key as the space thumbnail (which minifies it), so both share one decode
                             // modelData.width is known before configure: parent.width starts at 0 and would trigger a second decode
-                            sourceSize.width: Math.max(1, Math.round(mcWin.modelData.width))
+                            // Same size as the Menu Bar / Dock glass wallpaper (0.5 x device pixels, MacBar.qml ts):
+                            // Qt's pixmap cache is process-wide, so this reuses that already decoded pixmap instead
+                            // of decoding the 24 MP JPEG again on every open. Half resolution is plenty for this
+                            // transient, dimmed backdrop (and the 152 px thumbnails), and the texture is 4x smaller.
+                            sourceSize.width: Math.max(1, Math.round(mcWin.modelData.width * 0.5 * (mcWin.modelData.devicePixelRatio || 1)))
                             opacity: 1 - 0.58 * root.progress
                         }
                         Rectangle {
@@ -738,7 +773,16 @@ Scope {
                                                 visible: mcWin.wpUrl !== ""
                                                 source: mcWin.wpUrl
                                                 fillMode: Image.PreserveAspectCrop
-                                                sourceSize.width: 304
+                                                // same url + sourceSize (+ mipmap) as the dimmed wallpaper backdrop below, so Qt
+                                                // reuses its decoded pixmap instead of decoding the large JPEG a second time
+                                                // for this 152x84 thumbnail (perf: that decode was ~38 % of Mission Control's
+                                                // instructions). The item only references the shared pixmap, no extra memory.
+                                                // Same size as the Menu Bar / Dock glass wallpaper (0.5 x device pixels, MacBar.qml ts):
+                            // Qt's pixmap cache is process-wide, so this reuses that already decoded pixmap instead
+                            // of decoding the 24 MP JPEG again on every open. Half resolution is plenty for this
+                            // transient, dimmed backdrop (and the 152 px thumbnails), and the texture is 4x smaller.
+                            sourceSize.width: Math.max(1, Math.round(mcWin.modelData.width * 0.5 * (mcWin.modelData.devicePixelRatio || 1)))
+                                                mipmap: true      // minified 152 px wide from the shared full-res pixmap: needs mip levels
                                                 opacity: 0.65
                                             }
 
@@ -954,7 +998,7 @@ Scope {
                                 // Mission Control captures only while it is open, so it does not follow the Dock's "Live window capture" switch
                                 readonly property var tl: {
                                     if (!root.hub) return null;
-                                    if (wCard.closing || root.captureDrain) return null;     // quiet the capture the instant the window closes / the overlay drains
+                                    if (wCard.closing || root.captureDrain || root.warmHold) return null;     // quiet the capture the instant the window closes / the overlay drains
                                     var _t = root.hub.tlTick;
                                     return root.hub.tlFor(modelData.addr);
                                 }
@@ -1038,8 +1082,8 @@ Scope {
                                             Behavior on opacity { enabled: root.progress > 0; NumberAnimation { duration: 150 } }
                                             want: (wCard.late || wCard.closing) ? null : wCard.tl
                                             wantLive: cardHover.hovered && !wCard.isBeingDragged && root.progress === 1 && !wCard.closing && !root.captureDrain
-                                            onHeldChanged: if (held !== null && !wantLive && !wCard.closing && !root.captureDrain) capSnap.restart()
-                                            Timer { id: capSnap; interval: Math.min(300, 35 * wCard.index + 60); onTriggered: if (!wCard.closing && !root.captureDrain) cardCap.snap() }
+                                            onHeldChanged: if (held !== null && !wantLive && !wCard.closing && !root.captureDrain && !root.warmHold) capSnap.restart()
+                                            Timer { id: capSnap; interval: Math.min(300, 35 * wCard.index + 60); onTriggered: if (!wCard.closing && !root.captureDrain && !root.warmHold) cardCap.snap() }
                                         }
                                     }
 
