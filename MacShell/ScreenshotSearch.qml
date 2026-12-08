@@ -30,8 +30,9 @@ Scope {
         refresh();
     }
     onEnabledChanged: {
-        if (enabled) refresh();
+        if (enabled) { watchWanted = true; runIndex(); refresh(); }
         else {
+            watchWanted = false;
             debounce.stop();
             indexer.running = false;
             hits = [];
@@ -42,12 +43,51 @@ Scope {
     }
     onRenameSinceMsChanged: if (renameSinceMs === 0) indexer.running = false
 
+    function runIndex() { if (!indexer.running) indexer.running = true; }
+
+    // The index pass used to be a 20 s timer that spawned a gate process every tick. Instead a
+    // long-lived inotifywait watches the screenshot folders and only a change triggers the pass;
+    // a 5 min safety net covers missed events (standby, tool updates), and the old 20 s timer is
+    // only the fallback while no file watcher is available.
+    property bool watchWanted: false
+    property bool watchFallback: false
+    readonly property bool watchActive: root.enabled && !root.paused && root.watchWanted && !root.watchFallback
+    readonly property string watchScript: [
+        'cfg="${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs"',
+        '[ -r "$cfg" ] && . "$cfg" 2>/dev/null',
+        'd="${XDG_DESKTOP_DIR:-$HOME/Desktop}"',
+        'f="$1"; [ -n "$f" ] || f="$HOME/Pictures/Screenshots"',
+        'case "$f" in "~") f="$HOME";; "~/"*) f="$HOME/${f#\\~/}";; esac',
+        'command -v inotifywait >/dev/null 2>&1 || exit 127',
+        'mkdir -p -- "$d" "$f" 2>/dev/null',
+        'exec inotifywait -m -q -e create -e delete -e moved_to -e moved_from -e attrib -e close_write -- "$d" "$f"'
+    ].join('\n')
+    Process {
+        id: screenshotWatcher
+        running: root.watchActive
+        command: ["sh", "-c", root.watchScript, "sh", root.folder]
+        stdout: SplitParser { onRead: indexDebounce.restart() }
+        onExited: (code, status) => {
+            if (!root.enabled || root.paused) return;
+            if (code === 127) { root.watchFallback = true; return; }   // no inotifywait: keep the timer
+            root.watchWanted = false;
+            watchRetry.restart();
+        }
+    }
+    Timer { id: watchRetry; interval: 5000; onTriggered: root.watchWanted = true }
+    Timer { id: indexDebounce; interval: 800; onTriggered: root.runIndex() }
     Timer {
         interval: 20000
-        running: root.enabled && !root.paused
+        running: root.enabled && !root.paused && !root.watchActive
         repeat: true
         triggeredOnStart: true
-        onTriggered: if (!indexer.running) indexer.running = true
+        onTriggered: root.runIndex()
+    }
+    Timer {
+        interval: 300000
+        running: root.enabled && !root.paused && root.watchActive
+        repeat: true
+        onTriggered: root.runIndex()
     }
     Process {
         id: indexer
