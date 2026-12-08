@@ -5,8 +5,11 @@ Installed with `macshell-install --glass-plugin` (removed with `--no-glass-plugi
 
 ## How it works
 Two window decorations share one texture. The UNDER decoration copies the scene that is already rendered behind the window
-(framebuffer blit, half resolution by default). The OVER decoration draws a refracted ring along the window edge from that
-copy: SDF, squircle bezel, Snell refraction, dispersion, dark tint and the light rim from `MacShell/liquidglass.frag`.
+(framebuffer blit, half resolution by default, mipmapped) and draws it back frosted under the whole window (a 16-tap Gaussian
+disk on the mipmaps, so the cost does not grow with the radius). The translucent terminal shows that frost through its own
+background. The OVER decoration draws the glass edge from the same copy: an edge lens that squeezes the backdrop toward the edge
+(every pixel shows the backdrop at the same spot or further inward, never mirrored), dispersion, dark tint and the light rim
+from `MacShell/liquidglass.frag`, fading in from the inside.
 Pass order is Z order, so other windows and the Dock cover the ring correctly. The ring is drawn in the same frame as the window,
 so it follows moving, resizing and fading windows without lag. Whenever a frame damages anything inside the window, the whole
 window box is redrawn, so the copy never contains stale pixels.
@@ -27,7 +30,8 @@ if hl.plugin and hl.plugin.termglass ~= nil then
         classes    = "^(kitty|dev\\.noctalia\\.luciole)$", -- windows that get the edge (regex on the app id)
         radius     = 18,    -- logical px, keep equal to the window rounding
         ring       = 12,    -- width of the refracting edge
-        thickness  = 14,    -- refraction strength
+        thickness  = 14,    -- how strongly the edge lens squeezes the backdrop toward the edge
+        blur       = 40,    -- frost radius over the whole window in logical px, 0 = no frost, sharp edge lens
         dispersion = 0.025,
         tint       = 0.4,
         rim        = 0.35,
@@ -52,9 +56,14 @@ and put the `hl.plugin.termglass` block above next to your window rules (roundin
 - Unloading the plugin frees no GL objects and may leave `hl.plugin.termglass` set until the next login.
 - Monitor rotation/transform is not handled.
 - Fullscreen windows (covering the whole monitor) get no ring.
-- Not tested: several monitors, fractional scaling, HDR / fp16 framebuffers.
+- Tested on a second monitor with an offset (nested `test/edge-map.sh`); not tested: fractional scaling, HDR / fp16 framebuffers.
 - Optional pacman hook (rebuild right after a Hyprland update instead of at the next login): run
   `macshell-glass-plugin build` from a PostTransaction hook for `hyprland`, `hyprutils`, `aquamarine`, `hyprgraphics`.
+
+## Tests (private nested Hyprland via `hypr-test`, never the live session)
+- `test/edge-map.sh [termglass.so]`: decodes which backdrop pixel the edge shows on all four edges, downscale 1 and 2, on an
+  offset monitor; fails on a mirrored strip or a sample from the wrong place.
+- `test/nested-shots.sh`: screenshots and damage checks.
 
 ## Build by hand
 ```

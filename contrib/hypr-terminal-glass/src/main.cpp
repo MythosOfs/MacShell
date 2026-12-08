@@ -1,8 +1,9 @@
 // MacShell terminal glass: Liquid Glass rim as a Hyprland window decoration, without decoration:blur.
 //
 // Two decorations per matching window share one snapshot texture:
-//  - UNDER: copies the already rendered scene behind the window (blit from the current framebuffer)
-//  - OVER:  draws the refracted rim ring from that copy (SDF, squircle bezel, Snell, dispersion, tint, rim)
+//  - UNDER: copies the already rendered scene behind the window (blit from the current framebuffer), builds its mipmaps and
+//           draws the frosted (blurred) copy into the window box, under the translucent window
+//  - OVER:  draws the rim ring from that copy (SDF, monotonic edge lens, dispersion, tint, light edge)
 // Pass order is Z order, so windows and layer surfaces above the terminal cover the ring correctly.
 // Parameters: hl.config({ plugin = { termglass = { ... } } }), see README.md.
 #include <GLES3/gl32.h>
@@ -30,7 +31,7 @@ namespace {
 
 struct SConfig {
   SP<Config::Values::CStringValue> classes;
-  SP<Config::Values::CFloatValue>  radius, ring, thickness, dispersion, tint, rim, dark;
+  SP<Config::Values::CFloatValue>  radius, ring, thickness, dispersion, tint, rim, dark, blur;
   SP<Config::Values::CIntValue>    downscale;
 } cfg;
 
@@ -55,7 +56,7 @@ void reapGL() {
 }
 
 GLuint g_prog = 0, g_vao = 0;
-struct { GLint src, rect, fb, region, texSize, radius, ring, thick, disp, tint, rim, dark, alpha; } U;
+struct { GLint src, rect, fb, region, texSize, radius, ring, thick, disp, tint, rim, dark, alpha, blur, mode; } U;
 
 const char* VS = R"(#version 300 es
 uniform vec4 uRect; // x,y,w,h in framebuffer px (top-down, GL y == screen y)
@@ -66,19 +67,39 @@ void main() {
   gl_Position = vec4(p / uFB * 2.0 - 1.0, 0.0, 1.0);
 })";
 
-// Port of MacShell/liquidglass.frag's rim logic.
+// Rim colour and light edge from MacShell/liquidglass.frag; the frost blur samples the snapshot's mipmaps like its blurredDisp.
+// uMode 0 = frost over the whole box (drawn under the window), 1 = rim ring (drawn over the window).
 const char* FS = R"(#version 300 es
 precision highp float;
 uniform sampler2D src;
 uniform vec4 uRect;
 uniform vec4 uRegion;   // x,y: snapshot origin in framebuffer px, z: texture px per framebuffer px
 uniform vec2 uTexSize;  // snapshot size in framebuffer px
-uniform float uRadius, uRing, uThick, uDisp, uTint, uRim, uDark, uAlpha;
+uniform float uRadius, uRing, uThick, uDisp, uTint, uRim, uDark, uAlpha, uBlur;
+uniform int uMode;
 out vec4 fragColor;
 
-vec3 backdrop(vec2 fragPx) {
-  vec2 uv = ((fragPx - uRegion.xy) * uRegion.z) / uTexSize;
-  return texture(src, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
+// Taps stay inside the window box: past its edge lies the window's own shadow, which would darken the frost along the edge.
+vec3 tap(vec2 fragPx, float lod) {
+  vec2 p = clamp(fragPx, uRect.xy + 1.0, uRect.xy + uRect.zw - 1.0);
+  return textureLod(src, (p - uRegion.xy) / uTexSize, lod).rgb;
+}
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+// Gaussian-weighted golden-angle disk of radius R (framebuffer px); every tap reads the mip level sized to the gap between
+// taps, so the taps overlap into one smooth surface. R < 0.5: the sharp copy.
+vec3 blurred(vec2 p, float R) {
+  if (R < 0.5) return tap(p, 0.0);
+  const int TAPS = 16;
+  float lod = log2(max(R * 0.443 * uRegion.z, 1.0)) + 0.35;   // 0.443 = sqrt(pi / TAPS): tap spacing / R
+  float rot = ign(gl_FragCoord.xy) * 6.2831853;
+  vec3 acc = vec3(0.0);
+  float ws = 0.0;
+  for (int i = 0; i < TAPS; ++i) {
+    float fi = float(i) + 0.5, r = sqrt(fi / float(TAPS)), a = fi * 2.39996323 + rot, w = exp(-2.2 * r * r);
+    acc += tap(p + vec2(cos(a), sin(a)) * r * R, lod) * w;
+    ws += w;
+  }
+  return acc / ws;
 }
 float roundBox(vec2 q, vec2 hs, float r) {
   vec2 d = abs(q) - (hs - r);
@@ -91,23 +112,28 @@ void main() {
   float r = min(uRadius, min(hs.x, hs.y));
   float sd = roundBox(q, hs, r);
   float cov = clamp(0.5 - sd, 0.0, 1.0);
+  if (cov <= 0.0) discard;
+  if (uMode == 0) {
+    fragColor = vec4(blurred(fp, uBlur), 1.0) * cov * uAlpha;
+    return;
+  }
   float t = max(-sd, 0.0);
-  if (cov <= 0.0 || t > uRing) discard;
+  if (t > uRing) discard;
   vec2 d2 = abs(q) - (hs - r);
   vec2 sg = vec2(q.x >= 0.0 ? 1.0 : -1.0, q.y >= 0.0 ? 1.0 : -1.0);
   vec2 m = max(d2, 0.0);
   vec2 g = (length(m) > 1e-4) ? normalize(m) * sg : ((d2.x > d2.y) ? vec2(sg.x, 0.0) : vec2(0.0, sg.y));
+  // Edge lens: the pixel at depth t shows the backdrop at depth bz * u^p (u = t / bz). That runs from the window edge (0) to the
+  // ring's inner end (bz) and never turns back, so the ring shows exactly the strip behind it, squeezed toward the edge, never
+  // mirrored and never a strip from elsewhere. thickness only sets how strongly it squeezes (p < 1).
   float bz = max(uRing, 1.0);
   float u = clamp(t / bz, 0.0, 1.0);
-  float om = 1.0 - u, om4 = om*om*om*om;
-  float slope = min((om*om*om) / pow(max(1.0 - om4, 1e-3), 0.75), 7.0);
-  vec3 n = normalize(vec3(g * slope, 1.0));
-  vec3 rd = refract(vec3(0.0, 0.0, -1.0), n, 1.0 / 1.5);
-  vec2 disp = rd.xy / max(-rd.z, 0.2) * uThick;
+  float pw = bz / (bz + uThick), om = 1.0 - u;
+  vec2 disp = -g * bz * (pow(u, pw) - u);
   vec3 col;
-  col.r = backdrop(fp + disp * (1.0 + uDisp)).r;
-  col.g = backdrop(fp + disp).g;
-  col.b = backdrop(fp + disp * (1.0 - uDisp)).b;
+  col.r = blurred(fp + disp * (1.0 + uDisp), uBlur).r;
+  col.g = blurred(fp + disp, uBlur).g;
+  col.b = blurred(fp + disp * (1.0 - uDisp), uBlur).b;
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   float lw = smoothstep(0.30, 0.80, l);
   float adapt = mix(0.78, 1.28, mix(1.0 - lw, lw, uDark));
@@ -122,7 +148,7 @@ void main() {
   float kk = (t - 0.7) / 0.55;
   float fE = (lineA * exp(-(kk*kk)) + poolA * exp(-t / mix(3.0, 4.5, wT))) * uRim;
   col = clamp(col * (1.0 + fE) + vec3(fE * 0.10), 0.0, 1.0);
-  float a = cov * (1.0 - smoothstep(uRing * 0.25, uRing, t)) * uAlpha;
+  float a = cov * 0.55 * om * om * uAlpha;   // fades in from the inside, no plateau: the edge reads as thicker glass, not a band
   fragColor = vec4(col * a, a);
 })";
 
@@ -152,7 +178,7 @@ bool ensureProg() {
   glGenVertexArrays(1, &g_vao);
   auto loc = [&](const char* n) { return glGetUniformLocation(p, n); };
   U = {loc("src"), loc("uRect"), loc("uFB"), loc("uRegion"), loc("uTexSize"), loc("uRadius"), loc("uRing"),
-       loc("uThick"), loc("uDisp"), loc("uTint"), loc("uRim"), loc("uDark"), loc("uAlpha")};
+       loc("uThick"), loc("uDisp"), loc("uTint"), loc("uRim"), loc("uDark"), loc("uAlpha"), loc("uBlur"), loc("uMode")};
   return true;
 }
 
@@ -171,9 +197,57 @@ SGeo geoOf(PHLWINDOW w, PHLMONITOR mon, const Render::SWindowRenderPresentation&
   return g;
 }
 
+float blurPx(const SGeo& g) { return cfg.blur->value() * g.scale; }
+
+// Draws the glass quad over the window box into the current framebuffer, clipped to the frame's damage. mode 0 = frost, 1 = ring.
+void drawGlass(Render::CRenderContext& ctx, const SGeo& g, const SShared& sh, int mode, float a) {
+  if (!ensureProg()) return;
+  GLint prog = 0, vao = 0, prevTex = 0, actTex = 0, bsf = 0, bdf = 0, bsfa = 0, bdfa = 0;
+  glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &actTex);
+  glActiveTexture(GL_TEXTURE0);
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+  glGetIntegerv(GL_BLEND_SRC_RGB, &bsf); glGetIntegerv(GL_BLEND_DST_RGB, &bdf);
+  glGetIntegerv(GL_BLEND_SRC_ALPHA, &bsfa); glGetIntegerv(GL_BLEND_DST_ALPHA, &bdfa);
+  const GLboolean blendOn = glIsEnabled(GL_BLEND);
+  glUseProgram(g_prog);
+  glBindVertexArray(g_vao);
+  glBindTexture(GL_TEXTURE_2D, sh.tex);
+  glEnable(GL_BLEND);
+  glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  const float s = g.scale;
+  glUniform1i(U.src, 0);
+  glUniform1i(U.mode, mode);
+  glUniform4f(U.rect, g.box.x, g.box.y, g.box.w, g.box.h);
+  glUniform2f(U.fb, g.fb.x, g.fb.y);
+  glUniform4f(U.region, (float)sh.ox, (float)sh.oy, 1.f / sh.ds, 0.f);
+  glUniform2f(U.texSize, (float)sh.tw * sh.ds, (float)sh.th * sh.ds);
+  glUniform1f(U.radius, cfg.radius->value() * s);
+  glUniform1f(U.ring, cfg.ring->value() * s);
+  glUniform1f(U.thick, cfg.thickness->value() * s);
+  glUniform1f(U.disp, cfg.dispersion->value());
+  glUniform1f(U.tint, cfg.tint->value());
+  glUniform1f(U.rim, cfg.rim->value());
+  glUniform1f(U.dark, cfg.dark->value());
+  glUniform1f(U.blur, blurPx(g));
+  glUniform1f(U.alpha, std::clamp(a, 0.f, 1.f));
+  // the scissor has to be set per damage rectangle, otherwise the previous element's scissor applies
+  for (auto& r : ctx.m_data.damage.getRects()) {
+    Render::GL::g_pHyprOpenGL->scissor(ctx, &r);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  }
+  glBindTexture(GL_TEXTURE_2D, prevTex);
+  glActiveTexture(actTex);
+  glBlendFuncSeparate(bsf, bdf, bsfa, bdfa);
+  if (!blendOn) glDisable(GL_BLEND);
+  glBindVertexArray(vao);
+  glUseProgram(prog);
+}
+
 class CSnapElement : public IPassElement {
  public:
-  PHLWINDOWREF w; PHLMONITORREF mon; SP<SShared> sh; Render::SWindowRenderPresentation pres;
+  PHLWINDOWREF w; PHLMONITORREF mon; SP<SShared> sh; Render::SWindowRenderPresentation pres; float a = 1.f;
   std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override {
     reapGL();
     auto g = geoOf(w.lock(), mon.lock(), pres, ctx);
@@ -194,7 +268,7 @@ class CSnapElement : public IPassElement {
     if (tw != sh->tw || th != sh->th) {
       glBindTexture(GL_TEXTURE_2D, sh->tex);
       glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -211,8 +285,11 @@ class CSnapElement : public IPassElement {
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDraw);
     if (scOn) glEnable(GL_SCISSOR_TEST);
     glScissor(sc[0], sc[1], sc[2], sc[3]);
+    glBindTexture(GL_TEXTURE_2D, sh->tex);
+    glGenerateMipmap(GL_TEXTURE_2D);   // the blur reads coarse levels instead of many taps
     glBindTexture(GL_TEXTURE_2D, prevTex);
     sh->ox = x0; sh->oy = y0; sh->ds = ds; sh->valid = true;
+    if (a > 0.f && blurPx(g) >= 0.5f) drawGlass(ctx, g, *sh, 0, a);   // frost under the translucent window
     return {};
   }
   bool needsLiveBlur(Render::CRenderContext&) override { return false; }
@@ -228,46 +305,8 @@ class CRingElement : public IPassElement {
   PHLWINDOWREF w; PHLMONITORREF mon; SP<SShared> sh; Render::SWindowRenderPresentation pres; float a = 1.f;
   std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override {
     auto g = geoOf(w.lock(), mon.lock(), pres, ctx);
-    if (!g.ok || !sh || !sh->valid || a <= 0.f || !ensureProg()) return {};
-    GLint prog = 0, vao = 0, prevTex = 0, actTex = 0, bsf = 0, bdf = 0, bsfa = 0, bdfa = 0;
-    glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
-    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &actTex);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
-    glGetIntegerv(GL_BLEND_SRC_RGB, &bsf); glGetIntegerv(GL_BLEND_DST_RGB, &bdf);
-    glGetIntegerv(GL_BLEND_SRC_ALPHA, &bsfa); glGetIntegerv(GL_BLEND_DST_ALPHA, &bdfa);
-    const GLboolean blendOn = glIsEnabled(GL_BLEND);
-    glUseProgram(g_prog);
-    glBindVertexArray(g_vao);
-    glBindTexture(GL_TEXTURE_2D, sh->tex);
-    glEnable(GL_BLEND);
-    glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    const float s = g.scale;
-    glUniform1i(U.src, 0);
-    glUniform4f(U.rect, g.box.x, g.box.y, g.box.w, g.box.h);
-    glUniform2f(U.fb, g.fb.x, g.fb.y);
-    glUniform4f(U.region, (float)sh->ox, (float)sh->oy, 1.f / sh->ds, 0.f);
-    glUniform2f(U.texSize, (float)sh->tw * sh->ds, (float)sh->th * sh->ds);
-    glUniform1f(U.radius, cfg.radius->value() * s);
-    glUniform1f(U.ring, cfg.ring->value() * s);
-    glUniform1f(U.thick, cfg.thickness->value() * s);
-    glUniform1f(U.disp, cfg.dispersion->value());
-    glUniform1f(U.tint, cfg.tint->value());
-    glUniform1f(U.rim, cfg.rim->value());
-    glUniform1f(U.dark, cfg.dark->value());
-    glUniform1f(U.alpha, std::clamp(a, 0.f, 1.f));
-    // the scissor has to be set per damage rectangle, otherwise the previous element's scissor applies
-    for (auto& r : ctx.m_data.damage.getRects()) {
-      Render::GL::g_pHyprOpenGL->scissor(ctx, &r);
-      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    }
-    glBindTexture(GL_TEXTURE_2D, prevTex);
-    glActiveTexture(actTex);
-    glBlendFuncSeparate(bsf, bdf, bsfa, bdfa);
-    if (!blendOn) glDisable(GL_BLEND);
-    glBindVertexArray(vao);
-    glUseProgram(prog);
+    if (!g.ok || !sh || !sh->valid || a <= 0.f) return {};
+    drawGlass(ctx, g, *sh, 1, a);
     return {};
   }
   bool needsLiveBlur(Render::CRenderContext&) override { return false; }
@@ -316,7 +355,7 @@ class CGlassDeco : public IHyprWindowDecoration {
     if (m_over) {
       auto e = makeUnique<CRingElement>(); e->w = m_win; e->mon = mon; e->sh = m_sh; e->pres = pres; e->a = a; pass.add(std::move(e));
     } else {
-      auto e = makeUnique<CSnapElement>(); e->w = m_win; e->mon = mon; e->sh = m_sh; e->pres = pres; pass.add(std::move(e));
+      auto e = makeUnique<CSnapElement>(); e->w = m_win; e->mon = mon; e->sh = m_sh; e->pres = pres; e->a = a; pass.add(std::move(e));
     }
   }
   eDecorationType getDecorationType() override { return DECORATION_CUSTOM; }
@@ -373,11 +412,12 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
   HyprlandAPI::addConfigValueV2(handle, cfg.classes);
   cfg.radius     = f("plugin:termglass:radius", "corner radius in logical px (match the window rounding)", 18.F, 0.F, 100.F);
   cfg.ring       = f("plugin:termglass:ring", "width of the refracting edge in logical px", 12.F, 2.F, 80.F);
-  cfg.thickness  = f("plugin:termglass:thickness", "refraction strength in logical px", 14.F, 0.F, 200.F);
+  cfg.thickness  = f("plugin:termglass:thickness", "how strongly the edge lens squeezes the backdrop toward the edge, logical px", 14.F, 0.F, 200.F);
   cfg.dispersion = f("plugin:termglass:dispersion", "colour dispersion at the edge", 0.025F, 0.F, 0.2F);
   cfg.tint       = f("plugin:termglass:tint", "edge tint amount", 0.4F, 0.F, 1.F);
   cfg.rim        = f("plugin:termglass:rim", "brightness of the light edge", 0.35F, 0.F, 2.F);
   cfg.dark       = f("plugin:termglass:dark", "0 = light glass, 1 = dark acrylic tint", 1.F, 0.F, 1.F);
+  cfg.blur       = f("plugin:termglass:blur", "frost blur radius over the whole window in logical px (0 = none, sharp edge lens)", 40.F, 0.F, 200.F);
   cfg.downscale  = makeShared<CIntValue>("plugin:termglass:downscale", "snapshot downscale factor (1 = full resolution, 2 = a quarter of the VRAM)", 2, SIntValueOptions{.min = 1, .max = 4});
   HyprlandAPI::addConfigValueV2(handle, cfg.downscale);
 
