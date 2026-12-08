@@ -90,11 +90,12 @@ chooser_value() { # current FileChooser value of a file, empty if none
 
 # a file we may write: absent or ours; a file of the user's is left alone
 own_file() { [[ ! -e "$1" ]] || grep -qxF "$marker" "$1" || { say "kept your own file $1"; return 1; }; }
-remove_build() { [[ -f "$built_marker" ]] && rm -rf -- "$built"; rmdir "$data/macshell" 2>/dev/null || true; }
+remove_build() { rm -rf -- "$built.old"; [[ -f "$built_marker" ]] && rm -rf -- "$built"; rmdir "$data/macshell" 2>/dev/null || true; }
 
 series_id() { cat -- "$here"/patches/*.patch | sha256sum | cut -d' ' -f1; }
 
 do_build() {
+    [[ "$built" != *" "* ]] || die "the install path contains a space, which Exec= lines cannot hold: $built"
     [[ -x "$built/bin/luciole" && "$(cat "$built_marker" 2>/dev/null)" == "$luciole_commit $(series_id)" ]] && { say "Luciole build is current: $built"; return 0; }
     local t work
     for t in git meson ninja c++ pkg-config; do command -v "$t" >/dev/null || die "$t is missing: the build needs git, meson, ninja, a C++ compiler and pkg-config"; done
@@ -131,7 +132,6 @@ do_install() {
     [[ -f "$here/config.toml" && -f "$here/colors.toml" ]] || die "config.toml/colors.toml are missing next to this script"
     do_build
     local lbin="$built/bin/luciole"
-    [[ "$lbin" != *" "* ]] || die "the install path contains a space, which Exec= lines cannot hold: $lbin"
     "$lbin" config validate "$here/config.toml" >/dev/null || die "config.toml is not valid for the patched build"
     mkdir -p "$state" "$backup"; : >> "$manifest"
 
