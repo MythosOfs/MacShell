@@ -2014,10 +2014,10 @@ FLOAT_LUA
         if [ "$glass" = 1 ]; then
             cat <<'TERMGLASS_LUA'
 -- Liquid Glass behind see-through windows such as the terminal: Hyprland's acrylic blur (curved refracting rim,
--- highlight, sharp centre). It replaces the plain blur everywhere blur is on, layers included.
+-- highlight, lightly frosted centre). It replaces the plain blur everywhere blur is on, layers included.
 -- Disable with: macshell-install --no-terminal-glass
 hl.config({ decoration = { blur = { enabled = true, variant = 8,
-    acrylic = { refraction = 24, bulb = 48, clarity = 0.82, aberration = 0.025 } } } })
+    acrylic = { refraction = 36, bulb = 64, clarity = 0.5, aberration = 0.025 } } } })
 TERMGLASS_LUA
         fi
         printf '%s\n' "$MACLUA_END"
