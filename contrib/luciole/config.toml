@@ -25,6 +25,7 @@ sidebar_width = 200
 show_network = true
 miller_show_parents = true
 calculate_folder_sizes = true
+sidebar_glass = true            # translucent chrome and a Liquid Glass sidebar, no compositor blur; needs the patches
 show_path_in_status_bar = true  # needs the patches in contrib/luciole/patches
 alt_drag_copies = true          # needs the patches
 color_scheme = "dark"

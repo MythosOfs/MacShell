@@ -127,6 +127,12 @@ class TagScripts(unittest.TestCase):
             run("Tag Green"); run("Tag Clear"); self.assertEqual(tags(), "")
 
 
+class ConfigKeys(unittest.TestCase):
+    def test_glass_key_is_set_and_defined_by_the_patches(self):
+        self.assertRegex((TOOL.parent / "config.toml").read_text(), r"(?m)^sidebar_glass = true")
+        self.assertIn('"sidebar_glass"', "".join(p.read_text() for p in (TOOL.parent / "patches").glob("*.patch")))
+
+
 @unittest.skipUnless(os.environ.get("LUCIOLE_SRC"), "set LUCIOLE_SRC to a Luciole checkout with tag v1.0.0")
 class PatchSeries(unittest.TestCase):
     def test_patches_apply_to_v1_0_0(self):

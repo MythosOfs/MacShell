@@ -1,0 +1,235 @@
+From c0891588df031225a85f299a29eab03ca0ecda2c Mon Sep 17 00:00:00 2001
+From: MythosOfs <noreply@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 12:11:34 +0100
+Subject: [PATCH] feat(browser): sidebar_glass makes the window chrome
+ translucent and draws a Liquid Glass sidebar panel
+
+Rounded panel with a light rim that is stronger on top, a soft highlight and a dark hairline, no compositor blur needed. The file area keeps its fill. Off by default.
+---
+ assets/translations/de.json         |  4 +++
+ assets/translations/en.json         |  4 +++
+ src/app/page/sidebar_controller.cpp |  5 ++++
+ src/app/page/sidebar_controller.h   |  3 +++
+ src/app/page/sidebar_drawer.cpp     | 38 +++++++++++++++++++++++++++++
+ src/app/workspace_application.cpp   | 13 +++++++---
+ src/app/workspace_application.h     |  1 +
+ src/config/settings.cpp             |  1 +
+ src/config/settings.h               |  3 +++
+ src/ui/dialogs/settings_dialog.cpp  |  1 +
+ 10 files changed, 69 insertions(+), 4 deletions(-)
+
+diff --git a/assets/translations/de.json b/assets/translations/de.json
+index 52942c2..b48bb57 100644
+--- a/assets/translations/de.json
++++ b/assets/translations/de.json
+@@ -2199,6 +2199,10 @@
+       "hint": "Das Hauptmenü schaltet die Seitenleiste weiterhin um",
+       "label": "Seitenleisten-Schaltfläche"
+     },
++    "sidebar-glass": {
++      "hint": "Durchscheinende Fensterleisten mit einer Liquid-Glass-Seitenleiste. Braucht keinen Compositor-Blur; der Dateibereich bleibt deckend",
++      "label": "Glas-Seitenleiste"
++    },
+     "sidebar-width": {
+       "hint": "Breite der angedockten Seitenleiste",
+       "label": "Seitenleistenbreite"
+diff --git a/assets/translations/en.json b/assets/translations/en.json
+index 4672d40..ad6fda3 100644
+--- a/assets/translations/en.json
++++ b/assets/translations/en.json
+@@ -2199,6 +2199,10 @@
+       "hint": "The main menu still toggles the sidebar",
+       "label": "Sidebar Button"
+     },
++    "sidebar-glass": {
++      "hint": "Translucent window chrome with a Liquid Glass sidebar panel. Needs no compositor blur; the file area stays opaque",
++      "label": "Glass Sidebar"
++    },
+     "sidebar-width": {
+       "hint": "Width of the docked sidebar",
+       "label": "Sidebar Width"
+diff --git a/src/app/page/sidebar_controller.cpp b/src/app/page/sidebar_controller.cpp
+index d13c15c..047c271 100644
+--- a/src/app/page/sidebar_controller.cpp
++++ b/src/app/page/sidebar_controller.cpp
+@@ -558,6 +558,11 @@ void SidebarController::detach() {
+   scrim->addChild(ui::box({.out = &m_scrimFill, .fill = colorSpecFromRole(ColorRole::Scrim)}));
+   m_scrimFill->setHitTestVisible(false);
+   m_sidebarBundle->addChild(std::move(scrim));
++  for (auto* glass : {&m_glassHairline, &m_glass}) {
++    auto box = ui::box({.out = glass, .visible = false, .participatesInLayout = false});
++    (*glass)->setHitTestVisible(false);
++    m_sidebarBundle->addChild(std::move(box));
++  }
+   panel->setZIndex(1);
+   m_sidebarBundle->addChild(std::move(panel));
+   m_sidebarBundle->setAnimationManager(&m_animations);
+diff --git a/src/app/page/sidebar_controller.h b/src/app/page/sidebar_controller.h
+index ace44f0..86e02cb 100644
+--- a/src/app/page/sidebar_controller.h
++++ b/src/app/page/sidebar_controller.h
+@@ -112,6 +112,7 @@ public:
+   // BrowserPage::prepareSidebar() also calls it, before the window arranges the sidebar.
+   bool invalidate();
+   void layout();
++  void arrangeGlass(Renderer& renderer, float width, float height, bool show);
+   void layoutResizeLine(Renderer& renderer);
+   // Restores the focus `invalidate()` kept, then a pending place focus unless `covered`.
+   void restoreFocus(bool covered);
+@@ -147,6 +148,8 @@ private:
+   float m_scrimOpacity = 0;
+   bool m_focusDrawer = false;
+   Flex* m_sidebarPanel = nullptr;
++  Box* m_glassHairline = nullptr; // Liquid Glass look of the sidebar panel (sidebar_glass), drawn behind the places list
++  Box* m_glass = nullptr;
+   InputArea* m_drawerScrim = nullptr;
+   Box* m_scrimFill = nullptr;
+   Button* m_toggle = nullptr;
+diff --git a/src/app/page/sidebar_drawer.cpp b/src/app/page/sidebar_drawer.cpp
+index 1f286c6..febf6c2 100644
+--- a/src/app/page/sidebar_drawer.cpp
++++ b/src/app/page/sidebar_drawer.cpp
+@@ -113,6 +113,43 @@ bool SidebarController::drawerContains(float x, float y) const {
+       && m_sidebarBundle->containsScenePoint(x, y);
+ }
+ 
++// Liquid Glass without a compositor blur, with the same values as the MacShell terminal glass: the translucent window
++// chrome behind (see WorkspaceApplication) is the glass, this panel adds the Dock's corner radius, a light rim that is
++// stronger on top, a soft highlight fading out downwards, and a dark hairline outside.
++void SidebarController::arrangeGlass(Renderer& renderer, float width, float height, bool show) {
++  m_glass->setVisible(show);
++  m_glassHairline->setVisible(show);
++  if (!show) {
++    return;
++  }
++  constexpr float kInsetX = 8.0F;
++  constexpr float kInsetY = 6.0F;
++  constexpr float kRadius = 18.0F;
++  const bool light = isResolvedLightTheme();
++  const LayoutRect rect{kInsetX, kInsetY, std::max(0.0F, width - 1.5F * kInsetX), std::max(0.0F, height - 2.0F * kInsetY)};
++  const auto white = [](float a) { return rgba(1.0F, 1.0F, 1.0F, a); };
++  RoundedRectStyle style;
++  style.radius = Radii{kRadius};
++  style.fillMode = FillMode::LinearGradient;
++  style.gradientDirection = GradientDirection::Vertical;
++  const auto tint = [light](float a) { return light ? rgba(1.0F, 1.0F, 1.0F, a) : rgba(0.09F, 0.10F, 0.11F, a); };
++  style.gradientStops = {
++      GradientStop{0.0F, white(light ? 0.40F : 0.10F)}, GradientStop{0.30F, tint(light ? 0.10F : 0.20F)},
++      GradientStop{1.0F, tint(light ? 0.06F : 0.20F)}, GradientStop{1.0F, tint(light ? 0.06F : 0.20F)}};
++  style.fill = style.gradientStops[0].color;
++  style.border = white(light ? 0.55F : 0.10F);
++  style.borderWidth = 1.0F;
++  m_glass->setStyle(style);
++  m_glass->arrange(renderer, rect);
++  RoundedRectStyle hairline;
++  hairline.radius = Radii{kRadius + 1.0F};
++  hairline.border = rgba(0.0F, 0.0F, 0.0F, light ? 0.12F : 0.20F);
++  hairline.borderWidth = 1.0F;
++  hairline.fillMode = FillMode::None;
++  m_glassHairline->setStyle(hairline);
++  m_glassHairline->arrange(renderer, {rect.x - 1.0F, rect.y - 1.0F, rect.width + 2.0F, rect.height + 2.0F});
++}
++
+ void SidebarController::arrange(Renderer& renderer, float top, float height) {
+   layout();
+   const bool compact = m_state.compact();
+@@ -135,6 +172,7 @@ void SidebarController::arrange(Renderer& renderer, float top, float height) {
+   } else {
+     m_sidebarPanel->clearFill();
+   }
++  arrangeGlass(renderer, controls, height, !compact && show && m_page.settings().sidebarGlass);
+   m_sidebarPanel->arrange(renderer, {0, 0, std::max(0.0F, controls), height});
+   m_sidebarPanel->setTranslate(-(1.0F - m_reveal) * controls, 0);
+ }
+diff --git a/src/app/workspace_application.cpp b/src/app/workspace_application.cpp
+index 99b775e..038af61 100644
+--- a/src/app/workspace_application.cpp
++++ b/src/app/workspace_application.cpp
+@@ -2193,11 +2193,16 @@ void WorkspaceApplication::prepare(Host& host) {
+     backdrop->setZIndex(100);
+     host.root->addChild(std::move(backdrop));
+   }
+-  if (host.backgroundOpacity != m_defaults.backgroundOpacity) {
++  if (host.backgroundOpacity != m_defaults.backgroundOpacity || host.backgroundGlass != m_defaults.sidebarGlass) {
+     host.backgroundOpacity = m_defaults.backgroundOpacity;
+-    host.background->setFill(
+-        colorSpecFromRole(ColorRole::SurfaceContainerLow, static_cast<float>(host.backgroundOpacity))
+-    );
++    host.backgroundGlass = m_defaults.sidebarGlass;
++    // sidebar_glass: the window chrome (tabs, toolbar, sidebar, status bar) lets the wallpaper through at the
++    // MacShell terminal glass opacity; the file area keeps its own fill.
++    constexpr float kGlassChromeOpacity = 0.7F;
++    const auto chrome = static_cast<float>(host.backgroundOpacity);
++    host.background->setFill(colorSpecFromRole(
++        ColorRole::SurfaceContainerLow, host.backgroundGlass ? std::min(chrome, kGlassChromeOpacity) : chrome
++    ));
+   }
+   if (host.pendingFooter) {
+     host.root->addChild(std::move(host.pendingFooter));
+diff --git a/src/app/workspace_application.h b/src/app/workspace_application.h
+index 4a5b826..912e02b 100644
+--- a/src/app/workspace_application.h
++++ b/src/app/workspace_application.h
+@@ -30,6 +30,7 @@ class WorkspaceApplication {
+     // The root paints the one window background behind every area, so no seam or corner shows through.
+     Flex* background = nullptr;
+     double backgroundOpacity = -1.0;
++    bool backgroundGlass = false;
+     std::unique_ptr<Node> toolbar;
+     Node* toolbarNode = nullptr;
+     Flex* strip = nullptr;
+diff --git a/src/config/settings.cpp b/src/config/settings.cpp
+index 75554d7..4cd0ea7 100644
+--- a/src/config/settings.cpp
++++ b/src/config/settings.cpp
+@@ -369,6 +369,7 @@ namespace {
+           [](S& s) -> auto& { return s.confirmPermanentDeletion; }
+       ),
+       describe(P::ConfirmDriveRemoval, "confirm_drive_removal", [](S& s) -> auto& { return s.confirmDriveRemoval; }),
++      describe(P::SidebarGlass, "sidebar_glass", [](S& s) -> auto& { return s.sidebarGlass; }),
+       describe(P::ShowPathInStatusBar, "show_path_in_status_bar", [](S& s) -> auto& { return s.showPathInStatusBar; }),
+       describe(P::AltDragCopies, "alt_drag_copies", [](S& s) -> auto& { return s.altDragCopies; }),
+       describe(
+diff --git a/src/config/settings.h b/src/config/settings.h
+index 6fe5324..4803797 100644
+--- a/src/config/settings.h
++++ b/src/config/settings.h
+@@ -39,6 +39,7 @@ namespace luciole {
+     bool alwaysShowTabBar = true;
+     bool centerTabs = false;
+     bool alwaysShowStatusBar = false;
++    bool sidebarGlass = false; // Translucent window chrome with a glass sidebar panel (no compositor blur needed).
+     bool showPathInStatusBar = false; // Prefix the status bar with the folder path, like the Finder path bar.
+     bool compactMenus = true;
+     bool contextMenuIcons = true;
+@@ -115,6 +116,7 @@ namespace luciole {
+     BrowseArchives,
+     ConfirmPermanentDeletion,
+     ConfirmDriveRemoval,
++    SidebarGlass,
+     ShowPathInStatusBar,
+     AltDragCopies,
+     ShowPermanentDeletion,
+@@ -242,6 +244,7 @@ namespace luciole {
+     static constexpr PreferenceKey<bool> ConfirmPermanentDeletion{Id::ConfirmPermanentDeletion};
+     static constexpr PreferenceKey<bool> ConfirmDriveRemoval{Id::ConfirmDriveRemoval};
+     static constexpr PreferenceKey<bool> AltDragCopies{Id::AltDragCopies};
++    static constexpr PreferenceKey<bool> SidebarGlass{Id::SidebarGlass};
+     static constexpr PreferenceKey<bool> ShowPathInStatusBar{Id::ShowPathInStatusBar};
+     static constexpr PreferenceKey<bool> ShowPermanentDeletion{Id::ShowPermanentDeletion};
+     static constexpr PreferenceKey<bool> SwitchToNewTab{Id::SwitchToNewTab};
+diff --git a/src/ui/dialogs/settings_dialog.cpp b/src/ui/dialogs/settings_dialog.cpp
+index 98a1488..bb9f0c7 100644
+--- a/src/ui/dialogs/settings_dialog.cpp
++++ b/src/ui/dialogs/settings_dialog.cpp
+@@ -304,6 +304,7 @@ void SettingsDialog::addAppearancePage(bool compositorSupportsSSD) {
+        {i18n::tr("settings.color-scheme.light"), luciole::ColorScheme::Light}},
+       i18n::tr("settings.color-scheme.hint")
+   );
++  addBool(P::SidebarGlass, i18n::tr("settings.sidebar-glass.label"), i18n::tr("settings.sidebar-glass.hint"));
+   addFraction(P::BackgroundOpacity, i18n::tr("settings.opacity.label"), 1.0, 0.01, i18n::tr("settings.opacity.hint"));
+   addFraction(
+       P::CornerRadiusScale, i18n::tr("settings.corner-radius.label"), 2.0, 0.05,
+-- 
+2.56.1
+

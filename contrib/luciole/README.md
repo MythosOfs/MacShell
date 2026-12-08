@@ -25,6 +25,6 @@ Cmd is Ctrl here: Luciole rejects Super chords because the compositor owns them.
 Ctrl+Up goes up, Ctrl+Backspace trashes, Ctrl+I shows info, Ctrl+Shift+G goes to a folder, Space or Ctrl+Y is Quick Look.
 Nothing restarts the portal or the Dock: log out and in afterwards.
 
-The config uses keys only the patched build knows (`alt_drag_copies`, `show_path_in_status_bar`, `go_*`, `view_gallery`). The installer checks it against the build first and writes nothing if the check fails, for example with the stock package.
+The config uses keys only the patched build knows (`alt_drag_copies`, `show_path_in_status_bar`, `sidebar_glass`, `go_*`, `view_gallery`). The installer checks it against the build first and writes nothing if the check fails, for example with the stock package.
 
 Luciole is MIT licensed, copyright the Noctalia project. The patches keep its license and are not sent upstream.
