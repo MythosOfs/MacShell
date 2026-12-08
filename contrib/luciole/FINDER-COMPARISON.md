@@ -14,7 +14,7 @@ Reference: Apple's public Finder documentation and behaviour; no Apple images ar
 | Duplicate (Cmd+D) | Script with `luciole-shortcut: Ctrl+D` | `runs/p4`, `tests` | match |
 | Option+drag copies | `alt_drag_copies`, synthetic drag test | `runs/g3`, `runs/g3off` | match |
 | Colour tags | Dot after the name (grid: on the icon), `tag:red` search, `Tag *` scripts toggle them; no sidebar tag list, no tag column, one dot per file | 10, 11, `file-tags` test | partial |
-| Sidebar translucency (Liquid Glass) | `sidebar_glass`: 70 % translucent chrome, glass panel with rim and highlight, no blur, no refraction; file area opaque | `gl-glass` shots | partial |
+| Sidebar translucency (Liquid Glass) | `sidebar_glass`: chrome at 70 % opacity, glass panel with rim and highlight, no blur, no refraction; file area opaque | `gl-glass` shots | partial |
 | Inactive window greys the selection | no | n/a | gap |
 | iCloud, AirDrop, Share menu | no | n/a | gap, out of scope |
 | Dock folder opens in Finder; Show in Folder | `open-folder.sh` and FileManager1 open Luciole | 08, 09 | match |

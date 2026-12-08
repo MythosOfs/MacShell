@@ -1,4 +1,4 @@
-From c0891588df031225a85f299a29eab03ca0ecda2c Mon Sep 17 00:00:00 2001
+From 71e31a6236d8eb33528c243b87bd382f70071dd9 Mon Sep 17 00:00:00 2001
 From: MythosOfs <noreply@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 12:11:34 +0100
 Subject: [PATCH] feat(browser): sidebar_glass makes the window chrome
@@ -10,16 +10,16 @@ Rounded panel with a light rim that is stronger on top, a soft highlight and a d
  assets/translations/en.json         |  4 +++
  src/app/page/sidebar_controller.cpp |  5 ++++
  src/app/page/sidebar_controller.h   |  3 +++
- src/app/page/sidebar_drawer.cpp     | 38 +++++++++++++++++++++++++++++
+ src/app/page/sidebar_drawer.cpp     | 40 +++++++++++++++++++++++++++++
  src/app/workspace_application.cpp   | 13 +++++++---
  src/app/workspace_application.h     |  1 +
  src/config/settings.cpp             |  1 +
  src/config/settings.h               |  3 +++
  src/ui/dialogs/settings_dialog.cpp  |  1 +
- 10 files changed, 69 insertions(+), 4 deletions(-)
+ 10 files changed, 71 insertions(+), 4 deletions(-)
 
 diff --git a/assets/translations/de.json b/assets/translations/de.json
-index 52942c2..b48bb57 100644
+index 52942c2..81d22e8 100644
 --- a/assets/translations/de.json
 +++ b/assets/translations/de.json
 @@ -2199,6 +2199,10 @@
@@ -27,14 +27,14 @@ index 52942c2..b48bb57 100644
        "label": "Seitenleisten-Schaltfläche"
      },
 +    "sidebar-glass": {
-+      "hint": "Durchscheinende Fensterleisten mit einer Liquid-Glass-Seitenleiste. Braucht keinen Compositor-Blur; der Dateibereich bleibt deckend",
++      "hint": "Durchscheinende Fensterleisten mit einer Liquid-Glass-Seitenleiste. Braucht keinen Compositor-Blur; der Dateibereich behält seine eigene Füllung",
 +      "label": "Glas-Seitenleiste"
 +    },
      "sidebar-width": {
        "hint": "Breite der angedockten Seitenleiste",
        "label": "Seitenleistenbreite"
 diff --git a/assets/translations/en.json b/assets/translations/en.json
-index 4672d40..ad6fda3 100644
+index 4672d40..5c20555 100644
 --- a/assets/translations/en.json
 +++ b/assets/translations/en.json
 @@ -2199,6 +2199,10 @@
@@ -42,7 +42,7 @@ index 4672d40..ad6fda3 100644
        "label": "Sidebar Button"
      },
 +    "sidebar-glass": {
-+      "hint": "Translucent window chrome with a Liquid Glass sidebar panel. Needs no compositor blur; the file area stays opaque",
++      "hint": "Translucent window chrome with a Liquid Glass sidebar panel. Needs no compositor blur; the file area keeps its own fill",
 +      "label": "Glass Sidebar"
 +    },
      "sidebar-width": {
@@ -86,23 +86,23 @@ index ace44f0..86e02cb 100644
    Box* m_scrimFill = nullptr;
    Button* m_toggle = nullptr;
 diff --git a/src/app/page/sidebar_drawer.cpp b/src/app/page/sidebar_drawer.cpp
-index 1f286c6..febf6c2 100644
+index 1f286c6..cf398e2 100644
 --- a/src/app/page/sidebar_drawer.cpp
 +++ b/src/app/page/sidebar_drawer.cpp
 @@ -113,6 +113,43 @@ bool SidebarController::drawerContains(float x, float y) const {
        && m_sidebarBundle->containsScenePoint(x, y);
  }
  
-+// Liquid Glass without a compositor blur, with the same values as the MacShell terminal glass: the translucent window
-+// chrome behind (see WorkspaceApplication) is the glass, this panel adds the Dock's corner radius, a light rim that is
-+// stronger on top, a soft highlight fading out downwards, and a dark hairline outside.
++// Liquid Glass without a compositor blur. Opacity (0.7, see WorkspaceApplication), corner radius (18) and the dark
++// hairline match the MacShell terminal glass; the light rim, the highlight fading out downwards and the dark inner tint
++// are this panel's own.
 +void SidebarController::arrangeGlass(Renderer& renderer, float width, float height, bool show) {
 +  m_glass->setVisible(show);
 +  m_glassHairline->setVisible(show);
 +  if (!show) {
 +    return;
 +  }
-+  constexpr float kInsetX = 8.0F;
++  constexpr float kInsetX = 3.0F;
 +  constexpr float kInsetY = 6.0F;
 +  constexpr float kRadius = 18.0F;
 +  const bool light = isResolvedLightTheme();
@@ -133,14 +133,18 @@ index 1f286c6..febf6c2 100644
  void SidebarController::arrange(Renderer& renderer, float top, float height) {
    layout();
    const bool compact = m_state.compact();
-@@ -135,6 +172,7 @@ void SidebarController::arrange(Renderer& renderer, float top, float height) {
+@@ -135,8 +172,11 @@ void SidebarController::arrange(Renderer& renderer, float top, float height) {
    } else {
      m_sidebarPanel->clearFill();
    }
 +  arrangeGlass(renderer, controls, height, !compact && show && m_page.settings().sidebarGlass);
    m_sidebarPanel->arrange(renderer, {0, 0, std::max(0.0F, controls), height});
    m_sidebarPanel->setTranslate(-(1.0F - m_reveal) * controls, 0);
++  m_glass->setTranslate(-(1.0F - m_reveal) * controls, 0);
++  m_glassHairline->setTranslate(-(1.0F - m_reveal) * controls, 0);
  }
+ 
+ void SidebarController::focusDrawer() {
 diff --git a/src/app/workspace_application.cpp b/src/app/workspace_application.cpp
 index 99b775e..038af61 100644
 --- a/src/app/workspace_application.cpp
