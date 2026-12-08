@@ -6535,11 +6535,18 @@ Scope {
 
             WlrLayershell.namespace: "macbar"
             WlrLayershell.layer: WlrLayer.Top
-            // an open menu or popover takes the keyboard like on macOS (Esc closes, arrows walk the menus); Spotlight has its own window
-            WlrLayershell.keyboardFocus: (ui.pop !== "" && ui.pop !== "spot")
+            // Exclusive only while text is typed into the bar (Wi-Fi password, Help search, notification reply) and for the moment
+            // an opened menu or popover grabs the keyboard (ui.kbGrab). After that it is OnDemand: it keeps the keyboard (Esc,
+            // arrows), and a click into any app, below this surface or on another monitor, takes the keyboard back.
+            // Exclusive for every popover locked typing out of all apps until Esc (Review 276-P1).
+            WlrLayershell.keyboardFocus: (((ui.pop === "wifi" || (ui.pop === "cc" && ui.ccPage === "wifi")) && ui.wifiPrompt !== "")
+                                          || ui.pop === "help"
+                                          || (root.notifReplyNid >= 0 && root.notifReplyScreen === perScreen.modelData.name && ui.pop === "notif")
+                                          || (ui.kbGrab && ui.pop !== ""))
                                          ? WlrKeyboardFocus.Exclusive
-                                         : ((root.notifReplyNid >= 0 && root.notifReplyScreen === perScreen.modelData.name && ui.toastScreen && ui.toastsShown && !root.notifOpen)
-                                            ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None)
+                                         : ((ui.pop !== "" && ui.pop !== "spot")
+                                            || (root.notifReplyNid >= 0 && root.notifReplyScreen === perScreen.modelData.name && ui.toastScreen && ui.toastsShown && !root.notifOpen))
+                                            ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
             mask: Region { item: maskItem; Region { item: toastMask } }
 
@@ -6557,6 +6564,12 @@ Scope {
                 property var menuModel: []
                 property var menuSubStack: []
                 property int menuKbIdx: -1          // highlighted row of the open menu (arrow keys and hover share it)
+                // an opened menu or popover takes the keyboard with a short Exclusive grab, then stays OnDemand (see keyboardFocus).
+                // Without the grab Ctrl+F2 (no click) and the Control Center opened by click get no keys; a grab started at once
+                // instead of after the opening click kept Esc away from the Control Center (nested focus check, Review 276-P1)
+                property bool kbGrab: false
+                Timer { id: kbGrabStartT; interval: 120; onTriggered: if (ui.pop !== "" && ui.pop !== "spot") { ui.kbGrab = true; kbGrabT.restart(); } }
+                Timer { id: kbGrabT; interval: 150; onTriggered: ui.kbGrab = false }
                 onMenuModelChanged: menuKbIdx = -1
                 onMenuSubStackChanged: menuKbIdx = -1
                 property string helpQuery: ""
@@ -6746,7 +6759,7 @@ Scope {
                     menuSubStack = [];
                     if (pop !== "help") helpQuery = "";
                     else helpFocusT.restart();
-                    if (pop !== "" && pop !== "spot" && pop !== "help") forceActiveFocus();
+                    if (pop !== "" && pop !== "spot" && pop !== "help") { forceActiveFocus(); kbGrabStartT.restart(); }
                     if (pop !== "cc") ccEdit = false;
                     if (pop !== "cc") ccPage = "";
                     root.notifOpen = (pop === "notif");
