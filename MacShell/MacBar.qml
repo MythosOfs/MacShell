@@ -12785,6 +12785,9 @@ Scope {
                                     source: np.pl && np.pl.trackArtUrl ? np.pl.trackArtUrl : ""
                                     fillMode: Image.PreserveAspectCrop
                                     asynchronous: true
+                                    // shown at most ~112 px (wide 4x2 tile): decode about 2x that, never the full-size cover
+                                    sourceSize.width: 256
+                                    sourceSize.height: 256
                                     smooth: true
                                     layer.enabled: true
                                     layer.smooth: true
