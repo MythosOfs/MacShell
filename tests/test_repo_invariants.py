@@ -2102,7 +2102,7 @@ def verify_greeter_launch_allowlist(cmd: list[str], expected_exec: str) -> str |
 def build_qml_stubs(stubs_dir: Path, fake_home: Path) -> None:
     qs = stubs_dir / "Quickshell"
     for rel in (
-        "", "Wayland", "Hyprland", "Io", "Widgets",
+        "", "Wayland", "Hyprland", "Io", "Widgets", "Networking", "Bluetooth",
         "Services/Mpris", "Services/Notifications", "Services/Pipewire",
         "Services/SystemTray", "Services/UPower", "Services/Pam", "Services/Greetd",
     ):
@@ -2241,6 +2241,14 @@ def build_qml_stubs(stubs_dir: Path, fake_home: Path) -> None:
 
     (qs / "Services" / "Greetd" / "qmldir").write_text("module Quickshell.Services.Greetd\nsingleton Greetd 1.0 Greetd.qml\n")
     (qs / "Services" / "Greetd" / "Greetd.qml").write_text("pragma Singleton\nimport QtQuick\nQtObject { function launch(c, e, u) {} }\n")
+
+    (qs / "Networking" / "qmldir").write_text("module Quickshell.Networking\nsingleton Networking 1.0 Networking.qml\nsingleton DeviceType 1.0 DeviceType.qml\nsingleton NetworkBackendType 1.0 NetworkBackendType.qml\n")
+    (qs / "Networking" / "Networking.qml").write_text("pragma Singleton\nimport QtQuick\nQtObject { property bool wifiEnabled: false; property bool wifiHardwareEnabled: false; property bool connectivityCheckEnabled: false; property int backend: 0; property QtObject devices: QtObject { property var values: [] } }\n")
+    (qs / "Networking" / "DeviceType.qml").write_text("pragma Singleton\nimport QtQuick\nQtObject { enum Values { None, Wifi, Wired } }\n")
+    (qs / "Networking" / "NetworkBackendType.qml").write_text("pragma Singleton\nimport QtQuick\nQtObject { enum Values { None, NetworkManager } }\n")
+
+    (qs / "Bluetooth" / "qmldir").write_text("module Quickshell.Bluetooth\nsingleton Bluetooth 1.0 Bluetooth.qml\n")
+    (qs / "Bluetooth" / "Bluetooth.qml").write_text("pragma Singleton\nimport QtQuick\nQtObject { property var defaultAdapter: null; property QtObject adapters: QtObject { property var values: [] }; property QtObject devices: QtObject { property var values: [] } }\n")
 
 
 def _qt6_private_include_flags() -> list[str]:

@@ -71,12 +71,15 @@ import QtQuick.Effects
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
+import Quickshell.Networking
+import Quickshell.Bluetooth
 import Quickshell.Wayland
 import Quickshell.Services.SystemTray
 import Quickshell.Services.UPower
 import Quickshell.Services.Pipewire
 import Quickshell.Services.Mpris
 import Quickshell.Services.Notifications
+import "BluetoothModel.js" as BluetoothModel
 import "EmojiData.js" as EmojiData
 import "I18n.js" as I18n
 import "Fonts.js" as Fonts
@@ -3247,36 +3250,34 @@ Scope {
         }
     }
 
-    // wifi
-    property bool wifiOn: true
-    property string wifiSsid: ""
-    property int wifiSignal: 0
-    property string wifiIp: ""
-    property bool ethernetUp: false             // a wired connection is up (shown with Apple's <···> symbol when Wi-Fi isn't in use)
+    // wifi status comes from Quickshell's NetworkManager binding (D-Bus signals), so the bar updates on
+    // changes instead of polling nmcli every 20 s. The popover's network list is still read on demand.
+    readonly property var wifiDevice: {
+        var ds = Networking.devices.values || [];
+        for (var i = 0; i < ds.length; i++) if (ds[i].type === DeviceType.Wifi) return ds[i];
+        return null;
+    }
+    readonly property var wifiNetwork: {
+        if (!wifiDevice) return null;
+        var ns = wifiDevice.networks.values || [];
+        for (var i = 0; i < ns.length; i++) if (ns[i].connected) return ns[i];
+        return null;
+    }
+    property bool wifiOn: Networking.wifiEnabled
+    property string wifiSsid: wifiNetwork ? String(wifiNetwork.name || "") : ""
+    property int wifiSignal: wifiNetwork && wifiNetwork.signalStrength !== undefined ? Math.round(wifiNetwork.signalStrength) : 0
+    property string wifiIp: wifiDevice ? String(wifiDevice.address || "") : ""
+    property bool ethernetUp: {                // a wired connection is up (shown with Apple's <···> symbol when Wi-Fi isn't in use)
+        var ds = Networking.devices.values || [];
+        for (var i = 0; i < ds.length; i++) if (ds[i].type === DeviceType.Wired && ds[i].connected) return true;
+        return false;
+    }
     readonly property bool showEthernet: ethernetUp && wifiSsid === ""
     readonly property int wifiLevel: !wifiOn ? 0 : (wifiSsid === "" ? 0 : (wifiSignal > 66 ? 3 : (wifiSignal > 33 ? 2 : 1)))
-    function refreshWifi() { if (!wifiProc.running) wifiProc.running = true; }
-    Process {
-        id: wifiProc
-        // Read the device type, state and IPv4 address in the same nmcli call.
-        command: ["sh", "-c", "export LC_ALL=C; exec 2>/dev/null; nmcli radio wifi; "
-            + "nmcli -t -f GENERAL.TYPE,GENERAL.STATE,IP4.ADDRESS device show; echo NETWORKS; "
-            + "nmcli -t -f IN-USE,SSID,SIGNAL dev wifi"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var status = MenuBar.parseWifiStatus(text);
-                root.wifiOn = status.wifiOn;
-                root.ethernetUp = status.ethernetUp;
-                root.wifiSsid = status.wifiSsid;
-                root.wifiSignal = status.wifiSignal;
-                root.wifiIp = status.wifiIp;
-            }
-        }
-    }
     function toggleWifi() {
-        root.wifiOn = !root.wifiOn;
-        Quickshell.execDetached(["nmcli", "radio", "wifi", root.wifiOn ? "on" : "off"]);
-        settleTimer.restart();
+        var want = !root.wifiOn;
+        if (Networking.backend !== NetworkBackendType.None) Networking.wifiEnabled = want;
+        else Quickshell.execDetached(["nmcli", "radio", "wifi", want ? "on" : "off"]);
     }
 
     // wifi network list (feeds the Wi-Fi popover)
@@ -3364,7 +3365,7 @@ Scope {
         sh("nmcli -t -f DEVICE,TYPE dev | grep ':wifi$' | cut -d: -f1 | head -n1 | xargs -r nmcli dev disconnect");
         wifiAfter.restart();
     }
-    Timer { id: wifiAfter; interval: 1200; onTriggered: { root.scanWifi(); root.refreshWifi(); root.refreshConnections(); } }
+    Timer { id: wifiAfter; interval: 1200; onTriggered: { root.scanWifi(); root.refreshConnections(); } }
     function refreshConnections() { if (!connProc.running) connProc.running = true; }
     Process {
         id: connProc
@@ -3394,13 +3395,12 @@ Scope {
     Timer { id: connectionRefresh; interval: 1200; onTriggered: root.refreshConnections() }
 
     // ═════════════ BLUETOOTH ═════════════
-    property bool btOn: false
-    property int btConnected: 0
-    property string btConnectedName: ""
+    // Bluetooth status comes from Quickshell's BlueZ binding (D-Bus signals), no busctl poll.
+    property bool btOn: Bluetooth.defaultAdapter ? Bluetooth.defaultAdapter.enabled : false
+    readonly property int btConnected: BluetoothModel.connectedCount(Bluetooth.devices.values || [])
+    readonly property string btConnectedName: BluetoothModel.connectedName(Bluetooth.devices.values || [])
     property bool btScanning: false
-    property var btDevices: []             // [ { mac, name, icon, connected, paired } ]
-    property string btBusy: ""             // mac of device currently connecting/disconnecting
-    property string btError: ""
+    readonly property var btDevices: BluetoothModel.entries(Bluetooth.devices.values || [], root.btIconFor)
 
     function btIconFor(name) {
         var n = (name || "").toLowerCase();
@@ -3413,41 +3413,6 @@ Scope {
         return "bluetooth";
     }
 
-    function refreshBt() { if (!btProc.running) btProc.running = true; }
-    // One D-Bus call returns the adapter and every known device. "bluetoothctl" needs one start per device, and
-    // bluetoothd writes two journal lines for each start (it registers an advertisement monitor).
-    Process {
-        id: btProc
-        command: ["busctl", "--system", "--auto-start=no", "--timeout=4", "--json=short", "call",
-                  "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var objs = {}, on = false, devList = [], connCount = 0, firstConnName = "", path;
-                try { objs = JSON.parse(text).data[0] || {}; } catch (e) {}   // no output while bluetoothd is stopped
-                function prop(iface, key) { return iface && iface[key] ? iface[key].data : undefined; }
-                for (path in objs) {
-                    if (prop(objs[path]["org.bluez.Adapter1"], "Powered")) on = true;
-                    var dev = objs[path]["org.bluez.Device1"], mac = prop(dev, "Address");
-                    if (!mac) continue;
-                    var isPair = !!(prop(dev, "Paired") || prop(dev, "Bonded")), isConn = !!prop(dev, "Connected");
-                    var name = (prop(dev, "Alias") || "").trim() || mac, bat = prop(objs[path]["org.bluez.Battery1"], "Percentage");
-                    // BlueZ names an unnamed device after its address with dashes: show those last
-                    if (isConn) { connCount++; if (!firstConnName) firstConnName = name; }
-                    devList.push({ mac: mac, name: name, connected: isConn, paired: isPair, bat: bat === undefined ? "" : String(bat), icon: root.btIconFor(name) });
-                }
-                root.btOn = on;
-                devList.sort(function (a, b) {
-                    if (a.connected !== b.connected) return a.connected ? -1 : 1;
-                    if (a.paired !== b.paired) return a.paired ? -1 : 1;
-                    return a.name.localeCompare(b.name);
-                });
-                root.btConnected = connCount;
-                root.btConnectedName = connCount === 1 ? firstConnName : (connCount > 1 ? connCount + " Connected" : "");
-                if (JSON.stringify(devList) !== JSON.stringify(root.btDevices)) root.btDevices = devList;
-            }
-        }
-    }
-
     // Discovery only lasts while bluetoothctl stays alive (BlueZ stops it when the client exits), so "scan on" has to
     // run for a while with --timeout instead of being fired and forgotten.
     function scanBt() {
@@ -3458,12 +3423,8 @@ Scope {
     Process {
         id: btScanProc
         command: ["sh", "-c", "bluetoothctl --timeout 10 scan on >/dev/null 2>&1 </dev/null; exit 0"]
-        onExited: {
-            root.btScanning = false;
-            root.refreshBt();
-        }
+        onExited: root.btScanning = false
     }
-    Timer { interval: 2500; repeat: true; running: root.btScanning; onTriggered: root.refreshBt() }
 
     function connectBt(mac, connected) {
         if (btActionProc.running || !mac) return;
@@ -3494,28 +3455,19 @@ Scope {
         onExited: (code, status) => {
             root.btBusy = "";
             if (code !== 0 && root.btError === "") root.btError = "Failed to connect to device.";
-            btAfter.restart();
         }
     }
-    Timer { id: btAfter; interval: 800; onTriggered: root.refreshBt() }
 
     // power: a soft-blocked adapter (rfkill, e.g. after Airplane Mode) refuses "power on", so unblock it first
     function toggleBt() {
-        root.btOn = !root.btOn;
         Quickshell.execDetached(["sh", "-c",
-            root.btOn ? "rfkill unblock bluetooth 2>/dev/null; sleep 0.3; bluetoothctl power on"
-                      : "bluetoothctl power off"]);
-        settleTimer.interval = 1500;
-        settleTimer.restart();
+            root.btOn ? "bluetoothctl power off"
+                      : "rfkill unblock bluetooth 2>/dev/null; sleep 0.3; bluetoothctl power on"]);
     }
     readonly property bool airplane: !wifiOn && !btOn
     function toggleAirplane() {
         sh(airplane ? "rfkill unblock all; sleep 0.5; bluetoothctl power on" : "rfkill block all");
-        wifiOn = airplane; btOn = airplane;
-        settleTimer.restart();
     }
-    Timer { id: settleTimer; interval: 900; onTriggered: { root.refreshWifi(); root.refreshBt(); } }
-    Timer { interval: root.popCount > 0 ? 6000 : 20000; repeat: true; running: root.barEnabled && !root.gaming; triggeredOnStart: true; onTriggered: { root.refreshWifi(); root.refreshBt(); } }
 
     property real brightness: 0.5
     property string brightMode: "bl"      // "bl" = laptop backlight (brightnessctl), "ddc" = external monitor (ddcutil), "none"
@@ -5827,11 +5779,11 @@ Scope {
     Timer { id: barRuleReload; interval: 400; onTriggered: root.registerLayerRule(true) }
 
     Component.onCompleted: {
+        Networking.connectivityCheckEnabled = false;   // no periodic connectivity probe
         syncAppKeys();
         Quickshell.execDetached(["mkdir", "-p", configDir]);
         registerLayerRule(false);
         wallpaperColorTimer.start();
-        refreshWifi();
         refreshKeyboardLayout();
         refreshConnections();
     }
@@ -6904,7 +6856,7 @@ Scope {
                     root.notifOpen = (pop === "notif");
                     if (root.notifOpen) root.notifUnread = 0;
                     if (pop === "wifi") { root.wifiError = ""; root.scanWifi(); root.refreshConnections(); }
-                    if (pop === "bt") { root.btError = ""; root.scanBt(); root.refreshBt(); }
+                    if (pop === "bt") { root.btError = ""; root.scanBt(); }
                     if (pop === "hub") { root.refreshHubAll(); }
                     if (pop === "spot") {
                         spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); clipMenu = false;
@@ -12643,7 +12595,7 @@ Scope {
                     // the panel itself never moves above the bar (the menu bar is transparent, so anything that did would
                     // show straight through it). The motion lives in the controls: they slide up into place inside it.
                     onOpeningChanged: if (opening) openSeq++
-                    onVisibleChanged: if (visible) { root.refreshWifi(); root.refreshBt(); root.refreshBrightness(); root.refreshKbBrightness(); root.refreshAirDrop(); }
+                    onVisibleChanged: if (visible) { root.refreshBrightness(); root.refreshKbBrightness(); root.refreshAirDrop(); }
 
                     // Resize refresh: when the menu bar is made smaller / bigger (or the panel itself changes size or position) the
                     // Control Center's backdrop capture used to stay stuck on the old rectangle. Every such change now drops and
@@ -12799,7 +12751,7 @@ Scope {
                             subtitle: !root.btOn ? I18n.tr("Off") : (root.btConnected > 0 ? (root.btConnectedName || (root.btConnected + I18n.tr(" Connected"))) : I18n.tr("Not Connected"))
                             hasArrow: true
                             onClicked: root.toggleBt()
-                            onArrowClicked: { root.btError = ""; root.scanBt(); root.refreshBt(); ui.ccPage = "bt"; }
+                            onArrowClicked: { root.btError = ""; root.scanBt(); ui.ccPage = "bt"; }
                         }
                     }
                     Component {
