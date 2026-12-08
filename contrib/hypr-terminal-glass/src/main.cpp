@@ -177,6 +177,7 @@ class CSnapElement : public IPassElement {
   std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override {
     reapGL();
     auto g = geoOf(w.lock(), mon.lock(), pres, ctx);
+    if (sh) sh->valid = false;   // an early return must not leave an old copy for the ring
     if (!g.ok || !sh) return {};
     const int ds = std::clamp((int)cfg.downscale->value(), 1, 4);
     const int x0 = std::max(0, (int)std::floor(g.box.x)), y0 = std::max(0, (int)std::floor(g.box.y));

@@ -1165,7 +1165,7 @@ run_doctor() {
     # session
     have qs && d_ok "quickshell: $(qs --version 2>/dev/null | head -n1)" || d_bad "quickshell (qs) is not installed"
     check_hyprland_version
-    if [ "$(state_get glass_plugin)" = on ]; then
+    if [ "$(state_get glass_plugin)" = on ] && glass_capable; then
         if [ ! -x "$BIN_DIR/macshell-glass-plugin" ]; then d_bad "glass plugin is on but its tool is missing: run  macshell-install --glass-plugin"
         elif MACSHELL_GLASS_HOME="$GLASS_PLUGIN_HOME" "$BIN_DIR/macshell-glass-plugin" check; then d_ok "glass plugin is built for this Hyprland"
         else d_bad "glass plugin does not match this Hyprland build: it stays unloaded (blur-free terminal glass) until rebuilt, the next login or  macshell-glass-plugin build  does that"; fi

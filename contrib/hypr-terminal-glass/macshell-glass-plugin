@@ -27,11 +27,26 @@ commit_of() { grep -m1 -oE 'commit [0-9a-f]+' | head -n1; }
 
 hypr_stamp() {
     command -v Hyprland >/dev/null 2>&1 || return 1
-    local v h
+    local v
     v=$(Hyprland --version 2>/dev/null | head -n1)
     [ -n "$v" ] || return 1
+    local h
     h=$(for d in "${HEADER_DIRS[@]}"; do [ -d "$d" ] && find "$d" -type f -print0; done | LC_ALL=C sort -z | xargs -0 sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)
-    printf '%s | %s\n' "$v" "$h"
+    # the plugin source belongs to the stamp too: an updated source must be rebuilt even for the same Hyprland
+    local c; c=$(find "$SRC" -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 sha256sum 2>/dev/null | sed 's# .*##' | sha256sum | cut -d' ' -f1)
+    printf '%s | %s | %s\n' "$v" "$h" "$c"
+}
+
+# The commit hash alone cannot tell a rebuilt package (same commit, new libs) from the old one. A compositor that was
+# replaced on disk since it started has its binary or libraries "(deleted)": never load into that one.
+running_is_stale() {
+    local sig="${HYPRLAND_INSTANCE_SIGNATURE:-}" lock pid
+    lock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr/$sig/hyprland.lock"
+    pid=$(head -n1 "$lock" 2>/dev/null)
+    case "$pid" in ''|*[!0-9]*) return 0 ;; esac   # cannot identify the compositor: not safe
+    [ -r "/proc/$pid/maps" ] || return 0
+    case "$(readlink "/proc/$pid/exe" 2>/dev/null)" in *"(deleted)") return 0 ;; esac
+    grep -qE '(hypr|aquamarine)[^ ]*\.so[^ ]* \(deleted\)$|/Hyprland \(deleted\)$' "/proc/$pid/maps"   # found: stale
 }
 
 loaded() { hyprctl plugin list 2>/dev/null | grep -q '^Plugin termglass '; }
@@ -71,6 +86,7 @@ do_load() {
         say "running compositor ($running) is not the installed build ($installed): not loading, the next login does"
         return 0
     fi
+    if running_is_stale; then say "the running compositor was replaced on disk or cannot be identified: not loading, the next login does"; return 0; fi
     do_check || { say "plugin does not match the installed Hyprland: not loading"; return 0; }
     local out; out=$(hyprctl plugin load "$SO" 2>&1)
     if loaded; then say "loaded"; else say "load refused: $out"; fi
@@ -78,7 +94,7 @@ do_load() {
 }
 
 # one build or load at a time (autostart and a manual run must not write the same build tree)
-lock() { mkdir -p "$HOME_DIR"; exec 9>"$HOME_DIR/.lock"; flock -w 300 9 || { say "another macshell-glass-plugin run holds the lock"; exit 0; }; }
+lock() { mkdir -p "$HOME_DIR"; exec 9>"$HOME_DIR/.lock"; flock -w 300 9 || { say "another macshell-glass-plugin run holds the lock"; exit 1; }; }
 
 case "${1:-}" in
     build) lock; do_build ;;

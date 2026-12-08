@@ -47,6 +47,10 @@ and put the `hl.plugin.termglass` block above next to your window rules (roundin
 ## Known limits
 - While a window is closing, Hyprland draws it from a snapshot without decorations: the ring disappears when the close animation
   starts, the window fades out without it.
+- Untested: a lower window that overlaps only a corner of the terminal while the damage is small and elsewhere in the window
+  (the whole-box damage is added while Hyprland builds the pass; whether Hyprland then still redraws that lower window is not verified).
+- Unloading the plugin frees no GL objects and may leave `hl.plugin.termglass` set until the next login.
+- Monitor rotation/transform is not handled.
 - Fullscreen windows (covering the whole monitor) get no ring.
 - Not tested: several monitors, fractional scaling, HDR / fp16 framebuffers.
 - Optional pacman hook (rebuild right after a Hyprland update instead of at the next login): run

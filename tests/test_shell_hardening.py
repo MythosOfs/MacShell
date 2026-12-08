@@ -1,4 +1,5 @@
 import os
+import shutil
 import socket
 from pathlib import Path
 import subprocess
@@ -216,12 +217,17 @@ exit 0
 ''',
         }
 
-    def tool(self, home, cmd, stubs):
+    def tool(self, home, cmd, stubs, compositor_pid=None):
         stub = home.parent / "stub"
         for name, text in stubs.items():
             (stub / name).write_text(text)
             (stub / name).chmod(0o755)
-        env = {"HOME": str(home), "PATH": f"{stub}:/usr/bin:/bin", "TERM": "dumb"}
+        # the compositor the tool identifies through the instance's lock file: by default a live, unreplaced process (this one)
+        lock = home / "run/hypr/sig/hyprland.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(f"{compositor_pid or os.getpid()}\nwayland-9\n")
+        env = {"HOME": str(home), "PATH": f"{stub}:/usr/bin:/bin", "TERM": "dumb",
+               "XDG_RUNTIME_DIR": str(home / "run"), "HYPRLAND_INSTANCE_SIGNATURE": "sig"}
         return subprocess.run(["bash", str(home / ".local/share/macshell/bin/macshell-glass-plugin"), cmd],
                               env=env, capture_output=True, text=True, timeout=60)
 
@@ -313,6 +319,34 @@ exit 0
             return subprocess.run(["bash", tool, "stamp"], env=env, capture_output=True, text=True, timeout=60).stdout
         self.assertEqual(stamp("C"), stamp("de_DE.UTF-8"))
         self.assertEqual(stamp("C"), stamp("en_US.UTF-8"))
+
+
+    def test_load_refuses_a_compositor_that_was_replaced_on_disk(self):
+        # same commit hash, but the binary was replaced by a package update after the session started: its exe is "(deleted)"
+        home = self.home()
+        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        old = home / "old-sleep"
+        shutil.copy("/bin/sleep", old)
+        proc = subprocess.Popen([str(old), "30"])
+        self.addCleanup(proc.kill)
+        old.unlink()
+        r = self.tool(home, "load", self.plugin_stubs(), compositor_pid=proc.pid)
+        self.assertEqual(self.loads(home), [], r.stdout)
+        self.assertIn("replaced on disk", r.stdout)
+
+    def test_changed_plugin_source_is_rebuilt_by_the_next_update(self):
+        home = self.home()
+        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        stamp = home / ".local/share/macshell/glass-plugin/termglass.stamp"
+        before = stamp.read_text()
+        self.install(home, stubs=self.plugin_stubs())
+        self.assertEqual(stamp.read_text(), before)   # unchanged source: nothing rebuilt
+        src = ROOT / "contrib/hypr-terminal-glass/src/main.cpp"
+        original = src.read_text()
+        self.addCleanup(src.write_text, original)
+        src.write_text(original + "\n// changed\n")
+        self.install(home, stubs=self.plugin_stubs())
+        self.assertNotEqual(stamp.read_text(), before)
 
 
 if __name__ == "__main__":
