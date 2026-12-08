@@ -1764,7 +1764,7 @@
     "reason": "UI/data ShaderEffect.fragmentShader binding in MacBar.qml (bind:fragmentShader)"
   },
   {
-    "file": "MacShell/MacBar.qml",
+    "file": "MacShell/GGlass.qml",
     "object_type": "ShaderEffect",
     "enclosing_scope": "bind:fragmentShader",
     "scope_sha256": "d8bb6f102429efca451fc24a2f1f0b9f0deed4ba8d16337fccdf33afe6a1b876",
@@ -1775,7 +1775,7 @@
     "rhs_deps_sha256": "none",
     "expected_count": 1,
     "expr_preview": "gg.gx.shaderUrl",
-    "reason": "UI/data ShaderEffect.fragmentShader binding in MacBar.qml (bind:fragmentShader)"
+    "reason": "UI/data ShaderEffect.fragmentShader binding in GGlass.qml (bind:fragmentShader)"
   },
   {
     "file": "MacShell/MacBar.qml",
@@ -3162,5 +3162,19 @@
     "expected_count": 1,
     "expr_preview": "q[i]()",
     "reason": "callback queue array call q[i] in Timer (bind:onTriggered)"
+  },
+  {
+    "file": "MacShell/ScreenGlass.qml",
+    "object_type": "MultiEffect",
+    "enclosing_scope": "bind:source",
+    "scope_sha256": "4c6615533e1bd5adc386d859ab24a2612ece79db7f6e5fe13c1a4e4d82401503",
+    "target_type": "MultiEffect",
+    "kind": "BIND",
+    "property": "source",
+    "expr_sha256": "46a1a0cabf5485c1e3abd5f8a16ece56cf9978d22602b2d797473299cfe1c0c7",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "shotSrc",
+    "reason": "UI/data MultiEffect.source binding in ScreenGlass.qml (bind:source)"
   }
 ]

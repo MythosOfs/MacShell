@@ -13,6 +13,7 @@ Scope {
     id: root
     property var hub: null
     readonly property var dock: hub ? hub.dock : null
+    readonly property var bar: hub ? hub.bar : null
     readonly property bool darkMode: dock ? dock.darkMode : true
     readonly property color accent: dock ? dock.accent : "#0A84FF"
     readonly property string fam: dock ? dock.fontFamily : "Open Runde"
@@ -53,6 +54,9 @@ Scope {
         else openPath(path);
     }
 
+    // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
+    onOpenChanged: if (!open) keepT.restart()
+    Timer { id: keepT; interval: 400 }
     function close() {
         open = false;
         loading = false;
@@ -80,9 +84,10 @@ Scope {
 
     Loader {
         id: qlWinLoader
-        active: root.open
+        active: root.open || keepT.running
         sourceComponent: PanelWindow {
             id: qlWin
+            visible: root.open
             screen: {
                 var fm = Hyprland.focusedMonitor;
                 if (fm) {
@@ -102,6 +107,7 @@ Scope {
                 id: qlRoot
                 anchors.fill: parent
                 focus: true
+                opacity: qlGlass.ready ? 1 : 0
                 Keys.onEscapePressed: root.close()
                 Keys.onSpacePressed: root.close()
                 Keys.onReturnPressed: {
@@ -116,16 +122,13 @@ Scope {
                     MouseArea { anchors.fill: parent; onClicked: root.close() }
                 }
 
-                Rectangle {
+                Item {
                     id: qlCard
                     anchors.centerIn: parent
                     anchors.verticalCenterOffset: -24
                     width: Math.min(parent.width - 80, root.fileKind === "image" ? 820 : 680)
                     height: Math.min(parent.height - 160, root.fileKind === "image" ? 560 : 480)
-                    radius: 18
-                    color: root.darkMode ? "#1A1A1E" : "#F5F5F7"
-                    border.width: 1
-                    border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.14)
+                    ScreenGlass { id: qlGlass; anchors.fill: parent; bar: root.bar; screen: qlWin.screen; dark: root.darkMode; cornerR: 18; scrim: 0.32 }
                     MouseArea { anchors.fill: parent }
 
                     // Title bar

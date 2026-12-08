@@ -1992,9 +1992,9 @@ hl.config({ decoration = {
     glow = { enabled = true, range = 2, render_power = 1,
         color = { colors = { "rgba(ffffff12)", "rgba(ffffff08)", "rgba(ffffff08)", "rgba(ffffff18)" }, angle = 90 } },
 } })
--- the terminal gets the Dock's corner radius and a dark hairline instead of the coloured border; only the terminal glows
+-- the terminal gets the Dock's corner radius and a hairline instead of the coloured border (light when active, dark otherwise); only the terminal glows
 hl.window_rule({ name = "macshell-glass-kitty", match = { class = "^(kitty)$" }, rounding = 18, border_size = 1,
-    border_color = "rgba(00000033) rgba(00000033)" })
+    border_color = "rgba(ffffff59) rgba(00000033)" })
 hl.window_rule({ name = "macshell-glass-noglow", match = { class = "negative:^(kitty)$" }, no_glow = true })
 TERMGLASS_LUA
 }
@@ -2083,6 +2083,16 @@ MACSHELL_LUA
 hl.window_rule({ name = "macshell-float-all", match = {}, float = true })
 FLOAT_LUA
         fi
+        cat <<'WINLOOK_LUA'
+-- macOS window look: every window gets the Dock's and the terminal glass's corner radius (18). The active window stands
+-- out by a deeper, softer shadow and a fine light edge; inactive windows keep a faint shadow and an almost invisible edge.
+hl.config({
+    general = { border_size = 1, col = { active_border = "rgba(ffffff8c)", inactive_border = "rgba(ffffff14)" } },
+    decoration = { rounding = 18, rounding_power = 2,
+        shadow = { enabled = true, range = 36, render_power = 3, offset = "0 12",
+            color = "rgba(0000008c)", color_inactive = "rgba(00000026)" } },
+})
+WINLOOK_LUA
         if [ "$glass" = 1 ] && [ "$GLASS_PLUGIN" = 1 ]; then
             cat <<'GLASSPLUGIN_HEAD'
 -- Liquid Glass look for the terminal (kitty) and Luciole: the termglass plugin refracts the window edge like the Dock, still without
@@ -2095,7 +2105,7 @@ GLASSPLUGIN_HEAD
 if hl.plugin and hl.plugin.termglass ~= nil then
     hl.config({ plugin = { termglass = { classes = "^(kitty|dev\\.noctalia\\.luciole)$" } } })
     hl.window_rule({ name = "macshell-glass-kitty", match = { class = "^(kitty|dev\\.noctalia\\.luciole)$" }, rounding = 18, border_size = 1,
-        border_color = "rgba(00000033) rgba(00000033)" })
+        border_color = "rgba(ffffff59) rgba(00000033)" })
 else
 GLASSPLUGIN_ON
             glass_lua_blur_free | sed 's/^/    /'

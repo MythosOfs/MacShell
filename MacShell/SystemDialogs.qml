@@ -26,6 +26,9 @@ Scope {
     property string fqArmedName: ""
     function clearFqArm() { fqConfirmArmed = false; fqArmedKey = ""; fqArmedPid = 0; fqArmedName = ""; }
     function openForceQuit() { forceQuitOpen = true; fqSelected = 0; clearFqArm(); }
+    // the dialog's window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
+    onForceQuitOpenChanged: if (!forceQuitOpen) fqKeep.restart()
+    Timer { id: fqKeep; interval: 400 }
     function closeForceQuit() { forceQuitOpen = false; clearFqArm(); }
     function toggleForceQuit() { if (forceQuitOpen) closeForceQuit(); else openForceQuit(); }
 
@@ -41,6 +44,8 @@ Scope {
     property string liveNetSpeed: "\u2014"
     readonly property string sysmonScript: decodeURIComponent(String(Qt.resolvedUrl("sysmon_reader.py")).replace(/^file:\/\//, ""))
     function openActivity() { activityOpen = true; refreshProcs(); refreshSummary(); }
+    onActivityOpenChanged: if (!activityOpen) actKeep.restart()
+    Timer { id: actKeep; interval: 400 }
     function closeActivity() { activityOpen = false; }
     function toggleActivity() { if (activityOpen) closeActivity(); else openActivity(); }
 
@@ -110,8 +115,10 @@ Scope {
     // ═════════════ FORCE QUIT APPLICATIONS (Cmd+Opt+Esc) ═════════════
     Loader {
         id: fqLoader
-        active: root.forceQuitOpen
+        active: root.forceQuitOpen || fqKeep.running
         sourceComponent: PanelWindow {
+            id: fqWin
+            visible: root.forceQuitOpen
             screen: root.focusedScreen()
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
@@ -141,6 +148,7 @@ Scope {
             Item {
                 anchors.fill: parent
                 focus: true
+                opacity: fqGlass.ready ? 1 : 0
                 Keys.onEscapePressed: root.closeForceQuit()
 
                 Rectangle {
@@ -148,11 +156,10 @@ Scope {
                     MouseArea { anchors.fill: parent; onClicked: root.closeForceQuit() }
                 }
 
-                Rectangle {
+                Item {
                     anchors.centerIn: parent
-                    width: 360; height: 380; radius: 18
-                    color: root.darkMode ? Qt.rgba(0.12, 0.12, 0.14, 0.96) : Qt.rgba(0.97, 0.97, 0.98, 0.98)
-                    border.width: 1; border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.12)
+                    width: 360; height: 380
+                    ScreenGlass { id: fqGlass; anchors.fill: parent; bar: root.bar; screen: fqWin.screen; dark: root.darkMode; cornerR: 18; scrim: 0.28 }
                     MouseArea { anchors.fill: parent }
 
                     Column {
@@ -245,8 +252,10 @@ Scope {
     // ═════════════ NATIVE LIQUID GLASS ACTIVITY MONITOR ═════════════
     Loader {
         id: actLoader
-        active: root.activityOpen
+        active: root.activityOpen || actKeep.running
         sourceComponent: PanelWindow {
+            id: actWin
+            visible: root.activityOpen
             screen: root.focusedScreen()
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
@@ -266,6 +275,7 @@ Scope {
             Item {
                 anchors.fill: parent
                 focus: true
+                opacity: actGlass.ready ? 1 : 0
                 Keys.onEscapePressed: root.closeActivity()
 
                 Rectangle {
@@ -273,13 +283,11 @@ Scope {
                     MouseArea { anchors.fill: parent; onClicked: root.closeActivity() }
                 }
 
-                Rectangle {
+                Item {
                     anchors.centerIn: parent
                     width: Math.min(parent.width - 60, 740)
                     height: Math.min(parent.height - 80, 540)
-                    radius: 18
-                    color: root.darkMode ? "#1A1A1E" : "#F5F5F7"
-                    border.width: 1; border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.12)
+                    ScreenGlass { id: actGlass; anchors.fill: parent; bar: root.bar; screen: actWin.screen; dark: root.darkMode; cornerR: 18; scrim: 0.30 }
                     MouseArea { anchors.fill: parent }
 
                     Column {
