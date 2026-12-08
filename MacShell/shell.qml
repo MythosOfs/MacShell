@@ -729,9 +729,10 @@ ShellRoot {
         function off(): void { macBar.setFocusMode("", false); }
         function set(id: string): void { macBar.setFocusMode(id, false); }
     }
-    // qs -c MacShell ipc call menubar autohide <never|fullscreen|always> | resetOrder
+    // qs -c MacShell ipc call menubar autohide <never|fullscreen|always> | resetOrder | focus (Ctrl+F2: menus by keyboard)
     IpcHandler {
         target: "menubar"
+        function focus(): void { macBar.menuFocusRequest(); }
         function autohide(mode: string): void {
             if (["never", "fullscreen", "always"].indexOf(mode) >= 0) macBar.barAutoHide = mode;
         }

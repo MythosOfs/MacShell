@@ -255,6 +255,7 @@ var strings = {
     "Strength": "Сила",
     "Lower values keep some of the original icon colours": "Меньшие значения сохраняют часть исходных цветов",
     "How much tint the glass adds over the refraction": "Насколько стекло тонирует преломление",
+    "Clear shows more of what is behind the glass, Tinted makes it more opaque and easier to read": "Прозрачное показывает больше того, что за стеклом; Тонированное делает его плотнее и читаемее",
     "Tinted": "Тонированное",
     "Clear": "Прозрачное",
     "Frosted": "Матовое",

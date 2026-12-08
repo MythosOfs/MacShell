@@ -12,6 +12,9 @@ Item {
     property real shadowAmt: 0.5
     property real flatInner: 0          // 1 = drop the darker inner edge shading (needs the rebuilt liquidglass shader)
     readonly property real pad: 10
+    // veils scaled by the Liquid Glass slider (Clear .. Tinted)
+    readonly property real veil: gx ? gx.veil * gx.intensity : 0
+    readonly property real lightVeil: gx ? gx.lightVeil * gx.intensity : 0
 
     // position inside the popover layer; reads every ancestor's x/y so it re-evaluates when anything moves
     function framePos() {
@@ -78,24 +81,24 @@ Item {
     }
     // light mode: a soft frosted-white layer (brighter at the top, like a lit pane) so dark text stays readable on any backdrop
     Rectangle {
-        visible: !gg.gx.dark && gg.gx.lightVeil > 0.001
+        visible: !gg.gx.dark && gg.lightVeil > 0.001
         anchors.fill: parent
         radius: gg.cornerR
         gradient: Gradient {
-            GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, Math.min(1, 0.40 * gg.gx.lightVeil)) }
-            GradientStop { position: 1.0; color: Qt.rgba(0.96, 0.96, 0.98, Math.min(1, 0.30 * gg.gx.lightVeil)) }
+            GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, Math.min(1, 0.40 * gg.lightVeil)) }
+            GradientStop { position: 1.0; color: Qt.rgba(0.96, 0.96, 0.98, Math.min(1, 0.30 * gg.lightVeil)) }
         }
         border.width: 1
         border.color: Qt.rgba(1, 1, 1, 0.55)
     }
     // dark mode: the same deep, even dark tint the Dock's labels / right-click menu have
     Rectangle {
-        visible: gg.gx.veil > 0.001
+        visible: gg.veil > 0.001
         anchors.fill: parent
         radius: gg.cornerR
         gradient: Gradient {
-            GradientStop { position: 0.0; color: Qt.rgba(56 / 255, 56 / 255, 62 / 255, Math.min(1, 0.50 * gg.gx.veil)) }
-            GradientStop { position: 1.0; color: Qt.rgba(30 / 255, 30 / 255, 34 / 255, Math.min(1, 0.58 * gg.gx.veil)) }
+            GradientStop { position: 0.0; color: Qt.rgba(56 / 255, 56 / 255, 62 / 255, Math.min(1, 0.50 * gg.veil)) }
+            GradientStop { position: 1.0; color: Qt.rgba(30 / 255, 30 / 255, 34 / 255, Math.min(1, 0.58 * gg.veil)) }
         }
     }
 }

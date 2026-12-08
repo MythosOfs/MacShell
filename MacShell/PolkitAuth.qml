@@ -105,7 +105,8 @@ Scope {
             Item {
                 anchors.centerIn: parent
                 width: 340; height: pkCol.implicitHeight + 36
-                ScreenGlass { id: pkGlass; anchors.fill: parent; bar: root.bar; screen: pkWin.screen; dark: root.darkMode; cornerR: 18; scrim: 0.36 }
+                ScreenGlass { id: pkGlass; anchors.fill: parent; bar: root.bar; screen: pkWin.screen; dark: root.darkMode; cornerR: 18; scrim: 0.36
+                    veil: root.darkMode ? 1.4 : 0 }   // denser dark layer: the message stays >= 4.5:1 over a bright wallpaper (Review 271)
 
                 Column {
                     id: pkCol
@@ -128,7 +129,7 @@ Scope {
                     Text {
                         width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
                         text: root.message
-                        color: root.darkMode ? Qt.rgba(1, 1, 1, 0.72) : Qt.rgba(0, 0, 0, 0.68)
+                        color: root.darkMode ? Qt.rgba(1, 1, 1, 0.82) : Qt.rgba(0, 0, 0, 0.72)
                         font.pixelSize: 12
                     }
                     Text {

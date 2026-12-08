@@ -2175,6 +2175,25 @@ Window {
                 }
             }
 
+            // macOS 27: one Liquid Glass slider for the whole shell (Menu Bar, popovers, Control Center, Spotlight, Dock,
+            // dialogs, widgets), live while it is dragged
+            SCard {
+                t: pal
+                SRow {
+                    t: pal
+                    title: I18n.tr("Liquid Glass")
+                    subtitle: I18n.tr("Clear shows more of what is behind the glass, Tinted makes it more opaque and easier to read")
+                    SSlider {
+                        t: pal
+                        from: 0.2; to: 0.85; stepSize: 0.01
+                        value: root.glassOpacity
+                        leftLabel: I18n.tr("Clear"); rightLabel: I18n.tr("Tinted")
+                        resetValue: 0.42
+                        onMoved: v => root.setLook("glassOpacity", v)
+                    }
+                }
+            }
+
             SCard {
                 t: pal
                 SRow {

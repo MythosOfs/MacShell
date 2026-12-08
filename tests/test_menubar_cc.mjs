@@ -11,7 +11,7 @@ function loadPragmaLib(relPath, exportsList) {
 
 const MB = loadPragmaLib("MacShell/MenuBar.js", [
     "DEFAULT_RIGHT_ORDER", "normalizeRightOrder", "reorderRightItems", "hideableBarItem",
-    "shouldAutoHideBar", "parseWifiStatus", "cleanMnemonic", "formatShortcut", "flattenMenuItems",
+    "shouldAutoHideBar", "parseWifiStatus", "cleanMnemonic", "formatShortcut", "flattenMenuItems", "nextMenuRow", "adjacentMenuTitle",
     "fmtShortClock", "buildLiveActivities", "computeScreenCoverage"
 ]);
 
@@ -92,6 +92,22 @@ assert.equal(pdfHits[0].label, "Export as PDF");
 assert.equal(pdfHits[0].path, "File \u203a Export");
 assert.equal(pdfHits[0].shortcut, "Ctrl+E");
 assert.equal(MB.flattenMenuItems(menus, "disabled").length, 0);
+
+// keyboard walk through an open menu (macOS: arrows skip separators and greyed-out rows, wrap at the ends)
+const rows = [{ label: "New" }, { kind: "sep" }, { label: "Gone", disabled: true }, { label: "Open" }, { label: "Close" }];
+assert.equal(MB.nextMenuRow(rows, -1, 1), 0, "Down with nothing highlighted picks the first row");
+assert.equal(MB.nextMenuRow(rows, -1, -1), 4, "Up with nothing highlighted picks the last row");
+assert.equal(MB.nextMenuRow(rows, 0, 1), 3, "Down skips the separator and the disabled row");
+assert.equal(MB.nextMenuRow(rows, 3, -1), 0, "Up skips them too");
+assert.equal(MB.nextMenuRow(rows, 4, 1), 0, "Down wraps from the last row to the first");
+assert.equal(MB.nextMenuRow([{ kind: "sep" }, { label: "x", disabled: true }], -1, 1), -1, "nothing pickable stays unhighlighted");
+assert.equal(MB.nextMenuRow([], -1, 1), -1);
+const titles = ["apple", "hub", "app", "file", "edit"];
+assert.equal(MB.adjacentMenuTitle(titles, "apple", 1), "app", "Right skips the audio hub");
+assert.equal(MB.adjacentMenuTitle(titles, "app", -1), "apple");
+assert.equal(MB.adjacentMenuTitle(titles, "edit", 1), "apple", "Right wraps from the last menu");
+assert.equal(MB.adjacentMenuTitle(titles, "apple", -1), "edit", "Left wraps from the first menu");
+assert.equal(MB.adjacentMenuTitle(titles, "cc", 1), "", "a popover that is no menu title has no neighbour");
 
 // ── Live Activities ──
 const acts = MB.buildLiveActivities({

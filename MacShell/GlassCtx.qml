@@ -12,6 +12,7 @@ QtObject {
     property real tint: 0.4
     property real veil: 0               // >0: a Dock-label style dark layer over the glass (0..1 strength), for dark mode
     property real lightVeil: 1.0        // light mode: strength of the frosted-white layer over the glass (0 = none)
+    property real intensity: 1.0        // Liquid Glass slider (Clear 0.35 .. 1 default .. 1.6 Tinted): scales veil and lightVeil
     property real strength: 1.0
     property real blur: 5               // base backdrop blur radius, px (settings slider)
     property real blurMul: 1.0          // scales the backdrop blur radius of every slab in this context
