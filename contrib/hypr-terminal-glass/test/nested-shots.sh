@@ -26,7 +26,7 @@ variant() { # variant <basis|a|c> -> $W/glass.lua: the block install.sh really g
 import sys
 s = open(sys.argv[1]).read(); i = s.index('-- Liquid Glass look for the terminal'); j = s.index('-- <<< MacShell module <<<')
 b = s[i:j].replace('^(kitty', '^(kitty|gh_term').replace('^(kitty|gh_term)$', '^(kitty|gh_term)$')
-b = b.replace('hl.exec_cmd("sh ', 'hl.exec_cmd("env MACSHELL_GLASS_HOME=%s sh ' % sys.argv[3])
+b = b.replace('hl.exec_cmd("bash ', 'hl.exec_cmd("env MACSHELL_GLASS_HOME=%s bash ' % sys.argv[3])
 open(sys.argv[2], 'w').write(b)
 PY
 }

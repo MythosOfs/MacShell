@@ -40,7 +40,7 @@ end
 ## Own config instead of the generated block
 If your Hyprland config is not the one the installer writes (for example `custom/hyprland.lua`), add the same lines yourself:
 ```lua
-hl.on("hyprland.start", function() hl.exec_cmd("sh ~/.local/bin/macshell-glass-plugin load") end)
+hl.on("hyprland.start", function() hl.exec_cmd("bash ~/.local/bin/macshell-glass-plugin load") end)
 ```
 and put the `hl.plugin.termglass` block above next to your window rules (rounding 18 for the same classes).
 

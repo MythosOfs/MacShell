@@ -2090,7 +2090,7 @@ FLOAT_LUA
 -- is not loaded (new Hyprland build, build failed), the blur-free variant in the else branch applies: rim, rounding and hairline only.
 -- Disable with: macshell-install --no-glass-plugin
 GLASSPLUGIN_HEAD
-            printf 'hl.on("hyprland.start", function() hl.exec_cmd("sh %s/macshell-glass-plugin load") end)\n' "$LINK_DIR"
+            printf 'hl.on("hyprland.start", function() hl.exec_cmd("bash %s/macshell-glass-plugin load") end)\n' "$LINK_DIR"
             cat <<'GLASSPLUGIN_ON'
 if hl.plugin and hl.plugin.termglass ~= nil then
     hl.config({ plugin = { termglass = { classes = "^(kitty|dev\\.noctalia\\.luciole)$" } } })
