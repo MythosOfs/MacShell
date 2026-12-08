@@ -244,6 +244,7 @@ if [ -z "$SKIP_FLOAT" ]; then
     [ "$(state_get float)" = off ] && SKIP_FLOAT=1 || SKIP_FLOAT=0
 fi
 # terminal glass is opt-in: only an explicit --terminal-glass (now or in an earlier install) turns it on
+GLASS_ASKED=$TERM_GLASS
 if [ -z "$TERM_GLASS" ]; then
     [ "$(state_get terminal_glass)" = on ] && TERM_GLASS=1 || TERM_GLASS=0
 fi
@@ -331,16 +332,24 @@ background_opacity 0.8
 background_blur 1
 KITTY_GLASS
         if ! grep -qF -- "$KGLASS_BEGIN" "$conf" 2>/dev/null; then
-            { [ -s "$conf" ] && echo; printf '%s\ninclude macshell-glass.conf\n%s\n' "$KGLASS_BEGIN" "$KGLASS_END"; } >> "$conf"
+            # the begin line notes what the removal has to undo, so the file comes back byte for byte
+            local note=""
+            if [ ! -e "$conf" ]; then note=" new file"
+            elif [ -n "$(tail -c1 "$conf")" ]; then note=" newline added"; echo >> "$conf"; fi
+            printf '%s%s\ninclude macshell-glass.conf\n%s\n' "$KGLASS_BEGIN" "$note" "$KGLASS_END" >> "$conf"
         fi
         ok "terminal glass for kitty -> $snip (new kitty windows pick it up)"
     else
         if [ -f "$conf" ] && grep -qF -- "$KGLASS_BEGIN" "$conf"; then
+            local mark last
+            mark=$(grep -F -- "$KGLASS_BEGIN" "$conf" | head -n 1); last=$(tail -n 1 "$conf")
             sedi "\|$KGLASS_BEGIN|,\|$KGLASS_END|d" "$conf"
-            sedi -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$conf"   # and the empty line put before it
+            case "$mark" in
+                *" newline added") [ "$last" = "$KGLASS_END" ] && truncate -s -1 "$conf" ;;   # nothing was added after the block
+                *" new file") [ -s "$conf" ] || rm -f "$conf" ;;
+            esac
             ok "removed the terminal glass from $conf"
         fi
-        [ -s "$conf" ] || rm -f "$conf"   # it only held our include
         rm -f "$snip"
     fi
     return 0
@@ -1876,7 +1885,8 @@ install_extras() {
     fi
     write_start_script
     ok "start script -> $BIN_DIR/macshell-start"
-    if [ "$SKIP_AUTOSTART" != 1 ] || [ "$UPDATE_MODE" = 1 ]; then write_macshell_lua; fi
+    if [ "$SKIP_AUTOSTART" != 1 ] || [ "$UPDATE_MODE" = 1 ]; then write_macshell_lua
+    elif [ -n "$GLASS_ASKED" ]; then warn "--no-autostart leaves the Hyprland and kitty config alone: the terminal glass setting is saved and the next update applies it"; fi
     # a copy of this installer: run  macshell-install  any time to update, check dependencies or run the doctor
     local self="$root/install.sh"
     [ -f "$self" ] || self="${BASH_SOURCE[0]:-}"
@@ -2025,7 +2035,6 @@ TERMGLASS_LUA
     ok "MacShell autostart and keybinds -> $f"
     TERM_GLASS=$glass terminal_glass_kitty
 }
-
 
 # a refreshed block is appended after an empty line: drop the empty lines left at the end first, or every run adds one
 trim_blank_tail() {

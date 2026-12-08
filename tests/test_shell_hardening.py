@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -130,58 +131,70 @@ class StartGuardTest(unittest.TestCase):
         self.assertFalse(self.started.exists())
 
 
-class TerminalGlassKittyTest(unittest.TestCase):
-    """--terminal-glass adds a marked include to kitty.conf; --no-terminal-glass gives back the file exactly as it was."""
+class TerminalGlassInstallTest(unittest.TestCase):
+    """install.sh --terminal-glass / --no-terminal-glass / --uninstall, run whole in a throwaway HOME (hyprctl stubbed)."""
 
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.kitty = Path(self.tmp.name) / "kitty"
-        text = (ROOT / "install.sh").read_text()
-        lines = [l for l in text.splitlines() if l.startswith(("sedi() ", "KGLASS_BEGIN=", "KGLASS_END="))]
-        func = "terminal_glass_kitty() {" + text.split("\nterminal_glass_kitty() {", 1)[1].split("\n}\n", 1)[0] + "\n}"
-        self.script = "\n".join(lines + ["ok() { :; }", f'KITTY_DIR="{self.kitty}"', func]) + "\n"
+    def install(self, home, *args, hypr="0.57.0"):
+        stub = home.parent / "stub"
+        stub.mkdir(exist_ok=True)
+        (stub / "hyprctl").write_text(f'#!/bin/sh\n[ "$1" = version ] && echo "Hyprland {hypr} built from branch main at commit 0"\nexit 0\n')
+        for c in ("systemctl", "notify-send", "qs", "pkill", "pgrep", "killall", "loginctl"):
+            (stub / c).write_text("#!/bin/sh\nexit 1\n" if c == "pgrep" else "#!/bin/sh\nexit 0\n")
+        for f in stub.iterdir():
+            f.chmod(0o755)
+        env = {"HOME": str(home), "XDG_RUNTIME_DIR": str(home.parent), "PATH": f"{stub}:/usr/bin:/bin", "TERM": "dumb"}
+        r = subprocess.run(["bash", str(ROOT / "install.sh"), "-y", "--no-deps", "--no-services", "--no-start", "--no-verify",
+                            "--no-gui", "--no-lock", "--local", "--from-dir", str(ROOT), *args],
+                           env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        return r.stdout + r.stderr
 
-    def step(self, on):
-        r = subprocess.run(["bash", "-c", self.script + f"TERM_GLASS={on} terminal_glass_kitty"],
-                           capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 0, r.stderr)
+    def home(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name) / "home"
+        (home / ".config/kitty").mkdir(parents=True)
+        return home
 
-    def test_on_twice_then_off_restores_user_config(self):
-        self.kitty.mkdir()
-        conf = self.kitty / "kitty.conf"
-        user = "include themes/x.conf\nbackground_opacity 1.0\n"
-        conf.write_text(user)
-        self.step(1)
-        self.step(1)
-        text = conf.read_text()
-        self.assertEqual(text.count("include macshell-glass.conf"), 1)
-        self.assertTrue(text.rstrip().endswith("<<< MacShell terminal glass <<<"), "the include must come last to win")
-        self.assertIn("background_opacity", (self.kitty / "macshell-glass.conf").read_text())
-        self.step(0)
-        self.assertEqual(conf.read_text(), user)
-        self.assertFalse((self.kitty / "macshell-glass.conf").exists())
+    def test_on_update_off_gives_back_kitty_conf_byte_for_byte(self):
+        cases = {"plain": "font_size 11\n", "blank tail": "font_size 11\n\n\n", "no final newline": "font_size 11",
+                 "empty": "", "none": None}
+        def case(item):
+            name, user = item
+            home = self.home()
+            conf, lua = home / ".config/kitty/kitty.conf", home / ".config/hypr/macshell.lua"
+            if user is not None:
+                conf.write_text(user)
+            self.install(home, "--terminal-glass")
+            self.install(home)   # a later run without the flag keeps it (saved in state.env)
+            text = conf.read_text()
+            self.assertEqual(text.count("include macshell-glass.conf"), 1, name)
+            self.assertTrue(text.endswith("# <<< MacShell terminal glass <<<\n"), f"{name}: the include must come last to win")
+            self.assertIn("background_opacity", (home / ".config/kitty/macshell-glass.conf").read_text())
+            self.assertIn("variant = 8", lua.read_text())
+            self.install(home, "--no-terminal-glass")
+            self.assertEqual(conf.read_text() if conf.exists() else None, user, name)
+            self.assertFalse((home / ".config/kitty/macshell-glass.conf").exists(), name)
+            self.assertNotIn("variant = 8", lua.read_text(), name)
+        with ThreadPoolExecutor(len(cases)) as pool:
+            list(pool.map(case, cases.items()))
 
-    def test_without_kitty_config_leaves_nothing_behind(self):
-        self.step(1)
-        self.assertTrue((self.kitty / "kitty.conf").exists())
-        self.step(0)
-        self.assertEqual(sorted(p.name for p in self.kitty.iterdir()), [])
+    def test_uninstall_removes_the_glass(self):
+        home = self.home()
+        conf = home / ".config/kitty/kitty.conf"
+        conf.write_text("font_size 11\n")
+        self.install(home, "--terminal-glass")
+        self.install(home, "--uninstall")
+        self.assertEqual(conf.read_text(), "font_size 11\n")
+        self.assertFalse((home / ".config/kitty/macshell-glass.conf").exists())
 
-    def test_glass_needs_hyprland_057(self):
-        text = (ROOT / "install.sh").read_text()
-        funcs = "".join(name + "() {" + text.split("\n" + name + "() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
-                        for name in ("hyprland_version", "glass_capable"))
-        bin_ = Path(self.tmp.name) / "bin"
-        bin_.mkdir()
-        for tool in ("grep", "head"):   # only these: the real Hyprland binary must stay out of PATH
-            (bin_ / tool).symlink_to(subprocess.run(["which", tool], capture_output=True, text=True).stdout.strip())
-        for out, want in (("Hyprland 0.56.2 built from branch", 1), ("Hyprland v0.57.0-287-g361cb009d", 0), ("", 1)):
-            (bin_ / "hyprctl").write_text(f"#!/bin/sh\necho '{out}'\n")
-            (bin_ / "hyprctl").chmod(0o755)
-            r = subprocess.run(["/bin/bash", "-c", 'have() { command -v "$1" >/dev/null; }\n' + funcs + "glass_capable"],
-                               env={"PATH": str(bin_)}, timeout=30)
-            self.assertEqual(r.returncode == 0, want == 0, out)
+    def test_hyprland_older_than_057_gets_no_glass_block(self):
+        home = self.home()
+        out = self.install(home, "--terminal-glass", hypr="0.56.2")
+        self.assertIn("needs Hyprland 0.57", out)
+        self.assertNotIn("variant = 8", (home / ".config/hypr/macshell.lua").read_text())
+        self.install(home, hypr="0.57.2")   # the update after the Hyprland upgrade adds it
+        self.assertIn("variant = 8", (home / ".config/hypr/macshell.lua").read_text())
 
 
 if __name__ == "__main__":
