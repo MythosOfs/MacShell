@@ -53,11 +53,27 @@ class LucioleRoundTrip(unittest.TestCase):
         self.assertEqual(self.snapshot(), mid)
         self.assertEqual(self.run_tool("remove").returncode, 0)
         after = self.snapshot()
-        self.assertNotIn(b"inode/directory", after.pop("c/mimeapps.list", b""))  # an empty header may stay
         self.assertEqual(after, before)
         self.assertFalse((self.t / "s/macshell/luciole").exists())
         self.assertFalse((self.t / "d/macshell/luciole").exists())  # the build goes too
         self.assertEqual(self.data_files(), [])
+
+    def test_remove_restores_mimeapps_list_byte_for_byte(self):
+        mime = self.t / "c/mimeapps.list"
+        mime.write_bytes(b"[Default Applications]\ninode/directory=org.kde.dolphin.desktop\ntext/plain=kate.desktop\n\n[Added Associations]\nx/y=z.desktop;\n")
+        before = mime.read_bytes()
+        self.assertEqual(self.run_tool("install").returncode, 0)
+        self.assertIn(b"inode/directory=dev.noctalia.luciole.desktop", mime.read_bytes())
+        self.assertEqual(self.run_tool("remove").returncode, 0)
+        self.assertEqual(mime.read_bytes(), before)
+
+    def test_second_install_in_another_desktop_keeps_each_portal_backup(self):
+        before = self.snapshot()
+        self.assertEqual(self.run_tool("install").returncode, 0)
+        self.env["XDG_CURRENT_DESKTOP"] = "KDE"
+        self.assertEqual(self.run_tool("install").returncode, 0)
+        self.assertEqual(self.run_tool("remove").returncode, 0)
+        self.assertEqual(self.snapshot(), before)
 
     def test_install_points_launcher_and_services_at_the_build(self):
         self.assertEqual(self.run_tool("install").returncode, 0)

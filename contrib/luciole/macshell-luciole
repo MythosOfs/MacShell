@@ -116,8 +116,13 @@ do_build() {
     fi
     meson setup "$work/b" "$work/src" "${args[@]}" > "$work/setup.log" 2>&1 || { tail -n 20 "$work/setup.log" >&2; die "meson setup failed: a Luciole library is missing (the luciole package brings them)"; }
     nice -n 15 ninja -C "$work/b" -j "$(( $(nproc) > 2 ? $(nproc) / 2 : 1 ))" > "$work/build.log" 2>&1 || { tail -n 30 "$work/build.log" >&2; die "the Luciole build failed"; }
-    rm -rf -- "$built"
-    meson install -C "$work/b" --quiet >/dev/null 2>&1 || die "installing the build failed"
+    # keep the working build until the new one is in place
+    rm -rf -- "$built.old"; [[ -d "$built" ]] && mv -- "$built" "$built.old"
+    if ! meson install -C "$work/b" --quiet >/dev/null 2>&1; then
+        rm -rf -- "$built"; [[ -d "$built.old" ]] && mv -- "$built.old" "$built"
+        die "installing the build failed"
+    fi
+    rm -rf -- "$built.old"
     printf '%s %s\n' "$luciole_commit" "$(series_id)" > "$built_marker"
     say "Built: $built/bin/luciole"
 }
@@ -126,6 +131,7 @@ do_install() {
     [[ -f "$here/config.toml" && -f "$here/colors.toml" ]] || die "config.toml/colors.toml are missing next to this script"
     do_build
     local lbin="$built/bin/luciole"
+    [[ "$lbin" != *" "* ]] || die "the install path contains a space, which Exec= lines cannot hold: $lbin"
     "$lbin" config validate "$here/config.toml" >/dev/null || die "config.toml is not valid for the patched build"
     mkdir -p "$state" "$backup"; : >> "$manifest"
 
@@ -137,9 +143,9 @@ do_install() {
         install -D -m 755 -- "$s" "$data/luciole/scripts/$(basename "$s")"; record "script:$(basename "$s")"
     done
 
-    # folder default: remember the previous one
+    # folder default: keep mimeapps.list as it was, so remove restores it byte for byte
     if ! recorded "mime-set"; then
-        printf 'mime-prev:%s\n' "$(xdg-mime query default inode/directory 2>/dev/null || true)" >> "$manifest"
+        if [[ -f "$cfg/mimeapps.list" ]]; then cp -a -- "$cfg/mimeapps.list" "$backup/mimeapps.orig"; record "mime-had-file"; fi
         record "mime-set"
     fi
     xdg-mime default "$desktop_id" inode/directory
@@ -171,7 +177,7 @@ do_install() {
     pc="$(portal_conf)"; cur="$(chooser_value "$pc")"
     if [[ "$cur" != luciole\;* && "$cur" != "luciole" ]]; then
         if ! recorded "portal:$pc"; then
-            if [[ -f "$pc" ]]; then cp -a -- "$pc" "$backup/portal.orig"; record "portal-had-file"; fi
+            if [[ -f "$pc" ]]; then cp -a -- "$pc" "$backup/portal.$(printf '%s' "$pc" | tr '/' '_')"; record "portal-had-file:$pc"; fi
             record "portal:$pc"
         fi
         local rest="${cur:-gtk}"
@@ -195,11 +201,9 @@ do_remove() {
             file-backup:*) f="${line#file-backup:}"; name="$(printf '%s' "$f" | tr '/' '_')"
                 [[ -e "$backup/$name" ]] && { mkdir -p "$(dirname "$f")"; cp -a -- "$backup/$name" "$f"; } ;;
             script:*) rm -f -- "$data/luciole/scripts/${line#script:}" ;;
-            mime-prev:*) f="${line#mime-prev:}"
-                if [[ -n "$f" && "$f" != "$desktop_id" ]]; then xdg-mime default "$f" inode/directory
-                else sed -i '/^inode\/directory=/d' "$cfg/mimeapps.list" 2>/dev/null || true; fi ;;
+            mime-set) if recorded "mime-had-file"; then cp -a -- "$backup/mimeapps.orig" "$cfg/mimeapps.list"; else rm -f -- "$cfg/mimeapps.list"; fi ;;
             portal:*) f="${line#portal:}"
-                if grep -qxF "portal-had-file" "$manifest"; then cp -a -- "$backup/portal.orig" "$f"
+                if recorded "portal-had-file:$f"; then cp -a -- "$backup/portal.$(printf '%s' "$f" | tr '/' '_')" "$f"
                 else rm -f -- "$f"; fi ;;
         esac
     done < "$manifest"

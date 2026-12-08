@@ -5,7 +5,7 @@ Reference: Apple's public Finder documentation and behaviour; no Apple images ar
 
 | Finder | Patched Luciole | Evidence | Status |
 |---|---|---|---|
-| Icon, List, Column views (Cmd+1/2/3) | Same, Ctrl+1/3/2 mapped in `config.toml` | 01, 02, 03 | match |
+| Icon, List, Column views (Cmd+1/2/3) | Same; Luciole's defaults are Ctrl+1 icons, Ctrl+2 list, Ctrl+3 columns | 01, 02, 03 | match |
 | Gallery view (Cmd+4) | Large preview over a strip; also shows a details card and open buttons, not remembered per folder | 04 | partial |
 | Quick Look (Space) | Modal preview, arrows page; Finder has no info box | 05 | partial |
 | Path bar | Clickable crumbs in the status bar (`show_path_in_status_bar`), plus the toolbar crumbs | 06 | match |
