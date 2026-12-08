@@ -4,7 +4,7 @@
 // fully transparent, so the terminal shows through untouched. The backdrop (wallpaper + the windows behind the terminal) is read
 // from a plain texture; each ring pixel takes 3 samples (one per colour channel).
 //
-// Build:  qsb --qt6 -o termglass.frag.qsb termglass.frag   (TermGlass.qml builds it on demand, like dockglass.frag)
+// Build:  qsb --qt6 -o termglass.frag.qsb termglass.frag   
 
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;

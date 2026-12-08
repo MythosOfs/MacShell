@@ -10,9 +10,9 @@ import Quickshell.Hyprland
 // light). Inside the ring it is transparent, so the terminal stays untouched. What the ring refracts is the wallpaper plus live
 // captures of the OTHER windows behind the terminal, built the same way as the Dock's glass backdrop (never the terminal itself).
 //
-// Limits (they are real, see TERMGLASS notes in the commit): a layer surface is always above every window, so the ring is hidden
+// Limits (they are real): a layer surface is always above every window, so the ring is hidden
 // whenever another window that is more recently focused (i.e. above) overlaps the terminal; geometry comes from Hyprland IPC, polled
-// at `pollMs` only while a terminal exists, so a window that is being dragged is followed with a small lag.
+// at `pollMs` only while a terminal window exists (checked on Hyprland's open/close events), so a window that is being dragged is followed with a small lag.
 Scope {
     id: tg
 
@@ -29,6 +29,9 @@ Scope {
     // address -> { x, y, w, h, mon, ws, fh, shown }; recomputed from Hyprland's window list
     property var geo: ({})
     property var addrs: []
+    property string geoKey: ""
+    property string othersKey: ""
+    property bool hasTerm: false                   // a terminal window exists: only then the poll runs
     property var others: []                        // [{ addr, x, y, w, h, ws, fh, tl }] windows that can be behind a terminal
 
     function norm(a) { return String(a || "").replace(/^0x/i, "").toLowerCase(); }
@@ -58,21 +61,35 @@ Scope {
                 if (w.addr === t.addr || w.ws !== t.ws || w.fh >= t.fh) continue;
                 if (w.x < t.x + t.w && w.x + w.w > t.x && w.y < t.y + t.h && w.y + w.h > t.y) { covered = true; break; }
             }
-            g[t.addr] = { x: t.x, y: t.y, w: t.w, h: t.h, ws: t.ws, fh: t.fh, shown: !covered, monName: mon.name, mx: mon.x, my: mon.y, mw: mon.width, mh: mon.height };
+            g[t.addr] = { x: t.x, y: t.y, w: t.w, h: t.h, ws: t.ws, fh: t.fh, shown: !covered, monName: mon.name, mx: mon.x, my: mon.y, mw: mon.width / (mon.scale || 1), mh: mon.height / (mon.scale || 1) };
             a.push(t.addr);
         }
         var oth = [];
         for (var q = 0; q < all.length; q++) if (!re.test(all[q].cls || "")) oth.push(all[q]);
         oth.sort(function (p, r) { return r.fh - p.fh; });       // oldest focus first = lowest
-        tg.geo = g;
+        // assign only what really changed: a new array resets the Repeater / Variants and would rebuild every capture on each poll
+        var gk = JSON.stringify(g), ok = JSON.stringify(oth.map(function (e) { return [e.addr, e.x, e.y, e.w, e.h, e.ws, e.fh]; }));
+        if (gk !== tg.geoKey) { tg.geoKey = gk; tg.geo = g; }
         if (JSON.stringify(a) !== JSON.stringify(tg.addrs)) tg.addrs = a;
-        tg.others = oth;
+        if (ok !== tg.othersKey) { tg.othersKey = ok; tg.others = oth; }
     }
 
+    function checkTerm() {
+        var ts = Hyprland.toplevels.values, re = new RegExp(tg.classPattern), f = false;
+        for (var i = 0; i < ts.length; i++) if (ts[i].wayland && re.test(ts[i].wayland.appId || "")) { f = true; break; }
+        if (f !== tg.hasTerm) { tg.hasTerm = f; if (!f) { tg.geo = ({}); tg.geoKey = ""; tg.addrs = []; } }
+    }
+    Component.onCompleted: checkTerm()
+    Timer { interval: 1500; running: true; onTriggered: tg.checkTerm() }     // the window list fills in a moment after the shell starts
+    Connections { target: Hyprland.toplevels; function onValuesChanged() { Qt.callLater(tg.checkTerm); } }
+    Connections {
+        target: Hyprland
+        function onRawEvent(ev) { if (ev.name === "openwindow" || ev.name === "closewindow") Qt.callLater(tg.checkTerm); }
+    }
     Timer {
         interval: tg.pollMs
         repeat: true
-        running: tg.enabled
+        running: tg.enabled && tg.hasTerm
         onTriggered: { Hyprland.refreshToplevels(); Hyprland.refreshMonitors(); settle.restart(); }
     }
     Timer { id: settle; interval: Math.max(20, tg.pollMs / 2); onTriggered: tg.recompute() }
