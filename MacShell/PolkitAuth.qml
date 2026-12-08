@@ -11,6 +11,7 @@ Scope {
     id: root
     property var hub: null
     readonly property var dock: hub ? hub.dock : null
+    readonly property var bar: hub ? hub.bar : null
     readonly property bool darkMode: dock ? dock.darkMode : true
     readonly property color accent: dock ? dock.accent : "#0A84FF"
     readonly property string fam: dock ? dock.fontFamily : "Open Runde"
@@ -33,6 +34,9 @@ Scope {
         open = true;
         if (!fpCheck.running) fpCheck.running = true;
     }
+    // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
+    onOpenChanged: if (!open) keepT.restart()
+    Timer { id: keepT; interval: 400 }
     function close() {
         open = false;
         busy = false;
@@ -75,8 +79,10 @@ Scope {
 
     Loader {
         id: polkitLoader
-        active: root.open
+        active: root.open || keepT.running
         sourceComponent: PanelWindow {
+            id: pkWin
+            visible: root.open
             screen: {
                 var fm = Hyprland.focusedMonitor;
                 if (fm) {
@@ -92,13 +98,14 @@ Scope {
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
+            contentItem.opacity: pkGlass.ready ? 1 : 0
+
             Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.36) }
 
-            Rectangle {
+            Item {
                 anchors.centerIn: parent
-                width: 340; height: pkCol.implicitHeight + 36; radius: 20
-                color: root.darkMode ? "#1A1A1E" : "#F5F5F7"
-                border.width: 1; border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0, 0, 0, 0.14)
+                width: 340; height: pkCol.implicitHeight + 36
+                ScreenGlass { id: pkGlass; anchors.fill: parent; bar: root.bar; screen: pkWin.screen; dark: root.darkMode; cornerR: 18; scrim: 0.36 }
 
                 Column {
                     id: pkCol
