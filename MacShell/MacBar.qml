@@ -3401,6 +3401,8 @@ Scope {
     readonly property string btConnectedName: BluetoothModel.connectedName(Bluetooth.devices.values || [])
     property bool btScanning: false
     readonly property var btDevices: BluetoothModel.entries(Bluetooth.devices.values || [], root.btIconFor)
+    property string btBusy: ""             // mac of device currently connecting/disconnecting
+    property string btError: ""
 
     function btIconFor(name) {
         var n = (name || "").toLowerCase();
