@@ -327,9 +327,8 @@ terminal_glass_kitty() {
         mkdir -p "$KITTY_DIR"
         cat > "$snip" <<'KITTY_GLASS'
 # MacShell terminal glass, written by install.sh. Turn it off with: macshell-install --no-terminal-glass
-# Hyprland draws the glass behind the window, kitty only lets it show through.
-background_opacity 0.55
-background_blur 1
+# No blur: the wallpaper shines through the window, Hyprland draws the glass edge (see macshell.lua).
+background_opacity 0.7
 KITTY_GLASS
         if ! grep -qF -- "$KGLASS_BEGIN" "$conf" 2>/dev/null; then
             # the begin line notes what the removal has to undo, so the file comes back byte for byte
@@ -2023,16 +2022,13 @@ FLOAT_LUA
         fi
         if [ "$glass" = 1 ]; then
             cat <<'TERMGLASS_LUA'
--- Liquid Glass behind see-through windows such as the terminal: Hyprland's acrylic blur (curved refracting rim,
--- highlight, lightly frosted centre). It replaces the plain blur everywhere blur is on, layers included.
--- The dark tint and the lower brightness keep light terminal text readable on a light wallpaper.
+-- Liquid Glass look for the terminal that needs no background capture: Hyprland's own setting for it stays as the user has it.
+-- kitty is see-through (macshell-glass.conf), the glass comes from the window edge: Dock corner radius, a dark
+-- hairline outside and a faint light inner rim. Layer rules and every other window are not touched.
 -- Disable with: macshell-install --no-terminal-glass
 hl.config({ decoration = {
-    blur = { enabled = true, variant = 8, brightness = 0.85,
-        acrylic = { refraction = 36, bulb = 64, clarity = 0.5, aberration = 0.025, tint = 0x8017191B } },
-    -- light inner rim like the MacShell Dock: stronger at the top and bottom than at the sides
     glow = { enabled = true, range = 2, render_power = 1,
-        color = { colors = { "rgba(ffffff33)", "rgba(ffffff14)", "rgba(ffffff14)", "rgba(ffffff40)" }, angle = 90 } },
+        color = { colors = { "rgba(ffffff12)", "rgba(ffffff08)", "rgba(ffffff08)", "rgba(ffffff18)" }, angle = 90 } },
 } })
 -- the terminal gets the Dock's corner radius and a dark hairline instead of the coloured border; only the terminal glows
 hl.window_rule({ name = "macshell-glass-kitty", match = { class = "^(kitty)$" }, rounding = 18, border_size = 1,

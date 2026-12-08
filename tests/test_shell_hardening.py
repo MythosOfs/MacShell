@@ -171,12 +171,11 @@ class TerminalGlassInstallTest(unittest.TestCase):
             self.assertEqual(text.count("include macshell-glass.conf"), 1, name)
             self.assertTrue(text.endswith("# <<< MacShell terminal glass <<<\n"), f"{name}: the include must come last to win")
             self.assertIn("background_opacity", (home / ".config/kitty/macshell-glass.conf").read_text())
-            self.assertIn("variant = 8", lua.read_text())
-            self.assertIn('name = "macshell-glass-kitty"', lua.read_text())   # rounding, hairline and inner rim only for kitty
+            self.assertIn('name = "macshell-glass-kitty"', lua.read_text())
+            self.assertNotIn("blur", lua.read_text().lower(), name)   # the glass must not switch Hyprland's blur on   # rounding, hairline and inner rim only for kitty
             self.install(home, "--no-terminal-glass")
             self.assertEqual(conf.read_text() if conf.exists() else None, user, name)
             self.assertFalse((home / ".config/kitty/macshell-glass.conf").exists(), name)
-            self.assertNotIn("variant = 8", lua.read_text(), name)
             self.assertNotIn("macshell-glass", lua.read_text(), name)
         with ThreadPoolExecutor(len(cases)) as pool:
             list(pool.map(case, cases.items()))
@@ -194,9 +193,9 @@ class TerminalGlassInstallTest(unittest.TestCase):
         home = self.home()
         out = self.install(home, "--terminal-glass", hypr="0.56.2")
         self.assertIn("needs Hyprland 0.57", out)
-        self.assertNotIn("variant = 8", (home / ".config/hypr/macshell.lua").read_text())
+        self.assertNotIn("macshell-glass", (home / ".config/hypr/macshell.lua").read_text())
         self.install(home, hypr="0.57.2")   # the update after the Hyprland upgrade adds it
-        self.assertIn("variant = 8", (home / ".config/hypr/macshell.lua").read_text())
+        self.assertIn("macshell-glass-kitty", (home / ".config/hypr/macshell.lua").read_text())
 
 
 if __name__ == "__main__":
