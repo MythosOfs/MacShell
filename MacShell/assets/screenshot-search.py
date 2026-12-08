@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Index saved screenshots and serve ranked Spotlight results as JSON."""
 
-import argparse
-import base64
-import ctypes
+
 import errno
 import fcntl
-import http.client
 import json
 import os
 from pathlib import Path
@@ -16,7 +13,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import unicodedata
 from contextlib import closing
 
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
@@ -418,9 +414,30 @@ def read_image(path, stamp):
         return data
 
 
+def tessdata_dirs():
+    prefix = os.environ.get("TESSDATA_PREFIX")
+    if prefix:
+        p = Path(prefix)
+        yield p / "tessdata" if (p / "tessdata").is_dir() else p
+    yield Path.home() / ".local/share/tessdata"
+    yield Path("/usr/share/tessdata")
+    yield Path("/usr/local/share/tessdata")
+
+
 def ocr_languages():
-    output = subprocess.check_output(["tesseract", "--list-langs"], text=True, timeout=5)
-    installed = output.splitlines()[1:]
+    installed = None
+    for directory in tessdata_dirs():
+        try:
+            langs = sorted(entry.name[:-len(".traineddata")] for entry in directory.iterdir()
+                           if entry.name.endswith(".traineddata"))
+        except OSError:
+            continue
+        if langs:
+            installed = langs
+            break
+    if installed is None:
+        output = subprocess.check_output(["tesseract", "--list-langs"], text=True, timeout=5)
+        installed = output.splitlines()[1:]
     preferred = [lang for lang in ("eng", "deu") if lang in installed]
     return "+".join(preferred or [lang for lang in installed if lang != "osd"][:1])
 
@@ -770,11 +787,13 @@ def rename_capture(path, stamp, title, since_ms):
         return path, stamp
 
     # Use only letters and numbers from the model's title, and keep the original timestamp.
+    import unicodedata
     words = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", title).casefold())
     slug = "-".join(word for word in words if not word.isdecimal())[:48].rstrip("-")
     if not slug:
         return path, stamp
 
+    import ctypes
     # Linux renameat2 guarantees that a concurrently created destination is never overwritten.
     rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     if rename is None:
@@ -791,6 +810,8 @@ def rename_capture(path, stamp, title, since_ms):
 
 
 def describe(data, mime_type, port, window_app=""):
+    import base64
+    import http.client
     magick = shutil.which("magick")
     if magick:
         codec = mime_type.split("/", 1)[1]
@@ -813,10 +834,18 @@ def describe(data, mime_type, port, window_app=""):
         ]}],
     }
     # Direct loopback connection: no proxy or redirected uploads.
-    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=60)) as conn:
-        conn.request("POST", "/v1/chat/completions", json.dumps(request),
-                     {"Content-Type": "application/json"})
-        response = conn.getresponse()
+    try:
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=60)) as conn:
+            conn.request("POST", "/v1/chat/completions", json.dumps(request),
+                         {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            if response.status in (400, 413, 422):
+                raise ImageRejected
+            if response.status != 200:
+                raise OSError(f"vision server HTTP {response.status}")
+            text = json.loads(response.read(128 * 1024))["choices"][0]["message"]["content"]
+    except http.client.HTTPException as error:
+        raise OSError(str(error)) from error
         if response.status in (400, 413, 422):
             raise ImageRejected
         if response.status != 200:
@@ -851,7 +880,8 @@ def index(db, folder, port, rename_since_ms):
         db.executemany("INSERT INTO shots(name, path, stamp, modified) VALUES (?, ?, ?, ?)",
                        [(Path(path).name, path, stamp, mtime) for path, (stamp, mtime) in files.items()])
 
-    languages = ocr_languages() if shutil.which("tesseract") else ""
+    # tesseract --list-langs starts a process on every pass; with an empty index there is nothing to OCR or re-OCR.
+    languages = ocr_languages() if shutil.which("tesseract") and db.execute("SELECT 1 FROM shots LIMIT 1").fetchone() else ""
     if languages:
         pending = db.execute("""SELECT rowid, path, stamp FROM shots
             WHERE ocr_lang IS NULL OR ocr_lang <> ? ORDER BY modified DESC LIMIT 24""",
@@ -932,6 +962,7 @@ def search(query):
 
 
 def main():
+    import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     scan = sub.add_parser("index")
@@ -968,7 +999,16 @@ def main():
                 except BlockingIOError:
                     return 0  # Another shell instance is already updating the same index.
                 with closing(sqlite3.connect(directory / "index.sqlite3", timeout=2)) as db:
-                    print(json.dumps(index(db, args.folder, port, args.rename_since_ms)))
+                    result = index(db, args.folder, port, args.rename_since_ms)
+                    pending = db.execute(
+                        "SELECT 1 FROM shots WHERE ocr_lang IS NULL OR vision_done IS NULL LIMIT 1").fetchone() is not None
+                signature = os.environ.get("MACSHELL_INDEX_SIG")
+                if signature:  # set by assets/screenshot-index-check.py: remember the state for the next cheap check
+                    stamp = directory / "scan.stamp"
+                    temp = stamp.with_name("scan.stamp.tmp")
+                    temp.write_text(signature + "\n" + ("pending" if pending else "clean") + "\n" + json.dumps(result) + "\n")
+                    temp.replace(stamp)
+                print(json.dumps(result))
     except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(f"Screenshot search: {error}", file=sys.stderr)
         return 1

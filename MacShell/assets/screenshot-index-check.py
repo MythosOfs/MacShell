@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Cheap gate in front of screenshot-search.py's index pass.
+
+Runs every 20 s from the shell. It only lists the screenshot folders and stats the
+OCR tools; when nothing changed and nothing is queued it answers with the cached
+result and exits. Otherwise it hands over to the full indexer. This file must stay
+small: Python compiles the whole module before running it, and the full indexer is
+~1100 lines.
+"""
+import os
+import stat
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FULL = os.path.join(HERE, "screenshot-search.py")
+
+
+def desktop_folder(home):
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    try:
+        with open(os.path.join(cfg, "user-dirs.dirs")) as lines:
+            for line in lines:
+                line = line.strip()
+                if line.startswith("XDG_DESKTOP_DIR="):
+                    return line.split("=", 1)[1].strip().strip('"').replace("$HOME", home)
+    except OSError:
+        pass
+    return home
+
+
+def signature(home, folder):
+    desktop = os.path.realpath(desktop_folder(home))
+    path = os.path.realpath(os.path.expanduser(folder) if folder else os.path.join(home, "Pictures", "Screenshots"))
+    files = []
+    for source in dict.fromkeys((desktop, path)):
+        try:
+            entries = os.listdir(source)
+        except OSError:
+            continue
+        for name in entries:
+            if os.path.splitext(name)[1].lower() not in (".png", ".jpg", ".jpeg"):
+                continue
+            if source in (desktop, os.path.realpath(home)) and not name.lower().startswith("screenshot-"):
+                continue
+            full = os.path.join(source, name)
+            try:
+                info = os.lstat(full)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 16 * 1024 * 1024:
+                files.append([full, f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"])
+    tools = []
+    for tool in ("tesseract", "/usr/share/tessdata", "/usr/local/share/tessdata"):
+        if tool == "tesseract":
+            found = None
+            for directory in os.environ.get("PATH", "").split(":"):
+                candidate = os.path.join(directory, tool)
+                if os.access(candidate, os.X_OK):
+                    found = candidate
+                    break
+            tool = found
+            if not tool:
+                continue
+        try:
+            info = os.stat(tool)
+            tools.append([tool, info.st_mtime_ns, info.st_size])
+        except OSError:
+            tools.append([tool, 0, 0])
+    return repr([sorted(files), tools])
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] != "index":
+        # only the index pass is gated; search/tag/usage go straight to the full script
+        os.execv(sys.executable, [sys.executable, "-B", FULL] + argv[1:])
+    folder = ""
+    rest = argv[2:]
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg == "--folder" and i + 1 < len(rest):
+            folder = rest[i + 1]
+            i += 2
+        elif arg.startswith("--folder="):
+            folder = arg.split("=", 1)[1]
+            i += 1
+        elif arg == "--rename-since-ms" and i + 1 < len(rest):
+            i += 2
+        elif arg.startswith("--rename-since-ms="):
+            i += 1
+        else:
+            os.execv(sys.executable, [sys.executable, "-B", FULL] + argv[1:])  # let the full parser decide
+    import fcntl
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")
+    directory = os.path.join(cache, "macbar", "screenshot-search")
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        lock = open(os.path.join(directory, "index.lock"), "a")
+    except OSError:
+        os.execv(sys.executable, [sys.executable, "-B", FULL] + argv[1:])
+    try:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return 0  # another shell instance is already updating the same index
+    sig = signature(home, folder)
+    try:
+        with open(os.path.join(directory, "scan.stamp")) as cached:
+            lines = cached.read().split("\n")
+    except OSError:
+        lines = []
+    if (len(lines) >= 2 and lines[0] == sig and lines[1] == "clean"
+            and os.path.exists(os.path.join(directory, "index.sqlite3"))):
+        if len(lines) > 2 and lines[2]:
+            print(lines[2])
+        return 0
+    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    lock.close()
+    env = dict(os.environ, MACSHELL_INDEX_SIG=sig)
+    os.execve(sys.executable, [sys.executable, "-B", FULL] + argv[1:], env)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
