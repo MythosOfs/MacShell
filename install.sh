@@ -57,6 +57,8 @@
 #       --no-autostart    do not touch the Hyprland config
 #       --no-rules        do not add the Liquid Glass layer rules to the Hyprland config
 #       --no-float        do not make all windows float by default (saved, so updates keep it)
+#       --terminal-glass  Liquid Glass look for the terminal (kitty), no blur: see-through kitty, rounded edge, hairline, faint rim
+#                         (saved, so updates keep it; --no-terminal-glass removes it again)
 #       --channel CH      release (default: latest release, else the main branch) or main (always the newest commit)
 #       --ref REF         install a specific tag / commit instead of the latest
 #       --from-dir DIR    install from a local folder instead of downloading
@@ -110,6 +112,9 @@ FONTCONF_DIR="$CONFIG_HOME/fontconfig/conf.d"
 SOUNDS_DIR="$DATA_HOME/sounds/macshell"
 LINK_DIR="$HOME/.local/bin"
 HYPR_DIR="$CONFIG_HOME/hypr"
+KITTY_DIR="$CONFIG_HOME/kitty"
+KGLASS_BEGIN="# >>> MacShell terminal glass (added by install.sh) >>>"
+KGLASS_END="# <<< MacShell terminal glass <<<"
 MARK_BEGIN="-- >>> MacShell (added by install.sh) >>>"
 MARK_END="-- <<< MacShell <<<"
 MACLUA_BEGIN="-- >>> MacShell module (added by install.sh) >>>"
@@ -134,6 +139,7 @@ SKIP_SERVICES=0
 SKIP_AUTOSTART=0
 SKIP_RULES=0
 SKIP_FLOAT=""
+TERM_GLASS=""
 SKIP_LOCK=0
 CHECK_ONLY=0
 LOCAL_ONLY=0
@@ -219,6 +225,8 @@ while [ $# -gt 0 ]; do
         --resolved-type) RESOLVED_TYPE="${2:-}"; shift ;;
         -h|--help) usage; exit 0 ;;
         --no-float) SKIP_FLOAT=1 ;;
+        --terminal-glass) TERM_GLASS=1 ;;
+        --no-terminal-glass) TERM_GLASS=0 ;;
         *) die "unknown option: $1 (try --help)" ;;
     esac
     shift
@@ -234,6 +242,11 @@ case "$CHANNEL" in release|main) ;; *) die "--channel must be 'release' or 'main
 # floating windows: an explicit --no-float wins, otherwise keep what was saved by a previous install
 if [ -z "$SKIP_FLOAT" ]; then
     [ "$(state_get float)" = off ] && SKIP_FLOAT=1 || SKIP_FLOAT=0
+fi
+# terminal glass is opt-in: only an explicit --terminal-glass (now or in an earlier install) turns it on
+GLASS_ASKED=$TERM_GLASS
+if [ -z "$TERM_GLASS" ]; then
+    [ "$(state_get terminal_glass)" = on ] && TERM_GLASS=1 || TERM_GLASS=0
 fi
 
 [ "$(id -u)" -eq 0 ] && warn "running as root: MacShell is installed per user, run this as your normal user instead."
@@ -300,6 +313,47 @@ remove_hypr_blocks() {
     return 0
 }
 
+# the glow rim and its no_glow window rule are 0.57 features; an older Hyprland stops at the unknown key
+glass_capable() {
+    local min
+    GLASS_HYPR=$(hyprland_version); min="${GLASS_HYPR#*.}"; min="${min%%.*}"
+    [ "${GLASS_HYPR%%.*}" = 0 ] && [ "$min" -ge 57 ] 2>/dev/null || [ "${GLASS_HYPR%%.*}" -ge 1 ] 2>/dev/null
+}
+
+# kitty only has to be see-through for the glass: a small snippet, included at the end of kitty.conf so it wins
+terminal_glass_kitty() {
+    local conf="$KITTY_DIR/kitty.conf" snip="$KITTY_DIR/macshell-glass.conf"
+    if [ "$TERM_GLASS" = 1 ]; then
+        mkdir -p "$KITTY_DIR"
+        cat > "$snip" <<'KITTY_GLASS'
+# MacShell terminal glass, written by install.sh. Turn it off with: macshell-install --no-terminal-glass
+# No blur: the wallpaper shines through the window, Hyprland draws the glass edge (see macshell.lua).
+background_opacity 0.7
+KITTY_GLASS
+        if ! grep -qF -- "$KGLASS_BEGIN" "$conf" 2>/dev/null; then
+            # the begin line notes what the removal has to undo, so the file comes back byte for byte
+            local note=""
+            if [ ! -e "$conf" ]; then note=" new file"
+            elif [ -n "$(tail -c1 "$conf")" ]; then note=" newline added"; echo >> "$conf"; fi
+            printf '%s%s\ninclude macshell-glass.conf\n%s\n' "$KGLASS_BEGIN" "$note" "$KGLASS_END" >> "$conf"
+        fi
+        ok "terminal glass for kitty -> $snip (new kitty windows pick it up)"
+    else
+        if [ -f "$conf" ] && grep -qF -- "$KGLASS_BEGIN" "$conf"; then
+            local mark last
+            mark=$(grep -F -- "$KGLASS_BEGIN" "$conf" | head -n 1); last=$(tail -n 1 "$conf")
+            sedi "\|$KGLASS_BEGIN|,\|$KGLASS_END|d" "$conf"
+            case "$mark" in
+                *" newline added") [ "$last" = "$KGLASS_END" ] && truncate -s -1 "$conf" ;;   # nothing was added after the block
+                *" new file") [ -s "$conf" ] || rm -f "$conf" ;;
+            esac
+            ok "removed the terminal glass from $conf"
+        fi
+        rm -f "$snip"
+    fi
+    return 0
+}
+
 do_uninstall() {
     step "Uninstalling MacShell"
     if [ -d "$DEST" ]; then
@@ -314,6 +368,7 @@ do_uninstall() {
     fi
     remove_auto_update quiet
     remove_hypr_blocks
+    TERM_GLASS=0 terminal_glass_kitty
     if [ -f "$GREETER_SYS/shell.qml" ]; then
         warn "the login screen is still set up: run  macshell-install --remove-login-screen  first if you want your old login screen back"
     fi
@@ -777,13 +832,19 @@ check_deps() {
     return 0
 }
 
-# MacShell needs Hyprland 0.55+ (Lua config). Only a warning: the version can be unreadable outside a session.
-check_hyprland_version() {
-    local v="" maj min
+hyprland_version() {
+    local v=""
     if have hyprctl; then v=$(hyprctl version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1 || true); fi
     [ -n "$v" ] || { have Hyprland && v=$(Hyprland --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1 || true); }
+    printf '%s' "${v#v}"
+}
+
+# MacShell needs Hyprland 0.55+ (Lua config). Only a warning: the version can be unreadable outside a session.
+check_hyprland_version() {
+    local v maj min
+    v=$(hyprland_version)
     [ -n "$v" ] || return 0
-    v="${v#v}"; maj="${v%%.*}"; min="${v#*.}"; min="${min%%.*}"
+    maj="${v%%.*}"; min="${v#*.}"; min="${min%%.*}"
     if [ "$maj" -eq 0 ] 2>/dev/null && [ "$min" -lt 55 ] 2>/dev/null; then
         warn "Hyprland $v found: MacShell needs 0.55 or newer (Lua config). Window actions, Alt+Tab focus and the Settings window need it."
     else
@@ -1823,7 +1884,8 @@ install_extras() {
     fi
     write_start_script
     ok "start script -> $BIN_DIR/macshell-start"
-    if [ "$SKIP_AUTOSTART" != 1 ] || [ "$UPDATE_MODE" = 1 ]; then write_macshell_lua; fi
+    if [ "$SKIP_AUTOSTART" != 1 ] || [ "$UPDATE_MODE" = 1 ]; then write_macshell_lua
+    elif [ -n "$GLASS_ASKED" ]; then warn "--no-autostart leaves the Hyprland and kitty config alone: the terminal glass setting is saved and the next update applies it"; fi
     # a copy of this installer: run  macshell-install  any time to update, check dependencies or run the doctor
     local self="$root/install.sh"
     [ -f "$self" ] || self="${BASH_SOURCE[0]:-}"
@@ -1865,6 +1927,7 @@ write_state() {
         echo "lock_dest=$LOCK_DEST"
         echo "lock_installed=$([ -n "${LOCK_ROOT:-}" ] && echo yes || echo no)"
         echo "float=$([ "$SKIP_FLOAT" = 1 ] && echo off || echo on)"
+        echo "terminal_glass=$([ "$TERM_GLASS" = 1 ] && echo on || echo off)"
     } > "$STATE_DIR/state.env"
 }
 
@@ -1944,6 +2007,11 @@ hl.bind("SUPER + L",          hl.dsp.exec_cmd("sh ~/.config/quickshell/MacLock/l
 MACSHELL_LUA
         } > "$f"
     fi
+    local glass="$TERM_GLASS"
+    if [ "$glass" = 1 ] && ! glass_capable; then
+        warn "terminal glass needs Hyprland 0.57 or newer (found ${GLASS_HYPR:-none}): left out for now, an update after the Hyprland upgrade adds it"
+        glass=0
+    fi
     {
         if [ "$SKIP_FLOAT" != 1 ]; then
             cat <<'FLOAT_LUA'
@@ -1952,9 +2020,26 @@ MACSHELL_LUA
 hl.window_rule({ name = "macshell-float-all", match = {}, float = true })
 FLOAT_LUA
         fi
+        if [ "$glass" = 1 ]; then
+            cat <<'TERMGLASS_LUA'
+-- Liquid Glass look for the terminal that needs no background capture: Hyprland's own setting for it stays as the user has it.
+-- kitty is see-through (macshell-glass.conf), the glass comes from the window edge: Dock corner radius, a dark
+-- hairline outside and a faint light inner rim. Layer rules and every other window are not touched.
+-- Disable with: macshell-install --no-terminal-glass
+hl.config({ decoration = {
+    glow = { enabled = true, range = 2, render_power = 1,
+        color = { colors = { "rgba(ffffff12)", "rgba(ffffff08)", "rgba(ffffff08)", "rgba(ffffff18)" }, angle = 90 } },
+} })
+-- the terminal gets the Dock's corner radius and a dark hairline instead of the coloured border; only the terminal glows
+hl.window_rule({ name = "macshell-glass-kitty", match = { class = "^(kitty)$" }, rounding = 18, border_size = 1,
+    border_color = "rgba(00000033) rgba(00000033)" })
+hl.window_rule({ name = "macshell-glass-noglow", match = { class = "negative:^(kitty)$" }, no_glow = true })
+TERMGLASS_LUA
+        fi
         printf '%s\n' "$MACLUA_END"
     } >> "$f"
     ok "MacShell autostart and keybinds -> $f"
+    TERM_GLASS=$glass terminal_glass_kitty
 }
 
 # a refreshed block is appended after an empty line: drop the empty lines left at the end first, or every run adds one
