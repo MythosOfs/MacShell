@@ -1,9 +1,11 @@
 import os
+import shutil
 import socket
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,6 +130,223 @@ class StartGuardTest(unittest.TestCase):
         r = self.run_start()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(self.started.exists())
+
+
+class TerminalGlassInstallTest(unittest.TestCase):
+    """install.sh --terminal-glass / --no-terminal-glass / --uninstall, run whole in a throwaway HOME (hyprctl stubbed)."""
+
+    def install(self, home, *args, hypr="0.57.0", stubs=None):
+        stub = home.parent / "stub"
+        stub.mkdir(exist_ok=True)
+        (stub / "hyprctl").write_text(f'#!/bin/sh\n[ "$1" = version ] && echo "Hyprland {hypr} built from branch main at commit 0"\nexit 0\n')
+        for name, text in (stubs or {}).items():
+            (stub / name).write_text(text)
+        for c in ("systemctl", "notify-send", "qs", "pkill", "pgrep", "killall", "loginctl"):
+            (stub / c).write_text("#!/bin/sh\nexit 1\n" if c == "pgrep" else "#!/bin/sh\nexit 0\n")
+        for f in stub.iterdir():
+            f.chmod(0o755)
+        env = {"HOME": str(home), "XDG_RUNTIME_DIR": str(home.parent), "PATH": f"{stub}:/usr/bin:/bin", "TERM": "dumb"}
+        r = subprocess.run(["bash", str(ROOT / "install.sh"), "-y", "--no-deps", "--no-services", "--no-start", "--no-verify",
+                            "--no-gui", "--no-lock", "--local", "--from-dir", str(ROOT), *args],
+                           env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        return r.stdout + r.stderr
+
+    def home(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name) / "home"
+        (home / ".config/kitty").mkdir(parents=True)
+        return home
+
+    def test_on_update_off_gives_back_kitty_conf_byte_for_byte(self):
+        cases = {"plain": "font_size 11\n", "blank tail": "font_size 11\n\n\n", "no final newline": "font_size 11",
+                 "empty": "", "none": None}
+        def case(item):
+            name, user = item
+            home = self.home()
+            conf, lua = home / ".config/kitty/kitty.conf", home / ".config/hypr/macshell.lua"
+            if user is not None:
+                conf.write_text(user)
+            self.install(home, "--terminal-glass")
+            self.install(home)   # a later run without the flag keeps it (saved in state.env)
+            text = conf.read_text()
+            self.assertEqual(text.count("include macshell-glass.conf"), 1, name)
+            self.assertTrue(text.endswith("# <<< MacShell terminal glass <<<\n"), f"{name}: the include must come last to win")
+            self.assertIn("background_opacity", (home / ".config/kitty/macshell-glass.conf").read_text())
+            self.assertIn('name = "macshell-glass-kitty"', lua.read_text())   # rounding, hairline and inner rim only for kitty
+            self.assertNotIn("blur", lua.read_text().lower(), name)   # the glass must not switch Hyprland's blur on
+            self.install(home, "--no-terminal-glass")
+            self.assertEqual(conf.read_text() if conf.exists() else None, user, name)
+            self.assertFalse((home / ".config/kitty/macshell-glass.conf").exists(), name)
+            self.assertNotIn("macshell-glass", lua.read_text(), name)
+        with ThreadPoolExecutor(len(cases)) as pool:
+            list(pool.map(case, cases.items()))
+
+    def test_uninstall_removes_the_glass(self):
+        home = self.home()
+        conf = home / ".config/kitty/kitty.conf"
+        conf.write_text("font_size 11\n")
+        self.install(home, "--terminal-glass")
+        self.install(home, "--uninstall")
+        self.assertEqual(conf.read_text(), "font_size 11\n")
+        self.assertFalse((home / ".config/kitty/macshell-glass.conf").exists())
+
+    def test_hyprland_older_than_057_gets_no_glass_block(self):
+        home = self.home()
+        out = self.install(home, "--terminal-glass", hypr="0.56.2")
+        self.assertIn("needs Hyprland 0.57", out)
+        self.assertNotIn("macshell-glass", (home / ".config/hypr/macshell.lua").read_text())
+        self.install(home, hypr="0.57.2")   # the update after the Hyprland upgrade adds it
+        self.assertIn("macshell-glass-kitty", (home / ".config/hypr/macshell.lua").read_text())
+
+
+    # ---- glass plugin: build/load decisions run against stubbed cmake, Hyprland and hyprctl, nothing is compiled or loaded ----
+    def plugin_stubs(self, installed="aaaa", running="aaaa", build_ok=True, hypr="0.57.0"):
+        return {
+            "cmake": '#!/bin/sh\n' + ('[ "$1" = --build ] && touch "$2/termglass.so"\nexit 0\n' if build_ok else 'exit 1\n'),
+            "g++": "#!/bin/sh\nexit 0\n", "pkg-config": "#!/bin/sh\nexit 0\n",
+            "Hyprland": f'#!/bin/sh\necho "Hyprland 0.57.0 built from branch main at commit {installed} clean (x)"\n',
+            "hyprctl": f'''#!/bin/sh
+case "$1 $2" in
+  "version "*) echo "Hyprland {hypr} built from branch main at commit {running} clean (x)" ;;
+  "plugin list") [ -e "$HOME/loaded" ] && echo "Plugin termglass by MacShell:" ;;
+  "plugin load") echo "$3" >> "$HOME/load.log"; touch "$HOME/loaded" ;;
+esac
+exit 0
+''',
+        }
+
+    def tool(self, home, cmd, stubs, compositor_pid=None):
+        stub = home.parent / "stub"
+        for name, text in stubs.items():
+            (stub / name).write_text(text)
+            (stub / name).chmod(0o755)
+        # the compositor the tool identifies through the instance's lock file: by default a live, unreplaced process (this one)
+        lock = home / "run/hypr/sig/hyprland.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(f"{compositor_pid or os.getpid()}\nwayland-9\n")
+        env = {"HOME": str(home), "PATH": f"{stub}:/usr/bin:/bin", "TERM": "dumb",
+               "XDG_RUNTIME_DIR": str(home / "run"), "HYPRLAND_INSTANCE_SIGNATURE": "sig"}
+        return subprocess.run(["bash", str(home / ".local/share/macshell/bin/macshell-glass-plugin"), cmd],
+                              env=env, capture_output=True, text=True, timeout=60)
+
+    def loads(self, home):
+        log = home / "load.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_glass_plugin_on_builds_and_writes_the_lua(self):
+        home = self.home()
+        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        lua = (home / ".config/hypr/macshell.lua").read_text()
+        self.assertIn("hl.plugin.termglass ~= nil", lua)
+        self.assertIn("macshell-glass-plugin load", lua)
+        self.assertIn("macshell-glass-noglow", lua)   # the blur-free variant is still there as the fallback branch
+        self.assertNotRegex(lua, r"blur\s*=")   # still no Hyprland blur anywhere
+        self.assertTrue((home / ".local/share/macshell/glass-plugin/termglass.so").exists())
+        self.assertTrue((home / ".local/share/macshell/glass-plugin/src/src/main.cpp").exists())
+        self.assertIn("glass_plugin=on", (home / ".local/share/macshell/state.env").read_text())
+        self.assertTrue((home / ".config/kitty/macshell-glass.conf").exists())   # the plugin needs the see-through kitty
+        self.assertEqual(self.loads(home), [], "the installer must never load a plugin into a running session")
+
+    def test_glass_plugin_is_kept_by_updates_and_removed_by_no_glass_plugin(self):
+        home = self.home()
+        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        self.install(home, stubs=self.plugin_stubs())   # a plain update keeps it
+        self.assertIn("hl.plugin.termglass", (home / ".config/hypr/macshell.lua").read_text())
+        self.install(home, "--no-glass-plugin", stubs=self.plugin_stubs())
+        lua = (home / ".config/hypr/macshell.lua").read_text()
+        self.assertNotIn("termglass", lua)
+        self.assertIn("macshell-glass-kitty", lua)   # the blur-free terminal glass stays
+        self.assertFalse((home / ".local/share/macshell/glass-plugin").exists())
+        self.assertFalse((home / ".local/bin/macshell-glass-plugin").exists())
+        self.assertIn("glass_plugin=off", (home / ".local/share/macshell/state.env").read_text())
+
+    def test_no_terminal_glass_takes_the_plugin_with_it(self):
+        home = self.home()
+        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        self.install(home, "--no-terminal-glass", stubs=self.plugin_stubs())
+        self.assertNotIn("termglass", (home / ".config/hypr/macshell.lua").read_text())
+        self.assertFalse((home / ".local/share/macshell/glass-plugin").exists())
+
+    def test_failed_build_keeps_the_install_and_the_blur_free_glass(self):
+        home = self.home()
+        out = self.install(home, "--glass-plugin", stubs=self.plugin_stubs(build_ok=False))
+        self.assertIn("could not be built", out)
+        self.assertFalse((home / ".local/share/macshell/glass-plugin/termglass.so").exists())
+        self.assertIn("macshell-glass-kitty", (home / ".config/hypr/macshell.lua").read_text())
+        r = self.tool(home, "load", self.plugin_stubs(build_ok=False))
+        self.assertEqual(self.loads(home), [], r.stdout + r.stderr)   # nothing to load, and no crash
+
+    def test_hyprland_older_than_057_gets_no_plugin(self):
+        home = self.home()
+        self.install(home, "--glass-plugin", stubs=self.plugin_stubs(hypr="0.56.2"))
+        self.assertNotIn("termglass", (home / ".config/hypr/macshell.lua").read_text())
+        self.assertFalse((home / ".local/share/macshell/glass-plugin").exists())
+
+    def test_load_loads_only_the_matching_build(self):
+        home = self.home()
+        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        # running compositor is the installed build: loaded
+        self.tool(home, "load", self.plugin_stubs())
+        self.assertEqual(len(self.loads(home)), 1)
+        (home / "loaded").unlink()
+        # Hyprland was updated on disk, the session still runs the old build: rebuilt for the new one, but NOT loaded
+        r = self.tool(home, "load", self.plugin_stubs(installed="bbbb", running="aaaa"))
+        self.assertEqual(len(self.loads(home)), 1, r.stdout + r.stderr)
+        self.assertIn("not the installed build", r.stdout)
+        # the next login runs the new build: the rebuilt plugin loads
+        self.tool(home, "load", self.plugin_stubs(installed="bbbb", running="bbbb"))
+        self.assertEqual(len(self.loads(home)), 2)
+
+    def test_load_rebuilds_for_a_new_hyprland_and_falls_back_when_that_fails(self):
+        home = self.home()
+        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        broken = self.plugin_stubs(installed="cccc", running="cccc", build_ok=False)
+        self.assertNotEqual(self.tool(home, "check", broken).returncode, 0)   # built for aaaa, installed is cccc
+        self.tool(home, "load", broken)
+        self.assertEqual(self.loads(home), [], "a plugin built for another Hyprland must never be loaded")
+
+
+    def test_stamp_does_not_depend_on_the_locale(self):
+        # the header hash decides "rebuild or not": a different sort order at login than in the installer would rebuild every time
+        home = self.home()
+        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        tool = str(home / ".local/share/macshell/bin/macshell-glass-plugin")
+        stub = str(home.parent / "stub")
+        def stamp(locale):
+            env = {"HOME": str(home), "PATH": f"{stub}:/usr/bin:/bin", "LC_ALL": locale}
+            return subprocess.run(["bash", tool, "stamp"], env=env, capture_output=True, text=True, timeout=60).stdout
+        self.assertEqual(stamp("C"), stamp("de_DE.UTF-8"))
+        self.assertEqual(stamp("C"), stamp("en_US.UTF-8"))
+
+
+    def test_load_refuses_a_compositor_that_was_replaced_on_disk(self):
+        # same commit hash, but the binary was replaced by a package update after the session started: its exe is "(deleted)"
+        home = self.home()
+        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        old = home / "old-sleep"
+        shutil.copy("/bin/sleep", old)
+        proc = subprocess.Popen([str(old), "30"])
+        self.addCleanup(proc.kill)
+        old.unlink()
+        r = self.tool(home, "load", self.plugin_stubs(), compositor_pid=proc.pid)
+        self.assertEqual(self.loads(home), [], r.stdout)
+        self.assertIn("replaced on disk", r.stdout)
+
+    def test_changed_plugin_source_is_rebuilt_by_the_next_update(self):
+        home = self.home()
+        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        stamp = home / ".local/share/macshell/glass-plugin/termglass.stamp"
+        before = stamp.read_text()
+        self.install(home, stubs=self.plugin_stubs())
+        self.assertEqual(stamp.read_text(), before)   # unchanged source: nothing rebuilt
+        src = ROOT / "contrib/hypr-terminal-glass/src/main.cpp"
+        original = src.read_text()
+        self.addCleanup(src.write_text, original)
+        src.write_text(original + "\n// changed\n")
+        self.install(home, stubs=self.plugin_stubs())
+        self.assertNotEqual(stamp.read_text(), before)
 
 
 if __name__ == "__main__":

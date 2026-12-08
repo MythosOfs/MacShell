@@ -1,0 +1,114 @@
+#!/bin/bash
+# macshell-glass-plugin: build, check and load the MacShell terminal glass plugin (Hyprland, no decoration:blur).
+#
+#   build    compile the plugin against the installed Hyprland headers (atomic replace, stamp written)
+#   load     what Hyprland's autostart runs (log: load.log): rebuild if the Hyprland build changed, then load, but only when it is safe
+#   unload   unload the plugin from the running compositor
+#   status   print what is installed, which Hyprland it was built for, and whether it is loaded
+#   check    exit 0 if the built plugin matches the installed Hyprland, 1 if not (used by the doctor)
+#   stamp    print the ABI stamp of the installed Hyprland (version line + hash of the headers)
+#
+# A plugin built for another Hyprland build can take the whole session down, so nothing is loaded unless
+#  1. the plugin's stamp equals the installed Hyprland's stamp, and
+#  2. the running compositor is the installed build (not the old one before a restart), and
+#  3. the plugin itself agrees (it refuses to load when its header hash differs from the compositor's).
+# In every other case nothing is loaded and the kitty glass stays on the blur-free variant (rim and rounding only).
+#
+# Env: MACSHELL_GLASS_HOME (default ~/.local/share/macshell/glass-plugin): src/ (plugin source), build/, termglass.so, termglass.stamp
+set -u
+
+HOME_DIR="${MACSHELL_GLASS_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/macshell/glass-plugin}"
+SRC="$HOME_DIR/src"; BUILD="$HOME_DIR/build"; SO="$HOME_DIR/termglass.so"; STAMPF="$HOME_DIR/termglass.stamp"; LOG="$HOME_DIR/last.log"
+HEADER_DIRS=(/usr/include/hyprland /usr/include/hyprutils /usr/include/hyprlang /usr/include/aquamarine /usr/include/hyprgraphics /usr/include/hyprcursor)
+
+say() { printf '%s\n' "$*"; }
+note() { command -v notify-send >/dev/null 2>&1 && notify-send -a MacShell "Terminal glass" "$1" >/dev/null 2>&1; return 0; }
+commit_of() { grep -m1 -oE 'commit [0-9a-f]+' | head -n1; }
+
+hypr_stamp() {
+    command -v Hyprland >/dev/null 2>&1 || return 1
+    local v
+    v=$(Hyprland --version 2>/dev/null | head -n1)
+    [ -n "$v" ] || return 1
+    local h
+    h=$(for d in "${HEADER_DIRS[@]}"; do [ -d "$d" ] && find "$d" -type f -print0; done | LC_ALL=C sort -z | xargs -0 sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)
+    # the plugin source belongs to the stamp too: an updated source must be rebuilt even for the same Hyprland
+    local c; c=$(find "$SRC" -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 sha256sum 2>/dev/null | sed 's# .*##' | sha256sum | cut -d' ' -f1)
+    printf '%s | %s | %s\n' "$v" "$h" "$c"
+}
+
+# The commit hash alone cannot tell a rebuilt package (same commit, new libs) from the old one. A compositor that was
+# replaced on disk since it started has its binary or libraries "(deleted)": never load into that one.
+running_is_stale() {
+    local sig="${HYPRLAND_INSTANCE_SIGNATURE:-}" lock pid
+    lock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr/$sig/hyprland.lock"
+    pid=$(head -n1 "$lock" 2>/dev/null)
+    case "$pid" in ''|*[!0-9]*) return 0 ;; esac   # cannot identify the compositor: not safe
+    [ -r "/proc/$pid/maps" ] || return 0
+    case "$(readlink "/proc/$pid/exe" 2>/dev/null)" in *"(deleted)") return 0 ;; esac
+    grep -qE '(hypr|aquamarine)[^ ]*\.so[^ ]* \(deleted\)$|/Hyprland \(deleted\)$' "/proc/$pid/maps"   # found: stale
+}
+
+loaded() { hyprctl plugin list 2>/dev/null | grep -q '^Plugin termglass '; }
+
+do_build() {
+    command -v cmake >/dev/null 2>&1 && command -v g++ >/dev/null 2>&1 && command -v pkg-config >/dev/null 2>&1 || { say "build needs cmake, g++ and pkg-config"; return 1; }
+    pkg-config --exists hyprland || { say "the Hyprland headers are missing (package hyprland or hyprland-git), cannot build"; return 1; }
+    [ -f "$SRC/CMakeLists.txt" ] || { say "no plugin source in $SRC"; return 1; }
+    local stamp; stamp=$(hypr_stamp) || { say "cannot read the installed Hyprland version"; return 1; }
+    # the headers are not tracked by CMake: a new Hyprland build needs a clean tree
+    if [ "$(cat "$BUILD/.stamp" 2>/dev/null)" != "$stamp" ]; then rm -rf "$BUILD"; fi
+    mkdir -p "$BUILD"
+    { nice -n 15 cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
+        && nice -n 15 cmake --build "$BUILD" -j"$(( $(nproc) > 4 ? 4 : $(nproc) ))"; } >"$LOG" 2>&1 \
+        || { say "build failed, see $LOG"; tail -n 8 "$LOG"; return 1; }
+    printf '%s\n' "$stamp" > "$BUILD/.stamp"
+    # atomic replace: a running compositor may have the old file mapped
+    install -m 755 "$BUILD/termglass.so" "$SO.new" && mv -f "$SO.new" "$SO" && printf '%s\n' "$stamp" > "$STAMPF.new" && mv -f "$STAMPF.new" "$STAMPF" || return 1
+    say "built $SO for: ${stamp%% | *}"
+}
+
+do_check() {
+    local cur; cur=$(hypr_stamp) || return 1
+    [ -f "$SO" ] && [ "$(cat "$STAMPF" 2>/dev/null)" = "$cur" ]
+}
+
+do_load() {
+    command -v hyprctl >/dev/null 2>&1 && hyprctl version >/dev/null 2>&1 || { say "no running Hyprland session"; return 0; }
+    loaded && { say "already loaded"; return 0; }
+    if ! do_check; then
+        say "Hyprland build changed (or plugin missing): rebuilding"
+        do_build >"$LOG.build" 2>&1 || { note "Plugin rebuild failed, the terminal keeps the blur-free glass (see $LOG)"; say "rebuild failed, staying on the blur-free glass"; return 0; }
+    fi
+    local running installed
+    running=$(hyprctl version 2>/dev/null | commit_of); installed=$(Hyprland --version 2>/dev/null | commit_of)
+    if [ -z "$running" ] || [ "$running" != "$installed" ]; then
+        say "running compositor ($running) is not the installed build ($installed): not loading, the next login does"
+        return 0
+    fi
+    if running_is_stale; then say "the running compositor was replaced on disk or cannot be identified: not loading, the next login does"; return 0; fi
+    do_check || { say "plugin does not match the installed Hyprland: not loading"; return 0; }
+    local out; out=$(hyprctl plugin load "$SO" 2>&1)
+    if loaded; then say "loaded"; else say "load refused: $out"; fi
+    return 0
+}
+
+# one build or load at a time (autostart and a manual run must not write the same build tree)
+lock() { mkdir -p "$HOME_DIR"; exec 9>"$HOME_DIR/.lock"; flock -w 300 9 || { say "another macshell-glass-plugin run holds the lock"; exit 1; }; }
+
+case "${1:-}" in
+    build) lock; do_build ;;
+    load) lock; { date '+%F %T'; do_load; } 2>&1 | tee "$HOME_DIR/load.log" ;;
+    unload) hyprctl plugin unload "$SO" ;;
+    check) do_check ;;
+    stamp) hypr_stamp ;;
+    status)
+        cur=$(hypr_stamp || echo "unknown")
+        say "installed Hyprland : ${cur%% | *}"
+        say "plugin file        : $([ -f "$SO" ] && echo "$SO" || echo missing)"
+        say "built for          : $(sed 's/ | .*//' "$STAMPF" 2>/dev/null || echo unknown)"
+        say "matches installed  : $(do_check && echo yes || echo no)"
+        say "loaded now         : $(loaded && echo yes || echo no)"
+        ;;
+    *) sed -n 2,16p "$0" | sed 's/^# \{0,1\}//'; [ -z "${1:-}" ] || exit 2 ;;
+esac
