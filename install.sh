@@ -312,6 +312,13 @@ remove_hypr_blocks() {
     return 0
 }
 
+# the acrylic blur variant came with Hyprland 0.57; an older one stops at the unknown key
+glass_capable() {
+    local min
+    GLASS_HYPR=$(hyprland_version); min="${GLASS_HYPR#*.}"; min="${min%%.*}"
+    [ "${GLASS_HYPR%%.*}" = 0 ] && [ "$min" -ge 57 ] 2>/dev/null || [ "${GLASS_HYPR%%.*}" -ge 1 ] 2>/dev/null
+}
+
 # kitty only has to be see-through for the glass: a small snippet, included at the end of kitty.conf so it wins
 terminal_glass_kitty() {
     local conf="$KITTY_DIR/kitty.conf" snip="$KITTY_DIR/macshell-glass.conf"
@@ -817,13 +824,19 @@ check_deps() {
     return 0
 }
 
-# MacShell needs Hyprland 0.55+ (Lua config). Only a warning: the version can be unreadable outside a session.
-check_hyprland_version() {
-    local v="" maj min
+hyprland_version() {
+    local v=""
     if have hyprctl; then v=$(hyprctl version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1 || true); fi
     [ -n "$v" ] || { have Hyprland && v=$(Hyprland --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1 || true); }
+    printf '%s' "${v#v}"
+}
+
+# MacShell needs Hyprland 0.55+ (Lua config). Only a warning: the version can be unreadable outside a session.
+check_hyprland_version() {
+    local v maj min
+    v=$(hyprland_version)
     [ -n "$v" ] || return 0
-    v="${v#v}"; maj="${v%%.*}"; min="${v#*.}"; min="${min%%.*}"
+    maj="${v%%.*}"; min="${v#*.}"; min="${min%%.*}"
     if [ "$maj" -eq 0 ] 2>/dev/null && [ "$min" -lt 55 ] 2>/dev/null; then
         warn "Hyprland $v found: MacShell needs 0.55 or newer (Lua config). Window actions, Alt+Tab focus and the Settings window need it."
     else
@@ -1985,6 +1998,11 @@ hl.bind("SUPER + L",          hl.dsp.exec_cmd("sh ~/.config/quickshell/MacLock/l
 MACSHELL_LUA
         } > "$f"
     fi
+    local glass="$TERM_GLASS"
+    if [ "$glass" = 1 ] && ! glass_capable; then
+        warn "terminal glass needs Hyprland 0.57 or newer (found ${GLASS_HYPR:-none}): left out for now, an update after the Hyprland upgrade adds it"
+        glass=0
+    fi
     {
         if [ "$SKIP_FLOAT" != 1 ]; then
             cat <<'FLOAT_LUA'
@@ -1993,7 +2011,7 @@ MACSHELL_LUA
 hl.window_rule({ name = "macshell-float-all", match = {}, float = true })
 FLOAT_LUA
         fi
-        if [ "$TERM_GLASS" = 1 ]; then
+        if [ "$glass" = 1 ]; then
             cat <<'TERMGLASS_LUA'
 -- Liquid Glass behind see-through windows such as the terminal: Hyprland's acrylic blur (curved refracting rim,
 -- highlight, sharp centre). It replaces the plain blur everywhere blur is on, layers included.
@@ -2005,7 +2023,7 @@ TERMGLASS_LUA
         printf '%s\n' "$MACLUA_END"
     } >> "$f"
     ok "MacShell autostart and keybinds -> $f"
-    terminal_glass_kitty
+    TERM_GLASS=$glass terminal_glass_kitty
 }
 
 

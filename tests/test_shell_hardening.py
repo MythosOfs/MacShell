@@ -168,6 +168,21 @@ class TerminalGlassKittyTest(unittest.TestCase):
         self.step(0)
         self.assertEqual(sorted(p.name for p in self.kitty.iterdir()), [])
 
+    def test_glass_needs_hyprland_057(self):
+        text = (ROOT / "install.sh").read_text()
+        funcs = "".join(name + "() {" + text.split("\n" + name + "() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+                        for name in ("hyprland_version", "glass_capable"))
+        bin_ = Path(self.tmp.name) / "bin"
+        bin_.mkdir()
+        for tool in ("grep", "head"):   # only these: the real Hyprland binary must stay out of PATH
+            (bin_ / tool).symlink_to(subprocess.run(["which", tool], capture_output=True, text=True).stdout.strip())
+        for out, want in (("Hyprland 0.56.2 built from branch", 1), ("Hyprland v0.57.0-287-g361cb009d", 0), ("", 1)):
+            (bin_ / "hyprctl").write_text(f"#!/bin/sh\necho '{out}'\n")
+            (bin_ / "hyprctl").chmod(0o755)
+            r = subprocess.run(["/bin/bash", "-c", 'have() { command -v "$1" >/dev/null; }\n' + funcs + "glass_capable"],
+                               env={"PATH": str(bin_)}, timeout=30)
+            self.assertEqual(r.returncode == 0, want == 0, out)
+
 
 if __name__ == "__main__":
     unittest.main()
