@@ -260,7 +260,7 @@ This shell **replaces** your bar, dock and notification daemon. Stop anything th
 | `--no-autostart` | Don't touch the Hyprland config. |
 | `--no-rules` | Don't add the Liquid Glass layer rules to the Hyprland config. |
 | `--no-float` | Don't make all windows float by default. The choice is saved, so updates keep it. |
-| `--terminal-glass` | Liquid Glass behind the terminal: Hyprland's acrylic blur (needs Hyprland 0.57+) and a see-through kitty (`~/.config/kitty/macshell-glass.conf`, included at the end of `kitty.conf`). It replaces the plain blur for every blurred window and layer. Saved, so updates keep it; `--no-terminal-glass` removes both parts. |
+| `--terminal-glass` | Liquid Glass behind the terminal: Hyprland's acrylic blur (needs Hyprland 0.57+) and a see-through kitty (`~/.config/kitty/macshell-glass.conf`, included at the end of `kitty.conf`). It replaces the plain blur for every blurred window and layer, with a dark tint and brightness 0.85 so light text stays readable. The kitty window gets the Dock's corner radius (18), a dark hairline instead of the coloured border and a light inner rim (`decoration:glow`, only kitty glows). Saved, so updates keep it; `--no-terminal-glass` removes both parts. |
 | `--channel release\|main` | `release` (default): latest release, or the newest commit if there are none. `main`: always the newest commit. |
 | `--no-lock` | Install MacShell only, without MacLock. |
 | `--check` | Only check for a newer version (exit 0 = up to date, 10 = update available). |

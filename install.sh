@@ -328,7 +328,7 @@ terminal_glass_kitty() {
         cat > "$snip" <<'KITTY_GLASS'
 # MacShell terminal glass, written by install.sh. Turn it off with: macshell-install --no-terminal-glass
 # Hyprland draws the glass behind the window, kitty only lets it show through.
-background_opacity 0.8
+background_opacity 0.55
 background_blur 1
 KITTY_GLASS
         if ! grep -qF -- "$KGLASS_BEGIN" "$conf" 2>/dev/null; then
@@ -2025,9 +2025,19 @@ FLOAT_LUA
             cat <<'TERMGLASS_LUA'
 -- Liquid Glass behind see-through windows such as the terminal: Hyprland's acrylic blur (curved refracting rim,
 -- highlight, lightly frosted centre). It replaces the plain blur everywhere blur is on, layers included.
+-- The dark tint and the lower brightness keep light terminal text readable on a light wallpaper.
 -- Disable with: macshell-install --no-terminal-glass
-hl.config({ decoration = { blur = { enabled = true, variant = 8,
-    acrylic = { refraction = 36, bulb = 64, clarity = 0.5, aberration = 0.025 } } } })
+hl.config({ decoration = {
+    blur = { enabled = true, variant = 8, brightness = 0.85,
+        acrylic = { refraction = 36, bulb = 64, clarity = 0.5, aberration = 0.025, tint = 0x8017191B } },
+    -- light inner rim like the MacShell Dock: stronger at the top and bottom than at the sides
+    glow = { enabled = true, range = 2, render_power = 1,
+        color = { colors = { "rgba(ffffff33)", "rgba(ffffff14)", "rgba(ffffff14)", "rgba(ffffff40)" }, angle = 90 } },
+} })
+-- the terminal gets the Dock's corner radius and a dark hairline instead of the coloured border; only the terminal glows
+hl.window_rule({ name = "macshell-glass-kitty", match = { class = "^(kitty)$" }, rounding = 18, border_size = 1,
+    border_color = "rgba(00000033) rgba(00000033)" })
+hl.window_rule({ name = "macshell-glass-noglow", match = { class = "negative:^(kitty)$" }, no_glow = true })
 TERMGLASS_LUA
         fi
         printf '%s\n' "$MACLUA_END"

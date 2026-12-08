@@ -172,10 +172,12 @@ class TerminalGlassInstallTest(unittest.TestCase):
             self.assertTrue(text.endswith("# <<< MacShell terminal glass <<<\n"), f"{name}: the include must come last to win")
             self.assertIn("background_opacity", (home / ".config/kitty/macshell-glass.conf").read_text())
             self.assertIn("variant = 8", lua.read_text())
+            self.assertIn('name = "macshell-glass-kitty"', lua.read_text())   # rounding, hairline and inner rim only for kitty
             self.install(home, "--no-terminal-glass")
             self.assertEqual(conf.read_text() if conf.exists() else None, user, name)
             self.assertFalse((home / ".config/kitty/macshell-glass.conf").exists(), name)
             self.assertNotIn("variant = 8", lua.read_text(), name)
+            self.assertNotIn("macshell-glass", lua.read_text(), name)
         with ThreadPoolExecutor(len(cases)) as pool:
             list(pool.map(case, cases.items()))
 
