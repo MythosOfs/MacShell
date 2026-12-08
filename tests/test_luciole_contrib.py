@@ -1,4 +1,4 @@
-import os, shutil, subprocess, tempfile, unittest
+import hashlib, os, re, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -11,7 +11,7 @@ class LucioleRoundTrip(unittest.TestCase):
         self.t = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.t, True)
         bin_ = self.t / "bin"; bin_.mkdir()
-        (bin_ / "luciole").write_text("#!/bin/sh\nexit 0\n"); (bin_ / "luciole").chmod(0o755)
+        self.fake_build()
         self.env = {"PATH": f"{bin_}:/usr/bin:/bin", "HOME": str(self.t), "XDG_CONFIG_HOME": str(self.t / "c"),
                     "XDG_DATA_HOME": str(self.t / "d"), "XDG_STATE_HOME": str(self.t / "s"),
                     "XDG_CURRENT_DESKTOP": "Hyprland", "XDG_DATA_DIRS": str(self.t / "none")}
@@ -20,11 +20,28 @@ class LucioleRoundTrip(unittest.TestCase):
         (self.t / "c/luciole").mkdir()
         (self.t / "c/luciole/config.toml").write_text("mine = 1\n")
 
+    def fake_build(self):
+        """A finished build in the place the tool keeps it, so install does not compile anything."""
+        b = self.t / "d/macshell/luciole"
+        (b / "bin").mkdir(parents=True); (b / "bin/luciole").write_text("#!/bin/sh\nexit 0\n"); (b / "bin/luciole").chmod(0o755)
+        sh = b / "share"
+        for rel, text in {"applications/dev.noctalia.luciole.desktop": "[Desktop Entry]\nExec=luciole %F\n",
+                          "applications/dev.noctalia.luciole-chooser.desktop": "[Desktop Entry]\nExec=luciole --file-chooser-service\n",
+                          "dbus-1/services/org.freedesktop.impl.portal.desktop.luciole.service": "[D-BUS Service]\n",
+                          "xdg-desktop-portal/portals/luciole.portal": "[portal]\n"}.items():
+            (sh / rel).parent.mkdir(parents=True, exist_ok=True); (sh / rel).write_text(text)
+        commit = re.search(r'^luciole_commit="(\w+)"', TOOL.read_text(), re.M).group(1)
+        series = hashlib.sha256(b"".join(p.read_bytes() for p in sorted((TOOL.parent / "patches").glob("*.patch")))).hexdigest()
+        (b / ".macshell-build").write_text(f"{commit} {series}\n")
+
     def run_tool(self, *a):
         return subprocess.run(["bash", str(TOOL), *a], env=self.env, capture_output=True, text=True)
 
     def snapshot(self):
         return {str(p.relative_to(self.t)): p.read_bytes() for p in (self.t / "c").rglob("*") if p.is_file()}
+
+    def data_files(self):
+        return sorted(str(p.relative_to(self.t / "d")) for p in (self.t / "d").rglob("*") if p.is_file() and not str(p).startswith(str(self.t / "d/macshell")))
 
     def test_install_remove_restores_everything(self):
         before = self.snapshot()
@@ -39,12 +56,54 @@ class LucioleRoundTrip(unittest.TestCase):
         self.assertNotIn(b"inode/directory", after.pop("c/mimeapps.list", b""))  # an empty header may stay
         self.assertEqual(after, before)
         self.assertFalse((self.t / "s/macshell/luciole").exists())
+        self.assertFalse((self.t / "d/macshell/luciole").exists())  # the build goes too
+        self.assertEqual(self.data_files(), [])
 
-    def test_install_without_luciole_fails_cleanly(self):
-        self.env["PATH"] = "/usr/bin:/bin"
-        if shutil.which("luciole", path=self.env["PATH"]): self.skipTest("luciole is installed")
+    def test_install_points_launcher_and_services_at_the_build(self):
+        self.assertEqual(self.run_tool("install").returncode, 0)
+        built = self.t / "d/macshell/luciole/bin/luciole"
+        self.assertIn(f"Exec={built} %F", (self.t / "d/applications/dev.noctalia.luciole.desktop").read_text())
+        self.assertIn(f"Exec={built} --file-manager-service",
+                      (self.t / "d/dbus-1/services/org.freedesktop.FileManager1.service").read_text())
+        self.assertTrue((self.t / "d/xdg-desktop-portal/portals/luciole.portal").exists())
+
+    def test_users_own_launcher_is_kept(self):
+        own = self.t / "d/applications/dev.noctalia.luciole.desktop"
+        own.parent.mkdir(parents=True); own.write_text("mine\n")
+        self.assertEqual(self.run_tool("install").returncode, 0)
+        self.assertEqual(own.read_text(), "mine\n")
+        self.assertEqual(self.run_tool("remove").returncode, 0)
+        self.assertEqual(own.read_text(), "mine\n")
+
+    def test_stock_build_that_rejects_the_config_changes_nothing(self):
+        (self.t / "d/macshell/luciole/bin/luciole").write_text("#!/bin/sh\n[ \"$2\" = validate ] && exit 1\nexit 0\n")
+        before = self.snapshot()
         r = self.run_tool("install"); self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not valid", r.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.data_files(), [])
+
+    def test_install_without_build_tools_fails_cleanly(self):
+        shutil.rmtree(self.t / "d/macshell")
+        empty = self.t / "nobin"; empty.mkdir()
+        for tool in ("bash", "env", "cat", "grep", "dirname", "mkdir", "sha256sum", "cut"):
+            (empty / tool).symlink_to(shutil.which(tool))
+        self.env["PATH"] = str(empty)
+        r = self.run_tool("install"); self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is missing", r.stderr)
         self.assertEqual(self.snapshot().get("c/luciole/config.toml"), b"mine = 1\n")
+
+
+@unittest.skipUnless(os.environ.get("LUCIOLE_SRC"), "set LUCIOLE_SRC to a Luciole checkout with tag v1.0.0")
+class PatchSeries(unittest.TestCase):
+    def test_patches_apply_to_v1_0_0(self):
+        commit = re.search(r'^luciole_commit="(\w+)"', TOOL.read_text(), re.M).group(1)
+        with tempfile.TemporaryDirectory() as t:
+            def git(*a): return subprocess.run(["git", "-C", f"{t}/src", "-c", "user.name=t", "-c", "user.email=t@t", *a], capture_output=True, text=True)
+            subprocess.run(["git", "clone", "-q", "--no-checkout", os.environ["LUCIOLE_SRC"], f"{t}/src"], check=True)
+            self.assertEqual(git("checkout", "-q", "--detach", commit).returncode, 0)
+            r = git("am", "-q", *map(str, sorted((TOOL.parent / "patches").glob("*.patch"))))
+            self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":

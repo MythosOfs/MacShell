@@ -35,8 +35,9 @@
 #   (macshell-update still exists for the daily timer and for scripts; "macshell-update rollback" restores both.)
 #
 # Login screen
-#   ./install.sh --luciole          opt-in: Luciole as the file manager, Finder-style config, folder default, "Show in Folder" and
-#   Open/Save dialogs (contrib/luciole). --remove-luciole puts everything back; --luciole-status shows what is set.
+#   ./install.sh --luciole          opt-in: builds Luciole + patches from source (needs git, meson, ninja, a C++ compiler and
+#   Luciole's libraries), then sets it as the file manager with Finder-style config, folder default, "Show in Folder" and
+#   Open/Save dialogs (contrib/luciole). --remove-luciole puts everything back and deletes the build; --luciole-status shows it.
 #   ./install.sh --login-screen     (or switch on "Login screen" in the graphical installer) replaces your display manager with
 #   greetd and shows MacLock's lock screen as the login screen. Nothing changes until you reboot; --remove-login-screen undoes it.
 #   See MacGreeter/README.md.
@@ -2215,12 +2216,6 @@ login_remove() {
 luciole_run() {
     local tool; tool="$(cd "$(dirname "$0")" && pwd)/contrib/luciole/macshell-luciole"
     [ -x "$tool" ] || die "contrib/luciole/macshell-luciole was not found: run this from a MacShell clone"
-    if [ "$1" = install ] && ! have luciole; then
-        [ -n "$PM" ] || detect_pm
-        if [ "$PM" = pacman ] && confirm "Install the luciole package with pacman?"; then
-            install_packages luciole || die "installing luciole failed"
-        else die "luciole is not installed: install it first (Arch: pacman -S luciole), then run this again"; fi
-    fi
     bash "$tool" "$1"
 }
 

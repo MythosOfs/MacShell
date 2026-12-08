@@ -2,12 +2,12 @@
 
 [Luciole](https://github.com/noctalia-dev/luciole) is a native Wayland file manager with
 grid, list and Miller-column views, Quick Look, tabs and a portal file dialog. It is MIT licensed and written by the Noctalia project. This folder makes it behave like the macOS
-Finder, using only what Luciole already offers: `config.toml`, `colors.toml` and context-menu scripts. No Luciole code is changed.
+Finder, using `config.toml`, `colors.toml`, context-menu scripts and a small patch series (`patches/`, applied to Luciole v1.0.0).
 
 ```sh
-bash install.sh --luciole          # needs the luciole package; the installer offers pacman -S luciole
+bash install.sh --luciole          # builds Luciole v1.0.0 + patches into ~/.local/share/macshell/luciole (git, meson, ninja, C++ compiler, Luciole's libraries)
 bash install.sh --luciole-status
-bash install.sh --remove-luciole   # restores your previous folder default, portal choice and files
+bash install.sh --remove-luciole   # restores your previous folder default, portal choice and files, and deletes the build
 ```
 
 What it sets, each backed up first and restored by `--remove-luciole`:
@@ -24,3 +24,7 @@ What it sets, each backed up first and restored by `--remove-luciole`:
 Cmd is Ctrl here: Luciole rejects Super chords because the compositor owns them. Enter renames, Ctrl+Down opens,
 Ctrl+Up goes up, Ctrl+Backspace trashes, Ctrl+I shows info, Ctrl+Shift+G goes to a folder, Space or Ctrl+Y is Quick Look.
 Nothing restarts the portal or the Dock: log out and in afterwards.
+
+The config uses keys only the patched build knows (`alt_drag_copies`, `show_path_in_status_bar`, `go_*`, `view_gallery`). The installer checks it against the build first and writes nothing if the check fails, for example with the stock package.
+
+Luciole is MIT licensed, copyright the Noctalia project. The patches keep its license and are not sent upstream.
