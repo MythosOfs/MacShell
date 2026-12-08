@@ -9,4 +9,6 @@ Each patch builds and was run on a private Wayland display. Apply with `git am *
 4. `show_path_in_status_bar`: the status bar starts with a clickable folder path, like the Finder path bar.
 5. Gallery view (`view_gallery`, unassigned): the preview docked on top, a short strip of small icons below. Not remembered per folder.
 
-Not done: tags. Luciole's SCOPE.md rules file tagging out; a local xattr (`user.xdg.tags`) column plus sidebar filter touches the model, sorting, scanning and UI, so it stays a separate project.
+6. Colour tags: a dot after the name for the first colour in a file's `user.xdg.tags` (Red, Orange, Yellow, Green, Blue, Purple, Gray; any other tag shows grey), and `tag:red` in the search box matches tags instead of names (also in recursive search). Read only: the `Tag Red` ... `Tag Clear` scripts in `../scripts` toggle tags with `setfattr`. Local files only, no sidebar tag list, no tag column.
+
+Luciole's SCOPE.md rules file tagging out ("does not belong in this project"), so this patch stays in the series and is not an upstream candidate.

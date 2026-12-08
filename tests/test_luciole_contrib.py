@@ -94,6 +94,23 @@ class LucioleRoundTrip(unittest.TestCase):
         self.assertEqual(self.snapshot().get("c/luciole/config.toml"), b"mine = 1\n")
 
 
+class TagScripts(unittest.TestCase):
+    def test_toggle_and_clear(self):
+        scripts = TOOL.parent / "scripts"
+        with tempfile.TemporaryDirectory(dir=os.environ.get("XATTR_TMP")) as t:
+            f = Path(t) / "a b.txt"; f.write_text("x")
+            if subprocess.run(["setfattr", "-n", "user.xdg.tags", "-v", "x", str(f)]).returncode != 0:
+                self.skipTest("filesystem without user xattrs")
+            def tags(): return subprocess.run(["getfattr", "--only-values", "-n", "user.xdg.tags", str(f)], capture_output=True, text=True).stdout
+            def run(name): subprocess.run(["sh", str(scripts / name), str(f)], check=True)
+            run("Tag Clear")
+            run("Tag Red"); self.assertEqual(tags(), "Red")
+            run("Tag Blue"); self.assertEqual(tags(), "Red,Blue")
+            run("Tag Red"); self.assertEqual(tags(), "Blue")
+            run("Tag Blue"); self.assertEqual(tags(), "")
+            run("Tag Green"); run("Tag Clear"); self.assertEqual(tags(), "")
+
+
 @unittest.skipUnless(os.environ.get("LUCIOLE_SRC"), "set LUCIOLE_SRC to a Luciole checkout with tag v1.0.0")
 class PatchSeries(unittest.TestCase):
     def test_patches_apply_to_v1_0_0(self):

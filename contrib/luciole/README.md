@@ -16,7 +16,7 @@ What it sets, each backed up first and restored by `--remove-luciole`:
 |---|---|
 | Finder-style settings and shortcuts | `~/.config/luciole/config.toml` |
 | macOS dark/light palette | `~/.config/luciole/colors.toml` |
-| Duplicate, New Folder with Selection | `~/.local/share/luciole/scripts/` |
+| Duplicate, New Folder with Selection, Tag Red ... Tag Clear | `~/.local/share/luciole/scripts/` |
 | Folder default | `xdg-mime default dev.noctalia.luciole.desktop inode/directory` |
 | "Show in Folder" | user D-Bus service for `org.freedesktop.FileManager1` |
 | Open/Save dialogs | `FileChooser=luciole;<previous>` in your xdg-desktop-portal config |

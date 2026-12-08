@@ -1,0 +1,386 @@
+From b8684bf9a7343c7764bdf1e0cd51b3d7b2fc43f3 Mon Sep 17 00:00:00 2001
+From: MythosOfs <noreply@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 01:42:44 +0100
+Subject: [PATCH] feat(browser): show Finder-style colour tags from
+ user.xdg.tags as a dot and search them with tag:name
+
+Read only: setting tags stays with setfattr or a script. Local files only, 1 s cache.
+---
+ meson.build                     |  1 +
+ src/browser/directory_model.cpp | 13 ++++--
+ src/fs/file_tags.cpp            | 73 +++++++++++++++++++++++++++++++++
+ src/fs/file_tags.h              | 16 ++++++++
+ src/fs/recursive_search.cpp     |  7 +++-
+ src/ui/browser/file_view.cpp    | 43 ++++++++++++++++++-
+ tests/file_tags_test.cpp        | 56 +++++++++++++++++++++++++
+ tests/meson.build               |  1 +
+ 8 files changed, 205 insertions(+), 5 deletions(-)
+ create mode 100644 src/fs/file_tags.cpp
+ create mode 100644 src/fs/file_tags.h
+ create mode 100644 tests/file_tags_test.cpp
+
+diff --git a/meson.build b/meson.build
+index 622163e..02bd86b 100644
+--- a/meson.build
++++ b/meson.build
+@@ -148,6 +148,7 @@ fs_lib = static_library('luciole-fs',
+     'src/fs/entry_access.cpp',
+     'src/fs/file_error.cpp',
+     'src/fs/file_icon_source.cpp',
++    'src/fs/file_tags.cpp',
+     'src/fs/file_filter.cpp',
+     'src/fs/file_metadata.cpp',
+     'src/fs/file_query.cpp',
+diff --git a/src/browser/directory_model.cpp b/src/browser/directory_model.cpp
+index e61859a..f7a8b56 100644
+--- a/src/browser/directory_model.cpp
++++ b/src/browser/directory_model.cpp
+@@ -4,6 +4,7 @@
+ #include "browser/file_groups.h"
+ #include "browser/location_presentation.h"
+ #include "browser/selection_tools.h"
++#include "fs/file_tags.h"
+ #include "fs/file_visibility.h"
+ #include "fs/name_matching.h"
+ #include "i18n/i18n.h"
+@@ -18,6 +19,7 @@
+ #include <utility>
+ 
+ namespace {
++  constexpr std::string_view kTagQuery = "tag:";
+   bool needsTextSortKey(luciole::SortField field) {
+     return field == luciole::SortField::Type
+         || field == luciole::SortField::Owner
+@@ -459,11 +461,16 @@ void luciole::DirectoryModel::rebuildProjection(bool resort) {
+       || m_entryFilter
+       || (m_filter.showHidden && !m_sortedFilter.showHidden)
+       || (m_filter.showBackups && !m_sortedFilter.showBackups)
+-      || !m_filterKey.contains(foldedDisplayText(m_sortedFilter.text));
+-  const auto matches = [this](std::size_t source, const EntryBrief& entry) {
++      || !m_filterKey.contains(foldedDisplayText(m_sortedFilter.text))
++      || m_filterKey.starts_with(kTagQuery) != foldedDisplayText(m_sortedFilter.text).starts_with(kTagQuery);
++  // "tag:red" lists files whose user.xdg.tags contain "red" instead of matching names.
++  const bool tagQuery = m_filterKey.starts_with(kTagQuery);
++  const auto matches = [this, tagQuery](std::size_t source, const EntryBrief& entry) {
+     return (!entry.hidden || m_filter.showHidden)
+         && (m_filter.showBackups || !isEditorBackup(entry.name, entry.type))
+-        && (m_filterKey.empty() || filterText(source).contains(m_filterKey))
++        && (m_filterKey.empty()
++            || (tagQuery ? fileTagMatches(m_snapshot.entries.location(source), std::string_view(m_filterKey).substr(kTagQuery.size()))
++                         : filterText(source).contains(m_filterKey)))
+         && (!m_entryFilter || m_entryFilter(entry, m_snapshot.entries.known(source)));
+   };
+   m_rows.clear();
+diff --git a/src/fs/file_tags.cpp b/src/fs/file_tags.cpp
+new file mode 100644
+index 0000000..d8f6d74
+--- /dev/null
++++ b/src/fs/file_tags.cpp
+@@ -0,0 +1,73 @@
++#include "fs/file_tags.h"
++
++#include <sys/xattr.h>
++
++#include <algorithm>
++#include <cctype>
++#include <chrono>
++#include <unordered_map>
++
++namespace {
++  constexpr const char* kAttribute = "user.xdg.tags";
++  constexpr auto kTtl = std::chrono::seconds(1);
++  constexpr std::size_t kMaxCached = 4096;
++  constexpr std::size_t kMaxValue = 4096;
++
++  struct Cached {
++    std::chrono::steady_clock::time_point at;
++    std::vector<std::string> tags;
++  };
++
++  std::string lower(std::string_view text) {
++    std::string out(text);
++    std::ranges::transform(out, out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++    return out;
++  }
++} // namespace
++
++std::vector<std::string> luciole::parseFileTags(std::string_view value) {
++  std::vector<std::string> tags;
++  while (!value.empty()) {
++    const auto comma = value.find(',');
++    auto part = value.substr(0, comma);
++    value = comma == std::string_view::npos ? std::string_view() : value.substr(comma + 1);
++    while (!part.empty() && std::isspace(static_cast<unsigned char>(part.front()))) {
++      part.remove_prefix(1);
++    }
++    while (!part.empty() && std::isspace(static_cast<unsigned char>(part.back()))) {
++      part.remove_suffix(1);
++    }
++    if (!part.empty()) {
++      tags.emplace_back(part);
++    }
++  }
++  return tags;
++}
++
++std::vector<std::string> luciole::fileTags(const Location& where) {
++  const auto path = where.nativePath();
++  if (!path) {
++    return {};
++  }
++  // Rows rebind on every redraw; a short cache keeps that from costing one syscall per row per frame.
++  thread_local std::unordered_map<std::string, Cached> cache;
++  const auto now = std::chrono::steady_clock::now();
++  if (const auto it = cache.find(*path); it != cache.end() && now - it->second.at < kTtl) {
++    return it->second.tags;
++  }
++  if (cache.size() >= kMaxCached) {
++    cache.clear();
++  }
++  std::string value(kMaxValue, '\0');
++  const auto size = getxattr(path->c_str(), kAttribute, value.data(), value.size());
++  value.resize(size > 0 ? static_cast<std::size_t>(size) : 0);
++  auto tags = parseFileTags(value);
++  cache[*path] = {now, tags};
++  return tags;
++}
++
++bool luciole::fileTagMatches(const Location& where, std::string_view needle) {
++  const auto want = lower(needle);
++  const auto tags = fileTags(where);
++  return std::ranges::any_of(tags, [&](const std::string& tag) { return lower(tag).contains(want); });
++}
+diff --git a/src/fs/file_tags.h b/src/fs/file_tags.h
+new file mode 100644
+index 0000000..24976f6
+--- /dev/null
++++ b/src/fs/file_tags.h
+@@ -0,0 +1,16 @@
++#pragma once
++
++#include "fs/location.h"
++
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace luciole {
++  // Finder-style tags: the comma-separated names in a local file's user.xdg.tags attribute. Read only; set them with
++  // setfattr or a script. Other locations and files without the attribute have none.
++  std::vector<std::string> fileTags(const Location& where);
++  std::vector<std::string> parseFileTags(std::string_view value);
++  // Whether any tag name contains `needle`, case-insensitively.
++  bool fileTagMatches(const Location& where, std::string_view needle);
++} // namespace luciole
+diff --git a/src/fs/recursive_search.cpp b/src/fs/recursive_search.cpp
+index ac1a677..4ef1188 100644
+--- a/src/fs/recursive_search.cpp
++++ b/src/fs/recursive_search.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "fs/file_visibility.h"
+ #include "fs/gio_interop.h"
++#include "fs/file_tags.h"
+ #include "fs/name_matching.h"
+ 
+ #include <deque>
+@@ -219,7 +220,11 @@ struct luciole::RecursiveSearch::State : std::enable_shared_from_this<State> {
+     const char* display = g_file_info_get_display_name(info);
+     const GString fallback(display == nullptr ? g_filename_display_name(name) : nullptr);
+     std::string displayName = display != nullptr ? display : fallback.get();
+-    const bool match = foldedDisplayText(displayName).contains(scan->query);
++    // "tag:red" matches the user.xdg.tags attribute instead of the name.
++    constexpr std::string_view kTagQuery = "tag:";
++    const bool match = scan->query.starts_with(kTagQuery)
++        ? fileTagMatches(scan->current->location.child(name), std::string_view(scan->query).substr(kTagQuery.size()))
++        : foldedDisplayText(displayName).contains(scan->query);
+     // Most scanned entries neither match nor need descending; skip building their location.
+     if (!folder && !match) {
+       return;
+diff --git a/src/ui/browser/file_view.cpp b/src/ui/browser/file_view.cpp
+index ae8c64e..59693cc 100644
+--- a/src/ui/browser/file_view.cpp
++++ b/src/ui/browser/file_view.cpp
+@@ -5,6 +5,7 @@
+ #include "core/input/key_modifiers.h"
+ #include "core/log.h"
+ #include "fs/entry_access.h"
++#include "fs/file_tags.h"
+ #include "fs/gio_ptr.h"
+ #include "i18n/i18n.h"
+ #include "model/details_columns.h"
+@@ -87,6 +88,37 @@ namespace {
+     return size;
+   }
+   // Adapted from Noctalia's FileEntryRow, with URI-backed entries and model selection.
++  // Finder's label colours; a tag with another name gets grey.
++  ColorSpec tagDotColor(const std::vector<std::string>& tags) {
++    struct Named {
++      std::string_view name;
++      Color color;
++    };
++    static const std::array<Named, 8> known{{
++        {"red", rgba(1.0F, 0.27F, 0.23F, 1.0F)}, {"orange", rgba(1.0F, 0.62F, 0.04F, 1.0F)},
++        {"yellow", rgba(1.0F, 0.84F, 0.04F, 1.0F)}, {"green", rgba(0.19F, 0.82F, 0.35F, 1.0F)},
++        {"blue", rgba(0.04F, 0.52F, 1.0F, 1.0F)}, {"purple", rgba(0.75F, 0.35F, 0.95F, 1.0F)},
++        {"gray", rgba(0.6F, 0.6F, 0.64F, 1.0F)}, {"grey", rgba(0.6F, 0.6F, 0.64F, 1.0F)},
++    }};
++    for (const auto& tag : tags) {
++      for (const auto& color : known) {
++        if (std::ranges::equal(tag, color.name, [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == b; })) {
++          return fixedColorSpec(color.color);
++        }
++      }
++    }
++    return fixedColorSpec(known[6].color);
++  }
++
++  void bindTag(Glyph* dot, const luciole::DirectoryEntry& entry) {
++    const auto tags = luciole::fileTags(entry.location());
++    dot->setVisible(!tags.empty());
++    dot->setParticipatesInLayout(!tags.empty());
++    if (!tags.empty()) {
++      dot->setColor(tagDotColor(tags));
++    }
++  }
++
+   class FileRow final : public InputArea {
+   public:
+     FileRow(luciole::FileIconCache& icons, luciole::ThumbnailService& thumbnails, bool miller = false)
+@@ -118,7 +150,8 @@ namespace {
+                      label.setUseMarkup(false);
+                    }}
+               )
+-          )
++          ),
++          ui::glyph({.out = &m_tag, .glyph = "circle-filled", .glyphSize = 10.0F, .visible = false, .participatesInLayout = false})
+       );
+       for (const auto column : luciole::kDefaultDetailsColumnOrder) {
+         row->addChild(
+@@ -159,6 +192,7 @@ namespace {
+       m_iconSize = iconSize;
+       m_icon->setIconSize(m_iconSize);
+       m_icon->setEmblems(presentation.showEmblems && entry.symlink, presentation.showEmblems && readOnly);
++      bindTag(m_tag, entry);
+       m_name->setText(tree.status.empty() ? entry.displayName() : entry.displayName() + " · " + tree.status);
+       m_name->setEllipsize(
+           presentation.filenameTruncation == luciole::FilenameTruncation::Middle ? TextEllipsize::Middle
+@@ -266,6 +300,7 @@ namespace {
+     luciole::TreeRowInfo m_tree;
+     Flex* m_nameColumn = nullptr;
+     luciole::FileIcon* m_icon = nullptr;
++    Glyph* m_tag = nullptr;
+     Label* m_name = nullptr;
+     Label* m_parent = nullptr;
+     std::array<Label*, luciole::kDetailsColumnCount> m_details{};
+@@ -286,6 +321,7 @@ namespace {
+       addChild(ui::box({.out = &m_background, .styleRadius = SelectionContour::kBaseCornerRadius}));
+       m_icon =
+           static_cast<luciole::FileIcon*>(addChild(std::make_unique<luciole::FileIcon>(icons, 48.0F, &thumbnails)));
++      addChild(ui::glyph({.out = &m_tag, .glyph = "circle-filled", .glyphSize = 12.0F, .visible = false}));
+       addChild(
+           ui::label(
+               {.out = &m_name,
+@@ -345,6 +381,7 @@ namespace {
+         caption->setParticipatesInLayout(!captionText[i].empty());
+         caption->setColor(colorSpecFromRole(ColorRole::OnSurfaceVariant));
+       }
++      bindTag(m_tag, entry);
+       m_name->setText(entry.displayName());
+       m_name->setEllipsize(
+           presentation.filenameTruncation == luciole::FilenameTruncation::Middle ? TextEllipsize::Middle
+@@ -373,6 +410,9 @@ namespace {
+       const float inset = m_presentation.selectionGutters ? SelectionContour::kCellInset : 0.0F;
+       m_background->arrange(renderer, {inset, inset, width() - inset * 2, height() - inset * 2});
+       m_icon->arrange(renderer, {(width() - m_iconSize) * 0.5F, metrics.inset, m_iconSize, m_iconSize});
++      if (m_tag->visible()) {
++        m_tag->arrange(renderer, {(width() + m_iconSize) * 0.5F - 10.0F, metrics.inset + m_iconSize - 12.0F, 12.0F, 12.0F});
++      }
+       m_name->setMaxWidth(labelWidth);
+       LayoutConstraints nameConstraints;
+       nameConstraints.setExactWidth(labelWidth);
+@@ -406,6 +446,7 @@ namespace {
+   private:
+     Box* m_background = nullptr;
+     luciole::FileIcon* m_icon = nullptr;
++    Glyph* m_tag = nullptr;
+     Label* m_name = nullptr;
+     Label* m_parent = nullptr;
+     float m_iconSize = 48.0F;
+diff --git a/tests/file_tags_test.cpp b/tests/file_tags_test.cpp
+new file mode 100644
+index 0000000..8bc0154
+--- /dev/null
++++ b/tests/file_tags_test.cpp
+@@ -0,0 +1,56 @@
++#include "fs/file_tags.h"
++#include "test_check.h"
++
++#include <sys/xattr.h>
++
++#include <cstdlib>
++#include <exception>
++#include <filesystem>
++#include <fstream>
++#include <print>
++#include <string>
++#include <vector>
++
++namespace {
++  void testParse() {
++    using luciole::parseFileTags;
++    TEST_CHECK((parseFileTags("Red,Work") == std::vector<std::string>{"Red", "Work"}));
++    TEST_CHECK((parseFileTags(" Red , ,Work ,") == std::vector<std::string>{"Red", "Work"}));
++    TEST_CHECK(parseFileTags("").empty());
++  }
++
++  void testReadFromFile() {
++    const auto dir = std::filesystem::temp_directory_path() / "luciole-file-tags-test";
++    std::filesystem::remove_all(dir);
++    std::filesystem::create_directories(dir);
++    const auto tagged = dir / "tagged.txt";
++    const auto plain = dir / "plain.txt";
++    std::ofstream(tagged) << "x";
++    std::ofstream(plain) << "x";
++    const std::string value = "Red,Project X";
++    if (setxattr(tagged.c_str(), "user.xdg.tags", value.data(), value.size(), 0) != 0) {
++      std::println("skipping: filesystem without user xattrs");
++      std::filesystem::remove_all(dir);
++      return;
++    }
++    const auto where = luciole::Location::fromPath(tagged.string());
++    TEST_CHECK((luciole::fileTags(where) == std::vector<std::string>{"Red", "Project X"}));
++    TEST_CHECK(luciole::fileTagMatches(where, "proj"));
++    TEST_CHECK(!luciole::fileTagMatches(where, "green"));
++    TEST_CHECK(luciole::fileTags(luciole::Location::fromPath(plain.string())).empty());
++    TEST_CHECK(luciole::fileTags(luciole::Location::trash()).empty());
++    std::filesystem::remove_all(dir);
++  }
++} // namespace
++
++int main() {
++  try {
++    testParse();
++    testReadFromFile();
++    std::println("file tags checks passed");
++    return 0;
++  } catch (const std::exception& error) {
++    std::println(stderr, "file tags test: {}", error.what());
++    return 1;
++  }
++}
+diff --git a/tests/meson.build b/tests/meson.build
+index fa7803f..facf7fc 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -95,6 +95,7 @@ test_table = [
+   {'name': 'state-store', 'deps': [config_dep], 'env': gio_env},
+   {'name': 'folder-views', 'deps': [browser_dep, event_loop_dep], 'env': gio_env},
+   {'name': 'file-filter', 'deps': [fs_dep], 'env': gio_env},
++  {'name': 'file-tags', 'deps': [fs_dep], 'env': gio_env},
+   {'name': 'chooser-policy', 'deps': [browser_dep, event_loop_dep], 'env': gio_env},
+   {'name': 'file-chooser-portal', 'deps': [platform_dep, event_loop_dep], 'env': gio_env},
+   {'name': 'palette-file', 'deps': [ui_dep]},
+-- 
+2.56.1
+
