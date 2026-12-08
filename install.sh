@@ -57,7 +57,7 @@
 #       --no-autostart    do not touch the Hyprland config
 #       --no-rules        do not add the Liquid Glass layer rules to the Hyprland config
 #       --no-float        do not make all windows float by default (saved, so updates keep it)
-#       --terminal-glass  Liquid Glass behind the terminal (kitty): Hyprland's acrylic blur for see-through windows
+#       --terminal-glass  Liquid Glass look for the terminal (kitty), no blur: see-through kitty, rounded edge, hairline, faint rim
 #                         (saved, so updates keep it; --no-terminal-glass removes it again)
 #       --channel CH      release (default: latest release, else the main branch) or main (always the newest commit)
 #       --ref REF         install a specific tag / commit instead of the latest
@@ -313,7 +313,7 @@ remove_hypr_blocks() {
     return 0
 }
 
-# the acrylic blur variant came with Hyprland 0.57; an older one stops at the unknown key
+# the glow rim and its no_glow window rule are 0.57 features; an older Hyprland stops at the unknown key
 glass_capable() {
     local min
     GLASS_HYPR=$(hyprland_version); min="${GLASS_HYPR#*.}"; min="${min%%.*}"

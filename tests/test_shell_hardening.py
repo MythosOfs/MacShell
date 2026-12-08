@@ -171,8 +171,8 @@ class TerminalGlassInstallTest(unittest.TestCase):
             self.assertEqual(text.count("include macshell-glass.conf"), 1, name)
             self.assertTrue(text.endswith("# <<< MacShell terminal glass <<<\n"), f"{name}: the include must come last to win")
             self.assertIn("background_opacity", (home / ".config/kitty/macshell-glass.conf").read_text())
-            self.assertIn('name = "macshell-glass-kitty"', lua.read_text())
-            self.assertNotIn("blur", lua.read_text().lower(), name)   # the glass must not switch Hyprland's blur on   # rounding, hairline and inner rim only for kitty
+            self.assertIn('name = "macshell-glass-kitty"', lua.read_text())   # rounding, hairline and inner rim only for kitty
+            self.assertNotIn("blur", lua.read_text().lower(), name)   # the glass must not switch Hyprland's blur on
             self.install(home, "--no-terminal-glass")
             self.assertEqual(conf.read_text() if conf.exists() else None, user, name)
             self.assertFalse((home / ".config/kitty/macshell-glass.conf").exists(), name)
