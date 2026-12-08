@@ -10,8 +10,8 @@
 //
 // Dock style (Dock Preferences → Appearance):
 //   Normal Blur         – the original translucent tint; blur comes from the Hyprland layer rule below.
-//   Apple Liquid Glass  – real-time refraction shader (liquidglass.frag, next to this file). It is compiled
-//                         with `qsb` (package qt6-shadertools) on first use and cached in ~/.config/macdock/.
+//   Apple Liquid Glass  – real-time refraction shader (liquidglass.frag, next to this file), loaded from the
+//                         precompiled liquidglass.frag.qsb shipped beside it.
 //                         The backdrop it refracts is the wallpaper + the live windows behind the Dock;
 //                         set "wallpaperPath" in settings.json if the wallpaper isn't auto-detected.
 //
@@ -1124,7 +1124,7 @@ Scope {
     }
 
     // ═════════════ LIQUID GLASS BACKEND ═════════════
-    // glassState: "idle" → "building" (qsb running) → "ready" | "failed". "failed" falls back to Normal Blur.
+    // glassState: "idle" → "ready" | "failed". "failed" (the shader did not load) falls back to Normal Blur.
     property string glassState: "idle"
     readonly property bool liquidActive: dockStyle === "liquid" && glassState === "ready" && !(bar && bar.gaming)
     property bool backdropLoaded: liquidActive
@@ -1139,58 +1139,25 @@ Scope {
     readonly property bool settingsGlass: glassState === "ready" && !(bar && bar.gaming)
     // < > pill glass: glass on + this window's position on its monitor is known (also gates the hidden wallpaper capture)
     readonly property bool winGlassBg: settingsGlass && !!prefsWindow && prefsWindow.glassGeoOk
-    readonly property string glassShaderSrc: decodeURIComponent(Qt.resolvedUrl("liquidglass.frag").toString().replace("file://", ""))
-    readonly property string glassShaderOut: configDir + "/liquidglass.frag.qsb"
-    readonly property url glassShaderUrl: "file://" + glassShaderOut
+    // liquidglass.frag / dockglass.frag ship precompiled next to this file (scripts/check.sh keeps each .qsb in sync with its .frag)
+    readonly property url glassShaderUrl: Qt.resolvedUrl("liquidglass.frag.qsb")
 
     onDockStyleChanged: if (dockStyle === "liquid") startGlass()
     onGlassStateChanged: console.log("[macdock-glass] state:", glassState)
     function startGlass() {
-        if (dockGlassState === "idle" || dockGlassState === "failed") {
-            dockGlassState = "building";
-            dockQsbProc.running = true;
-        }
-        if (glassState === "ready" || glassState === "building") return;
-        glassState = "building";
-        qsbProc.running = true;
+        dockGlassState = "ready";
+        if (glassState === "ready") return;
+        glassState = "ready";
         hub.refreshWallpaper();
         refreshBusy();                 // monitor geometry for the window compositor
     }
-    Process {
-        id: qsbProc
-        command: ["sh", "-c",
-            "mkdir -p \"$(dirname \"$2\")\"; "
-            + "for q in qsb qsb6 qsb-qt6 /usr/lib/qt6/bin/qsb /usr/lib64/qt6/bin/qsb /usr/lib/qt/bin/qsb; do "
-            + "  if command -v \"$q\" >/dev/null 2>&1; then \"$q\" --qt6 -o \"$2\" \"$1\" && exit 0; fi; "
-            + "done; "
-            + "[ -f \"$1.qsb\" ] && cp \"$1.qsb\" \"$2\" && exit 0; "
-            + "exit 1",
-            "sh", root.glassShaderSrc, root.glassShaderOut]
-        stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[macdock-glass] qsb:", text.trim()) }
-        onExited: (code, status) => root.glassState = (code === 0 ? "ready" : "failed")
-    }
 
-    // The Dock has its own glass shader (dockglass.frag: Tahoe-style edge light, outer hairline, shadow, adaptive tint), built the
-    // same way. It is independent of liquidglass.frag: if it fails to build or to load, the Dock keeps using the shared shader, so
+    // The Dock has its own glass shader (dockglass.frag: Tahoe-style edge light, outer hairline, shadow, adaptive tint), shipped
+    // precompiled the same way. It is independent of liquidglass.frag: if it fails to load, the Dock keeps using the shared shader, so
     // the Control Center, menu bar and widgets are never affected.
-    property string dockGlassState: "idle"        // idle → building → ready | failed
+    property string dockGlassState: "idle"        // idle → ready | failed
     readonly property bool dockGlassNew: dockGlassState === "ready"
-    readonly property string dockGlassSrc: decodeURIComponent(Qt.resolvedUrl("dockglass.frag").toString().replace("file://", ""))
-    readonly property string dockGlassOut: configDir + "/dockglass.frag.qsb"
-    readonly property url dockGlassUrl: dockGlassNew ? "file://" + dockGlassOut : glassShaderUrl
-    Process {
-        id: dockQsbProc
-        command: ["sh", "-c",
-            "mkdir -p \"$(dirname \"$2\")\"; "
-            + "for q in qsb qsb6 qsb-qt6 /usr/lib/qt6/bin/qsb /usr/lib64/qt6/bin/qsb /usr/lib/qt/bin/qsb; do "
-            + "  if command -v \"$q\" >/dev/null 2>&1; then \"$q\" --qt6 -o \"$2\" \"$1\" && exit 0; fi; "
-            + "done; "
-            + "[ -f \"$1.qsb\" ] && cp \"$1.qsb\" \"$2\" && exit 0; "
-            + "exit 1",
-            "sh", root.dockGlassSrc, root.dockGlassOut]
-        stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[macdock-glass] dockglass qsb:", text.trim()) }
-        onExited: (code, status) => root.dockGlassState = (code === 0 ? "ready" : "failed")
-    }
+    readonly property url dockGlassUrl: dockGlassNew ? Qt.resolvedUrl("dockglass.frag.qsb") : glassShaderUrl
 
     // wallpaper the glass refracts. Sources, in order: wallpaperPath override, Noctalia's settings.toml
     // ([wallpaper.monitors.<name>] → [wallpaper.last] → [wallpaper.default]), then awww/swww/hyprpaper.

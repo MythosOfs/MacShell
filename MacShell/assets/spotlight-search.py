@@ -80,9 +80,6 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict[str, A
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in SKIP_DIRS]
             rel_depth = len(Path(dirpath).relative_to(base).parts)
-            if rel_depth > 4:
-                dirnames[:] = []
-                continue
             for d in dirnames:
                 if ql in d.lower():
                     score = 100 if d.lower().startswith(ql) else 80
@@ -93,6 +90,8 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict[str, A
                 if ql in fn.lower():
                     score = 95 if fn.lower().startswith(ql) else 75
                     add_hit(os.path.join(dirpath, fn), False, "", score)
+            if rel_depth >= 4:
+                dirnames[:] = []  # depth-5 folders are matched by name above; never list their contents
             if len(results) >= limit * 2:
                 break
 

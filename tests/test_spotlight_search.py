@@ -1,7 +1,9 @@
 import importlib.util
+import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("spotlight_search", ROOT / "MacShell" / "assets" / "spotlight-search.py")
@@ -21,6 +23,26 @@ class SpotlightSearchTests(unittest.TestCase):
             hits_body = mod.search_files("UniqueTokenAlpha123", d)
             if mod.shutil.which("rg"):
                 self.assertTrue(any("UniqueTokenAlpha123" in h["snippet"] for h in hits_body))
+
+    def test_name_scan_stops_listing_below_depth_four(self):
+        with tempfile.TemporaryDirectory() as d:
+            deep = pathlib.Path(d) / "Documents" / "a" / "b" / "c" / "d"
+            (deep / "zqxdeep-dir" / "inner").mkdir(parents=True)
+            (deep / "zqxdeep-file.txt").write_text("")
+            (deep / "zqxdeep-dir" / "zqxdeep-hidden.txt").write_text("")
+            scanned = []
+            real_scandir = os.scandir
+
+            def spy(path=None):
+                scanned.append(os.fspath(path))
+                return real_scandir(path)
+
+            with mock.patch.object(os, "scandir", spy):
+                hits = {pathlib.Path(h["path"]).name for h in mod.search_files("zqxdeep", d)}
+            # a depth-5 folder is still found by name, files inside it are not, and it is never listed
+            self.assertEqual(hits, {"zqxdeep-dir", "zqxdeep-file.txt"})
+            self.assertNotIn(str(deep / "zqxdeep-dir"), scanned)
+            self.assertIn(str(deep), scanned)
 
     def test_read_preview_text_and_directory(self):
         with tempfile.TemporaryDirectory() as d:

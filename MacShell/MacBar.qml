@@ -5511,7 +5511,7 @@ Scope {
     }
 
     // ═════════════ LIQUID GLASS BACKEND (same pipeline as macdock) ═════════════
-    property string glassState: "idle"       // idle → building → ready | failed
+    property string glassState: "idle"       // idle → ready | failed
     readonly property bool liquidActive: barStyle === "liquid" && glassState === "ready" && !gaming
     property bool backdropLoaded: liquidActive
     property bool backdropDraining: false
@@ -5520,31 +5520,15 @@ Scope {
         else if (backdropLoaded) { backdropDraining = true; backdropUnloadT.restart(); }
     }
     Timer { id: backdropUnloadT; interval: 450; onTriggered: if (!root.liquidActive) { root.backdropLoaded = false; root.backdropDraining = false; } }
-    readonly property string glassShaderSrc: decodeURIComponent(Qt.resolvedUrl("liquidglass.frag").toString().replace("file://", ""))
-    readonly property string glassShaderOut: configDir + "/liquidglass.frag.qsb"
-    readonly property url glassShaderUrl: "file://" + glassShaderOut
+    // liquidglass.frag ships precompiled next to this file (scripts/check.sh keeps the .qsb in sync with the .frag)
+    readonly property url glassShaderUrl: Qt.resolvedUrl("liquidglass.frag.qsb")
 
     onBarStyleChanged: if (barStyle === "liquid") startGlass()
     onGlassStateChanged: console.log("[macbar-glass] state:", glassState)
     function startGlass() {
-        if (glassState === "ready" || glassState === "building") return;
-        glassState = "building";
-        qsbProc.running = true;
+        if (glassState === "ready") return;
+        glassState = "ready";
         hub.refreshWallpaper();
-    }
-    Process {
-        id: qsbProc
-        command: ["sh", "-c",
-            "mkdir -p \"$(dirname \"$2\")\"; "
-            + "for q in qsb qsb6 qsb-qt6 /usr/lib/qt6/bin/qsb /usr/lib64/qt6/bin/qsb /usr/lib/qt/bin/qsb; do "
-            + "  if command -v \"$q\" >/dev/null 2>&1; then \"$q\" --qt6 -o \"$2\" \"$1\" && exit 0; fi; "
-            + "done; "
-            + "[ -f \"$1.qsb\" ] && cp \"$1.qsb\" \"$2\" && exit 0; "
-            + "[ -f \"$HOME/.config/macdock/liquidglass.frag.qsb\" ] && cp \"$HOME/.config/macdock/liquidglass.frag.qsb\" \"$2\" && exit 0; "
-            + "exit 1",
-            "sh", root.glassShaderSrc, root.glassShaderOut]
-        stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[macbar-glass] qsb:", text.trim()) }
-        onExited: (code, status) => root.glassState = (code === 0 ? "ready" : "failed")
     }
 
     // wallpaper the glass refracts (override → Noctalia settings.toml → awww/swww/hyprpaper)

@@ -113,7 +113,7 @@ The two are installed as **separate** Quickshell configs (neither lives inside t
 | `WeatherWidget.qml`, `WeatherIcon.qml`, `WeatherHourCol.qml`, `CalendarWidget.qml`, `ClockWidget.qml`, `PlayerWidget.qml`, `PlayerArt.qml`, `PlayerBtn.qml`, `PlayerGlyph.qml`, `ImageWidget.qml`, `MarqueeText.qml` | The widgets and their helpers (`ImageWidget.qml` shows a picture of your choice). |
 | `SPopUp.qml`, `Dissolve.qml`, `MorphText.qml`, `MorphGlyph.qml`, `WGlyph.qml`, `ClockGlyph.qml`, `Wheel.qml` | Shared UI pieces and effects. |
 | `IconClass.qml`, `iconclip.frag`, `iconrim.frag` | The Dock's unified icon grid: icon classification and the shape and edge shaders. |
-| `liquidglass.frag` (+ `contourglow`, `tintcard`, `dust`, `burn`, `fade`) | Shaders. Prebuilt `.frag.qsb` files ship next to them; `liquidglass.frag` is recompiled with `qsb` on first run. |
+| `liquidglass.frag` (+ `contourglow`, `tintcard`, `dust`, `burn`, `fade`) | Shaders. Prebuilt `.frag.qsb` files ship next to them and are loaded as they are; `scripts/check.sh` fails when one no longer matches its `.frag`. |
 | `EmojiData.js` | Emoji fallback data for Spotlight (from [gemoji](https://github.com/github/gemoji), MIT). |
 | `macshell-update` | Update tool (installed to `~/.local/bin`, see [Updating](#updating)). The installer also writes `macshell-start`, the script the Hyprland autostart runs. |
 | `apple-logo-black.svg`, `apple-logo-white.svg` | Menu bar logo. |
@@ -140,7 +140,7 @@ and more files...
 | **Hyprland ≥ 0.55, running a Lua config** (`~/.config/hypr/hyprland.lua`) | Window actions, the Alt+Tab focus, "paste after picking", Log Out and the floating Settings window use Lua dispatches (`hyprctl dispatch 'hl.dsp…'`, `hyprctl eval`). On older versions or a `.conf` session these actions fail; the bar, Dock, glass and previews still work. Quick test: `hyprctl dispatch 'hl.dsp.no_op()'` must not error. |
 | **Quickshell ≥ 0.3.0** (0.3.2 recommended) | Needs the Hyprland module (`HyprlandToplevel`, `lastIpcObject`, Lua-config support), `ScreencopyView`, `IpcHandler`, and the UPower / Pipewire / Mpris / SystemTray / Notifications services. |
 | Quickshell built with **Wayland**, **Hyprland**, **Screencopy → Hyprland Toplevel Export**, **Pipewire**, **UPower**, **Mpris**, **System Tray** | Distro packages normally enable all of these. Check the build info that `qs` prints in its logs. |
-| **Qt 6.5+** with `qt6-declarative`, `qt6-wayland`, **`qt6-shadertools`** (provides `qsb`) | `QtQuick.Effects` (MultiEffect) needs 6.5+. `qsb` compiles `liquidglass.frag` on first run. Without it (and without a prebuilt `liquidglass.frag.qsb`) the glass falls back to "Normal Blur". |
+| **Qt 6.5+** with `qt6-declarative`, `qt6-wayland`, **`qt6-shadertools`** (provides `qsb`) | `QtQuick.Effects` (MultiEffect) needs 6.5+. The shell loads the shipped `.frag.qsb` files; `qsb` is only needed to rebuild a shader after editing its `.frag`. |
 | `qt6-svg` (recommended) | SVG app icons. |
 | `hyprctl`, `sh`, `xdg-open` | Core. |
 | An **icon theme** (Papirus, Adwaita, …) set for Qt apps | App icons in the Dock and Spotlight come from the system theme. If icons are blank, set one with `qt6ct` or `QS_ICON_THEME`. |
@@ -243,8 +243,7 @@ This shell **replaces** your bar, dock and notification daemon. Stop anything th
    ```sh
    qs -c MacShell
    ```
-   On first run with the Liquid Glass style, `liquidglass.frag` is compiled with `qsb` and cached in
-   `~/.config/macdock/liquidglass.frag.qsb`. Watch for `[macbar-glass] state: ready` in the log.
+   With the Liquid Glass style, watch for `[macbar-glass] state: ready` in the log.
 5. Add the Hyprland config below, then autostart it.
 
 ### Installer options
@@ -437,7 +436,6 @@ by default (`wallpaperDir`).
 |---|---|
 | `~/.config/macbar/settings.json` | Menu bar settings |
 | `~/.config/macdock/settings.json`, `pinned.json` | Dock settings and pinned apps |
-| `~/.config/macdock/liquidglass.frag.qsb` | Compiled shader cache |
 | `~/.config/macwidgets/settings.json` | Desktop widgets, their placement and the widget size |
 | `~/.config/macwidgets/images/` | Pictures used by Image widgets |
 | `~/.local/share/macshell/` | Installer state, `macshell-update`, backups |

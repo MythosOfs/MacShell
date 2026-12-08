@@ -64,6 +64,34 @@ fi
 step "shared-file sync"
 run bash scripts/sync-shared.sh --check
 
+step "shader .qsb freshness"
+# Every shipped .qsb is loaded as it is, so it must match a fresh build of its .frag / .vert. Compared after unpacking
+# (a .qsb is a qCompress blob), so a different zlib build cannot make an unchanged shader look stale.
+qsb=/usr/lib/qt6/bin/qsb
+[ -x "$qsb" ] || qsb=$(command -v qsb)
+if [ -n "$qsb" ]; then
+    qsb_dir=$(mktemp -d)
+    if git ls-files -z -- '*.frag' '*.vert' > "$list_file"; then
+        while IFS= read -r -d '' f; do
+            [ -f "$f.qsb" ] || continue
+            if ! "$qsb" --qt6 -o "$qsb_dir/fresh.qsb" -- "$f" >/dev/null 2>&1; then
+                echo "FAILED: qsb could not compile $f"
+                fail=1
+                continue
+            fi
+            run python3 -I -c 'import sys, zlib
+a, b = (zlib.decompress(open(p, "rb").read()[4:]) for p in sys.argv[1:])
+sys.exit(0 if a == b else "stale: " + sys.argv[1] + " (rebuild: qsb --qt6 -o " + sys.argv[1] + " " + sys.argv[1][:-4] + ")")' "$f.qsb" "$qsb_dir/fresh.qsb"
+        done < "$list_file"
+    else
+        echo "FAILED: git ls-files '*.frag' '*.vert'"
+        fail=1
+    fi
+    rm -r -- "$qsb_dir"
+else
+    echo "skipped: qsb not installed"
+fi
+
 step "qmllint (errors only)"
 qmllint=/usr/lib/qt6/bin/qmllint
 [ -x "$qmllint" ] || qmllint=$(command -v qmllint)

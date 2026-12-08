@@ -2,6 +2,8 @@
 import importlib.util
 import os
 import pathlib
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -82,6 +84,55 @@ class SysmonTests(unittest.TestCase):
                 for key in ("cpu", "ram", "disk"):
                     self.assertTrue(0 <= data[key] <= 100, key)
                 self.assertEqual(os.listdir(state_dir), ["sysmon.json"])
+
+
+@unittest.skipUnless(shutil.which("magick"), "ImageMagick not installed")
+class ToneScriptTests(unittest.TestCase):
+    """assets/tone.sh on fixed grabs (a fake grim copies a PPM fixture): brightness and spread, with and without the panel cut out."""
+    CASES = {
+        "plain": ["0.1", "0", "0", "1920", "1080"],
+        "inner": ["0.1", "0", "0", "1920", "1080", "600", "300", "700", "400"],
+        "offscreen": ["0.1", "100", "50", "1920", "1080", "0", "0", "500", "400"],
+        "panel fills it": ["0.1", "0", "0", "1920", "1080", "0", "0", "1900", "1070"],
+    }
+    # measured with the pre-bundling tone.sh (2-4 magick runs per call): the one-magick version must print exactly these
+    GOLDEN = {
+        ("split", "plain"): "0.519376 0.428458",
+        ("split", "inner"): "0.51752 0.428458",
+        ("split", "offscreen"): "0.488346 0.428458",
+        ("split", "panel fills it"): "0.519376 0.428458",
+        ("gradient", "plain"): "0.499198 0.284292",
+        ("gradient", "inner"): "0.502372 0.284292",
+        ("gradient", "offscreen"): "0.525399 0.284292",
+        ("gradient", "panel fills it"): "0.499198 0.284292",
+    }
+
+    @staticmethod
+    def fixture(kind):
+        w, h = 192, 108
+        px = bytearray()
+        for y in range(h):
+            for x in range(w):
+                if kind == "split":
+                    px += bytes((250, 240, 230) if x < w // 2 else (15, 25, 35)) if (x + y) % 17 else bytes((128, 0, 255))
+                else:
+                    px += bytes((x * 255 // w, y * 255 // h, (x + y) % 256))
+        return b"P6\n%d %d\n255\n" % (w, h) + bytes(px)
+
+    def test_brightness_and_spread_match_golden_values(self):
+        with tempfile.TemporaryDirectory() as d:
+            grim = pathlib.Path(d) / "grim"
+            grim.write_text('#!/bin/sh\nfor a; do :; done\ncp "$TONE_FIX" "$a"\n')
+            grim.chmod(0o755)
+            for kind in ("split", "gradient"):
+                fix = pathlib.Path(d) / (kind + ".ppm")
+                fix.write_bytes(self.fixture(kind))
+                env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], TONE_FIX=str(fix))
+                for case, args in self.CASES.items():
+                    with self.subTest(kind=kind, case=case):
+                        out = subprocess.run(["sh", str(ROOT / "MacShell/assets/tone.sh"), *args], env=env,
+                                             capture_output=True, text=True, timeout=30, check=True).stdout
+                        self.assertEqual(out.strip(), self.GOLDEN[kind, case])
 
 
 if __name__ == "__main__":
