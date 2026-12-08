@@ -1493,6 +1493,9 @@ Scope {
         readonly property rect capLocal: Qt.rect(pg.pop.x - pg.m, pg.pop.y - pg.m, pg.fullW + 2 * pg.m, pg.fullH + 2 * pg.m)
         readonly property rect capScreen: Qt.rect(pg.pop.x - pg.m * pg.capS, pg.pop.y - pg.m * pg.capS,
                                                   (pg.fullW + 2 * pg.m) * pg.capS, (pg.fullH + 2 * pg.m) * pg.capS)
+        // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
+        // and costs a quarter of the GPU work and VRAM (same rule as the bar/dock backdrops and the widgets)
+        readonly property real ds: pgc.blur * pgc.blurMul >= 8 ? 0.5 : 1.0
         ShaderEffectSource {
             id: pgSrc
             sourceItem: pg.source
@@ -1500,14 +1503,15 @@ Scope {
             live: pg.pop.visible
             visible: false
             sourceRect: pg.capScreen
+            textureSize: Qt.size(Math.max(1, Math.round(sourceRect.width * pg.ds)), Math.max(1, Math.round(sourceRect.height * pg.ds)))
         }
         MultiEffect {
             id: pgFx
             source: pgSrc
-            width: pgSrc.sourceRect.width; height: pgSrc.sourceRect.height
+            width: pgSrc.sourceRect.width * pg.ds; height: pgSrc.sourceRect.height * pg.ds
             blurEnabled: true
             blurMax: 64
-            blur: Math.min(1.0, (pgc.blur * pgc.blurMul) * 1.4 / 64.0)
+            blur: Math.min(1.0, (pgc.blur * pgc.blurMul) * pg.ds * 1.4 / 64.0)
             autoPaddingEnabled: false
             visible: false
         }
@@ -8431,6 +8435,9 @@ Scope {
                     readonly property rect capScreen: Qt.rect(hubPop.x + (capLocal.x - hubPop.x) * capS,
                                                               Math.max(0, hubPop.y + (capLocal.y - hubPop.y) * capS),
                                                               capLocal.width * capS, capLocal.height * capS)
+                    // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
+                    // and costs a quarter of the GPU work and VRAM (same rule as the bar/dock backdrops and the widgets)
+                    readonly property real ds: hubg.blur * hubg.blurMul >= 8 ? 0.5 : 1.0
                     Timer {
                         id: hubGlassRefresh
                         interval: 40
@@ -8460,14 +8467,15 @@ Scope {
                         live: hubPop.visible
                         visible: false
                         sourceRect: hubPop.capScreen
+                        textureSize: Qt.size(Math.max(1, Math.round(sourceRect.width * hubPop.ds)), Math.max(1, Math.round(sourceRect.height * hubPop.ds)))
                     }
                     MultiEffect {
                         id: hubBlurFx
                         source: hubSrc
-                        width: hubSrc.sourceRect.width; height: hubSrc.sourceRect.height
+                        width: hubSrc.sourceRect.width * hubPop.ds; height: hubSrc.sourceRect.height * hubPop.ds
                         blurEnabled: true
                         blurMax: 64
-                        blur: Math.min(1.0, (hubg.blur * hubg.blurMul) * 1.4 / 64.0)
+                        blur: Math.min(1.0, (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0)
                         autoPaddingEnabled: false
                         visible: false
                     }
@@ -8480,22 +8488,22 @@ Scope {
                     MultiEffect {
                         id: hubBlur2Fx
                         source: hubBlur
-                        width: hubSrc.sourceRect.width; height: hubSrc.sourceRect.height
-                        blurEnabled: (hubg.blur * hubg.blurMul) * 1.4 / 64.0 > 1.0
+                        width: hubSrc.sourceRect.width * hubPop.ds; height: hubSrc.sourceRect.height * hubPop.ds
+                        blurEnabled: (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0
                         blurMax: 64
-                        blur: Math.max(0.0, Math.min(1.0, (hubg.blur * hubg.blurMul) * 1.4 / 64.0 - 1.0))
+                        blur: Math.max(0.0, Math.min(1.0, (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0 - 1.0))
                         autoPaddingEnabled: false
                         visible: false
                     }
                     ShaderEffectSource {
                         id: hubBlur2
-                        sourceItem: (hubg.blur * hubg.blurMul) * 1.4 / 64.0 > 1.0 ? hubBlur2Fx : null
-                        live: hubPop.visible && (hubg.blur * hubg.blurMul) * 1.4 / 64.0 > 1.0
+                        sourceItem: (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0 ? hubBlur2Fx : null
+                        live: hubPop.visible && (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0
                         visible: false
                     }
                     GlassCtx {
                         id: hubg
-                        src: (blur * blurMul) * 1.4 / 64.0 > 1.0 ? hubBlur2 : hubBlur
+                        src: (blur * blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0 ? hubBlur2 : hubBlur
                         srcRect: hubPop.capLocal
                         frame: ui
                         liquid: root.liquidActive
@@ -12660,6 +12668,9 @@ Scope {
                     readonly property rect capScreen: Qt.rect((cc.x + cc.width) + (capLocal.x - (cc.x + cc.width)) * capS,
                                                               cc.y + (capLocal.y - cc.y) * capS,
                                                               capLocal.width * capS, capLocal.height * capS)
+                    // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
+                    // and costs a quarter of the GPU work and VRAM (same rule as the bar/dock backdrops and the widgets)
+                    readonly property real ds: ccg.blur * ccg.blurMul >= 8 ? 0.5 : 1.0
                     Timer {
                         id: ccRefresh
                         interval: 40
@@ -12692,14 +12703,15 @@ Scope {
                         live: cc.visible
                         visible: false
                         sourceRect: cc.capScreen
+                        textureSize: Qt.size(Math.max(1, Math.round(sourceRect.width * cc.ds)), Math.max(1, Math.round(sourceRect.height * cc.ds)))
                     }
                     MultiEffect {
                         id: ccBlurFx
                         source: ccSrc
-                        width: ccSrc.sourceRect.width; height: ccSrc.sourceRect.height
+                        width: ccSrc.sourceRect.width * cc.ds; height: ccSrc.sourceRect.height * cc.ds
                         blurEnabled: true
                         blurMax: 64
-                        blur: Math.min(1.0, (ccg.blur * ccg.blurMul) * 1.4 / 64.0)
+                        blur: Math.min(1.0, (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0)
                         autoPaddingEnabled: false
                         visible: false
                     }
@@ -12714,23 +12726,23 @@ Scope {
                     MultiEffect {
                         id: ccBlur2Fx
                         source: ccBlur
-                        width: ccSrc.sourceRect.width; height: ccSrc.sourceRect.height
-                        blurEnabled: (ccg.blur * ccg.blurMul) * 1.4 / 64.0 > 1.0
+                        width: ccSrc.sourceRect.width * cc.ds; height: ccSrc.sourceRect.height * cc.ds
+                        blurEnabled: (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 > 1.0
                         blurMax: 64
-                        blur: Math.max(0.0, Math.min(1.0, (ccg.blur * ccg.blurMul) * 1.4 / 64.0 - 1.0))
+                        blur: Math.max(0.0, Math.min(1.0, (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 - 1.0))
                         autoPaddingEnabled: false
                         visible: false
                     }
                     // second Gaussian pass: only active when the slider goes past a single pass's 64 px limit
                     ShaderEffectSource {
                         id: ccBlur2
-                        sourceItem: (ccg.blur * ccg.blurMul) * 1.4 / 64.0 > 1.0 ? ccBlur2Fx : null
-                        live: cc.visible && (ccg.blur * ccg.blurMul) * 1.4 / 64.0 > 1.0
+                        sourceItem: (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 > 1.0 ? ccBlur2Fx : null
+                        live: cc.visible && (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 > 1.0
                         visible: false
                     }
                     GlassCtx {
                         id: ccg
-                        src: (blur * blurMul) * 1.4 / 64.0 > 1.0 ? ccBlur2 : ccBlur
+                        src: (blur * blurMul) * cc.ds * 1.4 / 64.0 > 1.0 ? ccBlur2 : ccBlur
                         srcRect: cc.capLocal
                         frame: ui
                         liquid: root.liquidActive
@@ -14794,11 +14806,15 @@ Scope {
                     var cx = spot.x + spot.width / 2, cy = spot.y + spot.height / 2, k = spCapS, l = spCapLocal;
                     return Qt.rect(cx + (l.x - cx) * k, cy + (l.y - cy) * k, l.width * k, l.height * k);
                 }
+                // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
+                // and costs a quarter of the GPU work and VRAM (same rule as the bar/dock backdrops and the widgets)
+                readonly property real ds: spg.blur * spg.blurMul >= 8 ? 0.5 : 1.0
                 ShaderEffectSource {
                     id: spSrc
                     sourceItem: spotBackdrop.item     // wallpaper + live windows, captured inside this layer
                     hideSource: true
                     live: spotWin.openish
+                    textureSize: Qt.size(Math.max(1, Math.round(sourceRect.width * spotRoot.ds)), Math.max(1, Math.round(sourceRect.height * spotRoot.ds)))
                     visible: false
                     // The Spotlight is drawn scaled by the UI scale around its centre, but the glass shaders map pixels in its UNSCALED
                     // coordinates (spg.srcRect = spCapLocal). So the capture (spCapScreen) is where that same region really is on screen.
@@ -14807,10 +14823,10 @@ Scope {
                 MultiEffect {
                     id: spBlurFx
                     source: spSrc
-                    width: spSrc.sourceRect.width; height: spSrc.sourceRect.height
+                    width: spSrc.sourceRect.width * spotRoot.ds; height: spSrc.sourceRect.height * spotRoot.ds
                     blurEnabled: true
                     blurMax: 64                              // same single-pass blur the Control Center / popovers use
-                    blur: Math.min(1.0, (spg.blur * spg.blurMul) * 1.4 / 64.0)
+                    blur: Math.min(1.0, (spg.blur * spg.blurMul) * spotRoot.ds * 1.4 / 64.0)
                     autoPaddingEnabled: false
                     visible: false
                 }
