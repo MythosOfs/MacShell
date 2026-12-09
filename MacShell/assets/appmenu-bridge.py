@@ -9,6 +9,7 @@ queries on stdin without any idle polling.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from typing import Any
@@ -187,6 +188,17 @@ def match_registration(
 def emit(obj: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
     sys.stdout.flush()
+
+
+def split_command_lines(buffer: str, chunk: str) -> tuple[list[str], str]:
+    """Append one decoded stdin chunk to `buffer`, split on newlines and return (complete lines, leftover).
+
+    Every complete line in a single write is returned so none is swallowed by a buffered readline().
+    """
+    buffer += chunk
+    parts = buffer.split("\n")
+    rest = parts.pop()
+    return parts, rest
 
 
 def run_watch() -> int:
@@ -389,16 +401,27 @@ def run_watch() -> int:
                 pass
 
     loop = GLib.MainLoop()
+    stdin_buf = {"text": ""}
 
     def on_stdin(_channel: Any, cond: Any) -> bool:
+        # Read raw bytes from the fd into our own buffer instead of sys.stdin.readline(): Python's buffered
+        # readline() would pull more than one line out of the kernel while GLib watches the same fd, so a write
+        # carrying two commands could leave the second one stuck in Python's buffer.
+        try:
+            chunk = os.read(sys.stdin.fileno(), 65536)
+        except OSError:
+            loop.quit()
+            return False
+        if not chunk:
+            loop.quit()
+            return False
+        lines, stdin_buf["text"] = split_command_lines(stdin_buf["text"], chunk.decode("utf-8", errors="replace"))
+        for line in lines:
+            if line.strip():
+                handle_cmd(line)
         if cond & (GLib.IOCondition.HUP | GLib.IOCondition.ERR):
             loop.quit()
             return False
-        line = sys.stdin.readline()
-        if not line:
-            loop.quit()
-            return False
-        handle_cmd(line)
         return True
 
     stdin_ch = GLib.IOChannel.unix_new(sys.stdin.fileno())

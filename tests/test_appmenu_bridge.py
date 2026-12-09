@@ -1,5 +1,9 @@
 import importlib.util
+import json
+import os
 import pathlib
+import shutil
+import subprocess
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -73,6 +77,55 @@ class AppMenuBridgeTests(unittest.TestCase):
         self.assertEqual(bridge.match_registration(reg, pid=42, xid=100)["path"], "/menu/1")
         self.assertEqual(bridge.match_registration(reg, pid=42)["path"], "/menu/2")
         self.assertIsNone(bridge.match_registration(reg, pid=777))
+
+    def test_split_command_lines_keeps_leftover(self):
+        lines, rest = bridge.split_command_lines("", '{"cmd":"a"}\n{"cmd":"b"}\n{"cmd":"c"}')
+        self.assertEqual(lines, ['{"cmd":"a"}', '{"cmd":"b"}'])
+        self.assertEqual(rest, '{"cmd":"c"}')
+        lines2, rest2 = bridge.split_command_lines(rest, '\n{"cmd":"d"')
+        self.assertEqual(lines2, ['{"cmd":"c"}'])
+        self.assertEqual(rest2, '{"cmd":"d"')
+
+    def _spawn_bridge(self):
+        dbus_run = shutil.which("dbus-run-session")
+        if not dbus_run:
+            self.skipTest("dbus-run-session not available")
+        script = ROOT / "MacShell" / "assets" / "appmenu-bridge.py"
+        return subprocess.Popen(
+            [dbus_run, "--", "python3", "-I", str(script), "watch"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, bufsize=1,
+        )
+
+    def test_two_commands_in_one_write_get_two_answers(self):
+        proc = self._spawn_bridge()
+        try:
+            # two commands in a SINGLE write: the old buffered readline() swallowed the second one
+            proc.stdin.write('{"cmd":"query","pid":11111}\n{"cmd":"query","pid":22222}\n')
+            proc.stdin.flush()
+            got = []
+            deadline = 15
+            while len([g for g in got if g.get("type") == "menu"]) < 2 and deadline > 0:
+                line = proc.stdout.readline()
+                if not line:
+                    break
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                if obj.get("type") == "menu":
+                    got.append(obj)
+                deadline -= 1
+            menus = [g for g in got if g.get("type") == "menu"]
+            self.assertGreaterEqual(len(menus), 2, f"expected 2 menu answers, got {menus}")
+            self.assertEqual({m["pid"] for m in menus}, {11111, 22222})
+        finally:
+            proc.stdin.close()
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
 
 
 if __name__ == "__main__":

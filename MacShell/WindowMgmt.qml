@@ -201,22 +201,15 @@ Scope {
     }
 
     function usableOptsFor(mon) {
-        var topInset = (bar && bar.barEnabled) ? Math.round(bar.barH || 28) : 0;
-        var bottomInset = 0;
-        if (dock && dock.dockEnabled && !dock.autoHide) {
-            var dockOnMon = !dock.monitor || dock.monitor === "" || (mon && dock.monitor === mon.name);
-            if (dockOnMon) bottomInset = Math.round((dock.bgHeight || 72) + (dock.bottomMargin || 6) + 8);
-        }
-        var leftInset = (stageManager && !stageAutoHide) ? 168 : 0;
-        var titleBarOffset = (hub && hub.decor && hub.decor.enabled) ? Math.round(hub.decor.barH || 28) : 0;
-        return {
-            topInset: topInset,
-            bottomInset: bottomInset,
-            leftInset: leftInset,
-            rightInset: 0,
-            gap: tileGap,
-            titleBarOffset: titleBarOffset
-        };
+        return WM.usableOpts(mon, {
+            barEnabled: !!(bar && bar.barEnabled), barH: bar ? bar.barH : 28,
+            dockEnabled: !!(dock && dock.dockEnabled), hideMode: dock ? dock.hideMode : "",
+            margin: dock ? dock.margin : 6, bgHeight: dock ? dock.bgHeight : 72,
+            dockPosition: dock ? dock.dockPosition : "bottom", dockMonitor: dock ? dock.monitor : "",
+            stageManager: stageManager, stageAutoHide: stageAutoHide,
+            decorEnabled: !!(hub && hub.decor && hub.decor.enabled), titleBarH: (hub && hub.decor) ? hub.decor.barH : 28,
+            tileGap: tileGap
+        });
     }
 
     // ═════════════ 1. WINDOW TILING & SNAP-TO-EDGES ═════════════
@@ -297,7 +290,7 @@ Scope {
             if (c.monitor !== mon.id || !c.workspace || c.workspace.id !== wsId) continue;
             candidates.push(c);
         }
-        candidates.sort(function (a, b) { return (a.focusHistoryID || 999) - (b.focusHistoryID || 999); });
+        candidates.sort(function (a, b) { return WM.focusRank(a) - WM.focusRank(b); });
         if (candidates.length === 0) return false;
         var firstZone = order === "right-left" ? "right" : "left";
         var secondZone = order === "right-left" ? "left" : "right";

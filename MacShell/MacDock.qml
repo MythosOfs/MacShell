@@ -1289,7 +1289,11 @@ Scope {
 
     // ───────────── UI ─────────────
     Variants {
-        model: (root.settingsReady && root.dockEnabled) ? Quickshell.screens : []
+        // Only build a PanelWindow (glass backdrop + window captures) for the screens the Dock belongs on, so a
+        // pool of them does not run on every monitor when root.monitor pins the Dock to one.
+        model: (root.settingsReady && root.dockEnabled)
+            ? Quickshell.screens.filter(s => root.monitor === "" || s.name === root.monitor)
+            : []
 
         PanelWindow {
             id: win

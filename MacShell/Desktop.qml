@@ -566,7 +566,8 @@ Scope {
     }
     function moveInto(srcPath, folderPath) { moveMany([srcPath], folderPath); }
     function moveMany(paths, folderPath) {
-        Quickshell.execDetached(["sh", "-c", "d=\"$1\"; shift; for f in \"$@\"; do [ \"$f\" = \"$d\" ] || mv -- \"$f\" \"$d\"/; done", "sh", folderPath].concat(paths));
+        // never overwrite a same-named file in the target folder: pick a free name (name 2.ext, name 3.ext, ...) per file
+        Quickshell.execDetached(["sh", "-c", "d=\"$1\"; shift; for f in \"$@\"; do [ \"$f\" = \"$d\" ] && continue; b=$(basename -- \"$f\"); stem=\"$b\"; ext=\"\"; case \"$b\" in *.*) stem=\"${b%.*}\"; ext=\".${b##*.}\";; esac; n=\"$b\"; i=2; while [ -e \"$d/$n\" ] || [ -L \"$d/$n\" ]; do n=\"$stem $i$ext\"; i=$((i+1)); done; mv -- \"$f\" \"$d/$n\"; done", "sh", folderPath].concat(paths));
         rescan.restart();
     }
     // icons that have just been thrown away: hidden at once (the folder is only re-read a moment later)

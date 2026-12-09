@@ -5862,6 +5862,7 @@ Scope {
     }
 
     property bool notifOpen: false
+    property string notifScreen: ""          // the screen whose popover owns the open Notification Center
     function notifToastRemove(id) {
         var i = notifIndex(notifToasts, id);
         if (i >= 0) notifToasts.remove(i);
@@ -6766,8 +6767,11 @@ Scope {
                     // lazy popover trees (R3-K1): build on the first open on this screen, keep afterwards
                     var lazyPop = { hub: hubPopL, vol: volPopL, notif: notifPopL, wifi: wifiPopL, bt: btPopL, cc: ccL }[pop];
                     if (lazyPop) lazyPop.active = true;
-                    root.notifOpen = (pop === "notif");
-                    if (root.notifOpen) root.notifUnread = 0;
+                    // Notification Center is a per-screen popover, but notifOpen is global: only the owning
+                    // screen may open or close it, so a closing popover on screen B cannot clear screen A's state.
+                    if (pop === "notif") { root.notifScreen = win.modelData.name; root.notifOpen = true; }
+                    else if (root.notifScreen === win.modelData.name) { root.notifScreen = ""; root.notifOpen = false; }
+                    if (pop === "notif" && root.notifOpen) root.notifUnread = 0;
                     if (pop === "wifi") { root.wifiError = ""; root.scanWifi(); root.refreshConnections(); }
                     if (pop === "bt") { root.btError = ""; root.scanBt(); }
                     if (pop === "hub") { root.refreshHubAll(); }
@@ -15553,6 +15557,9 @@ Scope {
                                                 var out = p.x < spot.x || p.x > spot.x + spot.width || p.y < spot.y || p.y > spot.y + spot.height;
                                                 clipGhost.drop(out);
                                             }
+                                            // the row vanished mid-drag (list refilled, Spotlight closed): stop the ghost's infinite wiggle
+                                            onCanceled: if (dragged) { dragged = false; clipGhost.drop(false); }
+                                            Component.onDestruction: if (dragged) clipGhost.drop(false);
                                             onClicked: if (!dragged) ui.spActivate(cr.index)
                                         }
                                     }

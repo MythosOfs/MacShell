@@ -147,7 +147,9 @@ def read_preview(path_str: str, max_chars: int = 2400) -> dict[str, Any]:
 
     if ext in TEXT_EXTS or sz <= 65536:
         try:
-            raw = p.read_bytes()[: max_chars * 2]
+            # read only the head we can show, never the whole file (a multi-GB .log must not land in RAM)
+            with p.open("rb") as fh:
+                raw = fh.read(max_chars * 2)
             if b"\x00" not in raw:
                 return {"ok": True, "kind": "text", "size": sz, "mtime": mt, "text": raw.decode("utf-8", errors="replace")[:max_chars]}
         except OSError:

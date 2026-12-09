@@ -161,6 +161,41 @@ const Gate = loadJs(gateJsSrc);
     assert.deepEqual(plain(targets).map((t) => t.addr), ["0xa2", "0xa1"]);
 }
 
+// 6b. usableOpts: dock reserves only in hideMode "never", on the edge named by dockPosition, with dock.margin
+{
+    const mon = { id: 1, name: "DP-1" };
+    const base = { barEnabled: true, barH: 28, dockEnabled: true, hideMode: "never", margin: 6, bgHeight: 72, tileGap: 8 };
+    const bottom = WM.usableOpts(mon, { ...base, dockPosition: "bottom" });
+    assert.equal(bottom.bottomInset, 86);
+    assert.equal(bottom.rightInset, 0);
+    const left = WM.usableOpts(mon, { ...base, dockPosition: "left" });
+    assert.equal(left.bottomInset, 0);
+    assert.equal(left.leftInset, 86);
+    const right = WM.usableOpts(mon, { ...base, dockPosition: "right" });
+    assert.equal(right.bottomInset, 0);
+    assert.equal(right.rightInset, 86);
+    // auto-hiding dock (smart / always) reserves nothing
+    for (const hm of ["smart", "always"]) {
+        const o = WM.usableOpts(mon, { ...base, hideMode: hm, dockPosition: "bottom" });
+        assert.equal(o.bottomInset, 0, `hideMode ${hm} must not reserve`);
+    }
+    // dock pinned to another monitor does not reserve on this one
+    const other = WM.usableOpts(mon, { ...base, dockPosition: "bottom", dockMonitor: "HDMI-A-1" });
+    assert.equal(other.bottomInset, 0);
+}
+
+// 6c. focusRank: focusHistoryID 0 (focused) sorts first, not last
+{
+    const order = [{ focusHistoryID: 3 }, { focusHistoryID: 0 }, { focusHistoryID: 1 }, {}]
+        .map((c) => ({ c, r: WM.focusRank(c) }))
+        .sort((a, b) => a.r - b.r)
+        .map((x) => x.c.focusHistoryID);
+    assert.deepEqual(plain(order), [0, 1, 3, null]);
+    assert.equal(WM.focusRank({}), 999);
+    assert.equal(WM.focusRank({ focusHistoryID: 0 }), 0);
+    assert.match(wmQml, /candidates\.sort\(function \(a, b\) \{ return WM\.focusRank\(a\) - WM\.focusRank\(b\); \}\);/);
+}
+
 // 7. CaptureGate event-driven storm listener (zero polling timer needed)
 {
     let calls = 0;

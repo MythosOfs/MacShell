@@ -57,6 +57,24 @@ class SpotlightSearchTests(unittest.TestCase):
             self.assertEqual(dres["kind"], "dir")
             self.assertIn("hello.py", dres["text"])
 
+    def test_read_preview_reads_only_a_head_of_a_huge_log(self):
+        import resource
+
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "huge.log"
+            # a sparse file: the whole point is that read_preview must not pull its size into RAM
+            with open(p, "wb") as fh:
+                fh.write(b"head line\n" * 1000)
+                fh.seek(2 * 1024 * 1024 * 1024)
+                fh.write(b"tail\n")
+            before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            res = mod.read_preview(str(p))
+            after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["kind"], "text")
+            # growth well below the file size (a few MB of read + decode is fine, 2 GB is not)
+            self.assertLess((after - before) * 1024, 200 * 1024 * 1024)
+
 
 if __name__ == "__main__":
     unittest.main()

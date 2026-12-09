@@ -85,6 +85,19 @@ const desk = readFileSync(new URL("../MacShell/Desktop.qml", import.meta.url), "
 assert.ok(desk.includes("buildDesktopStacks") && desk.includes("deskStackPop"), "Desktop Stacks missing");
 assert.ok(desk.includes("Keys.onSpacePressed") && desk.includes("quickLook"), "Desktop Space Quick Look missing");
 
+// MAC-001: Notification Center is owned by the screen that opened it, so another screen's popover close cannot clear it
+assert.ok(bar.includes("property string notifScreen"), "notifOpen owner screen missing");
+assert.ok(/if \(pop === "notif"\) \{ root\.notifScreen = win\.modelData\.name; root\.notifOpen = true; \}/.test(bar),
+    "notifOpen must be opened only by the owning screen");
+assert.ok(bar.includes('else if (root.notifScreen === win.modelData.name) { root.notifScreen = ""; root.notifOpen = false; }'),
+    "notifOpen must be closed only by the owning screen");
+
+// MAC-002: a clipboard-row drag that vanishes mid-flight must stop the ghost (cancel + destruction)
+assert.ok(/onCanceled: if \(dragged\) \{ dragged = false; clipGhost\.drop\(false\); \}/.test(bar),
+    "clipboard drag MouseArea missing onCanceled ghost drop");
+assert.ok(/Component\.onDestruction: if \(dragged\) clipGhost\.drop\(false\)/.test(bar),
+    "clipboard drag MouseArea missing Component.onDestruction ghost drop");
+
 const shell = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
 assert.ok(shell.includes("QuickLook") && shell.includes('target: "quicklook"'), "QuickLook shell wiring missing");
 

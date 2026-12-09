@@ -68,6 +68,9 @@ assert.ok(dockQml.includes("badgePill") && dockQml.includes("badgeCountFor"), "D
 assert.ok(dockQml.includes("recentApps") && dockQml.includes("sep:recent"), "Recent Apps section missing");
 assert.ok(dockQml.includes("DropArea") && dockQml.includes("dropFilesOnApp"), "Dock Drag & Drop missing");
 assert.ok(dockQml.includes("live: menu.visible && root.liquidActive"), "Dock menu glass must be gated on menu.visible");
+// MAC-005: the Dock's PanelWindow pool (glass + captures) must only build for screens the Dock is pinned to
+assert.ok(dockQml.includes("Quickshell.screens.filter(s => root.monitor === \"\" || s.name === root.monitor)"),
+    "Dock Variants must filter screens by root.monitor");
 
 const deskQml = readFileSync(new URL("../MacShell/Desktop.qml", import.meta.url), "utf8");
 assert.ok(deskQml.includes("appDropHit") && deskQml.includes("dropFilesOnApp"), "Desktop -> Dock app drop wiring missing");

@@ -443,3 +443,36 @@ function collectRevealTargets(clients, monId, activeWsId) {
     out.sort(function (a, b) { return a.focusHistoryID - b.focusHistoryID; });
     return out;
 }
+
+function focusRank(c) {
+    // focusHistoryID 0 means "currently focused"; a missing/non-numeric value must sort last, not first
+    return (c && typeof c.focusHistoryID === "number") ? c.focusHistoryID : 999;
+}
+
+function usableOpts(mon, cfg) {
+    // Pure inset resolver behind WindowMgmt.qml usableOptsFor(): the dock reserves space only when it never
+    // auto-hides (hideMode "never"), its margin is `margin`, and the inset lands on the side named by dockPosition.
+    var c = cfg || {};
+    var topInset = c.barEnabled ? Math.round(c.barH || 28) : 0;
+    var bottomInset = 0, leftDock = 0, rightDock = 0;
+    if (c.dockEnabled && c.hideMode === "never") {
+        var dockOnMon = !c.dockMonitor || c.dockMonitor === "" || (mon && c.dockMonitor === mon.name);
+        if (dockOnMon) {
+            var dockInset = Math.round((c.bgHeight || 72) + (c.margin || 6) + 8);
+            if (c.dockPosition === "left") leftDock = dockInset;
+            else if (c.dockPosition === "right") rightDock = dockInset;
+            else bottomInset = dockInset;
+        }
+    }
+    var leftInset = (c.stageManager && !c.stageAutoHide) ? 168 : 0;
+    leftInset += leftDock;
+    var titleBarOffset = c.decorEnabled ? Math.round(c.titleBarH || 28) : 0;
+    return {
+        topInset: topInset,
+        bottomInset: bottomInset,
+        leftInset: leftInset,
+        rightInset: rightDock,
+        gap: c.tileGap,
+        titleBarOffset: titleBarOffset
+    };
+}
