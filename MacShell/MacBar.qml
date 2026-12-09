@@ -6628,21 +6628,21 @@ Scope {
 
                 function spSetMode(m) {
                     spMode = m; spQuery = ""; spHoverLabel = ""; spSel = 0; armed = ""; clipMenu = false;
-                    spInput.text = ""; appsInput.text = ""; clipInput.text = ""; emojiInput.text = "";
+                    if (spotUi.item) spotUi.item.clearSearchInputs();
                     if (m === "clip") root.clipRefresh();
                     if (m === "emoji") emCat = root.emojiRecent.length > 0 ? 0 : 1;
-                    spFocusTimer.restart();
+                    if (spotUi.item) spotUi.item.focusSearch();
                 }
                 // Back to the plain search pill with nothing typed, without grabbing focus (used once Spotlight has finished closing,
                 // so the next open starts from the home layout instead of collapsing the Apps / Clipboard / Emoji panel while it fades in)
                 function spResetClosed() {
-                    if (spMode === "home" && spQuery === "" && spInput.text === "" && !clipMenu && armed === "" && spHoverLabel === "") return;
+                    if (spMode === "home" && spQuery === "" && (spotUi.item ? spotUi.item.searchTextEmpty() : true) && !clipMenu && armed === "" && spHoverLabel === "") return;
                     spMode = "home"; spQuery = ""; spHoverLabel = ""; spSel = 0; spExpanded = ({}); armed = ""; clipMenu = false;
-                    spInput.text = ""; appsInput.text = ""; clipInput.text = ""; emojiInput.text = "";
+                    if (spotUi.item) spotUi.item.clearSearchInputs();
                 }
                 function spEscape() {
                     if (clipMenu) clipMenu = false;
-                    else if (spQuery !== "") { spInput.text = ""; appsInput.text = ""; clipInput.text = ""; emojiInput.text = ""; spQuery = ""; }
+                    else if (spQuery !== "") { if (spotUi.item) spotUi.item.clearSearchInputs(); spQuery = ""; }
                     else if (spMode !== "home") spSetMode("home");
                     else pop = "";
                 }
@@ -6744,8 +6744,8 @@ Scope {
                     if (pop === "hub") { root.refreshHubAll(); }
                     if (pop === "spot") {
                         spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); clipMenu = false;
-                        spInput.text = ""; appsInput.text = ""; clipInput.text = ""; emojiInput.text = "";
-                        spFocusTimer.restart();
+                        if (spotUi.item) spotUi.item.clearSearchInputs();
+                        if (spotUi.item) spotUi.item.focusSearch();
                     }
                 }
                 // grim + ImageMagick are started 330 ms after Spotlight opens, not at the first frame: spawning them in the middle of the pop
@@ -14526,20 +14526,22 @@ Scope {
             // below stays warm (hostShown is not tied to this window), so it still opens on ready-made frames. If the layer fade
             // looks off:  layerrule = noanim, macspot
             visible: root.spotlightEnabled && openish
-            readonly property bool openish: ui.pop === "spot" || spot.vis > 0
-            onOpenishChanged: { root.popCount += (openish ? 1 : -1); if (!openish) glassGo = false; }     // keeps the window-geometry poller running while Spotlight is open
+            readonly property bool openish: ui.pop === "spot" || (spotUi.item !== null && spotUi.item.spotItem.vis > 0)
+            // set on the first open: the Spotlight UI (spotUi below) is built then and kept from that point on
+            property bool spotEver: false
+            onOpenishChanged: { root.popCount += (openish ? 1 : -1); if (!openish) glassGo = false; else spotEver = true; }     // keeps the window-geometry poller running while Spotlight is open
             // The windows behind Spotlight only start STREAMING once its open animation is over: starting every window capture
             // (a compositor round trip each) in the middle of the 220 ms pop was what made toggling Spotlight stutter. Until then the
             // backdrop shows the warm single captures (refreshed 4x a second), which is not visible in a half-transparent pop.
             property bool glassGo: false
             Timer { interval: 420; running: spotWin.openish && !spotWin.glassGo; onTriggered: spotWin.glassGo = true }
-            mask: Region { item: spotWin.openish ? spotRoot : spotNoInput }
+            mask: Region { item: spotWin.openish ? spotShell : spotNoInput }
             Item { id: spotNoInput; width: 0; height: 0 }
             // Auto contrast, live: while a panel (menu, Control Center, Spotlight) is open on this screen, the area around it is
             // re-measured, so opening / closing / switching apps behind it flips it light <-> dark. Windows opening or closing
             // trigger a measurement at once; otherwise it polls.
             function panelRect() {
-                if (ui.pop === "spot") return Qt.rect(perScreen.modelData.x + spot.x, perScreen.modelData.y + spot.y, spot.width, spot.height);
+                if (ui.pop === "spot") { var s = spotUi.item ? spotUi.item.spotItem : null; return s ? Qt.rect(perScreen.modelData.x + s.x, perScreen.modelData.y + s.y, s.width, s.height) : null; }
                 var r = ui.glassRect;
                 if (r.width <= 128) return null;
                 return Qt.rect(perScreen.modelData.x + r.x + 64, perScreen.modelData.y + r.y + 64, r.width - 128, r.height - 128);
@@ -14561,7 +14563,7 @@ Scope {
             WlrLayershell.keyboardFocus: ui.pop === "spot" ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
             Item {
-                id: spotRoot
+                id: spotShell
                 anchors.fill: parent
 
                 Loader {
@@ -14572,1317 +14574,1335 @@ Scope {
                                 item.needed = Qt.binding(function () { return spotWin.openish; });
                                 item.streamOk = Qt.binding(function () { return spotWin.glassGo; });
                                 item.regionOnly = true;
-                                item.region = Qt.binding(function () { return Qt.rect(spot.x - 128, spot.y - 128, spot.width + 256, spot.height + 256); }); }
+                                item.region = Qt.binding(function () { var s = spotUi.item ? spotUi.item.spotItem : null; return s ? Qt.rect(s.x - 128, s.y - 128, s.width + 256, s.height + 256) : Qt.rect(0, 0, 0, 0); }); }
                 }
 
-                // a clipboard entry being dragged out of Spotlight
-                Item {
-                    id: clipGhost
-                    z: 50
-                    property var en: null
-                    property real px: 0
-                    property real py: 0
-                    property real zoom: 1
-                    property real wob: 0
-                    property real homeX: 0
-                    property real homeY: 0
-                    visible: en !== null
-                    width: 220; height: en && en.kind === "image" ? 150 : 64
-                    x: px - width / 2; y: py - height / 2
-                    scale: zoom; rotation: wob
-                    function start(e) { en = e; zoom = 1.06; opacity = 1; homeX = px; homeY = py; wiggleClip.restart(); }
-                    function drop(out) {
-                        wiggleClip.stop();
-                        if (out) { clipLaunch.restart(); }
-                        else { clipBack.restart(); }
-                    }
-                    Rectangle {
-                        anchors.fill: parent; radius: 14
-                        color: root.panelDarkMode ? Qt.rgba(0.16, 0.16, 0.18, 0.92) : Qt.rgba(0.97, 0.97, 0.98, 0.95)
-                        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.18)
-                    }
-                    Image {
-                        visible: clipGhost.en && clipGhost.en.kind === "image"
-                        anchors.fill: parent; anchors.margins: 6
-                        source: clipGhost.en && clipGhost.en.thumb ? clipGhost.en.thumb : ""
-                        sourceSize: Qt.size(72, 72)          // same request as the clipboard row: pixmap cache hit
-                        fillMode: Image.PreserveAspectCrop; asynchronous: true
-                    }
-                    Text {
-                        visible: !(clipGhost.en && clipGhost.en.kind === "image")
-                        anchors.fill: parent; anchors.margins: 12
-                        text: clipGhost.en ? clipGhost.en.text : ""
-                        wrapMode: Text.Wrap; elide: Text.ElideRight; maximumLineCount: 2
-                        color: root.panelTextWhite ? "white" : "#1d1d1f"; font.family: root.fontForWeight(Font.Normal, root.fontFamily); font.pixelSize: 13
-                    }
-                    SequentialAnimation {
-                        id: wiggleClip; loops: Animation.Infinite
-                        NumberAnimation { target: clipGhost; property: "wob"; to: 3; duration: 90; easing.type: Easing.InOutSine }
-                        NumberAnimation { target: clipGhost; property: "wob"; to: -3; duration: 180; easing.type: Easing.InOutSine }
-                        NumberAnimation { target: clipGhost; property: "wob"; to: 0; duration: 90; easing.type: Easing.InOutSine }
-                    }
-                    SequentialAnimation {
-                        id: clipLaunch
-                        ParallelAnimation {
-                            NumberAnimation { target: clipGhost; property: "zoom"; to: 2.2; duration: 460; easing.type: Easing.OutQuint }
-                            NumberAnimation { target: clipGhost; property: "opacity"; to: 0; duration: 460; easing.type: Easing.OutCubic }
-                            NumberAnimation { target: clipGhost; property: "wob"; to: 0; duration: 200 }
-                        }
-                        ScriptAction { script: { var e = clipGhost.en; clipGhost.en = null; ui.pop = ""; if (e) root.clipOpen(e); } }
-                    }
-                    SequentialAnimation {
-                        id: clipBack
-                        ParallelAnimation {
-                            NumberAnimation { target: clipGhost; property: "px"; to: clipGhost.homeX; duration: 380; easing.type: Easing.OutQuint }
-                            NumberAnimation { target: clipGhost; property: "py"; to: clipGhost.homeY; duration: 380; easing.type: Easing.OutQuint }
-                            NumberAnimation { target: clipGhost; property: "wob"; to: 0; duration: 200 }
-                            NumberAnimation { target: clipGhost; property: "opacity"; to: 0; duration: 380; easing.type: Easing.InCubic }
-                        }
-                        ScriptAction { script: clipGhost.en = null }
-                    }
-                }
-
-                // click outside Spotlight closes it
-                MouseArea {
+                // The Spotlight UI itself is built on its first open on this screen and then kept (startup cost: R4-1). Only the
+                // window shell, the auto-contrast timers and the warm glass backdrop above stay eager. `ui` reaches the search
+                // fields through the handles below, which are no-ops while Spotlight was never opened (its fields are empty then).
+                Loader {
+                    id: spotUi
                     anchors.fill: parent
-                    acceptedButtons: Qt.AllButtons
-                    onPressed: ui.pop = ""
-                }
+                    active: ui.pop === "spot" || spotWin.spotEver
+                    sourceComponent: Item {
+                        id: spotRoot
+                        readonly property Item spotItem: spot
+                        function clearSearchInputs() { spInput.text = ""; appsInput.text = ""; clipInput.text = ""; emojiInput.text = ""; }
+                        function focusSearch() { spFocusTimer.restart(); }
+                        function searchTextEmpty() { return spInput.text === ""; }
+                        // first open: ui's onPopChanged ran before this tree existed, so the focus kick happens here
+                        Component.onCompleted: if (ui.pop === "spot") spFocusTimer.restart()
 
-                // Split-view Quick Look Preview Pane inside Spotlight (right half of resPanel when a file/screenshot/knowledge card is selected)
-                Item {
-                    id: spPreviewPane
-                    parent: resPanel
-                    visible: resPanel.showSplitPreview
-                    x: Math.round((resPanel.width - 16) * 0.54) + 14
-                    y: resPanel.listTop + 2
-                    width: Math.max(0, resPanel.width - x - 10)
-                    height: Math.max(0, resPanel.height - y - 10)
-                    readonly property var item: resPanel.selectedItem
-                    readonly property bool isCard: !!(item && item.card)
-                    readonly property bool isImage: !!(item && (item.preview || item.fileKind === "image"))
-
-                    Rectangle { x: -6; y: 4; width: 1; height: parent.height - 8; color: panelPal.sep }
-
-                    // Knowledge Card preview (Currency / Dictionary / Weather / Stock)
-                    Column {
-                        visible: spPreviewPane.isCard
-                        anchors.fill: parent; anchors.margins: 8
-                        spacing: 6
-                        Text {
-                            width: parent.width; wrapMode: Text.WordWrap
-                            text: spPreviewPane.isCard ? String(spPreviewPane.item.card.title || "") : ""
-                            color: panelPal.fg
-                            font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 18; font.weight: Font.DemiBold
-                        }
-                        Text {
-                            width: parent.width; wrapMode: Text.WordWrap
-                            text: spPreviewPane.isCard ? String(spPreviewPane.item.card.subtitle || "") : ""
-                            color: root.accent
-                            font.family: Fonts.forWeight(Font.DemiBold, panelPal.fam); font.pixelSize: 12
-                        }
-                        Rectangle { width: parent.width; height: 1; color: panelPal.sep }
-                        Text {
-                            width: parent.width; wrapMode: Text.WordWrap
-                            text: spPreviewPane.isCard ? String(spPreviewPane.item.card.body || "") : ""
-                            color: panelPal.fg2
-                            font.family: Fonts.forWeight(Font.Normal, panelPal.fam); font.pixelSize: 12
-                        }
-                    }
-
-                    // File / Image / Screenshot / Text / PDF Quick Look preview
-                    Column {
-                        visible: !spPreviewPane.isCard && spPreviewPane.item !== null
-                        anchors.fill: parent; anchors.margins: 6
-                        spacing: 6
-                        Image {
-                            visible: spPreviewPane.isImage
-                            width: parent.width
-                            height: Math.max(90, parent.height - 68)
-                            source: spPreviewPane.isImage ? (spPreviewPane.item.preview || ("file://" + encodeURI(spPreviewPane.item.filePath || ""))) : ""
-                            sourceSize: Qt.size(512, 512)
-                            fillMode: Image.PreserveAspectFit
-                            asynchronous: true; smooth: true
-                        }
-                        Rectangle {
-                            visible: !spPreviewPane.isImage && root.spPreviewData && root.spPreviewData.text && root.spPreviewData.text !== ""
-                            width: parent.width
-                            height: Math.max(90, parent.height - 68)
-                            radius: 8
-                            color: root.panelDarkMode ? Qt.rgba(0, 0, 0, 0.28) : Qt.rgba(0, 0, 0, 0.05)
-                            clip: true
+                        // a clipboard entry being dragged out of Spotlight
+                        Item {
+                            id: clipGhost
+                            z: 50
+                            property var en: null
+                            property real px: 0
+                            property real py: 0
+                            property real zoom: 1
+                            property real wob: 0
+                            property real homeX: 0
+                            property real homeY: 0
+                            visible: en !== null
+                            width: 220; height: en && en.kind === "image" ? 150 : 64
+                            x: px - width / 2; y: py - height / 2
+                            scale: zoom; rotation: wob
+                            function start(e) { en = e; zoom = 1.06; opacity = 1; homeX = px; homeY = py; wiggleClip.restart(); }
+                            function drop(out) {
+                                wiggleClip.stop();
+                                if (out) { clipLaunch.restart(); }
+                                else { clipBack.restart(); }
+                            }
+                            Rectangle {
+                                anchors.fill: parent; radius: 14
+                                color: root.panelDarkMode ? Qt.rgba(0.16, 0.16, 0.18, 0.92) : Qt.rgba(0.97, 0.97, 0.98, 0.95)
+                                border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.18)
+                            }
+                            Image {
+                                visible: clipGhost.en && clipGhost.en.kind === "image"
+                                anchors.fill: parent; anchors.margins: 6
+                                source: clipGhost.en && clipGhost.en.thumb ? clipGhost.en.thumb : ""
+                                sourceSize: Qt.size(72, 72)          // same request as the clipboard row: pixmap cache hit
+                                fillMode: Image.PreserveAspectCrop; asynchronous: true
+                            }
                             Text {
-                                anchors.fill: parent; anchors.margins: 8
-                                text: (root.spPreviewData && root.spPreviewData.text) ? root.spPreviewData.text : ""
-                                color: panelPal.fg
-                                font.family: "monospace"; font.pixelSize: 10
-                                wrapMode: Text.WrapAnywhere; elide: Text.ElideRight
+                                visible: !(clipGhost.en && clipGhost.en.kind === "image")
+                                anchors.fill: parent; anchors.margins: 12
+                                text: clipGhost.en ? clipGhost.en.text : ""
+                                wrapMode: Text.Wrap; elide: Text.ElideRight; maximumLineCount: 2
+                                color: root.panelTextWhite ? "white" : "#1d1d1f"; font.family: root.fontForWeight(Font.Normal, root.fontFamily); font.pixelSize: 13
                             }
-                        }
-                        Text {
-                            width: parent.width; elide: Text.ElideMiddle
-                            text: spPreviewPane.item ? String(spPreviewPane.item.title || "") : ""
-                            color: panelPal.fg
-                            font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
-                        }
-                        Text {
-                            width: parent.width; elide: Text.ElideMiddle
-                            text: {
-                                if (!spPreviewPane.item) return "";
-                                var sz = spPreviewPane.item.sizeBytes ? Spotlight.formatBytes(spPreviewPane.item.sizeBytes) : (root.spPreviewData && root.spPreviewData.size ? Spotlight.formatBytes(root.spPreviewData.size) : "");
-                                return (sz ? sz + " \u00b7 " : "") + (spPreviewPane.item.filePath || "");
+                            SequentialAnimation {
+                                id: wiggleClip; loops: Animation.Infinite
+                                NumberAnimation { target: clipGhost; property: "wob"; to: 3; duration: 90; easing.type: Easing.InOutSine }
+                                NumberAnimation { target: clipGhost; property: "wob"; to: -3; duration: 180; easing.type: Easing.InOutSine }
+                                NumberAnimation { target: clipGhost; property: "wob"; to: 0; duration: 90; easing.type: Easing.InOutSine }
                             }
-                            color: panelPal.fg2
-                            font.family: Fonts.forWeight(Font.Normal, panelPal.fam); font.pixelSize: 10
-                        }
-                        Row {
-                            spacing: 6
-                            visible: !!(spPreviewPane.item && spPreviewPane.item.filePath)
-                            Rectangle {
-                                height: 22; radius: 6; width: qlOpenT.implicitWidth + 14
-                                color: qlOpenMa.containsMouse ? root.accent : panelPal.btnOff
-                                Text { id: qlOpenT; anchors.centerIn: parent; text: I18n.tr("Open"); color: qlOpenMa.containsMouse ? "white" : panelPal.fg; font.pixelSize: 11 }
-                                MouseArea { id: qlOpenMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { var p = spPreviewPane.item.filePath; ui.pop = ""; root.openPath(p); } }
-                            }
-                            Rectangle {
-                                height: 22; radius: 6; width: qlCopyT.implicitWidth + 14
-                                color: qlCopyMa.containsMouse ? root.accent : panelPal.btnOff
-                                Text { id: qlCopyT; anchors.centerIn: parent; text: I18n.tr("Copy Path"); color: qlCopyMa.containsMouse ? "white" : panelPal.fg; font.pixelSize: 11 }
-                                MouseArea { id: qlCopyMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { Quickshell.execDetached(["wl-copy", spPreviewPane.item.filePath]); ui.pop = ""; } }
-                            }
-                            Rectangle {
-                                height: 22; radius: 6; width: qlFullT.implicitWidth + 14
-                                color: qlFullMa.containsMouse ? root.accent : panelPal.btnOff
-                                Text { id: qlFullT; anchors.centerIn: parent; text: I18n.tr("Quick Look"); color: qlFullMa.containsMouse ? "white" : panelPal.fg; font.pixelSize: 11 }
-                                MouseArea { id: qlFullMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { var p = spPreviewPane.item.filePath; ui.pop = ""; if (root.hub && root.hub.quickLook) root.hub.quickLook.openPath(p); } }
-                            }
-                        }
-                    }
-                }
-
-                // Hover preview of a screenshot result, as in Blink: resting the pointer on a row for 350 ms shows the image
-                // larger beside the results, on the side with more room. After a keystroke it stays hidden until the pointer
-                // really moves, so rows rebuilt under a resting pointer do not pop it up while typing.
-                Item {
-                    id: shotPeek
-                    z: 40
-                    property Item owner: null
-                    property string want: ""
-                    property string src: ""
-                    property bool parking: false             // next pointer event only records where the pointer rests
-                    property point parked: Qt.point(0, 0)
-                    property bool hasParked: false
-                    property rect anchorR: Qt.rect(0, 0, 0, 0)
-                    readonly property int edge: 16
-                    function hover(row, p) {
-                        if (parking) { parking = false; hasParked = true; parked = p; return; }
-                        if (hasParked) {
-                            if (Math.hypot(p.x - parked.x, p.y - parked.y) < 5) return;
-                            hasParked = false;
-                        }
-                        var url = row.modelData && row.modelData.preview ? String(row.modelData.preview) : "";
-                        if (url === "") { dismiss(); return; }
-                        if (owner === row && want === url) return;
-                        dismiss();
-                        owner = row; want = url;
-                        peekDelay.restart();
-                    }
-                    function leave(row) { if (owner === row) dismiss(); }
-                    function park() { parking = true; hasParked = false; dismiss(); }
-                    function dismiss() { peekDelay.stop(); owner = null; want = ""; src = ""; }
-                    onOwnerChanged: if (!owner && src !== "") dismiss()      // its row was rebuilt or removed
-                    Timer {
-                        id: peekDelay
-                        interval: 350
-                        onTriggered: {
-                            var o = shotPeek.owner;
-                            if (!o) return;
-                            var r = o.mapToItem(spotRoot, 0, 0, o.width, o.height);
-                            var pr = resPanel.mapToItem(spotRoot, 0, 0, resPanel.width, resPanel.height);
-                            shotPeek.anchorR = Qt.rect(pr.x, r.y, pr.width, r.height);
-                            shotPeek.src = shotPeek.want;
-                        }
-                    }
-                    Connections {
-                        target: ui
-                        function onSpQueryChanged() { shotPeek.park(); }
-                        function onPopChanged() { shotPeek.dismiss(); }
-                        function onSpModeChanged() { shotPeek.dismiss(); }
-                    }
-                    readonly property real sideR: spotRoot.width - edge - (anchorR.x + anchorR.width + 12)
-                    readonly property real sideL: anchorR.x - 12 - edge
-                    readonly property bool onRight: sideR + 40 >= sideL      // right unless the left has clearly more room
-                    readonly property real maxW: Math.min(960, Math.max(sideL, sideR))
-                    readonly property real maxH: Math.min(720, spotRoot.height - 2 * edge)
-                    readonly property real k: peekImg.implicitWidth > 0 && peekImg.implicitHeight > 0
-                        ? Math.min((maxW - 16) / peekImg.implicitWidth, (maxH - 16) / peekImg.implicitHeight, 1) : 0
-                    width: Math.round(peekImg.implicitWidth * k + 16)
-                    height: Math.round(peekImg.implicitHeight * k + 16)
-                    x: onRight ? anchorR.x + anchorR.width + 12 : anchorR.x - width - 12
-                    y: Math.max(edge, Math.min(spotRoot.height - edge - height, anchorR.y + anchorR.height / 2 - height / 2))
-                    readonly property bool shown: src !== "" && peekImg.status === Image.Ready && maxW > 40 && maxH > 40
-                    opacity: 0
-                    visible: opacity > 0
-                    // fades in, disappears at once (as Blink's panel does)
-                    onShownChanged: { if (shown) peekFade.restart(); else { peekFade.stop(); opacity = 0; } }
-                    NumberAnimation { id: peekFade; target: shotPeek; property: "opacity"; from: 0; to: 1; duration: root.reduceMotion ? 0 : 120; easing.type: Easing.OutCubic }
-                    Rectangle {
-                        anchors.fill: parent; radius: 14
-                        color: root.panelDarkMode ? Qt.rgba(0.16, 0.16, 0.18, 0.94) : Qt.rgba(0.97, 0.97, 0.98, 0.96)
-                        border.width: 1; border.color: root.panelDarkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.12)
-                    }
-                    Image {
-                        id: peekImg
-                        anchors.fill: parent; anchors.margins: 8
-                        source: shotPeek.src
-                        sourceSize: Qt.size(1920, 1920)          // decoded at most this large, aspect kept
-                        fillMode: Image.PreserveAspectFit
-                        asynchronous: true; smooth: true; mipmap: true
-                    }
-                }
-
-                // Backdrop capture + blur for Spotlight's glass. Deliberately NOT inside `spot`: as children they inherited
-                // spot's opacity while it faded, so the glass refracted a half-transparent backdrop and turned into a milky
-                // blob mid-fade (the fade looked broken). Out here they always produce the real backdrop.
-                readonly property rect spCapLocal: Qt.rect(spot.x - 128, spot.y - 128, spot.width + 256, 684)
-                readonly property real spCapS: root.barPopupScale
-                readonly property rect spCapScreen: {
-                    var cx = spot.x + spot.width / 2, cy = spot.y + spot.height / 2, k = spCapS, l = spCapLocal;
-                    return Qt.rect(cx + (l.x - cx) * k, cy + (l.y - cy) * k, l.width * k, l.height * k);
-                }
-                // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
-                // and costs a quarter of the GPU work and VRAM (same rule as the bar/dock backdrops and the widgets)
-                readonly property real ds: spg.blur * spg.blurMul >= 8 ? 0.5 : 1.0
-                ShaderEffectSource {
-                    id: spSrc
-                    sourceItem: spotBackdrop.item     // wallpaper + live windows, captured inside this layer
-                    hideSource: true
-                    live: spotWin.openish
-                    textureSize: Qt.size(Math.max(1, Math.round(sourceRect.width * spotRoot.ds)), Math.max(1, Math.round(sourceRect.height * spotRoot.ds)))
-                    visible: false
-                    // The Spotlight is drawn scaled by the UI scale around its centre, but the glass shaders map pixels in its UNSCALED
-                    // coordinates (spg.srcRect = spCapLocal). So the capture (spCapScreen) is where that same region really is on screen.
-                    sourceRect: spotRoot.spCapScreen
-                }
-                MultiEffect {
-                    id: spBlurFx
-                    source: spSrc
-                    width: spSrc.sourceRect.width * spotRoot.ds; height: spSrc.sourceRect.height * spotRoot.ds
-                    blurEnabled: true
-                    blurMax: 64                              // same single-pass blur the Control Center / popovers use
-                    blur: Math.min(1.0, (spg.blur * spg.blurMul) * spotRoot.ds * 1.4 / 64.0)
-                    autoPaddingEnabled: false
-                    visible: false
-                }
-                ShaderEffectSource {
-                    id: spBlur
-                    sourceItem: spBlurFx
-                    live: spotWin.openish
-                    mipmap: true                    // liquidglass.frag samples this with textureLod(): it needs mip levels (see its header)
-                    visible: false
-                }
-                GlassCtx {
-                    id: spg
-                    src: spBlur
-                    srcRect: spotRoot.spCapLocal
-                    frame: spotRoot
-                    liquid: root.liquidActive
-                    shaderUrl: root.glassShaderUrl
-                    dark: root.panelDarkMode
-                    intensity: root.glassIntensity
-                    veil: root.panelDarkMode ? 0.6 : 0
-                    tint: root.glassOpacity
-                    strength: root.glassLiquid * 0.6         // gentler refraction: a flatter, less 3D pane
-                    rim: root.glassRim * 0.35                // softer rim
-                    rimTint: 1
-                    ringW: 0.35
-                    whiteEdge: false
-                    grain: root.glassGrain
-                    blur: 15                                // Spotlight has its own blur: it ignores the global blur slider
-                    blurMul: 7.0                   // strong smooth blur (two stacked Gaussian passes); lower to see more refraction, raise to frost more
-                    debug: root.glassDebug
-                    onFailed: root.glassState = "failed"
-                }
-
-                // ═════════ Spotlight (Liquid Glass) ═════════
-                Item {
-                    id: spot
-                    z: 10
-                    width: 640
-                    readonly property var curPanel: ui.spMode === "apps" ? appsPanel : (ui.spMode === "clip" ? clipPanel : emojiPanel)
-                    height: ui.spFull ? curPanel.height : (resPanel.visible ? resPanel.y + resPanel.height : spRow.height)
-                    x: Math.round((spotRoot.width - width) / 2)
-                    // the search pill sits a little above the vertical centre of the screen (0.4 of the height; 0.5 = dead centre); the Applications panel centres itself instead
-                    y: Math.round(spotRoot.height * 0.4 - (ui.spFull ? curPanel.height / 2 : 24))
-                    Behavior on y { enabled: spot.vis > 0.99; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-                    // opens with a springy pop; dismiss: quick fade + shrink
-                    property real vis: 0
-                    // fully closed (fade finished, not reopening): reset to the home layout
-                    onVisChanged: if (vis <= 0.001 && ui.pop !== "spot") ui.spResetClosed()
-                    opacity: vis
-                    visible: vis > 0.001
-                    readonly property real uiS: root.barPopupScale      // Settings → Menu Bar → UI scale
-                    scale: uiS * (ui.spCalm ? 0.98 : 0.97)
-                    transformOrigin: Item.Center
-                    states: State {
-                        name: "open"
-                        when: ui.pop === "spot"
-                        PropertyChanges { target: spot; vis: 1; scale: spot.uiS }
-                    }
-                    transitions: [
-                        Transition {
-                            from: ""; to: "open"
-                            ParallelAnimation {
-                                // opening: 220 ms OutCubic, opacity 0 -> 1 and scale 0.97 -> 1 (no bounce: the surface is revealed, it doesn't fly in)
-                                NumberAnimation { property: "vis"; duration: root.reduceMotion ? 0 : 220; easing.type: Easing.OutCubic }
-                                NumberAnimation { property: "scale"; duration: root.reduceMotion ? 0 : 220; easing.type: Easing.OutCubic }
-                            }
-                        },
-                        Transition {
-                            from: "open"; to: ""
-                            ParallelAnimation {
-                                // closing: faster than opening (160 ms InCubic), opacity 1 -> 0 and scale 1 -> 0.98
-                                NumberAnimation { property: "vis"; duration: root.reduceMotion ? 0 : 160; easing.type: Easing.InCubic }
-                                NumberAnimation { property: "scale"; to: spot.uiS * 0.98; duration: root.reduceMotion ? 0 : 160; easing.type: Easing.InCubic }
-                            }
-                        }
-                    ]
-
-                    // results are showing under the search field: the field melts into the results card (no buttons, no own border)
-                    readonly property bool joined: !ui.spFull && resPanel.items.length > 0
-                    Timer { id: spHoverClear; interval: 350; onTriggered: ui.spHoverLabel = "" }
-                    Timer {
-                        id: spFocusTimer
-                        interval: 60
-                        onTriggered: (ui.spMode === "apps" ? appsInput : (ui.spMode === "clip" ? clipInput : (ui.spMode === "emoji" ? emojiInput : spInput))).forceActiveFocus()
-                    }
-
-                    // ── search pill + the five round buttons ──
-                    Row {
-                        id: spRow
-                        z: 2                                    // above the results card that wraps it
-                        spacing: 12
-                        opacity: !ui.spFull ? 1 : 0
-                        visible: opacity > 0
-                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }
-
-                        Item {
-                            id: spPill
-                            width: spot.joined ? spot.width : spot.width - 5 * 60
-                            Behavior on width { NumberAnimation { duration: root.reduceMotion ? 0 : 200; easing.type: Easing.OutCubic } }
-                            height: 48
-                            GGlass { anchors.fill: parent; gx: spg; cornerR: 24; thickness: 22; strengthMul: 1.0; shadowAmt: 0; flatInner: 1      // flatInner: no darker inner edge
-                                     opacity: spot.joined ? 0 : 1; Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 160; easing.type: Easing.OutCubic } } }
-                            MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 24; dark: root.panelDarkMode; tint: root.menuBorderColor
-                                         opacity: spot.joined ? 0 : 1; Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 160; easing.type: Easing.OutCubic } } }
-                            Glyph {
-                                x: 18; anchors.verticalCenter: parent.verticalCenter
-                                width: 18; height: 18
-                                kind: "search"; color: panelPal.fg2
-                            }
-                            // placeholder: blur-morphs between "Search or Ask" and the hovered button's name
-                            MorphText {
-                                x: spInput.x + 3
-                                width: spInput.width
-                                anchors.verticalCenter: parent.verticalCenter
-                                visible: spInput.text === ""
-                                animateWidth: false
-                                duration: 460
-                                blurMax: 48
-                                text: ui.spHoverLabel !== "" ? ui.spHoverLabel : I18n.tr("Search or Ask")
-                                color: panelPal.fg2
-                                font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 17
-                                elide: Text.ElideRight
-                            }
-                            TextInput {
-                                id: spInput
-                                x: 46
-                                width: parent.width - 46 - 44          // constant width: the field never changes size while typing
-                                anchors.verticalCenter: parent.verticalCenter
-                                clip: true
-                                color: panelPal.fg
-                                selectionColor: root.accent
-                                selectedTextColor: "white"
-                                font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 17
-                                horizontalAlignment: /[\u0590-\u08ff]/.test(text) ? Text.AlignRight : Text.AlignLeft
-                                onTextChanged: { if (!ui.spFull) { ui.spQuery = text; ui.spSel = 0; ui.armed = ""; if (/^(file|find)\s+/i.test(text)) { var fq0 = text.replace(/^(file|find)\s+/i, "").trim(); if (fq0 === "") root.loadRecents(); else root.updateFileSearch(fq0); } } }
-                                Keys.onPressed: event => ui.spKey(event)
-                            }
-                            // clear button: appears once there is a query; keeps focus in the field
-                            Item {
-                                id: spClear
-                                anchors.right: parent.right; anchors.rightMargin: 14
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 22; height: 22
-                                opacity: spInput.text !== "" && !ui.spFull ? 1 : 0
-                                visible: opacity > 0
-                                scale: 0.8 + 0.2 * opacity
-                                Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 140; easing.type: Easing.OutCubic } }
-                                Rectangle {
-                                    anchors.fill: parent; radius: 11
-                                    color: root.panelDarkMode ? Qt.rgba(1, 1, 1, clearMa.containsMouse ? 0.24 : 0.14) : Qt.rgba(0, 0, 0, clearMa.containsMouse ? 0.16 : 0.09)
-                                    Behavior on color { ColorAnimation { duration: root.reduceMotion ? 0 : 120 } }
+                            SequentialAnimation {
+                                id: clipLaunch
+                                ParallelAnimation {
+                                    NumberAnimation { target: clipGhost; property: "zoom"; to: 2.2; duration: 460; easing.type: Easing.OutQuint }
+                                    NumberAnimation { target: clipGhost; property: "opacity"; to: 0; duration: 460; easing.type: Easing.OutCubic }
+                                    NumberAnimation { target: clipGhost; property: "wob"; to: 0; duration: 200 }
                                 }
-                                Glyph { anchors.centerIn: parent; width: 14; height: 14; kind: "close"; color: panelPal.fg2 }
-                                MouseArea {
-                                    id: clearMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    onClicked: { spInput.text = ""; spInput.forceActiveFocus(); }
+                                ScriptAction { script: { var e = clipGhost.en; clipGhost.en = null; ui.pop = ""; if (e) root.clipOpen(e); } }
+                            }
+                            SequentialAnimation {
+                                id: clipBack
+                                ParallelAnimation {
+                                    NumberAnimation { target: clipGhost; property: "px"; to: clipGhost.homeX; duration: 380; easing.type: Easing.OutQuint }
+                                    NumberAnimation { target: clipGhost; property: "py"; to: clipGhost.homeY; duration: 380; easing.type: Easing.OutQuint }
+                                    NumberAnimation { target: clipGhost; property: "wob"; to: 0; duration: 200 }
+                                    NumberAnimation { target: clipGhost; property: "opacity"; to: 0; duration: 380; easing.type: Easing.InCubic }
                                 }
+                                ScriptAction { script: clipGhost.en = null }
                             }
                         }
-                        Repeater {
-                            model: [
-                                { k: "appstore", id: "apps", label: I18n.tr("Apps") }, { k: "folder", id: "files", label: I18n.tr("Files") },
-                                { k: "layers", id: "actions", label: I18n.tr("Actions") }, { k: "clipboard", id: "clip", label: I18n.tr("Clipboard") }, { k: "smile", id: "emoji", label: I18n.tr("Emoji") }
-                            ]
-                            delegate: CCBtn {
-                                id: navBtn
-                                required property var modelData
-                                required property int index
-                                t: pal; gx: spg
-                                d: 48
-                                matchMenuBorder: true
-                                // entrance when Spotlight opens: fade + scale 0.88 -> 1 + rise 4 px, 24 ms stagger (never blocks clicks / keys)
-                                property real inT: 1
-                                opacity: inT * (spot.joined ? 0 : 1)
-                                enabled: !spot.joined
-                                Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 140; easing.type: Easing.OutCubic } }
-                                transform: [
-                                    Translate { y: (1 - navBtn.inT) * 4 },
-                                    Scale { origin.x: navBtn.d / 2; origin.y: navBtn.d / 2; xScale: 0.88 + 0.12 * navBtn.inT; yScale: 0.88 + 0.12 * navBtn.inT }
-                                ]
-                                SequentialAnimation {
-                                    id: navEnter
-                                    PropertyAction { target: navBtn; property: "inT"; value: 0 }
-                                    PauseAnimation { duration: navBtn.index * 24 }
-                                    NumberAnimation { target: navBtn; property: "inT"; to: 1; duration: 200; easing.type: Easing.OutCubic }
-                                }
-                                Connections {
-                                    target: ui
-                                    function onPopChanged() { if (ui.pop === "spot" && !root.reduceMotion && !ui.spCalm) navEnter.restart(); }
-                                }
-                                bounce: true
-                                shadow: 0.18
-                                kind: modelData.k
-                                on: modelData.id === "files" ? (ui.spMode === "home" && /^(file|find)\s/i.test(ui.spQuery)) : ui.spMode === modelData.id
-                                HoverHandler {
-                                    id: btnHover
-                                    // crossing the gap to the next button must not flash "Search or Ask": only go back
-                                    // to it once the pointer has been off every button for 0.35 s
-                                    onHoveredChanged: {
-                                        if (hovered) { spHoverClear.stop(); ui.spHoverLabel = modelData.label; }
-                                        else if (ui.spHoverLabel === modelData.label) spHoverClear.restart();
-                                    }
-                                }
-                                onClicked: {
-                                    if (modelData.id === "apps") ui.spSetMode(ui.spMode === "apps" ? "home" : "apps");
-                                    else if (modelData.id === "actions") ui.spSetMode(ui.spMode === "actions" ? "home" : "actions");
-                                    else if (modelData.id === "files") {
-                                        // Files = file search: prefill the "file " prefix in the Spotlight field (click again to clear)
-                                        if (ui.spMode !== "home") ui.spSetMode("home");
-                                        if (/^(file|find)\s/i.test(spInput.text)) { spInput.text = ""; }
-                                        else { spInput.text = "file "; spInput.cursorPosition = spInput.text.length; }
-                                        spInput.forceActiveFocus();
-                                    }
-                                    else if (modelData.id === "clip") ui.spSetMode(ui.spMode === "clip" ? "home" : "clip");
-                                    else ui.spSetMode(ui.spMode === "emoji" ? "home" : "emoji");
-                                }
-                            }
-                        }
-                    }
 
-                    // ── results under the pill ──
-                    Item {
-                        id: resPanel
-                        // One card with the search row: it reaches 8 px around the pill and the buttons and carries the results
-                        // under them, so the results are attached to Spotlight instead of floating apart. The pill never moves.
-                        readonly property int pad: 8
-                        readonly property int listTop: pad + spRow.height + 4
-                        x: -pad; y: -pad
-                        width: spot.width + 2 * pad
-                        readonly property var items: ui.spFull ? [] : ui.spResults      // clipboard / emoji / apps have their own panels
-                        readonly property var selectedItem: (items.length > 0 && selIdx >= 0 && selIdx < items.length) ? items[selIdx] : null
-                        readonly property bool showSplitPreview: !ui.spFull && selectedItem !== null && (!!selectedItem.filePath || !!selectedItem.card || !!selectedItem.preview)
-                        onSelectedItemChanged: {
-                            if (selectedItem && selectedItem.filePath) root.requestSpotPreview(selectedItem.filePath);
-                            else root.requestSpotPreview("");
-                        }
-                        property int keep: 1                         // last non-empty row count, so the panel shrinks while it fades out
-                        onItemsChanged: if (items.length > 0) keep = items.length
-                        onSelIdxChanged: {
-                            // keep the selected row inside the 5-row window (pointer hover must not scroll)
-                            if (ui.spHover) { ui.spHover = false; return; }
-                            var top = selIdx * 46, vh = resFlick.height;
-                            if (top < resFlick.contentY) resFlick.contentY = top;
-                            else if (top + 46 > resFlick.contentY + vh) resFlick.contentY = top + 46 - vh;
-                        }
-                        readonly property int selIdx: Math.max(0, Math.min(ui.spSel, items.length - 1))
-                        opacity: (!ui.spFull && items.length > 0) ? 1 : 0
-                        visible: opacity > 0
-                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }
-                        // file search shows 5 rows at a time; more results scroll
-                        readonly property int maxRows: /^(file|find)\s+/i.test(ui.spQuery) ? 5 : 99
-                        // expands / contracts downward only: the pill above never moves. Spring 0.22 (macOS 27), Reduce Motion jumps.
-                        height: resHS.value
-                        Spring {
-                            id: resHS
-                            target: resPanel.listTop + Math.max(resPanel.showSplitPreview ? 230 : 0, Math.min(resPanel.items.length > 0 ? resPanel.items.length : resPanel.keep, resPanel.maxRows) * 46) + resPanel.pad
-                            response: 0.22; epsilon: 0.25
-                            animated: !root.reduceMotion
-                        }
-                        GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 30; strengthMul: 1.0; shadowAmt: 0.14 }
-                        MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: root.panelDarkMode; tint: root.menuBorderColor }
-                        Item {
-                            x: 8; y: resPanel.listTop
-                            width: resPanel.showSplitPreview ? Math.round((parent.width - 16) * 0.54) : (parent.width - 16)
-                            height: parent.height - resPanel.listTop - resPanel.pad
-                            clip: true
-                        Flickable {
-                            id: resFlick
+                        // click outside Spotlight closes it
+                        MouseArea {
                             anchors.fill: parent
-                            contentWidth: width
-                            contentHeight: resPanel.items.length * 46
-                            boundsBehavior: Flickable.StopAtBounds
-                            interactive: contentHeight > height
-                            flickableDirection: Flickable.VerticalFlick
-                            onContentYChanged: shotPeek.dismiss()      // the preview would point at a row that moved
-                            Behavior on contentY { enabled: !resFlick.moving && !resFlick.dragging; NumberAnimation { duration: root.reduceMotion ? 0 : 120; easing.type: Easing.OutCubic } }
-                            Rectangle {
-                                y: resPanel.selIdx * 46
-                                width: parent.width; height: 46; radius: 16
-                                color: (resPanel.items[resPanel.selIdx] && resPanel.items[resPanel.selIdx].confirm === true
-                                        && ui.armed === resPanel.items[resPanel.selIdx].title) ? "#FF453A" : root.accent
-                                Behavior on y { NumberAnimation { duration: root.reduceMotion ? 0 : 120; easing.type: Easing.OutCubic } }
-                                Behavior on color { ColorAnimation { duration: root.reduceMotion ? 0 : 120 } }
+                            acceptedButtons: Qt.AllButtons
+                            onPressed: ui.pop = ""
+                        }
+
+                        // Split-view Quick Look Preview Pane inside Spotlight (right half of resPanel when a file/screenshot/knowledge card is selected)
+                        Item {
+                            id: spPreviewPane
+                            parent: resPanel
+                            visible: resPanel.showSplitPreview
+                            x: Math.round((resPanel.width - 16) * 0.54) + 14
+                            y: resPanel.listTop + 2
+                            width: Math.max(0, resPanel.width - x - 10)
+                            height: Math.max(0, resPanel.height - y - 10)
+                            readonly property var item: resPanel.selectedItem
+                            readonly property bool isCard: !!(item && item.card)
+                            readonly property bool isImage: !!(item && (item.preview || item.fileKind === "image"))
+
+                            Rectangle { x: -6; y: 4; width: 1; height: parent.height - 8; color: panelPal.sep }
+
+                            // Knowledge Card preview (Currency / Dictionary / Weather / Stock)
+                            Column {
+                                visible: spPreviewPane.isCard
+                                anchors.fill: parent; anchors.margins: 8
+                                spacing: 6
+                                Text {
+                                    width: parent.width; wrapMode: Text.WordWrap
+                                    text: spPreviewPane.isCard ? String(spPreviewPane.item.card.title || "") : ""
+                                    color: panelPal.fg
+                                    font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 18; font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    width: parent.width; wrapMode: Text.WordWrap
+                                    text: spPreviewPane.isCard ? String(spPreviewPane.item.card.subtitle || "") : ""
+                                    color: root.accent
+                                    font.family: Fonts.forWeight(Font.DemiBold, panelPal.fam); font.pixelSize: 12
+                                }
+                                Rectangle { width: parent.width; height: 1; color: panelPal.sep }
+                                Text {
+                                    width: parent.width; wrapMode: Text.WordWrap
+                                    text: spPreviewPane.isCard ? String(spPreviewPane.item.card.body || "") : ""
+                                    color: panelPal.fg2
+                                    font.family: Fonts.forWeight(Font.Normal, panelPal.fam); font.pixelSize: 12
+                                }
                             }
-                        Column {
-                            width: parent.width
-                            Repeater {
-                                model: resPanel.items
-                                delegate: Item {
-                                    id: rr
-                                    required property var modelData
-                                    required property int index
-                                    readonly property string ico: (modelData && modelData.icon) ? String(modelData.icon) : ""
-                                    readonly property bool twoLine: !!(modelData && modelData.path)
-                                    readonly property bool sel: index === Math.min(ui.spSel, resPanel.items.length - 1)
-                                    readonly property bool armedNow: modelData.confirm === true && ui.armed === modelData.title
+
+                            // File / Image / Screenshot / Text / PDF Quick Look preview
+                            Column {
+                                visible: !spPreviewPane.isCard && spPreviewPane.item !== null
+                                anchors.fill: parent; anchors.margins: 6
+                                spacing: 6
+                                Image {
+                                    visible: spPreviewPane.isImage
                                     width: parent.width
-                                    height: 46
-                                    // Entrance: fade + rise 4 px, 16 ms stagger. Delegates are rebuilt on every keystroke, so this only
-                                    // plays while the results panel itself is still (almost) invisible, i.e. when results first appear.
-                                    property real enterY: 0
-                                    transform: Translate { y: rr.enterY }
-                                    Component.onCompleted: {
-                                        if (!root.reduceMotion && resPanel.opacity < 0.5) { rr.opacity = 0; rr.enterY = 4; rowEnter.start(); }
-                                    }
-                                    SequentialAnimation {
-                                        id: rowEnter
-                                        PauseAnimation { duration: Math.min(rr.index, 7) * 16 }
-                                        ParallelAnimation {
-                                            NumberAnimation { target: rr; property: "opacity"; to: 1; duration: 160; easing.type: Easing.OutCubic }
-                                            NumberAnimation { target: rr; property: "enterY"; to: 0; duration: 160; easing.type: Easing.OutCubic }
-                                        }
-                                    }
-                                    Item {
-                                        x: 12
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: 30; height: 30
-                                        Image {
-                                            visible: rr.ico !== ""
-                                            anchors.fill: parent
-                                            source: rr.ico
-                                            sourceSize: Qt.size(64, 64)
-                                            fillMode: Image.PreserveAspectFit
-                                            asynchronous: true
-                                            smooth: true
-                                        }
-                                        Glyph {
-                                            visible: rr.ico === ""
-                                            anchors.centerIn: parent
-                                            width: 20; height: 20
-                                            kind: (rr.modelData && rr.modelData.glyph) ? rr.modelData.glyph : ""
-                                            color: rr.sel ? "white" : panelPal.fg
-                                        }
-                                    }
+                                    height: Math.max(90, parent.height - 68)
+                                    source: spPreviewPane.isImage ? (spPreviewPane.item.preview || ("file://" + encodeURI(spPreviewPane.item.filePath || ""))) : ""
+                                    sourceSize: Qt.size(512, 512)
+                                    fillMode: Image.PreserveAspectFit
+                                    asynchronous: true; smooth: true
+                                }
+                                Rectangle {
+                                    visible: !spPreviewPane.isImage && root.spPreviewData && root.spPreviewData.text && root.spPreviewData.text !== ""
+                                    width: parent.width
+                                    height: Math.max(90, parent.height - 68)
+                                    radius: 8
+                                    color: root.panelDarkMode ? Qt.rgba(0, 0, 0, 0.28) : Qt.rgba(0, 0, 0, 0.05)
+                                    clip: true
                                     Text {
-                                        x: 54
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        anchors.verticalCenterOffset: rr.twoLine ? -8 : 0
-                                        width: rr.twoLine ? parent.width - 54 - 16
-                                               : parent.width - 54 - 16 - Math.min(rowSub.implicitWidth, parent.width * 0.4) - 12
-                                        elide: Text.ElideRight
-                                        textFormat: Text.PlainText
-                                        text: rr.armedNow ? I18n.tr("Press Return again to confirm") : (rr.modelData ? rr.modelData.title : "")
-                                        color: rr.sel ? "white" : panelPal.fg
-                                        font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 14
+                                        anchors.fill: parent; anchors.margins: 8
+                                        text: (root.spPreviewData && root.spPreviewData.text) ? root.spPreviewData.text : ""
+                                        color: panelPal.fg
+                                        font.family: "monospace"; font.pixelSize: 10
+                                        wrapMode: Text.WrapAnywhere; elide: Text.ElideRight
                                     }
-                                    Text {
-                                        id: rowSub
-                                        // file results: the path sits on its own line under the name, so long names/paths never overlap
-                                        x: rr.twoLine ? 54 : parent.width - 16 - width
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        anchors.verticalCenterOffset: rr.twoLine ? 9 : 0
-                                        width: rr.twoLine ? parent.width - 54 - 16 : Math.min(implicitWidth, parent.width * 0.4)
-                                        elide: rr.twoLine ? Text.ElideMiddle : Text.ElideRight
-                                        textFormat: Text.PlainText
-                                        text: rr.modelData ? rr.modelData.sub : ""
-                                        color: rr.sel ? Qt.rgba(1, 1, 1, 0.8) : panelPal.fg2
-                                        font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: rr.twoLine ? 11 : 12
+                                }
+                                Text {
+                                    width: parent.width; elide: Text.ElideMiddle
+                                    text: spPreviewPane.item ? String(spPreviewPane.item.title || "") : ""
+                                    color: panelPal.fg
+                                    font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    width: parent.width; elide: Text.ElideMiddle
+                                    text: {
+                                        if (!spPreviewPane.item) return "";
+                                        var sz = spPreviewPane.item.sizeBytes ? Spotlight.formatBytes(spPreviewPane.item.sizeBytes) : (root.spPreviewData && root.spPreviewData.size ? Spotlight.formatBytes(root.spPreviewData.size) : "");
+                                        return (sz ? sz + " \u00b7 " : "") + (spPreviewPane.item.filePath || "");
                                     }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        onEntered: { if (ui.spSel !== rr.index) { ui.spHover = true; ui.spSel = rr.index; } }
-                                        onPositionChanged: (mouse) => shotPeek.hover(rr, mapToItem(spotRoot, mouse.x, mouse.y))
-                                        onExited: shotPeek.leave(rr)
-                                        onClicked: ui.spActivate(rr.index)
+                                    color: panelPal.fg2
+                                    font.family: Fonts.forWeight(Font.Normal, panelPal.fam); font.pixelSize: 10
+                                }
+                                Row {
+                                    spacing: 6
+                                    visible: !!(spPreviewPane.item && spPreviewPane.item.filePath)
+                                    Rectangle {
+                                        height: 22; radius: 6; width: qlOpenT.implicitWidth + 14
+                                        color: qlOpenMa.containsMouse ? root.accent : panelPal.btnOff
+                                        Text { id: qlOpenT; anchors.centerIn: parent; text: I18n.tr("Open"); color: qlOpenMa.containsMouse ? "white" : panelPal.fg; font.pixelSize: 11 }
+                                        MouseArea { id: qlOpenMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { var p = spPreviewPane.item.filePath; ui.pop = ""; root.openPath(p); } }
+                                    }
+                                    Rectangle {
+                                        height: 22; radius: 6; width: qlCopyT.implicitWidth + 14
+                                        color: qlCopyMa.containsMouse ? root.accent : panelPal.btnOff
+                                        Text { id: qlCopyT; anchors.centerIn: parent; text: I18n.tr("Copy Path"); color: qlCopyMa.containsMouse ? "white" : panelPal.fg; font.pixelSize: 11 }
+                                        MouseArea { id: qlCopyMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { Quickshell.execDetached(["wl-copy", spPreviewPane.item.filePath]); ui.pop = ""; } }
+                                    }
+                                    Rectangle {
+                                        height: 22; radius: 6; width: qlFullT.implicitWidth + 14
+                                        color: qlFullMa.containsMouse ? root.accent : panelPal.btnOff
+                                        Text { id: qlFullT; anchors.centerIn: parent; text: I18n.tr("Quick Look"); color: qlFullMa.containsMouse ? "white" : panelPal.fg; font.pixelSize: 11 }
+                                        MouseArea { id: qlFullMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { var p = spPreviewPane.item.filePath; ui.pop = ""; if (root.hub && root.hub.quickLook) root.hub.quickLook.openPath(p); } }
                                     }
                                 }
                             }
                         }
-                        }
-                        LiquidScrollBar { flick: resFlick; compact: true; alwaysVisible: true; anchors.right: parent.right; anchors.rightMargin: 2; anchors.top: parent.top; anchors.topMargin: resPanel.listTop + 4; anchors.bottom: parent.bottom; anchors.bottomMargin: 6; dark: root.panelDarkMode }
-                        }
-                    }
 
-                    // ── Clipboard history panel (macOS Tahoe style) ──
-                    Item {
-                        id: clipPanel
-                        opacity: ui.spMode === "clip" ? 1 : 0
-                        visible: opacity > 0
-                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }     // tab switch = 120 ms crossfade
-                        width: spot.width
-                        readonly property var items: ui.spMode === "clip" ? ui.spResults : []
-                        readonly property int rowH: 56
-                        readonly property int shown: Math.min(items.length, 7)
-                        readonly property string emptyTitle: root.clipState === "missing" ? "Clipboard history isn't set up"
-                            : (!root.clipHistory ? "Clipboard history is off"
-                            : (root.clipLoading && root.clipEntries.length === 0 ? "Loading\u2026"
-                            : (ui.spQuery.trim() !== "" ? "No Results" : "Nothing copied yet")))
-                        readonly property string emptySub: root.clipState === "missing" ? "Install cliphist and wl-clipboard, then open this tab again"
-                            : (!root.clipHistory ? "Turn it on in System Settings \u2192 Menu Bar"
-                            : (ui.spQuery.trim() === "" && !root.clipLoading ? "Copy some text or an image and it will show up here" : ""))
-                        height: clipHS.value
-                        Spring { id: clipHS; target: 64 + (clipPanel.items.length > 0 ? clipPanel.shown * clipPanel.rowH + 14 : 118); response: 0.22; epsilon: 0.25; animated: !root.reduceMotion }
-                        GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 34; strengthMul: 1.0; shadowAmt: 0.22 }
-                        MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: root.panelDarkMode; tint: root.menuBorderColor }
-
+                        // Hover preview of a screenshot result, as in Blink: resting the pointer on a row for 350 ms shows the image
+                        // larger beside the results, on the side with more room. After a keystroke it stays hidden until the pointer
+                        // really moves, so rows rebuilt under a resting pointer do not pop it up while typing.
                         Item {
-                            id: clipHeader
-                            x: 20
-                            width: parent.width - 40
-                            height: 64
-                            Rectangle {
-                                id: clipChip
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 34; height: 34; radius: 10
-                                color: root.accent
-                                Glyph { anchors.centerIn: parent; width: 20; height: 20; kind: "clipboard"; color: "white" }
+                            id: shotPeek
+                            z: 40
+                            property Item owner: null
+                            property string want: ""
+                            property string src: ""
+                            property bool parking: false             // next pointer event only records where the pointer rests
+                            property point parked: Qt.point(0, 0)
+                            property bool hasParked: false
+                            property rect anchorR: Qt.rect(0, 0, 0, 0)
+                            readonly property int edge: 16
+                            function hover(row, p) {
+                                if (parking) { parking = false; hasParked = true; parked = p; return; }
+                                if (hasParked) {
+                                    if (Math.hypot(p.x - parked.x, p.y - parked.y) < 5) return;
+                                    hasParked = false;
+                                }
+                                var url = row.modelData && row.modelData.preview ? String(row.modelData.preview) : "";
+                                if (url === "") { dismiss(); return; }
+                                if (owner === row && want === url) return;
+                                dismiss();
+                                owner = row; want = url;
+                                peekDelay.restart();
                             }
-                            Text {
-                                id: clipLabel
-                                x: 46
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: I18n.tr("Clipboard")
-                                color: panelPal.fg
-                                font.family: root.fontForWeight(Font.Medium, panelPal.fam); font.pixelSize: 24; font.weight: Font.Medium
+                            function leave(row) { if (owner === row) dismiss(); }
+                            function park() { parking = true; hasParked = false; dismiss(); }
+                            function dismiss() { peekDelay.stop(); owner = null; want = ""; src = ""; }
+                            onOwnerChanged: if (!owner && src !== "") dismiss()      // its row was rebuilt or removed
+                            Timer {
+                                id: peekDelay
+                                interval: 350
+                                onTriggered: {
+                                    var o = shotPeek.owner;
+                                    if (!o) return;
+                                    var r = o.mapToItem(spotRoot, 0, 0, o.width, o.height);
+                                    var pr = resPanel.mapToItem(spotRoot, 0, 0, resPanel.width, resPanel.height);
+                                    shotPeek.anchorR = Qt.rect(pr.x, r.y, pr.width, r.height);
+                                    shotPeek.src = shotPeek.want;
+                                }
                             }
-                            TextInput {
-                                id: clipInput
-                                x: clipLabel.x + clipLabel.width + 14
-                                width: parent.width - x - 48
-                                anchors.verticalCenter: parent.verticalCenter
-                                clip: true
-                                color: panelPal.fg
-                                selectionColor: root.accent
-                                selectedTextColor: "white"
-                                font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 24
-                                onTextChanged: { if (ui.spMode === "clip") { ui.spQuery = text; ui.spSel = 0; } }
-                                Keys.onPressed: event => ui.spKey(event)
-                            }
-                            CCBtn {
-                                t: pal; gx: spg
-                                d: 34
-                                bounce: true
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                kind: "dots"
-                                bare: true
-                                on: ui.clipMenu
-                                onClicked: ui.clipMenu = !ui.clipMenu
-                            }
-                        }
-
-                        ListView {
-                            id: clipListView
-                            x: 8; y: 64
-                            width: parent.width - 16
-                            height: clipPanel.shown * clipPanel.rowH
-                            visible: clipPanel.items.length > 0
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-                            model: clipPanel.items
                             Connections {
                                 target: ui
-                                function onSpSelChanged() {
-                                    if (ui.spHover) { ui.spHover = false; return; }
-                                    if (ui.spMode === "clip" && clipPanel.items.length > 0)
-                                        clipListView.positionViewAtIndex(Math.min(ui.spSel, clipPanel.items.length - 1), ListView.Contain);
-                                }
+                                function onSpQueryChanged() { shotPeek.park(); }
+                                function onPopChanged() { shotPeek.dismiss(); }
+                                function onSpModeChanged() { shotPeek.dismiss(); }
                             }
-                            delegate: Item {
-                                id: cr
-                                required property var modelData
-                                required property int index
-                                readonly property bool sel: index === Math.min(ui.spSel, clipPanel.items.length - 1)
-                                width: ListView.view.width
-                                height: clipPanel.rowH
-                                Rectangle {
-                                    anchors.fill: parent
-                                    anchors.topMargin: 2; anchors.bottomMargin: 2
-                                    radius: 16
-                                    color: root.accent
-                                    opacity: cr.sel ? 1 : 0
-                                    Behavior on opacity { NumberAnimation { duration: 90 } }
-                                }
-                                Item {
-                                    x: 14
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 36; height: 36
-                                    Rectangle {
-                                        visible: cr.modelData.kind === "text" || cr.modelData.kind === "url"
-                                        anchors.fill: parent
-                                        radius: 10
-                                        color: cr.sel ? Qt.rgba(1, 1, 1, 0.22) : (root.panelDarkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06))
-                                        Glyph {
-                                            anchors.centerIn: parent
-                                            width: 20; height: 20
-                                            kind: cr.modelData.kind === "url" ? "link" : "doc"
-                                            color: cr.sel ? "white" : panelPal.fg2
-                                        }
-                                    }
-                                    Rectangle {
-                                        visible: cr.modelData.kind === "color"
-                                        anchors.fill: parent
-                                        radius: 10
-                                        color: cr.modelData.kind === "color" ? cr.modelData.color : "transparent"
-                                        border.width: 1; border.color: Qt.rgba(0, 0, 0, 0.25)
-                                    }
-                                    Item {
-                                        visible: cr.modelData.kind === "image"
-                                        anchors.fill: parent
-                                        Rectangle { anchors.fill: parent; radius: 10; color: root.panelDarkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06) }
-                                        Image {
-                                            anchors.fill: parent
-                                            source: cr.modelData.kind === "image" ? cr.modelData.thumb : ""
-                                            sourceSize: Qt.size(72, 72)
-                                            fillMode: Image.PreserveAspectCrop
-                                            asynchronous: true
-                                            layer.enabled: true
-                                            layer.effect: MultiEffect {
-                                                maskEnabled: true
-                                                maskSource: thMask
-                                                maskThresholdMin: 0.5
-                                                maskSpreadAtMin: 1.0
-                                            }
-                                        }
-                                        Item {
-                                            id: thMask
-                                            anchors.fill: parent
-                                            visible: false
-                                            layer.enabled: true
-                                            Rectangle { anchors.fill: parent; radius: 10; color: "black" }
-                                        }
-                                    }
-                                }
-                                Text {
-                                    x: 62; y: 9
-                                    width: parent.width - 62 - 56
-                                    elide: Text.ElideRight
-                                    text: cr.modelData ? cr.modelData.title : ""
-                                    color: cr.sel ? "white" : panelPal.fg
-                                    font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 14
-                                }
-                                Text {
-                                    x: 62; y: 31
-                                    width: parent.width - 62 - 56
-                                    elide: Text.ElideRight
-                                    text: cr.modelData ? cr.modelData.sub : ""
-                                    color: cr.sel ? Qt.rgba(1, 1, 1, 0.8) : panelPal.fg2
-                                    font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 12
-                                }
-                                Glyph {
-                                    visible: cr.sel
-                                    anchors.right: parent.right
-                                    anchors.rightMargin: 18
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 18; height: 18
-                                    kind: "return"; color: "white"
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    property point press: Qt.point(0, 0)
-                                    property bool dragged: false
-                                    onEntered: { if (ui.spSel !== cr.index) { ui.spHover = true; ui.spSel = cr.index; } }
-                                    onPressed: mouse => { press = mapToItem(spotRoot, mouse.x, mouse.y); dragged = false; }
-                                    onPositionChanged: mouse => {
-                                        if (!pressed) return;
-                                        var p = mapToItem(spotRoot, mouse.x, mouse.y);
-                                        if (!dragged && Math.abs(p.x - press.x) + Math.abs(p.y - press.y) > 14) { dragged = true; clipGhost.start(cr.modelData); }
-                                        if (dragged) { clipGhost.px = p.x; clipGhost.py = p.y; }
-                                    }
-                                    onReleased: mouse => {
-                                        if (!dragged) return;
-                                        var p = mapToItem(spotRoot, mouse.x, mouse.y);
-                                        // outside Spotlight = on the desktop → open it; inside → it flies back
-                                        var out = p.x < spot.x || p.x > spot.x + spot.width || p.y < spot.y || p.y > spot.y + spot.height;
-                                        clipGhost.drop(out);
-                                    }
-                                    onClicked: if (!dragged) ui.spActivate(cr.index)
-                                }
+                            readonly property real sideR: spotRoot.width - edge - (anchorR.x + anchorR.width + 12)
+                            readonly property real sideL: anchorR.x - 12 - edge
+                            readonly property bool onRight: sideR + 40 >= sideL      // right unless the left has clearly more room
+                            readonly property real maxW: Math.min(960, Math.max(sideL, sideR))
+                            readonly property real maxH: Math.min(720, spotRoot.height - 2 * edge)
+                            readonly property real k: peekImg.implicitWidth > 0 && peekImg.implicitHeight > 0
+                                ? Math.min((maxW - 16) / peekImg.implicitWidth, (maxH - 16) / peekImg.implicitHeight, 1) : 0
+                            width: Math.round(peekImg.implicitWidth * k + 16)
+                            height: Math.round(peekImg.implicitHeight * k + 16)
+                            x: onRight ? anchorR.x + anchorR.width + 12 : anchorR.x - width - 12
+                            y: Math.max(edge, Math.min(spotRoot.height - edge - height, anchorR.y + anchorR.height / 2 - height / 2))
+                            readonly property bool shown: src !== "" && peekImg.status === Image.Ready && maxW > 40 && maxH > 40
+                            opacity: 0
+                            visible: opacity > 0
+                            // fades in, disappears at once (as Blink's panel does)
+                            onShownChanged: { if (shown) peekFade.restart(); else { peekFade.stop(); opacity = 0; } }
+                            NumberAnimation { id: peekFade; target: shotPeek; property: "opacity"; from: 0; to: 1; duration: root.reduceMotion ? 0 : 120; easing.type: Easing.OutCubic }
+                            Rectangle {
+                                anchors.fill: parent; radius: 14
+                                color: root.panelDarkMode ? Qt.rgba(0.16, 0.16, 0.18, 0.94) : Qt.rgba(0.97, 0.97, 0.98, 0.96)
+                                border.width: 1; border.color: root.panelDarkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.12)
+                            }
+                            Image {
+                                id: peekImg
+                                anchors.fill: parent; anchors.margins: 8
+                                source: shotPeek.src
+                                sourceSize: Qt.size(1920, 1920)          // decoded at most this large, aspect kept
+                                fillMode: Image.PreserveAspectFit
+                                asynchronous: true; smooth: true; mipmap: true
                             }
                         }
 
-                        Column {
-                            visible: clipPanel.items.length === 0
-                            x: 20; y: 64
-                            width: parent.width - 40
-                            height: 118
-                            spacing: 6
-                            topPadding: 30
-                            Text {
-                                width: parent.width
-                                horizontalAlignment: Text.AlignHCenter
-                                text: clipPanel.emptyTitle
-                                color: panelPal.fg
-                                font.family: root.fontForWeight(Font.Medium, panelPal.fam); font.pixelSize: 15; font.weight: Font.Medium
-                            }
-                            Text {
-                                width: parent.width
-                                horizontalAlignment: Text.AlignHCenter
-                                wrapMode: Text.WordWrap
-                                text: clipPanel.emptySub
-                                color: panelPal.fg2
-                                font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 12
-                            }
+                        // Backdrop capture + blur for Spotlight's glass. Deliberately NOT inside `spot`: as children they inherited
+                        // spot's opacity while it faded, so the glass refracted a half-transparent backdrop and turned into a milky
+                        // blob mid-fade (the fade looked broken). Out here they always produce the real backdrop.
+                        readonly property rect spCapLocal: Qt.rect(spot.x - 128, spot.y - 128, spot.width + 256, 684)
+                        readonly property real spCapS: root.barPopupScale
+                        readonly property rect spCapScreen: {
+                            var cx = spot.x + spot.width / 2, cy = spot.y + spot.height / 2, k = spCapS, l = spCapLocal;
+                            return Qt.rect(cx + (l.x - cx) * k, cy + (l.y - cy) * k, l.width * k, l.height * k);
+                        }
+                        // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
+                        // and costs a quarter of the GPU work and VRAM (same rule as the bar/dock backdrops and the widgets)
+                        readonly property real ds: spg.blur * spg.blurMul >= 8 ? 0.5 : 1.0
+                        ShaderEffectSource {
+                            id: spSrc
+                            sourceItem: spotBackdrop.item     // wallpaper + live windows, captured inside this layer
+                            hideSource: true
+                            live: spotWin.openish
+                            textureSize: Qt.size(Math.max(1, Math.round(sourceRect.width * spotRoot.ds)), Math.max(1, Math.round(sourceRect.height * spotRoot.ds)))
+                            visible: false
+                            // The Spotlight is drawn scaled by the UI scale around its centre, but the glass shaders map pixels in its UNSCALED
+                            // coordinates (spg.srcRect = spCapLocal). So the capture (spCapScreen) is where that same region really is on screen.
+                            sourceRect: spotRoot.spCapScreen
+                        }
+                        MultiEffect {
+                            id: spBlurFx
+                            source: spSrc
+                            width: spSrc.sourceRect.width * spotRoot.ds; height: spSrc.sourceRect.height * spotRoot.ds
+                            blurEnabled: true
+                            blurMax: 64                              // same single-pass blur the Control Center / popovers use
+                            blur: Math.min(1.0, (spg.blur * spg.blurMul) * spotRoot.ds * 1.4 / 64.0)
+                            autoPaddingEnabled: false
+                            visible: false
+                        }
+                        ShaderEffectSource {
+                            id: spBlur
+                            sourceItem: spBlurFx
+                            live: spotWin.openish
+                            mipmap: true                    // liquidglass.frag samples this with textureLod(): it needs mip levels (see its header)
+                            visible: false
+                        }
+                        GlassCtx {
+                            id: spg
+                            src: spBlur
+                            srcRect: spotRoot.spCapLocal
+                            frame: spotRoot
+                            liquid: root.liquidActive
+                            shaderUrl: root.glassShaderUrl
+                            dark: root.panelDarkMode
+                            intensity: root.glassIntensity
+                            veil: root.panelDarkMode ? 0.6 : 0
+                            tint: root.glassOpacity
+                            strength: root.glassLiquid * 0.6         // gentler refraction: a flatter, less 3D pane
+                            rim: root.glassRim * 0.35                // softer rim
+                            rimTint: 1
+                            ringW: 0.35
+                            whiteEdge: false
+                            grain: root.glassGrain
+                            blur: 15                                // Spotlight has its own blur: it ignores the global blur slider
+                            blurMul: 7.0                   // strong smooth blur (two stacked Gaussian passes); lower to see more refraction, raise to frost more
+                            debug: root.glassDebug
+                            onFailed: root.glassState = "failed"
                         }
 
-                        // the round "..." menu
-                        MouseArea { anchors.fill: parent; z: 4; visible: ui.clipMenu; onClicked: ui.clipMenu = false }
+                        // ═════════ Spotlight (Liquid Glass) ═════════
                         Item {
-                            id: clipMenuPop
-                            z: 5
-                            visible: ui.clipMenu
-                            x: parent.width - width - 20
-                            y: 58
-                            width: 250
-                            height: 3 * 40 + 12
-                            GGlass { anchors.fill: parent; gx: spg; cornerR: 20; thickness: 26; strengthMul: 1.0; shadowAmt: 0.26 }
-                            MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 20; dark: root.panelDarkMode; tint: root.menuBorderColor }
-                            Column {
-                                x: 6; y: 6
-                                width: parent.width - 12
-                                Repeater {
-                                    model: ["auto", "del", "clear"]
-                                    delegate: Item {
-                                        id: cm
-                                        required property string modelData
-                                        width: parent.width; height: 40
-                                        readonly property bool armedNow: modelData === "clear" && ui.armed === "clipclear"
+                            id: spot
+                            z: 10
+                            width: 640
+                            readonly property var curPanel: ui.spMode === "apps" ? appsPanel : (ui.spMode === "clip" ? clipPanel : emojiPanel)
+                            height: ui.spFull ? curPanel.height : (resPanel.visible ? resPanel.y + resPanel.height : spRow.height)
+                            x: Math.round((spotRoot.width - width) / 2)
+                            // the search pill sits a little above the vertical centre of the screen (0.4 of the height; 0.5 = dead centre); the Applications panel centres itself instead
+                            y: Math.round(spotRoot.height * 0.4 - (ui.spFull ? curPanel.height / 2 : 24))
+                            Behavior on y { enabled: spot.vis > 0.99; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                            // opens with a springy pop; dismiss: quick fade + shrink
+                            property real vis: 0
+                            // fully closed (fade finished, not reopening): reset to the home layout
+                            onVisChanged: if (vis <= 0.001 && ui.pop !== "spot") ui.spResetClosed()
+                            opacity: vis
+                            visible: vis > 0.001
+                            readonly property real uiS: root.barPopupScale      // Settings → Menu Bar → UI scale
+                            scale: uiS * (ui.spCalm ? 0.98 : 0.97)
+                            transformOrigin: Item.Center
+                            states: State {
+                                name: "open"
+                                when: ui.pop === "spot"
+                                PropertyChanges { target: spot; vis: 1; scale: spot.uiS }
+                            }
+                            transitions: [
+                                Transition {
+                                    from: ""; to: "open"
+                                    ParallelAnimation {
+                                        // opening: 220 ms OutCubic, opacity 0 -> 1 and scale 0.97 -> 1 (no bounce: the surface is revealed, it doesn't fly in)
+                                        NumberAnimation { property: "vis"; duration: root.reduceMotion ? 0 : 220; easing.type: Easing.OutCubic }
+                                        NumberAnimation { property: "scale"; duration: root.reduceMotion ? 0 : 220; easing.type: Easing.OutCubic }
+                                    }
+                                },
+                                Transition {
+                                    from: "open"; to: ""
+                                    ParallelAnimation {
+                                        // closing: faster than opening (160 ms InCubic), opacity 1 -> 0 and scale 1 -> 0.98
+                                        NumberAnimation { property: "vis"; duration: root.reduceMotion ? 0 : 160; easing.type: Easing.InCubic }
+                                        NumberAnimation { property: "scale"; to: spot.uiS * 0.98; duration: root.reduceMotion ? 0 : 160; easing.type: Easing.InCubic }
+                                    }
+                                }
+                            ]
+
+                            // results are showing under the search field: the field melts into the results card (no buttons, no own border)
+                            readonly property bool joined: !ui.spFull && resPanel.items.length > 0
+                            Timer { id: spHoverClear; interval: 350; onTriggered: ui.spHoverLabel = "" }
+                            Timer {
+                                id: spFocusTimer
+                                interval: 60
+                                onTriggered: (ui.spMode === "apps" ? appsInput : (ui.spMode === "clip" ? clipInput : (ui.spMode === "emoji" ? emojiInput : spInput))).forceActiveFocus()
+                            }
+
+                            // ── search pill + the five round buttons ──
+                            Row {
+                                id: spRow
+                                z: 2                                    // above the results card that wraps it
+                                spacing: 12
+                                opacity: !ui.spFull ? 1 : 0
+                                visible: opacity > 0
+                                Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }
+
+                                Item {
+                                    id: spPill
+                                    width: spot.joined ? spot.width : spot.width - 5 * 60
+                                    Behavior on width { NumberAnimation { duration: root.reduceMotion ? 0 : 200; easing.type: Easing.OutCubic } }
+                                    height: 48
+                                    GGlass { anchors.fill: parent; gx: spg; cornerR: 24; thickness: 22; strengthMul: 1.0; shadowAmt: 0; flatInner: 1      // flatInner: no darker inner edge
+                                             opacity: spot.joined ? 0 : 1; Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 160; easing.type: Easing.OutCubic } } }
+                                    MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 24; dark: root.panelDarkMode; tint: root.menuBorderColor
+                                                 opacity: spot.joined ? 0 : 1; Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 160; easing.type: Easing.OutCubic } } }
+                                    Glyph {
+                                        x: 18; anchors.verticalCenter: parent.verticalCenter
+                                        width: 18; height: 18
+                                        kind: "search"; color: panelPal.fg2
+                                    }
+                                    // placeholder: blur-morphs between "Search or Ask" and the hovered button's name
+                                    MorphText {
+                                        x: spInput.x + 3
+                                        width: spInput.width
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: spInput.text === ""
+                                        animateWidth: false
+                                        duration: 460
+                                        blurMax: 48
+                                        text: ui.spHoverLabel !== "" ? ui.spHoverLabel : I18n.tr("Search or Ask")
+                                        color: panelPal.fg2
+                                        font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 17
+                                        elide: Text.ElideRight
+                                    }
+                                    TextInput {
+                                        id: spInput
+                                        x: 46
+                                        width: parent.width - 46 - 44          // constant width: the field never changes size while typing
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        clip: true
+                                        color: panelPal.fg
+                                        selectionColor: root.accent
+                                        selectedTextColor: "white"
+                                        font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 17
+                                        horizontalAlignment: /[\u0590-\u08ff]/.test(text) ? Text.AlignRight : Text.AlignLeft
+                                        onTextChanged: { if (!ui.spFull) { ui.spQuery = text; ui.spSel = 0; ui.armed = ""; if (/^(file|find)\s+/i.test(text)) { var fq0 = text.replace(/^(file|find)\s+/i, "").trim(); if (fq0 === "") root.loadRecents(); else root.updateFileSearch(fq0); } } }
+                                        Keys.onPressed: event => ui.spKey(event)
+                                    }
+                                    // clear button: appears once there is a query; keeps focus in the field
+                                    Item {
+                                        id: spClear
+                                        anchors.right: parent.right; anchors.rightMargin: 14
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 22; height: 22
+                                        opacity: spInput.text !== "" && !ui.spFull ? 1 : 0
+                                        visible: opacity > 0
+                                        scale: 0.8 + 0.2 * opacity
+                                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 140; easing.type: Easing.OutCubic } }
                                         Rectangle {
-                                            anchors.fill: parent
-                                            radius: 14
-                                            color: cm.armedNow ? "#FF453A" : root.accent
-                                            opacity: cmMa.containsMouse ? 1 : 0
+                                            anchors.fill: parent; radius: 11
+                                            color: root.panelDarkMode ? Qt.rgba(1, 1, 1, clearMa.containsMouse ? 0.24 : 0.14) : Qt.rgba(0, 0, 0, clearMa.containsMouse ? 0.16 : 0.09)
+                                            Behavior on color { ColorAnimation { duration: root.reduceMotion ? 0 : 120 } }
                                         }
-                                        Glyph {
-                                            visible: cm.modelData === "auto" && root.clipAutoPaste
-                                            x: 12; anchors.verticalCenter: parent.verticalCenter
-                                            width: 16; height: 16
-                                            kind: "check"; color: cmMa.containsMouse ? "white" : panelPal.fg
-                                        }
-                                        Text {
-                                            x: 38
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: cm.modelData === "auto" ? I18n.tr("Paste Automatically")
-                                                  : (cm.modelData === "del" ? "Delete Selected"
-                                                  : (cm.armedNow ? "Click again to confirm" : "Clear History"))
-                                            color: cmMa.containsMouse ? "white" : ((cm.modelData === "clear") ? "#FF453A" : panelPal.fg)
-                                            font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 14
-                                        }
+                                        Glyph { anchors.centerIn: parent; width: 14; height: 14; kind: "close"; color: panelPal.fg2 }
                                         MouseArea {
-                                            id: cmMa
+                                            id: clearMa
                                             anchors.fill: parent
                                             hoverEnabled: true
-                                            onClicked: {
-                                                if (cm.modelData === "auto") root.clipAutoPaste = !root.clipAutoPaste;
-                                                else if (cm.modelData === "del") {
-                                                    var n = clipPanel.items.length;
-                                                    if (n > 0) root.clipDelete(clipPanel.items[Math.min(ui.spSel, n - 1)]);
-                                                    ui.clipMenu = false;
-                                                } else {
-                                                    if (ui.armed === "clipclear") { ui.armed = ""; root.clipClear(); ui.clipMenu = false; }
-                                                    else ui.armed = "clipclear";
-                                                }
-                                            }
+                                            onClicked: { spInput.text = ""; spInput.forceActiveFocus(); }
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
-
-                    // ── Emoji panel ──
-                    Item {
-                        id: emojiPanel
-                        opacity: ui.spMode === "emoji" ? 1 : 0
-                        visible: opacity > 0
-                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }     // tab switch = 120 ms crossfade
-                        width: spot.width
-                        readonly property int cell: 50
-                        readonly property int gridRows: 6
-                        readonly property var items: ui.spMode === "emoji" ? ui.spResults : []
-                        readonly property var cur: items[Math.min(ui.spSel, items.length - 1)]
-                        height: 64 + 42 + gridRows * cell + 46
-                        GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 34; strengthMul: 1.0; shadowAmt: 0.22 }
-                        MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: root.panelDarkMode; tint: root.menuBorderColor }
-
-                        Item {
-                            x: 20
-                            width: parent.width - 40
-                            height: 64
-                            Rectangle {
-                                id: emojiChip
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 34; height: 34; radius: 10
-                                color: root.accent
-                                Glyph { anchors.centerIn: parent; width: 20; height: 20; kind: "smile"; color: "white" }
-                            }
-                            Text {
-                                id: emojiLabel
-                                x: 46
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: I18n.tr("Emoji")
-                                color: panelPal.fg
-                                font.family: root.fontForWeight(Font.Medium, panelPal.fam); font.pixelSize: 24; font.weight: Font.Medium
-                            }
-                            TextInput {
-                                id: emojiInput
-                                x: emojiLabel.x + emojiLabel.width + 14
-                                width: parent.width - x
-                                anchors.verticalCenter: parent.verticalCenter
-                                clip: true
-                                color: panelPal.fg
-                                selectionColor: root.accent
-                                selectedTextColor: "white"
-                                font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 24
-                                onTextChanged: { if (ui.spMode === "emoji") { ui.spQuery = text; ui.spSel = 0; } }
-                                Keys.onPressed: event => ui.spKey(event)
-                            }
-                        }
-
-                        // category tabs
-                        Row {
-                            x: 20; y: 64
-                            opacity: ui.spQuery.trim() === "" ? 1 : 0.35
-                            Repeater {
-                                model: ["\uD83D\uDD58", "\uD83D\uDE00", "\uD83E\uDDD1", "\uD83D\uDC3B", "\uD83C\uDF54", "\u2708\uFE0F", "\u26BD", "\uD83D\uDCA1", "\uD83D\uDD23", "\uD83C\uDFF3\uFE0F"]
-                                delegate: Item {
-                                    id: tab
-                                    required property string modelData
-                                    required property int index
-                                    width: 60; height: 36
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        width: 48; height: 32; radius: 12
-                                        color: root.accent
-                                        opacity: (ui.emCat === tab.index && ui.spQuery.trim() === "") ? 0.9 : (tabMa.containsMouse ? 0.25 : 0)
-                                        Behavior on opacity { NumberAnimation { duration: 100 } }
-                                    }
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: tab.modelData
-                                        font.family: root.emojiFont; font.pixelSize: 22
-                                    }
-                                    MouseArea {
-                                        id: tabMa
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        onClicked: {
-                                            emojiInput.text = "";
-                                            ui.emCat = tab.index; ui.spSel = 0;
-                                            emojiInput.forceActiveFocus();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        GridView {
-                            id: emojiGrid
-                            x: 20; y: 64 + 42
-                            width: ui.emCols * emojiPanel.cell
-                            height: emojiPanel.gridRows * emojiPanel.cell
-                            cellWidth: emojiPanel.cell
-                            cellHeight: emojiPanel.cell
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-                            model: emojiPanel.items
-                            Connections {
-                                target: ui
-                                function onSpSelChanged() {
-                                    if (ui.spHover) { ui.spHover = false; return; }
-                                    if (ui.spMode === "emoji" && emojiPanel.items.length > 0)
-                                        emojiGrid.positionViewAtIndex(Math.min(ui.spSel, emojiPanel.items.length - 1), GridView.Contain);
-                                }
-                            }
-                            delegate: Item {
-                                id: ec
-                                required property var modelData
-                                required property int index
-                                readonly property bool sel: index === Math.min(ui.spSel, emojiPanel.items.length - 1)
-                                width: emojiPanel.cell; height: emojiPanel.cell
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: parent.width - 4; height: parent.height - 4
-                                    radius: 14
-                                    color: root.accent
-                                    opacity: ec.sel ? 1 : 0
-                                }
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: ec.modelData ? ec.modelData[0] : ""
-                                    font.family: root.emojiFont; font.pixelSize: 36
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    onEntered: { if (ui.spSel !== ec.index) { ui.spHover = true; ui.spSel = ec.index; } }
-                                    onClicked: { ui.pop = ""; root.emojiPick(ec.modelData); }
-                                }
-                            }
-                        }
-                        Text {
-                            visible: emojiPanel.items.length === 0
-                            x: 20; y: 64 + 42
-                            width: parent.width - 40
-                            height: emojiPanel.gridRows * emojiPanel.cell
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            text: ui.spQuery.trim() !== "" ? I18n.tr("No Results") : I18n.tr("No recently used emoji")
-                            color: panelPal.fg2
-                            font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 14
-                        }
-
-                        // footer: name of the highlighted emoji
-                        Item {
-                            x: 20; y: parent.height - 46
-                            width: parent.width - 40; height: 46
-                            Rectangle { width: parent.width; height: 1; color: panelPal.sep }
-                            Text {
-                                x: 4
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: parent.width - 180
-                                elide: Text.ElideRight
-                                text: emojiPanel.cur ? (emojiPanel.cur[0] + "  " + emojiPanel.cur[1]) : ""
-                                color: panelPal.fg2
-                                font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 13
-                            }
-                            Text {
-                                anchors.right: parent.right
-                                anchors.rightMargin: 4
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: root.clipAutoPaste ? I18n.tr("Return to insert") : I18n.tr("Return to copy")
-                                color: panelPal.fg3
-                                font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 12
-                            }
-                        }
-                    }
-
-                    // ── Applications panel ──
-                    Item {
-                        id: appsPanel
-                        opacity: ui.spMode === "apps" ? 1 : 0
-                        visible: opacity > 0
-                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }     // tab switch = 120 ms crossfade
-                        // morph blur: the panel comes into focus as it fades in (a touch slower than the fade, so the blur is
-                        // still resolving as the panel lands) and softens again as it leaves. The layer only exists while this
-                        // runs, so the open panel is drawn directly: crisp text, no extra render pass. "Reduce motion" skips it.
-                        property real focusT: ui.spMode === "apps" ? 1 : 0
-                        Behavior on focusT {
-                            NumberAnimation {
-                                duration: root.reduceMotion ? 0 : (ui.spMode === "apps" ? 380 : 200)
-                                easing.type: ui.spMode === "apps" ? Easing.OutCubic : Easing.InQuad
-                            }
-                        }
-                        readonly property real blurAmt: Math.pow(Math.max(0, 1 - focusT), 1.5)
-                        readonly property bool morphing: !root.reduceMotion && focusT > 0.002 && focusT < 0.998
-                        layer.enabled: morphing
-                        layer.smooth: true
-                        layer.effect: MultiEffect {
-                            blurEnabled: true
-                            blurMax: 48
-                            blur: appsPanel.blurAmt * 0.9
-                            autoPaddingEnabled: true
-                        }
-                        width: spot.width
-                        height: Math.min(64 + appsCol.height + 14, 520)
-                        GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 34; strengthMul: 1.0; shadowAmt: 0.22 }
-                        MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: root.panelDarkMode; tint: root.menuBorderColor }
-
-                        Item {
-                            id: appsHeader
-                            x: 24
-                            width: parent.width - 48
-                            height: 64
-                            Glyph {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 24; height: 24
-                                kind: "appstore"; color: panelPal.fg2
-                            }
-                            Text {
-                                x: 40 + 3
-                                anchors.verticalCenter: parent.verticalCenter
-                                visible: appsInput.text === ""
-                                text: I18n.tr("Applications")
-                                color: panelPal.fg3
-                                font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 24
-                            }
-                            TextInput {
-                                id: appsInput
-                                x: 40
-                                width: parent.width - 40
-                                anchors.verticalCenter: parent.verticalCenter
-                                clip: true
-                                color: panelPal.fg
-                                selectionColor: root.accent
-                                selectedTextColor: "white"
-                                font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 24
-                                onTextChanged: { if (ui.spMode === "apps") { ui.spQuery = text; ui.spSel = 0; } }
-                                Keys.onPressed: event => ui.spKey(event)
-                            }
-                        }
-
-                        Flickable {
-                            id: appsFlick
-                            y: 64
-                            width: parent.width
-                            height: parent.height - 64 - 6
-                            contentWidth: width
-                            contentHeight: appsCol.height + 8
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-
-                            Column {
-                                id: appsCol
-                                x: 24
-                                width: appsFlick.width - 48
-
                                 Repeater {
-                                    id: appsRep
-                                    // built only while the panel shows: every desktop-entry rescan re-creates all app cells
-                                    model: !appsPanel.visible ? [] : ui.spQuery.trim() === "" ? root.appSections : root.appSearchSection(ui.spQuery)
-                                    delegate: Column {
-                                        id: sec
+                                    model: [
+                                        { k: "appstore", id: "apps", label: I18n.tr("Apps") }, { k: "folder", id: "files", label: I18n.tr("Files") },
+                                        { k: "layers", id: "actions", label: I18n.tr("Actions") }, { k: "clipboard", id: "clip", label: I18n.tr("Clipboard") }, { k: "smile", id: "emoji", label: I18n.tr("Emoji") }
+                                    ]
+                                    delegate: CCBtn {
+                                        id: navBtn
                                         required property var modelData
                                         required property int index
-                                        readonly property bool searching: ui.spQuery.trim() !== ""
-                                        readonly property bool expanded: searching || ui.spExpanded[modelData.name] === true
-                                        readonly property int shown: expanded ? modelData.apps.length : Math.min(5, modelData.apps.length)
-                                        width: appsCol.width
+                                        t: pal; gx: spg
+                                        d: 48
+                                        matchMenuBorder: true
+                                        // entrance when Spotlight opens: fade + scale 0.88 -> 1 + rise 4 px, 24 ms stagger (never blocks clicks / keys)
+                                        property real inT: 1
+                                        opacity: inT * (spot.joined ? 0 : 1)
+                                        enabled: !spot.joined
+                                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 140; easing.type: Easing.OutCubic } }
+                                        transform: [
+                                            Translate { y: (1 - navBtn.inT) * 4 },
+                                            Scale { origin.x: navBtn.d / 2; origin.y: navBtn.d / 2; xScale: 0.88 + 0.12 * navBtn.inT; yScale: 0.88 + 0.12 * navBtn.inT }
+                                        ]
+                                        SequentialAnimation {
+                                            id: navEnter
+                                            PropertyAction { target: navBtn; property: "inT"; value: 0 }
+                                            PauseAnimation { duration: navBtn.index * 24 }
+                                            NumberAnimation { target: navBtn; property: "inT"; to: 1; duration: 200; easing.type: Easing.OutCubic }
+                                        }
+                                        Connections {
+                                            target: ui
+                                            function onPopChanged() { if (ui.pop === "spot" && !root.reduceMotion && !ui.spCalm) navEnter.restart(); }
+                                        }
+                                        bounce: true
+                                        shadow: 0.18
+                                        kind: modelData.k
+                                        on: modelData.id === "files" ? (ui.spMode === "home" && /^(file|find)\s/i.test(ui.spQuery)) : ui.spMode === modelData.id
+                                        HoverHandler {
+                                            id: btnHover
+                                            // crossing the gap to the next button must not flash "Search or Ask": only go back
+                                            // to it once the pointer has been off every button for 0.35 s
+                                            onHoveredChanged: {
+                                                if (hovered) { spHoverClear.stop(); ui.spHoverLabel = modelData.label; }
+                                                else if (ui.spHoverLabel === modelData.label) spHoverClear.restart();
+                                            }
+                                        }
+                                        onClicked: {
+                                            if (modelData.id === "apps") ui.spSetMode(ui.spMode === "apps" ? "home" : "apps");
+                                            else if (modelData.id === "actions") ui.spSetMode(ui.spMode === "actions" ? "home" : "actions");
+                                            else if (modelData.id === "files") {
+                                                // Files = file search: prefill the "file " prefix in the Spotlight field (click again to clear)
+                                                if (ui.spMode !== "home") ui.spSetMode("home");
+                                                if (/^(file|find)\s/i.test(spInput.text)) { spInput.text = ""; }
+                                                else { spInput.text = "file "; spInput.cursorPosition = spInput.text.length; }
+                                                spInput.forceActiveFocus();
+                                            }
+                                            else if (modelData.id === "clip") ui.spSetMode(ui.spMode === "clip" ? "home" : "clip");
+                                            else ui.spSetMode(ui.spMode === "emoji" ? "home" : "emoji");
+                                        }
+                                    }
+                                }
+                            }
 
-                                        // no line above the first section (it sat right under the search field)
-                                        Rectangle { visible: sec.index > 0; width: parent.width; height: sec.index > 0 ? 1 : 0; color: panelPal.sep }
-                                        Item {
+                            // ── results under the pill ──
+                            Item {
+                                id: resPanel
+                                // One card with the search row: it reaches 8 px around the pill and the buttons and carries the results
+                                // under them, so the results are attached to Spotlight instead of floating apart. The pill never moves.
+                                readonly property int pad: 8
+                                readonly property int listTop: pad + spRow.height + 4
+                                x: -pad; y: -pad
+                                width: spot.width + 2 * pad
+                                readonly property var items: ui.spFull ? [] : ui.spResults      // clipboard / emoji / apps have their own panels
+                                readonly property var selectedItem: (items.length > 0 && selIdx >= 0 && selIdx < items.length) ? items[selIdx] : null
+                                readonly property bool showSplitPreview: !ui.spFull && selectedItem !== null && (!!selectedItem.filePath || !!selectedItem.card || !!selectedItem.preview)
+                                onSelectedItemChanged: {
+                                    if (selectedItem && selectedItem.filePath) root.requestSpotPreview(selectedItem.filePath);
+                                    else root.requestSpotPreview("");
+                                }
+                                property int keep: 1                         // last non-empty row count, so the panel shrinks while it fades out
+                                onItemsChanged: if (items.length > 0) keep = items.length
+                                onSelIdxChanged: {
+                                    // keep the selected row inside the 5-row window (pointer hover must not scroll)
+                                    if (ui.spHover) { ui.spHover = false; return; }
+                                    var top = selIdx * 46, vh = resFlick.height;
+                                    if (top < resFlick.contentY) resFlick.contentY = top;
+                                    else if (top + 46 > resFlick.contentY + vh) resFlick.contentY = top + 46 - vh;
+                                }
+                                readonly property int selIdx: Math.max(0, Math.min(ui.spSel, items.length - 1))
+                                opacity: (!ui.spFull && items.length > 0) ? 1 : 0
+                                visible: opacity > 0
+                                Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }
+                                // file search shows 5 rows at a time; more results scroll
+                                readonly property int maxRows: /^(file|find)\s+/i.test(ui.spQuery) ? 5 : 99
+                                // expands / contracts downward only: the pill above never moves. Spring 0.22 (macOS 27), Reduce Motion jumps.
+                                height: resHS.value
+                                Spring {
+                                    id: resHS
+                                    target: resPanel.listTop + Math.max(resPanel.showSplitPreview ? 230 : 0, Math.min(resPanel.items.length > 0 ? resPanel.items.length : resPanel.keep, resPanel.maxRows) * 46) + resPanel.pad
+                                    response: 0.22; epsilon: 0.25
+                                    animated: !root.reduceMotion
+                                }
+                                GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 30; strengthMul: 1.0; shadowAmt: 0.14 }
+                                MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: root.panelDarkMode; tint: root.menuBorderColor }
+                                Item {
+                                    x: 8; y: resPanel.listTop
+                                    width: resPanel.showSplitPreview ? Math.round((parent.width - 16) * 0.54) : (parent.width - 16)
+                                    height: parent.height - resPanel.listTop - resPanel.pad
+                                    clip: true
+                                Flickable {
+                                    id: resFlick
+                                    anchors.fill: parent
+                                    contentWidth: width
+                                    contentHeight: resPanel.items.length * 46
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    interactive: contentHeight > height
+                                    flickableDirection: Flickable.VerticalFlick
+                                    onContentYChanged: shotPeek.dismiss()      // the preview would point at a row that moved
+                                    Behavior on contentY { enabled: !resFlick.moving && !resFlick.dragging; NumberAnimation { duration: root.reduceMotion ? 0 : 120; easing.type: Easing.OutCubic } }
+                                    Rectangle {
+                                        y: resPanel.selIdx * 46
+                                        width: parent.width; height: 46; radius: 16
+                                        color: (resPanel.items[resPanel.selIdx] && resPanel.items[resPanel.selIdx].confirm === true
+                                                && ui.armed === resPanel.items[resPanel.selIdx].title) ? "#FF453A" : root.accent
+                                        Behavior on y { NumberAnimation { duration: root.reduceMotion ? 0 : 120; easing.type: Easing.OutCubic } }
+                                        Behavior on color { ColorAnimation { duration: root.reduceMotion ? 0 : 120 } }
+                                    }
+                                Column {
+                                    width: parent.width
+                                    Repeater {
+                                        model: resPanel.items
+                                        delegate: Item {
+                                            id: rr
+                                            required property var modelData
+                                            required property int index
+                                            readonly property string ico: (modelData && modelData.icon) ? String(modelData.icon) : ""
+                                            readonly property bool twoLine: !!(modelData && modelData.path)
+                                            readonly property bool sel: index === Math.min(ui.spSel, resPanel.items.length - 1)
+                                            readonly property bool armedNow: modelData.confirm === true && ui.armed === modelData.title
                                             width: parent.width
-                                            height: 38
-                                            Text {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: I18n.tr(sec.modelData.name)
-                                                color: panelPal.fg
-                                                font.family: root.fontForWeight(Font.Bold, panelPal.fam); font.pixelSize: 13; font.weight: Font.Bold
+                                            height: 46
+                                            // Entrance: fade + rise 4 px, 16 ms stagger. Delegates are rebuilt on every keystroke, so this only
+                                            // plays while the results panel itself is still (almost) invisible, i.e. when results first appear.
+                                            property real enterY: 0
+                                            transform: Translate { y: rr.enterY }
+                                            Component.onCompleted: {
+                                                if (!root.reduceMotion && resPanel.opacity < 0.5) { rr.opacity = 0; rr.enterY = 4; rowEnter.start(); }
                                             }
-                                            Text {
-                                                visible: !sec.searching && sec.modelData.apps.length > 5
-                                                anchors.right: parent.right
+                                            SequentialAnimation {
+                                                id: rowEnter
+                                                PauseAnimation { duration: Math.min(rr.index, 7) * 16 }
+                                                ParallelAnimation {
+                                                    NumberAnimation { target: rr; property: "opacity"; to: 1; duration: 160; easing.type: Easing.OutCubic }
+                                                    NumberAnimation { target: rr; property: "enterY"; to: 0; duration: 160; easing.type: Easing.OutCubic }
+                                                }
+                                            }
+                                            Item {
+                                                x: 12
                                                 anchors.verticalCenter: parent.verticalCenter
-                                                text: sec.expanded ? I18n.tr("Show Less") : I18n.tr("Show More")
-                                                color: root.accent
-                                                font.family: root.fontForWeight(Font.Bold, panelPal.fam); font.pixelSize: 12; font.weight: Font.Bold
-                                                MouseArea {
+                                                width: 30; height: 30
+                                                Image {
+                                                    visible: rr.ico !== ""
                                                     anchors.fill: parent
-                                                    anchors.margins: -6
-                                                    onClicked: ui.spToggleSection(sec.modelData.name)
+                                                    source: rr.ico
+                                                    sourceSize: Qt.size(64, 64)
+                                                    fillMode: Image.PreserveAspectFit
+                                                    asynchronous: true
+                                                    smooth: true
+                                                }
+                                                Glyph {
+                                                    visible: rr.ico === ""
+                                                    anchors.centerIn: parent
+                                                    width: 20; height: 20
+                                                    kind: (rr.modelData && rr.modelData.glyph) ? rr.modelData.glyph : ""
+                                                    color: rr.sel ? "white" : panelPal.fg
+                                                }
+                                            }
+                                            Text {
+                                                x: 54
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                anchors.verticalCenterOffset: rr.twoLine ? -8 : 0
+                                                width: rr.twoLine ? parent.width - 54 - 16
+                                                       : parent.width - 54 - 16 - Math.min(rowSub.implicitWidth, parent.width * 0.4) - 12
+                                                elide: Text.ElideRight
+                                                textFormat: Text.PlainText
+                                                text: rr.armedNow ? I18n.tr("Press Return again to confirm") : (rr.modelData ? rr.modelData.title : "")
+                                                color: rr.sel ? "white" : panelPal.fg
+                                                font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 14
+                                            }
+                                            Text {
+                                                id: rowSub
+                                                // file results: the path sits on its own line under the name, so long names/paths never overlap
+                                                x: rr.twoLine ? 54 : parent.width - 16 - width
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                anchors.verticalCenterOffset: rr.twoLine ? 9 : 0
+                                                width: rr.twoLine ? parent.width - 54 - 16 : Math.min(implicitWidth, parent.width * 0.4)
+                                                elide: rr.twoLine ? Text.ElideMiddle : Text.ElideRight
+                                                textFormat: Text.PlainText
+                                                text: rr.modelData ? rr.modelData.sub : ""
+                                                color: rr.sel ? Qt.rgba(1, 1, 1, 0.8) : panelPal.fg2
+                                                font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: rr.twoLine ? 11 : 12
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                onEntered: { if (ui.spSel !== rr.index) { ui.spHover = true; ui.spSel = rr.index; } }
+                                                onPositionChanged: (mouse) => shotPeek.hover(rr, mapToItem(spotRoot, mouse.x, mouse.y))
+                                                onExited: shotPeek.leave(rr)
+                                                onClicked: ui.spActivate(rr.index)
+                                            }
+                                        }
+                                    }
+                                }
+                                }
+                                LiquidScrollBar { flick: resFlick; compact: true; alwaysVisible: true; anchors.right: parent.right; anchors.rightMargin: 2; anchors.top: parent.top; anchors.topMargin: resPanel.listTop + 4; anchors.bottom: parent.bottom; anchors.bottomMargin: 6; dark: root.panelDarkMode }
+                                }
+                            }
+
+                            // ── Clipboard history panel (macOS Tahoe style) ──
+                            Item {
+                                id: clipPanel
+                                opacity: ui.spMode === "clip" ? 1 : 0
+                                visible: opacity > 0
+                                Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }     // tab switch = 120 ms crossfade
+                                width: spot.width
+                                readonly property var items: ui.spMode === "clip" ? ui.spResults : []
+                                readonly property int rowH: 56
+                                readonly property int shown: Math.min(items.length, 7)
+                                readonly property string emptyTitle: root.clipState === "missing" ? "Clipboard history isn't set up"
+                                    : (!root.clipHistory ? "Clipboard history is off"
+                                    : (root.clipLoading && root.clipEntries.length === 0 ? "Loading\u2026"
+                                    : (ui.spQuery.trim() !== "" ? "No Results" : "Nothing copied yet")))
+                                readonly property string emptySub: root.clipState === "missing" ? "Install cliphist and wl-clipboard, then open this tab again"
+                                    : (!root.clipHistory ? "Turn it on in System Settings \u2192 Menu Bar"
+                                    : (ui.spQuery.trim() === "" && !root.clipLoading ? "Copy some text or an image and it will show up here" : ""))
+                                height: clipHS.value
+                                Spring { id: clipHS; target: 64 + (clipPanel.items.length > 0 ? clipPanel.shown * clipPanel.rowH + 14 : 118); response: 0.22; epsilon: 0.25; animated: !root.reduceMotion }
+                                GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 34; strengthMul: 1.0; shadowAmt: 0.22 }
+                                MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: root.panelDarkMode; tint: root.menuBorderColor }
+
+                                Item {
+                                    id: clipHeader
+                                    x: 20
+                                    width: parent.width - 40
+                                    height: 64
+                                    Rectangle {
+                                        id: clipChip
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 34; height: 34; radius: 10
+                                        color: root.accent
+                                        Glyph { anchors.centerIn: parent; width: 20; height: 20; kind: "clipboard"; color: "white" }
+                                    }
+                                    Text {
+                                        id: clipLabel
+                                        x: 46
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: I18n.tr("Clipboard")
+                                        color: panelPal.fg
+                                        font.family: root.fontForWeight(Font.Medium, panelPal.fam); font.pixelSize: 24; font.weight: Font.Medium
+                                    }
+                                    TextInput {
+                                        id: clipInput
+                                        x: clipLabel.x + clipLabel.width + 14
+                                        width: parent.width - x - 48
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        clip: true
+                                        color: panelPal.fg
+                                        selectionColor: root.accent
+                                        selectedTextColor: "white"
+                                        font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 24
+                                        onTextChanged: { if (ui.spMode === "clip") { ui.spQuery = text; ui.spSel = 0; } }
+                                        Keys.onPressed: event => ui.spKey(event)
+                                    }
+                                    CCBtn {
+                                        t: pal; gx: spg
+                                        d: 34
+                                        bounce: true
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        kind: "dots"
+                                        bare: true
+                                        on: ui.clipMenu
+                                        onClicked: ui.clipMenu = !ui.clipMenu
+                                    }
+                                }
+
+                                ListView {
+                                    id: clipListView
+                                    x: 8; y: 64
+                                    width: parent.width - 16
+                                    height: clipPanel.shown * clipPanel.rowH
+                                    visible: clipPanel.items.length > 0
+                                    clip: true
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    model: clipPanel.items
+                                    Connections {
+                                        target: ui
+                                        function onSpSelChanged() {
+                                            if (ui.spHover) { ui.spHover = false; return; }
+                                            if (ui.spMode === "clip" && clipPanel.items.length > 0)
+                                                clipListView.positionViewAtIndex(Math.min(ui.spSel, clipPanel.items.length - 1), ListView.Contain);
+                                        }
+                                    }
+                                    delegate: Item {
+                                        id: cr
+                                        required property var modelData
+                                        required property int index
+                                        readonly property bool sel: index === Math.min(ui.spSel, clipPanel.items.length - 1)
+                                        width: ListView.view.width
+                                        height: clipPanel.rowH
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            anchors.topMargin: 2; anchors.bottomMargin: 2
+                                            radius: 16
+                                            color: root.accent
+                                            opacity: cr.sel ? 1 : 0
+                                            Behavior on opacity { NumberAnimation { duration: 90 } }
+                                        }
+                                        Item {
+                                            x: 14
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 36; height: 36
+                                            Rectangle {
+                                                visible: cr.modelData.kind === "text" || cr.modelData.kind === "url"
+                                                anchors.fill: parent
+                                                radius: 10
+                                                color: cr.sel ? Qt.rgba(1, 1, 1, 0.22) : (root.panelDarkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06))
+                                                Glyph {
+                                                    anchors.centerIn: parent
+                                                    width: 20; height: 20
+                                                    kind: cr.modelData.kind === "url" ? "link" : "doc"
+                                                    color: cr.sel ? "white" : panelPal.fg2
+                                                }
+                                            }
+                                            Rectangle {
+                                                visible: cr.modelData.kind === "color"
+                                                anchors.fill: parent
+                                                radius: 10
+                                                color: cr.modelData.kind === "color" ? cr.modelData.color : "transparent"
+                                                border.width: 1; border.color: Qt.rgba(0, 0, 0, 0.25)
+                                            }
+                                            Item {
+                                                visible: cr.modelData.kind === "image"
+                                                anchors.fill: parent
+                                                Rectangle { anchors.fill: parent; radius: 10; color: root.panelDarkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06) }
+                                                Image {
+                                                    anchors.fill: parent
+                                                    source: cr.modelData.kind === "image" ? cr.modelData.thumb : ""
+                                                    sourceSize: Qt.size(72, 72)
+                                                    fillMode: Image.PreserveAspectCrop
+                                                    asynchronous: true
+                                                    layer.enabled: true
+                                                    layer.effect: MultiEffect {
+                                                        maskEnabled: true
+                                                        maskSource: thMask
+                                                        maskThresholdMin: 0.5
+                                                        maskSpreadAtMin: 1.0
+                                                    }
+                                                }
+                                                Item {
+                                                    id: thMask
+                                                    anchors.fill: parent
+                                                    visible: false
+                                                    layer.enabled: true
+                                                    Rectangle { anchors.fill: parent; radius: 10; color: "black" }
                                                 }
                                             }
                                         }
-                                        Grid {
-                                            columns: 5
-                                            Repeater {
-                                                model: sec.shown
-                                                delegate: Item {
-                                                    id: cell
-                                                    required property int index
-                                                    readonly property var e: sec.modelData.apps[index]
-                                                    width: appsCol.width / 5
-                                                    height: 96
-                                                                                                                                                            Rectangle {
-                                                        anchors.fill: parent
-                                                        anchors.margins: 2
-                                                        radius: 16
-                                                        color: cma.containsMouse ? panelPal.hover : "transparent"
-                                                    }
-                                                    Image {
-                                                        anchors.horizontalCenter: parent.horizontalCenter
-                                                        y: 10
-                                                        width: 56; height: 56
-                                                        source: root.iconSrc(cell.e.icon)
-                                                        sourceSize: Qt.size(128, 128)
-                                                        fillMode: Image.PreserveAspectFit
-                                                        asynchronous: true
-                                                        smooth: true
-                                                    }
-                                                    Text {
-                                                        y: 72
-                                                        width: parent.width - 8
-                                                        x: 4
-                                                        horizontalAlignment: Text.AlignHCenter
-                                                        elide: Text.ElideRight
-                                                        text: cell.e.name
-                                                        color: panelPal.fg
-                                                        font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 12
-                                                    }
-                                                    MouseArea {
-                                                        id: cma
-                                                        anchors.fill: parent
-                                                        hoverEnabled: true
-                                                        onClicked: { ui.pop = ""; root.launchApp(cell.e); }
+                                        Text {
+                                            x: 62; y: 9
+                                            width: parent.width - 62 - 56
+                                            elide: Text.ElideRight
+                                            text: cr.modelData ? cr.modelData.title : ""
+                                            color: cr.sel ? "white" : panelPal.fg
+                                            font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 14
+                                        }
+                                        Text {
+                                            x: 62; y: 31
+                                            width: parent.width - 62 - 56
+                                            elide: Text.ElideRight
+                                            text: cr.modelData ? cr.modelData.sub : ""
+                                            color: cr.sel ? Qt.rgba(1, 1, 1, 0.8) : panelPal.fg2
+                                            font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 12
+                                        }
+                                        Glyph {
+                                            visible: cr.sel
+                                            anchors.right: parent.right
+                                            anchors.rightMargin: 18
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 18; height: 18
+                                            kind: "return"; color: "white"
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            property point press: Qt.point(0, 0)
+                                            property bool dragged: false
+                                            onEntered: { if (ui.spSel !== cr.index) { ui.spHover = true; ui.spSel = cr.index; } }
+                                            onPressed: mouse => { press = mapToItem(spotRoot, mouse.x, mouse.y); dragged = false; }
+                                            onPositionChanged: mouse => {
+                                                if (!pressed) return;
+                                                var p = mapToItem(spotRoot, mouse.x, mouse.y);
+                                                if (!dragged && Math.abs(p.x - press.x) + Math.abs(p.y - press.y) > 14) { dragged = true; clipGhost.start(cr.modelData); }
+                                                if (dragged) { clipGhost.px = p.x; clipGhost.py = p.y; }
+                                            }
+                                            onReleased: mouse => {
+                                                if (!dragged) return;
+                                                var p = mapToItem(spotRoot, mouse.x, mouse.y);
+                                                // outside Spotlight = on the desktop → open it; inside → it flies back
+                                                var out = p.x < spot.x || p.x > spot.x + spot.width || p.y < spot.y || p.y > spot.y + spot.height;
+                                                clipGhost.drop(out);
+                                            }
+                                            onClicked: if (!dragged) ui.spActivate(cr.index)
+                                        }
+                                    }
+                                }
+
+                                Column {
+                                    visible: clipPanel.items.length === 0
+                                    x: 20; y: 64
+                                    width: parent.width - 40
+                                    height: 118
+                                    spacing: 6
+                                    topPadding: 30
+                                    Text {
+                                        width: parent.width
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: clipPanel.emptyTitle
+                                        color: panelPal.fg
+                                        font.family: root.fontForWeight(Font.Medium, panelPal.fam); font.pixelSize: 15; font.weight: Font.Medium
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.WordWrap
+                                        text: clipPanel.emptySub
+                                        color: panelPal.fg2
+                                        font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 12
+                                    }
+                                }
+
+                                // the round "..." menu
+                                MouseArea { anchors.fill: parent; z: 4; visible: ui.clipMenu; onClicked: ui.clipMenu = false }
+                                Item {
+                                    id: clipMenuPop
+                                    z: 5
+                                    visible: ui.clipMenu
+                                    x: parent.width - width - 20
+                                    y: 58
+                                    width: 250
+                                    height: 3 * 40 + 12
+                                    GGlass { anchors.fill: parent; gx: spg; cornerR: 20; thickness: 26; strengthMul: 1.0; shadowAmt: 0.26 }
+                                    MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 20; dark: root.panelDarkMode; tint: root.menuBorderColor }
+                                    Column {
+                                        x: 6; y: 6
+                                        width: parent.width - 12
+                                        Repeater {
+                                            model: ["auto", "del", "clear"]
+                                            delegate: Item {
+                                                id: cm
+                                                required property string modelData
+                                                width: parent.width; height: 40
+                                                readonly property bool armedNow: modelData === "clear" && ui.armed === "clipclear"
+                                                Rectangle {
+                                                    anchors.fill: parent
+                                                    radius: 14
+                                                    color: cm.armedNow ? "#FF453A" : root.accent
+                                                    opacity: cmMa.containsMouse ? 1 : 0
+                                                }
+                                                Glyph {
+                                                    visible: cm.modelData === "auto" && root.clipAutoPaste
+                                                    x: 12; anchors.verticalCenter: parent.verticalCenter
+                                                    width: 16; height: 16
+                                                    kind: "check"; color: cmMa.containsMouse ? "white" : panelPal.fg
+                                                }
+                                                Text {
+                                                    x: 38
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: cm.modelData === "auto" ? I18n.tr("Paste Automatically")
+                                                          : (cm.modelData === "del" ? "Delete Selected"
+                                                          : (cm.armedNow ? "Click again to confirm" : "Clear History"))
+                                                    color: cmMa.containsMouse ? "white" : ((cm.modelData === "clear") ? "#FF453A" : panelPal.fg)
+                                                    font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 14
+                                                }
+                                                MouseArea {
+                                                    id: cmMa
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    onClicked: {
+                                                        if (cm.modelData === "auto") root.clipAutoPaste = !root.clipAutoPaste;
+                                                        else if (cm.modelData === "del") {
+                                                            var n = clipPanel.items.length;
+                                                            if (n > 0) root.clipDelete(clipPanel.items[Math.min(ui.spSel, n - 1)]);
+                                                            ui.clipMenu = false;
+                                                        } else {
+                                                            if (ui.armed === "clipclear") { ui.armed = ""; root.clipClear(); ui.clipMenu = false; }
+                                                            else ui.armed = "clipclear";
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
-                                        Item { width: 1; height: 10 }
+                                    }
+                                }
+                            }
+
+                            // ── Emoji panel ──
+                            Item {
+                                id: emojiPanel
+                                opacity: ui.spMode === "emoji" ? 1 : 0
+                                visible: opacity > 0
+                                Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }     // tab switch = 120 ms crossfade
+                                width: spot.width
+                                readonly property int cell: 50
+                                readonly property int gridRows: 6
+                                readonly property var items: ui.spMode === "emoji" ? ui.spResults : []
+                                readonly property var cur: items[Math.min(ui.spSel, items.length - 1)]
+                                height: 64 + 42 + gridRows * cell + 46
+                                GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 34; strengthMul: 1.0; shadowAmt: 0.22 }
+                                MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: root.panelDarkMode; tint: root.menuBorderColor }
+
+                                Item {
+                                    x: 20
+                                    width: parent.width - 40
+                                    height: 64
+                                    Rectangle {
+                                        id: emojiChip
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 34; height: 34; radius: 10
+                                        color: root.accent
+                                        Glyph { anchors.centerIn: parent; width: 20; height: 20; kind: "smile"; color: "white" }
+                                    }
+                                    Text {
+                                        id: emojiLabel
+                                        x: 46
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: I18n.tr("Emoji")
+                                        color: panelPal.fg
+                                        font.family: root.fontForWeight(Font.Medium, panelPal.fam); font.pixelSize: 24; font.weight: Font.Medium
+                                    }
+                                    TextInput {
+                                        id: emojiInput
+                                        x: emojiLabel.x + emojiLabel.width + 14
+                                        width: parent.width - x
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        clip: true
+                                        color: panelPal.fg
+                                        selectionColor: root.accent
+                                        selectedTextColor: "white"
+                                        font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 24
+                                        onTextChanged: { if (ui.spMode === "emoji") { ui.spQuery = text; ui.spSel = 0; } }
+                                        Keys.onPressed: event => ui.spKey(event)
+                                    }
+                                }
+
+                                // category tabs
+                                Row {
+                                    x: 20; y: 64
+                                    opacity: ui.spQuery.trim() === "" ? 1 : 0.35
+                                    Repeater {
+                                        model: ["\uD83D\uDD58", "\uD83D\uDE00", "\uD83E\uDDD1", "\uD83D\uDC3B", "\uD83C\uDF54", "\u2708\uFE0F", "\u26BD", "\uD83D\uDCA1", "\uD83D\uDD23", "\uD83C\uDFF3\uFE0F"]
+                                        delegate: Item {
+                                            id: tab
+                                            required property string modelData
+                                            required property int index
+                                            width: 60; height: 36
+                                            Rectangle {
+                                                anchors.centerIn: parent
+                                                width: 48; height: 32; radius: 12
+                                                color: root.accent
+                                                opacity: (ui.emCat === tab.index && ui.spQuery.trim() === "") ? 0.9 : (tabMa.containsMouse ? 0.25 : 0)
+                                                Behavior on opacity { NumberAnimation { duration: 100 } }
+                                            }
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: tab.modelData
+                                                font.family: root.emojiFont; font.pixelSize: 22
+                                            }
+                                            MouseArea {
+                                                id: tabMa
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                onClicked: {
+                                                    emojiInput.text = "";
+                                                    ui.emCat = tab.index; ui.spSel = 0;
+                                                    emojiInput.forceActiveFocus();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                GridView {
+                                    id: emojiGrid
+                                    x: 20; y: 64 + 42
+                                    width: ui.emCols * emojiPanel.cell
+                                    height: emojiPanel.gridRows * emojiPanel.cell
+                                    cellWidth: emojiPanel.cell
+                                    cellHeight: emojiPanel.cell
+                                    clip: true
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    model: emojiPanel.items
+                                    Connections {
+                                        target: ui
+                                        function onSpSelChanged() {
+                                            if (ui.spHover) { ui.spHover = false; return; }
+                                            if (ui.spMode === "emoji" && emojiPanel.items.length > 0)
+                                                emojiGrid.positionViewAtIndex(Math.min(ui.spSel, emojiPanel.items.length - 1), GridView.Contain);
+                                        }
+                                    }
+                                    delegate: Item {
+                                        id: ec
+                                        required property var modelData
+                                        required property int index
+                                        readonly property bool sel: index === Math.min(ui.spSel, emojiPanel.items.length - 1)
+                                        width: emojiPanel.cell; height: emojiPanel.cell
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            width: parent.width - 4; height: parent.height - 4
+                                            radius: 14
+                                            color: root.accent
+                                            opacity: ec.sel ? 1 : 0
+                                        }
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: ec.modelData ? ec.modelData[0] : ""
+                                            font.family: root.emojiFont; font.pixelSize: 36
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            onEntered: { if (ui.spSel !== ec.index) { ui.spHover = true; ui.spSel = ec.index; } }
+                                            onClicked: { ui.pop = ""; root.emojiPick(ec.modelData); }
+                                        }
                                     }
                                 }
                                 Text {
-                                    visible: ui.spQuery.trim() !== "" && appsRep.count === 0
-                                    width: parent.width
-                                    height: 90
+                                    visible: emojiPanel.items.length === 0
+                                    x: 20; y: 64 + 42
+                                    width: parent.width - 40
+                                    height: emojiPanel.gridRows * emojiPanel.cell
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
-                                    text: I18n.tr("No Results")
+                                    text: ui.spQuery.trim() !== "" ? I18n.tr("No Results") : I18n.tr("No recently used emoji")
                                     color: panelPal.fg2
                                     font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 14
                                 }
+
+                                // footer: name of the highlighted emoji
+                                Item {
+                                    x: 20; y: parent.height - 46
+                                    width: parent.width - 40; height: 46
+                                    Rectangle { width: parent.width; height: 1; color: panelPal.sep }
+                                    Text {
+                                        x: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - 180
+                                        elide: Text.ElideRight
+                                        text: emojiPanel.cur ? (emojiPanel.cur[0] + "  " + emojiPanel.cur[1]) : ""
+                                        color: panelPal.fg2
+                                        font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 13
+                                    }
+                                    Text {
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: root.clipAutoPaste ? I18n.tr("Return to insert") : I18n.tr("Return to copy")
+                                        color: panelPal.fg3
+                                        font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 12
+                                    }
+                                }
+                            }
+
+                            // ── Applications panel ──
+                            Item {
+                                id: appsPanel
+                                opacity: ui.spMode === "apps" ? 1 : 0
+                                visible: opacity > 0
+                                Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }     // tab switch = 120 ms crossfade
+                                // morph blur: the panel comes into focus as it fades in (a touch slower than the fade, so the blur is
+                                // still resolving as the panel lands) and softens again as it leaves. The layer only exists while this
+                                // runs, so the open panel is drawn directly: crisp text, no extra render pass. "Reduce motion" skips it.
+                                property real focusT: ui.spMode === "apps" ? 1 : 0
+                                Behavior on focusT {
+                                    NumberAnimation {
+                                        duration: root.reduceMotion ? 0 : (ui.spMode === "apps" ? 380 : 200)
+                                        easing.type: ui.spMode === "apps" ? Easing.OutCubic : Easing.InQuad
+                                    }
+                                }
+                                readonly property real blurAmt: Math.pow(Math.max(0, 1 - focusT), 1.5)
+                                readonly property bool morphing: !root.reduceMotion && focusT > 0.002 && focusT < 0.998
+                                layer.enabled: morphing
+                                layer.smooth: true
+                                layer.effect: MultiEffect {
+                                    blurEnabled: true
+                                    blurMax: 48
+                                    blur: appsPanel.blurAmt * 0.9
+                                    autoPaddingEnabled: true
+                                }
+                                width: spot.width
+                                height: Math.min(64 + appsCol.height + 14, 520)
+                                GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 34; strengthMul: 1.0; shadowAmt: 0.22 }
+                                MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: root.panelDarkMode; tint: root.menuBorderColor }
+
+                                Item {
+                                    id: appsHeader
+                                    x: 24
+                                    width: parent.width - 48
+                                    height: 64
+                                    Glyph {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 24; height: 24
+                                        kind: "appstore"; color: panelPal.fg2
+                                    }
+                                    Text {
+                                        x: 40 + 3
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: appsInput.text === ""
+                                        text: I18n.tr("Applications")
+                                        color: panelPal.fg3
+                                        font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 24
+                                    }
+                                    TextInput {
+                                        id: appsInput
+                                        x: 40
+                                        width: parent.width - 40
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        clip: true
+                                        color: panelPal.fg
+                                        selectionColor: root.accent
+                                        selectedTextColor: "white"
+                                        font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 24
+                                        onTextChanged: { if (ui.spMode === "apps") { ui.spQuery = text; ui.spSel = 0; } }
+                                        Keys.onPressed: event => ui.spKey(event)
+                                    }
+                                }
+
+                                Flickable {
+                                    id: appsFlick
+                                    y: 64
+                                    width: parent.width
+                                    height: parent.height - 64 - 6
+                                    contentWidth: width
+                                    contentHeight: appsCol.height + 8
+                                    clip: true
+                                    boundsBehavior: Flickable.StopAtBounds
+
+                                    Column {
+                                        id: appsCol
+                                        x: 24
+                                        width: appsFlick.width - 48
+
+                                        Repeater {
+                                            id: appsRep
+                                            // built only while the panel shows: every desktop-entry rescan re-creates all app cells
+                                            model: !appsPanel.visible ? [] : ui.spQuery.trim() === "" ? root.appSections : root.appSearchSection(ui.spQuery)
+                                            delegate: Column {
+                                                id: sec
+                                                required property var modelData
+                                                required property int index
+                                                readonly property bool searching: ui.spQuery.trim() !== ""
+                                                readonly property bool expanded: searching || ui.spExpanded[modelData.name] === true
+                                                readonly property int shown: expanded ? modelData.apps.length : Math.min(5, modelData.apps.length)
+                                                width: appsCol.width
+
+                                                // no line above the first section (it sat right under the search field)
+                                                Rectangle { visible: sec.index > 0; width: parent.width; height: sec.index > 0 ? 1 : 0; color: panelPal.sep }
+                                                Item {
+                                                    width: parent.width
+                                                    height: 38
+                                                    Text {
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        text: I18n.tr(sec.modelData.name)
+                                                        color: panelPal.fg
+                                                        font.family: root.fontForWeight(Font.Bold, panelPal.fam); font.pixelSize: 13; font.weight: Font.Bold
+                                                    }
+                                                    Text {
+                                                        visible: !sec.searching && sec.modelData.apps.length > 5
+                                                        anchors.right: parent.right
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        text: sec.expanded ? I18n.tr("Show Less") : I18n.tr("Show More")
+                                                        color: root.accent
+                                                        font.family: root.fontForWeight(Font.Bold, panelPal.fam); font.pixelSize: 12; font.weight: Font.Bold
+                                                        MouseArea {
+                                                            anchors.fill: parent
+                                                            anchors.margins: -6
+                                                            onClicked: ui.spToggleSection(sec.modelData.name)
+                                                        }
+                                                    }
+                                                }
+                                                Grid {
+                                                    columns: 5
+                                                    Repeater {
+                                                        model: sec.shown
+                                                        delegate: Item {
+                                                            id: cell
+                                                            required property int index
+                                                            readonly property var e: sec.modelData.apps[index]
+                                                            width: appsCol.width / 5
+                                                            height: 96
+                                                                                                                                                                    Rectangle {
+                                                                anchors.fill: parent
+                                                                anchors.margins: 2
+                                                                radius: 16
+                                                                color: cma.containsMouse ? panelPal.hover : "transparent"
+                                                            }
+                                                            Image {
+                                                                anchors.horizontalCenter: parent.horizontalCenter
+                                                                y: 10
+                                                                width: 56; height: 56
+                                                                source: root.iconSrc(cell.e.icon)
+                                                                sourceSize: Qt.size(128, 128)
+                                                                fillMode: Image.PreserveAspectFit
+                                                                asynchronous: true
+                                                                smooth: true
+                                                            }
+                                                            Text {
+                                                                y: 72
+                                                                width: parent.width - 8
+                                                                x: 4
+                                                                horizontalAlignment: Text.AlignHCenter
+                                                                elide: Text.ElideRight
+                                                                text: cell.e.name
+                                                                color: panelPal.fg
+                                                                font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 12
+                                                            }
+                                                            MouseArea {
+                                                                id: cma
+                                                                anchors.fill: parent
+                                                                hoverEnabled: true
+                                                                onClicked: { ui.pop = ""; root.launchApp(cell.e); }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                Item { width: 1; height: 10 }
+                                            }
+                                        }
+                                        Text {
+                                            visible: ui.spQuery.trim() !== "" && appsRep.count === 0
+                                            width: parent.width
+                                            height: 90
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            text: I18n.tr("No Results")
+                                            color: panelPal.fg2
+                                            font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 14
+                                        }
+                                    }
+                                }
                             }
                         }
+
                     }
                 }
-
             }
         }
         }
