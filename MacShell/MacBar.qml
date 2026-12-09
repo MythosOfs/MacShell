@@ -5410,6 +5410,15 @@ Scope {
     Timer { interval: 1500; running: true; onTriggered: { if (!root.gaming) Quickshell.execDetached([root.gamingScript, "off"]); else gamingApply.restart(); } }
     // Automatic: on while the focused window is a fullscreen game
     readonly property var gameClassRe: /^(steam_app_\d+|gamescope|org\.vinegarhq\.sober|sober|robloxplayer.*|minecraft.*|com\.mojang.*|lutris|heroic|.*\.exe|osu!?|cs2|dota2|hl2_linux|factorio|terraria.*|stardew.*)$/i
+    // The focused window comes from Quickshell's Hyprland IPC (the address of the last activewindowv2 event, its fresh
+    // lastIpcObject); hyprctl only until the first focus event or while that window has no IPC object.
+    property var gameActiveAddr: null        // "" = nothing focused, null = no activewindowv2 seen yet
+    function probeGame() {
+        var w = null;
+        try { w = MenuBar.ipcActiveWindow(Hyprland.toplevels.values, gameActiveAddr); } catch (err) { w = null; }
+        if (w === null) { if (!gameProbe.running) gameProbe.running = true; return; }
+        root.gamingAutoActive = root.gamingAuto && MenuBar.isFullscreenGame(w, root.gameClassRe);
+    }
     Process {
         id: gameProbe
         command: ["hyprctl", "-j", "activewindow"]
@@ -5417,16 +5426,18 @@ Scope {
             onStreamFinished: {
                 var w = {};
                 try { w = JSON.parse(text || "{}"); } catch (e) { w = {}; }
-                var cls = (w["class"] || w.initialClass || "");
-                root.gamingAutoActive = root.gamingAuto && (w.fullscreen > 0 || w.fullscreen === true) && root.gameClassRe.test(cls);
+                root.gamingAutoActive = root.gamingAuto && MenuBar.isFullscreenGame(w, root.gameClassRe);
             }
         }
     }
-    Timer { id: gameProbeDelay; interval: 250; onTriggered: if (!gameProbe.running) gameProbe.running = true }
+    // 250 ms after the last event: refresh the window list over the IPC socket, read it once the answer is in
+    Timer { id: gameProbeDelay; interval: 250; onTriggered: { try { Hyprland.refreshToplevels(); } catch (err) { } gameRead.restart(); } }
+    Timer { id: gameRead; interval: 40; onTriggered: root.probeGame() }
     Connections {
         target: Hyprland
         function onRawEvent(event) {
             var n = event.name;
+            if (n === "activewindowv2") root.gameActiveAddr = String(event.data || "");
             if (n === "fullscreen" || n === "activewindowv2" || n === "closewindow" || n === "workspacev2") gameProbeDelay.restart();
         }
     }

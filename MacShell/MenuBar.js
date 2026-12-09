@@ -258,3 +258,25 @@ function computeScreenCoverage(monitors, clients) {
     }
     return { covered: covered, fullscreen: fullscreen };
 }
+
+// Game Mode (automatic): the focused window is fullscreen and its class (or initial class) looks like a game.
+// `w` is Hyprland's window JSON (`hyprctl -j activewindow`, or that window's lastIpcObject); {} when nothing is focused.
+function isFullscreenGame(w, classRe) {
+    w = w || {};
+    var cls = (w["class"] || w.initialClass || "");
+    return (w.fullscreen > 0 || w.fullscreen === true) && classRe.test(cls);
+}
+
+// The focused window's JSON from Quickshell's Hyprland IPC. activeAddr is the data of the last activewindowv2 event
+// ("" = nothing focused, null = none seen yet). {} when nothing is focused; null when the IPC data cannot answer
+// (no focus event yet, or the window has no IPC object): the caller then asks hyprctl.
+function ipcActiveWindow(toplevels, activeAddr) {
+    if (activeAddr === null || activeAddr === undefined) return null;
+    var want = String(activeAddr).replace(/^0x/i, "").trim().toLowerCase();
+    if (want === "") return {};
+    for (var i = 0; i < (toplevels || []).length; i++) {
+        var o = toplevels[i] ? toplevels[i].lastIpcObject : null;
+        if (o && String(o.address || "").replace(/^0x/i, "").trim().toLowerCase() === want) return o;
+    }
+    return null;
+}

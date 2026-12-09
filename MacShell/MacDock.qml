@@ -1188,29 +1188,17 @@ Scope {
     property var monData: []
     property bool refreshPending: false
 
+    // Recompute from the monitor/client snapshot after each compositor event. Quickshell's Hyprland IPC already holds that
+    // snapshot in-process (shell.qml refreshes it on the same events); hyprctl (two processes) only while it is incomplete.
     function refreshBusy() {
+        var snap = DockLogic.hyprSnapshot(Hyprland);
+        if (snap) { monData = snap.monitors; computeBusy(snap.clients); return; }
         if (monProc.running || clientProc.running) { refreshPending = true; return; }
         monProc.running = true;
     }
 
-    // Match the 0.3.0 method: recompute directly from hyprctl's monitor/client snapshot after each compositor event.
     function computeBusy(clients) {
-        if (!Array.isArray(clients)) clients = [];
-        var busy = {};
-        for (var m = 0; m < monData.length; m++) {
-            var mon = monData[m];
-            if (!mon || mon.id === undefined || !mon.name) continue;
-            var ids = [mon.activeWorkspace && mon.activeWorkspace.id !== undefined ? mon.activeWorkspace.id : -999];
-            if (mon.specialWorkspace && mon.specialWorkspace.id !== undefined && mon.specialWorkspace.id !== 0) ids.push(mon.specialWorkspace.id);
-            for (var c = 0; c < clients.length; c++) {
-                var cl = clients[c];
-                if (!cl || cl.floating || !cl.mapped || cl.hidden) continue;
-                if (cl.monitor !== mon.id) continue;
-                if (!cl.workspace || cl.workspace.id === undefined) continue;
-                if (ids.indexOf(cl.workspace.id) >= 0) { busy[mon.name] = true; break; }
-            }
-        }
-        busyMonitors = busy;
+        busyMonitors = DockLogic.computeBusyMonitors(monData, clients);
     }
 
     Process {
@@ -1245,7 +1233,10 @@ Scope {
             busyDebounce.restart(); tickDebounce.restart();
         }
     }
-    Timer { id: busyDebounce; interval: 120; onTriggered: root.refreshBusy() }
+    // 120 ms after the last event: ask Hyprland for a fresh monitor/window snapshot over Quickshell's IPC socket (no process),
+    // read it once the answer is in (a round trip takes ~1 ms; 40 ms leaves room on a busy desktop)
+    Timer { id: busyDebounce; interval: 120; onTriggered: { try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { } busyRead.restart(); } }
+    Timer { id: busyRead; interval: 40; onTriggered: root.refreshBusy() }
 
     // The Settings window has to be floating from its FIRST frame, otherwise Hyprland tiles it full size and it only jumps to
     // floating afterwards (the float dispatches below can only run once the window is mapped). A static window rule is applied

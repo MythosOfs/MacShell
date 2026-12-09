@@ -154,3 +154,37 @@ function parseFolderListing(stdoutText, folderPath) {
     }
     return out;
 }
+
+// Monitors + windows from Quickshell's own Hyprland IPC: lastIpcObject holds the same JSON `hyprctl -j monitors` / `clients`
+// prints (as of the last refreshMonitors / refreshToplevels answer). null while that data is not usable, the same test as
+// shell.qml's ipcOk (no monitor known yet, or windows listed but none answered yet): the caller then asks hyprctl instead.
+// A window without an IPC object is one `hyprctl -j clients` does not list either (announced by an event, not mapped yet).
+function hyprSnapshot(hypr) {
+    var ms, ts, i, o, mo = [], cl = [];
+    try { ms = hypr.monitors.values; ts = hypr.toplevels.values; } catch (err) { return null; }
+    for (i = 0; i < ms.length; i++) { o = ms[i].lastIpcObject; if (o && o.name !== undefined) mo.push(o); }
+    for (i = 0; i < ts.length; i++) { o = ts[i].lastIpcObject; if (o && o.address !== undefined) cl.push(o); }
+    if (mo.length === 0 || (ts.length > 0 && cl.length === 0)) return null;
+    return { monitors: mo, clients: cl };
+}
+
+// Smart hide: monitor name → true while a non-floating, mapped, visible window sits on its active (or open special) workspace.
+function computeBusyMonitors(monitors, clients) {
+    if (!Array.isArray(monitors)) monitors = [];
+    if (!Array.isArray(clients)) clients = [];
+    var busy = {};
+    for (var m = 0; m < monitors.length; m++) {
+        var mon = monitors[m];
+        if (!mon || mon.id === undefined || !mon.name) continue;
+        var ids = [mon.activeWorkspace && mon.activeWorkspace.id !== undefined ? mon.activeWorkspace.id : -999];
+        if (mon.specialWorkspace && mon.specialWorkspace.id !== undefined && mon.specialWorkspace.id !== 0) ids.push(mon.specialWorkspace.id);
+        for (var c = 0; c < clients.length; c++) {
+            var cl = clients[c];
+            if (!cl || cl.floating || !cl.mapped || cl.hidden) continue;
+            if (cl.monitor !== mon.id) continue;
+            if (!cl.workspace || cl.workspace.id === undefined) continue;
+            if (ids.indexOf(cl.workspace.id) >= 0) { busy[mon.name] = true; break; }
+        }
+    }
+    return busy;
+}
