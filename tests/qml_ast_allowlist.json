@@ -1094,34 +1094,6 @@
   {
     "file": "MacShell/MacBar.qml",
     "object_type": "FileView",
-    "enclosing_scope": "bind:onLoadFailed",
-    "scope_sha256": "d51268fd05d0685ec68803211f7846875b9517a4f2094fa59e8eb7f563865b17",
-    "target_type": "FileView",
-    "kind": "ASSIGN",
-    "property": "store.path",
-    "expr_sha256": "74fcbdad1bcb2b41482833913b6c8cb58480ebbadf7f3be4b50636aa24f78b8d",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "root.configDir + \"/settings.json\"",
-    "reason": "imperative FileView store.path update in FileView (bind:onLoaded)"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "FileView",
-    "enclosing_scope": "bind:onLoaded",
-    "scope_sha256": "fa93d792a9f62b56b9ec5d8e8fcde913b695cee4179f7a77fdcc987cf2aa7c17",
-    "target_type": "FileView",
-    "kind": "ASSIGN",
-    "property": "store.path",
-    "expr_sha256": "74fcbdad1bcb2b41482833913b6c8cb58480ebbadf7f3be4b50636aa24f78b8d",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "root.configDir + \"/settings.json\"",
-    "reason": "imperative FileView store.path update in FileView (bind:onLoaded)"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "FileView",
     "enclosing_scope": "bind:path",
     "scope_sha256": "1839ecd1cb04a7fb0a68e80ea4d6ca20adfaa7fee32f8e0222e220cdfa3a7bb5",
     "target_type": "FileView",
@@ -3162,5 +3134,19 @@
     "expected_count": 1,
     "expr_preview": "shotSrc",
     "reason": "UI/data MultiEffect.source binding in ScreenGlass.qml (bind:source)"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "object_type": "FileView",
+    "enclosing_scope": "bind:path",
+    "scope_sha256": "5b2fd803e7ef7accdecf6479650016908ffbccb7a39a845d135ea3cdfe7bc42a",
+    "target_type": "FileView",
+    "kind": "BIND",
+    "property": "path",
+    "expr_sha256": "74fcbdad1bcb2b41482833913b6c8cb58480ebbadf7f3be4b50636aa24f78b8d",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "root.configDir + \"/settings.json\"",
+    "reason": "UI/data FileView BIND path in MacBar.qml (bind:path)"
   }
 ]

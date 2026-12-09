@@ -3461,7 +3461,7 @@ Scope {
             }
         }
     }
-    Timer { interval: 1800; running: true; onTriggered: root.refreshKbBrightness() }
+    // No start-up probe: Control Center and the Hub refresh this the first time they become visible (see `cc` / `hubPop`).
 
     // ═════════════ SCREEN MIRRORING / DISPLAY CASTING (Control Center module) ═════════════
     property string mirrorSource: ""
@@ -3511,7 +3511,7 @@ Scope {
             }
         }
     }
-    Timer { interval: 2200; running: true; onTriggered: root.refreshAirDrop() }
+    // No start-up probe: Control Center and the Hub refresh this the first time they become visible (see `cc` / `hubPop`).
     function toggleAirDrop() {
         if (airdropTool === "") {
             Quickshell.execDetached(["notify-send", "AirDrop", "Install LocalSend, KDE Connect, or Warpinator for nearby file sharing"]);
@@ -5464,45 +5464,54 @@ Scope {
         btAudioAutoSwitch = true;
     }
 
-    // inherit look from macdock first, then macbar's own file wins
+    // inherit look from macdock first, then macbar's own file wins. Both files load in parallel; the merge waits for
+    // both and applies them in that order, so the result is the same as the old serial chain without waiting for macdock.
+    property string dockLookText: ""
+    property bool dockLookDone: false
+    property string barSettingsText: ""
+    property bool barSettingsDone: false
+    property bool barSettingsFailed: false
+    property bool settingsMerged: false
+    function mergeSettings() {
+        if (settingsMerged || !dockLookDone || !barSettingsDone) return;
+        settingsMerged = true;
+        try {
+            var o = JSON.parse(dockLookText);
+            root.applySettings(o, ["darkMode", "appearanceMode", "accent", "fontFamily", "glassOpacity", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "wallpaperPath"]);
+            if (o.dockStyle !== undefined) root.barStyle = (o.dockStyle === "liquid") ? "liquid" : "blur";
+        } catch (err) { }
+        if (barSettingsFailed) { root.ccMigRec = true; root.settingsReady = true; if (root.barStyle === "liquid") root.startGlass(); return; }
+        try { root.applySettings(JSON.parse(barSettingsText), root.settingKeys); } catch (err) { }
+        if (!root.ccMigGame) {
+            root.ccMigGame = true;
+            var cg = root.ccControls.slice();
+            if (cg.indexOf("gaming") < 0) { var ri = cg.indexOf("record"); cg.splice(ri >= 0 ? ri + 1 : cg.length, 0, "gaming"); root.ccControls = cg; }
+        }
+        if (!root.ccMigRec) {
+            root.ccMigRec = true;
+            var cl = root.ccControls.slice();
+            if (cl.indexOf("record") < 0) { var fi = cl.indexOf("focus"); cl.splice(fi >= 0 ? fi + 1 : cl.length, 0, "record"); root.ccControls = cl; }
+        }
+        root.focusProfiles = FocusModes.normalizeProfiles(root.focusProfiles);
+        root.barRightOrder = MenuBar.normalizeRightOrder(root.barRightOrder);
+        if (root.notifDnd && root.focusActiveId === "") root.focusActiveId = "dnd";
+        root.settingsReady = true;
+        inputApplyT.restart();
+        if (root.barStyle === "liquid") root.startGlass();
+    }
     FileView {
         id: dockStore
         path: root.dockConfigDir + "/settings.json"
         printErrors: false
-        onLoaded: {
-            try {
-                var o = JSON.parse(text());
-                root.applySettings(o, ["darkMode", "appearanceMode", "accent", "fontFamily", "glassOpacity", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "wallpaperPath"]);
-                if (o.dockStyle !== undefined) root.barStyle = (o.dockStyle === "liquid") ? "liquid" : "blur";
-            } catch (err) { }
-            store.path = root.configDir + "/settings.json";
-        }
-        onLoadFailed: store.path = root.configDir + "/settings.json"
+        onLoaded: { root.dockLookText = text(); root.dockLookDone = true; root.mergeSettings(); }
+        onLoadFailed: { root.dockLookDone = true; root.mergeSettings(); }
     }
     FileView {
         id: store
-        path: ""
+        path: root.configDir + "/settings.json"
         printErrors: false
-        onLoaded: {
-            try { root.applySettings(JSON.parse(text()), root.settingKeys); } catch (err) { }
-            if (!root.ccMigGame) {
-                root.ccMigGame = true;
-                var cg = root.ccControls.slice();
-                if (cg.indexOf("gaming") < 0) { var ri = cg.indexOf("record"); cg.splice(ri >= 0 ? ri + 1 : cg.length, 0, "gaming"); root.ccControls = cg; }
-            }
-            if (!root.ccMigRec) {
-                root.ccMigRec = true;
-                var cl = root.ccControls.slice();
-                if (cl.indexOf("record") < 0) { var fi = cl.indexOf("focus"); cl.splice(fi >= 0 ? fi + 1 : cl.length, 0, "record"); root.ccControls = cl; }
-            }
-            root.focusProfiles = FocusModes.normalizeProfiles(root.focusProfiles);
-            root.barRightOrder = MenuBar.normalizeRightOrder(root.barRightOrder);
-            if (root.notifDnd && root.focusActiveId === "") root.focusActiveId = "dnd";
-            root.settingsReady = true;
-            inputApplyT.restart();
-            if (root.barStyle === "liquid") root.startGlass();
-        }
-        onLoadFailed: { root.ccMigRec = true; root.settingsReady = true; if (root.barStyle === "liquid") root.startGlass(); }
+        onLoaded: { root.barSettingsText = text(); root.barSettingsDone = true; root.mergeSettings(); }
+        onLoadFailed: { root.barSettingsFailed = true; root.barSettingsDone = true; root.mergeSettings(); }
     }
 
     // ═════════════ LIQUID GLASS BACKEND (same pipeline as macdock) ═════════════
@@ -5553,9 +5562,11 @@ Scope {
                                : Math.max(0.30, Math.min(0.52, l * 0.5 + 0.05));
         return Qt.hsla(h, s2, l2, 1);
     }
-    property string awwwWallpaperPath: ""
+    // The wallpaper path comes from the shared probe in shell.qml (`wallpaper.live`: awww, then swww), so the bar and
+    // the dock/desktop no longer query the compositor separately. The accent still prefers that live path, as before.
     readonly property string dominantWallpaperPath: {
-        if (root.awwwWallpaperPath !== "") return root.awwwWallpaperPath;
+        var live = root.wallpaperMap["wallpaper.live"] || "";
+        if (live !== "") return live;
         var screens = Quickshell.screens;
         return root.wallpaperFor(screens && screens.length ? screens[0].name : "");
     }
@@ -5564,51 +5575,24 @@ Scope {
     onWallpaperMapChanged: { wallpaperSampleForce = true; wallpaperColorTimer.restart(); }
     onDominantWallpaperPathChanged: { wallpaperSampleForce = true; wallpaperColorTimer.restart(); }
     function sampleWallpaperColor() {
-        if (awwwQueryProc.running || wallpaperColorProc.running) { wallpaperColorTimer.restart(); return; }
-        awwwQueryProc.running = true;
+        if (wallpaperColorProc.running) { wallpaperColorTimer.restart(); return; }
+        var p = root.dominantWallpaperPath;
+        if (p.indexOf("file://") === 0) p = decodeURIComponent(p.substring(7));
+        if (p === "") { wallpaperColorTimer.restart(); return; }
+        if (p === root.wallpaperAccentFor && !root.wallpaperSampleForce) return;   // same picture, nothing to do
+        root.wallpaperSampleForce = false;
+        wallpaperColorProc.samplePath = p;
+        // [0] = first frame only (animated gifs); ImageMagick 7 (magick) or 6 (convert)
+        wallpaperColorProc.command = ["sh", "-c",
+            'f="$1"; for t in magick convert; do command -v "$t" >/dev/null 2>&1 && ' +
+            '{ "$t" "${f}[0]" -alpha off -resize 64x64! -colors 8 -depth 8 -format %c histogram:info:- 2>/dev/null && exit 0; }; done; exit 0',
+            "sh", p];
+        wallpaperColorProc.running = true;
     }
     Timer { id: wallpaperColorTimer; interval: 500; onTriggered: root.sampleWallpaperColor() }
     // wallpapers changed from outside the shell (another tool, a script): notice within half a minute.
     // Cheap: it only re-reads the wallpaper's path and re-samples when that path differs.
-    Timer { interval: 30000; repeat: true; running: root.barEnabled && !root.gaming; onTriggered: root.sampleWallpaperColor() }
-    Process {
-        id: awwwQueryProc
-        // always exits 0 (even without awww installed) so the sampler below runs on the fallback wallpaper path
-        command: ["sh", "-c", "awww query -j 2>/dev/null || swww query -j 2>/dev/null || true"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var out = text.trim(), path = "";
-                try {
-                    var data = JSON.parse(out);
-                    function findImage(v) {
-                        if (!v || typeof v !== "object") return "";
-                        if (typeof v.image === "string" && v.image !== "") return v.image;
-                        for (var k in v) { var found = findImage(v[k]); if (found) return found; }
-                        return "";
-                    }
-                    path = findImage(data);
-                } catch (e) {
-                    var match = out.match(/image:\s*(.+)/i);
-                    if (match) path = match[1].trim();
-                }
-                if (path.indexOf("~/") === 0) path = Quickshell.env("HOME") + path.substring(1);
-                if (root.awwwWallpaperPath !== path) root.awwwWallpaperPath = path;
-                var fallback = root.wallpaperFor(Quickshell.screens && Quickshell.screens.length ? Quickshell.screens[0].name : "");
-                var p = path || fallback;
-                if (p.indexOf("file://") === 0) p = decodeURIComponent(p.substring(7));
-                if (p === "") return;
-                if (p === root.wallpaperAccentFor && !root.wallpaperSampleForce) return;   // same picture, nothing to do
-                root.wallpaperSampleForce = false;
-                wallpaperColorProc.samplePath = p;
-                // [0] = first frame only (animated gifs); ImageMagick 7 (magick) or 6 (convert)
-                wallpaperColorProc.command = ["sh", "-c",
-                    'f="$1"; for t in magick convert; do command -v "$t" >/dev/null 2>&1 && ' +
-                    '{ "$t" "${f}[0]" -alpha off -resize 64x64! -colors 8 -depth 8 -format %c histogram:info:- 2>/dev/null && exit 0; }; done; exit 0',
-                    "sh", p];
-                wallpaperColorProc.running = true;
-            }
-        }
-    }
+    Timer { interval: 30000; repeat: true; running: root.barEnabled && !root.gaming; onTriggered: { if (root.hub && root.hub.refreshWallpaper) root.hub.refreshWallpaper(); root.sampleWallpaperColor(); } }
     Process {
         id: wallpaperColorProc
         property string samplePath: ""
@@ -5645,6 +5629,7 @@ Scope {
         syncAppKeys();
         Quickshell.execDetached(["mkdir", "-p", configDir]);
         registerLayerRule(false);
+        if (hub && hub.refreshWallpaper) hub.refreshWallpaper();   // one shared wallpaper probe feeds the accent colour
         wallpaperColorTimer.start();
         refreshKeyboardLayout();
         refreshConnections();
@@ -8391,6 +8376,8 @@ Scope {
                             if (root.sampleWallpaperColor) root.sampleWallpaperColor();
                         }
                     }
+                    // keyboard brightness and AirDrop are only shown here / in Control Center: probe on first visibility
+                    onVisibleChanged: if (visible) { root.refreshKbBrightness(); root.refreshAirDrop(); }
 
                     // Live 2-pass Gaussian backdrop capture scaled around TopLeft (identical optical glass pipeline to `cc`)
                     property bool glassFlip: false
