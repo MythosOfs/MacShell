@@ -61,6 +61,8 @@ Scope {
         markupShapes = [];
         markupOpen = true;
     }
+    // Save & Copy writes "<name>-markup.png" next to the screenshot; the original file stays untouched
+    function markupOutPath(p) { return String(p).replace(/(\.[^./]*)?$/, "-markup.png"); }
     function closeMarkup() {
         markupOpen = false;
         markupShapes = [];
@@ -391,9 +393,12 @@ Scope {
                             MouseArea {
                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                 onClicked: {
-                                    var outPath = root.markupPath;
-                                    mkStage.grabToImage(function (res) {
-                                        res.saveToFile(outPath);
+                                    var outPath = root.markupOutPath(root.markupPath);
+                                    mkShot.grabToImage(function (res) {
+                                        if (!res.saveToFile(outPath)) {   // keep the editor (and the drawing) open
+                                            Quickshell.execDetached(["notify-send", "-a", "macbar", "-u", "critical", "Markup Not Saved", "Could not write " + outPath]);
+                                            return;
+                                        }
                                         Quickshell.execDetached(["sh", "-c", "wl-copy < \"$1\" 2>/dev/null; notify-send -a macbar 'Markup Saved' \"$1\"", "sh", outPath]);
                                         root.closeMarkup();
                                     });
@@ -417,94 +422,101 @@ Scope {
                         anchors.right: parent.right; anchors.rightMargin: 14
                         clip: true
 
-                        Image {
-                            id: mkImg
-                            // Decoded at the stage's device-pixel size, the size Save & Copy grabs. Default fillMode on
-                            // purpose: PreserveAspectFit plus sourceSize would upscale small or thin captures at decode; this
-                            // only scales down and the fit comes from the size below (same rect as PreserveAspectFit).
-                            // The source waits for a real stage (a 0x0 sourceSize, first layout pass, decodes in full) plus one
-                            // event-loop turn: on the same change either binding may apply first, and a source applied before
-                            // sourceSize decodes a second time.
-                            readonly property real fit: implicitWidth > 0 && implicitHeight > 0 ? Math.min(mkStage.width / implicitWidth, mkStage.height / implicitHeight) : 0
+                        // the picture and the drawing on it, exactly the picture's rectangle: Save & Copy grabs this, not the stage margins
+                        Item {
+                            id: mkShot
                             anchors.centerIn: parent
-                            width: implicitWidth * fit; height: implicitHeight * fit
-                            sourceSize: Qt.size(Math.max(0, Math.ceil(mkStage.width * mkWin.devicePixelRatio)), Math.max(0, Math.ceil(mkStage.height * mkWin.devicePixelRatio)))
-                            property bool staged: false
-                            Timer { interval: 0; running: mkStage.width > 0 && mkStage.height > 0; onTriggered: mkImg.staged = true }
-                            source: mkImg.staged ? "file://" + root.markupPath.split("/").map(function (p) { return encodeURIComponent(p); }).join("/") : ""
-                            smooth: true
-                        }
+                            width: mkImg.width; height: mkImg.height
 
-                        Canvas {
-                            id: mkCanvas
-                            anchors.fill: parent
-                            property var liveShape: null
-                            onPaint: {
-                                var ctx = getContext("2d");
-                                ctx.clearRect(0, 0, width, height);
-                                var all = root.markupShapes.slice();
-                                if (liveShape) all.push(liveShape);
-                                for (var i = 0; i < all.length; i++) {
-                                    var s = all[i];
-                                    ctx.strokeStyle = s.color;
-                                    ctx.fillStyle = s.color;
-                                    ctx.lineWidth = 3.5;
-                                    ctx.lineCap = "round";
-                                    ctx.lineJoin = "round";
-                                    if (s.tool === "pen" && s.pts && s.pts.length > 1) {
-                                        ctx.beginPath();
-                                        ctx.moveTo(s.pts[0][0], s.pts[0][1]);
-                                        for (var j = 1; j < s.pts.length; j++) ctx.lineTo(s.pts[j][0], s.pts[j][1]);
-                                        ctx.stroke();
-                                    } else if (s.tool === "rect") {
-                                        ctx.strokeRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
-                                    } else if (s.tool === "redact") {
-                                        ctx.fillStyle = "#000000";
-                                        ctx.fillRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
-                                    } else if (s.tool === "arrow") {
-                                        ctx.beginPath();
-                                        ctx.moveTo(s.x0, s.y0);
-                                        ctx.lineTo(s.x1, s.y1);
-                                        ctx.stroke();
-                                        var ang = Math.atan2(s.y1 - s.y0, s.x1 - s.x0), hl = 14;
-                                        ctx.beginPath();
-                                        ctx.moveTo(s.x1, s.y1);
-                                        ctx.lineTo(s.x1 - hl * Math.cos(ang - 0.5), s.y1 - hl * Math.sin(ang - 0.5));
-                                        ctx.moveTo(s.x1, s.y1);
-                                        ctx.lineTo(s.x1 - hl * Math.cos(ang + 0.5), s.y1 - hl * Math.sin(ang + 0.5));
-                                        ctx.stroke();
-                                    } else if (s.tool === "text") {
-                                        ctx.font = "bold 18px sans-serif";
-                                        ctx.fillText(s.text || "Note", s.x0, s.y0);
+                            Image {
+                                id: mkImg
+                                // Decoded at the stage's device-pixel size, the size Save & Copy grabs. Default fillMode on
+                                // purpose: PreserveAspectFit plus sourceSize would upscale small or thin captures at decode; this
+                                // only scales down and the fit comes from the size below (same rect as PreserveAspectFit).
+                                // The source waits for a real stage (a 0x0 sourceSize, first layout pass, decodes in full) plus one
+                                // event-loop turn: on the same change either binding may apply first, and a source applied before
+                                // sourceSize decodes a second time.
+                                readonly property real fit: implicitWidth > 0 && implicitHeight > 0 ? Math.min(mkStage.width / implicitWidth, mkStage.height / implicitHeight) : 0
+                                anchors.centerIn: parent
+                                width: implicitWidth * fit; height: implicitHeight * fit
+                                sourceSize: Qt.size(Math.max(0, Math.ceil(mkStage.width * mkWin.devicePixelRatio)), Math.max(0, Math.ceil(mkStage.height * mkWin.devicePixelRatio)))
+                                property bool staged: false
+                                Timer { interval: 0; running: mkStage.width > 0 && mkStage.height > 0; onTriggered: mkImg.staged = true }
+                                source: mkImg.staged ? "file://" + root.markupPath.split("/").map(function (p) { return encodeURIComponent(p); }).join("/") : ""
+                                smooth: true
+                            }
+
+                            Canvas {
+                                id: mkCanvas
+                                anchors.fill: parent
+                                property var liveShape: null
+                                onPaint: {
+                                    var ctx = getContext("2d");
+                                    ctx.clearRect(0, 0, width, height);
+                                    var all = root.markupShapes.slice();
+                                    if (liveShape) all.push(liveShape);
+                                    for (var i = 0; i < all.length; i++) {
+                                        var s = all[i];
+                                        ctx.strokeStyle = s.color;
+                                        ctx.fillStyle = s.color;
+                                        ctx.lineWidth = 3.5;
+                                        ctx.lineCap = "round";
+                                        ctx.lineJoin = "round";
+                                        if (s.tool === "pen" && s.pts && s.pts.length > 1) {
+                                            ctx.beginPath();
+                                            ctx.moveTo(s.pts[0][0], s.pts[0][1]);
+                                            for (var j = 1; j < s.pts.length; j++) ctx.lineTo(s.pts[j][0], s.pts[j][1]);
+                                            ctx.stroke();
+                                        } else if (s.tool === "rect") {
+                                            ctx.strokeRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
+                                        } else if (s.tool === "redact") {
+                                            ctx.fillStyle = "#000000";
+                                            ctx.fillRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
+                                        } else if (s.tool === "arrow") {
+                                            ctx.beginPath();
+                                            ctx.moveTo(s.x0, s.y0);
+                                            ctx.lineTo(s.x1, s.y1);
+                                            ctx.stroke();
+                                            var ang = Math.atan2(s.y1 - s.y0, s.x1 - s.x0), hl = 14;
+                                            ctx.beginPath();
+                                            ctx.moveTo(s.x1, s.y1);
+                                            ctx.lineTo(s.x1 - hl * Math.cos(ang - 0.5), s.y1 - hl * Math.sin(ang - 0.5));
+                                            ctx.moveTo(s.x1, s.y1);
+                                            ctx.lineTo(s.x1 - hl * Math.cos(ang + 0.5), s.y1 - hl * Math.sin(ang + 0.5));
+                                            ctx.stroke();
+                                        } else if (s.tool === "text") {
+                                            ctx.font = "bold 18px sans-serif";
+                                            ctx.fillText(s.text || "Note", s.x0, s.y0);
+                                        }
                                     }
                                 }
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                onPressed: mouse => {
-                                    mkCanvas.liveShape = {
-                                        tool: root.markupTool,
-                                        color: String(root.markupColor),
-                                        x0: mouse.x, y0: mouse.y, x1: mouse.x, y1: mouse.y,
-                                        pts: [[mouse.x, mouse.y]],
-                                        text: root.markupText
-                                    };
-                                    mkCanvas.requestPaint();
-                                }
-                                onPositionChanged: mouse => {
-                                    if (!mkCanvas.liveShape) return;
-                                    mkCanvas.liveShape.x1 = mouse.x;
-                                    mkCanvas.liveShape.y1 = mouse.y;
-                                    if (mkCanvas.liveShape.tool === "pen") mkCanvas.liveShape.pts.push([mouse.x, mouse.y]);
-                                    mkCanvas.requestPaint();
-                                }
-                                onReleased: {
-                                    if (!mkCanvas.liveShape) return;
-                                    var next = root.markupShapes.slice();
-                                    next.push(mkCanvas.liveShape);
-                                    root.markupShapes = next;
-                                    mkCanvas.liveShape = null;
-                                    mkCanvas.requestPaint();
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onPressed: mouse => {
+                                        mkCanvas.liveShape = {
+                                            tool: root.markupTool,
+                                            color: String(root.markupColor),
+                                            x0: mouse.x, y0: mouse.y, x1: mouse.x, y1: mouse.y,
+                                            pts: [[mouse.x, mouse.y]],
+                                            text: root.markupText
+                                        };
+                                        mkCanvas.requestPaint();
+                                    }
+                                    onPositionChanged: mouse => {
+                                        if (!mkCanvas.liveShape) return;
+                                        mkCanvas.liveShape.x1 = mouse.x;
+                                        mkCanvas.liveShape.y1 = mouse.y;
+                                        if (mkCanvas.liveShape.tool === "pen") mkCanvas.liveShape.pts.push([mouse.x, mouse.y]);
+                                        mkCanvas.requestPaint();
+                                    }
+                                    onReleased: {
+                                        if (!mkCanvas.liveShape) return;
+                                        var next = root.markupShapes.slice();
+                                        next.push(mkCanvas.liveShape);
+                                        root.markupShapes = next;
+                                        mkCanvas.liveShape = null;
+                                        mkCanvas.requestPaint();
+                                    }
                                 }
                             }
                         }

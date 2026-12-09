@@ -83,8 +83,10 @@ Scope {
     readonly property int gridTop: 56
     readonly property int gridRight: 21
     readonly property int gridBottom: 24
-    function screenSize() {
-        var scr = Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
+    // size of the named monitor; unknown or empty names fall back to the primary screen (Quickshell.screens[0])
+    function screenSize(screenName) {
+        var scs = Quickshell.screens, scr = scs.length > 0 ? scs[0] : null;
+        for (var i = 0; i < scs.length; i++) if (scs[i].name === screenName) { scr = scs[i]; break; }
         return [scr ? scr.width : 1920, scr ? scr.height : 1080];
     }
     function gridInfo(screenW, screenH) {
@@ -113,47 +115,49 @@ Scope {
         }
         return n;
     }
-    function overlaps(x, y, d, skipId) {
+    // only widgets on the same monitor collide (an empty screen name means the primary screen)
+    function overlaps(x, y, d, skipId, screenName) {
+        var on = String(screenName || "") || primaryScreenName;
         for (var i = 0; i < wmodel.count; i++) {
             var m = wmodel.get(i);
-            if (m.wid === skipId) continue;
+            if (m.wid === skipId || !DesktopWidgets.widgetMatchesScreen(m.wscreen, on, primaryScreenName)) continue;
             var md = dims(m.wsize);
             if (x < m.wx + md[0] && x + d[0] > m.wx && y < m.wy + md[1] && y + d[1] > m.wy) return true;
         }
         return false;
     }
-    function validSlot(size, col, row, skipId, g, screenW, screenH) {
+    function validSlot(size, col, row, skipId, g, screenW, screenH, screenName) {
         var d = dims(size), p = [g.left + col * g.pitchX, g.top + row * g.pitchY];
         return p[0] >= gridLeft && p[1] >= gridTop
             && p[0] + d[0] <= screenW - gridRight && p[1] + d[1] <= screenH - gridBottom
-            && !overlaps(p[0], p[1], d, skipId) ? p : null;
+            && !overlaps(p[0], p[1], d, skipId, screenName) ? p : null;
     }
-    function firstFreeSlot(size, skipId) {
-        var ss = screenSize(), g = gridInfo(ss[0], ss[1]), span = spans(size);
+    function firstFreeSlot(size, skipId, screenName) {
+        var ss = screenSize(screenName), g = gridInfo(ss[0], ss[1]), span = spans(size);
         for (var row = 0; row <= g.rows - span[1]; row++)
             for (var col = g.cols - span[0]; col >= 0; col--) {
-                var p = validSlot(size, col, row, skipId, g, ss[0], ss[1]);
+                var p = validSlot(size, col, row, skipId, g, ss[0], ss[1], screenName);
                 if (p) return p;
             }
         return null;
     }
-    function nearestFreeSlot(id, x, y, size) {
-        var ss = screenSize(), g = gridInfo(ss[0], ss[1]), span = spans(size);
+    function nearestFreeSlot(id, x, y, size, screenName) {
+        var ss = screenSize(screenName), g = gridInfo(ss[0], ss[1]), span = spans(size);
         var best = null, bestDistance = Infinity;
         for (var row = 0; row <= g.rows - span[1]; row++)
             for (var col = 0; col <= g.cols - span[0]; col++) {
-                var p = validSlot(size, col, row, id, g, ss[0], ss[1]);
+                var p = validSlot(size, col, row, id, g, ss[0], ss[1], screenName);
                 if (!p) continue;
                 var dx = p[0] - x, dy = p[1] - y, distance = dx * dx + dy * dy;
                 if (distance < bestDistance) { best = p; bestDistance = distance; }
             }
         return best;
     }
-    function gridSlots(screenW, screenH) {
+    function gridSlots(screenW, screenH, screenName) {
         var g = gridInfo(screenW, screenH), slots = [];
         for (var row = 0; row < g.rows; row++)
             for (var col = 0; col < g.cols; col++) {
-                var p = validSlot("small", col, row, "", g, screenW, screenH);
+                var p = validSlot("small", col, row, "", g, screenW, screenH, screenName);
                 if (p) slots.push({ x: p[0], y: p[1] });
             }
         return slots;
@@ -162,14 +166,13 @@ Scope {
         var old = [];
         for (var i = 0; i < wmodel.count; i++) {
             var m = wmodel.get(i);
-            old.push({ id: m.wid, x: m.wx, y: m.wy, size: m.wsize });
+            old.push({ id: m.wid, x: m.wx, y: m.wy, size: m.wsize, screen: m.wscreen });
             wmodel.setProperty(i, "wx", -100000);
             wmodel.setProperty(i, "wy", -100000);
         }
-        var ss = screenSize();
         for (var j = 0; j < old.length; j++) {
-            var item = old[j], p = nearestFreeSlot(item.id, item.x, item.y, item.size);
-            if (!p) p = firstFreeSlot(item.size, item.id);
+            var item = old[j], ss = screenSize(item.screen), p = nearestFreeSlot(item.id, item.x, item.y, item.size, item.screen);
+            if (!p) p = firstFreeSlot(item.size, item.id, item.screen);
             if (!p) p = [Math.max(gridLeft, Math.min(ss[0] - gridRight - dims(item.size)[0], item.x)),
                          Math.max(gridTop, Math.min(ss[1] - gridBottom - dims(item.size)[1], item.y))];
             for (var k = 0; k < wmodel.count; k++)
@@ -179,7 +182,7 @@ Scope {
     readonly property string primaryScreenName: Quickshell.screens.length > 0 ? Quickshell.screens[0].name : ""
     function addWidget(type, style, size, src, screenName) {
         var sz = size || "small";
-        var p = firstFreeSlot(sz, "");
+        var p = firstFreeSlot(sz, "", screenName);
         if (!p) return false;
         wmodel.append({ wid: "w" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36),
                         wtype: type, wstyle: style, wsize: sz, wmode: "auto", wsrc: src || "",
@@ -188,9 +191,18 @@ Scope {
         if (type === "weather") refreshSoon();
         return true;
     }
+    // moves a widget to another monitor, snapped to the free slot nearest its position there; stays put if that monitor is full
     function setScreen(id, screenName) {
-        for (var i = 0; i < wmodel.count; i++)
-            if (wmodel.get(i).wid === id) { wmodel.setProperty(i, "wscreen", String(screenName || "")); break; }
+        for (var i = 0; i < wmodel.count; i++) {
+            var m = wmodel.get(i);
+            if (m.wid !== id) continue;
+            var p = nearestFreeSlot(id, m.wx, m.wy, m.wsize, screenName);
+            if (!p) return;
+            wmodel.setProperty(i, "wscreen", String(screenName || ""));
+            wmodel.setProperty(i, "wx", p[0]);
+            wmodel.setProperty(i, "wy", p[1]);
+            break;
+        }
         recount(); scheduleSave();
     }
     function removeWidget(id) {
@@ -226,7 +238,7 @@ Scope {
     function setSize(id, size) {
         for (var i = 0; i < wmodel.count; i++) {
             if (wmodel.get(i).wid !== id) continue;
-            var p = nearestFreeSlot(id, wmodel.get(i).wx, wmodel.get(i).wy, size);
+            var p = nearestFreeSlot(id, wmodel.get(i).wx, wmodel.get(i).wy, size, wmodel.get(i).wscreen);
             if (!p) return;
             wmodel.setProperty(i, "wsize", size);
             wmodel.setProperty(i, "wx", p[0]);
@@ -238,17 +250,18 @@ Scope {
     // Resize with the corner knob: the widget keeps its top-left corner and only takes a size whose footprint is free
     // (on screen, no overlap). `wantCols` / `wantRows` are where the pointer is, in grid cells (1.0 = one cell wide / tall);
     // the nearest of Small (1x1), Medium (2x1) and Large (2x2) that fits wins.
-    function fitsAt(x, y, size, skipId) {
-        var ss = screenSize(), d = dims(size);
+    function fitsAt(x, y, size, skipId, screenName) {
+        var ss = screenSize(screenName), d = dims(size);
         return x >= gridLeft && y >= gridTop
             && x + d[0] <= ss[0] - gridRight && y + d[1] <= ss[1] - gridBottom
-            && !overlaps(x, y, d, skipId);
+            && !overlaps(x, y, d, skipId, screenName);
     }
     function sizeForDrag(id, x, y, wantCols, wantRows, current) {
-        var best = current, bd = Infinity, names = ["small", "medium", "large"];
+        var best = current, bd = Infinity, names = ["small", "medium", "large"], scr = "";
+        for (var j = 0; j < wmodel.count; j++) if (wmodel.get(j).wid === id) { scr = wmodel.get(j).wscreen; break; }
         for (var i = 0; i < names.length; i++) {
             var sp = spans(names[i]);
-            if (names[i] !== current && !fitsAt(x, y, names[i], id)) continue;
+            if (names[i] !== current && !fitsAt(x, y, names[i], id, scr)) continue;
             var dd = (sp[0] - wantCols) * (sp[0] - wantCols) + (sp[1] - wantRows) * (sp[1] - wantRows);
             if (dd < bd) { bd = dd; best = names[i]; }
         }
@@ -258,7 +271,7 @@ Scope {
         for (var i = 0; i < wmodel.count; i++) {
             var m = wmodel.get(i);
             if (m.wid !== id) continue;
-            if (m.wsize === size || !fitsAt(m.wx, m.wy, size, id)) return;
+            if (m.wsize === size || !fitsAt(m.wx, m.wy, size, id, m.wscreen)) return;
             wmodel.setProperty(i, "wsize", size);
             break;
         }
@@ -267,7 +280,7 @@ Scope {
     function moveWidget(id, x, y) {
         for (var i = 0; i < wmodel.count; i++)
             if (wmodel.get(i).wid === id) {
-                var p = nearestFreeSlot(id, x, y, wmodel.get(i).wsize);
+                var p = nearestFreeSlot(id, x, y, wmodel.get(i).wsize, wmodel.get(i).wscreen);
                 if (!p) return;
                 wmodel.setProperty(i, "wx", p[0]);
                 wmodel.setProperty(i, "wy", p[1]);
@@ -399,10 +412,13 @@ Scope {
         id: store
         path: root.configDir + "/settings.json"
         printErrors: false
+        // No save after loading: a file that does not parse stays as it is (plus a .bak copy) until the user changes something.
         onLoaded: {
-            try { root.applySettings(JSON.parse(text())); } catch (err) { }
+            try { root.applySettings(JSON.parse(text())); } catch (err) {
+                console.warn("[macwidgets] settings.json does not parse, keeping it (copy in settings.json.bak):", err);
+                Quickshell.execDetached(["cp", "-f", "--", store.path, store.path + ".bak"]);
+            }
             root.ready = true;
-            root.scheduleSave();
             root.refresh();
         }
         onLoadFailed: { root.ready = true; root.refresh(); }
@@ -429,18 +445,18 @@ Scope {
     function isInteractive(type) {
         return type === "player" || type === "reminders" || type === "gif" || type === "notes" || type === "photos" || type === "alarms";
     }
-    // screen rectangles of interactive widgets (Player, Reminders): they stay clickable while the rest of the layer is click-through
-    readonly property var playerRects: {
-        var r = rev, out = [];
+    // rectangles of the interactive widgets (Player, Reminders, ...) on one monitor: they stay clickable while the rest of the
+    // layer is click-through. Bindings must also read `rev`, the list model itself is not tracked.
+    function interactiveRects(screenName) {
+        var out = [];
         for (var i = 0; i < wmodel.count; i++) {
             var m = wmodel.get(i);
-            if (!root.isInteractive(m.wtype)) continue;
+            if (!root.isInteractive(m.wtype) || !DesktopWidgets.widgetMatchesScreen(m.wscreen, screenName, primaryScreenName)) continue;
             var d = dims(m.wsize);
-            out.push([m.wx, m.wy, d[0], d[1]]);
+            out.push({ x: m.wx, y: m.wy, width: d[0], height: d[1] });
         }
         return out;
     }
-    function pr(i, k) { var r = playerRects[i]; return r ? r[k] : 0; }
 
     // ───────────── lyrics (LRCLIB synced first; Genius plain-text fallback) ─────────────
     property bool lyricsWanted: false
@@ -786,24 +802,21 @@ Scope {
             // click-through unless editing; interactive widgets (Player, Reminders) take clicks for their buttons
             mask: Region {
                 item: root.editing ? ui : null
-                regions: [
-                    Region { item: hit0 }, Region { item: hit1 }, Region { item: hit2 }, Region { item: hit3 },
-                    Region { item: hit4 }, Region { item: hit5 }, Region { item: hit6 }, Region { item: hit7 }
-                ]
+                regions: hitRegions.instances
+            }
+            Variants {
+                id: hitRegions
+                model: { var revision = root.rev; return root.interactiveRects(win.modelData.name); }
+                Region {
+                    required property var modelData
+                    x: modelData.x; y: modelData.y; width: modelData.width; height: modelData.height
+                }
             }
 
             Item {
                 id: ui
                 anchors.fill: parent
 
-                Item { id: hit0; x: root.pr(0, 0); y: root.pr(0, 1); width: root.pr(0, 2); height: root.pr(0, 3) }
-                Item { id: hit1; x: root.pr(1, 0); y: root.pr(1, 1); width: root.pr(1, 2); height: root.pr(1, 3) }
-                Item { id: hit2; x: root.pr(2, 0); y: root.pr(2, 1); width: root.pr(2, 2); height: root.pr(2, 3) }
-                Item { id: hit3; x: root.pr(3, 0); y: root.pr(3, 1); width: root.pr(3, 2); height: root.pr(3, 3) }
-                Item { id: hit4; x: root.pr(4, 0); y: root.pr(4, 1); width: root.pr(4, 2); height: root.pr(4, 3) }
-                Item { id: hit5; x: root.pr(5, 0); y: root.pr(5, 1); width: root.pr(5, 2); height: root.pr(5, 3) }
-                Item { id: hit6; x: root.pr(6, 0); y: root.pr(6, 1); width: root.pr(6, 2); height: root.pr(6, 3) }
-                Item { id: hit7; x: root.pr(7, 0); y: root.pr(7, 1); width: root.pr(7, 2); height: root.pr(7, 3) }
 
                 Rectangle {   // slight dim while editing
                     anchors.fill: parent
@@ -815,7 +828,7 @@ Scope {
                 Repeater {   // free Small-sized grid cells; Medium and Large snap across 2-cell footprints
                     model: {
                         var revision = root.rev;
-                        return root.editing ? root.gridSlots(win.modelData.width, win.modelData.height) : [];
+                        return root.editing ? root.gridSlots(win.modelData.width, win.modelData.height, win.modelData.name) : [];
                     }
                     delegate: Rectangle {
                         required property var modelData

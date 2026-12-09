@@ -143,6 +143,13 @@ cmd_rollback() {
         case "$a" in [Yy]*) ;; *) echo "Cancelled."; return 1 ;; esac
     fi
     rm -rf "$DEST" && mkdir -p "$DEST" && cp -a "${last}MacShell/." "$DEST/" || return 1
+    # install.sh backs up MacShell and MacLock under the same timestamp; restore both so they stay on one version.
+    local lock_dest="${MACLOCK_DEST:-$(state_get lock_dest)}"
+    lock_dest="${lock_dest:-$CONFIG_HOME/quickshell/MacLock}"
+    if [ -d "${last}MacLock" ] && [ "$lock_dest" != "$DEST" ]; then
+        rm -rf "$lock_dest" && mkdir -p "$lock_dest" && cp -a "${last}MacLock/." "$lock_dest/" || return 1
+        touch "$lock_dest/shell.qml"
+    fi
     sed -i 's/^installed=.*/installed=unknown/' "$STATE_FILE" 2>/dev/null
     touch "$DEST/shell.qml"
     echo "Restored. MacShell reloads by itself."

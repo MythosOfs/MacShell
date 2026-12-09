@@ -76,12 +76,6 @@ Scope {
 
     // is the widgets host in edit mode? Then it must receive the pointer, not us.
     readonly property bool widgetsEditing: hub && hub.widgets ? hub.widgets.editing : false
-    // a Player widget's button area (the only part of the widgets layer that takes clicks); 0 when not on this screen
-    function playerRect(screenName, i, k) {
-        var wd = hub ? hub.widgets : null;
-        if (!wd || Quickshell.screens.length === 0 || screenName !== Quickshell.screens[0].name) return 0;
-        return wd.pr(i, k);
-    }
 
     Process {
         // Only resolve the Desktop folder when the desktop icons are actually shown; the watchers below are gated the same way.
@@ -611,16 +605,20 @@ Scope {
             //   * everything, while the widgets are being edited (the widgets window needs the pointer then).
             mask: Region {
                 item: root.widgetsEditing ? null : iconLayer
-                regions: [
-                    Region { item: pr0; intersection: Intersection.Subtract },
-                    Region { item: pr1; intersection: Intersection.Subtract },
-                    Region { item: pr2; intersection: Intersection.Subtract },
-                    Region { item: pr3; intersection: Intersection.Subtract },
-                    Region { item: pr4; intersection: Intersection.Subtract },
-                    Region { item: pr5; intersection: Intersection.Subtract },
-                    Region { item: pr6; intersection: Intersection.Subtract },
-                    Region { item: pr7; intersection: Intersection.Subtract }
-                ]
+                regions: widgetHoles.instances
+            }
+            // the interactive widgets' areas on this screen, cut out of the mask above
+            Variants {
+                id: widgetHoles
+                model: {
+                    var revision = w.widgetRevision, wd = root.hub ? root.hub.widgets : null;
+                    return wd ? wd.interactiveRects(w.modelData.name) : [];
+                }
+                Region {
+                    required property var modelData
+                    x: modelData.x; y: modelData.y; width: modelData.width; height: modelData.height
+                    intersection: Intersection.Subtract
+                }
             }
 
             // any glass (right-click menu or a sheet) on screen?
@@ -765,15 +763,6 @@ Scope {
                 id: iconLayer
                 anchors.fill: parent
 
-                // hit areas of the interactive widgets' buttons, cut out of the mask above
-                Item { id: pr0; x: root.playerRect(w.modelData.name, 0, 0); y: root.playerRect(w.modelData.name, 0, 1); width: root.playerRect(w.modelData.name, 0, 2); height: root.playerRect(w.modelData.name, 0, 3) }
-                Item { id: pr1; x: root.playerRect(w.modelData.name, 1, 0); y: root.playerRect(w.modelData.name, 1, 1); width: root.playerRect(w.modelData.name, 1, 2); height: root.playerRect(w.modelData.name, 1, 3) }
-                Item { id: pr2; x: root.playerRect(w.modelData.name, 2, 0); y: root.playerRect(w.modelData.name, 2, 1); width: root.playerRect(w.modelData.name, 2, 2); height: root.playerRect(w.modelData.name, 2, 3) }
-                Item { id: pr3; x: root.playerRect(w.modelData.name, 3, 0); y: root.playerRect(w.modelData.name, 3, 1); width: root.playerRect(w.modelData.name, 3, 2); height: root.playerRect(w.modelData.name, 3, 3) }
-                Item { id: pr4; x: root.playerRect(w.modelData.name, 4, 0); y: root.playerRect(w.modelData.name, 4, 1); width: root.playerRect(w.modelData.name, 4, 2); height: root.playerRect(w.modelData.name, 4, 3) }
-                Item { id: pr5; x: root.playerRect(w.modelData.name, 5, 0); y: root.playerRect(w.modelData.name, 5, 1); width: root.playerRect(w.modelData.name, 5, 2); height: root.playerRect(w.modelData.name, 5, 3) }
-                Item { id: pr6; x: root.playerRect(w.modelData.name, 6, 0); y: root.playerRect(w.modelData.name, 6, 1); width: root.playerRect(w.modelData.name, 6, 2); height: root.playerRect(w.modelData.name, 6, 3) }
-                Item { id: pr7; x: root.playerRect(w.modelData.name, 7, 0); y: root.playerRect(w.modelData.name, 7, 1); width: root.playerRect(w.modelData.name, 7, 2); height: root.playerRect(w.modelData.name, 7, 3) }
 
                 // A local monitor-sized wallpaper copy is the source for the right-click menu's glass.
                 // It is never visible on screen: opacity 0 (a ShaderEffectSource ignores its source's own opacity, the same idiom the
