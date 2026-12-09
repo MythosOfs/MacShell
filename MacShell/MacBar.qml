@@ -5617,10 +5617,11 @@ Scope {
     }
     Timer { id: wallpaperColorTimer; interval: 500; onTriggered: root.sampleWallpaperColor() }
     // Wallpapers changed from outside the shell (another tool, a script) are noticed without re-running the whole
-    // shared wpProc parse (tr/sed/head/hyprctl pipes): shell.qml's probeLiveWallpaper() only asks awww/swww for the
-    // live path and updates the map only when it really changed. Workspace/monitor events still refresh the full
-    // probe, and setwallProc re-probes right away for a video still. sampleWallpaperColor() is spawn-free when the
-    // path is unchanged, so this tick never launches a process in idle on systems without awww/swww.
+    // shared wpProc parse (tr/sed/head/hyprctl pipes) when awww/swww is installed: shell.qml's probeLiveWallpaper()
+    // then only asks awww/swww for the live path and updates the map only when it really changed. Without awww/swww
+    // (hyprpaper/Noctalia) it falls back to the full probe, so an external hyprpaper change is still picked up within
+    // 30 s even in the non-liquid idle bar. Workspace/monitor events still refresh the full probe, setwallProc
+    // re-probes right away for a video still, and sampleWallpaperColor() is spawn-free when the path is unchanged.
     Timer { interval: 30000; repeat: true; running: root.barEnabled && !root.gaming; onTriggered: { if (root.hub && root.hub.probeLiveWallpaper) root.hub.probeLiveWallpaper(); root.sampleWallpaperColor(); } }
     Process {
         id: wallpaperColorProc

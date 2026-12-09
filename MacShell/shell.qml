@@ -316,12 +316,17 @@ ShellRoot {
         Timer { id: wpKick; interval: 250; onTriggered: sharedHub.refreshWallpaper() }
         function refreshWallpaper() { if (!wpProc.running) wpProc.running = true; }
 
-        // A wallpaper set from outside the shell (another tool, a script) sends no event. Instead of re-running the
-        // whole wpProc parse every 30 s (tr/sed/head/hyprctl pipes), a tiny awww/swww query checks just the live path.
-        // No idle process at all when neither tool is installed: the presence check runs once at startup.
+        // A wallpaper set from outside the shell (another tool, a script) sends no event. With awww/swww installed a
+        // tiny query checks just the live path instead of re-running the whole wpProc parse every 30 s. Without those
+        // tools the only outside source is hyprpaper / Noctalia's settings.toml, which only the full probe reads, so
+        // fall back to it then (otherwise a hyprpaper change would go unnoticed in the non-liquid idle bar).
         property bool wallpaperToolAvailable: false
         function probeLiveWallpaper() {
-            if (wallpaperToolAvailable && !liveWallpaperProc.running) liveWallpaperProc.running = true;
+            if (wallpaperToolAvailable) {
+                if (!liveWallpaperProc.running) liveWallpaperProc.running = true;
+            } else if (!wpProc.running) {
+                wpProc.running = true;                              // hyprpaper/Noctalia fallback: full parse
+            }
         }
         Process {
             id: wallpaperToolCheck
@@ -338,7 +343,10 @@ ShellRoot {
             stdout: StdioCollector {
                 onStreamFinished: {
                     var p = text.trim();
-                    if (p === "" || p === (sharedHub.wallpaperMap["wallpaper.live"] || "")) return;
+                    // awww/swww present but no daemon answering (hyprpaper in use): the live path cannot tell, so
+                    // let the full probe (hyprpaper/Noctalia) re-read rather than leave the accent stale.
+                    if (p === "") { if (!wpProc.running) wpProc.running = true; return; }
+                    if (p === (sharedHub.wallpaperMap["wallpaper.live"] || "")) return;
                     var m = {};
                     for (var k in sharedHub.wallpaperMap) m[k] = sharedHub.wallpaperMap[k];
                     m["wallpaper.live"] = p;                 // same change path as wpProc: the bar re-samples the accent
