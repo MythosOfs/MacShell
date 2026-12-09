@@ -102,7 +102,7 @@ Scope {
     property bool barEnabled: true           // the menu bar strip itself
     // every part of the shell can be switched off on its own (the installer's feature picker writes these too)
     property bool spotlightEnabled: true     // Spotlight (the magnifier / its keybind)
-    property bool reduceMotion: false        // Spotlight: no pop / stagger / slide animations (settings.json: "reduceMotion": true)
+    property bool reduceMotion: false        // Spotlight pop / stagger / slide and the popover springs jump instead (settings.json: "reduceMotion": true)
     property bool ccEnabled: true            // Control Center
     property string ccStyle: "tiles"         // tiles = every control its own glass | macos = one frosted panel behind them
     property bool notificationsEnabled: true // banners + Notification Center (off = no D-Bus daemon at all, so mako/dunst can take over)
@@ -166,6 +166,9 @@ Scope {
     // popovers and the Control Center scale with the same slider (smaller bar -> smaller panels, down to 70 %)
     readonly property real barPopupScale: Math.max(0.5, Math.min(1.25, (1 + (barHeight - 28) / 60) * uiScale))
     property real glassOpacity: 0.42
+    // macOS 27 Liquid Glass slider (Settings > Appearance, Clear .. Tinted) is glassOpacity; this is the same setting as a factor
+    // (1 at the default 0.42) for the dark / frosted veils the glass panels lay over the shader
+    readonly property real glassIntensity: Math.max(0.35, Math.min(1.6, glassOpacity / 0.42))
     property string barStyle: "liquid"        // "liquid" = Apple Liquid Glass popovers, "blur" = flat translucent
     property real glassRim: 0.45
     property real glassGrain: 0.015
@@ -1503,6 +1506,7 @@ Scope {
             liquid: root.liquidActive
             shaderUrl: root.glassShaderUrl
             dark: root.effDark
+            intensity: root.glassIntensity
             tint: root.glassOpacity
             strength: root.glassLiquid * 1.25      // a bit more liquid than the plain setting
             rim: root.glassRim * 0.25
@@ -2468,6 +2472,8 @@ Scope {
             { id: "help", label: I18n.tr("Help") }
         ]);
     }
+    // Ctrl+F2 (macOS "Move focus to the menu bar"): opens the first menu for the keyboard, pressed again it closes
+    signal menuFocusRequest()
     function isMenuPopId(name) {
         if (!name) return false;
         if (String(name).indexOf("dbus:") === 0) return true;
@@ -6513,12 +6519,18 @@ Scope {
 
             WlrLayershell.namespace: "macbar"
             WlrLayershell.layer: WlrLayer.Top
+            // Exclusive only while text is typed into the bar (Wi-Fi password, Help search, notification reply) and for the moment
+            // an opened menu or popover grabs the keyboard (ui.kbGrab). After that it is OnDemand: it keeps the keyboard (Esc,
+            // arrows), and a click into any app, below this surface or on another monitor, takes the keyboard back.
+            // Exclusive for every popover locked typing out of all apps until Esc (Review 276-P1).
             WlrLayershell.keyboardFocus: (((ui.pop === "wifi" || (ui.pop === "cc" && ui.ccPage === "wifi")) && ui.wifiPrompt !== "")
                                           || ui.pop === "help"
-                                          || (root.notifReplyNid >= 0 && root.notifReplyScreen === perScreen.modelData.name && ui.pop === "notif"))
+                                          || (root.notifReplyNid >= 0 && root.notifReplyScreen === perScreen.modelData.name && ui.pop === "notif")
+                                          || (ui.kbGrab && ui.pop !== ""))
                                          ? WlrKeyboardFocus.Exclusive
-                                         : ((root.notifReplyNid >= 0 && root.notifReplyScreen === perScreen.modelData.name && ui.toastScreen && ui.toastsShown && !root.notifOpen)
-                                            ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None)
+                                         : ((ui.pop !== "" && ui.pop !== "spot")
+                                            || (root.notifReplyNid >= 0 && root.notifReplyScreen === perScreen.modelData.name && ui.toastScreen && ui.toastsShown && !root.notifOpen))
+                                            ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
             mask: Region { item: maskItem; Region { item: toastMask } }
 
@@ -6535,6 +6547,15 @@ Scope {
                 property real trayX: 0
                 property var menuModel: []
                 property var menuSubStack: []
+                property int menuKbIdx: -1          // highlighted row of the open menu (arrow keys and hover share it)
+                // an opened menu or popover takes the keyboard with a short Exclusive grab, then stays OnDemand (see keyboardFocus).
+                // Without the grab Ctrl+F2 (no click) and the Control Center opened by click get no keys; a grab started at once
+                // instead of after the opening click kept Esc away from the Control Center (nested focus check, Review 276-P1)
+                property bool kbGrab: false
+                Timer { id: kbGrabStartT; interval: 120; onTriggered: if (ui.pop !== "" && ui.pop !== "spot") { ui.kbGrab = true; kbGrabT.restart(); } }
+                Timer { id: kbGrabT; interval: 150; onTriggered: ui.kbGrab = false }
+                onMenuModelChanged: menuKbIdx = -1
+                onMenuSubStackChanged: menuKbIdx = -1
                 property string helpQuery: ""
                 readonly property var helpSearchHits: (pop === "help" && helpQuery.trim() !== "")
                                                       ? MenuBar.flattenMenuItems(root.allMenuSearchPool(), helpQuery, 14) : []
@@ -6722,6 +6743,7 @@ Scope {
                     menuSubStack = [];
                     if (pop !== "help") helpQuery = "";
                     else helpFocusT.restart();
+                    if (pop !== "" && pop !== "spot" && pop !== "help") { forceActiveFocus(); kbGrabStartT.restart(); }
                     if (pop !== "cc") ccEdit = false;
                     if (pop !== "cc") ccPage = "";
                     root.notifOpen = (pop === "notif");
@@ -6765,6 +6787,15 @@ Scope {
                         if (!ui.toastScreen) return;
                         if (open) ui.openPop("notif", bellBtn.visible ? bellBtn.mapToItem(ui, 0, 0).x : ui.width - 60); else if (ui.pop === "notif") ui.pop = "";
                     }
+                    function onMenuFocusRequest() {
+                        var fm = Hyprland.focusedMonitor;
+                        if (fm && fm.name !== win.modelData.name && Quickshell.screens.length > 1) return;
+                        if (ui.isMenu) { ui.pop = ""; return; }
+                        for (var i = 0; i < menuTitleRep.count; i++) {
+                            var t = menuTitleRep.itemAt(i);
+                            if (t.modelData.id !== "hub") { ui.openPop(t.modelData.id, t.mapToItem(ui, 0, 0).x); return; }
+                        }
+                    }
                     function onHubPopRequest(action) {
                         if (!ui.toastScreen) return;
                         if (action === "open") { if (ui.pop !== "hub") ui.openPop("hub", 38); }
@@ -6791,6 +6822,49 @@ Scope {
                     menuSubStack = [];
                     menuModel = root.menuModelFor(name);
                     pop = name;
+                }
+                // keyboard for open menus and popovers: Esc closes (a submenu first), Up/Down walk the rows, Return/Space pick,
+                // Right enters a submenu or moves to the next menu title, Left goes back or to the previous title
+                Keys.onPressed: ev => popKey(ev)
+                onWifiPromptChanged: if (wifiPrompt === "" && pop !== "" && pop !== "spot" && pop !== "help") forceActiveFocus()
+                function menuStep(d) { menuKbIdx = MenuBar.nextMenuRow(menuPop.activeItems, menuKbIdx, d); }
+                function menuActivate() {
+                    var m = (menuPop.activeItems || [])[menuKbIdx];
+                    if (!m || m.kind === "sep" || m.disabled === true) return;
+                    if (Array.isArray(m.children) && m.children.length > 0) {
+                        menuSubStack = menuSubStack.concat([{ title: m.label, items: m.children }]);
+                        menuStep(1);
+                        return;
+                    }
+                    if (m.confirm === true && armed !== m.label) { armed = m.label; return; }
+                    var run = m.run;
+                    pop = "";
+                    if (run) run();
+                }
+                function menuSwitch(d) {
+                    var ids = [];
+                    for (var i = 0; i < menuTitleRep.count; i++) ids.push(menuTitleRep.itemAt(i).modelData.id);
+                    var to = ids.indexOf(MenuBar.adjacentMenuTitle(ids, pop, d));
+                    if (to >= 0) hoverPop(ids[to], menuTitleRep.itemAt(to).mapToItem(ui, 0, 0).x);
+                }
+                function popKey(ev) {
+                    var k = ev.key;
+                    if (k === Qt.Key_Escape) {
+                        if (isMenu && menuSubStack.length > 0) menuSubStack = menuSubStack.slice(0, menuSubStack.length - 1);
+                        else pop = "";
+                    } else if (!isMenu || menuPop.showingHelpSearch) return;
+                    else if (k === Qt.Key_Down) menuStep(1);
+                    else if (k === Qt.Key_Up) menuStep(-1);
+                    else if (k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) menuActivate();
+                    else if (k === Qt.Key_Right) {
+                        var m = (menuPop.activeItems || [])[menuKbIdx];
+                        if (m && Array.isArray(m.children) && m.children.length > 0) menuActivate();
+                        else menuSwitch(1);
+                    } else if (k === Qt.Key_Left) {
+                        if (menuSubStack.length > 0) menuSubStack = menuSubStack.slice(0, menuSubStack.length - 1);
+                        else menuSwitch(-1);
+                    } else return;
+                    ev.accepted = true;
                 }
                 function calCells() {
                     var first = new Date(calYear, calMonth, 1);
@@ -7325,6 +7399,7 @@ Scope {
                         transformOrigin: Item.Left
                         scale: root.barWidgetScale
                         Repeater {
+                            id: menuTitleRep
                             model: root.menuTitles.filter(function (item) {
                                 return item.id === "apple" ? root.barWidgetEnabled("appleMenu") : (item.id === "hub" ? root.showAudioHub : root.barWidgetEnabled("appMenus"));
                             })
@@ -8210,14 +8285,9 @@ Scope {
 
                     readonly property bool opening: ui.pop === "hub"
                     property int openSeq: 0
-                    property real openT: opening ? 1 : 0
-                    Behavior on openT {
-                        NumberAnimation {
-                            duration: hubPop.opening ? 500 : 150
-                            easing.type: hubPop.opening ? Easing.OutBack : Easing.OutCubic
-                            easing.overshoot: 1.5
-                        }
-                    }
+                    // critically damped spring: macOS popovers settle without overshoot (response 0.3 s open, 0.2 s close)
+                    Spring { id: hubPopOpenS; target: hubPop.opening ? 1 : 0; response: hubPop.opening ? 0.3 : 0.2; animated: !root.reduceMotion }
+                    readonly property real openT: hubPopOpenS.value
                     opacity: Math.max(0, Math.min(1, openT * 2.2))
                     visible: opacity > 0
                     scale: root.barPopupScale * (0.94 + 0.06 * Math.min(1.0, openT))
@@ -8328,7 +8398,8 @@ Scope {
                         liquid: root.liquidActive
                         shaderUrl: root.glassShaderUrl
                         dark: root.panelDarkMode
-                        tint: root.panelDarkMode ? Math.max(root.glassOpacity, 0.55) : root.glassOpacity
+                        intensity: root.glassIntensity
+                        tint: root.panelDarkMode ? Math.max(root.glassOpacity, 0.55 * Math.min(1, root.glassIntensity)) : root.glassOpacity
                         strength: 0.55 * root.glassLiquid
                         rim: root.glassRim
                         rimTint: 1
@@ -10006,14 +10077,9 @@ Scope {
                     readonly property real dstY: root.barH + 6
 
                     readonly property bool opening: ui.pop === "vol"
-                    property real openT: opening ? 1 : 0
-                    Behavior on openT {
-                        NumberAnimation {
-                            duration: volPop.opening ? 520 : 220
-                            easing.type: volPop.opening ? Easing.OutBack : Easing.InOutCubic
-                            easing.overshoot: 0.7
-                        }
-                    }
+                    // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
+                    Spring { id: volPopOpenS; target: volPop.opening ? 1 : 0; response: volPop.opening ? 0.28 : 0.2; animated: !root.reduceMotion }
+                    readonly property real openT: volPopOpenS.value
                     readonly property real t: Math.max(0, Math.min(1, openT))
                     readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
 
@@ -10462,15 +10528,9 @@ Scope {
 
                     readonly property bool merging: ui.toastsShown
                     readonly property bool opening: ui.pop === "notif"
-                    property real openT: opening ? 1 : 0
-                    Behavior on openT {
-                        enabled: !notifPop.merging
-                        NumberAnimation {
-                            duration: notifPop.opening ? 520 : 220
-                            easing.type: notifPop.opening ? Easing.OutBack : Easing.InOutCubic
-                            easing.overshoot: 0.7
-                        }
-                    }
+                    // critically damped spring: macOS popovers settle without overshoot (response 0.32 s open, 0.22 s close)
+                    Spring { id: notifPopOpenS; target: notifPop.opening ? 1 : 0; response: notifPop.opening ? 0.32 : 0.22; animated: !root.reduceMotion && !notifPop.merging }
+                    readonly property real openT: notifPopOpenS.value
                     readonly property real t: Math.max(0, Math.min(1, openT))
                     readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
                     // chrome (glass fill, header, Do Not Disturb): follows the morph, or builds in on its own while popups merge
@@ -10861,7 +10921,7 @@ Scope {
                         rimTint: 1
                         ringW: 1.4
                         cornerR: 14
-                        tint: root.panelDarkMode ? Math.max(root.glassOpacity, 0.55) : root.glassOpacity
+                        tint: root.panelDarkMode ? Math.max(root.glassOpacity, 0.55 * Math.min(1, root.glassIntensity)) : root.glassOpacity
                         thickness: 22
                         strength: 0.55 * root.glassLiquid
                         rim: root.glassRim
@@ -10876,8 +10936,8 @@ Scope {
                         anchors.fill: parent
                         radius: 14
                         gradient: Gradient {
-                            GradientStop { position: 0.0; color: Qt.rgba(56 / 255, 56 / 255, 62 / 255, 0.34) }
-                            GradientStop { position: 1.0; color: Qt.rgba(30 / 255, 30 / 255, 34 / 255, 0.38) }
+                            GradientStop { position: 0.0; color: Qt.rgba(56 / 255, 56 / 255, 62 / 255, 0.34 * root.glassIntensity) }
+                            GradientStop { position: 1.0; color: Qt.rgba(30 / 255, 30 / 255, 34 / 255, 0.38 * root.glassIntensity) }
                         }
                     }
                     MenuBorder {
@@ -11029,11 +11089,12 @@ Scope {
                             delegate: Item {
                                 id: it
                                 required property var modelData
+                                required property int index
                                 readonly property bool isSep: modelData.kind === "sep"
                                 readonly property bool hasSub: !isSep && Array.isArray(modelData.children) && modelData.children.length > 0
                                 readonly property bool armedNow: !isSep && modelData.confirm === true && ui.armed === modelData.label
                                 readonly property bool off: !isSep && modelData.disabled === true
-                                readonly property bool hot: !isSep && !off && ima.containsMouse
+                                readonly property bool hot: !isSep && !off && ui.menuKbIdx === index
                                 width: menuCol.width
                                 height: isSep ? 11 : 26
 
@@ -11046,7 +11107,7 @@ Scope {
                                 Rectangle {
                                     visible: it.hot
                                     anchors.fill: parent
-                                    radius: 6
+                                    radius: 8                   // concentric: the menu's 14 minus its 6 px inset
                                     color: it.armedNow ? "#FF453A" : root.accent
                                 }
                                 Glyph {
@@ -11103,6 +11164,8 @@ Scope {
                                     anchors.fill: parent
                                     enabled: !it.isSep && !it.off
                                     hoverEnabled: true
+                                    onEntered: ui.menuKbIdx = it.index
+                                    onExited: if (ui.menuKbIdx === it.index) ui.menuKbIdx = -1
                                     onClicked: {
                                         if (it.hasSub) {
                                             ui.menuSubStack = ui.menuSubStack.concat([{ title: it.modelData.label, items: it.modelData.children }]);
@@ -11607,17 +11670,12 @@ Scope {
                     readonly property real dstY: root.barH + 6
 
                     readonly property bool opening: ui.pop === "wifi"
-                    property real openT: opening ? 1 : 0
-                    Behavior on openT {
-                        NumberAnimation {
-                            duration: wifiPop.opening ? 520 : 220
-                            easing.type: wifiPop.opening ? Easing.OutBack : Easing.InOutCubic
-                            easing.overshoot: 0.7
-                        }
-                    }
+                    // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
+                    Spring { id: wifiPopOpenS; target: wifiPop.opening ? 1 : 0; response: wifiPop.opening ? 0.28 : 0.2; animated: !root.reduceMotion }
+                    readonly property real openT: wifiPopOpenS.value
                     // clamped copy for things that must not overshoot
                     readonly property real t: Math.max(0, Math.min(1, openT))
-                    // the size follows openT (so the spring overshoots a touch), the content fades in a little later
+                    // the size follows openT, the content fades in a little later
                     readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
 
                     width: (srcW + (fullW * ps - srcW) * openT) / ps
@@ -11913,14 +11971,9 @@ Scope {
                     readonly property real dstY: root.barH + 6
 
                     readonly property bool opening: ui.pop === "bt"
-                    property real openT: opening ? 1 : 0
-                    Behavior on openT {
-                        NumberAnimation {
-                            duration: btPop.opening ? 520 : 220
-                            easing.type: btPop.opening ? Easing.OutBack : Easing.InOutCubic
-                            easing.overshoot: 0.7
-                        }
-                    }
+                    // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
+                    Spring { id: btPopOpenS; target: btPop.opening ? 1 : 0; response: btPop.opening ? 0.28 : 0.2; animated: !root.reduceMotion }
+                    readonly property real openT: btPopOpenS.value
                     readonly property real t: Math.max(0, Math.min(1, openT))
                     readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
 
@@ -12438,18 +12491,13 @@ Scope {
                             : (ui.ccPage === "focus" ? ccFocusPage.height : ccMirrorPage.height)))
                     x: Math.max(8, ui.width - width - 10)
                     y: root.barH + 8
-                    // opening (ColorOS 17): the panel springs out from the Control Center button, overshoots a little and
-                    // settles, while the controls stretch up into place one row after another. Closing is quick and flat.
+                    // opening: the panel grows out of the Control Center button on a critically damped spring (no overshoot, like
+                    // macOS), while the controls stretch up into place one row after another. Closing is a quicker spring.
                     readonly property bool opening: ui.pop === "cc"
                     property int openSeq: 0
-                    property real openT: opening ? 1 : 0
-                    Behavior on openT {
-                        NumberAnimation {
-                            duration: cc.opening ? 520 : 150
-                            easing.type: cc.opening ? Easing.OutBack : Easing.OutCubic
-                            easing.overshoot: 1.5
-                        }
-                    }
+                    // critically damped spring: macOS popovers settle without overshoot (response 0.32 s open, 0.24 s close)
+                    Spring { id: ccOpenS; target: cc.opening ? 1 : 0; response: cc.opening ? 0.32 : 0.24; animated: !root.reduceMotion }
+                    readonly property real openT: ccOpenS.value
                     opacity: Math.max(0, Math.min(1, openT * 2.2))
                     visible: opacity > 0
                     // morph: the panel grows out of the button a little while it springs open
@@ -12568,6 +12616,7 @@ Scope {
                         shaderUrl: root.glassShaderUrl
                         dark: root.ccDark
                         // macOS style: the panel is the glass, so each control only keeps a faint shape on top of it
+                        intensity: root.glassIntensity
                         tint: root.ccStyle === "macos" ? root.glassOpacity * 0.30 : root.glassOpacity
                         strength: root.ccStyle === "macos" ? root.glassLiquid * 0.30 : root.glassLiquid
                         rim: root.ccStyle === "macos" ? root.glassRim * 0.10 : root.glassRim * 0.25
@@ -14679,6 +14728,7 @@ Scope {
                     liquid: root.liquidActive
                     shaderUrl: root.glassShaderUrl
                     dark: root.panelDarkMode
+                    intensity: root.glassIntensity
                     veil: root.panelDarkMode ? 0.6 : 0
                     tint: root.glassOpacity
                     strength: root.glassLiquid * 0.6         // gentler refraction: a flatter, less 3D pane

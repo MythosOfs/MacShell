@@ -118,6 +118,8 @@ Item {
         veil: sg.veil                   // white text stays readable over a bright backdrop
         lightVeil: 1.0                  // light mode: the frosted-white layer keeps dark text readable over a dark backdrop
         tint: sg.bar ? sg.bar.glassOpacity : 0.42
+        // dialogs and alerts follow the slider only towards Tinted: at Clear their text fell to 2.8:1 over a bright wallpaper
+        intensity: sg.bar ? Math.max(1, sg.bar.glassIntensity) : 1
         strength: (sg.bar ? sg.bar.glassLiquid : 1) * 0.6     // Spotlight's gentle refraction: a big flat pane, not a lens
         rim: (sg.bar ? sg.bar.glassRim : 0.45) * 0.35
         rimTint: 1

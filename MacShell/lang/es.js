@@ -254,6 +254,7 @@ var strings = {
     "Strength": "Intensidad",
     "Lower values keep some of the original icon colours": "Valores bajos conservan parte de los colores originales",
     "How much tint the glass adds over the refraction": "Cuánto tinte añade el cristal sobre la refracción",
+    "Clear shows more of what is behind the glass, Tinted makes it more opaque and easier to read": "Sin teñir deja ver más de lo que hay detrás del cristal; Teñido lo hace más opaco y fácil de leer",
     "Tinted": "Teñido",
     "Clear": "Sin teñir",
     "Frosted": "Escarchado",

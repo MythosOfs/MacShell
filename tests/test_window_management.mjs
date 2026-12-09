@@ -261,6 +261,13 @@ const Gate = loadJs(gateJsSrc);
     // and reopened mid-close: rests at 1
     const re = run(144, 144, back[20].x, back[20].v, 1);
     assert.ok(re[re.length - 1].x === 1);
+    // opening uses the softer omega 17 (macOS 27 smoother Mission Control): still monotonic, 99 % at ~0.39 s, rests on 1
+    {
+        let s = { x: 0, v: 0 }, t = 0, prev = 0, t99 = 0;
+        for (let i = 0; i < 144; i++) { s = WM.springStep(s.x, s.v, 1, 1 / 144, 17); t += 1 / 144; assert.ok(s.x >= prev && s.x <= 1); prev = s.x; if (!t99 && s.x >= 0.99) t99 = t; }
+        assert.ok(t99 > 0.35 && t99 < 0.45, `omega 17: 99 % at ${t99}`);
+        assert.ok(s.x === 1 && s.v === 0);
+    }
     // a stalled frame (dt clamped to 50 ms by the caller) still lands exactly
     assert.equal(WM.springStep(0.5, 0, 1, 0.05).x < 1, true);
 }

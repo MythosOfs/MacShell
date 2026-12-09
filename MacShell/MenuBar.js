@@ -123,6 +123,29 @@ function formatShortcut(shortcut) {
     return parts.join("+");
 }
 
+// Keyboard walk through an open menu: the next row in direction d (+1/-1) after idx (-1 = nothing highlighted yet),
+// skipping separators and disabled rows and wrapping around. Returns -1 when no row can be picked.
+function nextMenuRow(items, idx, d) {
+    var n = Array.isArray(items) ? items.length : 0;
+    var start = idx >= 0 ? idx : (d > 0 ? -1 : 0);
+    for (var s = 1; s <= n; s++) {
+        var m = items[((start + d * s) % n + n) % n];
+        if (m && m.kind !== "sep" && m.disabled !== true) return ((start + d * s) % n + n) % n;
+    }
+    return -1;
+}
+
+// Left/Right between menu titles: the neighbour of cur in direction d, wrapping, never the audio hub (it is not a menu).
+function adjacentMenuTitle(ids, cur, d) {
+    var n = ids.length, at = ids.indexOf(cur);
+    if (at < 0) return "";
+    for (var s = 1; s < n; s++) {
+        var id = ids[((at + d * s) % n + n) % n];
+        if (id !== "hub") return id;
+    }
+    return "";
+}
+
 function flattenMenuItems(menus, query, limit) {
     var q = String(query || "").trim().toLowerCase();
     var max = limit || 16;

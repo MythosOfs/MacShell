@@ -159,7 +159,8 @@ Scope {
                 Item {
                     anchors.centerIn: parent
                     width: 360; height: 380
-                    ScreenGlass { id: fqGlass; anchors.fill: parent; bar: root.bar; screen: fqWin.screen; dark: root.darkMode; cornerR: 18; scrim: 0.28 }
+                    ScreenGlass { id: fqGlass; anchors.fill: parent; bar: root.bar; screen: fqWin.screen; dark: root.darkMode; cornerR: 18; scrim: 0.28
+                        veil: root.darkMode ? 1.4 : 0 }   // denser dark layer: secondary text stays >= 4.5:1 over a bright wallpaper
                     MouseArea { anchors.fill: parent }
 
                     Column {
@@ -172,7 +173,7 @@ Scope {
                         Text {
                             width: parent.width; wrapMode: Text.WordWrap
                             text: I18n.tr("If an app doesn't respond, select its name and click Force Quit.")
-                            color: root.darkMode ? Qt.rgba(1, 1, 1, 0.62) : Qt.rgba(0, 0, 0, 0.60)
+                            color: root.darkMode ? Qt.rgba(1, 1, 1, 0.78) : Qt.rgba(0, 0, 0, 0.70)
                             font.pixelSize: 12
                         }
                         Rectangle {
@@ -213,8 +214,10 @@ Scope {
                             }
                             Rectangle {
                                 anchors.right: parent.right; height: 30; radius: 8; width: fqKill.implicitWidth + 24
-                                color: runningApps.length > 0 ? (root.fqConfirmArmed ? "#D70015" : "#FF453A") : Qt.rgba(1, 1, 1, 0.15)
-                                Text { id: fqKill; anchors.centerIn: parent; text: root.fqConfirmArmed ? (I18n.tr("Confirm: ") + root.fqArmedName) : I18n.tr("Force Quit"); color: "#FFFFFF"; font.pixelSize: 12; font.weight: Font.DemiBold }
+                                color: runningApps.length > 0 ? (root.fqConfirmArmed ? "#D70015" : "#FF453A") : (root.darkMode ? Qt.rgba(1, 1, 1, 0.15) : Qt.rgba(0, 0, 0, 0.06))
+                                Text { id: fqKill; anchors.centerIn: parent; text: root.fqConfirmArmed ? (I18n.tr("Confirm: ") + root.fqArmedName) : I18n.tr("Force Quit")
+                                    // disabled in light mode: white on the pale fill was invisible
+                                    color: runningApps.length > 0 || root.darkMode ? "#FFFFFF" : Qt.rgba(0, 0, 0, 0.35); font.pixelSize: 12; font.weight: Font.DemiBold }
                                 MouseArea {
                                     anchors.fill: parent; enabled: runningApps.length > 0; cursorShape: Qt.PointingHandCursor
                                     onClicked: {
@@ -287,7 +290,8 @@ Scope {
                     anchors.centerIn: parent
                     width: Math.min(parent.width - 60, 740)
                     height: Math.min(parent.height - 80, 540)
-                    ScreenGlass { id: actGlass; anchors.fill: parent; bar: root.bar; screen: actWin.screen; dark: root.darkMode; cornerR: 18; scrim: 0.30 }
+                    ScreenGlass { id: actGlass; anchors.fill: parent; bar: root.bar; screen: actWin.screen; dark: root.darkMode; cornerR: 18; scrim: 0.30
+                        veil: root.darkMode ? 1.4 : 0 }
                     MouseArea { anchors.fill: parent }
 
                     Column {
@@ -361,7 +365,7 @@ Scope {
                                     color: root.darkMode ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(0, 0, 0, 0.04)
                                     Column {
                                         anchors.centerIn: parent; spacing: 1
-                                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: modelData.label; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.55); font.pixelSize: 10 }
+                                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: modelData.label; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 10 }
                                         Text { anchors.horizontalCenter: parent.horizontalCenter; text: modelData.val; color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 14; font.weight: Font.DemiBold }
                                     }
                                 }
@@ -371,10 +375,10 @@ Scope {
                         // Table header
                         Row {
                             width: parent.width; height: 20
-                            Text { width: parent.width - 240; text: I18n.tr("Process Name"); color: root.darkMode ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.55); font.pixelSize: 11 }
-                            Text { width: 70; text: "PID"; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.55); font.pixelSize: 11 }
-                            Text { width: 75; text: "% CPU"; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.55); font.pixelSize: 11 }
-                            Text { width: 95; text: I18n.tr("Memory"); color: root.darkMode ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.55); font.pixelSize: 11 }
+                            Text { width: parent.width - 240; text: I18n.tr("Process Name"); color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
+                            Text { width: 70; text: "PID"; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
+                            Text { width: 75; text: "% CPU"; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
+                            Text { width: 95; text: I18n.tr("Memory"); color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
                         }
 
                         // Process list
@@ -408,7 +412,7 @@ Scope {
                             Text {
                                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                                 text: filteredProcs.length + " " + I18n.tr("processes shown")
-                                color: root.darkMode ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.55); font.pixelSize: 12
+                                color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 12
                             }
                             Row {
                                 anchors.right: parent.right; spacing: 8
@@ -423,8 +427,8 @@ Scope {
                                 }
                                 Rectangle {
                                     height: 28; radius: 8; width: actForce.implicitWidth + 18
-                                    color: root.actSelectedPid > 0 ? "#FF453A" : Qt.rgba(1, 1, 1, 0.06)
-                                    Text { id: actForce; anchors.centerIn: parent; text: I18n.tr("Force Quit"); color: "#FFFFFF"; font.pixelSize: 12; font.weight: Font.DemiBold }
+                                    color: root.actSelectedPid > 0 ? "#FF453A" : (root.darkMode ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(0, 0, 0, 0.06))
+                                    Text { id: actForce; anchors.centerIn: parent; text: I18n.tr("Force Quit"); color: root.actSelectedPid > 0 || root.darkMode ? "#FFFFFF" : Qt.rgba(0, 0, 0, 0.35); font.pixelSize: 12; font.weight: Font.DemiBold }
                                     MouseArea {
                                         anchors.fill: parent; enabled: root.actSelectedPid > 0; cursorShape: Qt.PointingHandCursor
                                         onClicked: { Quickshell.execDetached(["kill", "-9", String(root.actSelectedPid)]); root.actSelectedPid = -1; root.refreshProcs(); }

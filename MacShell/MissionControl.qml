@@ -103,7 +103,8 @@ Scope {
     FrameAnimation {
         running: root.shown && (root.progress !== root.target || root.progressVel !== 0)
         onTriggered: {
-            var s = WM.springStep(root.progress, root.progressVel, root.target, Math.min(0.05, Math.max(0, frameTime)));
+            // macOS 27 "smoother" Mission Control: opening rides a slightly softer spring (response ~0.37 s) than closing (~0.29 s)
+            var s = WM.springStep(root.progress, root.progressVel, root.target, Math.min(0.05, Math.max(0, frameTime)), root.target > 0 ? 17 : 22);
             root.progressVel = s.v;
             if (!root.open && s.x <= 0 && !root.captureDrain) root.startDrain();     // before progress 0 unloads
             root.progress = s.x;
