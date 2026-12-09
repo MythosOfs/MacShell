@@ -557,7 +557,6 @@ ShellRoot {
                 + "  fi\n"
                 + "  p=$(printf %s \"$p\" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')\n"
                 + "  [ -n \"$p\" ] && out=\"wallpaper.default$(printf '\\t')$p\"\n"
-                + "  [ -z \"$live\" ] && live=\"$p\"\n"
                 + "fi\n"
                 + "live=$(printf %s \"$live\" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')\n"
                 + "if [ -n \"$live\" ]; then\n"

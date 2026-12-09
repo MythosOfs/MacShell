@@ -115,13 +115,14 @@ class WallpaperProbeTest(unittest.TestCase):
         self.assertEqual(out.get("wallpaper.default"), "/wall/ns.png")
         self.assertEqual(out.get("wallpaper.live"), "/wall/swww.png")
 
-    def test_hyprpaper_fallback_reaches_both(self) -> None:
+    def test_hyprpaper_fallback_does_not_set_live(self) -> None:
+        # B1: `live` is only what awww/swww reported; the bar then falls back to wallpaperFor() (override + ~ expansion).
         self.stub("awww", "exit 1")
         self.stub("swww", "exit 1")
         self.stub("hyprctl", "echo 'DP-1 = /wall/hp.png'")
         out = self.run_probe()
         self.assertEqual(out.get("wallpaper.default"), "/wall/hp.png")
-        self.assertEqual(out.get("wallpaper.live"), "/wall/hp.png")
+        self.assertNotIn("wallpaper.live", out)
 
     def test_no_probe_result_means_no_live_key(self) -> None:
         self.stub("awww", "exit 1")

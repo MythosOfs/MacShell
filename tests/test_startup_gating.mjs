@@ -20,6 +20,18 @@ function block(src, needle) {
     assert.fail(`unbalanced block after: ${needle}`);
 }
 
+// a complete QML function (declaration through its closing brace)
+function qmlFunction(src, name) {
+    const at = src.indexOf(`function ${name}(`);
+    assert.notEqual(at, -1, `missing function ${name}`);
+    let depth = 0, seen = false;
+    for (let i = at; i < src.length; i++) {
+        if (src[i] === "{") { depth++; seen = true; }
+        else if (src[i] === "}" && seen && --depth === 0) return src.slice(at, i + 1);
+    }
+    assert.fail(`unbalanced function ${name}`);
+}
+
 // the Process object that contains `needle`
 function processBlock(src, needle) {
     const at = src.indexOf(needle);
@@ -69,5 +81,18 @@ const rootAt = bar.search(/\n    Component\.onCompleted: \{/);
 assert.notEqual(rootAt, -1, "root Component.onCompleted missing");
 const done = block(bar.slice(rootAt), "Component.onCompleted:");
 assert.ok(done.indexOf("hub.refreshWallpaper") < done.indexOf("wallpaperColorTimer.start"), "shared probe must start before the accent timer");
+
+// B1: without awww/swww there is no live path, so the bar falls back to wallpaperFor(): override wins, ~ is expanded
+const makeWallpaperFor = new Function("wallpaperPath", "wallpaperMap", "Quickshell",
+    `${qmlFunction(bar, "wallpaperFor")}; return wallpaperFor;`);
+const fakeQs = { env: () => "/home/u" };
+assert.equal(makeWallpaperFor("/wall/picked.png", { "wallpaper.default": "/old/hp.png" }, fakeQs)("DP-1"), "/wall/picked.png");
+assert.equal(makeWallpaperFor("", { "wallpaper.default": "~/Pictures/wall.jpg" }, fakeQs)("DP-1"), "/home/u/Pictures/wall.jpg");
+assert.equal(makeWallpaperFor("", { "wallpaper.monitors.DP-1": "/m.png", "wallpaper.default": "/d.png" }, fakeQs)("DP-1"), "/m.png");
+
+// B2: a chosen video wallpaper re-probes the wallpaper at once instead of waiting for the 30 s tick
+const setwall = block(bar, "id: setwallProc");
+assert.ok(setwall.includes("root.hub.refreshWallpaper"), "setwallProc does not refresh the wallpaper");
+assert.ok(setwall.indexOf("root.wallpaperPath = still") < setwall.indexOf("root.hub.refreshWallpaper"), "refresh must follow the new path");
 
 console.log("ok");

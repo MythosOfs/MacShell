@@ -6167,6 +6167,9 @@ Scope {
                 if (still === "") return;
                 root.wallpaperPath = still;
                 try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = still; } catch (e) {}
+                // the video's still frame just changed: re-probe now so the accent does not wait for the 30 s tick
+                root.wallpaperSampleForce = true; wallpaperColorTimer.restart();
+                if (root.hub && root.hub.refreshWallpaper) root.hub.refreshWallpaper();
             }
         }
         stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[wallpaper] error:", text.trim()) }
