@@ -2946,6 +2946,20 @@ Window {
             property bool vncOn: false
             property string hostName: ""
             Component.onCompleted: shProbe.running = true
+            // MAC-019: never expose wayvnc on 0.0.0.0 without authentication. Start only when
+            // ${XDG_CONFIG_HOME:-$HOME/.config}/wayvnc/config actively sets enable_auth=true; otherwise point
+            // the user at the required config instead of starting an unauthenticated server.
+            function wayvncStartCmd() {
+                return "cfg=\"${XDG_CONFIG_HOME:-$HOME/.config}/wayvnc/config\"; "
+                    + "if [ -f \"$cfg\" ] && grep -Eiq '^[[:space:]]*enable_auth[[:space:]]*=[[:space:]]*true[[:space:]]*$' \"$cfg\"; then "
+                    + "command -v wayvnc >/dev/null 2>&1 && exec wayvnc 0.0.0.0 || notify-send 'Sharing' 'Install wayvnc for screen sharing'; "
+                    + "else notify-send 'Sharing' 'Screen sharing needs authentication: set enable_auth=true, username and password in ~/.config/wayvnc/config'; fi";
+            }
+            Timer {
+                id: vncResync
+                interval: 700; repeat: false
+                onTriggered: if (!shProbe.running) shProbe.running = true
+            }
             Process {
                 id: shProbe
                 command: ["sh", "-c", "printf '%s\\t%s\\t%s\\t%s\\n' \"$(hostname 2>/dev/null)\" \"$(systemctl is-active sshd 2>/dev/null || systemctl is-active ssh 2>/dev/null)\" \"$(systemctl is-active smb 2>/dev/null || systemctl is-active smbd 2>/dev/null)\" \"$(pgrep -x wayvnc >/dev/null 2>&1 && echo active || echo inactive)\""]
@@ -2975,9 +2989,14 @@ Window {
                     SSwitch {
                         t: pal; checked: shPaneCol.vncOn
                         onToggled: v => {
-                            if (v) Quickshell.execDetached(["sh", "-c", "command -v wayvnc >/dev/null 2>&1 && exec wayvnc 0.0.0.0 || notify-send 'Sharing' 'Install wayvnc for screen sharing'"]);
-                            else Quickshell.execDetached(["pkill", "-x", "wayvnc"]);
-                            shPaneCol.vncOn = v;
+                            if (v) {
+                                Quickshell.execDetached(["sh", "-c", shPaneCol.wayvncStartCmd()]);
+                                shPaneCol.vncOn = false;
+                                vncResync.restart();
+                            } else {
+                                Quickshell.execDetached(["pkill", "-x", "wayvnc"]);
+                                shPaneCol.vncOn = false;
+                            }
                         }
                     }
                 }
