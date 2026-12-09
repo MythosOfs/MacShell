@@ -104,6 +104,11 @@ Scope {
     // every part of the shell can be switched off on its own (the installer's feature picker writes these too)
     property bool spotlightEnabled: true     // Spotlight (the magnifier / its keybind)
     property bool reduceMotion: false        // Spotlight pop / stagger / slide and the popover springs jump instead (settings.json: "reduceMotion": true)
+    // Reduce transparency (Accessibility): no Liquid Glass shader and no backdrop captures, opaque (>= 0.85) panes instead.
+    // Unlike Game Mode the animations stay. Saves the glass's VRAM / GPU work.
+    property bool reduceTransparency: false
+    // The non-liquid GGlass pane paints tint (dark) or tint * 0.55 (light) as its alpha: this lifts both to 0.9.
+    function rtTint(dark, t) { return reduceTransparency ? (dark ? 0.9 : 0.9 / 0.55) : t; }
     property bool ccEnabled: true            // Control Center
     property string ccStyle: "tiles"         // tiles = every control its own glass | macos = one frosted panel behind them
     property bool notificationsEnabled: true // banners + Notification Center (off = no D-Bus daemon at all, so mako/dunst can take over)
@@ -342,6 +347,7 @@ Scope {
     property bool ccMigGame: false            // one-time: add the Game Mode tile to an existing Control Center layout
     property bool barGlass: true              // the bar strip itself is Liquid Glass (needs barStyle "liquid")
     property real barBgOpacity: 0.10          // fill of the separate "macbarbg" layer (0 = layer hidden). Must stay above the layerrule's ignore_alpha (0.05) for Hyprland to blur it
+    readonly property real barFillOpacity: reduceTransparency ? Math.max(0.85, barBgOpacity) : barBgOpacity   // Reduce transparency: an opaque bar strip
     property bool glassRealtime: false        // live-capture every window all the time; off by default now that popovers refract a screen snapshot       // keep every window capture live all the time (no wallpaper-first delay when a popover opens)
     // Animated wallpaper inside the Liquid Glass (bar, Dock, widgets, Settings): OFF by default. Off = no video decoder exists at all and the
     // glass refracts a still frame of the wallpaper (the wallpaper itself still plays through mpvpaper). On = the glass plays a small
@@ -423,7 +429,7 @@ Scope {
     readonly property var settingKeys: ["barEnabled", "darkMode", "appearanceMode", "accent", "fontFamily", "barHeight", "uiScaleAuto", "uiScaleManual", "glassOpacity",
         "barStyle", "barGlass", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "liveWallGlass", "glassDebug", "wallpaperPath", "use24h", "language", "showDate",
         "showSeconds", "showBatteryPercent", "showCpu", "showRam", "showGpu", "showDisk", "showTemp", "showNet", "showTray", "trayCollapse", "showSearch", "showAudioHub",
-        "spotlightEnabled", "reduceMotion", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
+        "spotlightEnabled", "reduceMotion", "reduceTransparency", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
         "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
         "notifDnd", "dnd", "nightOn", "keepAwake",
@@ -1325,7 +1331,8 @@ Scope {
             visible: !g.liquid
             anchors.fill: parent
             radius: g.cornerR
-            color: g.dark ? Qt.rgba(0.12, 0.12, 0.13, 0.30 + g.tint * 0.9) : Qt.rgba(1, 1, 1, 0.30 + g.tint * 0.7)
+            readonly property real floor: root.reduceTransparency ? 0.9 : 0
+            color: g.dark ? Qt.rgba(0.12, 0.12, 0.13, Math.max(floor, 0.30 + g.tint * 0.9)) : Qt.rgba(1, 1, 1, Math.max(floor, 0.30 + g.tint * 0.7))
             border.width: 1
             border.color: g.dark ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.55)
         }
@@ -1512,7 +1519,7 @@ Scope {
             shaderUrl: root.glassShaderUrl
             dark: root.effDark
             intensity: root.glassIntensity
-            tint: root.glassOpacity
+            tint: root.rtTint(root.effDark, root.glassOpacity)
             strength: root.glassLiquid * 1.25      // a bit more liquid than the plain setting
             rim: root.glassRim * 0.25
             rimTint: 1
@@ -5562,7 +5569,7 @@ Scope {
 
     // ═════════════ LIQUID GLASS BACKEND (same pipeline as macdock) ═════════════
     property string glassState: "idle"       // idle → ready | failed
-    readonly property bool liquidActive: barStyle === "liquid" && glassState === "ready" && !gaming
+    readonly property bool liquidActive: barStyle === "liquid" && glassState === "ready" && !gaming && !reduceTransparency
     property bool backdropLoaded: liquidActive
     property bool backdropDraining: false
     onLiquidActiveChanged: {
@@ -6455,7 +6462,7 @@ Scope {
             // whole bar (icons and text included). Mapped from the start (declared before the bar) it stays under it. With the
             // fill off it shrinks to 1 px and stays fully transparent, so nothing is blurred.
             visible: true
-            readonly property bool fillOn: root.barBgOpacity > 0.001 && win.barShown
+            readonly property bool fillOn: root.barFillOpacity > 0.001 && win.barShown
             readonly property bool separateStrut: !!(root.hub && root.hub.dock && root.hub.dock.isVertical)
             anchors { left: true; right: true; top: true }
             implicitHeight: fillOn ? root.barH : 1
@@ -6472,7 +6479,7 @@ Scope {
 
             Rectangle {
                 anchors.fill: parent
-                color: !barBgWin.fillOn ? "transparent" : Qt.rgba(0.10, 0.10, 0.11, root.barBgOpacity)
+                color: !barBgWin.fillOn ? "transparent" : Qt.rgba(0.10, 0.10, 0.11, root.barFillOpacity)
             }
         }
         // Dedicated top exclusive-zone strut only while a vertical Left/Right Dock reserves an edge,
@@ -7437,7 +7444,7 @@ Scope {
                 // Feather: when the bar is completely clear (no glass, no fill) a soft, small fade just behind it keeps the text readable.
                 Rectangle {
                     id: barFeather
-                    readonly property bool wanted: win.barShown && !(root.barGlass && root.liquidActive) && root.barBgOpacity <= 0.001
+                    readonly property bool wanted: win.barShown && !(root.barGlass && root.liquidActive) && root.barFillOpacity <= 0.001
                     visible: opacity > 0.01
                     opacity: wanted ? 1 : 0
                     Behavior on opacity { NumberAnimation { duration: 200 } }
@@ -8233,11 +8240,16 @@ Scope {
                                 anchors.centerIn: parent
                                 spacing: 5
                                 Text {
+                                    id: batPctText
                                     visible: root.showBatteryPercent
                                     anchors.verticalCenter: parent.verticalCenter
+                                    // room for "100%" so the icons beside it do not shift as the charge changes
+                                    width: Math.ceil(Math.max(implicitWidth, batPctFull.advanceWidth))
+                                    horizontalAlignment: Text.AlignRight
                                     text: root.batPct + "%"
                                     color: bpal.fg
                                     font.family: root.fontForWeight(Font.Normal, bpal.fam); font.pixelSize: 12
+                                    TextMetrics { id: batPctFull; font: batPctText.font; text: "100%" }
                                 }
                                 Item {
                                     anchors.verticalCenter: parent.verticalCenter
@@ -8364,8 +8376,21 @@ Scope {
                             y: rightRow.dragId === "clock" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "clock" && rightRow.dragHideArmed ? 0.45 : 1
                             visible: root.barWidgetEnabled("clock")
-                            width: root.barWidgetEnabled("clock") ? clockText.implicitWidth + 16 : 0
+                            // Proportional digits made the clock (and every status icon left of it) shift each minute / second: the width is
+                            // reserved for the same text with every digit swapped for the font's widest one, the text sits right-aligned in it.
+                            readonly property real textW: Math.ceil(Math.max(clockText.implicitWidth, clockWidest.advanceWidth))
+                            width: root.barWidgetEnabled("clock") ? textW + 16 : 0
                             height: 28
+                            FontMetrics { id: clockFm; font: clockText.font }
+                            TextMetrics {
+                                id: clockWidest
+                                font: clockText.font
+                                text: {
+                                    var best = "0", bw = -1, f = clockFm.font;   // reading font re-picks the digit when the font changes
+                                    for (var d = 0; d <= 9; d++) { var w = clockFm.advanceWidth(String(d)); if (w > bw) { bw = w; best = String(d); } }
+                                    return root.clockText.replace(/[0-9]/g, best);
+                                }
+                            }
                             Rectangle {
                                 anchors.centerIn: parent
                                 width: parent.width - 2; height: parent.height - 6; radius: 6
@@ -8373,7 +8398,8 @@ Scope {
                             }
                             Text {
                                 id: clockText
-                                anchors.centerIn: parent
+                                anchors.right: parent.right; anchors.rightMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
                                 text: root.clockText
                                 color: bpal.fg
                                 font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily)
@@ -8534,7 +8560,7 @@ Scope {
                             shaderUrl: root.glassShaderUrl
                             dark: root.panelDarkMode
                             intensity: root.glassIntensity
-                            tint: root.panelDarkMode ? Math.max(root.glassOpacity, 0.55 * Math.min(1, root.glassIntensity)) : root.glassOpacity
+                            tint: root.rtTint(root.panelDarkMode, root.panelDarkMode ? Math.max(root.glassOpacity, 0.55 * Math.min(1, root.glassIntensity)) : root.glassOpacity)
                             strength: 0.55 * root.glassLiquid
                             rim: root.glassRim
                             rimTint: 1
@@ -12862,7 +12888,7 @@ Scope {
                             intensity: root.glassIntensity
                             // the tiles follow the Liquid Glass slider noticeably towards Tinted (Standard unchanged: intensity 1 there);
                             // towards Clear the old tint is the contrast floor (like ScreenGlass): white labels stay as readable as before
-                            tint: (root.ccStyle === "macos" ? 0.30 : 1) * root.glassOpacity * Math.max(1, root.glassIntensity)
+                            tint: root.rtTint(root.ccDark, (root.ccStyle === "macos" ? 0.30 : 1) * root.glassOpacity * Math.max(1, root.glassIntensity))
                             strength: root.ccStyle === "macos" ? root.glassLiquid * 0.30 : root.glassLiquid
                             rim: root.ccStyle === "macos" ? root.glassRim * 0.10 : root.glassRim * 0.25
                             rimTint: 1
@@ -15033,7 +15059,7 @@ Scope {
                             dark: root.panelDarkMode
                             intensity: root.glassIntensity
                             veil: root.panelDarkMode ? 0.6 : 0
-                            tint: root.glassOpacity
+                            tint: root.rtTint(root.panelDarkMode, root.glassOpacity)
                             strength: root.glassLiquid * 0.6         // gentler refraction: a flatter, less 3D pane
                             rim: root.glassRim * 0.35                // softer rim
                             rimTint: 1

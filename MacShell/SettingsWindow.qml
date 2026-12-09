@@ -1478,7 +1478,7 @@ Window {
                 SRow {
                     t: pal
                     title: I18n.tr("Bar background")
-                    subtitle: I18n.tr("A separate layer (macbarbg) so Hyprland can blur it. Needs: layerrule = blur, macbarbg")
+                    subtitle: I18n.tr("A separate layer (macbarbg) so Hyprland can blur it. Needs: hl.layer_rule({ name = \"macbarbg\", match = { namespace = \"macbarbg\" }, blur = true, ignore_alpha = 0.05 })")
                     SSlider {
                         t: pal
                         from: 0; to: 0.6; stepSize: 0.01
@@ -2785,6 +2785,11 @@ Window {
                     t: pal; title: I18n.tr("Reduce motion")
                     subtitle: I18n.tr("Simplify Spotlight, Dock, and popover animations")
                     SSwitch { t: pal; checked: root.bar ? root.bar.reduceMotion : false; onToggled: v => { if (root.bar) root.bar.reduceMotion = v; } }
+                }
+                SRow {
+                    t: pal; title: I18n.tr("Reduce transparency")
+                    subtitle: I18n.tr("Solid menu bar, menus and Control Center instead of Liquid Glass. Saves GPU memory, animations stay")
+                    SSwitch { t: pal; checked: root.bar ? root.bar.reduceTransparency : false; onToggled: v => { if (root.bar) root.bar.reduceTransparency = v; } }
                 }
                 SRow {
                     t: pal; title: I18n.tr("Screen zoom")
