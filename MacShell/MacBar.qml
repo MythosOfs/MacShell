@@ -6711,17 +6711,17 @@ Scope {
                 }
                 // bounding box of all glass that is on screen right now (popovers, notification popups) + a refraction margin
                 readonly property rect glassRect: {
-                    var items = [menuPop, cc, cal, wifiPop, btPop, trayPop, overflowPop, notifPop, toastArea, volPop, kbPop, hubPop, sysPop], x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
+                    var items = [menuPop, ccL.item, cal, wifiPopL.item, btPopL.item, trayPop, overflowPop, notifPopL.item, toastArea, volPopL.item, kbPop, hubPopL.item, sysPop], x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
                     for (var i = 0; i < items.length; i++) {
                         var it = items[i];
-                        if (!it.visible && !(it === hubPop && ui.pop === "hub") && !(it === cc && ui.pop === "cc")) continue;
+                        if (!it || (!it.visible && !(it === hubPopL.item && ui.pop === "hub") && !(it === ccL.item && ui.pop === "cc"))) continue;
                         any = true;
                         x0 = Math.min(x0, it.x); y0 = Math.min(y0, it.y); x1 = Math.max(x1, it.x + it.width); y1 = Math.max(y1, it.y + it.height);
                     }
                     return any ? Qt.rect(x0 - 64, y0 - 64, x1 - x0 + 128, y1 - y0 + 128) : Qt.rect(0, 0, 0, 0);
                 }
                 readonly property bool isMenu: root.isMenuPopId(pop)
-                readonly property bool anyVisible: menuPop.visible || cc.visible || cal.visible || wifiPop.visible || btPop.visible || trayPop.visible || overflowPop.visible || notifPop.visible || toastArea.visible || volPop.visible || kbPop.visible || hubPop.visible || sysPop.visible
+                readonly property bool anyVisible: menuPop.visible || !!(ccL.item && ccL.item.visible) || cal.visible || !!(wifiPopL.item && wifiPopL.item.visible) || !!(btPopL.item && btPopL.item.visible) || trayPop.visible || overflowPop.visible || !!(notifPopL.item && notifPopL.item.visible) || toastArea.visible || !!(volPopL.item && volPopL.item.visible) || kbPop.visible || !!(hubPopL.item && hubPopL.item.visible) || sysPop.visible
                 onAnyVisibleChanged: root.popCount = Math.max(0, root.popCount + (anyVisible ? 1 : -1))
                 Component.onDestruction: if (anyVisible) root.popCount = Math.max(0, root.popCount - 1)
                 onPopChanged: {
@@ -6737,6 +6737,9 @@ Scope {
                     if (pop !== "cc") ccEdit = false;
                     if (pop !== "cc") ccPage = "";
                     ccKbId = "";
+                    // lazy popover trees (R3-K1): build on the first open on this screen, keep afterwards
+                    var lazyPop = { hub: hubPopL, vol: volPopL, notif: notifPopL, wifi: wifiPopL, bt: btPopL, cc: ccL }[pop];
+                    if (lazyPop) lazyPop.active = true;
                     root.notifOpen = (pop === "notif");
                     if (root.notifOpen) root.notifUnread = 0;
                     if (pop === "wifi") { root.wifiError = ""; root.scanWifi(); root.refreshConnections(); }
@@ -8342,1780 +8345,1787 @@ Scope {
                 // Built on the exact same architecture as MacShell's Control Center (`cc`):
                 // No opaque wrapper box — every tile, capsule, pill, and slider knob is its own independent piece of Liquid Glass (`CCTile` / `CCBtn` / `CCPill` / `CCSlider`)
                 // refracting the live windows + wallpaper directly beneath it, with staggered spring entrance, `MorphText`, and `ContourGlow`.
-                Item {
-                    id: hubPop
+                Loader {
+                    id: hubPopL
                     z: 10
-                    width: 336
-                    height: hubCol.height
-                    x: 10
-                    y: root.barH + 6
+                    // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
+                    // through hubPopL.item
+                    active: false
+                    sourceComponent: Item {
+                        id: hubPop
+                        z: 10
+                        width: 336
+                        height: hubCol.height
+                        x: 10
+                        y: root.barH + 6
 
-                    readonly property bool opening: ui.pop === "hub"
-                    property int openSeq: 0
-                    // critically damped spring: macOS popovers settle without overshoot (response 0.3 s open, 0.2 s close)
-                    Spring { id: hubPopOpenS; target: hubPop.opening ? 1 : 0; response: hubPop.opening ? 0.3 : 0.2; animated: !root.reduceMotion }
-                    readonly property real openT: hubPopOpenS.value
-                    opacity: Math.max(0, Math.min(1, openT * 2.2))
-                    visible: opacity > 0
-                    scale: root.barPopupScale * (0.94 + 0.06 * Math.min(1.0, openT))
-                    transformOrigin: Item.TopLeft
+                        readonly property bool opening: ui.pop === "hub" && hubPopL.status === Loader.Ready
+                        property int openSeq: 0
+                        // critically damped spring: macOS popovers settle without overshoot (response 0.3 s open, 0.2 s close)
+                        Spring { id: hubPopOpenS; target: hubPop.opening ? 1 : 0; response: hubPop.opening ? 0.3 : 0.2; animated: !root.reduceMotion }
+                        readonly property real openT: hubPopOpenS.value
+                        opacity: Math.max(0, Math.min(1, openT * 2.2))
+                        visible: opacity > 0
+                        scale: root.barPopupScale * (0.94 + 0.06 * Math.min(1.0, openT))
+                        transformOrigin: Item.TopLeft
 
-                    // Focus-pull morph blur: starts out of focus and sharpens to crisp text as it settles
-                    readonly property real blurAmt: Math.pow(Math.max(0, 1 - Math.min(1, openT)), 1.4)
-                    readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
-                    layer.enabled: morphing
-                    layer.smooth: true
-                    layer.effect: MultiEffect {
-                        blurEnabled: true
-                        blurMax: 40
-                        blur: hubPop.blurAmt * 0.85
-                        autoPaddingEnabled: true
-                    }
-                    onOpeningChanged: {
-                        if (opening) {
-                            openSeq++;
-                            hubPop.refreshGlass();
-                            if (barHover && screenSnap) screenSnap.grab();
-                            if (root.sampleWallpaperColor) root.sampleWallpaperColor();
+                        // Focus-pull morph blur: starts out of focus and sharpens to crisp text as it settles
+                        readonly property real blurAmt: Math.pow(Math.max(0, 1 - Math.min(1, openT)), 1.4)
+                        readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
+                        layer.enabled: morphing
+                        layer.smooth: true
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blurMax: 40
+                            blur: hubPop.blurAmt * 0.85
+                            autoPaddingEnabled: true
                         }
-                    }
-                    // keyboard brightness and AirDrop are only shown here / in Control Center: probe on first visibility
-                    onVisibleChanged: if (visible) { root.refreshKbBrightness(); root.refreshAirDrop(); }
-
-                    // Live 2-pass Gaussian backdrop capture scaled around TopLeft (identical optical glass pipeline to `cc`)
-                    property bool glassFlip: false
-                    readonly property real capLeft: Math.max(0, hubPop.x - 64)
-                    readonly property real capTop: Math.max(0, hubPop.y - 64)
-                    readonly property real capW: Math.min(ui.width - capLeft, hubPop.width + 128)
-                    readonly property real capH: Math.min((root.barH + root.popRoom) - capTop, Math.max(200, hubPop.height) + 128)
-                    readonly property rect capLocal: Qt.rect(capLeft, capTop, capW, capH)
-                    readonly property real capS: root.barPopupScale
-                    readonly property rect capScreen: Qt.rect(hubPop.x + (capLocal.x - hubPop.x) * capS,
-                                                              Math.max(0, hubPop.y + (capLocal.y - hubPop.y) * capS),
-                                                              capLocal.width * capS, capLocal.height * capS)
-                    // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
-                    // and costs a quarter of the GPU work and VRAM (same rule as the bar/dock backdrops and the widgets)
-                    readonly property real ds: hubg.blur * hubg.blurMul >= 8 ? 0.5 : 1.0
-                    Timer {
-                        id: hubGlassRefresh
-                        interval: 40
-                        property bool flip: false
-                        onTriggered: {
-                            if (!flip) { hubSrc.scheduleUpdate(); hubBlur.scheduleUpdate(); hubBlur2.scheduleUpdate(); }
-                            else if (!hubPop.glassFlip) { hubPop.glassFlip = true; hubGlassRefresh.restart(); }
-                            else {
-                                flip = false;
-                                hubPop.glassFlip = false;
-                                hubSrc.scheduleUpdate(); hubBlur.scheduleUpdate(); hubBlur2.scheduleUpdate();
+                        onOpeningChanged: {
+                            if (opening) {
+                                openSeq++;
+                                hubPop.refreshGlass();
+                                if (barHover && screenSnap) screenSnap.grab();
+                                if (root.sampleWallpaperColor) root.sampleWallpaperColor();
                             }
                         }
-                    }
-                    function refreshGlass() { hubPop.glassFlip = false; hubGlassRefresh.flip = true; hubGlassRefresh.restart(); }
-                    function softRefresh() { if (!hubGlassRefresh.flip) hubGlassRefresh.restart(); }
-                    Connections { target: root; function onBarHeightChanged() { hubPop.refreshGlass(); } function onBarPopupScaleChanged() { hubPop.refreshGlass(); } }
-                    onWidthChanged: softRefresh()
-                    onHeightChanged: softRefresh()
-                    onXChanged: softRefresh()
-                    onYChanged: softRefresh()
+                        // keyboard brightness and AirDrop are only shown here / in Control Center: probe on first visibility
+                        onVisibleChanged: if (visible) { root.refreshKbBrightness(); root.refreshAirDrop(); }
 
-                    ShaderEffectSource {
-                        id: hubSrc
-                        sourceItem: hubPop.glassFlip ? null : ui.glassSrc
-                        hideSource: true
-                        live: hubPop.visible
-                        visible: false
-                        sourceRect: hubPop.capScreen
-                        textureSize: Qt.size(Math.max(1, Math.round(sourceRect.width * hubPop.ds)), Math.max(1, Math.round(sourceRect.height * hubPop.ds)))
-                    }
-                    MultiEffect {
-                        id: hubBlurFx
-                        source: hubSrc
-                        width: hubSrc.sourceRect.width * hubPop.ds; height: hubSrc.sourceRect.height * hubPop.ds
-                        blurEnabled: true
-                        blurMax: 64
-                        blur: Math.min(1.0, (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0)
-                        autoPaddingEnabled: false
-                        visible: false
-                    }
-                    ShaderEffectSource {
-                        id: hubBlur
-                        sourceItem: hubBlurFx
-                        live: hubPop.visible
-                        visible: false
-                    }
-                    MultiEffect {
-                        id: hubBlur2Fx
-                        source: hubBlur
-                        width: hubSrc.sourceRect.width * hubPop.ds; height: hubSrc.sourceRect.height * hubPop.ds
-                        blurEnabled: (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0
-                        blurMax: 64
-                        blur: Math.max(0.0, Math.min(1.0, (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0 - 1.0))
-                        autoPaddingEnabled: false
-                        visible: false
-                    }
-                    ShaderEffectSource {
-                        id: hubBlur2
-                        sourceItem: (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0 ? hubBlur2Fx : null
-                        live: hubPop.visible && (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0
-                        visible: false
-                    }
-                    GlassCtx {
-                        id: hubg
-                        src: (blur * blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0 ? hubBlur2 : hubBlur
-                        srcRect: hubPop.capLocal
-                        frame: ui
-                        liquid: root.liquidActive
-                        shaderUrl: root.glassShaderUrl
-                        dark: root.panelDarkMode
-                        intensity: root.glassIntensity
-                        tint: root.panelDarkMode ? Math.max(root.glassOpacity, 0.55 * Math.min(1, root.glassIntensity)) : root.glassOpacity
-                        strength: 0.55 * root.glassLiquid
-                        rim: root.glassRim
-                        rimTint: 1
-                        ringW: 1.4
-                        menuDepth: true
-                        borderTint: root.menuBorderColor
-                        borderAmount: 1
-                        whiteEdge: false
-                        grain: root.glassGrain
-                        blur: root.glassBlur
-                        debug: root.glassDebug
-                        onFailed: root.glassState = "failed"
-                    }
+                        // Live 2-pass Gaussian backdrop capture scaled around TopLeft (identical optical glass pipeline to `cc`)
+                        property bool glassFlip: false
+                        readonly property real capLeft: Math.max(0, hubPop.x - 64)
+                        readonly property real capTop: Math.max(0, hubPop.y - 64)
+                        readonly property real capW: Math.min(ui.width - capLeft, hubPop.width + 128)
+                        readonly property real capH: Math.min((root.barH + root.popRoom) - capTop, Math.max(200, hubPop.height) + 128)
+                        readonly property rect capLocal: Qt.rect(capLeft, capTop, capW, capH)
+                        readonly property real capS: root.barPopupScale
+                        readonly property rect capScreen: Qt.rect(hubPop.x + (capLocal.x - hubPop.x) * capS,
+                                                                  Math.max(0, hubPop.y + (capLocal.y - hubPop.y) * capS),
+                                                                  capLocal.width * capS, capLocal.height * capS)
+                        // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
+                        // and costs a quarter of the GPU work and VRAM (same rule as the bar/dock backdrops and the widgets)
+                        readonly property real ds: hubg.blur * hubg.blurMul >= 8 ? 0.5 : 1.0
+                        Timer {
+                            id: hubGlassRefresh
+                            interval: 40
+                            property bool flip: false
+                            onTriggered: {
+                                if (!flip) { hubSrc.scheduleUpdate(); hubBlur.scheduleUpdate(); hubBlur2.scheduleUpdate(); }
+                                else if (!hubPop.glassFlip) { hubPop.glassFlip = true; hubGlassRefresh.restart(); }
+                                else {
+                                    flip = false;
+                                    hubPop.glassFlip = false;
+                                    hubSrc.scheduleUpdate(); hubBlur.scheduleUpdate(); hubBlur2.scheduleUpdate();
+                                }
+                            }
+                        }
+                        function refreshGlass() { hubPop.glassFlip = false; hubGlassRefresh.flip = true; hubGlassRefresh.restart(); }
+                        function softRefresh() { if (!hubGlassRefresh.flip) hubGlassRefresh.restart(); }
+                        Connections { target: root; function onBarHeightChanged() { hubPop.refreshGlass(); } function onBarPopupScaleChanged() { hubPop.refreshGlass(); } }
+                        onWidthChanged: softRefresh()
+                        onHeightChanged: softRefresh()
+                        onXChanged: softRefresh()
+                        onYChanged: softRefresh()
 
-                    // Swallow clicks inside the Bento grid gaps so clicking between two tiles doesn't dismiss the dashboard
-                    MouseArea { anchors.fill: parent }
+                        ShaderEffectSource {
+                            id: hubSrc
+                            sourceItem: hubPop.glassFlip ? null : ui.glassSrc
+                            hideSource: true
+                            live: hubPop.visible
+                            visible: false
+                            sourceRect: hubPop.capScreen
+                            textureSize: Qt.size(Math.max(1, Math.round(sourceRect.width * hubPop.ds)), Math.max(1, Math.round(sourceRect.height * hubPop.ds)))
+                        }
+                        MultiEffect {
+                            id: hubBlurFx
+                            source: hubSrc
+                            width: hubSrc.sourceRect.width * hubPop.ds; height: hubSrc.sourceRect.height * hubPop.ds
+                            blurEnabled: true
+                            blurMax: 64
+                            blur: Math.min(1.0, (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0)
+                            autoPaddingEnabled: false
+                            visible: false
+                        }
+                        ShaderEffectSource {
+                            id: hubBlur
+                            sourceItem: hubBlurFx
+                            live: hubPop.visible
+                            visible: false
+                        }
+                        MultiEffect {
+                            id: hubBlur2Fx
+                            source: hubBlur
+                            width: hubSrc.sourceRect.width * hubPop.ds; height: hubSrc.sourceRect.height * hubPop.ds
+                            blurEnabled: (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0
+                            blurMax: 64
+                            blur: Math.max(0.0, Math.min(1.0, (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0 - 1.0))
+                            autoPaddingEnabled: false
+                            visible: false
+                        }
+                        ShaderEffectSource {
+                            id: hubBlur2
+                            sourceItem: (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0 ? hubBlur2Fx : null
+                            live: hubPop.visible && (hubg.blur * hubg.blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0
+                            visible: false
+                        }
+                        GlassCtx {
+                            id: hubg
+                            src: (blur * blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0 ? hubBlur2 : hubBlur
+                            srcRect: hubPop.capLocal
+                            frame: ui
+                            liquid: root.liquidActive
+                            shaderUrl: root.glassShaderUrl
+                            dark: root.panelDarkMode
+                            intensity: root.glassIntensity
+                            tint: root.panelDarkMode ? Math.max(root.glassOpacity, 0.55 * Math.min(1, root.glassIntensity)) : root.glassOpacity
+                            strength: 0.55 * root.glassLiquid
+                            rim: root.glassRim
+                            rimTint: 1
+                            ringW: 1.4
+                            menuDepth: true
+                            borderTint: root.menuBorderColor
+                            borderAmount: 1
+                            whiteEdge: false
+                            grain: root.glassGrain
+                            blur: root.glassBlur
+                            debug: root.glassDebug
+                            onFailed: root.glassState = "failed"
+                        }
 
-                    Column {
-                        id: hubCol
-                        width: parent.width
-                        spacing: 8
-                        readonly property real halfW: (width - 8) / 2
+                        // Swallow clicks inside the Bento grid gaps so clicking between two tiles doesn't dismiss the dashboard
+                        MouseArea { anchors.fill: parent }
 
-                        // ════════════════════════════════════════════════════════════════
-                        // BENTO ROW 0: DISCORD VOICE CAPSULE PAIR (MIC MUTE + DEAFEN/FOCUS)
-                        // ════════════════════════════════════════════════════════════════
-                        Row {
+                        Column {
+                            id: hubCol
                             width: parent.width
                             spacing: 8
+                            readonly property real halfW: (width - 8) / 2
 
-                            // Left Capsule: Discord Mic Mute (exact Control Center 2-cell tile geometry)
-                            HubBento {
-                                seq: hubPop.openSeq; row: 0; col: 0; cornerR: 33
-                                width: hubCol.halfW; height: 66
+                            // ════════════════════════════════════════════════════════════════
+                            // BENTO ROW 0: DISCORD VOICE CAPSULE PAIR (MIC MUTE + DEAFEN/FOCUS)
+                            // ════════════════════════════════════════════════════════════════
+                            Row {
+                                width: parent.width
+                                spacing: 8
 
-                                CCTile {
-                                    id: dcMicTile
-                                    anchors.fill: parent
-                                    t: ccPal; gx: hubg; radius: 33
-                                    clickable: true
-                                    on: root.discordState.muted
-                                    onTint: "#FF453A"
-                                    onClicked: root.discordAction("toggle-mute")
+                                // Left Capsule: Discord Mic Mute (exact Control Center 2-cell tile geometry)
+                                HubBento {
+                                    seq: hubPop.openSeq; row: 0; col: 0; cornerR: 33
+                                    width: hubCol.halfW; height: 66
 
-                                    CCBtn {
-                                        plain: true
-                                        t: ccPal; gx: hubg
-                                        x: 12; anchors.verticalCenter: parent.verticalCenter
-                                        kind: "mic"
-                                        flag: root.discordState.muted
+                                    CCTile {
+                                        id: dcMicTile
+                                        anchors.fill: parent
+                                        t: ccPal; gx: hubg; radius: 33
+                                        clickable: true
                                         on: root.discordState.muted
                                         onTint: "#FF453A"
+                                        onClicked: root.discordAction("toggle-mute")
+
+                                        CCBtn {
+                                            plain: true
+                                            t: ccPal; gx: hubg
+                                            x: 12; anchors.verticalCenter: parent.verticalCenter
+                                            kind: "mic"
+                                            flag: root.discordState.muted
+                                            on: root.discordState.muted
+                                            onTint: "#FF453A"
+                                        }
+                                        Column {
+                                            x: 60; anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width - 72
+                                            spacing: 1
+                                            Row {
+                                                spacing: 5
+                                                Text {
+                                                    text: "Discord Mic"
+                                                    color: dcMicTile.fg
+                                                    font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
+                                                    font.pixelSize: 13; font.weight: Font.DemiBold
+                                                }
+                                                Rectangle {
+                                                    visible: root.discordState.inCall
+                                                    width: 6; height: 6; radius: 3
+                                                    color: root.discordState.muted ? "#FF453A" : "#30D158"
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                }
+                                            }
+                                            MorphText {
+                                                animateWidth: false; duration: 320
+                                                width: parent.width; elide: Text.ElideRight
+                                                text: root.discordState.muted ? "Muted" : (root.discordState.inCall ? "Voice Live" : (root.discordState.running ? "Standby" : "Offline"))
+                                                color: dcMicTile.fg2
+                                                font.family: root.fontForWeight(Font.Normal, ccPal.fam); font.pixelSize: 12
+                                            }
+                                        }
                                     }
-                                    Column {
-                                        x: 60; anchors.verticalCenter: parent.verticalCenter
-                                        width: parent.width - 72
-                                        spacing: 1
-                                        Row {
-                                            spacing: 5
+                                }
+
+                                // Right Capsule: Deafen + Right-Edge Focus/Launch Arrow (exact `cWifi` / `cBt` pattern)
+                                HubBento {
+                                    seq: hubPop.openSeq; row: 0; col: 1; cornerR: 33
+                                    width: hubCol.halfW; height: 66
+
+                                    CCTile {
+                                        id: dcDeafTile
+                                        anchors.fill: parent
+                                        t: ccPal; gx: hubg; radius: 33
+                                        clickable: true
+                                        on: root.discordState.deafened
+                                        onTint: "#FF453A"
+                                        onClicked: root.discordAction("toggle-deaf")
+
+                                        CCBtn {
+                                            plain: true
+                                            t: ccPal; gx: hubg
+                                            x: 12; anchors.verticalCenter: parent.verticalCenter
+                                            kind: "speaker"
+                                            level: root.discordState.deafened ? 0 : 3
+                                            on: root.discordState.deafened
+                                            onTint: "#FF453A"
+                                        }
+                                        Column {
+                                            x: 60; anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width - 88
+                                            spacing: 1
                                             Text {
-                                                text: "Discord Mic"
-                                                color: dcMicTile.fg
+                                                width: parent.width; elide: Text.ElideRight
+                                                text: "Call Audio"
+                                                color: dcDeafTile.fg
                                                 font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
                                                 font.pixelSize: 13; font.weight: Font.DemiBold
                                             }
-                                            Rectangle {
-                                                visible: root.discordState.inCall
-                                                width: 6; height: 6; radius: 3
-                                                color: root.discordState.muted ? "#FF453A" : "#30D158"
-                                                anchors.verticalCenter: parent.verticalCenter
+                                            MorphText {
+                                                animateWidth: false; duration: 320
+                                                width: parent.width; elide: Text.ElideRight
+                                                text: root.discordState.deafened ? "Deafened" : (root.discordState.running ? "Active" : "Launch")
+                                                color: dcDeafTile.fg2
+                                                font.family: root.fontForWeight(Font.Normal, ccPal.fam); font.pixelSize: 12
                                             }
                                         }
-                                        MorphText {
-                                            animateWidth: false; duration: 320
-                                            width: parent.width; elide: Text.ElideRight
-                                            text: root.discordState.muted ? "Muted" : (root.discordState.inCall ? "Voice Live" : (root.discordState.running ? "Standby" : "Offline"))
-                                            color: dcMicTile.fg2
-                                            font.family: root.fontForWeight(Font.Normal, ccPal.fam); font.pixelSize: 12
+                                        // Right-edge chevron opens/focuses Vesktop (just like Wi-Fi/BT arrow zone in Control Center)
+                                        Glyph {
+                                            anchors.right: parent.right; anchors.rightMargin: 13
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 11; height: 11
+                                            kind: "chevR"
+                                            color: dcFocusMa.containsMouse ? ccPal.fg : ccPal.fg2
+                                        }
+                                        MouseArea {
+                                            id: dcFocusMa
+                                            x: parent.width - 36; width: 36; height: parent.height
+                                            hoverEnabled: true
+                                            onClicked: root.discordAction("focus")
                                         }
                                     }
                                 }
                             }
 
-                            // Right Capsule: Deafen + Right-Edge Focus/Launch Arrow (exact `cWifi` / `cBt` pattern)
+                            // ════════════════════════════════════════════════════════════════
+                            // BENTO ROW 1: GALAXY BUDS 4 WATERY ORBITAL & LIQUID GLASS HERO STAGE
+                            // ════════════════════════════════════════════════════════════════
                             HubBento {
-                                seq: hubPop.openSeq; row: 0; col: 1; cornerR: 33
-                                width: hubCol.halfW; height: 66
+                                id: budsHeroSlot
+                                seq: hubPop.openSeq; row: 1; col: 0; cornerR: 30
+                                width: parent.width; height: 248
+
+                                readonly property string ncMode: root.earbudsState.noiseControl || "anc"
+                                property color modeColor: ncMode === "anc" ? "#38BDF8" : (ncMode === "ambient" ? "#34D399" : (ncMode === "adaptive" ? "#A78BFA" : "#94A3B8"))
+                                property color modeColor2: ncMode === "anc" ? "#6366F1" : (ncMode === "ambient" ? "#2DD4BF" : (ncMode === "adaptive" ? "#F472B6" : "#64748B"))
+                                Behavior on modeColor { ColorAnimation { duration: 420; easing.type: Easing.OutCubic } }
+                                Behavior on modeColor2 { ColorAnimation { duration: 420; easing.type: Easing.OutCubic } }
+                                readonly property string shortDeviceName: (root.earbudsState.name || "Wireless Buds")
+                                                                          .replace(/^(Samsung|Apple|Sony|Bose)\s+/i, "")
+                                                                          .replace(/^Galaxy\s+/i, "")
+                                readonly property string shortModeLabel: ncMode === "anc" ? "ANC"
+                                                                       : (ncMode === "ambient" ? "Ambient"
+                                                                       : (ncMode === "adaptive" ? "Adaptive" : "Standby"))
+                                onNcModeChanged: modeOrbPopAnim.restart()
+
+                                // visionOS 3D cursor-reactive spatial parallax across Z-depth strata
+                                HoverHandler { id: stageParallaxHov }
+                                property real tiltX: stageParallaxHov.hovered && width > 0
+                                                     ? Math.max(-1, Math.min(1, (stageParallaxHov.point.position.x - width / 2) / (width * 0.5))) : 0
+                                property real tiltY: stageParallaxHov.hovered && height > 0
+                                                     ? Math.max(-1, Math.min(1, (stageParallaxHov.point.position.y - height / 2) / (height * 0.5))) : 0
+                                Behavior on tiltX { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+                                Behavior on tiltY { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
 
                                 CCTile {
-                                    id: dcDeafTile
                                     anchors.fill: parent
-                                    t: ccPal; gx: hubg; radius: 33
-                                    clickable: true
-                                    on: root.discordState.deafened
-                                    onTint: "#FF453A"
-                                    onClicked: root.discordAction("toggle-deaf")
+                                    t: ccPal; gx: hubg; radius: 30
 
-                                    CCBtn {
-                                        plain: true
-                                        t: ccPal; gx: hubg
-                                        x: 12; anchors.verticalCenter: parent.verticalCenter
-                                        kind: "speaker"
-                                        level: root.discordState.deafened ? 0 : 3
-                                        on: root.discordState.deafened
-                                        onTint: "#FF453A"
-                                    }
-                                    Column {
-                                        x: 60; anchors.verticalCenter: parent.verticalCenter
-                                        width: parent.width - 88
-                                        spacing: 1
-                                        Text {
-                                            width: parent.width; elide: Text.ElideRight
-                                            text: "Call Audio"
-                                            color: dcDeafTile.fg
-                                            font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
-                                            font.pixelSize: 13; font.weight: Font.DemiBold
-                                        }
-                                        MorphText {
-                                            animateWidth: false; duration: 320
-                                            width: parent.width; elide: Text.ElideRight
-                                            text: root.discordState.deafened ? "Deafened" : (root.discordState.running ? "Active" : "Launch")
-                                            color: dcDeafTile.fg2
-                                            font.family: root.fontForWeight(Font.Normal, ccPal.fam); font.pixelSize: 12
-                                        }
-                                    }
-                                    // Right-edge chevron opens/focuses Vesktop (just like Wi-Fi/BT arrow zone in Control Center)
-                                    Glyph {
-                                        anchors.right: parent.right; anchors.rightMargin: 13
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: 11; height: 11
-                                        kind: "chevR"
-                                        color: dcFocusMa.containsMouse ? ccPal.fg : ccPal.fg2
-                                    }
-                                    MouseArea {
-                                        id: dcFocusMa
-                                        x: parent.width - 36; width: 36; height: parent.height
-                                        hoverEnabled: true
-                                        onClicked: root.discordAction("focus")
-                                    }
-                                }
-                            }
-                        }
-
-                        // ════════════════════════════════════════════════════════════════
-                        // BENTO ROW 1: GALAXY BUDS 4 WATERY ORBITAL & LIQUID GLASS HERO STAGE
-                        // ════════════════════════════════════════════════════════════════
-                        HubBento {
-                            id: budsHeroSlot
-                            seq: hubPop.openSeq; row: 1; col: 0; cornerR: 30
-                            width: parent.width; height: 248
-
-                            readonly property string ncMode: root.earbudsState.noiseControl || "anc"
-                            property color modeColor: ncMode === "anc" ? "#38BDF8" : (ncMode === "ambient" ? "#34D399" : (ncMode === "adaptive" ? "#A78BFA" : "#94A3B8"))
-                            property color modeColor2: ncMode === "anc" ? "#6366F1" : (ncMode === "ambient" ? "#2DD4BF" : (ncMode === "adaptive" ? "#F472B6" : "#64748B"))
-                            Behavior on modeColor { ColorAnimation { duration: 420; easing.type: Easing.OutCubic } }
-                            Behavior on modeColor2 { ColorAnimation { duration: 420; easing.type: Easing.OutCubic } }
-                            readonly property string shortDeviceName: (root.earbudsState.name || "Wireless Buds")
-                                                                      .replace(/^(Samsung|Apple|Sony|Bose)\s+/i, "")
-                                                                      .replace(/^Galaxy\s+/i, "")
-                            readonly property string shortModeLabel: ncMode === "anc" ? "ANC"
-                                                                   : (ncMode === "ambient" ? "Ambient"
-                                                                   : (ncMode === "adaptive" ? "Adaptive" : "Standby"))
-                            onNcModeChanged: modeOrbPopAnim.restart()
-
-                            // visionOS 3D cursor-reactive spatial parallax across Z-depth strata
-                            HoverHandler { id: stageParallaxHov }
-                            property real tiltX: stageParallaxHov.hovered && width > 0
-                                                 ? Math.max(-1, Math.min(1, (stageParallaxHov.point.position.x - width / 2) / (width * 0.5))) : 0
-                            property real tiltY: stageParallaxHov.hovered && height > 0
-                                                 ? Math.max(-1, Math.min(1, (stageParallaxHov.point.position.y - height / 2) / (height * 0.5))) : 0
-                            Behavior on tiltX { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
-                            Behavior on tiltY { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
-
-                            CCTile {
-                                anchors.fill: parent
-                                t: ccPal; gx: hubg; radius: 30
-
-                                // ── Top Header: 40×40 Liquid Glass Aurora & Dynamic-Island Waveform Orb + MorphText + CCPill ──
-                                Item {
-                                    z: 4
-                                    x: 12; y: 12
-                                    width: parent.width - 24; height: 40
-
-                                    // Interactive Spherical Liquid Glass Acoustic Waveform Medallion (aligned at x:12 like every CCBtn)
+                                    // ── Top Header: 40×40 Liquid Glass Aurora & Dynamic-Island Waveform Orb + MorphText + CCPill ──
                                     Item {
-                                        id: modeOrbBtn
-                                        width: 40; height: 40
-                                        anchors.verticalCenter: parent.verticalCenter
+                                        z: 4
+                                        x: 12; y: 12
+                                        width: parent.width - 24; height: 40
 
-                                        property real pop: 0
-                                        SequentialAnimation {
-                                            id: modeOrbPopAnim
-                                            NumberAnimation { target: modeOrbBtn; property: "pop"; to: 1; duration: 115; easing.type: Easing.OutCubic }
-                                            NumberAnimation { target: modeOrbBtn; property: "pop"; to: 0; duration: 420; easing.type: Easing.OutBack; easing.overshoot: 2.6 }
+                                        // Interactive Spherical Liquid Glass Acoustic Waveform Medallion (aligned at x:12 like every CCBtn)
+                                        Item {
+                                            id: modeOrbBtn
+                                            width: 40; height: 40
+                                            anchors.verticalCenter: parent.verticalCenter
+
+                                            property real pop: 0
+                                            SequentialAnimation {
+                                                id: modeOrbPopAnim
+                                                NumberAnimation { target: modeOrbBtn; property: "pop"; to: 1; duration: 115; easing.type: Easing.OutCubic }
+                                                NumberAnimation { target: modeOrbBtn; property: "pop"; to: 0; duration: 420; easing.type: Easing.OutBack; easing.overshoot: 2.6 }
+                                            }
+
+                                            property real hoverScale: modeOrbMa.pressed ? 0.89 : (modeOrbMa.containsMouse ? 1.08 : 1.0)
+                                            Behavior on hoverScale { NumberAnimation { duration: 240; easing.type: Easing.OutBack; easing.overshoot: 2.5 } }
+                                            scale: (1 - 0.16 * pop) * hoverScale
+
+                                            // 1. Spherical Optical Liquid Glass Lens
+                                            GGlass {
+                                                anchors.fill: parent
+                                                gx: hubg
+                                                cornerR: 20
+                                                thickness: 18
+                                                strengthMul: 1.30
+                                                tintMul: 0.78
+                                                flatInner: 0
+                                                shadowAmt: 0.45
+                                            }
+
+                                            // 2. Swirling Dual-Tone Siri/Tahoe Liquid Aurora & Live Dynamic-Island Acoustic Waveform
+                                            Canvas {
+                                                id: modeOrbCanvas
+                                                anchors.fill: parent
+                                                antialiasing: true
+                                                property real orbPhase: budsStage.wavePhase
+                                                property color c1: budsHeroSlot.modeColor
+                                                property color c2: budsHeroSlot.modeColor2
+                                                property string mName: budsHeroSlot.ncMode
+                                                onOrbPhaseChanged: requestPaint()
+                                                onC1Changed: requestPaint()
+                                                onC2Changed: requestPaint()
+                                                onMNameChanged: requestPaint()
+                                                onPaint: {
+                                                    var ctx = getContext("2d");
+                                                    ctx.reset();
+                                                    var cx = width / 2, cy = height / 2, rad = 18.6;
+                                                    var ph = orbPhase;
+
+                                                    ctx.save();
+                                                    ctx.beginPath();
+                                                    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+                                                    ctx.clip();
+
+                                                    // Subtle deep optical core for high-contrast waveform clarity
+                                                    ctx.fillStyle = Qt.rgba(c1.r * 0.25, c1.g * 0.25, c1.b * 0.30, ccPal.dark ? 0.22 : 0.14);
+                                                    ctx.fillRect(0, 0, width, height);
+
+                                                    // Primary orbiting liquid aurora lobe
+                                                    var l1x = cx + Math.cos(ph * 1.35) * 6.0;
+                                                    var l1y = cy + Math.sin(ph * 1.35) * 6.0;
+                                                    var g1 = ctx.createRadialGradient(l1x, l1y, 1.0, l1x, l1y, 16.5);
+                                                    g1.addColorStop(0.0, Qt.rgba(c1.r, c1.g, c1.b, 0.55));
+                                                    g1.addColorStop(0.65, Qt.rgba(c1.r, c1.g, c1.b, 0.16));
+                                                    g1.addColorStop(1.0, Qt.rgba(c1.r, c1.g, c1.b, 0.0));
+                                                    ctx.fillStyle = g1;
+                                                    ctx.fillRect(0, 0, width, height);
+
+                                                    // Counter-orbiting complementary liquid aurora lobe
+                                                    var l2x = cx + Math.cos(-ph * 1.1 + 2.2) * 6.2;
+                                                    var l2y = cy + Math.sin(-ph * 1.1 + 2.2) * 6.2;
+                                                    var g2 = ctx.createRadialGradient(l2x, l2y, 1.0, l2x, l2y, 15.5);
+                                                    g2.addColorStop(0.0, Qt.rgba(c2.r, c2.g, c2.b, 0.48));
+                                                    g2.addColorStop(0.65, Qt.rgba(c2.r, c2.g, c2.b, 0.12));
+                                                    g2.addColorStop(1.0, Qt.rgba(c2.r, c2.g, c2.b, 0.0));
+                                                    ctx.fillStyle = g2;
+                                                    ctx.fillRect(0, 0, width, height);
+
+                                                    // Tri-color cyan iridescence lobe in Adaptive Audio mode
+                                                    if (mName === "adaptive") {
+                                                        var l3x = cx + Math.cos(ph * 0.95 + 4.1) * 5.8;
+                                                        var l3y = cy + Math.sin(ph * 0.95 + 4.1) * 5.8;
+                                                        var g3 = ctx.createRadialGradient(l3x, l3y, 0.5, l3x, l3y, 13.5);
+                                                        g3.addColorStop(0.0, Qt.rgba(0.22, 0.74, 0.97, 0.38));
+                                                        g3.addColorStop(1.0, Qt.rgba(0.22, 0.74, 0.97, 0.0));
+                                                        ctx.fillStyle = g3;
+                                                        ctx.fillRect(0, 0, width, height);
+                                                    }
+
+                                                    // Top-left spherical droplet caustic sheen
+                                                    var sheen = ctx.createRadialGradient(cx - 5.5, cy - 7.5, 0.5, cx - 4.0, cy - 5.5, 13.0);
+                                                    sheen.addColorStop(0.0, Qt.rgba(1, 1, 1, 0.34));
+                                                    sheen.addColorStop(1.0, Qt.rgba(1, 1, 1, 0.0));
+                                                    ctx.fillStyle = sheen;
+                                                    ctx.fillRect(0, 0, width, height);
+
+                                                    // Mode-specific Dynamic-Island Fluid Acoustic Waveform Glyph
+                                                    ctx.lineCap = "round";
+                                                    if (mName === "anc") {
+                                                        // Inward acoustic shield arcs + focused phase-canceled core bars
+                                                        var shR = 11.4 - 0.7 * (0.5 + 0.5 * Math.sin(ph * 2.1));
+                                                        ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.62);
+                                                        ctx.lineWidth = 1.5;
+                                                        ctx.beginPath();
+                                                        ctx.arc(cx, cy, shR, Math.PI - 0.52, Math.PI + 0.52);
+                                                        ctx.stroke();
+                                                        ctx.beginPath();
+                                                        ctx.arc(cx, cy, shR, -0.52, 0.52);
+                                                        ctx.stroke();
+
+                                                        ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.96);
+                                                        ctx.lineWidth = 2.1;
+                                                        for (var a = -1; a <= 1; a++) {
+                                                            var ah = a === 0 ? (9.4 + 2.2 * Math.sin(ph * 2.1))
+                                                                             : (4.0 + 1.0 * Math.cos(ph * 2.1));
+                                                            var ax = cx + a * 4.1;
+                                                            ctx.beginPath();
+                                                            ctx.moveTo(ax, cy - ah / 2);
+                                                            ctx.lineTo(ax, cy + ah / 2);
+                                                            ctx.stroke();
+                                                        }
+                                                    } else {
+                                                        var isOff = (mName === "off");
+                                                        ctx.strokeStyle = Qt.rgba(1, 1, 1, isOff ? 0.76 : 0.96);
+                                                        ctx.lineWidth = 2.05;
+                                                        for (var i = -2; i <= 2; i++) {
+                                                            var bx = cx + i * 3.55;
+                                                            var env = 1.0 - Math.abs(i) * 0.13;
+                                                            var bh = 3.0;
+                                                            if (mName === "adaptive") {
+                                                                // Silky traveling sinusoidal Dynamic-Island waveform
+                                                                bh = (4.2 + 9.4 * (0.5 + 0.5 * Math.sin(ph * 2.65 - i * 0.85))) * env;
+                                                            } else if (mName === "ambient") {
+                                                                // Open outward-radiating acoustic transparency wave
+                                                                bh = 4.0 + 8.4 * (0.5 + 0.5 * Math.cos(ph * 2.35 - Math.abs(i) * 0.95));
+                                                            } else {
+                                                                // Calm minimal resting horizon capsules
+                                                                bh = 2.6 + (2 - Math.abs(i)) * 1.05 + 0.45 * Math.sin(ph * 1.2 + i);
+                                                            }
+                                                            ctx.beginPath();
+                                                            ctx.moveTo(bx, cy - bh / 2);
+                                                            ctx.lineTo(bx, cy + bh / 2);
+                                                            ctx.stroke();
+                                                        }
+                                                    }
+
+                                                    ctx.restore();
+                                                }
+                                            }
+
+                                            // 3. Specular Glass Rim
+                                            CornerBorder {
+                                                z: 2
+                                                anchors.fill: parent
+                                                cornerR: 20
+                                                dark: hubg.dark
+                                                tint: modeOrbMa.containsMouse ? budsHeroSlot.modeColor : root.menuBorderColor
+                                                amount: 1
+                                                lineW: 1.0
+                                            }
+
+                                            // 4. Connected Bluetooth Status Micro-Jewel (visible when paired earbuds link is active)
+                                            Rectangle {
+                                                z: 3
+                                                visible: root.earbudsState.connected
+                                                x: 29; y: 29
+                                                width: 9; height: 9; radius: 4.5
+                                                color: "#30D158"
+                                                border.width: 1.5
+                                                border.color: ccPal.dark ? "#181B22" : "#F5F7FA"
+                                            }
+
+                                            MouseArea {
+                                                id: modeOrbMa
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    var order = ["off", "ambient", "adaptive", "anc"];
+                                                    var nextIdx = (order.indexOf(budsHeroSlot.ncMode) + 1) % order.length;
+                                                    budsStage.triggerSplash();
+                                                    root.earbudsAction("set-mode", order[nextIdx]);
+                                                }
+                                            }
                                         }
 
-                                        property real hoverScale: modeOrbMa.pressed ? 0.89 : (modeOrbMa.containsMouse ? 1.08 : 1.0)
-                                        Behavior on hoverScale { NumberAnimation { duration: 240; easing.type: Easing.OutBack; easing.overshoot: 2.5 } }
-                                        scale: (1 - 0.16 * pop) * hoverScale
-
-                                        // 1. Spherical Optical Liquid Glass Lens
-                                        GGlass {
-                                            anchors.fill: parent
-                                            gx: hubg
-                                            cornerR: 20
-                                            thickness: 18
-                                            strengthMul: 1.30
-                                            tintMul: 0.78
-                                            flatInner: 0
-                                            shadowAmt: 0.45
+                                        Column {
+                                            x: 48; anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width - 126
+                                            spacing: 1
+                                            MorphText {
+                                                animateWidth: false; duration: 320
+                                                width: parent.width; elide: Text.ElideRight
+                                                text: budsHeroSlot.shortDeviceName
+                                                color: ccPal.fg
+                                                font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
+                                                font.pixelSize: 13; font.weight: Font.DemiBold
+                                                font.letterSpacing: -0.15
+                                            }
+                                            MorphText {
+                                                animateWidth: false; duration: 320
+                                                width: parent.width; elide: Text.ElideRight
+                                                text: root.earbudsState.connected
+                                                      ? ((root.earbudsState.codec || "Live") + " · " + budsHeroSlot.shortModeLabel)
+                                                      : budsHeroSlot.shortModeLabel
+                                                color: root.earbudsState.connected ? "#30D158" : ccPal.fg2
+                                                opacity: root.earbudsState.connected ? 0.95 : 0.72
+                                                font.family: root.fontForWeight(Font.Normal, ccPal.fam); font.pixelSize: 11
+                                            }
                                         }
 
-                                        // 2. Swirling Dual-Tone Siri/Tahoe Liquid Aurora & Live Dynamic-Island Acoustic Waveform
+                                        CCPill {
+                                            t: ccPal; gx: hubg
+                                            anchors.right: parent.right
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            strong: false
+                                            text: root.earbudsState.connected ? "Disconnect" : (root.earbudsState.mac ? "Connect" : "Pair")
+                                            onClicked: {
+                                                budsStage.triggerSplash();
+                                                if (root.earbudsState.mac) root.earbudsAction("connect", root.earbudsState.mac);
+                                                else ui.openPop("bt", 0);
+                                            }
+                                        }
+                                    }
+
+                                    // ── Centerpiece Stage: 3-Strata visionOS Depth Chamber, Silk Acoustic Flow & 3D Occluded Orbit ──
+                                    Item {
+                                        id: budsStage
+                                        x: 4; y: 54
+                                        width: parent.width - 8; height: 142
+
+                                        property real orbitT: 1
+                                        property real splashT: 1
+                                        property real wavePhase: 0
+
+                                        function triggerSplash() { splashAnim.restart(); }
+                                        function triggerOrbit() { orbitAnim.restart(); splashAnim.restart(); }
+
+                                        Connections {
+                                            target: hubPop
+                                            function onOpenSeqChanged() {
+                                                if (hubPop.openSeq > 0) budsStage.triggerOrbit();
+                                            }
+                                        }
+
+                                        NumberAnimation {
+                                            id: orbitAnim
+                                            target: budsStage; property: "orbitT"
+                                            from: 0; to: 1; duration: 780
+                                            easing.type: Easing.OutBack; easing.overshoot: 1.24
+                                        }
+                                        NumberAnimation {
+                                            id: splashAnim
+                                            target: budsStage; property: "splashT"
+                                            from: 0; to: 1; duration: 880
+                                            easing.type: Easing.OutCubic
+                                        }
+                                        NumberAnimation on wavePhase {
+                                            running: hubPop.visible
+                                            from: 0; to: Math.PI * 200
+                                            duration: 240000
+                                            loops: Animation.Infinite
+                                        }
+
+                                        onWavePhaseChanged: { waterCanvas.requestPaint(); frontOrbitCanvas.requestPaint(); }
+                                        onSplashTChanged: { waterCanvas.requestPaint(); frontOrbitCanvas.requestPaint(); }
+
+                                        // Z-Strata 0 & 1 (Back Pass): Recessed Acoustic Depth Well, Silk Energy Tethers & Far-Side 3D Orbit
                                         Canvas {
-                                            id: modeOrbCanvas
+                                            id: waterCanvas
+                                            z: 1
                                             anchors.fill: parent
                                             antialiasing: true
-                                            property real orbPhase: budsStage.wavePhase
-                                            property color c1: budsHeroSlot.modeColor
-                                            property color c2: budsHeroSlot.modeColor2
-                                            property string mName: budsHeroSlot.ncMode
-                                            onOrbPhaseChanged: requestPaint()
-                                            onC1Changed: requestPaint()
-                                            onC2Changed: requestPaint()
-                                            onMNameChanged: requestPaint()
+                                            property color mCol: budsHeroSlot.modeColor
+                                            property color mCol2: budsHeroSlot.modeColor2
+                                            property bool sp360: root.earbudsState.spatial360
+                                            property real pTiltX: budsHeroSlot.tiltX
+                                            property real pTiltY: budsHeroSlot.tiltY
+                                            onMColChanged: requestPaint()
+                                            onMCol2Changed: requestPaint()
+                                            onSp360Changed: requestPaint()
+                                            onPTiltXChanged: requestPaint()
+                                            onPTiltYChanged: requestPaint()
                                             onPaint: {
                                                 var ctx = getContext("2d");
                                                 ctx.reset();
-                                                var cx = width / 2, cy = height / 2, rad = 18.6;
-                                                var ph = orbPhase;
+                                                var cx = width / 2 - pTiltX * 3.4;
+                                                var cy = 62 - pTiltY * 2.2;
+                                                var ph = budsStage.wavePhase;
+                                                var col = mCol;
+                                                var col2 = mCol2;
+                                                var dir = budsHeroSlot.ncMode === "anc" ? -1.0 : 1.0;
 
-                                                ctx.save();
-                                                ctx.beginPath();
-                                                ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-                                                ctx.clip();
+                                                // 0. Subtle specular top & bottom chamber horizon hairlines (100% pure glass transparency preserved)
+                                                var hLine = ctx.createLinearGradient(16, 0, width - 16, 0);
+                                                hLine.addColorStop(0.0, Qt.rgba(1, 1, 1, 0.0));
+                                                hLine.addColorStop(0.5, Qt.rgba(1, 1, 1, ccPal.dark ? 0.07 : 0.14));
+                                                hLine.addColorStop(1.0, Qt.rgba(1, 1, 1, 0.0));
+                                                ctx.fillStyle = hLine;
+                                                ctx.fillRect(16, 1, width - 32, 0.75);
+                                                ctx.fillRect(16, height - 2, width - 32, 0.75);
 
-                                                // Subtle deep optical core for high-contrast waveform clarity
-                                                ctx.fillStyle = Qt.rgba(c1.r * 0.25, c1.g * 0.25, c1.b * 0.30, ccPal.dark ? 0.22 : 0.14);
+                                                // 1. Whisper-soft flowing liquid caustic mist (pure glass clarity preserved, zero chunky disc)
+                                                var grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 115);
+                                                grad.addColorStop(0.0, Qt.rgba(col.r, col.g, col.b, 0.08));
+                                                grad.addColorStop(0.40, Qt.rgba(col2.r, col2.g, col2.b, 0.035));
+                                                grad.addColorStop(0.75, Qt.rgba(col.r, col.g, col.b, 0.010));
+                                                grad.addColorStop(1.0, Qt.rgba(col.r, col.g, col.b, 0.0));
+                                                ctx.fillStyle = grad;
                                                 ctx.fillRect(0, 0, width, height);
 
-                                                // Primary orbiting liquid aurora lobe
-                                                var l1x = cx + Math.cos(ph * 1.35) * 6.0;
-                                                var l1y = cy + Math.sin(ph * 1.35) * 6.0;
-                                                var g1 = ctx.createRadialGradient(l1x, l1y, 1.0, l1x, l1y, 16.5);
-                                                g1.addColorStop(0.0, Qt.rgba(c1.r, c1.g, c1.b, 0.55));
-                                                g1.addColorStop(0.65, Qt.rgba(c1.r, c1.g, c1.b, 0.16));
-                                                g1.addColorStop(1.0, Qt.rgba(c1.r, c1.g, c1.b, 0.0));
-                                                ctx.fillStyle = g1;
-                                                ctx.fillRect(0, 0, width, height);
-
-                                                // Counter-orbiting complementary liquid aurora lobe
-                                                var l2x = cx + Math.cos(-ph * 1.1 + 2.2) * 6.2;
-                                                var l2y = cy + Math.sin(-ph * 1.1 + 2.2) * 6.2;
-                                                var g2 = ctx.createRadialGradient(l2x, l2y, 1.0, l2x, l2y, 15.5);
-                                                g2.addColorStop(0.0, Qt.rgba(c2.r, c2.g, c2.b, 0.48));
-                                                g2.addColorStop(0.65, Qt.rgba(c2.r, c2.g, c2.b, 0.12));
-                                                g2.addColorStop(1.0, Qt.rgba(c2.r, c2.g, c2.b, 0.0));
-                                                ctx.fillStyle = g2;
-                                                ctx.fillRect(0, 0, width, height);
-
-                                                // Tri-color cyan iridescence lobe in Adaptive Audio mode
-                                                if (mName === "adaptive") {
-                                                    var l3x = cx + Math.cos(ph * 0.95 + 4.1) * 5.8;
-                                                    var l3y = cy + Math.sin(ph * 0.95 + 4.1) * 5.8;
-                                                    var g3 = ctx.createRadialGradient(l3x, l3y, 0.5, l3x, l3y, 13.5);
-                                                    g3.addColorStop(0.0, Qt.rgba(0.22, 0.74, 0.97, 0.38));
-                                                    g3.addColorStop(1.0, Qt.rgba(0.22, 0.74, 0.97, 0.0));
-                                                    ctx.fillStyle = g3;
-                                                    ctx.fillRect(0, 0, width, height);
+                                                // 2. Three 3D perspective-shaded undulating water-wave contours (silky ripples, flowing & airy)
+                                                var bases = [38, 69, 102];
+                                                var alphas = [0.14, 0.08, 0.03];
+                                                for (var rIdx = 0; rIdx < 3; rIdx++) {
+                                                    var rb = bases[rIdx];
+                                                    var prevX = 0, prevY = 0;
+                                                    for (var st = 0; st <= 56; st++) {
+                                                        var ang = (st / 56) * Math.PI * 2;
+                                                        var wob = 3.0 * Math.sin(3 * ang + ph * 1.5 * dir + rIdx * 1.1)
+                                                                + 1.8 * Math.cos(5 * ang - ph * 1.9 * dir + rIdx);
+                                                        if (budsHeroSlot.ncMode === "adaptive") {
+                                                            wob += 1.6 * Math.sin(4 * ang + ph * 2.2);
+                                                        }
+                                                        var rx = rb + wob;
+                                                        var ry = (rb + wob * 0.65) * 0.43;
+                                                        var px = cx + Math.cos(ang) * rx;
+                                                        var py = cy + Math.sin(ang) * ry;
+                                                        if (st > 0) {
+                                                            // Depth cue: sin(ang) > 0 is foreground near viewer, sin(ang) < 0 is far background
+                                                            var depthF = 0.42 + 0.58 * ((Math.sin(ang) + 1.0) * 0.5);
+                                                            ctx.beginPath();
+                                                            ctx.moveTo(prevX, prevY);
+                                                            ctx.lineTo(px, py);
+                                                            ctx.lineWidth = (rIdx === 0 ? 0.85 : 0.60) * (0.72 + 0.42 * depthF);
+                                                            ctx.strokeStyle = Qt.rgba(col.r, col.g, col.b, alphas[rIdx] * depthF);
+                                                            ctx.stroke();
+                                                        }
+                                                        prevX = px; prevY = py;
+                                                    }
                                                 }
 
-                                                // Top-left spherical droplet caustic sheen
-                                                var sheen = ctx.createRadialGradient(cx - 5.5, cy - 7.5, 0.5, cx - 4.0, cy - 5.5, 13.0);
-                                                sheen.addColorStop(0.0, Qt.rgba(1, 1, 1, 0.34));
-                                                sheen.addColorStop(1.0, Qt.rgba(1, 1, 1, 0.0));
-                                                ctx.fillStyle = sheen;
-                                                ctx.fillRect(0, 0, width, height);
+                                                // 3. Flowing Silk Bezier Acoustic Energy Tethers (Case <-> Left Bud & Case <-> Right Bud)
+                                                var clOrb = Math.max(0.05, Math.min(1.08, budsStage.orbitT));
+                                                var cCenterX = width / 2 + pTiltX * 4.6;
+                                                var cCenterY = 58 + Math.sin(ph * 1.05 + 1.55) * 2.5 + pTiltY * 3.0;
+                                                for (var sDir = -1; sDir <= 1; sDir += 2) {
+                                                    var swTh = (sDir < 0 ? Math.PI : 0) - (1 - Math.min(1, budsStage.orbitT)) * sDir * Math.PI * 0.68;
+                                                    var bCenterX = width / 2 + Math.cos(swTh) * (96 * clOrb) + pTiltX * 2.2;
+                                                    var bCenterY = 61 + Math.sin(swTh) * 24 * (1 - Math.min(1, budsStage.orbitT))
+                                                                 + Math.sin(ph * 1.05 + (sDir + 1) * 1.55) * 2.5 + pTiltY * 1.5;
 
-                                                // Mode-specific Dynamic-Island Fluid Acoustic Waveform Glyph
-                                                ctx.lineCap = "round";
-                                                if (mName === "anc") {
-                                                    // Inward acoustic shield arcs + focused phase-canceled core bars
-                                                    var shR = 11.4 - 0.7 * (0.5 + 0.5 * Math.sin(ph * 2.1));
-                                                    ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.62);
-                                                    ctx.lineWidth = 1.5;
+                                                    var cp1x = cCenterX + (bCenterX - cCenterX) * 0.36;
+                                                    var cp1y = cCenterY + Math.sin(ph * 1.8 + sDir) * 10.5 - 5.0;
+                                                    var cp2x = cCenterX + (bCenterX - cCenterX) * 0.68;
+                                                    var cp2y = bCenterY - Math.sin(ph * 1.8 - sDir) * 10.5 + 5.0;
+
+                                                    // Outer soft aurora silk ribbon glow
+                                                    var tGrad = ctx.createLinearGradient(cCenterX, cCenterY, bCenterX, bCenterY);
+                                                    tGrad.addColorStop(0.0, Qt.rgba(col.r, col.g, col.b, 0.12));
+                                                    tGrad.addColorStop(0.5, Qt.rgba(col2.r, col2.g, col2.b, 0.08));
+                                                    tGrad.addColorStop(1.0, Qt.rgba(col.r, col.g, col.b, 0.12));
                                                     ctx.beginPath();
-                                                    ctx.arc(cx, cy, shR, Math.PI - 0.52, Math.PI + 0.52);
-                                                    ctx.stroke();
-                                                    ctx.beginPath();
-                                                    ctx.arc(cx, cy, shR, -0.52, 0.52);
+                                                    ctx.moveTo(cCenterX, cCenterY);
+                                                    ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, bCenterX, bCenterY);
+                                                    ctx.lineWidth = 2.2;
+                                                    ctx.strokeStyle = tGrad;
                                                     ctx.stroke();
 
-                                                    ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.96);
-                                                    ctx.lineWidth = 2.1;
-                                                    for (var a = -1; a <= 1; a++) {
-                                                        var ah = a === 0 ? (9.4 + 2.2 * Math.sin(ph * 2.1))
-                                                                         : (4.0 + 1.0 * Math.cos(ph * 2.1));
-                                                        var ax = cx + a * 4.1;
+                                                    // Inner razor-crisp iridescent optical filament
+                                                    var fGrad = ctx.createLinearGradient(cCenterX, cCenterY, bCenterX, bCenterY);
+                                                    fGrad.addColorStop(0.0, Qt.rgba(col.r, col.g, col.b, 0.35));
+                                                    fGrad.addColorStop(0.5, Qt.rgba(1, 1, 1, 0.50));
+                                                    fGrad.addColorStop(1.0, Qt.rgba(col2.r, col2.g, col2.b, 0.35));
+                                                    ctx.beginPath();
+                                                    ctx.moveTo(cCenterX, cCenterY);
+                                                    ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, bCenterX, bCenterY);
+                                                    ctx.lineWidth = 0.75;
+                                                    ctx.strokeStyle = fGrad;
+                                                    ctx.stroke();
+
+                                                    // Gliding liquid-light acoustic energy pulses flowing along the tether
+                                                    for (var pIdx = 0; pIdx < 2; pIdx++) {
+                                                        var rawP = (ph * 0.42 * (dir > 0 ? 1 : -1) + pIdx * 0.5 + (sDir > 0 ? 0.25 : 0.0)) % 1.0;
+                                                        if (rawP < 0) rawP += 1.0;
+                                                        var u = 1.0 - rawP;
+                                                        var qx = u*u*u*cCenterX + 3*u*u*rawP*cp1x + 3*u*rawP*rawP*cp2x + rawP*rawP*rawP*bCenterX;
+                                                        var qy = u*u*u*cCenterY + 3*u*u*rawP*cp1y + 3*u*rawP*rawP*cp2y + rawP*rawP*rawP*bCenterY;
+                                                        var edgeFade = Math.sin(rawP * Math.PI);
                                                         ctx.beginPath();
-                                                        ctx.moveTo(ax, cy - ah / 2);
-                                                        ctx.lineTo(ax, cy + ah / 2);
-                                                        ctx.stroke();
+                                                        ctx.arc(qx, qy, 2.2, 0, Math.PI * 2);
+                                                        ctx.fillStyle = Qt.rgba(col.r, col.g, col.b, 0.15 * edgeFade);
+                                                        ctx.fill();
+                                                        ctx.beginPath();
+                                                        ctx.arc(qx, qy, 1.1, 0, Math.PI * 2);
+                                                        ctx.fillStyle = Qt.rgba(1, 1, 1, 0.75 * edgeFade);
+                                                        ctx.fill();
                                                     }
-                                                } else {
-                                                    var isOff = (mName === "off");
-                                                    ctx.strokeStyle = Qt.rgba(1, 1, 1, isOff ? 0.76 : 0.96);
-                                                    ctx.lineWidth = 2.05;
-                                                    for (var i = -2; i <= 2; i++) {
-                                                        var bx = cx + i * 3.55;
-                                                        var env = 1.0 - Math.abs(i) * 0.13;
-                                                        var bh = 3.0;
-                                                        if (mName === "adaptive") {
-                                                            // Silky traveling sinusoidal Dynamic-Island waveform
-                                                            bh = (4.2 + 9.4 * (0.5 + 0.5 * Math.sin(ph * 2.65 - i * 0.85))) * env;
-                                                        } else if (mName === "ambient") {
-                                                            // Open outward-radiating acoustic transparency wave
-                                                            bh = 4.0 + 8.4 * (0.5 + 0.5 * Math.cos(ph * 2.35 - Math.abs(i) * 0.95));
-                                                        } else {
-                                                            // Calm minimal resting horizon capsules
-                                                            bh = 2.6 + (2 - Math.abs(i)) * 1.05 + 0.45 * Math.sin(ph * 1.2 + i);
+                                                }
+
+                                                // 4. Interactive expanding water-droplet shockwave ring on open / mode switch / tap
+                                                if (budsStage.splashT < 0.99) {
+                                                    var stT = budsStage.splashT;
+                                                    var spR = 20 + stT * 118;
+                                                    var spAlpha = 0.62 * Math.pow(1 - stT, 1.65);
+                                                    ctx.beginPath();
+                                                    for (var k = 0; k <= 60; k++) {
+                                                        var a2 = (k / 60) * Math.PI * 2;
+                                                        var wx = cx + Math.cos(a2) * spR;
+                                                        var wy = cy + Math.sin(a2) * (spR * 0.45);
+                                                        if (k === 0) ctx.moveTo(wx, wy);
+                                                        else ctx.lineTo(wx, wy);
+                                                    }
+                                                    ctx.closePath();
+                                                    ctx.lineWidth = 1.4 * (1 - stT * 0.65);
+                                                    ctx.strokeStyle = Qt.rgba(1, 1, 1, spAlpha * 0.40);
+                                                    ctx.stroke();
+                                                }
+
+                                                // 5. Far-Side (Back-Occluded, sin <= 0) 3D Orbital Comet Droplets
+                                                var orbRx = 98, orbRy = 27;
+                                                for (var m = 0; m < 3; m++) {
+                                                    var headA = ph * 0.95 + m * (Math.PI * 2 / 3);
+                                                    for (var seg = 0; seg < 9; seg++) {
+                                                        var ta0 = headA - seg * 0.065;
+                                                        var ta1 = headA - (seg + 1) * 0.065;
+                                                        if (Math.sin(ta0) <= 0.08) {
+                                                            ctx.beginPath();
+                                                            ctx.moveTo(cx + Math.cos(ta0) * orbRx, cy + Math.sin(ta0) * orbRy);
+                                                            ctx.lineTo(cx + Math.cos(ta1) * orbRx, cy + Math.sin(ta1) * orbRy);
+                                                            ctx.lineWidth = 1.0 * (1 - seg / 9);
+                                                            ctx.strokeStyle = Qt.rgba(col.r, col.g, col.b, 0.16 * (1 - seg / 9));
+                                                            ctx.stroke();
                                                         }
+                                                    }
+                                                    if (Math.sin(headA) <= 0.0) {
+                                                        var hx = cx + Math.cos(headA) * orbRx;
+                                                        var hy = cy + Math.sin(headA) * orbRy;
+                                                        ctx.beginPath();
+                                                        ctx.arc(hx, hy, 2.8, 0, Math.PI * 2);
+                                                        ctx.fillStyle = Qt.rgba(col.r, col.g, col.b, 0.10);
+                                                        ctx.fill();
+                                                        ctx.beginPath();
+                                                        ctx.arc(hx, hy, 1.2, 0, Math.PI * 2);
+                                                        ctx.fillStyle = Qt.rgba(1, 1, 1, 0.60);
+                                                        ctx.fill();
+                                                    }
+                                                }
+
+                                                // 6. Back half of tilted 360° Spatial Audio gyroscopic orbit ring
+                                                if (sp360) {
+                                                    ctx.save();
+                                                    ctx.translate(cx, cy);
+                                                    ctx.rotate(-0.26);
+                                                    ctx.beginPath();
+                                                    for (var s3 = 28; s3 <= 56; s3++) {
+                                                        var sa = (s3 / 56) * Math.PI * 2;
+                                                        var sx = Math.cos(sa) * 80;
+                                                        var sy = Math.sin(sa) * 33;
+                                                        if (s3 === 28) ctx.moveTo(sx, sy);
+                                                        else ctx.lineTo(sx, sy);
+                                                    }
+                                                    ctx.lineWidth = 1.1;
+                                                    ctx.strokeStyle = Qt.rgba(0.22, 0.74, 0.97, 0.24);
+                                                    ctx.stroke();
+                                                    ctx.restore();
+                                                }
+                                            }
+                                        }
+
+                                        // ── Z-Strata 2: Three Elevated Liquid Glass Droplet Pods with Contact Shadows & Parallax ──
+                                        Repeater {
+                                            model: [
+                                                { side: -1, kind: "budL", shortTag: "L", fullTag: "Left",  val: root.earbudsState.battery ? root.earbudsState.battery.left : null },
+                                                { side:  0, kind: "case", shortTag: "Case", fullTag: "Case", val: root.earbudsState.battery ? root.earbudsState.battery.case : null },
+                                                { side:  1, kind: "budR", shortTag: "R", fullTag: "Right", val: root.earbudsState.battery ? root.earbudsState.battery.right : null }
+                                            ]
+                                            delegate: Item {
+                                                id: podNode
+                                                required property var modelData
+                                                readonly property bool isCenter: modelData.side === 0
+                                                readonly property real orbD: isCenter ? 70 : 56
+                                                readonly property bool hasVal: modelData.val !== null && modelData.val !== undefined
+                                                readonly property real pct: hasVal ? Math.max(0, Math.min(100, Number(modelData.val))) : (root.earbudsState.connected ? 100 : 0)
+
+                                                // 3D elliptical orbital sweep + continuous water buoyancy + visionOS Z-parallax
+                                                readonly property real clampedOrb: Math.max(0, Math.min(1.08, budsStage.orbitT))
+                                                readonly property real sweepTheta: (modelData.side < 0 ? Math.PI : 0)
+                                                                                 - (1 - Math.min(1, budsStage.orbitT)) * modelData.side * Math.PI * 0.68
+                                                readonly property real stageCx: budsStage.width / 2
+                                                readonly property real stageCy: 59
+                                                readonly property real bobY: Math.sin(budsStage.wavePhase * 1.05 + (modelData.side + 1) * 1.55) * 2.6
+                                                readonly property real parX: budsHeroSlot.tiltX * (isCenter ? 4.6 : 2.2)
+                                                readonly property real parY: budsHeroSlot.tiltY * (isCenter ? 3.0 : 1.5)
+
+                                                z: isCenter ? 3 : 2
+                                                width: orbD; height: orbD
+                                                x: (isCenter ? stageCx : (stageCx + Math.cos(sweepTheta) * (96 * clampedOrb))) + parX - orbD / 2
+                                                y: (isCenter ? (stageCy - 3 + (1 - Math.min(1, budsStage.orbitT)) * 10)
+                                                             : (stageCy + Math.sin(sweepTheta) * 24 * (1 - Math.min(1, budsStage.orbitT))))
+                                                   + bobY + parY - orbD / 2
+
+                                                property real hoverScale: podMa.pressed ? 0.92 : (podMa.containsMouse ? 1.09 : 1.0)
+                                                Behavior on hoverScale { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 2.3 } }
+                                                scale: (isCenter ? (0.82 + 0.18 * clampedOrb) : (0.58 + 0.42 * clampedOrb)) * hoverScale
+
+                                                // 0. Grounded visionOS Contact Shadow + Caustic Water Floor Reflection (breathes with bobY)
+                                                Canvas {
+                                                    id: contactShadowCanvas
+                                                    z: -1
+                                                    anchors.horizontalCenter: parent.horizontalCenter
+                                                    y: parent.height - 6 - podNode.bobY * 0.45
+                                                    width: podNode.orbD * 1.15
+                                                    height: 22
+                                                    antialiasing: true
+                                                    property real cBob: podNode.bobY
+                                                    property color cCol: budsHeroSlot.modeColor
+                                                    onCBobChanged: requestPaint()
+                                                    onCColChanged: requestPaint()
+                                                    onPaint: {
+                                                        var sc = getContext("2d");
+                                                        sc.reset();
+                                                        var w = width, h = height;
+                                                        // Closer to floor (bobY > 0) = tighter, deeper contact shadow & brighter caustic bounce
+                                                        var prox = Math.max(0.55, Math.min(1.25, 1.0 + cBob * 0.08));
+                                                        sc.save();
+                                                        sc.translate(w / 2, h / 2);
+                                                        sc.scale(1.0 / prox, 0.34);
+                                                        var sg = sc.createRadialGradient(0, 0, 1, 0, 0, w * 0.44);
+                                                        sg.addColorStop(0.0, Qt.rgba(0, 0, 0, (ccPal.dark ? 0.18 : 0.10) * prox));
+                                                        sg.addColorStop(0.55, Qt.rgba(cCol.r, cCol.g, cCol.b, 0.08 * prox));
+                                                        sg.addColorStop(1.0, Qt.rgba(0, 0, 0, 0.0));
+                                                        sc.fillStyle = sg;
+                                                        sc.beginPath();
+                                                        sc.arc(0, 0, w * 0.44, 0, Math.PI * 2);
+                                                        sc.fill();
+                                                        sc.restore();
+                                                    }
+                                                }
+
+                                                // 1. Real Optical Liquid Glass Droplet Sphere (`flatInner: 0` = spherical droplet refraction)
+                                                GGlass {
+                                                    anchors.fill: parent
+                                                    gx: hubg
+                                                    cornerR: podNode.orbD / 2
+                                                    thickness: podNode.isCenter ? 26 : 21
+                                                    strengthMul: 1.45
+                                                    tintMul: 0.72
+                                                    flatInner: 0
+                                                    shadowAmt: 0.58
+                                                }
+
+                                                // 2. Pure Water-Droplet Specular Fresnel Sheen (zero dark muddiness)
+                                                Rectangle {
+                                                    anchors.fill: parent
+                                                    radius: podNode.orbD / 2
+                                                    gradient: Gradient {
+                                                        GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, ccPal.dark ? 0.24 : 0.36) }
+                                                        GradientStop { position: 0.42; color: Qt.rgba(1, 1, 1, 0.02) }
+                                                        GradientStop { position: 1.0; color: Qt.rgba(budsHeroSlot.modeColor.r, budsHeroSlot.modeColor.g, budsHeroSlot.modeColor.b, 0.14) }
+                                                    }
+                                                }
+
+                                                // 3. Outer Specular Glass Rim + Subtle Inner Fresnel Ring
+                                                CornerBorder {
+                                                    z: 2
+                                                    anchors.fill: parent
+                                                    cornerR: podNode.orbD / 2
+                                                    dark: hubg.dark
+                                                    tint: podMa.containsMouse ? budsHeroSlot.modeColor : root.menuBorderColor
+                                                    amount: 1
+                                                    lineW: podNode.isCenter ? 1.25 : 1.05
+                                                }
+
+                                                // 4. Precision Dual-Tone Gradient Shimmer / Circular Battery Bezel
+                                                Canvas {
+                                                    id: podRingCanvas
+                                                    anchors.fill: parent
+                                                    anchors.margins: 3
+                                                    antialiasing: true
+                                                    property real rPhase: budsStage.wavePhase
+                                                    property real rPct: podNode.pct
+                                                    property bool liveBat: podNode.hasVal || root.earbudsState.connected
+                                                    property color rCol: budsHeroSlot.modeColor
+                                                    property color rCol2: budsHeroSlot.modeColor2
+                                                    onRPhaseChanged: if (!liveBat) requestPaint()
+                                                    onRPctChanged: requestPaint()
+                                                    onLiveBatChanged: requestPaint()
+                                                    onRColChanged: requestPaint()
+                                                    onRCol2Changed: requestPaint()
+                                                    onPaint: {
+                                                        var c = getContext("2d");
+                                                        c.reset();
+                                                        var cxR = width / 2, cyR = height / 2;
+                                                        var rad = Math.min(width, height) / 2 - 2;
+                                                        c.lineCap = "round";
+
+                                                        // Fine recessed inner bezel track
+                                                        c.lineWidth = 1.6;
+                                                        c.strokeStyle = Qt.rgba(1, 1, 1, ccPal.dark ? 0.10 : 0.22);
+                                                        c.beginPath();
+                                                        c.arc(cxR, cyR, rad, 0, Math.PI * 2);
+                                                        c.stroke();
+
+                                                        if (liveBat) {
+                                                            var bCol = rPct <= 15 ? "#FF453A" : "#30D158";
+                                                            c.lineWidth = 2.4;
+                                                            c.strokeStyle = bCol;
+                                                            c.beginPath();
+                                                            c.arc(cxR, cyR, rad, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (rPct / 100));
+                                                            c.stroke();
+                                                        } else {
+                                                            // Dual-tone gradient liquid-light shimmer arc + specular tip jewel
+                                                            var a0 = rPhase * (podNode.isCenter ? -0.78 : 0.96) + podNode.modelData.side * 1.4;
+                                                            var a1 = a0 + 1.95;
+                                                            var rg = c.createLinearGradient(cxR + Math.cos(a0) * rad, cyR + Math.sin(a0) * rad,
+                                                                                            cxR + Math.cos(a1) * rad, cyR + Math.sin(a1) * rad);
+                                                            rg.addColorStop(0.0, Qt.rgba(rCol2.r, rCol2.g, rCol2.b, 0.10));
+                                                            rg.addColorStop(0.55, Qt.rgba(rCol.r, rCol.g, rCol.b, 0.72));
+                                                            rg.addColorStop(1.0, Qt.rgba(1, 1, 1, 0.90));
+                                                            c.lineWidth = 2.2;
+                                                            c.strokeStyle = rg;
+                                                            c.beginPath();
+                                                            c.arc(cxR, cyR, rad, a0, a1);
+                                                            c.stroke();
+                                                        }
+                                                    }
+                                                }
+
+                                                // 5. High-Clarity 3D Studio-Lit Galaxy Buds 4 Vector Artwork
+                                                BudsPodArt {
+                                                    z: 2
+                                                    anchors.centerIn: parent
+                                                    width: podNode.isCenter ? 35 : 28
+                                                    height: width
+                                                    kind: podNode.modelData.kind
+                                                    color: ccPal.fg
+                                                    accentColor: root.earbudsState.connected ? "#30D158" : budsHeroSlot.modeColor
+                                                }
+
+                                                // 6. Minimalist Frosted Status Micro-Pill Below Contact Shadow
+                                                Rectangle {
+                                                    anchors.horizontalCenter: parent.horizontalCenter
+                                                    y: parent.height + 7
+                                                    width: podBadgeLbl.implicitWidth + 14
+                                                    height: 17; radius: 8.5
+                                                    color: ccPal.dark ? Qt.rgba(1, 1, 1, podMa.containsMouse ? 0.18 : 0.09)
+                                                                      : Qt.rgba(0, 0, 0, podMa.containsMouse ? 0.12 : 0.06)
+                                                    border.width: 0.65
+                                                    border.color: Qt.rgba(1, 1, 1, ccPal.dark ? 0.17 : 0.32)
+
+                                                    Text {
+                                                        id: podBadgeLbl
+                                                        anchors.centerIn: parent
+                                                        text: (podNode.hasVal || root.earbudsState.connected)
+                                                              ? (podNode.modelData.shortTag + " · " + Math.round(podNode.pct) + "%")
+                                                              : podNode.modelData.fullTag
+                                                        color: (podNode.hasVal || root.earbudsState.connected || podMa.containsMouse) ? ccPal.fg : ccPal.fg2
+                                                        opacity: (podNode.hasVal || root.earbudsState.connected || podMa.containsMouse) ? 0.96 : 0.80
+                                                        font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
+                                                        font.pixelSize: 10; font.weight: Font.DemiBold
+                                                        font.letterSpacing: 0.25
+                                                    }
+                                                }
+
+                                                MouseArea {
+                                                    id: podMa
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: budsStage.triggerSplash()
+                                                }
+                                            }
+                                        }
+
+                                        // ── Z-Strata 3 (Foreground Pass): Near-Side 3D Orbiting Light Droplets Passing IN FRONT of Orbs ──
+                                        Canvas {
+                                            id: frontOrbitCanvas
+                                            z: 4
+                                            anchors.fill: parent
+                                            enabled: false
+                                            antialiasing: true
+                                            property color mCol: budsHeroSlot.modeColor
+                                            property bool sp360: root.earbudsState.spatial360
+                                            property real pTiltX: budsHeroSlot.tiltX
+                                            property real pTiltY: budsHeroSlot.tiltY
+                                            onMColChanged: requestPaint()
+                                            onSp360Changed: requestPaint()
+                                            onPTiltXChanged: requestPaint()
+                                            onPTiltYChanged: requestPaint()
+                                            onPaint: {
+                                                var ctx = getContext("2d");
+                                                ctx.reset();
+                                                var cx = width / 2 - pTiltX * 3.4;
+                                                var cy = 62 - pTiltY * 2.2;
+                                                var ph = budsStage.wavePhase;
+                                                var col = mCol;
+                                                var orbRx = 98, orbRy = 27;
+
+                                                // Near-half (sin > 0) 3D foreground comet tails & luminous water droplets
+                                                for (var m = 0; m < 3; m++) {
+                                                    var headA = ph * 0.95 + m * (Math.PI * 2 / 3);
+                                                    for (var seg = 0; seg < 9; seg++) {
+                                                        var ta0 = headA - seg * 0.065;
+                                                        var ta1 = headA - (seg + 1) * 0.065;
+                                                        if (Math.sin(ta0) > 0.0) {
+                                                            var nearBoost = Math.sin(ta0);
+                                                            ctx.beginPath();
+                                                            ctx.moveTo(cx + Math.cos(ta0) * orbRx, cy + Math.sin(ta0) * orbRy);
+                                                            ctx.lineTo(cx + Math.cos(ta1) * orbRx, cy + Math.sin(ta1) * orbRy);
+                                                            ctx.lineWidth = (1.5 * (1 - seg / 9)) * (0.75 + 0.35 * nearBoost);
+                                                            ctx.strokeStyle = Qt.rgba(col.r, col.g, col.b, 0.28 * (1 - seg / 9) * (0.65 + 0.35 * nearBoost));
+                                                            ctx.stroke();
+                                                        }
+                                                    }
+                                                    if (Math.sin(headA) > 0.0) {
+                                                        var hx = cx + Math.cos(headA) * orbRx;
+                                                        var hy = cy + Math.sin(headA) * orbRy;
+                                                        ctx.beginPath();
+                                                        ctx.arc(hx, hy, 3.6, 0, Math.PI * 2);
+                                                        ctx.fillStyle = Qt.rgba(col.r, col.g, col.b, 0.14);
+                                                        ctx.fill();
+                                                        ctx.beginPath();
+                                                        ctx.arc(hx, hy, 1.5, 0, Math.PI * 2);
+                                                        ctx.fillStyle = Qt.rgba(1, 1, 1, 0.85);
+                                                        ctx.fill();
+                                                    }
+                                                }
+
+                                                // Front half of tilted 360° Spatial Audio gyroscopic orbit ring
+                                                if (sp360) {
+                                                    ctx.save();
+                                                    ctx.translate(cx, cy);
+                                                    ctx.rotate(-0.26);
+                                                    ctx.beginPath();
+                                                    for (var s3 = 0; s3 <= 28; s3++) {
+                                                        var sa = (s3 / 56) * Math.PI * 2;
+                                                        var sx = Math.cos(sa) * 80;
+                                                        var sy = Math.sin(sa) * 33;
+                                                        if (s3 === 0) ctx.moveTo(sx, sy);
+                                                        else ctx.lineTo(sx, sy);
+                                                    }
+                                                    ctx.lineWidth = 1.35;
+                                                    ctx.strokeStyle = Qt.rgba(0.22, 0.74, 0.97, 0.45);
+                                                    ctx.stroke();
+                                                    var nodeA = -ph * 1.4;
+                                                    if (Math.sin(nodeA) >= -0.05) {
+                                                        ctx.beginPath();
+                                                        ctx.arc(Math.cos(nodeA) * 80, Math.sin(nodeA) * 33, 2.7, 0, Math.PI * 2);
+                                                        ctx.fillStyle = "#38BDF8";
+                                                        ctx.fill();
+                                                    }
+                                                    ctx.restore();
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // ── Bottom Control: Native MacShell `GlassSegmented` Water-Droplet Stretching Noise Control ──
+                                    // Clicking OR dragging across Off · Ambient · ANC · Adaptive melts the marker into a stretching,
+                                    // refractive Liquid Glass water-droplet lens that magnifies the words underneath!
+                                    GlassSegmented {
+                                        z: 4
+                                        x: 12; y: 200
+                                        height: 36
+                                        segWidth: (budsHeroSlot.width - 28) / 4
+                                        readonly property var modeIds: ["off", "ambient", "adaptive", "anc"]
+                                        model: ["Off", "Ambient", "Adaptive", "ANC"]
+                                        current: Math.max(0, modeIds.indexOf(budsHeroSlot.ncMode))
+                                        onPicked: i => {
+                                            budsStage.triggerSplash();
+                                            root.earbudsAction("set-mode", modeIds[i]);
+                                        }
+                                        dark: ccPal.dark
+                                        textColor: ccPal.fg
+                                        fontFamily: ccPal.fam
+                                        fontSize: 12
+                                        trackColor: ccPal.dark ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.06)
+                                        trackBorder: ccPal.dark ? Qt.rgba(1, 1, 1, 0.13) : Qt.rgba(0, 0, 0, 0.08)
+                                        dividerColor: ccPal.dark ? Qt.rgba(1, 1, 1, 0.15) : Qt.rgba(0, 0, 0, 0.12)
+                                        pillColor: ccPal.dark ? Qt.rgba(1, 1, 1, 0.23) : "#FFFFFF"
+                                        baseColor: ccPal.dark ? "#1E222B" : "#F2F4F8"
+                                        glass: root.liquidActive
+                                        shaderUrl: root.glassShaderUrl
+                                        glassLiquid: root.glassLiquid
+                                        glassRim: root.glassRim
+                                        glassGrain: root.glassGrain
+                                        glassTint: root.glassOpacity
+                                        borderTint: root.menuBorderColor
+                                        lensStrength: 0.36
+                                        onGlassFailed: root.glassState = "failed"
+                                    }
+                                }
+                            }
+
+                            // ════════════════════════════════════════════════════════════════
+                            // BENTO ROW 2: 360° SPATIAL AUDIO & SAMSUNG GAMING MODE CAPSULES
+                            // ════════════════════════════════════════════════════════════════
+                            Row {
+                                width: parent.width
+                                spacing: 8
+
+                                HubBento {
+                                    seq: hubPop.openSeq; row: 2; col: 0; cornerR: 33
+                                    width: hubCol.halfW; height: 66
+
+                                    CCTile {
+                                        id: sp360Tile
+                                        anchors.fill: parent
+                                        t: ccPal; gx: hubg; radius: 33
+                                        clickable: true
+                                        on: root.earbudsState.spatial360
+                                        onClicked: {
+                                            budsStage.triggerSplash();
+                                            root.earbudsAction("toggle-360");
+                                        }
+
+                                        CCBtn {
+                                            plain: true
+                                            t: ccPal; gx: hubg
+                                            x: 12; anchors.verticalCenter: parent.verticalCenter
+                                            kind: "headphones"
+                                            on: root.earbudsState.spatial360
+                                        }
+                                        Column {
+                                            x: 60; anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width - 70
+                                            spacing: 1
+                                            Text {
+                                                width: parent.width; elide: Text.ElideRight
+                                                text: "360° Audio"
+                                                color: sp360Tile.fg
+                                                font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
+                                                font.pixelSize: 13; font.weight: Font.DemiBold
+                                            }
+                                            MorphText {
+                                                animateWidth: false; duration: 320
+                                                width: parent.width; elide: Text.ElideRight
+                                                text: root.earbudsState.spatial360 ? "Binaural On" : "Off"
+                                                color: sp360Tile.fg2
+                                                font.family: root.fontForWeight(Font.Normal, ccPal.fam); font.pixelSize: 12
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HubBento {
+                                    seq: hubPop.openSeq; row: 2; col: 1; cornerR: 33
+                                    width: hubCol.halfW; height: 66
+
+                                    CCTile {
+                                        id: gameSyncTile
+                                        anchors.fill: parent
+                                        t: ccPal; gx: hubg; radius: 33
+                                        clickable: true
+                                        on: root.earbudsState.lowLatency
+                                        onTint: "#30D158"
+                                        onClicked: root.earbudsAction("toggle-latency")
+
+                                        CCBtn {
+                                            plain: true
+                                            t: ccPal; gx: hubg
+                                            x: 12; anchors.verticalCenter: parent.verticalCenter
+                                            kind: "gamepad"
+                                            on: root.earbudsState.lowLatency
+                                            onTint: "#30D158"
+                                        }
+                                        Column {
+                                            x: 60; anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width - 70
+                                            spacing: 1
+                                            Text {
+                                                width: parent.width; elide: Text.ElideRight
+                                                text: "Gaming Mode"
+                                                color: gameSyncTile.fg
+                                                font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
+                                                font.pixelSize: 13; font.weight: Font.DemiBold
+                                            }
+                                            MorphText {
+                                                animateWidth: false; duration: 320
+                                                width: parent.width; elide: Text.ElideRight
+                                                text: root.earbudsState.lowLatency ? "Low Latency" : "Off"
+                                                color: gameSyncTile.fg2
+                                                font.family: root.fontForWeight(Font.Normal, ccPal.fam); font.pixelSize: 12
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ════════════════════════════════════════════════════════════════
+                            // BENTO ROW 3: EQUALIZER SPECTRUM CAPSULE + ROUND TOUCH-LOCK BUTTON
+                            // ════════════════════════════════════════════════════════════════
+                            Row {
+                                width: parent.width
+                                spacing: 8
+
+                                HubBento {
+                                    seq: hubPop.openSeq; row: 3; col: 0; cornerR: 32
+                                    width: parent.width - 72; height: 64
+
+                                    CCTile {
+                                        id: eqBentoTile
+                                        anchors.fill: parent
+                                        t: ccPal; gx: hubg; radius: 32
+                                        clickable: true
+                                        onClicked: root.earbudsEqExpanded = !root.earbudsEqExpanded
+
+                                        // 40×40 Spherical Liquid Glass 5-Band Spectrum Medallion (morphs live with active EQ preset!)
+                                        Item {
+                                            id: eqOrbMedallion
+                                            x: 12; anchors.verticalCenter: parent.verticalCenter
+                                            width: 40; height: 40
+
+                                            property real pop: 0
+                                            Connections {
+                                                target: eqStudioSlot
+                                                function onPresetNameChanged() { eqOrbPopAnim.restart(); }
+                                            }
+                                            SequentialAnimation {
+                                                id: eqOrbPopAnim
+                                                NumberAnimation { target: eqOrbMedallion; property: "pop"; to: 1; duration: 110; easing.type: Easing.OutCubic }
+                                                NumberAnimation { target: eqOrbMedallion; property: "pop"; to: 0; duration: 380; easing.type: Easing.OutBack; easing.overshoot: 2.5 }
+                                            }
+                                            scale: 1 - 0.15 * pop
+
+                                            GGlass {
+                                                anchors.fill: parent
+                                                gx: hubg
+                                                cornerR: 20
+                                                thickness: 18
+                                                strengthMul: 1.32
+                                                tintMul: 0.72
+                                                flatInner: 0
+                                                shadowAmt: 0.42
+                                            }
+
+                                            Canvas {
+                                                anchors.fill: parent
+                                                antialiasing: true
+                                                property real ph: budsStage.wavePhase
+                                                property color c1: eqStudioSlot.eqCol1
+                                                property color c2: eqStudioSlot.eqCol2
+                                                property real v0: eqStudioSlot.b0
+                                                property real v1: eqStudioSlot.b1
+                                                property real v2: eqStudioSlot.b3
+                                                property real v3: eqStudioSlot.b5
+                                                property real v4: eqStudioSlot.b6
+                                                onPhChanged: requestPaint()
+                                                onC1Changed: requestPaint()
+                                                onC2Changed: requestPaint()
+                                                onV0Changed: requestPaint()
+                                                onV2Changed: requestPaint()
+                                                onV4Changed: requestPaint()
+                                                onPaint: {
+                                                    var ctx = getContext("2d");
+                                                    ctx.reset();
+                                                    var cx = width / 2, cy = height / 2;
+                                                    ctx.save();
+                                                    ctx.beginPath();
+                                                    ctx.arc(cx, cy, 18.6, 0, Math.PI * 2);
+                                                    ctx.clip();
+
+                                                    // Swirling dual-tone EQ mood aurora inside the glass sphere
+                                                    var lx = cx + Math.cos(ph * 1.15) * 5.2;
+                                                    var ly = cy + Math.sin(ph * 1.15) * 5.2;
+                                                    var g1 = ctx.createRadialGradient(lx, ly, 1, lx, ly, 16);
+                                                    g1.addColorStop(0.0, Qt.rgba(c1.r, c1.g, c1.b, 0.65));
+                                                    g1.addColorStop(1.0, Qt.rgba(c1.r, c1.g, c1.b, 0.0));
+                                                    ctx.fillStyle = g1;
+                                                    ctx.fillRect(0, 0, width, height);
+
+                                                    var lx2 = cx + Math.cos(-ph * 0.95 + 2.0) * 5.5;
+                                                    var ly2 = cy + Math.sin(-ph * 0.95 + 2.0) * 5.5;
+                                                    var g2 = ctx.createRadialGradient(lx2, ly2, 1, lx2, ly2, 15);
+                                                    g2.addColorStop(0.0, Qt.rgba(c2.r, c2.g, c2.b, 0.55));
+                                                    g2.addColorStop(1.0, Qt.rgba(c2.r, c2.g, c2.b, 0.0));
+                                                    ctx.fillStyle = g2;
+                                                    ctx.fillRect(0, 0, width, height);
+
+                                                    // Top-left spherical droplet specular sheen
+                                                    var sh = ctx.createRadialGradient(cx - 5.5, cy - 7.5, 0.5, cx - 4, cy - 5.5, 12.5);
+                                                    sh.addColorStop(0.0, Qt.rgba(1, 1, 1, 0.32));
+                                                    sh.addColorStop(1.0, Qt.rgba(1, 1, 1, 0.0));
+                                                    ctx.fillStyle = sh;
+                                                    ctx.fillRect(0, 0, width, height);
+
+                                                    // 5 sculpted rounded EQ spectrum bars reflecting the active frequency curve
+                                                    var vals = [v0, v1, v2, v3, v4];
+                                                    ctx.lineCap = "round";
+                                                    ctx.lineWidth = 2.15;
+                                                    ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.95);
+                                                    for (var bi = 0; bi < 5; bi++) {
+                                                        var bx = cx + (bi - 2) * 3.65;
+                                                        var wob = 1.1 * Math.sin(ph * 2.2 + bi * 0.9);
+                                                        var bh = Math.max(3.4, Math.min(15.5, 7.6 + vals[bi] * 5.8 + wob));
                                                         ctx.beginPath();
                                                         ctx.moveTo(bx, cy - bh / 2);
                                                         ctx.lineTo(bx, cy + bh / 2);
                                                         ctx.stroke();
                                                     }
-                                                }
-
-                                                ctx.restore();
-                                            }
-                                        }
-
-                                        // 3. Specular Glass Rim
-                                        CornerBorder {
-                                            z: 2
-                                            anchors.fill: parent
-                                            cornerR: 20
-                                            dark: hubg.dark
-                                            tint: modeOrbMa.containsMouse ? budsHeroSlot.modeColor : root.menuBorderColor
-                                            amount: 1
-                                            lineW: 1.0
-                                        }
-
-                                        // 4. Connected Bluetooth Status Micro-Jewel (visible when paired earbuds link is active)
-                                        Rectangle {
-                                            z: 3
-                                            visible: root.earbudsState.connected
-                                            x: 29; y: 29
-                                            width: 9; height: 9; radius: 4.5
-                                            color: "#30D158"
-                                            border.width: 1.5
-                                            border.color: ccPal.dark ? "#181B22" : "#F5F7FA"
-                                        }
-
-                                        MouseArea {
-                                            id: modeOrbMa
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                var order = ["off", "ambient", "adaptive", "anc"];
-                                                var nextIdx = (order.indexOf(budsHeroSlot.ncMode) + 1) % order.length;
-                                                budsStage.triggerSplash();
-                                                root.earbudsAction("set-mode", order[nextIdx]);
-                                            }
-                                        }
-                                    }
-
-                                    Column {
-                                        x: 48; anchors.verticalCenter: parent.verticalCenter
-                                        width: parent.width - 126
-                                        spacing: 1
-                                        MorphText {
-                                            animateWidth: false; duration: 320
-                                            width: parent.width; elide: Text.ElideRight
-                                            text: budsHeroSlot.shortDeviceName
-                                            color: ccPal.fg
-                                            font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
-                                            font.pixelSize: 13; font.weight: Font.DemiBold
-                                            font.letterSpacing: -0.15
-                                        }
-                                        MorphText {
-                                            animateWidth: false; duration: 320
-                                            width: parent.width; elide: Text.ElideRight
-                                            text: root.earbudsState.connected
-                                                  ? ((root.earbudsState.codec || "Live") + " · " + budsHeroSlot.shortModeLabel)
-                                                  : budsHeroSlot.shortModeLabel
-                                            color: root.earbudsState.connected ? "#30D158" : ccPal.fg2
-                                            opacity: root.earbudsState.connected ? 0.95 : 0.72
-                                            font.family: root.fontForWeight(Font.Normal, ccPal.fam); font.pixelSize: 11
-                                        }
-                                    }
-
-                                    CCPill {
-                                        t: ccPal; gx: hubg
-                                        anchors.right: parent.right
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        strong: false
-                                        text: root.earbudsState.connected ? "Disconnect" : (root.earbudsState.mac ? "Connect" : "Pair")
-                                        onClicked: {
-                                            budsStage.triggerSplash();
-                                            if (root.earbudsState.mac) root.earbudsAction("connect", root.earbudsState.mac);
-                                            else ui.openPop("bt", 0);
-                                        }
-                                    }
-                                }
-
-                                // ── Centerpiece Stage: 3-Strata visionOS Depth Chamber, Silk Acoustic Flow & 3D Occluded Orbit ──
-                                Item {
-                                    id: budsStage
-                                    x: 4; y: 54
-                                    width: parent.width - 8; height: 142
-
-                                    property real orbitT: 1
-                                    property real splashT: 1
-                                    property real wavePhase: 0
-
-                                    function triggerSplash() { splashAnim.restart(); }
-                                    function triggerOrbit() { orbitAnim.restart(); splashAnim.restart(); }
-
-                                    Connections {
-                                        target: hubPop
-                                        function onOpenSeqChanged() {
-                                            if (hubPop.openSeq > 0) budsStage.triggerOrbit();
-                                        }
-                                    }
-
-                                    NumberAnimation {
-                                        id: orbitAnim
-                                        target: budsStage; property: "orbitT"
-                                        from: 0; to: 1; duration: 780
-                                        easing.type: Easing.OutBack; easing.overshoot: 1.24
-                                    }
-                                    NumberAnimation {
-                                        id: splashAnim
-                                        target: budsStage; property: "splashT"
-                                        from: 0; to: 1; duration: 880
-                                        easing.type: Easing.OutCubic
-                                    }
-                                    NumberAnimation on wavePhase {
-                                        running: hubPop.visible
-                                        from: 0; to: Math.PI * 200
-                                        duration: 240000
-                                        loops: Animation.Infinite
-                                    }
-
-                                    onWavePhaseChanged: { waterCanvas.requestPaint(); frontOrbitCanvas.requestPaint(); }
-                                    onSplashTChanged: { waterCanvas.requestPaint(); frontOrbitCanvas.requestPaint(); }
-
-                                    // Z-Strata 0 & 1 (Back Pass): Recessed Acoustic Depth Well, Silk Energy Tethers & Far-Side 3D Orbit
-                                    Canvas {
-                                        id: waterCanvas
-                                        z: 1
-                                        anchors.fill: parent
-                                        antialiasing: true
-                                        property color mCol: budsHeroSlot.modeColor
-                                        property color mCol2: budsHeroSlot.modeColor2
-                                        property bool sp360: root.earbudsState.spatial360
-                                        property real pTiltX: budsHeroSlot.tiltX
-                                        property real pTiltY: budsHeroSlot.tiltY
-                                        onMColChanged: requestPaint()
-                                        onMCol2Changed: requestPaint()
-                                        onSp360Changed: requestPaint()
-                                        onPTiltXChanged: requestPaint()
-                                        onPTiltYChanged: requestPaint()
-                                        onPaint: {
-                                            var ctx = getContext("2d");
-                                            ctx.reset();
-                                            var cx = width / 2 - pTiltX * 3.4;
-                                            var cy = 62 - pTiltY * 2.2;
-                                            var ph = budsStage.wavePhase;
-                                            var col = mCol;
-                                            var col2 = mCol2;
-                                            var dir = budsHeroSlot.ncMode === "anc" ? -1.0 : 1.0;
-
-                                            // 0. Subtle specular top & bottom chamber horizon hairlines (100% pure glass transparency preserved)
-                                            var hLine = ctx.createLinearGradient(16, 0, width - 16, 0);
-                                            hLine.addColorStop(0.0, Qt.rgba(1, 1, 1, 0.0));
-                                            hLine.addColorStop(0.5, Qt.rgba(1, 1, 1, ccPal.dark ? 0.07 : 0.14));
-                                            hLine.addColorStop(1.0, Qt.rgba(1, 1, 1, 0.0));
-                                            ctx.fillStyle = hLine;
-                                            ctx.fillRect(16, 1, width - 32, 0.75);
-                                            ctx.fillRect(16, height - 2, width - 32, 0.75);
-
-                                            // 1. Whisper-soft flowing liquid caustic mist (pure glass clarity preserved, zero chunky disc)
-                                            var grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 115);
-                                            grad.addColorStop(0.0, Qt.rgba(col.r, col.g, col.b, 0.08));
-                                            grad.addColorStop(0.40, Qt.rgba(col2.r, col2.g, col2.b, 0.035));
-                                            grad.addColorStop(0.75, Qt.rgba(col.r, col.g, col.b, 0.010));
-                                            grad.addColorStop(1.0, Qt.rgba(col.r, col.g, col.b, 0.0));
-                                            ctx.fillStyle = grad;
-                                            ctx.fillRect(0, 0, width, height);
-
-                                            // 2. Three 3D perspective-shaded undulating water-wave contours (silky ripples, flowing & airy)
-                                            var bases = [38, 69, 102];
-                                            var alphas = [0.14, 0.08, 0.03];
-                                            for (var rIdx = 0; rIdx < 3; rIdx++) {
-                                                var rb = bases[rIdx];
-                                                var prevX = 0, prevY = 0;
-                                                for (var st = 0; st <= 56; st++) {
-                                                    var ang = (st / 56) * Math.PI * 2;
-                                                    var wob = 3.0 * Math.sin(3 * ang + ph * 1.5 * dir + rIdx * 1.1)
-                                                            + 1.8 * Math.cos(5 * ang - ph * 1.9 * dir + rIdx);
-                                                    if (budsHeroSlot.ncMode === "adaptive") {
-                                                        wob += 1.6 * Math.sin(4 * ang + ph * 2.2);
-                                                    }
-                                                    var rx = rb + wob;
-                                                    var ry = (rb + wob * 0.65) * 0.43;
-                                                    var px = cx + Math.cos(ang) * rx;
-                                                    var py = cy + Math.sin(ang) * ry;
-                                                    if (st > 0) {
-                                                        // Depth cue: sin(ang) > 0 is foreground near viewer, sin(ang) < 0 is far background
-                                                        var depthF = 0.42 + 0.58 * ((Math.sin(ang) + 1.0) * 0.5);
-                                                        ctx.beginPath();
-                                                        ctx.moveTo(prevX, prevY);
-                                                        ctx.lineTo(px, py);
-                                                        ctx.lineWidth = (rIdx === 0 ? 0.85 : 0.60) * (0.72 + 0.42 * depthF);
-                                                        ctx.strokeStyle = Qt.rgba(col.r, col.g, col.b, alphas[rIdx] * depthF);
-                                                        ctx.stroke();
-                                                    }
-                                                    prevX = px; prevY = py;
+                                                    ctx.restore();
                                                 }
                                             }
 
-                                            // 3. Flowing Silk Bezier Acoustic Energy Tethers (Case <-> Left Bud & Case <-> Right Bud)
-                                            var clOrb = Math.max(0.05, Math.min(1.08, budsStage.orbitT));
-                                            var cCenterX = width / 2 + pTiltX * 4.6;
-                                            var cCenterY = 58 + Math.sin(ph * 1.05 + 1.55) * 2.5 + pTiltY * 3.0;
-                                            for (var sDir = -1; sDir <= 1; sDir += 2) {
-                                                var swTh = (sDir < 0 ? Math.PI : 0) - (1 - Math.min(1, budsStage.orbitT)) * sDir * Math.PI * 0.68;
-                                                var bCenterX = width / 2 + Math.cos(swTh) * (96 * clOrb) + pTiltX * 2.2;
-                                                var bCenterY = 61 + Math.sin(swTh) * 24 * (1 - Math.min(1, budsStage.orbitT))
-                                                             + Math.sin(ph * 1.05 + (sDir + 1) * 1.55) * 2.5 + pTiltY * 1.5;
-
-                                                var cp1x = cCenterX + (bCenterX - cCenterX) * 0.36;
-                                                var cp1y = cCenterY + Math.sin(ph * 1.8 + sDir) * 10.5 - 5.0;
-                                                var cp2x = cCenterX + (bCenterX - cCenterX) * 0.68;
-                                                var cp2y = bCenterY - Math.sin(ph * 1.8 - sDir) * 10.5 + 5.0;
-
-                                                // Outer soft aurora silk ribbon glow
-                                                var tGrad = ctx.createLinearGradient(cCenterX, cCenterY, bCenterX, bCenterY);
-                                                tGrad.addColorStop(0.0, Qt.rgba(col.r, col.g, col.b, 0.12));
-                                                tGrad.addColorStop(0.5, Qt.rgba(col2.r, col2.g, col2.b, 0.08));
-                                                tGrad.addColorStop(1.0, Qt.rgba(col.r, col.g, col.b, 0.12));
-                                                ctx.beginPath();
-                                                ctx.moveTo(cCenterX, cCenterY);
-                                                ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, bCenterX, bCenterY);
-                                                ctx.lineWidth = 2.2;
-                                                ctx.strokeStyle = tGrad;
-                                                ctx.stroke();
-
-                                                // Inner razor-crisp iridescent optical filament
-                                                var fGrad = ctx.createLinearGradient(cCenterX, cCenterY, bCenterX, bCenterY);
-                                                fGrad.addColorStop(0.0, Qt.rgba(col.r, col.g, col.b, 0.35));
-                                                fGrad.addColorStop(0.5, Qt.rgba(1, 1, 1, 0.50));
-                                                fGrad.addColorStop(1.0, Qt.rgba(col2.r, col2.g, col2.b, 0.35));
-                                                ctx.beginPath();
-                                                ctx.moveTo(cCenterX, cCenterY);
-                                                ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, bCenterX, bCenterY);
-                                                ctx.lineWidth = 0.75;
-                                                ctx.strokeStyle = fGrad;
-                                                ctx.stroke();
-
-                                                // Gliding liquid-light acoustic energy pulses flowing along the tether
-                                                for (var pIdx = 0; pIdx < 2; pIdx++) {
-                                                    var rawP = (ph * 0.42 * (dir > 0 ? 1 : -1) + pIdx * 0.5 + (sDir > 0 ? 0.25 : 0.0)) % 1.0;
-                                                    if (rawP < 0) rawP += 1.0;
-                                                    var u = 1.0 - rawP;
-                                                    var qx = u*u*u*cCenterX + 3*u*u*rawP*cp1x + 3*u*rawP*rawP*cp2x + rawP*rawP*rawP*bCenterX;
-                                                    var qy = u*u*u*cCenterY + 3*u*u*rawP*cp1y + 3*u*rawP*rawP*cp2y + rawP*rawP*rawP*bCenterY;
-                                                    var edgeFade = Math.sin(rawP * Math.PI);
-                                                    ctx.beginPath();
-                                                    ctx.arc(qx, qy, 2.2, 0, Math.PI * 2);
-                                                    ctx.fillStyle = Qt.rgba(col.r, col.g, col.b, 0.15 * edgeFade);
-                                                    ctx.fill();
-                                                    ctx.beginPath();
-                                                    ctx.arc(qx, qy, 1.1, 0, Math.PI * 2);
-                                                    ctx.fillStyle = Qt.rgba(1, 1, 1, 0.75 * edgeFade);
-                                                    ctx.fill();
-                                                }
-                                            }
-
-                                            // 4. Interactive expanding water-droplet shockwave ring on open / mode switch / tap
-                                            if (budsStage.splashT < 0.99) {
-                                                var stT = budsStage.splashT;
-                                                var spR = 20 + stT * 118;
-                                                var spAlpha = 0.62 * Math.pow(1 - stT, 1.65);
-                                                ctx.beginPath();
-                                                for (var k = 0; k <= 60; k++) {
-                                                    var a2 = (k / 60) * Math.PI * 2;
-                                                    var wx = cx + Math.cos(a2) * spR;
-                                                    var wy = cy + Math.sin(a2) * (spR * 0.45);
-                                                    if (k === 0) ctx.moveTo(wx, wy);
-                                                    else ctx.lineTo(wx, wy);
-                                                }
-                                                ctx.closePath();
-                                                ctx.lineWidth = 1.4 * (1 - stT * 0.65);
-                                                ctx.strokeStyle = Qt.rgba(1, 1, 1, spAlpha * 0.40);
-                                                ctx.stroke();
-                                            }
-
-                                            // 5. Far-Side (Back-Occluded, sin <= 0) 3D Orbital Comet Droplets
-                                            var orbRx = 98, orbRy = 27;
-                                            for (var m = 0; m < 3; m++) {
-                                                var headA = ph * 0.95 + m * (Math.PI * 2 / 3);
-                                                for (var seg = 0; seg < 9; seg++) {
-                                                    var ta0 = headA - seg * 0.065;
-                                                    var ta1 = headA - (seg + 1) * 0.065;
-                                                    if (Math.sin(ta0) <= 0.08) {
-                                                        ctx.beginPath();
-                                                        ctx.moveTo(cx + Math.cos(ta0) * orbRx, cy + Math.sin(ta0) * orbRy);
-                                                        ctx.lineTo(cx + Math.cos(ta1) * orbRx, cy + Math.sin(ta1) * orbRy);
-                                                        ctx.lineWidth = 1.0 * (1 - seg / 9);
-                                                        ctx.strokeStyle = Qt.rgba(col.r, col.g, col.b, 0.16 * (1 - seg / 9));
-                                                        ctx.stroke();
-                                                    }
-                                                }
-                                                if (Math.sin(headA) <= 0.0) {
-                                                    var hx = cx + Math.cos(headA) * orbRx;
-                                                    var hy = cy + Math.sin(headA) * orbRy;
-                                                    ctx.beginPath();
-                                                    ctx.arc(hx, hy, 2.8, 0, Math.PI * 2);
-                                                    ctx.fillStyle = Qt.rgba(col.r, col.g, col.b, 0.10);
-                                                    ctx.fill();
-                                                    ctx.beginPath();
-                                                    ctx.arc(hx, hy, 1.2, 0, Math.PI * 2);
-                                                    ctx.fillStyle = Qt.rgba(1, 1, 1, 0.60);
-                                                    ctx.fill();
-                                                }
-                                            }
-
-                                            // 6. Back half of tilted 360° Spatial Audio gyroscopic orbit ring
-                                            if (sp360) {
-                                                ctx.save();
-                                                ctx.translate(cx, cy);
-                                                ctx.rotate(-0.26);
-                                                ctx.beginPath();
-                                                for (var s3 = 28; s3 <= 56; s3++) {
-                                                    var sa = (s3 / 56) * Math.PI * 2;
-                                                    var sx = Math.cos(sa) * 80;
-                                                    var sy = Math.sin(sa) * 33;
-                                                    if (s3 === 28) ctx.moveTo(sx, sy);
-                                                    else ctx.lineTo(sx, sy);
-                                                }
-                                                ctx.lineWidth = 1.1;
-                                                ctx.strokeStyle = Qt.rgba(0.22, 0.74, 0.97, 0.24);
-                                                ctx.stroke();
-                                                ctx.restore();
-                                            }
-                                        }
-                                    }
-
-                                    // ── Z-Strata 2: Three Elevated Liquid Glass Droplet Pods with Contact Shadows & Parallax ──
-                                    Repeater {
-                                        model: [
-                                            { side: -1, kind: "budL", shortTag: "L", fullTag: "Left",  val: root.earbudsState.battery ? root.earbudsState.battery.left : null },
-                                            { side:  0, kind: "case", shortTag: "Case", fullTag: "Case", val: root.earbudsState.battery ? root.earbudsState.battery.case : null },
-                                            { side:  1, kind: "budR", shortTag: "R", fullTag: "Right", val: root.earbudsState.battery ? root.earbudsState.battery.right : null }
-                                        ]
-                                        delegate: Item {
-                                            id: podNode
-                                            required property var modelData
-                                            readonly property bool isCenter: modelData.side === 0
-                                            readonly property real orbD: isCenter ? 70 : 56
-                                            readonly property bool hasVal: modelData.val !== null && modelData.val !== undefined
-                                            readonly property real pct: hasVal ? Math.max(0, Math.min(100, Number(modelData.val))) : (root.earbudsState.connected ? 100 : 0)
-
-                                            // 3D elliptical orbital sweep + continuous water buoyancy + visionOS Z-parallax
-                                            readonly property real clampedOrb: Math.max(0, Math.min(1.08, budsStage.orbitT))
-                                            readonly property real sweepTheta: (modelData.side < 0 ? Math.PI : 0)
-                                                                             - (1 - Math.min(1, budsStage.orbitT)) * modelData.side * Math.PI * 0.68
-                                            readonly property real stageCx: budsStage.width / 2
-                                            readonly property real stageCy: 59
-                                            readonly property real bobY: Math.sin(budsStage.wavePhase * 1.05 + (modelData.side + 1) * 1.55) * 2.6
-                                            readonly property real parX: budsHeroSlot.tiltX * (isCenter ? 4.6 : 2.2)
-                                            readonly property real parY: budsHeroSlot.tiltY * (isCenter ? 3.0 : 1.5)
-
-                                            z: isCenter ? 3 : 2
-                                            width: orbD; height: orbD
-                                            x: (isCenter ? stageCx : (stageCx + Math.cos(sweepTheta) * (96 * clampedOrb))) + parX - orbD / 2
-                                            y: (isCenter ? (stageCy - 3 + (1 - Math.min(1, budsStage.orbitT)) * 10)
-                                                         : (stageCy + Math.sin(sweepTheta) * 24 * (1 - Math.min(1, budsStage.orbitT))))
-                                               + bobY + parY - orbD / 2
-
-                                            property real hoverScale: podMa.pressed ? 0.92 : (podMa.containsMouse ? 1.09 : 1.0)
-                                            Behavior on hoverScale { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 2.3 } }
-                                            scale: (isCenter ? (0.82 + 0.18 * clampedOrb) : (0.58 + 0.42 * clampedOrb)) * hoverScale
-
-                                            // 0. Grounded visionOS Contact Shadow + Caustic Water Floor Reflection (breathes with bobY)
-                                            Canvas {
-                                                id: contactShadowCanvas
-                                                z: -1
-                                                anchors.horizontalCenter: parent.horizontalCenter
-                                                y: parent.height - 6 - podNode.bobY * 0.45
-                                                width: podNode.orbD * 1.15
-                                                height: 22
-                                                antialiasing: true
-                                                property real cBob: podNode.bobY
-                                                property color cCol: budsHeroSlot.modeColor
-                                                onCBobChanged: requestPaint()
-                                                onCColChanged: requestPaint()
-                                                onPaint: {
-                                                    var sc = getContext("2d");
-                                                    sc.reset();
-                                                    var w = width, h = height;
-                                                    // Closer to floor (bobY > 0) = tighter, deeper contact shadow & brighter caustic bounce
-                                                    var prox = Math.max(0.55, Math.min(1.25, 1.0 + cBob * 0.08));
-                                                    sc.save();
-                                                    sc.translate(w / 2, h / 2);
-                                                    sc.scale(1.0 / prox, 0.34);
-                                                    var sg = sc.createRadialGradient(0, 0, 1, 0, 0, w * 0.44);
-                                                    sg.addColorStop(0.0, Qt.rgba(0, 0, 0, (ccPal.dark ? 0.18 : 0.10) * prox));
-                                                    sg.addColorStop(0.55, Qt.rgba(cCol.r, cCol.g, cCol.b, 0.08 * prox));
-                                                    sg.addColorStop(1.0, Qt.rgba(0, 0, 0, 0.0));
-                                                    sc.fillStyle = sg;
-                                                    sc.beginPath();
-                                                    sc.arc(0, 0, w * 0.44, 0, Math.PI * 2);
-                                                    sc.fill();
-                                                    sc.restore();
-                                                }
-                                            }
-
-                                            // 1. Real Optical Liquid Glass Droplet Sphere (`flatInner: 0` = spherical droplet refraction)
-                                            GGlass {
-                                                anchors.fill: parent
-                                                gx: hubg
-                                                cornerR: podNode.orbD / 2
-                                                thickness: podNode.isCenter ? 26 : 21
-                                                strengthMul: 1.45
-                                                tintMul: 0.72
-                                                flatInner: 0
-                                                shadowAmt: 0.58
-                                            }
-
-                                            // 2. Pure Water-Droplet Specular Fresnel Sheen (zero dark muddiness)
-                                            Rectangle {
-                                                anchors.fill: parent
-                                                radius: podNode.orbD / 2
-                                                gradient: Gradient {
-                                                    GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, ccPal.dark ? 0.24 : 0.36) }
-                                                    GradientStop { position: 0.42; color: Qt.rgba(1, 1, 1, 0.02) }
-                                                    GradientStop { position: 1.0; color: Qt.rgba(budsHeroSlot.modeColor.r, budsHeroSlot.modeColor.g, budsHeroSlot.modeColor.b, 0.14) }
-                                                }
-                                            }
-
-                                            // 3. Outer Specular Glass Rim + Subtle Inner Fresnel Ring
                                             CornerBorder {
                                                 z: 2
                                                 anchors.fill: parent
-                                                cornerR: podNode.orbD / 2
+                                                cornerR: 20
                                                 dark: hubg.dark
-                                                tint: podMa.containsMouse ? budsHeroSlot.modeColor : root.menuBorderColor
+                                                tint: root.menuBorderColor
                                                 amount: 1
-                                                lineW: podNode.isCenter ? 1.25 : 1.05
+                                                lineW: 1.0
                                             }
+                                        }
 
-                                            // 4. Precision Dual-Tone Gradient Shimmer / Circular Battery Bezel
-                                            Canvas {
-                                                id: podRingCanvas
-                                                anchors.fill: parent
-                                                anchors.margins: 3
-                                                antialiasing: true
-                                                property real rPhase: budsStage.wavePhase
-                                                property real rPct: podNode.pct
-                                                property bool liveBat: podNode.hasVal || root.earbudsState.connected
-                                                property color rCol: budsHeroSlot.modeColor
-                                                property color rCol2: budsHeroSlot.modeColor2
-                                                onRPhaseChanged: if (!liveBat) requestPaint()
-                                                onRPctChanged: requestPaint()
-                                                onLiveBatChanged: requestPaint()
-                                                onRColChanged: requestPaint()
-                                                onRCol2Changed: requestPaint()
-                                                onPaint: {
-                                                    var c = getContext("2d");
-                                                    c.reset();
-                                                    var cxR = width / 2, cyR = height / 2;
-                                                    var rad = Math.min(width, height) / 2 - 2;
-                                                    c.lineCap = "round";
-
-                                                    // Fine recessed inner bezel track
-                                                    c.lineWidth = 1.6;
-                                                    c.strokeStyle = Qt.rgba(1, 1, 1, ccPal.dark ? 0.10 : 0.22);
-                                                    c.beginPath();
-                                                    c.arc(cxR, cyR, rad, 0, Math.PI * 2);
-                                                    c.stroke();
-
-                                                    if (liveBat) {
-                                                        var bCol = rPct <= 15 ? "#FF453A" : "#30D158";
-                                                        c.lineWidth = 2.4;
-                                                        c.strokeStyle = bCol;
-                                                        c.beginPath();
-                                                        c.arc(cxR, cyR, rad, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (rPct / 100));
-                                                        c.stroke();
-                                                    } else {
-                                                        // Dual-tone gradient liquid-light shimmer arc + specular tip jewel
-                                                        var a0 = rPhase * (podNode.isCenter ? -0.78 : 0.96) + podNode.modelData.side * 1.4;
-                                                        var a1 = a0 + 1.95;
-                                                        var rg = c.createLinearGradient(cxR + Math.cos(a0) * rad, cyR + Math.sin(a0) * rad,
-                                                                                        cxR + Math.cos(a1) * rad, cyR + Math.sin(a1) * rad);
-                                                        rg.addColorStop(0.0, Qt.rgba(rCol2.r, rCol2.g, rCol2.b, 0.10));
-                                                        rg.addColorStop(0.55, Qt.rgba(rCol.r, rCol.g, rCol.b, 0.72));
-                                                        rg.addColorStop(1.0, Qt.rgba(1, 1, 1, 0.90));
-                                                        c.lineWidth = 2.2;
-                                                        c.strokeStyle = rg;
-                                                        c.beginPath();
-                                                        c.arc(cxR, cyR, rad, a0, a1);
-                                                        c.stroke();
-                                                    }
-                                                }
-                                            }
-
-                                            // 5. High-Clarity 3D Studio-Lit Galaxy Buds 4 Vector Artwork
-                                            BudsPodArt {
-                                                z: 2
-                                                anchors.centerIn: parent
-                                                width: podNode.isCenter ? 35 : 28
-                                                height: width
-                                                kind: podNode.modelData.kind
+                                        Column {
+                                            x: 60; anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width - 102
+                                            spacing: 1
+                                            Text {
+                                                text: "Equalizer"
                                                 color: ccPal.fg
-                                                accentColor: root.earbudsState.connected ? "#30D158" : budsHeroSlot.modeColor
+                                                font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
+                                                font.pixelSize: 13; font.weight: Font.DemiBold
                                             }
-
-                                            // 6. Minimalist Frosted Status Micro-Pill Below Contact Shadow
-                                            Rectangle {
-                                                anchors.horizontalCenter: parent.horizontalCenter
-                                                y: parent.height + 7
-                                                width: podBadgeLbl.implicitWidth + 14
-                                                height: 17; radius: 8.5
-                                                color: ccPal.dark ? Qt.rgba(1, 1, 1, podMa.containsMouse ? 0.18 : 0.09)
-                                                                  : Qt.rgba(0, 0, 0, podMa.containsMouse ? 0.12 : 0.06)
-                                                border.width: 0.65
-                                                border.color: Qt.rgba(1, 1, 1, ccPal.dark ? 0.17 : 0.32)
-
-                                                Text {
-                                                    id: podBadgeLbl
-                                                    anchors.centerIn: parent
-                                                    text: (podNode.hasVal || root.earbudsState.connected)
-                                                          ? (podNode.modelData.shortTag + " · " + Math.round(podNode.pct) + "%")
-                                                          : podNode.modelData.fullTag
-                                                    color: (podNode.hasVal || root.earbudsState.connected || podMa.containsMouse) ? ccPal.fg : ccPal.fg2
-                                                    opacity: (podNode.hasVal || root.earbudsState.connected || podMa.containsMouse) ? 0.96 : 0.80
-                                                    font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
-                                                    font.pixelSize: 10; font.weight: Font.DemiBold
-                                                    font.letterSpacing: 0.25
-                                                }
-                                            }
-
-                                            MouseArea {
-                                                id: podMa
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: budsStage.triggerSplash()
-                                            }
-                                        }
-                                    }
-
-                                    // ── Z-Strata 3 (Foreground Pass): Near-Side 3D Orbiting Light Droplets Passing IN FRONT of Orbs ──
-                                    Canvas {
-                                        id: frontOrbitCanvas
-                                        z: 4
-                                        anchors.fill: parent
-                                        enabled: false
-                                        antialiasing: true
-                                        property color mCol: budsHeroSlot.modeColor
-                                        property bool sp360: root.earbudsState.spatial360
-                                        property real pTiltX: budsHeroSlot.tiltX
-                                        property real pTiltY: budsHeroSlot.tiltY
-                                        onMColChanged: requestPaint()
-                                        onSp360Changed: requestPaint()
-                                        onPTiltXChanged: requestPaint()
-                                        onPTiltYChanged: requestPaint()
-                                        onPaint: {
-                                            var ctx = getContext("2d");
-                                            ctx.reset();
-                                            var cx = width / 2 - pTiltX * 3.4;
-                                            var cy = 62 - pTiltY * 2.2;
-                                            var ph = budsStage.wavePhase;
-                                            var col = mCol;
-                                            var orbRx = 98, orbRy = 27;
-
-                                            // Near-half (sin > 0) 3D foreground comet tails & luminous water droplets
-                                            for (var m = 0; m < 3; m++) {
-                                                var headA = ph * 0.95 + m * (Math.PI * 2 / 3);
-                                                for (var seg = 0; seg < 9; seg++) {
-                                                    var ta0 = headA - seg * 0.065;
-                                                    var ta1 = headA - (seg + 1) * 0.065;
-                                                    if (Math.sin(ta0) > 0.0) {
-                                                        var nearBoost = Math.sin(ta0);
-                                                        ctx.beginPath();
-                                                        ctx.moveTo(cx + Math.cos(ta0) * orbRx, cy + Math.sin(ta0) * orbRy);
-                                                        ctx.lineTo(cx + Math.cos(ta1) * orbRx, cy + Math.sin(ta1) * orbRy);
-                                                        ctx.lineWidth = (1.5 * (1 - seg / 9)) * (0.75 + 0.35 * nearBoost);
-                                                        ctx.strokeStyle = Qt.rgba(col.r, col.g, col.b, 0.28 * (1 - seg / 9) * (0.65 + 0.35 * nearBoost));
-                                                        ctx.stroke();
-                                                    }
-                                                }
-                                                if (Math.sin(headA) > 0.0) {
-                                                    var hx = cx + Math.cos(headA) * orbRx;
-                                                    var hy = cy + Math.sin(headA) * orbRy;
-                                                    ctx.beginPath();
-                                                    ctx.arc(hx, hy, 3.6, 0, Math.PI * 2);
-                                                    ctx.fillStyle = Qt.rgba(col.r, col.g, col.b, 0.14);
-                                                    ctx.fill();
-                                                    ctx.beginPath();
-                                                    ctx.arc(hx, hy, 1.5, 0, Math.PI * 2);
-                                                    ctx.fillStyle = Qt.rgba(1, 1, 1, 0.85);
-                                                    ctx.fill();
-                                                }
-                                            }
-
-                                            // Front half of tilted 360° Spatial Audio gyroscopic orbit ring
-                                            if (sp360) {
-                                                ctx.save();
-                                                ctx.translate(cx, cy);
-                                                ctx.rotate(-0.26);
-                                                ctx.beginPath();
-                                                for (var s3 = 0; s3 <= 28; s3++) {
-                                                    var sa = (s3 / 56) * Math.PI * 2;
-                                                    var sx = Math.cos(sa) * 80;
-                                                    var sy = Math.sin(sa) * 33;
-                                                    if (s3 === 0) ctx.moveTo(sx, sy);
-                                                    else ctx.lineTo(sx, sy);
-                                                }
-                                                ctx.lineWidth = 1.35;
-                                                ctx.strokeStyle = Qt.rgba(0.22, 0.74, 0.97, 0.45);
-                                                ctx.stroke();
-                                                var nodeA = -ph * 1.4;
-                                                if (Math.sin(nodeA) >= -0.05) {
-                                                    ctx.beginPath();
-                                                    ctx.arc(Math.cos(nodeA) * 80, Math.sin(nodeA) * 33, 2.7, 0, Math.PI * 2);
-                                                    ctx.fillStyle = "#38BDF8";
-                                                    ctx.fill();
-                                                }
-                                                ctx.restore();
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // ── Bottom Control: Native MacShell `GlassSegmented` Water-Droplet Stretching Noise Control ──
-                                // Clicking OR dragging across Off · Ambient · ANC · Adaptive melts the marker into a stretching,
-                                // refractive Liquid Glass water-droplet lens that magnifies the words underneath!
-                                GlassSegmented {
-                                    z: 4
-                                    x: 12; y: 200
-                                    height: 36
-                                    segWidth: (budsHeroSlot.width - 28) / 4
-                                    readonly property var modeIds: ["off", "ambient", "adaptive", "anc"]
-                                    model: ["Off", "Ambient", "Adaptive", "ANC"]
-                                    current: Math.max(0, modeIds.indexOf(budsHeroSlot.ncMode))
-                                    onPicked: i => {
-                                        budsStage.triggerSplash();
-                                        root.earbudsAction("set-mode", modeIds[i]);
-                                    }
-                                    dark: ccPal.dark
-                                    textColor: ccPal.fg
-                                    fontFamily: ccPal.fam
-                                    fontSize: 12
-                                    trackColor: ccPal.dark ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.06)
-                                    trackBorder: ccPal.dark ? Qt.rgba(1, 1, 1, 0.13) : Qt.rgba(0, 0, 0, 0.08)
-                                    dividerColor: ccPal.dark ? Qt.rgba(1, 1, 1, 0.15) : Qt.rgba(0, 0, 0, 0.12)
-                                    pillColor: ccPal.dark ? Qt.rgba(1, 1, 1, 0.23) : "#FFFFFF"
-                                    baseColor: ccPal.dark ? "#1E222B" : "#F2F4F8"
-                                    glass: root.liquidActive
-                                    shaderUrl: root.glassShaderUrl
-                                    glassLiquid: root.glassLiquid
-                                    glassRim: root.glassRim
-                                    glassGrain: root.glassGrain
-                                    glassTint: root.glassOpacity
-                                    borderTint: root.menuBorderColor
-                                    lensStrength: 0.36
-                                    onGlassFailed: root.glassState = "failed"
-                                }
-                            }
-                        }
-
-                        // ════════════════════════════════════════════════════════════════
-                        // BENTO ROW 2: 360° SPATIAL AUDIO & SAMSUNG GAMING MODE CAPSULES
-                        // ════════════════════════════════════════════════════════════════
-                        Row {
-                            width: parent.width
-                            spacing: 8
-
-                            HubBento {
-                                seq: hubPop.openSeq; row: 2; col: 0; cornerR: 33
-                                width: hubCol.halfW; height: 66
-
-                                CCTile {
-                                    id: sp360Tile
-                                    anchors.fill: parent
-                                    t: ccPal; gx: hubg; radius: 33
-                                    clickable: true
-                                    on: root.earbudsState.spatial360
-                                    onClicked: {
-                                        budsStage.triggerSplash();
-                                        root.earbudsAction("toggle-360");
-                                    }
-
-                                    CCBtn {
-                                        plain: true
-                                        t: ccPal; gx: hubg
-                                        x: 12; anchors.verticalCenter: parent.verticalCenter
-                                        kind: "headphones"
-                                        on: root.earbudsState.spatial360
-                                    }
-                                    Column {
-                                        x: 60; anchors.verticalCenter: parent.verticalCenter
-                                        width: parent.width - 70
-                                        spacing: 1
-                                        Text {
-                                            width: parent.width; elide: Text.ElideRight
-                                            text: "360° Audio"
-                                            color: sp360Tile.fg
-                                            font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
-                                            font.pixelSize: 13; font.weight: Font.DemiBold
-                                        }
-                                        MorphText {
-                                            animateWidth: false; duration: 320
-                                            width: parent.width; elide: Text.ElideRight
-                                            text: root.earbudsState.spatial360 ? "Binaural On" : "Off"
-                                            color: sp360Tile.fg2
-                                            font.family: root.fontForWeight(Font.Normal, ccPal.fam); font.pixelSize: 12
-                                        }
-                                    }
-                                }
-                            }
-
-                            HubBento {
-                                seq: hubPop.openSeq; row: 2; col: 1; cornerR: 33
-                                width: hubCol.halfW; height: 66
-
-                                CCTile {
-                                    id: gameSyncTile
-                                    anchors.fill: parent
-                                    t: ccPal; gx: hubg; radius: 33
-                                    clickable: true
-                                    on: root.earbudsState.lowLatency
-                                    onTint: "#30D158"
-                                    onClicked: root.earbudsAction("toggle-latency")
-
-                                    CCBtn {
-                                        plain: true
-                                        t: ccPal; gx: hubg
-                                        x: 12; anchors.verticalCenter: parent.verticalCenter
-                                        kind: "gamepad"
-                                        on: root.earbudsState.lowLatency
-                                        onTint: "#30D158"
-                                    }
-                                    Column {
-                                        x: 60; anchors.verticalCenter: parent.verticalCenter
-                                        width: parent.width - 70
-                                        spacing: 1
-                                        Text {
-                                            width: parent.width; elide: Text.ElideRight
-                                            text: "Gaming Mode"
-                                            color: gameSyncTile.fg
-                                            font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
-                                            font.pixelSize: 13; font.weight: Font.DemiBold
-                                        }
-                                        MorphText {
-                                            animateWidth: false; duration: 320
-                                            width: parent.width; elide: Text.ElideRight
-                                            text: root.earbudsState.lowLatency ? "Low Latency" : "Off"
-                                            color: gameSyncTile.fg2
-                                            font.family: root.fontForWeight(Font.Normal, ccPal.fam); font.pixelSize: 12
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // ════════════════════════════════════════════════════════════════
-                        // BENTO ROW 3: EQUALIZER SPECTRUM CAPSULE + ROUND TOUCH-LOCK BUTTON
-                        // ════════════════════════════════════════════════════════════════
-                        Row {
-                            width: parent.width
-                            spacing: 8
-
-                            HubBento {
-                                seq: hubPop.openSeq; row: 3; col: 0; cornerR: 32
-                                width: parent.width - 72; height: 64
-
-                                CCTile {
-                                    id: eqBentoTile
-                                    anchors.fill: parent
-                                    t: ccPal; gx: hubg; radius: 32
-                                    clickable: true
-                                    onClicked: root.earbudsEqExpanded = !root.earbudsEqExpanded
-
-                                    // 40×40 Spherical Liquid Glass 5-Band Spectrum Medallion (morphs live with active EQ preset!)
-                                    Item {
-                                        id: eqOrbMedallion
-                                        x: 12; anchors.verticalCenter: parent.verticalCenter
-                                        width: 40; height: 40
-
-                                        property real pop: 0
-                                        Connections {
-                                            target: eqStudioSlot
-                                            function onPresetNameChanged() { eqOrbPopAnim.restart(); }
-                                        }
-                                        SequentialAnimation {
-                                            id: eqOrbPopAnim
-                                            NumberAnimation { target: eqOrbMedallion; property: "pop"; to: 1; duration: 110; easing.type: Easing.OutCubic }
-                                            NumberAnimation { target: eqOrbMedallion; property: "pop"; to: 0; duration: 380; easing.type: Easing.OutBack; easing.overshoot: 2.5 }
-                                        }
-                                        scale: 1 - 0.15 * pop
-
-                                        GGlass {
-                                            anchors.fill: parent
-                                            gx: hubg
-                                            cornerR: 20
-                                            thickness: 18
-                                            strengthMul: 1.32
-                                            tintMul: 0.72
-                                            flatInner: 0
-                                            shadowAmt: 0.42
-                                        }
-
-                                        Canvas {
-                                            anchors.fill: parent
-                                            antialiasing: true
-                                            property real ph: budsStage.wavePhase
-                                            property color c1: eqStudioSlot.eqCol1
-                                            property color c2: eqStudioSlot.eqCol2
-                                            property real v0: eqStudioSlot.b0
-                                            property real v1: eqStudioSlot.b1
-                                            property real v2: eqStudioSlot.b3
-                                            property real v3: eqStudioSlot.b5
-                                            property real v4: eqStudioSlot.b6
-                                            onPhChanged: requestPaint()
-                                            onC1Changed: requestPaint()
-                                            onC2Changed: requestPaint()
-                                            onV0Changed: requestPaint()
-                                            onV2Changed: requestPaint()
-                                            onV4Changed: requestPaint()
-                                            onPaint: {
-                                                var ctx = getContext("2d");
-                                                ctx.reset();
-                                                var cx = width / 2, cy = height / 2;
-                                                ctx.save();
-                                                ctx.beginPath();
-                                                ctx.arc(cx, cy, 18.6, 0, Math.PI * 2);
-                                                ctx.clip();
-
-                                                // Swirling dual-tone EQ mood aurora inside the glass sphere
-                                                var lx = cx + Math.cos(ph * 1.15) * 5.2;
-                                                var ly = cy + Math.sin(ph * 1.15) * 5.2;
-                                                var g1 = ctx.createRadialGradient(lx, ly, 1, lx, ly, 16);
-                                                g1.addColorStop(0.0, Qt.rgba(c1.r, c1.g, c1.b, 0.65));
-                                                g1.addColorStop(1.0, Qt.rgba(c1.r, c1.g, c1.b, 0.0));
-                                                ctx.fillStyle = g1;
-                                                ctx.fillRect(0, 0, width, height);
-
-                                                var lx2 = cx + Math.cos(-ph * 0.95 + 2.0) * 5.5;
-                                                var ly2 = cy + Math.sin(-ph * 0.95 + 2.0) * 5.5;
-                                                var g2 = ctx.createRadialGradient(lx2, ly2, 1, lx2, ly2, 15);
-                                                g2.addColorStop(0.0, Qt.rgba(c2.r, c2.g, c2.b, 0.55));
-                                                g2.addColorStop(1.0, Qt.rgba(c2.r, c2.g, c2.b, 0.0));
-                                                ctx.fillStyle = g2;
-                                                ctx.fillRect(0, 0, width, height);
-
-                                                // Top-left spherical droplet specular sheen
-                                                var sh = ctx.createRadialGradient(cx - 5.5, cy - 7.5, 0.5, cx - 4, cy - 5.5, 12.5);
-                                                sh.addColorStop(0.0, Qt.rgba(1, 1, 1, 0.32));
-                                                sh.addColorStop(1.0, Qt.rgba(1, 1, 1, 0.0));
-                                                ctx.fillStyle = sh;
-                                                ctx.fillRect(0, 0, width, height);
-
-                                                // 5 sculpted rounded EQ spectrum bars reflecting the active frequency curve
-                                                var vals = [v0, v1, v2, v3, v4];
-                                                ctx.lineCap = "round";
-                                                ctx.lineWidth = 2.15;
-                                                ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.95);
-                                                for (var bi = 0; bi < 5; bi++) {
-                                                    var bx = cx + (bi - 2) * 3.65;
-                                                    var wob = 1.1 * Math.sin(ph * 2.2 + bi * 0.9);
-                                                    var bh = Math.max(3.4, Math.min(15.5, 7.6 + vals[bi] * 5.8 + wob));
-                                                    ctx.beginPath();
-                                                    ctx.moveTo(bx, cy - bh / 2);
-                                                    ctx.lineTo(bx, cy + bh / 2);
-                                                    ctx.stroke();
-                                                }
-                                                ctx.restore();
+                                            MorphText {
+                                                animateWidth: false; duration: 320
+                                                width: parent.width; elide: Text.ElideRight
+                                                text: eqStudioSlot.presetName
+                                                color: ccPal.fg2
+                                                opacity: 0.78
+                                                font.family: root.fontForWeight(Font.Normal, ccPal.fam); font.pixelSize: 11
                                             }
                                         }
 
-                                        CornerBorder {
-                                            z: 2
-                                            anchors.fill: parent
-                                            cornerR: 20
-                                            dark: hubg.dark
-                                            tint: root.menuBorderColor
-                                            amount: 1
-                                            lineW: 1.0
-                                        }
-                                    }
-
-                                    Column {
-                                        x: 60; anchors.verticalCenter: parent.verticalCenter
-                                        width: parent.width - 102
-                                        spacing: 1
-                                        Text {
-                                            text: "Equalizer"
-                                            color: ccPal.fg
-                                            font.family: root.fontForWeight(Font.DemiBold, ccPal.fam)
-                                            font.pixelSize: 13; font.weight: Font.DemiBold
-                                        }
-                                        MorphText {
-                                            animateWidth: false; duration: 320
-                                            width: parent.width; elide: Text.ElideRight
-                                            text: eqStudioSlot.presetName
-                                            color: ccPal.fg2
-                                            opacity: 0.78
-                                            font.family: root.fontForWeight(Font.Normal, ccPal.fam); font.pixelSize: 11
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        anchors.right: parent.right; anchors.rightMargin: 14
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: 24; height: 24; radius: 12
-                                        color: ccPal.dark ? Qt.rgba(1, 1, 1, root.earbudsEqExpanded ? 0.14 : 0.07)
-                                                          : Qt.rgba(0, 0, 0, root.earbudsEqExpanded ? 0.10 : 0.05)
-                                        border.width: 0.6
-                                        border.color: Qt.rgba(1, 1, 1, ccPal.dark ? 0.14 : 0.25)
-                                        Glyph {
-                                            anchors.centerIn: parent
-                                            width: 10; height: 10
-                                            kind: "chevR"
-                                            rotation: root.earbudsEqExpanded ? 90 : 0
-                                            Behavior on rotation { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.9 } }
-                                            color: root.earbudsEqExpanded ? ccPal.fg : ccPal.fg2
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 1-Cell Circle Button: Touchpad Lock (turns solid white when locked, exact Control Center circle tile!)
-                            HubBento {
-                                seq: hubPop.openSeq; row: 3; col: 1; cornerR: 32
-                                width: 64; height: 64
-
-                                CCTile {
-                                    anchors.fill: parent
-                                    t: ccPal; gx: hubg; radius: 32
-                                    clickable: true
-                                    on: root.earbudsState.touchLock
-                                    onClicked: root.earbudsAction("toggle-touch")
-
-                                    CCBtn {
-                                        plain: true
-                                        t: ccPal; gx: hubg
-                                        anchors.centerIn: parent
-                                        kind: "lock"
-                                        on: root.earbudsState.touchLock
-                                    }
-                                }
-                            }
-                        }
-
-                        // ════════════════════════════════════════════════════════════════
-                        // BENTO ROW 4: MINIMAL TAHOE 2D WATER-DROPLET EQUALIZER DROPDOWN
-                        // ════════════════════════════════════════════════════════════════
-                        HubBento {
-                            id: eqStudioSlot
-                            seq: hubPop.openSeq; row: 4; col: 0; cornerR: 21
-                            width: parent.width
-                            readonly property real fullEqH: 72
-                            property real openP: root.earbudsEqExpanded ? 1 : 0
-                            Behavior on openP {
-                                NumberAnimation {
-                                    duration: root.earbudsEqExpanded ? 380 : 210
-                                    easing.type: root.earbudsEqExpanded ? Easing.OutBack : Easing.OutCubic
-                                    easing.overshoot: 1.14
-                                }
-                            }
-                            height: Math.max(0, Math.round(fullEqH * Math.min(1.0, openP)))
-                            visible: openP > 0.008
-                            glow: openP > 0.92
-
-                            readonly property var eqList: root.earbudsState.supportedEq || ["Normal", "Bass Boost", "Soft", "Dynamic", "Clear", "Treble Boost"]
-                            readonly property string presetName: root.earbudsState.eqPreset || "Dynamic"
-                            readonly property int activeIdx: Math.max(0, eqList.indexOf(presetName))
-
-                            // Drives the 40×40 5-band spectrum medallion (`eqOrbMedallion`) on the collapsed Equalizer capsule above
-                            readonly property var eqProfiles: ({
-                                "Normal":       { c1: "#94A3B8", c2: "#CBD5E1", b: [ 0.00,  0.00,  0.00,  0.00,  0.00,  0.00,  0.00] },
-                                "Bass Boost":   { c1: "#FB7185", c2: "#F59E0B", b: [ 0.92,  0.76,  0.32, -0.06,  0.04,  0.10,  0.08] },
-                                "Soft":         { c1: "#34D399", c2: "#2DD4BF", b: [ 0.24,  0.32,  0.18, -0.06, -0.26, -0.46, -0.58] },
-                                "Dynamic":      { c1: "#38BDF8", c2: "#A78BFA", b: [ 0.82,  0.54, -0.18, -0.10,  0.38,  0.74,  0.86] },
-                                "Clear":        { c1: "#22D3EE", c2: "#60A5FA", b: [-0.26, -0.14,  0.20,  0.70,  0.86,  0.52,  0.30] },
-                                "Treble Boost": { c1: "#C084FC", c2: "#F472B6", b: [-0.14, -0.08,  0.04,  0.24,  0.60,  0.86,  0.96] }
-                            })
-                            readonly property var curProf: eqProfiles[presetName] || eqProfiles["Dynamic"]
-
-                            property color eqCol1: curProf.c1
-                            property color eqCol2: curProf.c2
-                            Behavior on eqCol1 { ColorAnimation { duration: 380; easing.type: Easing.OutCubic } }
-                            Behavior on eqCol2 { ColorAnimation { duration: 380; easing.type: Easing.OutCubic } }
-
-                            property real b0: curProf.b[0]
-                            property real b1: curProf.b[1]
-                            property real b3: curProf.b[3]
-                            property real b5: curProf.b[5]
-                            property real b6: curProf.b[6]
-                            Behavior on b0 { NumberAnimation { duration: 420; easing.type: Easing.OutBack; easing.overshoot: 1.45 } }
-                            Behavior on b1 { NumberAnimation { duration: 420; easing.type: Easing.OutBack; easing.overshoot: 1.45 } }
-                            Behavior on b3 { NumberAnimation { duration: 420; easing.type: Easing.OutBack; easing.overshoot: 1.45 } }
-                            Behavior on b5 { NumberAnimation { duration: 420; easing.type: Easing.OutBack; easing.overshoot: 1.45 } }
-                            Behavior on b6 { NumberAnimation { duration: 420; easing.type: Easing.OutBack; easing.overshoot: 1.45 } }
-
-                            Item {
-                                id: eqCardBody
-                                width: parent.width
-                                height: eqStudioSlot.fullEqH
-                                y: -(1 - Math.min(1.0, eqStudioSlot.openP)) * 10
-                                scale: 0.95 + 0.05 * eqStudioSlot.openP
-                                transformOrigin: Item.Top
-                                opacity: Math.max(0, Math.min(1, eqStudioSlot.openP * 1.35))
-
-                                // Optical water-coalescing focus pull during unfold/fold (matches `hubPop` & `volPop`)
-                                readonly property bool unfolding: eqStudioSlot.openP > 0.01 && Math.abs(eqStudioSlot.openP - 1) > 0.012
-                                layer.enabled: unfolding
-                                layer.smooth: true
-                                layer.effect: MultiEffect {
-                                    blurEnabled: true
-                                    blurMax: 24
-                                    blur: Math.pow(Math.max(0, 1 - Math.min(1, eqStudioSlot.openP)), 1.35) * 0.65
-                                    autoPaddingEnabled: true
-                                }
-
-                                CCTile {
-                                    anchors.fill: parent
-                                    t: ccPal; gx: hubg; radius: 21
-
-                                    // Borderless 2D Tahoe Segmented Water Surface (exact 2D sibling of `GlassSegmented.qml`)
-                                    Item {
-                                        id: eqSeg2D
-                                        x: 5; y: 5
-                                        width: parent.width - 10
-                                        height: parent.height - 10
-
-                                        readonly property real colGap: 2
-                                        readonly property real rowGap: 2
-                                        readonly property real cellW: (width - colGap * 2) / 3
-                                        readonly property real cellH: (height - rowGap) / 2
-                                        readonly property int count: eqStudioSlot.eqList.length
-
-                                        function cellX(i) { return (i % 3) * (cellW + colGap); }
-                                        function cellY(i) { return Math.floor(i / 3) * (cellH + rowGap); }
-
-                                        // 4 independent edges for 2D viscous surface-tension stretching
-                                        property real pL: 0
-                                        property real pR: 100
-                                        property real pT: 0
-                                        property real pB: 30
-                                        property int tgtIdx: eqStudioSlot.activeIdx
-                                        property int hovIdx: -1
-                                        property bool ready: false
-                                        property bool dragging: false
-
-                                        // Water-droplet refraction state: swells into pure magnifying Liquid Glass while touched or sliding
-                                        property bool hold: false
-                                        readonly property bool glassOn: eqMa.pressed || hold
-                                        property real pressT: glassOn ? 1 : 0
-                                        Behavior on pressT {
-                                            NumberAnimation {
-                                                duration: eqSeg2D.glassOn ? 400 : 320
-                                                easing.type: Easing.OutBack
-                                                easing.overshoot: 2.2
-                                            }
-                                        }
-                                        Timer { id: eqHoldT; interval: 480; onTriggered: eqSeg2D.hold = false }
-
-                                        // Subtle clear-water meniscus ripple ring on selection
-                                        property real ripP: 1
-                                        property int ripIdx: 0
-                                        NumberAnimation {
-                                            id: eqRipAnim
-                                            target: eqSeg2D; property: "ripP"
-                                            from: 0; to: 1; duration: 440
-                                            easing.type: Easing.OutCubic
-                                        }
-                                        function triggerRipple(i) { ripIdx = i; eqRipAnim.restart(); }
-
-                                        NumberAnimation { id: animEqL; target: eqSeg2D; property: "pL" }
-                                        NumberAnimation { id: animEqR; target: eqSeg2D; property: "pR" }
-                                        NumberAnimation { id: animEqT; target: eqSeg2D; property: "pT" }
-                                        NumberAnimation { id: animEqB; target: eqSeg2D; property: "pB" }
-
-                                        function snapTo(i) {
-                                            var idx = Math.max(0, Math.min(count - 1, i));
-                                            tgtIdx = idx;
-                                            pL = cellX(idx); pR = pL + cellW;
-                                            pT = cellY(idx); pB = pT + cellH;
-                                        }
-
-                                        function settleTo(i) {
-                                            if (i < 0 || i >= count) return;
-                                            var tl = cellX(i), tr = tl + cellW;
-                                            var tt = cellY(i), tb = tt + cellH;
-                                            if (!ready || cellW <= 1) { snapTo(i); return; }
-                                            tgtIdx = i;
-                                            var moveRight = tr >= pR;
-                                            var moveDown = tb >= pB;
-                                            animEqL.stop(); animEqR.stop(); animEqT.stop(); animEqB.stop();
-
-                                            var leadX = moveRight ? animEqR : animEqL;
-                                            var trailX = moveRight ? animEqL : animEqR;
-                                            leadX.duration = 285;  leadX.easing.type = Easing.OutBack;  leadX.easing.overshoot = 1.55;
-                                            trailX.duration = 430; trailX.easing.type = Easing.OutBack; trailX.easing.overshoot = 0.85;
-
-                                            var leadY = moveDown ? animEqB : animEqT;
-                                            var trailY = moveDown ? animEqT : animEqB;
-                                            leadY.duration = 285;  leadY.easing.type = Easing.OutBack;  leadY.easing.overshoot = 1.45;
-                                            trailY.duration = 420; trailY.easing.type = Easing.OutBack; trailY.easing.overshoot = 0.85;
-
-                                            animEqL.to = tl; animEqR.to = tr;
-                                            animEqT.to = tt; animEqB.to = tb;
-                                            animEqL.start(); animEqR.start();
-                                            animEqT.start(); animEqB.start();
-                                        }
-
-                                        function commit(i) {
-                                            var idx = Math.max(0, Math.min(count - 1, i));
-                                            hold = true; eqHoldT.restart();
-                                            if (idx !== tgtIdx) triggerRipple(idx);
-                                            settleTo(idx);
-                                            if (idx !== eqStudioSlot.activeIdx) {
-                                                root.earbudsAction("set-eq", eqStudioSlot.eqList[idx]);
-                                            }
-                                        }
-
-                                        onWidthChanged: if (ready && !animEqL.running && !animEqR.running && !dragging && !eqMa.pressed) snapTo(eqStudioSlot.activeIdx)
-                                        Component.onCompleted: Qt.callLater(function() { snapTo(eqStudioSlot.activeIdx); ready = true; })
-
-                                        Connections {
-                                            target: eqStudioSlot
-                                            function onActiveIdxChanged() {
-                                                if (!eqSeg2D.ready || eqSeg2D.dragging || eqMa.pressed) return;
-                                                if (eqStudioSlot.activeIdx === eqSeg2D.tgtIdx && (animEqL.running || animEqT.running)) return;
-                                                eqSeg2D.hold = true; eqHoldT.restart();
-                                                eqSeg2D.triggerRipple(eqStudioSlot.activeIdx);
-                                                eqSeg2D.settleTo(eqStudioSlot.activeIdx);
-                                            }
-                                        }
-
-                                        // 1. Whisper-faint 1px vertical dividers between unselected neighbors (auto-dissolve next to active droplet)
-                                        Repeater {
-                                            model: 4
-                                            delegate: Rectangle {
-                                                required property int index
-                                                readonly property int rowIdx: Math.floor(index / 2)
-                                                readonly property int colIdx: index % 2
-                                                readonly property int leftCell: rowIdx * 3 + colIdx
-                                                readonly property int rightCell: leftCell + 1
-                                                width: 1; height: 13
-                                                x: Math.round(eqSeg2D.cellX(leftCell) + eqSeg2D.cellW + eqSeg2D.colGap * 0.5)
-                                                y: Math.round(eqSeg2D.cellY(leftCell) + (eqSeg2D.cellH - height) / 2)
-                                                color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.11)
-                                                opacity: (eqSeg2D.tgtIdx === leftCell || eqSeg2D.tgtIdx === rightCell) ? 0 : 1
-                                                Behavior on opacity { NumberAnimation { duration: 200 } }
-                                            }
-                                        }
-
-                                        // 2. Monochrome translucent water-meniscus ripple ring
                                         Rectangle {
-                                            visible: eqSeg2D.ripP < 0.99
-                                            x: eqSeg2D.cellX(eqSeg2D.ripIdx)
-                                            y: eqSeg2D.cellY(eqSeg2D.ripIdx)
-                                            width: eqSeg2D.cellW; height: eqSeg2D.cellH
-                                            radius: height / 2
-                                            scale: 0.86 + 0.22 * eqSeg2D.ripP
-                                            color: "transparent"
-                                            border.width: 1
-                                            border.color: Qt.rgba(1, 1, 1, (ccPal.dark ? 0.20 : 0.32) * (1 - eqSeg2D.ripP))
+                                            anchors.right: parent.right; anchors.rightMargin: 14
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 24; height: 24; radius: 12
+                                            color: ccPal.dark ? Qt.rgba(1, 1, 1, root.earbudsEqExpanded ? 0.14 : 0.07)
+                                                              : Qt.rgba(0, 0, 0, root.earbudsEqExpanded ? 0.10 : 0.05)
+                                            border.width: 0.6
+                                            border.color: Qt.rgba(1, 1, 1, ccPal.dark ? 0.14 : 0.25)
+                                            Glyph {
+                                                anchors.centerIn: parent
+                                                width: 10; height: 10
+                                                kind: "chevR"
+                                                rotation: root.earbudsEqExpanded ? 90 : 0
+                                                Behavior on rotation { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.9 } }
+                                                color: root.earbudsEqExpanded ? ccPal.fg : ccPal.fg2
+                                            }
                                         }
+                                    }
+                                }
 
-                                        // 3. The 2D Water-Droplet Marker: calm monochrome capsule at rest, magnifying Liquid Glass lens while moving
+                                // 1-Cell Circle Button: Touchpad Lock (turns solid white when locked, exact Control Center circle tile!)
+                                HubBento {
+                                    seq: hubPop.openSeq; row: 3; col: 1; cornerR: 32
+                                    width: 64; height: 64
+
+                                    CCTile {
+                                        anchors.fill: parent
+                                        t: ccPal; gx: hubg; radius: 32
+                                        clickable: true
+                                        on: root.earbudsState.touchLock
+                                        onClicked: root.earbudsAction("toggle-touch")
+
+                                        CCBtn {
+                                            plain: true
+                                            t: ccPal; gx: hubg
+                                            anchors.centerIn: parent
+                                            kind: "lock"
+                                            on: root.earbudsState.touchLock
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ════════════════════════════════════════════════════════════════
+                            // BENTO ROW 4: MINIMAL TAHOE 2D WATER-DROPLET EQUALIZER DROPDOWN
+                            // ════════════════════════════════════════════════════════════════
+                            HubBento {
+                                id: eqStudioSlot
+                                seq: hubPop.openSeq; row: 4; col: 0; cornerR: 21
+                                width: parent.width
+                                readonly property real fullEqH: 72
+                                property real openP: root.earbudsEqExpanded ? 1 : 0
+                                Behavior on openP {
+                                    NumberAnimation {
+                                        duration: root.earbudsEqExpanded ? 380 : 210
+                                        easing.type: root.earbudsEqExpanded ? Easing.OutBack : Easing.OutCubic
+                                        easing.overshoot: 1.14
+                                    }
+                                }
+                                height: Math.max(0, Math.round(fullEqH * Math.min(1.0, openP)))
+                                visible: openP > 0.008
+                                glow: openP > 0.92
+
+                                readonly property var eqList: root.earbudsState.supportedEq || ["Normal", "Bass Boost", "Soft", "Dynamic", "Clear", "Treble Boost"]
+                                readonly property string presetName: root.earbudsState.eqPreset || "Dynamic"
+                                readonly property int activeIdx: Math.max(0, eqList.indexOf(presetName))
+
+                                // Drives the 40×40 5-band spectrum medallion (`eqOrbMedallion`) on the collapsed Equalizer capsule above
+                                readonly property var eqProfiles: ({
+                                    "Normal":       { c1: "#94A3B8", c2: "#CBD5E1", b: [ 0.00,  0.00,  0.00,  0.00,  0.00,  0.00,  0.00] },
+                                    "Bass Boost":   { c1: "#FB7185", c2: "#F59E0B", b: [ 0.92,  0.76,  0.32, -0.06,  0.04,  0.10,  0.08] },
+                                    "Soft":         { c1: "#34D399", c2: "#2DD4BF", b: [ 0.24,  0.32,  0.18, -0.06, -0.26, -0.46, -0.58] },
+                                    "Dynamic":      { c1: "#38BDF8", c2: "#A78BFA", b: [ 0.82,  0.54, -0.18, -0.10,  0.38,  0.74,  0.86] },
+                                    "Clear":        { c1: "#22D3EE", c2: "#60A5FA", b: [-0.26, -0.14,  0.20,  0.70,  0.86,  0.52,  0.30] },
+                                    "Treble Boost": { c1: "#C084FC", c2: "#F472B6", b: [-0.14, -0.08,  0.04,  0.24,  0.60,  0.86,  0.96] }
+                                })
+                                readonly property var curProf: eqProfiles[presetName] || eqProfiles["Dynamic"]
+
+                                property color eqCol1: curProf.c1
+                                property color eqCol2: curProf.c2
+                                Behavior on eqCol1 { ColorAnimation { duration: 380; easing.type: Easing.OutCubic } }
+                                Behavior on eqCol2 { ColorAnimation { duration: 380; easing.type: Easing.OutCubic } }
+
+                                property real b0: curProf.b[0]
+                                property real b1: curProf.b[1]
+                                property real b3: curProf.b[3]
+                                property real b5: curProf.b[5]
+                                property real b6: curProf.b[6]
+                                Behavior on b0 { NumberAnimation { duration: 420; easing.type: Easing.OutBack; easing.overshoot: 1.45 } }
+                                Behavior on b1 { NumberAnimation { duration: 420; easing.type: Easing.OutBack; easing.overshoot: 1.45 } }
+                                Behavior on b3 { NumberAnimation { duration: 420; easing.type: Easing.OutBack; easing.overshoot: 1.45 } }
+                                Behavior on b5 { NumberAnimation { duration: 420; easing.type: Easing.OutBack; easing.overshoot: 1.45 } }
+                                Behavior on b6 { NumberAnimation { duration: 420; easing.type: Easing.OutBack; easing.overshoot: 1.45 } }
+
+                                Item {
+                                    id: eqCardBody
+                                    width: parent.width
+                                    height: eqStudioSlot.fullEqH
+                                    y: -(1 - Math.min(1.0, eqStudioSlot.openP)) * 10
+                                    scale: 0.95 + 0.05 * eqStudioSlot.openP
+                                    transformOrigin: Item.Top
+                                    opacity: Math.max(0, Math.min(1, eqStudioSlot.openP * 1.35))
+
+                                    // Optical water-coalescing focus pull during unfold/fold (matches `hubPop` & `volPop`)
+                                    readonly property bool unfolding: eqStudioSlot.openP > 0.01 && Math.abs(eqStudioSlot.openP - 1) > 0.012
+                                    layer.enabled: unfolding
+                                    layer.smooth: true
+                                    layer.effect: MultiEffect {
+                                        blurEnabled: true
+                                        blurMax: 24
+                                        blur: Math.pow(Math.max(0, 1 - Math.min(1, eqStudioSlot.openP)), 1.35) * 0.65
+                                        autoPaddingEnabled: true
+                                    }
+
+                                    CCTile {
+                                        anchors.fill: parent
+                                        t: ccPal; gx: hubg; radius: 21
+
+                                        // Borderless 2D Tahoe Segmented Water Surface (exact 2D sibling of `GlassSegmented.qml`)
                                         Item {
-                                            id: eqMarker
-                                            z: 2
-                                            readonly property real gw: 4.5
-                                            readonly property real gh: 2.2
-                                            x: eqSeg2D.pL - gw * eqSeg2D.pressT / 2
-                                            y: eqSeg2D.pT - gh * eqSeg2D.pressT / 2
-                                            width: Math.max(24, eqSeg2D.pR - eqSeg2D.pL + gw * eqSeg2D.pressT)
-                                            height: Math.max(20, eqSeg2D.pB - eqSeg2D.pT + gh * eqSeg2D.pressT)
-                                            readonly property real rad: Math.min(width, height) / 2
+                                            id: eqSeg2D
+                                            x: 5; y: 5
+                                            width: parent.width - 10
+                                            height: parent.height - 10
 
-                                            Rectangle {
-                                                anchors.fill: parent
-                                                radius: eqMarker.rad
-                                                color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.23) : "#FFFFFF"
-                                                border.width: 1
-                                                border.color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.09) : Qt.rgba(0, 0, 0, 0.08)
-                                                opacity: root.liquidActive ? Math.max(0, Math.min(1, 1 - eqSeg2D.pressT * 1.4)) : 1
+                                            readonly property real colGap: 2
+                                            readonly property real rowGap: 2
+                                            readonly property real cellW: (width - colGap * 2) / 3
+                                            readonly property real cellH: (height - rowGap) / 2
+                                            readonly property int count: eqStudioSlot.eqList.length
+
+                                            function cellX(i) { return (i % 3) * (cellW + colGap); }
+                                            function cellY(i) { return Math.floor(i / 3) * (cellH + rowGap); }
+
+                                            // 4 independent edges for 2D viscous surface-tension stretching
+                                            property real pL: 0
+                                            property real pR: 100
+                                            property real pT: 0
+                                            property real pB: 30
+                                            property int tgtIdx: eqStudioSlot.activeIdx
+                                            property int hovIdx: -1
+                                            property bool ready: false
+                                            property bool dragging: false
+
+                                            // Water-droplet refraction state: swells into pure magnifying Liquid Glass while touched or sliding
+                                            property bool hold: false
+                                            readonly property bool glassOn: eqMa.pressed || hold
+                                            property real pressT: glassOn ? 1 : 0
+                                            Behavior on pressT {
+                                                NumberAnimation {
+                                                    duration: eqSeg2D.glassOn ? 400 : 320
+                                                    easing.type: Easing.OutBack
+                                                    easing.overshoot: 2.2
+                                                }
+                                            }
+                                            Timer { id: eqHoldT; interval: 480; onTriggered: eqSeg2D.hold = false }
+
+                                            // Subtle clear-water meniscus ripple ring on selection
+                                            property real ripP: 1
+                                            property int ripIdx: 0
+                                            NumberAnimation {
+                                                id: eqRipAnim
+                                                target: eqSeg2D; property: "ripP"
+                                                from: 0; to: 1; duration: 440
+                                                easing.type: Easing.OutCubic
+                                            }
+                                            function triggerRipple(i) { ripIdx = i; eqRipAnim.restart(); }
+
+                                            NumberAnimation { id: animEqL; target: eqSeg2D; property: "pL" }
+                                            NumberAnimation { id: animEqR; target: eqSeg2D; property: "pR" }
+                                            NumberAnimation { id: animEqT; target: eqSeg2D; property: "pT" }
+                                            NumberAnimation { id: animEqB; target: eqSeg2D; property: "pB" }
+
+                                            function snapTo(i) {
+                                                var idx = Math.max(0, Math.min(count - 1, i));
+                                                tgtIdx = idx;
+                                                pL = cellX(idx); pR = pL + cellW;
+                                                pT = cellY(idx); pB = pT + cellH;
                                             }
 
-                                            Loader {
-                                                anchors.fill: parent
-                                                active: root.liquidActive && eqSeg2D.pressT > 0.02
-                                                opacity: Math.max(0, Math.min(1, eqSeg2D.pressT * 1.55))
-                                                sourceComponent: Item {
-                                                    GGlass {
-                                                        anchors.fill: parent
-                                                        gx: hubg
-                                                        cornerR: eqMarker.rad
-                                                        thickness: 20
-                                                        strengthMul: 1.52
-                                                        tintMul: 0.40
-                                                        flatInner: 1
-                                                        shadowAmt: 0.45
-                                                    }
-                                                    CornerBorder {
-                                                        z: 2
-                                                        anchors.fill: parent
-                                                        cornerR: eqMarker.rad
-                                                        dark: hubg.dark
-                                                        tint: root.menuBorderColor
-                                                        amount: 1
-                                                        lineW: 0.9
-                                                    }
-                                                    Rectangle {
-                                                        anchors.fill: parent
-                                                        radius: eqMarker.rad
-                                                        gradient: Gradient {
-                                                            GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, ccPal.dark ? 0.16 : 0.24) }
-                                                            GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, 0.02) }
-                                                            GradientStop { position: 1.0; color: Qt.rgba(1, 1, 1, ccPal.dark ? 0.05 : 0.09) }
+                                            function settleTo(i) {
+                                                if (i < 0 || i >= count) return;
+                                                var tl = cellX(i), tr = tl + cellW;
+                                                var tt = cellY(i), tb = tt + cellH;
+                                                if (!ready || cellW <= 1) { snapTo(i); return; }
+                                                tgtIdx = i;
+                                                var moveRight = tr >= pR;
+                                                var moveDown = tb >= pB;
+                                                animEqL.stop(); animEqR.stop(); animEqT.stop(); animEqB.stop();
+
+                                                var leadX = moveRight ? animEqR : animEqL;
+                                                var trailX = moveRight ? animEqL : animEqR;
+                                                leadX.duration = 285;  leadX.easing.type = Easing.OutBack;  leadX.easing.overshoot = 1.55;
+                                                trailX.duration = 430; trailX.easing.type = Easing.OutBack; trailX.easing.overshoot = 0.85;
+
+                                                var leadY = moveDown ? animEqB : animEqT;
+                                                var trailY = moveDown ? animEqT : animEqB;
+                                                leadY.duration = 285;  leadY.easing.type = Easing.OutBack;  leadY.easing.overshoot = 1.45;
+                                                trailY.duration = 420; trailY.easing.type = Easing.OutBack; trailY.easing.overshoot = 0.85;
+
+                                                animEqL.to = tl; animEqR.to = tr;
+                                                animEqT.to = tt; animEqB.to = tb;
+                                                animEqL.start(); animEqR.start();
+                                                animEqT.start(); animEqB.start();
+                                            }
+
+                                            function commit(i) {
+                                                var idx = Math.max(0, Math.min(count - 1, i));
+                                                hold = true; eqHoldT.restart();
+                                                if (idx !== tgtIdx) triggerRipple(idx);
+                                                settleTo(idx);
+                                                if (idx !== eqStudioSlot.activeIdx) {
+                                                    root.earbudsAction("set-eq", eqStudioSlot.eqList[idx]);
+                                                }
+                                            }
+
+                                            onWidthChanged: if (ready && !animEqL.running && !animEqR.running && !dragging && !eqMa.pressed) snapTo(eqStudioSlot.activeIdx)
+                                            Component.onCompleted: Qt.callLater(function() { snapTo(eqStudioSlot.activeIdx); ready = true; })
+
+                                            Connections {
+                                                target: eqStudioSlot
+                                                function onActiveIdxChanged() {
+                                                    if (!eqSeg2D.ready || eqSeg2D.dragging || eqMa.pressed) return;
+                                                    if (eqStudioSlot.activeIdx === eqSeg2D.tgtIdx && (animEqL.running || animEqT.running)) return;
+                                                    eqSeg2D.hold = true; eqHoldT.restart();
+                                                    eqSeg2D.triggerRipple(eqStudioSlot.activeIdx);
+                                                    eqSeg2D.settleTo(eqStudioSlot.activeIdx);
+                                                }
+                                            }
+
+                                            // 1. Whisper-faint 1px vertical dividers between unselected neighbors (auto-dissolve next to active droplet)
+                                            Repeater {
+                                                model: 4
+                                                delegate: Rectangle {
+                                                    required property int index
+                                                    readonly property int rowIdx: Math.floor(index / 2)
+                                                    readonly property int colIdx: index % 2
+                                                    readonly property int leftCell: rowIdx * 3 + colIdx
+                                                    readonly property int rightCell: leftCell + 1
+                                                    width: 1; height: 13
+                                                    x: Math.round(eqSeg2D.cellX(leftCell) + eqSeg2D.cellW + eqSeg2D.colGap * 0.5)
+                                                    y: Math.round(eqSeg2D.cellY(leftCell) + (eqSeg2D.cellH - height) / 2)
+                                                    color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.11)
+                                                    opacity: (eqSeg2D.tgtIdx === leftCell || eqSeg2D.tgtIdx === rightCell) ? 0 : 1
+                                                    Behavior on opacity { NumberAnimation { duration: 200 } }
+                                                }
+                                            }
+
+                                            // 2. Monochrome translucent water-meniscus ripple ring
+                                            Rectangle {
+                                                visible: eqSeg2D.ripP < 0.99
+                                                x: eqSeg2D.cellX(eqSeg2D.ripIdx)
+                                                y: eqSeg2D.cellY(eqSeg2D.ripIdx)
+                                                width: eqSeg2D.cellW; height: eqSeg2D.cellH
+                                                radius: height / 2
+                                                scale: 0.86 + 0.22 * eqSeg2D.ripP
+                                                color: "transparent"
+                                                border.width: 1
+                                                border.color: Qt.rgba(1, 1, 1, (ccPal.dark ? 0.20 : 0.32) * (1 - eqSeg2D.ripP))
+                                            }
+
+                                            // 3. The 2D Water-Droplet Marker: calm monochrome capsule at rest, magnifying Liquid Glass lens while moving
+                                            Item {
+                                                id: eqMarker
+                                                z: 2
+                                                readonly property real gw: 4.5
+                                                readonly property real gh: 2.2
+                                                x: eqSeg2D.pL - gw * eqSeg2D.pressT / 2
+                                                y: eqSeg2D.pT - gh * eqSeg2D.pressT / 2
+                                                width: Math.max(24, eqSeg2D.pR - eqSeg2D.pL + gw * eqSeg2D.pressT)
+                                                height: Math.max(20, eqSeg2D.pB - eqSeg2D.pT + gh * eqSeg2D.pressT)
+                                                readonly property real rad: Math.min(width, height) / 2
+
+                                                Rectangle {
+                                                    anchors.fill: parent
+                                                    radius: eqMarker.rad
+                                                    color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.23) : "#FFFFFF"
+                                                    border.width: 1
+                                                    border.color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.09) : Qt.rgba(0, 0, 0, 0.08)
+                                                    opacity: root.liquidActive ? Math.max(0, Math.min(1, 1 - eqSeg2D.pressT * 1.4)) : 1
+                                                }
+
+                                                Loader {
+                                                    anchors.fill: parent
+                                                    active: root.liquidActive && eqSeg2D.pressT > 0.02
+                                                    opacity: Math.max(0, Math.min(1, eqSeg2D.pressT * 1.55))
+                                                    sourceComponent: Item {
+                                                        GGlass {
+                                                            anchors.fill: parent
+                                                            gx: hubg
+                                                            cornerR: eqMarker.rad
+                                                            thickness: 20
+                                                            strengthMul: 1.52
+                                                            tintMul: 0.40
+                                                            flatInner: 1
+                                                            shadowAmt: 0.45
+                                                        }
+                                                        CornerBorder {
+                                                            z: 2
+                                                            anchors.fill: parent
+                                                            cornerR: eqMarker.rad
+                                                            dark: hubg.dark
+                                                            tint: root.menuBorderColor
+                                                            amount: 1
+                                                            lineW: 0.9
+                                                        }
+                                                        Rectangle {
+                                                            anchors.fill: parent
+                                                            radius: eqMarker.rad
+                                                            gradient: Gradient {
+                                                                GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, ccPal.dark ? 0.16 : 0.24) }
+                                                                GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, 0.02) }
+                                                                GradientStop { position: 1.0; color: Qt.rgba(1, 1, 1, ccPal.dark ? 0.05 : 0.09) }
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
-                                        }
 
-                                        // 4. Pure Minimalist Preset Typography (zero boxes, zero colored dots)
-                                        Repeater {
-                                            model: eqStudioSlot.eqList
-                                            delegate: Item {
-                                                z: 3
-                                                required property string modelData
-                                                required property int index
-                                                readonly property bool active: eqSeg2D.tgtIdx === index
-                                                readonly property bool hovered: eqSeg2D.hovIdx === index
-                                                x: eqSeg2D.cellX(index)
-                                                y: eqSeg2D.cellY(index)
-                                                width: eqSeg2D.cellW
-                                                height: eqSeg2D.cellH
+                                            // 4. Pure Minimalist Preset Typography (zero boxes, zero colored dots)
+                                            Repeater {
+                                                model: eqStudioSlot.eqList
+                                                delegate: Item {
+                                                    z: 3
+                                                    required property string modelData
+                                                    required property int index
+                                                    readonly property bool active: eqSeg2D.tgtIdx === index
+                                                    readonly property bool hovered: eqSeg2D.hovIdx === index
+                                                    x: eqSeg2D.cellX(index)
+                                                    y: eqSeg2D.cellY(index)
+                                                    width: eqSeg2D.cellW
+                                                    height: eqSeg2D.cellH
 
-                                                Text {
-                                                    anchors.centerIn: parent
-                                                    text: modelData
-                                                    color: ccPal.fg
-                                                    opacity: active ? 1.0 : (hovered ? 0.98 : 0.86)
-                                                    Behavior on opacity { NumberAnimation { duration: 180 } }
-                                                    scale: active ? (1.0 + 0.03 * eqSeg2D.pressT) : 1.0
-                                                    font.family: root.fontForWeight(active ? Font.DemiBold : Font.Medium, ccPal.fam)
-                                                    font.pixelSize: 12
-                                                    font.weight: active ? Font.DemiBold : Font.Medium
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: modelData
+                                                        color: ccPal.fg
+                                                        opacity: active ? 1.0 : (hovered ? 0.98 : 0.86)
+                                                        Behavior on opacity { NumberAnimation { duration: 180 } }
+                                                        scale: active ? (1.0 + 0.03 * eqSeg2D.pressT) : 1.0
+                                                        font.family: root.fontForWeight(active ? Font.DemiBold : Font.Medium, ccPal.fam)
+                                                        font.pixelSize: 12
+                                                        font.weight: active ? Font.DemiBold : Font.Medium
+                                                    }
                                                 }
                                             }
-                                        }
 
-                                        // 5. Unified Click & 2D Viscous Water-Droplet Drag Surface
-                                        MouseArea {
-                                            id: eqMa
-                                            z: 4
-                                            anchors.fill: parent
-                                            anchors.margins: -3
-                                            hoverEnabled: true
-                                            preventStealing: true
-                                            cursorShape: Qt.PointingHandCursor
+                                            // 5. Unified Click & 2D Viscous Water-Droplet Drag Surface
+                                            MouseArea {
+                                                id: eqMa
+                                                z: 4
+                                                anchors.fill: parent
+                                                anchors.margins: -3
+                                                hoverEnabled: true
+                                                preventStealing: true
+                                                cursorShape: Qt.PointingHandCursor
 
-                                            property real pressX: 0
-                                            property real pressY: 0
-                                            property real lastX: 0
-                                            property real lastY: 0
-                                            property real grabX: 0
-                                            property real grabY: 0
-                                            property real vx: 0
-                                            property real vy: 0
+                                                property real pressX: 0
+                                                property real pressY: 0
+                                                property real lastX: 0
+                                                property real lastY: 0
+                                                property real grabX: 0
+                                                property real grabY: 0
+                                                property real vx: 0
+                                                property real vy: 0
 
-                                            function pt(m) { return eqMa.mapToItem(eqSeg2D, m.x, m.y); }
-                                            function idxAt(px, py) {
-                                                var c = px < eqSeg2D.cellX(1) ? 0 : (px < eqSeg2D.cellX(2) ? 1 : 2);
-                                                var r = py < eqSeg2D.cellY(3) ? 0 : 1;
-                                                return Math.max(0, Math.min(eqSeg2D.count - 1, r * 3 + c));
-                                            }
-
-                                            onEntered: eqSeg2D.hovIdx = -1
-                                            onExited: eqSeg2D.hovIdx = -1
-
-                                            onPressed: mouse => {
-                                                eqHoldT.stop(); eqSeg2D.hold = false;
-                                                animEqL.stop(); animEqR.stop(); animEqT.stop(); animEqB.stop();
-                                                var p = pt(mouse);
-                                                pressX = p.x; pressY = p.y;
-                                                lastX = p.x;  lastY = p.y;
-                                                vx = 0; vy = 0;
-                                                var cx = (eqSeg2D.pL + eqSeg2D.pR) / 2;
-                                                var cy = (eqSeg2D.pT + eqSeg2D.pB) / 2;
-                                                var inside = Math.abs(p.x - cx) <= eqSeg2D.cellW * 0.6 && Math.abs(p.y - cy) <= eqSeg2D.cellH * 0.6;
-                                                grabX = inside ? (p.x - cx) : 0;
-                                                grabY = inside ? (p.y - cy) : 0;
-                                                eqSeg2D.dragging = false;
-                                            }
-
-                                            onPositionChanged: mouse => {
-                                                var p = pt(mouse);
-                                                eqSeg2D.hovIdx = idxAt(p.x, p.y);
-                                                if (!pressed) return;
-                                                if (!eqSeg2D.dragging && (Math.abs(p.x - pressX) > 4 || Math.abs(p.y - pressY) > 4)) {
-                                                    eqSeg2D.dragging = true;
+                                                function pt(m) { return eqMa.mapToItem(eqSeg2D, m.x, m.y); }
+                                                function idxAt(px, py) {
+                                                    var c = px < eqSeg2D.cellX(1) ? 0 : (px < eqSeg2D.cellX(2) ? 1 : 2);
+                                                    var r = py < eqSeg2D.cellY(3) ? 0 : 1;
+                                                    return Math.max(0, Math.min(eqSeg2D.count - 1, r * 3 + c));
                                                 }
-                                                if (!eqSeg2D.dragging) return;
-                                                var w = eqSeg2D.cellW, h = eqSeg2D.cellH;
-                                                var minCx = w / 2, maxCx = eqSeg2D.width - w / 2;
-                                                var minCy = h / 2, maxCy = eqSeg2D.height - h / 2;
-                                                var cx = Math.max(minCx, Math.min(maxCx, p.x - grabX));
-                                                var cy = Math.max(minCy, Math.min(maxCy, p.y - grabY));
-                                                vx = vx * 0.5 + (p.x - lastX) * 0.5;
-                                                vy = vy * 0.5 + (p.y - lastY) * 0.5;
-                                                lastX = p.x; lastY = p.y;
-                                                // Subtle viscous velocity stretch along drag vector
-                                                var sx = Math.min(6, Math.abs(vx) * 0.35);
-                                                var sy = Math.min(3, Math.abs(vy) * 0.25);
-                                                eqSeg2D.pL = cx - w / 2 - (vx < 0 ? sx : 0);
-                                                eqSeg2D.pR = cx + w / 2 + (vx > 0 ? sx : 0);
-                                                eqSeg2D.pT = cy - h / 2 - (vy < 0 ? sy : 0);
-                                                eqSeg2D.pB = cy + h / 2 + (vy > 0 ? sy : 0);
-                                                eqSeg2D.tgtIdx = idxAt(cx, cy);
-                                            }
 
-                                            onReleased: mouse => {
-                                                var p = pt(mouse);
-                                                var target = eqSeg2D.dragging
-                                                    ? idxAt((eqSeg2D.pL + eqSeg2D.pR) / 2 + vx * 4, (eqSeg2D.pT + eqSeg2D.pB) / 2 + vy * 4)
-                                                    : idxAt(p.x, p.y);
-                                                eqSeg2D.dragging = false;
-                                                eqSeg2D.commit(target);
-                                            }
+                                                onEntered: eqSeg2D.hovIdx = -1
+                                                onExited: eqSeg2D.hovIdx = -1
 
-                                            onCanceled: {
-                                                eqSeg2D.dragging = false;
-                                                eqSeg2D.settleTo(eqStudioSlot.activeIdx);
+                                                onPressed: mouse => {
+                                                    eqHoldT.stop(); eqSeg2D.hold = false;
+                                                    animEqL.stop(); animEqR.stop(); animEqT.stop(); animEqB.stop();
+                                                    var p = pt(mouse);
+                                                    pressX = p.x; pressY = p.y;
+                                                    lastX = p.x;  lastY = p.y;
+                                                    vx = 0; vy = 0;
+                                                    var cx = (eqSeg2D.pL + eqSeg2D.pR) / 2;
+                                                    var cy = (eqSeg2D.pT + eqSeg2D.pB) / 2;
+                                                    var inside = Math.abs(p.x - cx) <= eqSeg2D.cellW * 0.6 && Math.abs(p.y - cy) <= eqSeg2D.cellH * 0.6;
+                                                    grabX = inside ? (p.x - cx) : 0;
+                                                    grabY = inside ? (p.y - cy) : 0;
+                                                    eqSeg2D.dragging = false;
+                                                }
+
+                                                onPositionChanged: mouse => {
+                                                    var p = pt(mouse);
+                                                    eqSeg2D.hovIdx = idxAt(p.x, p.y);
+                                                    if (!pressed) return;
+                                                    if (!eqSeg2D.dragging && (Math.abs(p.x - pressX) > 4 || Math.abs(p.y - pressY) > 4)) {
+                                                        eqSeg2D.dragging = true;
+                                                    }
+                                                    if (!eqSeg2D.dragging) return;
+                                                    var w = eqSeg2D.cellW, h = eqSeg2D.cellH;
+                                                    var minCx = w / 2, maxCx = eqSeg2D.width - w / 2;
+                                                    var minCy = h / 2, maxCy = eqSeg2D.height - h / 2;
+                                                    var cx = Math.max(minCx, Math.min(maxCx, p.x - grabX));
+                                                    var cy = Math.max(minCy, Math.min(maxCy, p.y - grabY));
+                                                    vx = vx * 0.5 + (p.x - lastX) * 0.5;
+                                                    vy = vy * 0.5 + (p.y - lastY) * 0.5;
+                                                    lastX = p.x; lastY = p.y;
+                                                    // Subtle viscous velocity stretch along drag vector
+                                                    var sx = Math.min(6, Math.abs(vx) * 0.35);
+                                                    var sy = Math.min(3, Math.abs(vy) * 0.25);
+                                                    eqSeg2D.pL = cx - w / 2 - (vx < 0 ? sx : 0);
+                                                    eqSeg2D.pR = cx + w / 2 + (vx > 0 ? sx : 0);
+                                                    eqSeg2D.pT = cy - h / 2 - (vy < 0 ? sy : 0);
+                                                    eqSeg2D.pB = cy + h / 2 + (vy > 0 ? sy : 0);
+                                                    eqSeg2D.tgtIdx = idxAt(cx, cy);
+                                                }
+
+                                                onReleased: mouse => {
+                                                    var p = pt(mouse);
+                                                    var target = eqSeg2D.dragging
+                                                        ? idxAt((eqSeg2D.pL + eqSeg2D.pR) / 2 + vx * 4, (eqSeg2D.pT + eqSeg2D.pB) / 2 + vy * 4)
+                                                        : idxAt(p.x, p.y);
+                                                    eqSeg2D.dragging = false;
+                                                    eqSeg2D.commit(target);
+                                                }
+
+                                                onCanceled: {
+                                                    eqSeg2D.dragging = false;
+                                                    eqSeg2D.settleTo(eqStudioSlot.activeIdx);
+                                                }
                                             }
                                         }
                                     }
@@ -10125,190 +10135,197 @@ Scope {
                     }
                 }
 
-                Item {
-                    id: volPop
+                Loader {
+                    id: volPopL
                     z: 10
-                    // anchor X, latched while this popover is open: ui.menuX is shared and is overwritten (e.g. 0 by the Control Center)
-                    // while this one is still folding away, which used to fling its closing animation to the top-left corner
-                    property real mx: 0
-                    readonly property bool latchOn: ui.pop === "vol"
-                    onLatchOnChanged: if (latchOn) mx = ui.menuX
-                    // same morph as the Wi-Fi popover, growing out of the speaker icon (menuX is the icon's centre here)
-    readonly property real ps: root.barPopupScale
-                    readonly property real fullW: 330
-                    readonly property real fullH: Math.min(volCol.height + 28, root.popRoom - 40)
-                    // the rectangle it grows from (the bar icon, in screen px) and the one it grows into
-                    readonly property real srcW: 26
-                    readonly property real srcH: 22
-                    readonly property real srcX: volPop.mx - 13
-                    readonly property real srcY: Math.max(0, (root.barH - srcH) / 2)
-                    readonly property real dstX: Math.max(6, Math.min(ui.width - fullW * ps - 8, volPop.mx - fullW * ps / 2))
-                    readonly property real dstY: root.barH + 6
+                    // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
+                    // through volPopL.item
+                    active: false
+                    sourceComponent: Item {
+                        id: volPop
+                        z: 10
+                        // anchor X, latched while this popover is open: ui.menuX is shared and is overwritten (e.g. 0 by the Control Center)
+                        // while this one is still folding away, which used to fling its closing animation to the top-left corner
+                        property real mx: 0
+                        readonly property bool latchOn: ui.pop === "vol" && volPopL.status === Loader.Ready
+                        onLatchOnChanged: if (latchOn) mx = ui.menuX
+                        // same morph as the Wi-Fi popover, growing out of the speaker icon (menuX is the icon's centre here)
+        readonly property real ps: root.barPopupScale
+                        readonly property real fullW: 330
+                        readonly property real fullH: Math.min(volCol.height + 28, root.popRoom - 40)
+                        // the rectangle it grows from (the bar icon, in screen px) and the one it grows into
+                        readonly property real srcW: 26
+                        readonly property real srcH: 22
+                        readonly property real srcX: volPop.mx - 13
+                        readonly property real srcY: Math.max(0, (root.barH - srcH) / 2)
+                        readonly property real dstX: Math.max(6, Math.min(ui.width - fullW * ps - 8, volPop.mx - fullW * ps / 2))
+                        readonly property real dstY: root.barH + 6
 
-                    readonly property bool opening: ui.pop === "vol"
-                    // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
-                    Spring { id: volPopOpenS; target: volPop.opening ? 1 : 0; response: volPop.opening ? 0.28 : 0.2; animated: !root.reduceMotion }
-                    readonly property real openT: volPopOpenS.value
-                    readonly property real t: Math.max(0, Math.min(1, openT))
-                    readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
+                        readonly property bool opening: ui.pop === "vol" && volPopL.status === Loader.Ready
+                        // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
+                        Spring { id: volPopOpenS; target: volPop.opening ? 1 : 0; response: volPop.opening ? 0.28 : 0.2; animated: !root.reduceMotion }
+                        readonly property real openT: volPopOpenS.value
+                        readonly property real t: Math.max(0, Math.min(1, openT))
+                        readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
 
-                    width: (srcW + (fullW * ps - srcW) * openT) / ps
-                    height: (srcH + (fullH * ps - srcH) * openT) / ps
-                    x: srcX + (dstX - srcX) * openT
-                    y: srcY + (dstY - srcY) * openT
-                    opacity: Math.min(1, t * 4)
-                    visible: openT > 0.002
-                    scale: ps
-                    transformOrigin: Item.TopLeft
+                        width: (srcW + (fullW * ps - srcW) * openT) / ps
+                        height: (srcH + (fullH * ps - srcH) * openT) / ps
+                        x: srcX + (dstX - srcX) * openT
+                        y: srcY + (dstY - srcY) * openT
+                        opacity: Math.min(1, t * 4)
+                        visible: openT > 0.002
+                        scale: ps
+                        transformOrigin: Item.TopLeft
 
-                    // morph blur: only exists while the animation runs, so the open panel is drawn directly (crisp text)
-                    readonly property real blurAmt: Math.pow(1 - t, 1.3)
-                    readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
-                    layer.enabled: morphing
-                    layer.smooth: true
-                    layer.effect: MultiEffect {
-                        blurEnabled: true
-                        blurMax: 48
-                        blur: volPop.blurAmt * 0.9
-                        autoPaddingEnabled: true
-                    }
+                        // morph blur: only exists while the animation runs, so the open panel is drawn directly (crisp text)
+                        readonly property real blurAmt: Math.pow(1 - t, 1.3)
+                        readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
+                        layer.enabled: morphing
+                        layer.smooth: true
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blurMax: 48
+                            blur: volPop.blurAmt * 0.9
+                            autoPaddingEnabled: true
+                        }
 
-                    PopGlassCtx { id: volPopGlass; pop: volPop; frame: ui; source: ui.glassSrc; fullW: volPop.fullW; fullH: volPop.fullH }
-                    GGlass { anchors.fill: parent; gx: volPopGlass.ctx; cornerR: Math.min(26, 8 + 18 * volPop.t); thickness: 22; shadowAmt: 0; flatInner: 1 }
-                    MenuBorder { z: 2; anchors.fill: parent; cornerR: Math.min(26, 8 + 18 * volPop.t); dark: volPopGlass.ctx.dark; tint: volPopGlass.ctx.borderTint; amount: 1 }   // same border as the top-bar menus
-                    MouseArea { anchors.fill: parent }      // clicks inside don't close the popover
+                        PopGlassCtx { id: volPopGlass; pop: volPop; frame: ui; source: ui.glassSrc; fullW: volPop.fullW; fullH: volPop.fullH }
+                        GGlass { anchors.fill: parent; gx: volPopGlass.ctx; cornerR: Math.min(26, 8 + 18 * volPop.t); thickness: 22; shadowAmt: 0; flatInner: 1 }
+                        MenuBorder { z: 2; anchors.fill: parent; cornerR: Math.min(26, 8 + 18 * volPop.t); dark: volPopGlass.ctx.dark; tint: volPopGlass.ctx.borderTint; amount: 1 }   // same border as the top-bar menus
+                        MouseArea { anchors.fill: parent }      // clicks inside don't close the popover
 
-                    Item {
-                        anchors.fill: parent
-                        anchors.margins: 1
-                        clip: true
-                    Item {
-                        id: volBody
-                        x: -1; y: -1 + 10 * (1 - volPop.contentT)
-                        width: volPop.fullW; height: volPop.fullH
-                        opacity: volPop.contentT
-                    Flickable {
-                        id: volFlick
-                        x: 0; y: 14
-                        width: parent.width
-                        height: parent.height - 28
-                        contentWidth: width
-                        contentHeight: volCol.height
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-                        interactive: contentHeight > height
-                        Column {
-                            id: volCol
-                            x: 14
-                            width: volFlick.width - 28
-                            spacing: 3
+                        Item {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            clip: true
+                        Item {
+                            id: volBody
+                            x: -1; y: -1 + 10 * (1 - volPop.contentT)
+                            width: volPop.fullW; height: volPop.fullH
+                            opacity: volPop.contentT
+                        Flickable {
+                            id: volFlick
+                            x: 0; y: 14
+                            width: parent.width
+                            height: parent.height - 28
+                            contentWidth: width
+                            contentHeight: volCol.height
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            interactive: contentHeight > height
+                            Column {
+                                id: volCol
+                                x: 14
+                                width: volFlick.width - 28
+                                spacing: 3
 
-                            Text { x: 4; text: I18n.tr("Output"); color: pal.fg2; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 3 }
-                            Item {
-                                width: parent.width; height: 32
-                                CCSlider {
-                                    t: pal; gx: volPopGlass.ctx
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: parent.width
-                                    value: root.muted ? 0 : root.volume
-                                    leftKind: "speaker"; leftLevel: root.volLevel
-                                    rightKind: "speaker"; rightLevel: 3
-                                    onMoved: v => root.setVolume(v)
-                                }
-                                MouseArea { width: 28; height: parent.height; onClicked: root.toggleMute() }     // the left speaker icon mutes
-                            }
-                            Repeater {
-                                model: root.audioOutputs
-                                delegate: AudioRow {
-                                    required property var modelData
-                                    t: pal
-                                    readonly property var parts: root.audioSplit(modelData.description || modelData.name)
-                                    title: parts[0]
-                                    sub: parts[1]
-                                    kind: root.audioKind(modelData, true)
-                                    selected: root.sink !== null && root.sink !== undefined && root.sink.id === modelData.id
-                                    onClicked: root.chooseAudio(modelData)
-                                }
-                            }
-                            Text { visible: root.audioOutputs.length === 0; x: 4; text: I18n.tr("No output devices"); color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12; topPadding: 4; bottomPadding: 4 }
-                            Item { width: 1; height: 5 }
-                            Text { x: 4; text: I18n.tr("Apps"); color: pal.fg2; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 2 }
-                            Repeater {
-                                model: root.appAudioKeys
-                                delegate: Item {
-                                    id: appRow
-                                    required property string modelData
-                                    readonly property var app: root.appByKey(modelData)
-                                    // while dragging, the knob follows the pointer instead of waiting for the next volume update
-                                    property bool dragging: false
-                                    property real dragV: 0
-                                    readonly property real vol: dragging ? dragV : (app ? app.volume : 0)
-                                    Timer { id: dragEnd; interval: 500; onTriggered: appRow.dragging = false }
-                                    visible: app !== null
-                                    width: volCol.width - 28; height: app ? 54 : 0
-                                    Text {
-                                        x: 4; y: 0; width: parent.width - 8
-                                        text: (appRow.app ? appRow.app.name : "") + "  ·  " + Math.round(appRow.vol * 100) + "%"
-                                        color: pal.fg; elide: Text.ElideRight
-                                        font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
-                                    }
+                                Text { x: 4; text: I18n.tr("Output"); color: pal.fg2; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 3 }
+                                Item {
+                                    width: parent.width; height: 32
                                     CCSlider {
-                                        t: pal; gx: volPopGlass.ctx; x: 0; y: 20; width: parent.width
-                                        value: appRow.vol
-                                        leftKind: "speaker"; leftLevel: appRow.vol < 0.34 ? 1 : (appRow.vol < 0.67 ? 2 : 3)
+                                        t: pal; gx: volPopGlass.ctx
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width
+                                        value: root.muted ? 0 : root.volume
+                                        leftKind: "speaker"; leftLevel: root.volLevel
                                         rightKind: "speaker"; rightLevel: 3
-                                        onMoved: v => {
-                                            appRow.dragV = v; appRow.dragging = true; dragEnd.restart();
-                                            root.setAppVolume(appRow.app, v);
+                                        onMoved: v => root.setVolume(v)
+                                    }
+                                    MouseArea { width: 28; height: parent.height; onClicked: root.toggleMute() }     // the left speaker icon mutes
+                                }
+                                Repeater {
+                                    model: root.audioOutputs
+                                    delegate: AudioRow {
+                                        required property var modelData
+                                        t: pal
+                                        readonly property var parts: root.audioSplit(modelData.description || modelData.name)
+                                        title: parts[0]
+                                        sub: parts[1]
+                                        kind: root.audioKind(modelData, true)
+                                        selected: root.sink !== null && root.sink !== undefined && root.sink.id === modelData.id
+                                        onClicked: root.chooseAudio(modelData)
+                                    }
+                                }
+                                Text { visible: root.audioOutputs.length === 0; x: 4; text: I18n.tr("No output devices"); color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12; topPadding: 4; bottomPadding: 4 }
+                                Item { width: 1; height: 5 }
+                                Text { x: 4; text: I18n.tr("Apps"); color: pal.fg2; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 2 }
+                                Repeater {
+                                    model: root.appAudioKeys
+                                    delegate: Item {
+                                        id: appRow
+                                        required property string modelData
+                                        readonly property var app: root.appByKey(modelData)
+                                        // while dragging, the knob follows the pointer instead of waiting for the next volume update
+                                        property bool dragging: false
+                                        property real dragV: 0
+                                        readonly property real vol: dragging ? dragV : (app ? app.volume : 0)
+                                        Timer { id: dragEnd; interval: 500; onTriggered: appRow.dragging = false }
+                                        visible: app !== null
+                                        width: volCol.width - 28; height: app ? 54 : 0
+                                        Text {
+                                            x: 4; y: 0; width: parent.width - 8
+                                            text: (appRow.app ? appRow.app.name : "") + "  ·  " + Math.round(appRow.vol * 100) + "%"
+                                            color: pal.fg; elide: Text.ElideRight
+                                            font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
+                                        }
+                                        CCSlider {
+                                            t: pal; gx: volPopGlass.ctx; x: 0; y: 20; width: parent.width
+                                            value: appRow.vol
+                                            leftKind: "speaker"; leftLevel: appRow.vol < 0.34 ? 1 : (appRow.vol < 0.67 ? 2 : 3)
+                                            rightKind: "speaker"; rightLevel: 3
+                                            onMoved: v => {
+                                                appRow.dragV = v; appRow.dragging = true; dragEnd.restart();
+                                                root.setAppVolume(appRow.app, v);
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            Text { visible: root.appAudioKeys.length === 0; x: 4; text: I18n.tr("No apps are playing audio"); color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11; topPadding: 2; bottomPadding: 4 }
-                            Item { width: 1; height: 5 }
-                            Rectangle { width: parent.width; height: 1; color: pal.sep }
-                            Item { width: 1; height: 5 }
-                            Item {
-                                width: parent.width; height: 32
-                                Text { x: 4; anchors.verticalCenter: parent.verticalCenter; text: I18n.tr("Input"); color: pal.fg2; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 12; font.weight: Font.DemiBold }
-                                Rectangle {
-                                    anchors.right: parent.right
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 30; height: 30; radius: 15
-                                    color: root.micMuted ? pal.btnOff : pal.accent
-                                    Behavior on color { ColorAnimation { duration: 120 } }
-                                    Glyph { anchors.centerIn: parent; width: 16; height: 16; kind: "mic"; flag: root.micMuted; color: root.micMuted ? pal.fg : "white" }
-                                    MouseArea { anchors.fill: parent; onClicked: root.toggleMicMute() }
+                                Text { visible: root.appAudioKeys.length === 0; x: 4; text: I18n.tr("No apps are playing audio"); color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11; topPadding: 2; bottomPadding: 4 }
+                                Item { width: 1; height: 5 }
+                                Rectangle { width: parent.width; height: 1; color: pal.sep }
+                                Item { width: 1; height: 5 }
+                                Item {
+                                    width: parent.width; height: 32
+                                    Text { x: 4; anchors.verticalCenter: parent.verticalCenter; text: I18n.tr("Input"); color: pal.fg2; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 12; font.weight: Font.DemiBold }
+                                    Rectangle {
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 30; height: 30; radius: 15
+                                        color: root.micMuted ? pal.btnOff : pal.accent
+                                        Behavior on color { ColorAnimation { duration: 120 } }
+                                        Glyph { anchors.centerIn: parent; width: 16; height: 16; kind: "mic"; flag: root.micMuted; color: root.micMuted ? pal.fg : "white" }
+                                        MouseArea { anchors.fill: parent; onClicked: root.toggleMicMute() }
+                                    }
                                 }
-                            }
-                            Item {
-                                width: parent.width; height: 32
-                                CCSlider {
-                                    t: pal; gx: volPopGlass.ctx
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: parent.width
-                                    value: root.micMuted ? 0 : root.micVolume
-                                    leftKind: "mic"; rightKind: "mic"
-                                    onMoved: v => root.setMicVolume(v)
+                                Item {
+                                    width: parent.width; height: 32
+                                    CCSlider {
+                                        t: pal; gx: volPopGlass.ctx
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width
+                                        value: root.micMuted ? 0 : root.micVolume
+                                        leftKind: "mic"; rightKind: "mic"
+                                        onMoved: v => root.setMicVolume(v)
+                                    }
                                 }
-                            }
-                            Repeater {
-                                model: root.audioInputs
-                                delegate: AudioRow {
-                                    required property var modelData
-                                    t: pal
-                                    readonly property var parts: root.audioSplit(modelData.description || modelData.name)
-                                    title: parts[0]
-                                    sub: parts[1]
-                                    kind: "mic"
-                                    selected: root.micSource !== null && root.micSource !== undefined && root.micSource.id === modelData.id
-                                    onClicked: root.chooseAudio(modelData)
+                                Repeater {
+                                    model: root.audioInputs
+                                    delegate: AudioRow {
+                                        required property var modelData
+                                        t: pal
+                                        readonly property var parts: root.audioSplit(modelData.description || modelData.name)
+                                        title: parts[0]
+                                        sub: parts[1]
+                                        kind: "mic"
+                                        selected: root.micSource !== null && root.micSource !== undefined && root.micSource.id === modelData.id
+                                        onClicked: root.chooseAudio(modelData)
+                                    }
                                 }
+                                Text { visible: root.audioInputs.length === 0; x: 4; text: I18n.tr("No input devices"); color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12; topPadding: 4; bottomPadding: 4 }
                             }
-                            Text { visible: root.audioInputs.length === 0; x: 4; text: I18n.tr("No input devices"); color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12; topPadding: 4; bottomPadding: 4 }
                         }
-                    }
-                    }
+                        }
+                        }
                     }
                 }
 
@@ -10415,7 +10432,7 @@ Scope {
                     // a menu / popover open where the notifications are: they slide down below it, and back up after
                     readonly property real popBottom: {
                         if (ui.pop === "" || ui.pop === "spot") return 0;
-                        var items = [menuPop, cc, cal, wifiPop, trayPop, volPop, kbPop], b = 0;
+                        var items = [menuPop, ccL.item, cal, wifiPopL.item, trayPop, volPopL.item, kbPop], b = 0;
                         for (var i = 0; i < items.length; i++) {
                             var it = items[i];
                             if (!it || !it.visible) continue;
@@ -10572,386 +10589,393 @@ Scope {
                 }
 
                 // ═════════ notification centre (bell) r ═════════
-                Item {
-                    id: notifPop
+                Loader {
+                    id: notifPopL
                     z: 10
-                    // anchor X, latched while this popover is open: ui.menuX is shared and is overwritten (e.g. 0 by the Control Center)
-                    // while this one is still folding away, which used to fling its closing animation to the top-left corner
-                    property real mx: 0
-                    readonly property bool latchOn: ui.pop === "notif"
-                    onLatchOnChanged: if (latchOn) mx = ui.menuX
-                    // same morph as the Wi-Fi popover: one glass shape grows out of the bell. When popups merge in it appears
-                    // at once instead (its cards are the popups) and only the chrome builds in around them.
-                    // while clearing the height tracks the collapsing list frame by frame (never shorter than the empty state),
-                    // so the dust and the shrink are one motion; otherwise it eases to its new size
-                    property real fullH: 92 + (notifHist.count === 0 ? 70 : (root.notifClearing ? Math.max(70, nfl.height) : nfl.height)) + (root.sidebarWidgets ? (notifWidgetsStrip.implicitHeight + 16) : 0) + 14
-                    Behavior on fullH { enabled: !root.notifClearing; NumberAnimation { duration: 560; easing.type: Easing.OutQuint } }
-                    readonly property real ps: root.barPopupScale
-                    readonly property real fullW: 380
-                    readonly property real srcW: 26
-                    readonly property real srcH: 22
-                    readonly property real srcX: Math.max(0, Math.min(ui.width - srcW, notifPop.mx + 1))
-                    readonly property real srcY: Math.max(0, (root.barH - srcH) / 2)
-                    readonly property real dstX: Math.max(6, ui.width - fullW * ps - 8)
-                    readonly property real dstY: root.barH + 6
+                    // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
+                    // through notifPopL.item
+                    active: false
+                    sourceComponent: Item {
+                        id: notifPop
+                        z: 10
+                        // anchor X, latched while this popover is open: ui.menuX is shared and is overwritten (e.g. 0 by the Control Center)
+                        // while this one is still folding away, which used to fling its closing animation to the top-left corner
+                        property real mx: 0
+                        readonly property bool latchOn: ui.pop === "notif" && notifPopL.status === Loader.Ready
+                        onLatchOnChanged: if (latchOn) mx = ui.menuX
+                        // same morph as the Wi-Fi popover: one glass shape grows out of the bell. When popups merge in it appears
+                        // at once instead (its cards are the popups) and only the chrome builds in around them.
+                        // while clearing the height tracks the collapsing list frame by frame (never shorter than the empty state),
+                        // so the dust and the shrink are one motion; otherwise it eases to its new size
+                        property real fullH: 92 + (notifHist.count === 0 ? 70 : (root.notifClearing ? Math.max(70, nfl.height) : nfl.height)) + (root.sidebarWidgets ? (notifWidgetsStrip.implicitHeight + 16) : 0) + 14
+                        Behavior on fullH { enabled: !root.notifClearing; NumberAnimation { duration: 560; easing.type: Easing.OutQuint } }
+                        readonly property real ps: root.barPopupScale
+                        readonly property real fullW: 380
+                        readonly property real srcW: 26
+                        readonly property real srcH: 22
+                        readonly property real srcX: Math.max(0, Math.min(ui.width - srcW, notifPop.mx + 1))
+                        readonly property real srcY: Math.max(0, (root.barH - srcH) / 2)
+                        readonly property real dstX: Math.max(6, ui.width - fullW * ps - 8)
+                        readonly property real dstY: root.barH + 6
 
-                    readonly property bool merging: ui.toastsShown
-                    readonly property bool opening: ui.pop === "notif"
-                    // critically damped spring: macOS popovers settle without overshoot (response 0.32 s open, 0.22 s close)
-                    Spring { id: notifPopOpenS; target: notifPop.opening ? 1 : 0; response: notifPop.opening ? 0.32 : 0.22; animated: !root.reduceMotion && !notifPop.merging }
-                    readonly property real openT: notifPopOpenS.value
-                    readonly property real t: Math.max(0, Math.min(1, openT))
-                    readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
-                    // chrome (glass fill, header, Do Not Disturb): follows the morph, or builds in on its own while popups merge
-                    property real chromeM: ui.pop === "notif" ? 1 : 0
-                    Behavior on chromeM { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
-                    readonly property real chrome: merging ? chromeM : contentT
+                        readonly property bool merging: ui.toastsShown
+                        readonly property bool opening: ui.pop === "notif" && notifPopL.status === Loader.Ready
+                        // critically damped spring: macOS popovers settle without overshoot (response 0.32 s open, 0.22 s close)
+                        Spring { id: notifPopOpenS; target: notifPop.opening ? 1 : 0; response: notifPop.opening ? 0.32 : 0.22; animated: !root.reduceMotion && !notifPop.merging }
+                        readonly property real openT: notifPopOpenS.value
+                        readonly property real t: Math.max(0, Math.min(1, openT))
+                        readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
+                        // chrome (glass fill, header, Do Not Disturb): follows the morph, or builds in on its own while popups merge
+                        property real chromeM: notifPop.opening ? 1 : 0
+                        Behavior on chromeM { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
+                        readonly property real chrome: merging ? chromeM : contentT
 
-                    width: (srcW + (fullW * ps - srcW) * openT) / ps
-                    height: (srcH + (fullH * ps - srcH) * openT) / ps
-                    x: srcX + (dstX - srcX) * openT
-                    y: srcY + (dstY - srcY) * openT
-                    opacity: Math.min(1, t * 4)
-                    visible: openT > 0.002
-                    scale: ps
-                    transformOrigin: Item.TopLeft
+                        width: (srcW + (fullW * ps - srcW) * openT) / ps
+                        height: (srcH + (fullH * ps - srcH) * openT) / ps
+                        x: srcX + (dstX - srcX) * openT
+                        y: srcY + (dstY - srcY) * openT
+                        opacity: Math.min(1, t * 4)
+                        visible: openT > 0.002
+                        scale: ps
+                        transformOrigin: Item.TopLeft
 
-                    readonly property real blurAmt: Math.pow(1 - t, 1.3)
-                    readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
-                    layer.enabled: morphing
-                    layer.smooth: true
-                    layer.effect: MultiEffect {
-                        blurEnabled: true
-                        blurMax: 48
-                        blur: notifPop.blurAmt * 0.9
-                        autoPaddingEnabled: true
-                    }
-
-                    // exactly the glass + border of the Wi-Fi / Bluetooth / audio popovers (same context, blur, rim, no drop shadow, no inner shading)
-                    PopGlassCtx { id: notifPopGlass; pop: notifPop; frame: ui; source: ui.glassSrc; fullW: notifPop.fullW; fullH: notifPop.fullH }
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: Math.min(26, 8 + 18 * notifPop.t)
-                        color: root.effDark
-                               ? Qt.rgba(0.11, 0.11, 0.13, root.liquidActive ? 0.82 : 0.96)
-                               : Qt.rgba(0.96, 0.96, 0.98, root.liquidActive ? 0.84 : 0.97)
-                    }
-                    GGlass {
-                        anchors.fill: parent
-                        opacity: notifPop.merging ? notifPop.chromeM : 1
-                        gx: notifPopGlass.ctx
-                        cornerR: Math.min(26, 8 + 18 * notifPop.t)
-                        thickness: 22
-                        shadowAmt: 0
-                        flatInner: 1
-                    }
-                    // same border as the top-bar menus (File, Edit, ...) and the Wi-Fi / audio popovers
-                    MenuBorder {
-                        z: 2
-                        anchors.fill: parent
-                        cornerR: Math.min(26, 8 + 18 * notifPop.t)
-                        dark: notifPopGlass.ctx.dark
-                        tint: notifPopGlass.ctx.borderTint
-                        amount: 1
-                    }
-                    MouseArea { anchors.fill: parent }      // clicks inside the panel don't close it
-
-                    // the content keeps its full size and is revealed by the growing glass (clipped), so nothing reflows mid-morph
-                    Item {
-                        anchors.fill: parent
-                        clip: true
-                    Item {
-                        id: notifBody
-                        x: 0; y: notifPop.merging ? 0 : 10 * (1 - notifPop.contentT)
-                        width: notifPop.fullW; height: notifPop.fullH
-
-                    Item {
-                        x: 18; y: 14; width: parent.width - 36; height: 26
-                        opacity: notifPop.chrome
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: I18n.tr("Notification system")
-                            color: pal.fg
-                            font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 17; font.weight: Font.DemiBold
+                        readonly property real blurAmt: Math.pow(1 - t, 1.3)
+                        readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
+                        layer.enabled: morphing
+                        layer.smooth: true
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blurMax: 48
+                            blur: notifPop.blurAmt * 0.9
+                            autoPaddingEnabled: true
                         }
+
+                        // exactly the glass + border of the Wi-Fi / Bluetooth / audio popovers (same context, blur, rim, no drop shadow, no inner shading)
+                        PopGlassCtx { id: notifPopGlass; pop: notifPop; frame: ui; source: ui.glassSrc; fullW: notifPop.fullW; fullH: notifPop.fullH }
                         Rectangle {
-                            visible: notifHist.count > 0
-                            anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                            width: clrText.implicitWidth + 20; height: 24; radius: 12
-                            color: clrMa.containsMouse ? pal.btnHover : pal.btnOff
+                            anchors.fill: parent
+                            radius: Math.min(26, 8 + 18 * notifPop.t)
+                            color: root.effDark
+                                   ? Qt.rgba(0.11, 0.11, 0.13, root.liquidActive ? 0.82 : 0.96)
+                                   : Qt.rgba(0.96, 0.96, 0.98, root.liquidActive ? 0.84 : 0.97)
+                        }
+                        GGlass {
+                            anchors.fill: parent
+                            opacity: notifPop.merging ? notifPop.chromeM : 1
+                            gx: notifPopGlass.ctx
+                            cornerR: Math.min(26, 8 + 18 * notifPop.t)
+                            thickness: 22
+                            shadowAmt: 0
+                            flatInner: 1
+                        }
+                        // same border as the top-bar menus (File, Edit, ...) and the Wi-Fi / audio popovers
+                        MenuBorder {
+                            z: 2
+                            anchors.fill: parent
+                            cornerR: Math.min(26, 8 + 18 * notifPop.t)
+                            dark: notifPopGlass.ctx.dark
+                            tint: notifPopGlass.ctx.borderTint
+                            amount: 1
+                        }
+                        MouseArea { anchors.fill: parent }      // clicks inside the panel don't close it
+
+                        // the content keeps its full size and is revealed by the growing glass (clipped), so nothing reflows mid-morph
+                        Item {
+                            anchors.fill: parent
+                            clip: true
+                        Item {
+                            id: notifBody
+                            x: 0; y: notifPop.merging ? 0 : 10 * (1 - notifPop.contentT)
+                            width: notifPop.fullW; height: notifPop.fullH
+
+                        Item {
+                            x: 18; y: 14; width: parent.width - 36; height: 26
+                            opacity: notifPop.chrome
                             Text {
-                                id: clrText
-                                anchors.centerIn: parent
-                                text: I18n.tr("Clear All")
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: I18n.tr("Notification system")
                                 color: pal.fg
-                                font.family: root.fontForWeight(Font.Medium, pal.fam); font.pixelSize: 12; font.weight: Font.Medium
+                                font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 17; font.weight: Font.DemiBold
                             }
-                            MouseArea { id: clrMa; anchors.fill: parent; hoverEnabled: true; onClicked: root.notifClearAnimated() }
-                        }
-                    }
-                    Item {
-                        x: 12; y: 46; width: parent.width - 24; height: 36
-                        opacity: notifPop.chrome
-                        Rectangle { anchors.fill: parent; radius: 12; color: pal.tile; border.width: 1; border.color: Qt.rgba(pal.tileBorder.r, pal.tileBorder.g, pal.tileBorder.b, pal.tileBorder.a * 0.4) }
-                        Glyph { x: 12; anchors.verticalCenter: parent.verticalCenter; width: 15; height: 15; kind: "moon"; color: pal.fg }
-                        Text {
-                            x: 36; anchors.verticalCenter: parent.verticalCenter
-                            text: I18n.tr("Do Not Disturb")
-                            color: pal.fg
-                            font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13
-                        }
-                        // the same Liquid Glass switch as everywhere else (see GlassSwitch.qml)
-                        PSwitch {
-                            t: pal
-                            anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
-                            checked: root.notifDnd
-                            onToggled: v => root.notifDnd = v
-                        }
-                    }
-                    Text {
-                        // fades in as the list finishes collapsing (no pop at the end of Clear All)
-                        opacity: notifHist.count === 0 ? 1 : 0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
-                        x: 0; y: 96; width: parent.width; height: 60
-                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                        text: I18n.tr("No Notifications")
-                        color: pal.fg2
-                        font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 14
-                    }
-                        Flickable {
-                        id: nfl
-                        opacity: notifPop.merging ? 1 : notifPop.contentT
-                        x: 12; y: 92
-                        width: parent.width - 24
-                        height: Math.min(ncol.height, root.sidebarWidgets ? 320 : 440)
-                        contentHeight: ncol.height
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-                        Column {
-                            id: ncol
-                            width: nfl.width
-                            spacing: 8
-                            Repeater {
-                                model: notifHist
-                                delegate: Dissolve {
-                                    id: hcd
-                                    required property int nid
-                                    required property int index
-                                    required property string app
-                                    required property string summary
-                                    required property string body
-                                    required property string icon
-                                    required property int urgency
-                                    required property real time
-                                    required property string actionsJson
-                                    required property bool hasReply
-                                    required property string replyPlaceholder
-                                    readonly property var grpInfo: root.notifGrouped ? (root.notifGroupState.extraCounts[nid] || null) : null
-                                    readonly property bool grpHidden: root.notifGrouped && !root.notifGroupState.visibleIds[nid]
-                                    visible: !grpHidden
-                                    width: ncol.width
-                                    // entrance: grows into the list (cards below glide down), slides in from above, comes into focus
-                                    property real inT: 0
-                                    property bool snapIn: false
-                                    Component.onCompleted: inT = 1
-                                    Behavior on inT { enabled: !hcd.snapIn && !root.notifClearing; NumberAnimation { duration: 560; easing.type: Easing.OutQuint } }
-                                    // morph from the popup: the card starts at the popup's spot / width and flies into its slot
-                                    property real flipX: 0
-                                    property real flipY: 0
-                                    property real flipS: 1
-                                    function flyFromPopup() {
-                                        var f = root.notifMergeFrom[hcd.nid];
-                                        if (!f || flipAnim.running) return;
-                                        // the card's final width is the panel's list width (the list may not be laid out yet)
-                                        var cw = notifPop.fullW - 24;
-                                        if (!(cw > 0)) return;
-                                        var here = hcd.mapToItem(ui, 0, 0);
-                                        hcd.flipX = f.x + f.w - (here.x + cw);      // right edges line up (scale origin is the right edge)
-                                        // starts where its popup was, but never above the list's top edge (it would be clipped there)
-                                        var listTop = nfl.mapToItem(ui, 0, 0).y;
-                                        hcd.flipY = Math.max(f.y, listTop) - here.y;
-                                        hcd.flipS = Math.max(0.5, Math.min(1.5, f.w / cw));
-                                        flyDelay.interval = 1 + Math.max(0, hcd.index) * 40;
-                                        flyDelay.restart();
-                                    }
-                                    Timer { id: flyDelay; onTriggered: flipAnim.restart() }
-                                    ParallelAnimation {
-                                        id: flipAnim
-                                        NumberAnimation { target: hcd; property: "flipX"; to: 0; duration: 620; easing.type: Easing.OutQuint }
-                                        NumberAnimation { target: hcd; property: "flipY"; to: 0; duration: 620; easing.type: Easing.OutQuint }
-                                        NumberAnimation { target: hcd; property: "flipS"; to: 1; duration: 620; easing.type: Easing.OutQuint }
-                                    }
-                                    Connections {
-                                        target: root
-                                        function onNotifMergeFromChanged() { Qt.callLater(hcd.flyFromPopup); }
-                                    }
-                                    height: grpHidden ? 0 : ((hc.height + (grpStackPill.visible ? 24 : 0)) * inT)
-                                    cardH: hc.height
-                                    Rectangle {
-                                        id: grpStackPill
-                                        visible: !hcd.grpHidden && hcd.grpInfo !== null && hcd.grpInfo.total > 1
-                                        anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter
-                                        width: parent.width - 20; height: 20; radius: 8
-                                        color: grpPillMa.containsMouse ? pal.btnHover : pal.tile
-                                        border.width: 1; border.color: pal.sep
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: hcd.grpInfo ? (hcd.grpInfo.expanded
-                                                ? I18n.tr("Show less")
-                                                : ("+" + hcd.grpInfo.hidden + " " + I18n.tr("more from") + " " + (hcd.app || "App"))) : ""
-                                            color: pal.fg2; font.family: root.fontForWeight(Font.Medium, pal.fam); font.pixelSize: 11
-                                        }
-                                        MouseArea {
-                                            id: grpPillMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                            onClicked: if (hcd.grpInfo) root.toggleNotifGroup(hcd.grpInfo.appKey)
-                                        }
-                                    }
-                                    opacity: inT
-                                    transform: [
-                                        Scale { origin.x: hcd.width; origin.y: 0; xScale: hcd.flipS; yScale: hcd.flipS },
-                                        Translate { x: hcd.flipX; y: (hcd.inT - 1) * 18 + hcd.flipY }
-                                    ]
-                                    z: (flipAnim.running || flyDelay.running) ? 10 : 0
-                                    // after the dust: the gap closes smoothly, then the entry is removed
-                                    onDone: { if (root.notifClearing) return; hcd.inT = 0; delT.restart(); }
-                                    Timer { id: delT; interval: 560; onTriggered: root.notifDelete(hcd.nid) }
-                                    // during Clear All the slot shrinks while the card turns to dust (one fluid motion)
-                                    Timer { id: collapseT; onTriggered: collapseAnim.restart() }
-                                    NumberAnimation { id: collapseAnim; target: hcd; property: "inT"; to: 0; duration: 820; easing.type: Easing.InOutCubic }
-                                    Connections {
-                                        target: root
-                                        function onNotifDustAll() {
-                                            hcd.dissolve(hcd.index * 55);
-                                            collapseT.interval = 120 + hcd.index * 55; collapseT.restart();
-                                        }
-                                    }
-                                Rectangle {
-                                    id: hc
-                                    readonly property int nid: hcd.nid
-                                    readonly property string app: hcd.app
-                                    readonly property string summary: hcd.summary
-                                    readonly property string body: hcd.body
-                                    readonly property string icon: hcd.icon
-                                    readonly property int urgency: hcd.urgency
-                                    readonly property real time: hcd.time
-                                    readonly property string actionsJson: hcd.actionsJson
-                                    readonly property bool hasReply: hcd.hasReply
-                                    readonly property string replyPlaceholder: hcd.replyPlaceholder
-                                    width: hcd.width
-                                    height: hbody.height
-                                    radius: 18
-                                    color: pal.tile
-                                    border.width: 1; border.color: Qt.rgba(pal.tileBorder.r, pal.tileBorder.g, pal.tileBorder.b, pal.tileBorder.a * 0.4)
-                                    HoverHandler { id: hhov }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        onClicked: { root.notifActivate(hc.nid); ui.pop = ""; }
-                                    }
-                                    NotifBody {
-                                        id: hbody
-                                        t: pal
-                                        width: parent.width
-                                        app: hc.app; summary: hc.summary; body: hc.body; icon: hc.icon
-                                        urgency: hc.urgency; stamp: hc.time; nowMs: clock.date.getTime()
-                                        actionsJson: hc.actionsJson
-                                        hasReply: hc.hasReply
-                                        replyPlaceholder: hc.replyPlaceholder
-                                        replying: root.notifReplyNid === hc.nid && root.notifOpen && root.notifReplyScreen === perScreen.modelData.name
-                                        showTime: true
-                                        showClose: hhov.hovered
-                                        onCloseClicked: hcd.dissolve(1)          // dust away, then removed
-                                        onActionClicked: actionId => {
-                                            var res = root.notifRefs[hc.nid] && root.notifRefs[hc.nid].resident === true;
-                                            root.notifInvokeAction(hc.nid, actionId);
-                                            if (!res) ui.pop = "";
-                                        }
-                                        onReplyRequested: open => { if (open) root.notifStartReply(hc.nid, perScreen.modelData.name); else root.notifClearReply(hc.nid); }
-                                        onReplySubmitted: txt => {
-                                            root.notifSendReply(hc.nid, txt);
-                                        }
-                                    }
-                                }
-                                }
-                            }
-                        }
-                    }
-                    // Combined Widgets Sidebar strip (Calendar + Weather + System quick cards inside Notification Center)
-                    Column {
-                        id: notifWidgetsStrip
-                        visible: root.sidebarWidgets
-                        opacity: notifPop.chrome
-                        x: 12
-                        y: 92 + (notifHist.count === 0 ? 70 : (root.notifClearing ? Math.max(70, nfl.height) : nfl.height)) + 10
-                        width: parent.width - 24
-                        spacing: 8
-
-                        Rectangle { width: parent.width; height: 1; color: pal.sep }
-                        Row {
-                            width: parent.width; spacing: 8
-                            // Mini Calendar card (click opens full Calendar popover)
                             Rectangle {
-                                width: Math.floor((parent.width - 8) / 2); height: 78; radius: 14
-                                color: pal.tile; border.width: 1; border.color: Qt.rgba(pal.tileBorder.r, pal.tileBorder.g, pal.tileBorder.b, pal.tileBorder.a * 0.4)
-                                Column {
-                                    anchors.fill: parent; anchors.margins: 10; spacing: 2
-                                    Text {
-                                        text: Qt.formatDate(clock.date, "dddd").toUpperCase()
-                                        color: "#FF453A"; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 10; font.weight: Font.DemiBold
-                                    }
-                                    Text {
-                                        text: Qt.formatDate(clock.date, "d")
-                                        color: pal.fg; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 24; font.weight: Font.DemiBold
-                                    }
-                                    Text {
-                                        text: Qt.formatDate(clock.date, "MMMM yyyy")
-                                        color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 10
-                                    }
+                                visible: notifHist.count > 0
+                                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                width: clrText.implicitWidth + 20; height: 24; radius: 12
+                                color: clrMa.containsMouse ? pal.btnHover : pal.btnOff
+                                Text {
+                                    id: clrText
+                                    anchors.centerIn: parent
+                                    text: I18n.tr("Clear All")
+                                    color: pal.fg
+                                    font.family: root.fontForWeight(Font.Medium, pal.fam); font.pixelSize: 12; font.weight: Font.Medium
                                 }
-                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ui.openPop("cal", 0) }
-                            }
-                            // Mini Weather card
-                            Rectangle {
-                                readonly property var wgt: root.hub ? root.hub.widgets : null
-                                width: Math.floor((parent.width - 8) / 2); height: 78; radius: 14
-                                color: pal.tile; border.width: 1; border.color: Qt.rgba(pal.tileBorder.r, pal.tileBorder.g, pal.tileBorder.b, pal.tileBorder.a * 0.4)
-                                Column {
-                                    anchors.fill: parent; anchors.margins: 10; spacing: 2
-                                    Text {
-                                        width: parent.width; elide: Text.ElideRight
-                                        text: (parent.parent.wgt && parent.parent.wgt.wxReady) ? parent.parent.wgt.wxCity : I18n.tr("Weather")
-                                        color: pal.fg2; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 11; font.weight: Font.DemiBold
-                                    }
-                                    Text {
-                                        text: (parent.parent.wgt && parent.parent.wgt.wxReady) ? (Math.round(parent.parent.wgt.wxTemp) + "\u00b0") : "\u2014"
-                                        color: pal.fg; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 22; font.weight: Font.DemiBold
-                                    }
-                                    Text {
-                                        width: parent.width; elide: Text.ElideRight
-                                        text: (parent.parent.wgt && parent.parent.wgt.wxReady && parent.parent.wgt.wxInfo) ? parent.parent.wgt.wxInfo.t : I18n.tr("No location data")
-                                        color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 10
-                                    }
-                                }
-                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { ui.pop = ""; root.openSettings("widgets"); } }
+                                MouseArea { id: clrMa; anchors.fill: parent; hoverEnabled: true; onClicked: root.notifClearAnimated() }
                             }
                         }
-                        // Dedicated macOS "Edit Widgets…" pill button below the widget cards
-                        Rectangle {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            height: 26; radius: 13; width: editWgtTxt.implicitWidth + 24
-                            color: editWgtMa.containsMouse ? pal.btnHover : pal.btnOff
+                        Item {
+                            x: 12; y: 46; width: parent.width - 24; height: 36
+                            opacity: notifPop.chrome
+                            Rectangle { anchors.fill: parent; radius: 12; color: pal.tile; border.width: 1; border.color: Qt.rgba(pal.tileBorder.r, pal.tileBorder.g, pal.tileBorder.b, pal.tileBorder.a * 0.4) }
+                            Glyph { x: 12; anchors.verticalCenter: parent.verticalCenter; width: 15; height: 15; kind: "moon"; color: pal.fg }
                             Text {
-                                id: editWgtTxt; anchors.centerIn: parent
-                                text: I18n.tr("Edit Widgets\u2026")
-                                color: pal.fg; font.family: root.fontForWeight(Font.Medium, pal.fam); font.pixelSize: 11
+                                x: 36; anchors.verticalCenter: parent.verticalCenter
+                                text: I18n.tr("Do Not Disturb")
+                                color: pal.fg
+                                font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13
                             }
-                            MouseArea {
-                                id: editWgtMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: { ui.pop = ""; root.openSettings("widgets"); }
+                            // the same Liquid Glass switch as everywhere else (see GlassSwitch.qml)
+                            PSwitch {
+                                t: pal
+                                anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
+                                checked: root.notifDnd
+                                onToggled: v => root.notifDnd = v
                             }
                         }
-                    }
-                    }
+                        Text {
+                            // fades in as the list finishes collapsing (no pop at the end of Clear All)
+                            opacity: notifHist.count === 0 ? 1 : 0
+                            visible: opacity > 0.01
+                            Behavior on opacity { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
+                            x: 0; y: 96; width: parent.width; height: 60
+                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            text: I18n.tr("No Notifications")
+                            color: pal.fg2
+                            font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 14
+                        }
+                            Flickable {
+                            id: nfl
+                            opacity: notifPop.merging ? 1 : notifPop.contentT
+                            x: 12; y: 92
+                            width: parent.width - 24
+                            height: Math.min(ncol.height, root.sidebarWidgets ? 320 : 440)
+                            contentHeight: ncol.height
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            Column {
+                                id: ncol
+                                width: nfl.width
+                                spacing: 8
+                                Repeater {
+                                    model: notifHist
+                                    delegate: Dissolve {
+                                        id: hcd
+                                        required property int nid
+                                        required property int index
+                                        required property string app
+                                        required property string summary
+                                        required property string body
+                                        required property string icon
+                                        required property int urgency
+                                        required property real time
+                                        required property string actionsJson
+                                        required property bool hasReply
+                                        required property string replyPlaceholder
+                                        readonly property var grpInfo: root.notifGrouped ? (root.notifGroupState.extraCounts[nid] || null) : null
+                                        readonly property bool grpHidden: root.notifGrouped && !root.notifGroupState.visibleIds[nid]
+                                        visible: !grpHidden
+                                        width: ncol.width
+                                        // entrance: grows into the list (cards below glide down), slides in from above, comes into focus
+                                        property real inT: 0
+                                        property bool snapIn: notifPopL.status !== Loader.Ready
+                                        Component.onCompleted: inT = 1
+                                        Behavior on inT { enabled: !hcd.snapIn && !root.notifClearing; NumberAnimation { duration: 560; easing.type: Easing.OutQuint } }
+                                        // morph from the popup: the card starts at the popup's spot / width and flies into its slot
+                                        property real flipX: 0
+                                        property real flipY: 0
+                                        property real flipS: 1
+                                        function flyFromPopup() {
+                                            var f = root.notifMergeFrom[hcd.nid];
+                                            if (!f || flipAnim.running) return;
+                                            // the card's final width is the panel's list width (the list may not be laid out yet)
+                                            var cw = notifPop.fullW - 24;
+                                            if (!(cw > 0)) return;
+                                            var here = hcd.mapToItem(ui, 0, 0);
+                                            hcd.flipX = f.x + f.w - (here.x + cw);      // right edges line up (scale origin is the right edge)
+                                            // starts where its popup was, but never above the list's top edge (it would be clipped there)
+                                            var listTop = nfl.mapToItem(ui, 0, 0).y;
+                                            hcd.flipY = Math.max(f.y, listTop) - here.y;
+                                            hcd.flipS = Math.max(0.5, Math.min(1.5, f.w / cw));
+                                            flyDelay.interval = 1 + Math.max(0, hcd.index) * 40;
+                                            flyDelay.restart();
+                                        }
+                                        Timer { id: flyDelay; onTriggered: flipAnim.restart() }
+                                        ParallelAnimation {
+                                            id: flipAnim
+                                            NumberAnimation { target: hcd; property: "flipX"; to: 0; duration: 620; easing.type: Easing.OutQuint }
+                                            NumberAnimation { target: hcd; property: "flipY"; to: 0; duration: 620; easing.type: Easing.OutQuint }
+                                            NumberAnimation { target: hcd; property: "flipS"; to: 1; duration: 620; easing.type: Easing.OutQuint }
+                                        }
+                                        Connections {
+                                            target: root
+                                            function onNotifMergeFromChanged() { Qt.callLater(hcd.flyFromPopup); }
+                                        }
+                                        height: grpHidden ? 0 : ((hc.height + (grpStackPill.visible ? 24 : 0)) * inT)
+                                        cardH: hc.height
+                                        Rectangle {
+                                            id: grpStackPill
+                                            visible: !hcd.grpHidden && hcd.grpInfo !== null && hcd.grpInfo.total > 1
+                                            anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter
+                                            width: parent.width - 20; height: 20; radius: 8
+                                            color: grpPillMa.containsMouse ? pal.btnHover : pal.tile
+                                            border.width: 1; border.color: pal.sep
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: hcd.grpInfo ? (hcd.grpInfo.expanded
+                                                    ? I18n.tr("Show less")
+                                                    : ("+" + hcd.grpInfo.hidden + " " + I18n.tr("more from") + " " + (hcd.app || "App"))) : ""
+                                                color: pal.fg2; font.family: root.fontForWeight(Font.Medium, pal.fam); font.pixelSize: 11
+                                            }
+                                            MouseArea {
+                                                id: grpPillMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                onClicked: if (hcd.grpInfo) root.toggleNotifGroup(hcd.grpInfo.appKey)
+                                            }
+                                        }
+                                        opacity: inT
+                                        transform: [
+                                            Scale { origin.x: hcd.width; origin.y: 0; xScale: hcd.flipS; yScale: hcd.flipS },
+                                            Translate { x: hcd.flipX; y: (hcd.inT - 1) * 18 + hcd.flipY }
+                                        ]
+                                        z: (flipAnim.running || flyDelay.running) ? 10 : 0
+                                        // after the dust: the gap closes smoothly, then the entry is removed
+                                        onDone: { if (root.notifClearing) return; hcd.inT = 0; delT.restart(); }
+                                        Timer { id: delT; interval: 560; onTriggered: root.notifDelete(hcd.nid) }
+                                        // during Clear All the slot shrinks while the card turns to dust (one fluid motion)
+                                        Timer { id: collapseT; onTriggered: collapseAnim.restart() }
+                                        NumberAnimation { id: collapseAnim; target: hcd; property: "inT"; to: 0; duration: 820; easing.type: Easing.InOutCubic }
+                                        Connections {
+                                            target: root
+                                            function onNotifDustAll() {
+                                                hcd.dissolve(hcd.index * 55);
+                                                collapseT.interval = 120 + hcd.index * 55; collapseT.restart();
+                                            }
+                                        }
+                                    Rectangle {
+                                        id: hc
+                                        readonly property int nid: hcd.nid
+                                        readonly property string app: hcd.app
+                                        readonly property string summary: hcd.summary
+                                        readonly property string body: hcd.body
+                                        readonly property string icon: hcd.icon
+                                        readonly property int urgency: hcd.urgency
+                                        readonly property real time: hcd.time
+                                        readonly property string actionsJson: hcd.actionsJson
+                                        readonly property bool hasReply: hcd.hasReply
+                                        readonly property string replyPlaceholder: hcd.replyPlaceholder
+                                        width: hcd.width
+                                        height: hbody.height
+                                        radius: 18
+                                        color: pal.tile
+                                        border.width: 1; border.color: Qt.rgba(pal.tileBorder.r, pal.tileBorder.g, pal.tileBorder.b, pal.tileBorder.a * 0.4)
+                                        HoverHandler { id: hhov }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            onClicked: { root.notifActivate(hc.nid); ui.pop = ""; }
+                                        }
+                                        NotifBody {
+                                            id: hbody
+                                            t: pal
+                                            width: parent.width
+                                            app: hc.app; summary: hc.summary; body: hc.body; icon: hc.icon
+                                            urgency: hc.urgency; stamp: hc.time; nowMs: clock.date.getTime()
+                                            actionsJson: hc.actionsJson
+                                            hasReply: hc.hasReply
+                                            replyPlaceholder: hc.replyPlaceholder
+                                            replying: root.notifReplyNid === hc.nid && root.notifOpen && root.notifReplyScreen === perScreen.modelData.name
+                                            showTime: true
+                                            showClose: hhov.hovered
+                                            onCloseClicked: hcd.dissolve(1)          // dust away, then removed
+                                            onActionClicked: actionId => {
+                                                var res = root.notifRefs[hc.nid] && root.notifRefs[hc.nid].resident === true;
+                                                root.notifInvokeAction(hc.nid, actionId);
+                                                if (!res) ui.pop = "";
+                                            }
+                                            onReplyRequested: open => { if (open) root.notifStartReply(hc.nid, perScreen.modelData.name); else root.notifClearReply(hc.nid); }
+                                            onReplySubmitted: txt => {
+                                                root.notifSendReply(hc.nid, txt);
+                                            }
+                                        }
+                                    }
+                                    }
+                                }
+                            }
+                        }
+                        // Combined Widgets Sidebar strip (Calendar + Weather + System quick cards inside Notification Center)
+                        Column {
+                            id: notifWidgetsStrip
+                            visible: root.sidebarWidgets
+                            opacity: notifPop.chrome
+                            x: 12
+                            y: 92 + (notifHist.count === 0 ? 70 : (root.notifClearing ? Math.max(70, nfl.height) : nfl.height)) + 10
+                            width: parent.width - 24
+                            spacing: 8
+
+                            Rectangle { width: parent.width; height: 1; color: pal.sep }
+                            Row {
+                                width: parent.width; spacing: 8
+                                // Mini Calendar card (click opens full Calendar popover)
+                                Rectangle {
+                                    width: Math.floor((parent.width - 8) / 2); height: 78; radius: 14
+                                    color: pal.tile; border.width: 1; border.color: Qt.rgba(pal.tileBorder.r, pal.tileBorder.g, pal.tileBorder.b, pal.tileBorder.a * 0.4)
+                                    Column {
+                                        anchors.fill: parent; anchors.margins: 10; spacing: 2
+                                        Text {
+                                            text: Qt.formatDate(clock.date, "dddd").toUpperCase()
+                                            color: "#FF453A"; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 10; font.weight: Font.DemiBold
+                                        }
+                                        Text {
+                                            text: Qt.formatDate(clock.date, "d")
+                                            color: pal.fg; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 24; font.weight: Font.DemiBold
+                                        }
+                                        Text {
+                                            text: Qt.formatDate(clock.date, "MMMM yyyy")
+                                            color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 10
+                                        }
+                                    }
+                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ui.openPop("cal", 0) }
+                                }
+                                // Mini Weather card
+                                Rectangle {
+                                    readonly property var wgt: root.hub ? root.hub.widgets : null
+                                    width: Math.floor((parent.width - 8) / 2); height: 78; radius: 14
+                                    color: pal.tile; border.width: 1; border.color: Qt.rgba(pal.tileBorder.r, pal.tileBorder.g, pal.tileBorder.b, pal.tileBorder.a * 0.4)
+                                    Column {
+                                        anchors.fill: parent; anchors.margins: 10; spacing: 2
+                                        Text {
+                                            width: parent.width; elide: Text.ElideRight
+                                            text: (parent.parent.wgt && parent.parent.wgt.wxReady) ? parent.parent.wgt.wxCity : I18n.tr("Weather")
+                                            color: pal.fg2; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 11; font.weight: Font.DemiBold
+                                        }
+                                        Text {
+                                            text: (parent.parent.wgt && parent.parent.wgt.wxReady) ? (Math.round(parent.parent.wgt.wxTemp) + "\u00b0") : "\u2014"
+                                            color: pal.fg; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 22; font.weight: Font.DemiBold
+                                        }
+                                        Text {
+                                            width: parent.width; elide: Text.ElideRight
+                                            text: (parent.parent.wgt && parent.parent.wgt.wxReady && parent.parent.wgt.wxInfo) ? parent.parent.wgt.wxInfo.t : I18n.tr("No location data")
+                                            color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 10
+                                        }
+                                    }
+                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { ui.pop = ""; root.openSettings("widgets"); } }
+                                }
+                            }
+                            // Dedicated macOS "Edit Widgets…" pill button below the widget cards
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                height: 26; radius: 13; width: editWgtTxt.implicitWidth + 24
+                                color: editWgtMa.containsMouse ? pal.btnHover : pal.btnOff
+                                Text {
+                                    id: editWgtTxt; anchors.centerIn: parent
+                                    text: I18n.tr("Edit Widgets\u2026")
+                                    color: pal.fg; font.family: root.fontForWeight(Font.Medium, pal.fam); font.pixelSize: 11
+                                }
+                                MouseArea {
+                                    id: editWgtMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: { ui.pop = ""; root.openSettings("widgets"); }
+                                }
+                            }
+                        }
+                        }
+                        }
                     }
                 }
 
@@ -11787,79 +11811,86 @@ Scope {
                 }
 
                 // ═════════ Wi-Fi networks ═════════
-                Item {
-                    id: wifiPop
+                Loader {
+                    id: wifiPopL
                     z: 10
-                    // anchor X, latched while this popover is open: ui.menuX is shared and is overwritten (e.g. 0 by the Control Center)
-                    // while this one is still folding away, which used to fling its closing animation to the top-left corner
-                    property real mx: 0
-                    readonly property bool latchOn: ui.pop === "wifi"
-                    onLatchOnChanged: if (latchOn) mx = ui.menuX
-                    // ── morph: the popover is ONE glass shape that grows out of the Wi-Fi icon (or the Control Center tile)
-                    // into the full menu, while the whole thing starts out of focus and sharpens as it opens. Closing folds it
-                    // back into the icon and blurs it out again.
-                    readonly property real ps: root.barPopupScale
-                    readonly property real fullW: 320
-                    readonly property real fullH: (wifiLoad.item ? wifiLoad.item.height : 120) + 24
-                    readonly property bool fromCC: wifiPop.mx >= ui.width - 1
-                    // the rectangle it grows from (in screen px)
-                    readonly property real srcW: fromCC ? 44 : 26
-                    readonly property real srcH: fromCC ? 30 : 22
-                    readonly property real srcX: fromCC ? ui.width - 64 : wifiPop.mx + 1
-                    readonly property real srcY: fromCC ? root.barH + 36 : Math.max(0, (root.barH - 22) / 2)
-                    // the rectangle it grows into
-                    readonly property real dstX: Math.max(6, Math.min(ui.width - fullW * ps - 8, wifiPop.mx + 14 - fullW * ps / 2))
-                    readonly property real dstY: root.barH + 6
+                    // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
+                    // through wifiPopL.item
+                    active: false
+                    sourceComponent: Item {
+                        id: wifiPop
+                        z: 10
+                        // anchor X, latched while this popover is open: ui.menuX is shared and is overwritten (e.g. 0 by the Control Center)
+                        // while this one is still folding away, which used to fling its closing animation to the top-left corner
+                        property real mx: 0
+                        readonly property bool latchOn: ui.pop === "wifi" && wifiPopL.status === Loader.Ready
+                        onLatchOnChanged: if (latchOn) mx = ui.menuX
+                        // ── morph: the popover is ONE glass shape that grows out of the Wi-Fi icon (or the Control Center tile)
+                        // into the full menu, while the whole thing starts out of focus and sharpens as it opens. Closing folds it
+                        // back into the icon and blurs it out again.
+                        readonly property real ps: root.barPopupScale
+                        readonly property real fullW: 320
+                        readonly property real fullH: (wifiLoad.item ? wifiLoad.item.height : 120) + 24
+                        readonly property bool fromCC: wifiPop.mx >= ui.width - 1
+                        // the rectangle it grows from (in screen px)
+                        readonly property real srcW: fromCC ? 44 : 26
+                        readonly property real srcH: fromCC ? 30 : 22
+                        readonly property real srcX: fromCC ? ui.width - 64 : wifiPop.mx + 1
+                        readonly property real srcY: fromCC ? root.barH + 36 : Math.max(0, (root.barH - 22) / 2)
+                        // the rectangle it grows into
+                        readonly property real dstX: Math.max(6, Math.min(ui.width - fullW * ps - 8, wifiPop.mx + 14 - fullW * ps / 2))
+                        readonly property real dstY: root.barH + 6
 
-                    readonly property bool opening: ui.pop === "wifi"
-                    // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
-                    Spring { id: wifiPopOpenS; target: wifiPop.opening ? 1 : 0; response: wifiPop.opening ? 0.28 : 0.2; animated: !root.reduceMotion }
-                    readonly property real openT: wifiPopOpenS.value
-                    // clamped copy for things that must not overshoot
-                    readonly property real t: Math.max(0, Math.min(1, openT))
-                    // the size follows openT, the content fades in a little later
-                    readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
+                        readonly property bool opening: ui.pop === "wifi" && wifiPopL.status === Loader.Ready
+                        // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
+                        Spring { id: wifiPopOpenS; target: wifiPop.opening ? 1 : 0; response: wifiPop.opening ? 0.28 : 0.2; animated: !root.reduceMotion }
+                        readonly property real openT: wifiPopOpenS.value
+                        // clamped copy for things that must not overshoot
+                        readonly property real t: Math.max(0, Math.min(1, openT))
+                        // the size follows openT, the content fades in a little later
+                        readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
 
-                    width: (srcW + (fullW * ps - srcW) * openT) / ps
-                    height: (srcH + (fullH * ps - srcH) * openT) / ps
-                    x: srcX + (dstX - srcX) * openT
-                    y: srcY + (dstY - srcY) * openT
-                    opacity: Math.min(1, t * 4)
-                    visible: openT > 0.002
-                    scale: ps
-                    transformOrigin: Item.TopLeft
+                        width: (srcW + (fullW * ps - srcW) * openT) / ps
+                        height: (srcH + (fullH * ps - srcH) * openT) / ps
+                        x: srcX + (dstX - srcX) * openT
+                        y: srcY + (dstY - srcY) * openT
+                        opacity: Math.min(1, t * 4)
+                        visible: openT > 0.002
+                        scale: ps
+                        transformOrigin: Item.TopLeft
 
-                    // morph blur: only exists while the animation runs, so the open popover is drawn directly (crisp text)
-                    readonly property real blurAmt: Math.pow(1 - t, 1.3)
-                    readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
-                    layer.enabled: morphing
-                    layer.smooth: true
-                    layer.effect: MultiEffect {
-                        blurEnabled: true
-                        blurMax: 48
-                        blur: wifiPop.blurAmt * 0.9
-                        autoPaddingEnabled: true
-                    }
+                        // morph blur: only exists while the animation runs, so the open popover is drawn directly (crisp text)
+                        readonly property real blurAmt: Math.pow(1 - t, 1.3)
+                        readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
+                        layer.enabled: morphing
+                        layer.smooth: true
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blurMax: 48
+                            blur: wifiPop.blurAmt * 0.9
+                            autoPaddingEnabled: true
+                        }
 
-                    PopGlassCtx { id: wifiPopGlass; pop: wifiPop; fromCC: wifiPop.fromCC; frame: ui; source: ui.glassSrc; fullW: wifiPop.fullW; fullH: wifiPop.fullH }
-                    GGlass { anchors.fill: parent; gx: wifiPopGlass.ctx; cornerR: Math.min(26, 8 + 18 * wifiPop.t); thickness: 22; shadowAmt: 0; flatInner: 1 }
-                    MenuBorder { z: 2; anchors.fill: parent; cornerR: Math.min(26, 8 + 18 * wifiPop.t); dark: wifiPopGlass.ctx.dark; tint: wifiPopGlass.ctx.borderTint; amount: 1 }   // same border as the top-bar menus
-                    MouseArea { anchors.fill: parent }          // swallow clicks on empty glass so the popover doesn't close
+                        PopGlassCtx { id: wifiPopGlass; pop: wifiPop; fromCC: wifiPop.fromCC; frame: ui; source: ui.glassSrc; fullW: wifiPop.fullW; fullH: wifiPop.fullH }
+                        GGlass { anchors.fill: parent; gx: wifiPopGlass.ctx; cornerR: Math.min(26, 8 + 18 * wifiPop.t); thickness: 22; shadowAmt: 0; flatInner: 1 }
+                        MenuBorder { z: 2; anchors.fill: parent; cornerR: Math.min(26, 8 + 18 * wifiPop.t); dark: wifiPopGlass.ctx.dark; tint: wifiPopGlass.ctx.borderTint; amount: 1 }   // same border as the top-bar menus
+                        MouseArea { anchors.fill: parent }          // swallow clicks on empty glass so the popover doesn't close
 
-                    // the content keeps its full size and is revealed by the growing glass (clipped), fading in and settling
-                    // up from a few px below, so nothing reflows while the shape morphs
-                    Item {
-                        id: wifiClip
-                        anchors.fill: parent
-                        anchors.margins: 1
-                        clip: true
-                    Loader {
-                        id: wifiLoad
-                        sourceComponent: wifiContent
-                        x: 11; y: 11 + 10 * (1 - wifiPop.contentT)
-                        width: wifiPop.fullW - 24
-                        opacity: wifiPop.contentT
-                    }
+                        // the content keeps its full size and is revealed by the growing glass (clipped), fading in and settling
+                        // up from a few px below, so nothing reflows while the shape morphs
+                        Item {
+                            id: wifiClip
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            clip: true
+                        Loader {
+                            id: wifiLoad
+                            sourceComponent: wifiContent
+                            x: 11; y: 11 + 10 * (1 - wifiPop.contentT)
+                            width: wifiPop.fullW - 24
+                            opacity: wifiPop.contentT
+                        }
+                        }
                     }
                 }
 
@@ -12091,71 +12122,78 @@ Scope {
                 }
 
                 // ═════════ bluetooth popover ═════════
-                Item {
-                    id: btPop
+                Loader {
+                    id: btPopL
                     z: 10
-                    // anchor X, latched while this popover is open: ui.menuX is shared and is overwritten (e.g. 0 by the Control Center)
-                    // while this one is still folding away, which used to fling its closing animation to the top-left corner
-                    property real mx: 0
-                    readonly property bool latchOn: ui.pop === "bt"
-                    onLatchOnChanged: if (latchOn) mx = ui.menuX
-                    // same morph as the Wi-Fi popover: one glass shape grows out of the bluetooth icon, blurred, and sharpens
-                    // as it opens; closing folds it back into the icon.
-    readonly property real ps: root.barPopupScale
-                    readonly property real fullW: 320
-                    readonly property real fullH: (btLoad.item ? btLoad.item.height : 120) + 24
-                    // the rectangle it grows from (the bar icon, in screen px) and the one it grows into
-                    readonly property real srcW: 26
-                    readonly property real srcH: 22
-                    readonly property real srcX: btPop.mx + 1
-                    readonly property real srcY: Math.max(0, (root.barH - srcH) / 2)
-                    readonly property real dstX: Math.max(6, Math.min(ui.width - fullW * ps - 8, btPop.mx + 14 - fullW * ps / 2))
-                    readonly property real dstY: root.barH + 6
+                    // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
+                    // through btPopL.item
+                    active: false
+                    sourceComponent: Item {
+                        id: btPop
+                        z: 10
+                        // anchor X, latched while this popover is open: ui.menuX is shared and is overwritten (e.g. 0 by the Control Center)
+                        // while this one is still folding away, which used to fling its closing animation to the top-left corner
+                        property real mx: 0
+                        readonly property bool latchOn: ui.pop === "bt" && btPopL.status === Loader.Ready
+                        onLatchOnChanged: if (latchOn) mx = ui.menuX
+                        // same morph as the Wi-Fi popover: one glass shape grows out of the bluetooth icon, blurred, and sharpens
+                        // as it opens; closing folds it back into the icon.
+        readonly property real ps: root.barPopupScale
+                        readonly property real fullW: 320
+                        readonly property real fullH: (btLoad.item ? btLoad.item.height : 120) + 24
+                        // the rectangle it grows from (the bar icon, in screen px) and the one it grows into
+                        readonly property real srcW: 26
+                        readonly property real srcH: 22
+                        readonly property real srcX: btPop.mx + 1
+                        readonly property real srcY: Math.max(0, (root.barH - srcH) / 2)
+                        readonly property real dstX: Math.max(6, Math.min(ui.width - fullW * ps - 8, btPop.mx + 14 - fullW * ps / 2))
+                        readonly property real dstY: root.barH + 6
 
-                    readonly property bool opening: ui.pop === "bt"
-                    // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
-                    Spring { id: btPopOpenS; target: btPop.opening ? 1 : 0; response: btPop.opening ? 0.28 : 0.2; animated: !root.reduceMotion }
-                    readonly property real openT: btPopOpenS.value
-                    readonly property real t: Math.max(0, Math.min(1, openT))
-                    readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
+                        readonly property bool opening: ui.pop === "bt" && btPopL.status === Loader.Ready
+                        // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
+                        Spring { id: btPopOpenS; target: btPop.opening ? 1 : 0; response: btPop.opening ? 0.28 : 0.2; animated: !root.reduceMotion }
+                        readonly property real openT: btPopOpenS.value
+                        readonly property real t: Math.max(0, Math.min(1, openT))
+                        readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
 
-                    width: (srcW + (fullW * ps - srcW) * openT) / ps
-                    height: (srcH + (fullH * ps - srcH) * openT) / ps
-                    x: srcX + (dstX - srcX) * openT
-                    y: srcY + (dstY - srcY) * openT
-                    opacity: Math.min(1, t * 4)
-                    visible: openT > 0.002
-                    scale: ps
-                    transformOrigin: Item.TopLeft
+                        width: (srcW + (fullW * ps - srcW) * openT) / ps
+                        height: (srcH + (fullH * ps - srcH) * openT) / ps
+                        x: srcX + (dstX - srcX) * openT
+                        y: srcY + (dstY - srcY) * openT
+                        opacity: Math.min(1, t * 4)
+                        visible: openT > 0.002
+                        scale: ps
+                        transformOrigin: Item.TopLeft
 
-                    // morph blur: only exists while the animation runs, so the open panel is drawn directly (crisp text)
-                    readonly property real blurAmt: Math.pow(1 - t, 1.3)
-                    readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
-                    layer.enabled: morphing
-                    layer.smooth: true
-                    layer.effect: MultiEffect {
-                        blurEnabled: true
-                        blurMax: 48
-                        blur: btPop.blurAmt * 0.9
-                        autoPaddingEnabled: true
-                    }
+                        // morph blur: only exists while the animation runs, so the open panel is drawn directly (crisp text)
+                        readonly property real blurAmt: Math.pow(1 - t, 1.3)
+                        readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
+                        layer.enabled: morphing
+                        layer.smooth: true
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blurMax: 48
+                            blur: btPop.blurAmt * 0.9
+                            autoPaddingEnabled: true
+                        }
 
-                    PopGlassCtx { id: btPopGlass; pop: btPop; frame: ui; source: ui.glassSrc; fullW: btPop.fullW; fullH: btPop.fullH }
-                    GGlass { anchors.fill: parent; gx: btPopGlass.ctx; cornerR: Math.min(26, 8 + 18 * btPop.t); thickness: 22; shadowAmt: 0; flatInner: 1 }
-                    MenuBorder { z: 2; anchors.fill: parent; cornerR: Math.min(26, 8 + 18 * btPop.t); dark: btPopGlass.ctx.dark; tint: btPopGlass.ctx.borderTint; amount: 1 }   // same border as the top-bar menus
-                    MouseArea { anchors.fill: parent }
+                        PopGlassCtx { id: btPopGlass; pop: btPop; frame: ui; source: ui.glassSrc; fullW: btPop.fullW; fullH: btPop.fullH }
+                        GGlass { anchors.fill: parent; gx: btPopGlass.ctx; cornerR: Math.min(26, 8 + 18 * btPop.t); thickness: 22; shadowAmt: 0; flatInner: 1 }
+                        MenuBorder { z: 2; anchors.fill: parent; cornerR: Math.min(26, 8 + 18 * btPop.t); dark: btPopGlass.ctx.dark; tint: btPopGlass.ctx.borderTint; amount: 1 }   // same border as the top-bar menus
+                        MouseArea { anchors.fill: parent }
 
-                    // the content keeps its full size and is revealed by the growing glass (clipped)
-                    Item {
-                        anchors.fill: parent
-                        anchors.margins: 1
-                        clip: true
-                        Loader {
-                            id: btLoad
-                            sourceComponent: btContent
-                            x: 11; y: 11 + 10 * (1 - btPop.contentT)
-                            width: btPop.fullW - 24
-                            opacity: btPop.contentT
+                        // the content keeps its full size and is revealed by the growing glass (clipped)
+                        Item {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            clip: true
+                            Loader {
+                                id: btLoad
+                                sourceComponent: btContent
+                                x: 11; y: 11 + 10 * (1 - btPop.contentT)
+                                width: btPop.fullW - 24
+                                opacity: btPop.contentT
+                            }
                         }
                     }
                 }
@@ -12623,1204 +12661,1211 @@ Scope {
 
                 // ═════════ Control Center ═════════
                 // No panel behind it: every tile and every button is its own piece of Liquid Glass.
-                Item {
-                    id: cc
+                Loader {
+                    id: ccL
                     z: 10
-                    width: 300
-                    height: ui.ccPage === "" ? ccCol.height
-                            : (ui.ccPage === "wifi" ? ccWifiPage.height
-                            : (ui.ccPage === "bt" ? ccBtPage.height
-                            : (ui.ccPage === "focus" ? ccFocusPage.height : ccMirrorPage.height)))
-                    x: Math.max(8, ui.width - width - 10)
-                    y: root.barH + 8
-                    // opening: the panel grows out of the Control Center button on a critically damped spring (no overshoot, like
-                    // macOS), while the controls stretch up into place one row after another. Closing is a quicker spring.
-                    readonly property bool opening: ui.pop === "cc"
-                    property int openSeq: 0
-                    // critically damped spring: macOS popovers settle without overshoot (response 0.32 s open, 0.24 s close)
-                    Spring { id: ccOpenS; target: cc.opening ? 1 : 0; response: cc.opening ? 0.32 : 0.24; animated: !root.reduceMotion }
-                    readonly property real openT: ccOpenS.value
-                    opacity: Math.max(0, Math.min(1, openT * 2.2))
-                    visible: opacity > 0
-                    // morph: the panel grows out of the button a little while it springs open
-                    scale: root.barPopupScale * (0.94 + 0.06 * Math.min(1.0, openT))
-                    transformOrigin: Item.TopRight
-                    // morph blur: the whole panel starts out of focus and sharpens as it opens; on close it blurs out again.
-                    // The layer only exists while the animation runs, so the open panel is drawn directly (crisp text, no extra pass).
-                    readonly property real blurAmt: Math.pow(Math.max(0, 1 - Math.min(1, openT)), 1.4)
-                    readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
-                    layer.enabled: morphing
-                    layer.smooth: true
-                    layer.effect: MultiEffect {
-                        blurEnabled: true
-                        blurMax: 40
-                        blur: cc.blurAmt * 0.85
-                        autoPaddingEnabled: true
-                    }
-                    // the panel itself never moves above the bar (the menu bar is transparent, so anything that did would
-                    // show straight through it). The motion lives in the controls: they slide up into place inside it.
-                    onOpeningChanged: if (opening) openSeq++
-                    onVisibleChanged: if (visible) { root.refreshBrightness(); root.refreshKbBrightness(); root.refreshAirDrop(); }
+                    // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
+                    // through ccL.item
+                    active: false
+                    sourceComponent: Item {
+                        id: cc
+                        z: 10
+                        width: 300
+                        height: ui.ccPage === "" ? ccCol.height
+                                : (ui.ccPage === "wifi" ? ccWifiPage.height
+                                : (ui.ccPage === "bt" ? ccBtPage.height
+                                : (ui.ccPage === "focus" ? ccFocusPage.height : ccMirrorPage.height)))
+                        x: Math.max(8, ui.width - width - 10)
+                        y: root.barH + 8
+                        // opening: the panel grows out of the Control Center button on a critically damped spring (no overshoot, like
+                        // macOS), while the controls stretch up into place one row after another. Closing is a quicker spring.
+                        readonly property bool opening: ui.pop === "cc" && ccL.status === Loader.Ready
+                        property int openSeq: 0
+                        // critically damped spring: macOS popovers settle without overshoot (response 0.32 s open, 0.24 s close)
+                        Spring { id: ccOpenS; target: cc.opening ? 1 : 0; response: cc.opening ? 0.32 : 0.24; animated: !root.reduceMotion }
+                        readonly property real openT: ccOpenS.value
+                        opacity: Math.max(0, Math.min(1, openT * 2.2))
+                        visible: opacity > 0
+                        // morph: the panel grows out of the button a little while it springs open
+                        scale: root.barPopupScale * (0.94 + 0.06 * Math.min(1.0, openT))
+                        transformOrigin: Item.TopRight
+                        // morph blur: the whole panel starts out of focus and sharpens as it opens; on close it blurs out again.
+                        // The layer only exists while the animation runs, so the open panel is drawn directly (crisp text, no extra pass).
+                        readonly property real blurAmt: Math.pow(Math.max(0, 1 - Math.min(1, openT)), 1.4)
+                        readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
+                        layer.enabled: morphing
+                        layer.smooth: true
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blurMax: 40
+                            blur: cc.blurAmt * 0.85
+                            autoPaddingEnabled: true
+                        }
+                        // the panel itself never moves above the bar (the menu bar is transparent, so anything that did would
+                        // show straight through it). The motion lives in the controls: they slide up into place inside it.
+                        onOpeningChanged: if (opening) openSeq++
+                        onVisibleChanged: if (visible) { root.refreshBrightness(); root.refreshKbBrightness(); root.refreshAirDrop(); }
 
-                    // Resize refresh: when the menu bar is made smaller / bigger (or the panel itself changes size or position) the
-                    // Control Center's backdrop capture used to stay stuck on the old rectangle. Every such change now drops and
-                    // re-attaches the capture source for a moment (glassFlip) and forces every stage of the glass to re-render.
-                    property bool glassFlip: false
-                    // The panel is drawn scaled by barPopupScale around its top-right corner, but the glass shaders position every
-                    // slab in the panel's own UNSCALED coordinates. So the backdrop is described twice:
-                    //   capLocal  = the region in those unscaled coordinates (what the shaders map their pixels against)
-                    //   capScreen = where that same region really is on screen (what is captured): scaled about the top-right corner
-                    // At the default size both are identical; at any other bar size the old code captured the unscaled rectangle, so the
-                    // backdrop (the tree in the wallpaper) landed in the wrong place and at the wrong size.
-                    readonly property rect capLocal: Qt.rect(cc.x - 64, cc.y - 64, cc.width + 128, cc.height + 128)
-                    readonly property real capS: root.barPopupScale
-                    readonly property rect capScreen: Qt.rect((cc.x + cc.width) + (capLocal.x - (cc.x + cc.width)) * capS,
-                                                              cc.y + (capLocal.y - cc.y) * capS,
-                                                              capLocal.width * capS, capLocal.height * capS)
-                    // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
-                    // and costs a quarter of the GPU work and VRAM (same rule as the bar/dock backdrops and the widgets)
-                    readonly property real ds: ccg.blur * ccg.blurMul >= 8 ? 0.5 : 1.0
-                    Timer {
-                        id: ccRefresh
-                        interval: 40
-                        // true only after a menu-bar size change (the capture really can get stuck then). Plain size / position changes of the
-                        // panel (opening the Wi-Fi or Bluetooth page, Edit Controls, a network list filling in) just refresh the capture in
-                        // place: detaching the source for a moment made the whole Control Center blink every time.
-                        property bool flip: false
-                        onTriggered: {
-                            if (!flip) { ccSrc.scheduleUpdate(); ccBlur.scheduleUpdate(); ccBlur2.scheduleUpdate(); }
-                            else if (!cc.glassFlip) { cc.glassFlip = true; ccRefresh.restart(); }
-                            else {
-                                flip = false;
-                                cc.glassFlip = false;
-                                ccSrc.scheduleUpdate(); ccBlur.scheduleUpdate(); ccBlur2.scheduleUpdate();
-                            }
-                        }
-                    }
-                    function refreshGlass() { cc.glassFlip = false; ccRefresh.flip = true; ccRefresh.restart(); }   // bar resized: full re-attach
-                    function softRefresh() { if (!ccRefresh.flip) ccRefresh.restart(); }                              // panel moved / resized: refresh in place
-                    Connections { target: root; function onBarHeightChanged() { cc.refreshGlass(); } function onBarPopupScaleChanged() { cc.refreshGlass(); } }
-                    onWidthChanged: softRefresh()
-                    onHeightChanged: softRefresh()
-                    onXChanged: softRefresh()
-                    onYChanged: softRefresh()
-
-                    ShaderEffectSource {
-                        id: ccSrc
-                        sourceItem: cc.glassFlip ? null : ui.glassSrc
-                        hideSource: true
-                        live: cc.visible
-                        visible: false
-                        sourceRect: cc.capScreen
-                        textureSize: Qt.size(Math.max(1, Math.round(sourceRect.width * cc.ds)), Math.max(1, Math.round(sourceRect.height * cc.ds)))
-                    }
-                    MultiEffect {
-                        id: ccBlurFx
-                        source: ccSrc
-                        width: ccSrc.sourceRect.width * cc.ds; height: ccSrc.sourceRect.height * cc.ds
-                        blurEnabled: true
-                        blurMax: 64
-                        blur: Math.min(1.0, (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0)
-                        autoPaddingEnabled: false
-                        visible: false
-                    }
-                    // real Gaussian pre-blur of the backdrop (Qt MultiEffect): the glass shader refracts THIS texture,
-                    // so there are no sampled copies of the background any more
-                    ShaderEffectSource {
-                        id: ccBlur
-                        sourceItem: ccBlurFx
-                        live: cc.visible
-                        visible: false
-                    }
-                    MultiEffect {
-                        id: ccBlur2Fx
-                        source: ccBlur
-                        width: ccSrc.sourceRect.width * cc.ds; height: ccSrc.sourceRect.height * cc.ds
-                        blurEnabled: (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 > 1.0
-                        blurMax: 64
-                        blur: Math.max(0.0, Math.min(1.0, (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 - 1.0))
-                        autoPaddingEnabled: false
-                        visible: false
-                    }
-                    // second Gaussian pass: only active when the slider goes past a single pass's 64 px limit
-                    ShaderEffectSource {
-                        id: ccBlur2
-                        sourceItem: (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 > 1.0 ? ccBlur2Fx : null
-                        live: cc.visible && (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 > 1.0
-                        visible: false
-                    }
-                    GlassCtx {
-                        id: ccg
-                        src: (blur * blurMul) * cc.ds * 1.4 / 64.0 > 1.0 ? ccBlur2 : ccBlur
-                        srcRect: cc.capLocal
-                        frame: ui
-                        liquid: root.liquidActive
-                        shaderUrl: root.glassShaderUrl
-                        dark: root.ccDark
-                        // macOS style: the panel is the glass, so each control only keeps a faint shape on top of it
-                        intensity: root.glassIntensity
-                        // the tiles follow the Liquid Glass slider noticeably towards Tinted (Standard unchanged: intensity 1 there);
-                        // towards Clear the old tint is the contrast floor (like ScreenGlass): white labels stay as readable as before
-                        tint: (root.ccStyle === "macos" ? 0.30 : 1) * root.glassOpacity * Math.max(1, root.glassIntensity)
-                        strength: root.ccStyle === "macos" ? root.glassLiquid * 0.30 : root.glassLiquid
-                        rim: root.ccStyle === "macos" ? root.glassRim * 0.10 : root.glassRim * 0.25
-                        rimTint: 1
-                        ringW: 0                            // the border is the QML CornerBorder now (see component CornerBorder)
-                        borderTint: root.menuBorderColor
-                        borderAmount: 1                     // strength of the CornerBorder on every tile / button / the panel
-                        whiteEdge: false                    // no light inner ring on the non-liquid fallback pane
-                        grain: root.glassGrain
-                        blur: root.glassBlur
-                        debug: root.glassDebug
-                        onFailed: root.glassState = "failed"
-                    }
-
-                    // ── the controls themselves (instantiated by the grid below) ──
-                    function ccComp(id) {
-                        switch (id) {
-                        case "wifi": return cWifi;
-                        case "bluetooth": return cBt;
-                        case "airplane": return cAirplane;
-                        case "focus": return cFocus;
-                        case "nightshift": return cNight;
-                        case "keepawake": return cAwake;
-                        case "darkmode": return cDark;
-                        case "nowplaying": return cNowPlaying;
-                        case "display": return cDisplay;
-                        case "sound": return cSound;
-                        case "kbbacklight": return cKbBacklight;
-                        case "mirroring": return cMirroring;
-                        case "airdrop": return cAirDrop;
-                        case "record": return cRecord;
-                        case "gaming": return cGaming;
-                        }
-                        return null;
-                    }
-                    // every normal button is one CCButton: it picks its look (circle / pill / big square) from its size
-                    Component {
-                        id: cWifi
-                        CCButton {
-                            t: ccPal; gx: ccg
-                            on: root.wifiOn
-                            kind: "wifi"; level: root.wifiOn ? (root.wifiLevel || 3) : 3
-                            onTint: String(root.accent)
-                            title: I18n.tr("Wi-Fi")
-                            subtitle: !root.wifiOn ? I18n.tr("Off") : (root.wifiSsid !== "" ? root.wifiSsid : I18n.tr("Not Connected"))
-                            hasArrow: true
-                            onClicked: root.toggleWifi()
-                            // only the arrow opens the Wi-Fi page inside the Control Center; the rest of the tile switches Wi-Fi on / off
-                            onArrowClicked: { root.wifiError = ""; root.scanWifi(); root.refreshConnections(); ui.ccPage = "wifi"; }
-                        }
-                    }
-                    Component {
-                        id: cBt
-                        CCButton {
-                            t: ccPal; gx: ccg
-                            on: root.btOn
-                            kind: "bluetooth"
-                            onTint: String(root.accent)
-                            title: I18n.tr("Bluetooth")
-                            subtitle: !root.btOn ? I18n.tr("Off") : (root.btConnected > 0 ? (root.btConnectedName || (root.btConnected + I18n.tr(" Connected"))) : I18n.tr("Not Connected"))
-                            hasArrow: true
-                            onClicked: root.toggleBt()
-                            onArrowClicked: { root.btError = ""; root.scanBt(); ui.ccPage = "bt"; }
-                        }
-                    }
-                    Component {
-                        id: cAirplane
-                        CCButton {
-                            t: ccPal; gx: ccg
-                            on: root.airplane
-                            kind: "airplane"
-                            title: I18n.tr("Airplane Mode")
-                            subtitle: root.airplane ? I18n.tr("On") : I18n.tr("Off")
-                            onClicked: root.toggleAirplane()
-                        }
-                    }
-                    Component {
-                        id: cFocus
-                        CCButton {
-                            t: ccPal; gx: ccg
-                            on: root.activeFocusProfile !== null
-                            kind: root.activeFocusProfile ? root.activeFocusProfile.glyph : "moon"
-                            onTint: root.activeFocusProfile ? root.activeFocusProfile.color : "#AF52DE"
-                            title: root.activeFocusProfile ? I18n.tr(root.activeFocusProfile.name) : I18n.tr("Focus")
-                            subtitle: root.activeFocusProfile ? (root.focusAutoActive ? I18n.tr("Scheduled") : I18n.tr("On")) : I18n.tr("Off")
-                            hasArrow: true
-                            onClicked: root.toggleDnd()
-                            onArrowClicked: ui.ccPage = "focus"
-                        }
-                    }
-                    Component {
-                        id: cMirroring
-                        CCButton {
-                            t: ccPal; gx: ccg
-                            on: root.mirroringActive
-                            kind: "mirror"; onTint: String(root.accent)
-                            title: I18n.tr("Screen Mirroring")
-                            subtitle: root.mirroringActive ? (root.mirrorSource + " \u2192 " + root.mirrorDest) : I18n.tr("Displays")
-                            hasArrow: true
-                            onClicked: { if (root.mirroringActive) root.stopMirroring(); else ui.ccPage = "mirroring"; }
-                            onArrowClicked: ui.ccPage = "mirroring"
-                        }
-                    }
-                    Component {
-                        id: cAirDrop
-                        CCButton {
-                            t: ccPal; gx: ccg
-                            on: root.airdropActive
-                            kind: "airdrop"; onTint: String(root.accent)
-                            title: I18n.tr("AirDrop")
-                            subtitle: root.airdropActive ? (root.airdropTool ? root.airdropTool : I18n.tr("On")) : (root.airdropTool ? I18n.tr("Off") : I18n.tr("Unavailable"))
-                            onClicked: root.toggleAirDrop()
-                        }
-                    }
-                    Component {
-                        id: cGaming
-                        CCButton {
-                            t: ccPal; gx: ccg
-                            on: root.gaming
-                            kind: "gamepad"; onTint: "#30D158"
-                            title: I18n.tr("Game Mode")
-                            subtitle: root.gamingAutoActive && !root.gamingMode ? I18n.tr("On (game detected)") : (root.gaming ? I18n.tr("On") : (root.gamingAuto ? I18n.tr("Auto") : I18n.tr("Off")))
-                            onClicked: root.gamingMode = !root.gaming
-                        }
-                    }
-                    Component {
-                        id: cRecord
-                        CCButton {
-                            t: ccPal; gx: ccg
-                            on: root.recording
-                            kind: root.recording ? "stoprec" : "record"; onTint: "#FF453A"
-                            title: root.recording ? "Stop" : I18n.tr("Record")
-                            subtitle: root.recording ? root.recTime() : I18n.tr("Screen")
-                            onClicked: root.toggleRecording()
-                        }
-                    }
-                    Component {
-                        id: cNight
-                        CCButton {
-                            t: ccPal; gx: ccg
-                            on: root.nightOn
-                            kind: "nightshift"
-                            title: I18n.tr("Night Shift")
-                            subtitle: root.nightOn ? I18n.tr("On") : I18n.tr("Off")
-                            onClicked: root.nightOn = !root.nightOn
-                        }
-                    }
-                    Component {
-                        id: cAwake
-                        CCButton {
-                            t: ccPal; gx: ccg
-                            on: root.keepAwake
-                            kind: "coffee"
-                            title: I18n.tr("Keep Awake")
-                            subtitle: root.keepAwake ? I18n.tr("On") : I18n.tr("Off")
-                            onClicked: root.keepAwake = !root.keepAwake
-                        }
-                    }
-                    Component {
-                        id: cDark
-                        CCButton {
-                            t: ccPal; gx: ccg
-                            on: root.darkMode
-                            kind: "contrast"
-                            title: I18n.tr("Dark Mode")
-                            subtitle: root.darkMode ? I18n.tr("On") : I18n.tr("Off")
-                            onClicked: root.setAppearance(root.darkMode ? "light" : "dark")
-                        }
-                    }
-                    Component {
-                        id: cNowPlaying
-                        CCTile {
-                            id: np
-                            t: ccPal; gx: ccg
-                            readonly property var pl: root.player
-                            // 2x2 = cover on top, title, buttons at the bottom; 4x2 (wide) = cover on the left, title + AirPlay,
-                            // the three buttons and the progress bar on the right
-                            readonly property bool wide: width > 200
-                            // 4x1 (compact) = one pill row: cover on the left, title, then play / next / AirPlay on the right
-                            readonly property bool compact: wide && height < 100
-                            radius: compact ? 33 : (wide ? 30 : 34)
-                            function fmt(sec) {
-                                var v = Math.max(0, Math.round(sec)), m = Math.floor(v / 60), r = v % 60;
-                                return m + ":" + (r < 10 ? "0" : "") + r;
-                            }
-                            readonly property bool hasLen: !!pl && pl.lengthSupported && pl.positionSupported && pl.length > 0
-                            readonly property real frac: hasLen ? Math.max(0, Math.min(1, pl.position / pl.length)) : 0
-                            // the position is not pushed by the player: ask for it twice a second while it plays and the wide player is on screen
-                            Timer {
-                                interval: 500; repeat: true
-                                running: np.wide && !np.compact && !!np.pl && np.pl.isPlaying && ui.pop === "cc"
-                                onTriggered: { try { np.pl.positionChanged(); } catch (e) { } }
-                            }
-                            Rectangle {
-                                id: art
-                                x: np.compact ? 8 : 12
-                                y: x
-                                width: np.compact ? np.height - 16 : (np.wide ? np.height - 30 : 52)
-                                height: width
-                                radius: np.compact ? 18 : (np.wide ? 18 : 13)
-                                color: ccPal.btnOff
-                                Glyph { visible: artImg.status !== Image.Ready; anchors.centerIn: parent; width: np.wide ? 40 : 22; height: width; kind: "note"; color: ccPal.fg2 }
-                                // `clip: true` only clips to a plain rectangle, so the cover is masked with a rounded shape instead
-                                Item {
-                                    id: artMask
-                                    anchors.fill: parent
-                                    visible: false
-                                    layer.enabled: true
-                                    layer.smooth: true
-                                    Rectangle { anchors.fill: parent; radius: art.radius; color: "black" }
+                        // Resize refresh: when the menu bar is made smaller / bigger (or the panel itself changes size or position) the
+                        // Control Center's backdrop capture used to stay stuck on the old rectangle. Every such change now drops and
+                        // re-attaches the capture source for a moment (glassFlip) and forces every stage of the glass to re-render.
+                        property bool glassFlip: false
+                        // The panel is drawn scaled by barPopupScale around its top-right corner, but the glass shaders position every
+                        // slab in the panel's own UNSCALED coordinates. So the backdrop is described twice:
+                        //   capLocal  = the region in those unscaled coordinates (what the shaders map their pixels against)
+                        //   capScreen = where that same region really is on screen (what is captured): scaled about the top-right corner
+                        // At the default size both are identical; at any other bar size the old code captured the unscaled rectangle, so the
+                        // backdrop (the tree in the wallpaper) landed in the wrong place and at the wrong size.
+                        readonly property rect capLocal: Qt.rect(cc.x - 64, cc.y - 64, cc.width + 128, cc.height + 128)
+                        readonly property real capS: root.barPopupScale
+                        readonly property rect capScreen: Qt.rect((cc.x + cc.width) + (capLocal.x - (cc.x + cc.width)) * capS,
+                                                                  cc.y + (capLocal.y - cc.y) * capS,
+                                                                  capLocal.width * capS, capLocal.height * capS)
+                        // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
+                        // and costs a quarter of the GPU work and VRAM (same rule as the bar/dock backdrops and the widgets)
+                        readonly property real ds: ccg.blur * ccg.blurMul >= 8 ? 0.5 : 1.0
+                        Timer {
+                            id: ccRefresh
+                            interval: 40
+                            // true only after a menu-bar size change (the capture really can get stuck then). Plain size / position changes of the
+                            // panel (opening the Wi-Fi or Bluetooth page, Edit Controls, a network list filling in) just refresh the capture in
+                            // place: detaching the source for a moment made the whole Control Center blink every time.
+                            property bool flip: false
+                            onTriggered: {
+                                if (!flip) { ccSrc.scheduleUpdate(); ccBlur.scheduleUpdate(); ccBlur2.scheduleUpdate(); }
+                                else if (!cc.glassFlip) { cc.glassFlip = true; ccRefresh.restart(); }
+                                else {
+                                    flip = false;
+                                    cc.glassFlip = false;
+                                    ccSrc.scheduleUpdate(); ccBlur.scheduleUpdate(); ccBlur2.scheduleUpdate();
                                 }
-                                Image {
-                                    id: artImg
-                                    anchors.fill: parent
-                                    source: np.pl && np.pl.trackArtUrl ? np.pl.trackArtUrl : ""
-                                    fillMode: Image.PreserveAspectCrop
-                                    asynchronous: true
-                                    // shown at most ~112 px (wide 4x2 tile): decode about 2x that, never the full-size cover
-                                    sourceSize.width: 256
-                                    sourceSize.height: 256
-                                    smooth: true
-                                    layer.enabled: true
-                                    layer.smooth: true
-                                    layer.effect: MultiEffect {
-                                        maskEnabled: true
-                                        maskSource: artMask
-                                        maskThresholdMin: 0.5
-                                        maskSpreadAtMin: 1.0
+                            }
+                        }
+                        function refreshGlass() { cc.glassFlip = false; ccRefresh.flip = true; ccRefresh.restart(); }   // bar resized: full re-attach
+                        function softRefresh() { if (!ccRefresh.flip) ccRefresh.restart(); }                              // panel moved / resized: refresh in place
+                        Connections { target: root; function onBarHeightChanged() { cc.refreshGlass(); } function onBarPopupScaleChanged() { cc.refreshGlass(); } }
+                        onWidthChanged: softRefresh()
+                        onHeightChanged: softRefresh()
+                        onXChanged: softRefresh()
+                        onYChanged: softRefresh()
+
+                        ShaderEffectSource {
+                            id: ccSrc
+                            sourceItem: cc.glassFlip ? null : ui.glassSrc
+                            hideSource: true
+                            live: cc.visible
+                            visible: false
+                            sourceRect: cc.capScreen
+                            textureSize: Qt.size(Math.max(1, Math.round(sourceRect.width * cc.ds)), Math.max(1, Math.round(sourceRect.height * cc.ds)))
+                        }
+                        MultiEffect {
+                            id: ccBlurFx
+                            source: ccSrc
+                            width: ccSrc.sourceRect.width * cc.ds; height: ccSrc.sourceRect.height * cc.ds
+                            blurEnabled: true
+                            blurMax: 64
+                            blur: Math.min(1.0, (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0)
+                            autoPaddingEnabled: false
+                            visible: false
+                        }
+                        // real Gaussian pre-blur of the backdrop (Qt MultiEffect): the glass shader refracts THIS texture,
+                        // so there are no sampled copies of the background any more
+                        ShaderEffectSource {
+                            id: ccBlur
+                            sourceItem: ccBlurFx
+                            live: cc.visible
+                            visible: false
+                        }
+                        MultiEffect {
+                            id: ccBlur2Fx
+                            source: ccBlur
+                            width: ccSrc.sourceRect.width * cc.ds; height: ccSrc.sourceRect.height * cc.ds
+                            blurEnabled: (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 > 1.0
+                            blurMax: 64
+                            blur: Math.max(0.0, Math.min(1.0, (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 - 1.0))
+                            autoPaddingEnabled: false
+                            visible: false
+                        }
+                        // second Gaussian pass: only active when the slider goes past a single pass's 64 px limit
+                        ShaderEffectSource {
+                            id: ccBlur2
+                            sourceItem: (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 > 1.0 ? ccBlur2Fx : null
+                            live: cc.visible && (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 > 1.0
+                            visible: false
+                        }
+                        GlassCtx {
+                            id: ccg
+                            src: (blur * blurMul) * cc.ds * 1.4 / 64.0 > 1.0 ? ccBlur2 : ccBlur
+                            srcRect: cc.capLocal
+                            frame: ui
+                            liquid: root.liquidActive
+                            shaderUrl: root.glassShaderUrl
+                            dark: root.ccDark
+                            // macOS style: the panel is the glass, so each control only keeps a faint shape on top of it
+                            intensity: root.glassIntensity
+                            // the tiles follow the Liquid Glass slider noticeably towards Tinted (Standard unchanged: intensity 1 there);
+                            // towards Clear the old tint is the contrast floor (like ScreenGlass): white labels stay as readable as before
+                            tint: (root.ccStyle === "macos" ? 0.30 : 1) * root.glassOpacity * Math.max(1, root.glassIntensity)
+                            strength: root.ccStyle === "macos" ? root.glassLiquid * 0.30 : root.glassLiquid
+                            rim: root.ccStyle === "macos" ? root.glassRim * 0.10 : root.glassRim * 0.25
+                            rimTint: 1
+                            ringW: 0                            // the border is the QML CornerBorder now (see component CornerBorder)
+                            borderTint: root.menuBorderColor
+                            borderAmount: 1                     // strength of the CornerBorder on every tile / button / the panel
+                            whiteEdge: false                    // no light inner ring on the non-liquid fallback pane
+                            grain: root.glassGrain
+                            blur: root.glassBlur
+                            debug: root.glassDebug
+                            onFailed: root.glassState = "failed"
+                        }
+
+                        // ── the controls themselves (instantiated by the grid below) ──
+                        function ccComp(id) {
+                            switch (id) {
+                            case "wifi": return cWifi;
+                            case "bluetooth": return cBt;
+                            case "airplane": return cAirplane;
+                            case "focus": return cFocus;
+                            case "nightshift": return cNight;
+                            case "keepawake": return cAwake;
+                            case "darkmode": return cDark;
+                            case "nowplaying": return cNowPlaying;
+                            case "display": return cDisplay;
+                            case "sound": return cSound;
+                            case "kbbacklight": return cKbBacklight;
+                            case "mirroring": return cMirroring;
+                            case "airdrop": return cAirDrop;
+                            case "record": return cRecord;
+                            case "gaming": return cGaming;
+                            }
+                            return null;
+                        }
+                        // every normal button is one CCButton: it picks its look (circle / pill / big square) from its size
+                        Component {
+                            id: cWifi
+                            CCButton {
+                                t: ccPal; gx: ccg
+                                on: root.wifiOn
+                                kind: "wifi"; level: root.wifiOn ? (root.wifiLevel || 3) : 3
+                                onTint: String(root.accent)
+                                title: I18n.tr("Wi-Fi")
+                                subtitle: !root.wifiOn ? I18n.tr("Off") : (root.wifiSsid !== "" ? root.wifiSsid : I18n.tr("Not Connected"))
+                                hasArrow: true
+                                onClicked: root.toggleWifi()
+                                // only the arrow opens the Wi-Fi page inside the Control Center; the rest of the tile switches Wi-Fi on / off
+                                onArrowClicked: { root.wifiError = ""; root.scanWifi(); root.refreshConnections(); ui.ccPage = "wifi"; }
+                            }
+                        }
+                        Component {
+                            id: cBt
+                            CCButton {
+                                t: ccPal; gx: ccg
+                                on: root.btOn
+                                kind: "bluetooth"
+                                onTint: String(root.accent)
+                                title: I18n.tr("Bluetooth")
+                                subtitle: !root.btOn ? I18n.tr("Off") : (root.btConnected > 0 ? (root.btConnectedName || (root.btConnected + I18n.tr(" Connected"))) : I18n.tr("Not Connected"))
+                                hasArrow: true
+                                onClicked: root.toggleBt()
+                                onArrowClicked: { root.btError = ""; root.scanBt(); ui.ccPage = "bt"; }
+                            }
+                        }
+                        Component {
+                            id: cAirplane
+                            CCButton {
+                                t: ccPal; gx: ccg
+                                on: root.airplane
+                                kind: "airplane"
+                                title: I18n.tr("Airplane Mode")
+                                subtitle: root.airplane ? I18n.tr("On") : I18n.tr("Off")
+                                onClicked: root.toggleAirplane()
+                            }
+                        }
+                        Component {
+                            id: cFocus
+                            CCButton {
+                                t: ccPal; gx: ccg
+                                on: root.activeFocusProfile !== null
+                                kind: root.activeFocusProfile ? root.activeFocusProfile.glyph : "moon"
+                                onTint: root.activeFocusProfile ? root.activeFocusProfile.color : "#AF52DE"
+                                title: root.activeFocusProfile ? I18n.tr(root.activeFocusProfile.name) : I18n.tr("Focus")
+                                subtitle: root.activeFocusProfile ? (root.focusAutoActive ? I18n.tr("Scheduled") : I18n.tr("On")) : I18n.tr("Off")
+                                hasArrow: true
+                                onClicked: root.toggleDnd()
+                                onArrowClicked: ui.ccPage = "focus"
+                            }
+                        }
+                        Component {
+                            id: cMirroring
+                            CCButton {
+                                t: ccPal; gx: ccg
+                                on: root.mirroringActive
+                                kind: "mirror"; onTint: String(root.accent)
+                                title: I18n.tr("Screen Mirroring")
+                                subtitle: root.mirroringActive ? (root.mirrorSource + " \u2192 " + root.mirrorDest) : I18n.tr("Displays")
+                                hasArrow: true
+                                onClicked: { if (root.mirroringActive) root.stopMirroring(); else ui.ccPage = "mirroring"; }
+                                onArrowClicked: ui.ccPage = "mirroring"
+                            }
+                        }
+                        Component {
+                            id: cAirDrop
+                            CCButton {
+                                t: ccPal; gx: ccg
+                                on: root.airdropActive
+                                kind: "airdrop"; onTint: String(root.accent)
+                                title: I18n.tr("AirDrop")
+                                subtitle: root.airdropActive ? (root.airdropTool ? root.airdropTool : I18n.tr("On")) : (root.airdropTool ? I18n.tr("Off") : I18n.tr("Unavailable"))
+                                onClicked: root.toggleAirDrop()
+                            }
+                        }
+                        Component {
+                            id: cGaming
+                            CCButton {
+                                t: ccPal; gx: ccg
+                                on: root.gaming
+                                kind: "gamepad"; onTint: "#30D158"
+                                title: I18n.tr("Game Mode")
+                                subtitle: root.gamingAutoActive && !root.gamingMode ? I18n.tr("On (game detected)") : (root.gaming ? I18n.tr("On") : (root.gamingAuto ? I18n.tr("Auto") : I18n.tr("Off")))
+                                onClicked: root.gamingMode = !root.gaming
+                            }
+                        }
+                        Component {
+                            id: cRecord
+                            CCButton {
+                                t: ccPal; gx: ccg
+                                on: root.recording
+                                kind: root.recording ? "stoprec" : "record"; onTint: "#FF453A"
+                                title: root.recording ? "Stop" : I18n.tr("Record")
+                                subtitle: root.recording ? root.recTime() : I18n.tr("Screen")
+                                onClicked: root.toggleRecording()
+                            }
+                        }
+                        Component {
+                            id: cNight
+                            CCButton {
+                                t: ccPal; gx: ccg
+                                on: root.nightOn
+                                kind: "nightshift"
+                                title: I18n.tr("Night Shift")
+                                subtitle: root.nightOn ? I18n.tr("On") : I18n.tr("Off")
+                                onClicked: root.nightOn = !root.nightOn
+                            }
+                        }
+                        Component {
+                            id: cAwake
+                            CCButton {
+                                t: ccPal; gx: ccg
+                                on: root.keepAwake
+                                kind: "coffee"
+                                title: I18n.tr("Keep Awake")
+                                subtitle: root.keepAwake ? I18n.tr("On") : I18n.tr("Off")
+                                onClicked: root.keepAwake = !root.keepAwake
+                            }
+                        }
+                        Component {
+                            id: cDark
+                            CCButton {
+                                t: ccPal; gx: ccg
+                                on: root.darkMode
+                                kind: "contrast"
+                                title: I18n.tr("Dark Mode")
+                                subtitle: root.darkMode ? I18n.tr("On") : I18n.tr("Off")
+                                onClicked: root.setAppearance(root.darkMode ? "light" : "dark")
+                            }
+                        }
+                        Component {
+                            id: cNowPlaying
+                            CCTile {
+                                id: np
+                                t: ccPal; gx: ccg
+                                readonly property var pl: root.player
+                                // 2x2 = cover on top, title, buttons at the bottom; 4x2 (wide) = cover on the left, title + AirPlay,
+                                // the three buttons and the progress bar on the right
+                                readonly property bool wide: width > 200
+                                // 4x1 (compact) = one pill row: cover on the left, title, then play / next / AirPlay on the right
+                                readonly property bool compact: wide && height < 100
+                                radius: compact ? 33 : (wide ? 30 : 34)
+                                function fmt(sec) {
+                                    var v = Math.max(0, Math.round(sec)), m = Math.floor(v / 60), r = v % 60;
+                                    return m + ":" + (r < 10 ? "0" : "") + r;
+                                }
+                                readonly property bool hasLen: !!pl && pl.lengthSupported && pl.positionSupported && pl.length > 0
+                                readonly property real frac: hasLen ? Math.max(0, Math.min(1, pl.position / pl.length)) : 0
+                                // the position is not pushed by the player: ask for it twice a second while it plays and the wide player is on screen
+                                Timer {
+                                    interval: 500; repeat: true
+                                    running: np.wide && !np.compact && !!np.pl && np.pl.isPlaying && ui.pop === "cc"
+                                    onTriggered: { try { np.pl.positionChanged(); } catch (e) { } }
+                                }
+                                Rectangle {
+                                    id: art
+                                    x: np.compact ? 8 : 12
+                                    y: x
+                                    width: np.compact ? np.height - 16 : (np.wide ? np.height - 30 : 52)
+                                    height: width
+                                    radius: np.compact ? 18 : (np.wide ? 18 : 13)
+                                    color: ccPal.btnOff
+                                    Glyph { visible: artImg.status !== Image.Ready; anchors.centerIn: parent; width: np.wide ? 40 : 22; height: width; kind: "note"; color: ccPal.fg2 }
+                                    // `clip: true` only clips to a plain rectangle, so the cover is masked with a rounded shape instead
+                                    Item {
+                                        id: artMask
+                                        anchors.fill: parent
+                                        visible: false
+                                        layer.enabled: true
+                                        layer.smooth: true
+                                        Rectangle { anchors.fill: parent; radius: art.radius; color: "black" }
+                                    }
+                                    Image {
+                                        id: artImg
+                                        anchors.fill: parent
+                                        source: np.pl && np.pl.trackArtUrl ? np.pl.trackArtUrl : ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        // shown at most ~112 px (wide 4x2 tile): decode about 2x that, never the full-size cover
+                                        sourceSize.width: 256
+                                        sourceSize.height: 256
+                                        smooth: true
+                                        layer.enabled: true
+                                        layer.smooth: true
+                                        layer.effect: MultiEffect {
+                                            maskEnabled: true
+                                            maskSource: artMask
+                                            maskThresholdMin: 0.5
+                                            maskSpreadAtMin: 1.0
+                                        }
+                                    }
+                                    // hairline edge like the macOS cover art
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        radius: art.radius
+                                        color: "transparent"
+                                        border.width: 1
+                                        border.color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.10)
                                     }
                                 }
-                                // hairline edge like the macOS cover art
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: art.radius
-                                    color: "transparent"
-                                    border.width: 1
-                                    border.color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.10)
+                                Column {
+                                    x: np.wide ? art.x + art.width + 14 : 12
+                                    y: np.compact ? (np.height - height) / 2 : (np.wide ? 14 : 66)
+                                    width: np.compact ? parent.width - x - 12 - airBtn.width - 8 - ctrlRow.width - 8
+                                           : (np.wide ? parent.width - x - 12 - 40 : parent.width - 24)
+                                    spacing: 1
+                                    Text {
+                                        width: parent.width; elide: Text.ElideRight
+                                        text: np.pl && np.pl.trackTitle ? np.pl.trackTitle : (np.wide ? I18n.tr("Not Playing") : I18n.tr("Now Playing"))
+                                        color: np.pl ? ccPal.fg : ccPal.fg2
+                                        font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        visible: np.pl !== null && np.pl !== undefined
+                                        width: parent.width; elide: Text.ElideRight
+                                        text: np.pl && np.pl.trackArtist ? np.pl.trackArtist : ""
+                                        color: ccPal.fg2; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 12
+                                    }
                                 }
-                            }
-                            Column {
-                                x: np.wide ? art.x + art.width + 14 : 12
-                                y: np.compact ? (np.height - height) / 2 : (np.wide ? 14 : 66)
-                                width: np.compact ? parent.width - x - 12 - airBtn.width - 8 - ctrlRow.width - 8
-                                       : (np.wide ? parent.width - x - 12 - 40 : parent.width - 24)
-                                spacing: 1
-                                Text {
-                                    width: parent.width; elide: Text.ElideRight
-                                    text: np.pl && np.pl.trackTitle ? np.pl.trackTitle : (np.wide ? I18n.tr("Not Playing") : I18n.tr("Now Playing"))
-                                    color: np.pl ? ccPal.fg : ccPal.fg2
-                                    font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
+                                // wide player only: the AirPlay-style button (opens the audio output list)
+                                CCBtn {
+                                    id: airBtn
+                                    visible: np.wide
+                                    t: ccPal; gx: ccg
+                                    d: 32
+                                    glass: false
+                                    x: parent.width - 12 - width; y: np.compact ? (np.height - height) / 2 : 12
+                                    kind: "airplay"
+                                    onClicked: ui.openPop("vol", airBtn.mapToItem(ui, 0, 0).x + airBtn.width / 2)
                                 }
-                                Text {
-                                    visible: np.pl !== null && np.pl !== undefined
-                                    width: parent.width; elide: Text.ElideRight
-                                    text: np.pl && np.pl.trackArtist ? np.pl.trackArtist : ""
-                                    color: ccPal.fg2; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 12
-                                }
-                            }
-                            // wide player only: the AirPlay-style button (opens the audio output list)
-                            CCBtn {
-                                id: airBtn
-                                visible: np.wide
-                                t: ccPal; gx: ccg
-                                d: 32
-                                glass: false
-                                x: parent.width - 12 - width; y: np.compact ? (np.height - height) / 2 : 12
-                                kind: "airplay"
-                                onClicked: ui.openPop("vol", airBtn.mapToItem(ui, 0, 0).x + airBtn.width / 2)
-                            }
-                            Row {
-                                id: ctrlRow
-                                x: np.compact ? np.width - 12 - airBtn.width - 8 - width
-                                   : (np.wide ? art.x + art.width + 14 + (np.width - (art.x + art.width + 14) - 12 - width) / 2 : (parent.width - width) / 2)
-                                y: np.compact ? (np.height - height) / 2 : (np.wide ? 52 : parent.height - 38)
-                                spacing: 2
-                                opacity: np.pl ? 1 : 0.4
-                                Repeater {
-                                    model: np.compact ? ["play", "next"] : ["prev", "play", "next"]
-                                    delegate: Item {
-                                        id: pbtn
-                                        required property string modelData
-                                        width: 32; height: 30
-                                        Glyph {
-                                            anchors.centerIn: parent
-                                            width: 26; height: 26
-                                            kind: pbtn.modelData === "play" ? (np.pl && np.pl.isPlaying ? "pause" : "play") : pbtn.modelData
-                                            color: ccPal.fg
-                                            scale: pma.pressed ? 0.88 : 1
-                                            Behavior on scale { NumberAnimation { duration: 230; easing.type: Easing.OutBack; easing.overshoot: 3.2 } }
-                                        }
-                                        MouseArea {
-                                            id: pma
-                                            anchors.fill: parent
-                                            enabled: np.pl !== null && np.pl !== undefined
-                                            onClicked: {
-                                                if (pbtn.modelData === "prev") np.pl.previous();
-                                                else if (pbtn.modelData === "next") np.pl.next();
-                                                else np.pl.togglePlaying();
+                                Row {
+                                    id: ctrlRow
+                                    x: np.compact ? np.width - 12 - airBtn.width - 8 - width
+                                       : (np.wide ? art.x + art.width + 14 + (np.width - (art.x + art.width + 14) - 12 - width) / 2 : (parent.width - width) / 2)
+                                    y: np.compact ? (np.height - height) / 2 : (np.wide ? 52 : parent.height - 38)
+                                    spacing: 2
+                                    opacity: np.pl ? 1 : 0.4
+                                    Repeater {
+                                        model: np.compact ? ["play", "next"] : ["prev", "play", "next"]
+                                        delegate: Item {
+                                            id: pbtn
+                                            required property string modelData
+                                            width: 32; height: 30
+                                            Glyph {
+                                                anchors.centerIn: parent
+                                                width: 26; height: 26
+                                                kind: pbtn.modelData === "play" ? (np.pl && np.pl.isPlaying ? "pause" : "play") : pbtn.modelData
+                                                color: ccPal.fg
+                                                scale: pma.pressed ? 0.88 : 1
+                                                Behavior on scale { NumberAnimation { duration: 230; easing.type: Easing.OutBack; easing.overshoot: 3.2 } }
+                                            }
+                                            MouseArea {
+                                                id: pma
+                                                anchors.fill: parent
+                                                enabled: np.pl !== null && np.pl !== undefined
+                                                onClicked: {
+                                                    if (pbtn.modelData === "prev") np.pl.previous();
+                                                    else if (pbtn.modelData === "next") np.pl.next();
+                                                    else np.pl.togglePlaying();
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                            // wide player only: progress bar with the elapsed / remaining time under it
-                            Item {
-                                id: prog
-                                visible: np.wide && !np.compact
-                                x: art.x + art.width + 14
-                                y: np.height - 12 - 34
-                                width: np.width - x - 14
-                                height: 34
-                                Rectangle {
-                                    id: progTrack
-                                    y: 6; width: parent.width; height: 5; radius: 2.5
-                                    color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.16)
+                                // wide player only: progress bar with the elapsed / remaining time under it
+                                Item {
+                                    id: prog
+                                    visible: np.wide && !np.compact
+                                    x: art.x + art.width + 14
+                                    y: np.height - 12 - 34
+                                    width: np.width - x - 14
+                                    height: 34
                                     Rectangle {
-                                        width: parent.width * np.frac; height: parent.height; radius: parent.radius
-                                        color: ccPal.fg
-                                        opacity: np.hasLen ? 0.85 : 0
+                                        id: progTrack
+                                        y: 6; width: parent.width; height: 5; radius: 2.5
+                                        color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.16)
+                                        Rectangle {
+                                            width: parent.width * np.frac; height: parent.height; radius: parent.radius
+                                            color: ccPal.fg
+                                            opacity: np.hasLen ? 0.85 : 0
+                                        }
                                     }
-                                }
-                                MouseArea {
-                                    anchors.left: parent.left; anchors.right: parent.right
-                                    y: 0; height: 18
-                                    enabled: np.hasLen && np.pl.canSeek
-                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                    onClicked: mouse => { np.pl.position = Math.max(0, Math.min(1, mouse.x / width)) * np.pl.length; }
-                                }
-                                Text {
-                                    y: 16
-                                    text: np.hasLen ? np.fmt(np.pl.position) : "-:--"
-                                    color: ccPal.fg2; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 10; font.weight: Font.DemiBold
-                                }
-                                Text {
-                                    y: 16; anchors.right: parent.right
-                                    text: np.hasLen ? "-" + np.fmt(Math.max(0, np.pl.length - np.pl.position)) : "--:--"
-                                    color: ccPal.fg2; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 10; font.weight: Font.DemiBold
-                                }
-                            }
-                        }
-                    }
-                    Component {
-                        id: cDisplay
-                        CCTile {
-                            t: ccPal; gx: ccg
-                            radius: 26
-                            Text {
-                                x: 14; y: 8
-                                text: I18n.tr("Display")
-                                color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
-                            }
-                            HoverHandler { id: tileHovDisplay }
-                            CCSlider {
-                                tileHover: tileHovDisplay.hovered
-                                t: ccPal
-                                gx: ccg; glassMul: root.ccStyle === "macos" ? 3 : 1
-                                x: 12; y: 28
-                                width: parent.width - 24
-                                value: root.brightness
-                                leftKind: "sun"; leftLevel: 1
-                                rightKind: "sun"; rightLevel: 3
-                                onMoved: v => root.setBrightness(v)
-                            }
-                        }
-                    }
-                    Component {
-                        id: cSound
-                        CCTile {
-                            t: ccPal; gx: ccg
-                            radius: 26
-                            Text {
-                                x: 14; y: 8
-                                text: I18n.tr("Sound")
-                                color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
-                            }
-                            HoverHandler { id: tileHovSound }
-                            CCSlider {
-                                tileHover: tileHovSound.hovered
-                                t: ccPal
-                                gx: ccg; glassMul: root.ccStyle === "macos" ? 3 : 1
-                                x: 12; y: 28
-                                width: parent.width - 24 - 36
-                                value: root.muted ? 0 : root.volume
-                                leftKind: "speaker"; leftLevel: 1
-                                rightKind: "speaker"; rightLevel: 3
-                                onMoved: v => root.setVolume(v)
-                            }
-                            CCBtn {
-                                t: ccPal; gx: ccg
-                                d: 28
-                                glass: false
-                                x: parent.width - 12 - 28; y: 28
-                                kind: "speaker"; level: root.muted ? 0 : 3
-                                on: root.muted
-                                onClicked: root.toggleMute()
-                            }
-                        }
-                    }
-                    Component {
-                        id: cKbBacklight
-                        CCTile {
-                            t: ccPal; gx: ccg
-                            radius: 26
-                            Text {
-                                x: 14; y: 8
-                                text: I18n.tr("Keyboard Brightness")
-                                color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
-                            }
-                            Text {
-                                visible: !root.kbBrightAvailable
-                                anchors.right: parent.right; anchors.rightMargin: 14; y: 8
-                                text: I18n.tr("Unavailable")
-                                color: ccPal.fg2; font.family: Fonts.forWeight(Font.Normal, ccPal.fam); font.pixelSize: 11
-                            }
-                            HoverHandler { id: tileHovKbLight }
-                            CCSlider {
-                                tileHover: tileHovKbLight.hovered
-                                enabled: root.kbBrightAvailable
-                                opacity: root.kbBrightAvailable ? 1 : 0.45
-                                t: ccPal
-                                gx: ccg; glassMul: root.ccStyle === "macos" ? 3 : 1
-                                x: 12; y: 28
-                                width: parent.width - 24
-                                value: root.kbBrightness
-                                leftKind: "kblight"; leftLevel: 1
-                                rightKind: "kblight"; rightLevel: 3
-                                onMoved: v => root.setKbBrightness(v)
-                            }
-                        }
-                    }
-
-                    // macOS Control Center: one frosted slab behind everything (the tiles sit on it, instead of each
-                    // control being its own piece of glass)
-                    Loader {
-                        active: root.ccStyle === "macos"
-                        x: -12; y: -12
-                        width: cc.width + 24; height: cc.height + 24
-                        sourceComponent: Item {
-                            GGlass { anchors.fill: parent; gx: ccg; cornerR: 24; thickness: 26; strengthMul: 1.0; shadowAmt: 0.6 }
-                            CornerBorder { z: 2; anchors.fill: parent; cornerR: 24; dark: ccg.dark; tint: root.menuBorderColor; amount: ccg.borderAmount; lineW: 0.8 }
-                        }
-                    }
-
-                    // Wi-Fi page: the network list opens inside the Control Center (back arrow in the header) instead of
-                    // switching to the top-bar Wi-Fi popover
-                    Item {
-                        id: ccWifiPage
-                        readonly property bool shown: ui.ccPage === "wifi"
-                        width: parent.width
-                        height: wifiPageLoad.height + 24
-                        opacity: shown ? 1 : 0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                        GGlass { visible: root.ccStyle !== "macos"; anchors.fill: parent; gx: ccg; cornerR: 26; thickness: 22; shadowAmt: 0.45 }
-                        CornerBorder { visible: root.ccStyle !== "macos"; z: 2; anchors.fill: parent; cornerR: 26; dark: ccg.dark; tint: ccg.borderTint; amount: ccg.borderAmount; lineW: 0.8 }
-                        MouseArea { anchors.fill: parent }
-                        Loader {
-                            id: wifiPageLoad
-                            active: ccWifiPage.shown || ccWifiPage.visible
-                            x: 12; y: 12
-                            width: parent.width - 24
-                            sourceComponent: wifiContent
-                            onLoaded: { item.pp = ccPal; item.showBack = true; item.back.connect(function () { ui.ccPage = ""; }); }
-                        }
-                    }
-
-                    // Bluetooth page: the device list opens inside the Control Center, like the Wi-Fi page
-                    Item {
-                        id: ccBtPage
-                        readonly property bool shown: ui.ccPage === "bt"
-                        width: parent.width
-                        height: btPageLoad.height + 24
-                        opacity: shown ? 1 : 0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                        GGlass { visible: root.ccStyle !== "macos"; anchors.fill: parent; gx: ccg; cornerR: 26; thickness: 22; shadowAmt: 0.45 }
-                        CornerBorder { visible: root.ccStyle !== "macos"; z: 2; anchors.fill: parent; cornerR: 26; dark: ccg.dark; tint: ccg.borderTint; amount: ccg.borderAmount; lineW: 0.8 }
-                        MouseArea { anchors.fill: parent }
-                        Loader {
-                            id: btPageLoad
-                            active: ccBtPage.shown || ccBtPage.visible
-                            x: 12; y: 12
-                            width: parent.width - 24
-                            sourceComponent: btContent
-                            onLoaded: { item.pp = ccPal; item.showBack = true; item.back.connect(function () { ui.ccPage = ""; }); }
-                        }
-                    }
-
-                    // Focus page: pick any Focus profile inside Control Center
-                    Item {
-                        id: ccFocusPage
-                        readonly property bool shown: ui.ccPage === "focus"
-                        width: parent.width
-                        height: focusPageCol.implicitHeight + 24
-                        opacity: shown ? 1 : 0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                        GGlass { visible: root.ccStyle !== "macos"; anchors.fill: parent; gx: ccg; cornerR: 26; thickness: 22; shadowAmt: 0.45 }
-                        CornerBorder { visible: root.ccStyle !== "macos"; z: 2; anchors.fill: parent; cornerR: 26; dark: ccg.dark; tint: ccg.borderTint; amount: ccg.borderAmount; lineW: 0.8 }
-                        MouseArea { anchors.fill: parent }
-                        Column {
-                            id: focusPageCol
-                            x: 12; y: 12
-                            width: parent.width - 24
-                            spacing: 6
-                            Item {
-                                width: parent.width; height: 28
-                                Row {
-                                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 6
-                                    Item {
-                                        width: 24; height: 24
-                                        Rectangle { anchors.fill: parent; radius: 12; color: focusBackMa.containsMouse ? ccPal.hover : "transparent" }
-                                        Glyph { anchors.centerIn: parent; width: 13; height: 13; kind: "chevL"; color: ccPal.fg }
-                                        MouseArea { id: focusBackMa; anchors.fill: parent; hoverEnabled: true; onClicked: ui.ccPage = "" }
+                                    MouseArea {
+                                        anchors.left: parent.left; anchors.right: parent.right
+                                        y: 0; height: 18
+                                        enabled: np.hasLen && np.pl.canSeek
+                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: mouse => { np.pl.position = Math.max(0, Math.min(1, mouse.x / width)) * np.pl.length; }
                                     }
                                     Text {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: I18n.tr("Focus")
-                                        color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
+                                        y: 16
+                                        text: np.hasLen ? np.fmt(np.pl.position) : "-:--"
+                                        color: ccPal.fg2; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 10; font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        y: 16; anchors.right: parent.right
+                                        text: np.hasLen ? "-" + np.fmt(Math.max(0, np.pl.length - np.pl.position)) : "--:--"
+                                        color: ccPal.fg2; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 10; font.weight: Font.DemiBold
                                     }
                                 }
                             }
-                            Repeater {
-                                model: ccFocusPage.visible ? root.focusProfiles : []
-                                delegate: Rectangle {
-                                    id: fRow
-                                    required property var modelData
-                                    readonly property bool active: root.focusActiveId === modelData.id
-                                    width: focusPageCol.width; height: 42; radius: 12
-                                    color: active ? Qt.rgba(Qt.color(modelData.color).r, Qt.color(modelData.color).g, Qt.color(modelData.color).b, 0.24)
-                                                  : (fRowMa.containsMouse ? ccPal.hover : Qt.rgba(1, 1, 1, ccPal.dark ? 0.05 : 0.25))
-                                    border.width: active ? 1 : 0
-                                    border.color: active ? Qt.rgba(Qt.color(modelData.color).r, Qt.color(modelData.color).g, Qt.color(modelData.color).b, 0.55) : "transparent"
-                                    Rectangle {
-                                        x: 8; anchors.verticalCenter: parent.verticalCenter
-                                        width: 28; height: 28; radius: 14
-                                        color: fRow.active ? fRow.modelData.color : ccPal.btnOff
-                                        Glyph { anchors.centerIn: parent; width: 15; height: 15; kind: fRow.modelData.glyph; color: fRow.active ? "white" : ccPal.fg }
-                                    }
-                                    Column {
-                                        x: 44; anchors.verticalCenter: parent.verticalCenter
-                                        width: parent.width - 78
-                                        spacing: 1
+                        }
+                        Component {
+                            id: cDisplay
+                            CCTile {
+                                t: ccPal; gx: ccg
+                                radius: 26
+                                Text {
+                                    x: 14; y: 8
+                                    text: I18n.tr("Display")
+                                    color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
+                                }
+                                HoverHandler { id: tileHovDisplay }
+                                CCSlider {
+                                    tileHover: tileHovDisplay.hovered
+                                    t: ccPal
+                                    gx: ccg; glassMul: root.ccStyle === "macos" ? 3 : 1
+                                    x: 12; y: 28
+                                    width: parent.width - 24
+                                    value: root.brightness
+                                    leftKind: "sun"; leftLevel: 1
+                                    rightKind: "sun"; rightLevel: 3
+                                    onMoved: v => root.setBrightness(v)
+                                }
+                            }
+                        }
+                        Component {
+                            id: cSound
+                            CCTile {
+                                t: ccPal; gx: ccg
+                                radius: 26
+                                Text {
+                                    x: 14; y: 8
+                                    text: I18n.tr("Sound")
+                                    color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
+                                }
+                                HoverHandler { id: tileHovSound }
+                                CCSlider {
+                                    tileHover: tileHovSound.hovered
+                                    t: ccPal
+                                    gx: ccg; glassMul: root.ccStyle === "macos" ? 3 : 1
+                                    x: 12; y: 28
+                                    width: parent.width - 24 - 36
+                                    value: root.muted ? 0 : root.volume
+                                    leftKind: "speaker"; leftLevel: 1
+                                    rightKind: "speaker"; rightLevel: 3
+                                    onMoved: v => root.setVolume(v)
+                                }
+                                CCBtn {
+                                    t: ccPal; gx: ccg
+                                    d: 28
+                                    glass: false
+                                    x: parent.width - 12 - 28; y: 28
+                                    kind: "speaker"; level: root.muted ? 0 : 3
+                                    on: root.muted
+                                    onClicked: root.toggleMute()
+                                }
+                            }
+                        }
+                        Component {
+                            id: cKbBacklight
+                            CCTile {
+                                t: ccPal; gx: ccg
+                                radius: 26
+                                Text {
+                                    x: 14; y: 8
+                                    text: I18n.tr("Keyboard Brightness")
+                                    color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    visible: !root.kbBrightAvailable
+                                    anchors.right: parent.right; anchors.rightMargin: 14; y: 8
+                                    text: I18n.tr("Unavailable")
+                                    color: ccPal.fg2; font.family: Fonts.forWeight(Font.Normal, ccPal.fam); font.pixelSize: 11
+                                }
+                                HoverHandler { id: tileHovKbLight }
+                                CCSlider {
+                                    tileHover: tileHovKbLight.hovered
+                                    enabled: root.kbBrightAvailable
+                                    opacity: root.kbBrightAvailable ? 1 : 0.45
+                                    t: ccPal
+                                    gx: ccg; glassMul: root.ccStyle === "macos" ? 3 : 1
+                                    x: 12; y: 28
+                                    width: parent.width - 24
+                                    value: root.kbBrightness
+                                    leftKind: "kblight"; leftLevel: 1
+                                    rightKind: "kblight"; rightLevel: 3
+                                    onMoved: v => root.setKbBrightness(v)
+                                }
+                            }
+                        }
+
+                        // macOS Control Center: one frosted slab behind everything (the tiles sit on it, instead of each
+                        // control being its own piece of glass)
+                        Loader {
+                            active: root.ccStyle === "macos"
+                            x: -12; y: -12
+                            width: cc.width + 24; height: cc.height + 24
+                            sourceComponent: Item {
+                                GGlass { anchors.fill: parent; gx: ccg; cornerR: 24; thickness: 26; strengthMul: 1.0; shadowAmt: 0.6 }
+                                CornerBorder { z: 2; anchors.fill: parent; cornerR: 24; dark: ccg.dark; tint: root.menuBorderColor; amount: ccg.borderAmount; lineW: 0.8 }
+                            }
+                        }
+
+                        // Wi-Fi page: the network list opens inside the Control Center (back arrow in the header) instead of
+                        // switching to the top-bar Wi-Fi popover
+                        Item {
+                            id: ccWifiPage
+                            readonly property bool shown: ui.ccPage === "wifi"
+                            width: parent.width
+                            height: wifiPageLoad.height + 24
+                            opacity: shown ? 1 : 0
+                            visible: opacity > 0.01
+                            Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                            GGlass { visible: root.ccStyle !== "macos"; anchors.fill: parent; gx: ccg; cornerR: 26; thickness: 22; shadowAmt: 0.45 }
+                            CornerBorder { visible: root.ccStyle !== "macos"; z: 2; anchors.fill: parent; cornerR: 26; dark: ccg.dark; tint: ccg.borderTint; amount: ccg.borderAmount; lineW: 0.8 }
+                            MouseArea { anchors.fill: parent }
+                            Loader {
+                                id: wifiPageLoad
+                                active: ccWifiPage.shown || ccWifiPage.visible
+                                x: 12; y: 12
+                                width: parent.width - 24
+                                sourceComponent: wifiContent
+                                onLoaded: { item.pp = ccPal; item.showBack = true; item.back.connect(function () { ui.ccPage = ""; }); }
+                            }
+                        }
+
+                        // Bluetooth page: the device list opens inside the Control Center, like the Wi-Fi page
+                        Item {
+                            id: ccBtPage
+                            readonly property bool shown: ui.ccPage === "bt"
+                            width: parent.width
+                            height: btPageLoad.height + 24
+                            opacity: shown ? 1 : 0
+                            visible: opacity > 0.01
+                            Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                            GGlass { visible: root.ccStyle !== "macos"; anchors.fill: parent; gx: ccg; cornerR: 26; thickness: 22; shadowAmt: 0.45 }
+                            CornerBorder { visible: root.ccStyle !== "macos"; z: 2; anchors.fill: parent; cornerR: 26; dark: ccg.dark; tint: ccg.borderTint; amount: ccg.borderAmount; lineW: 0.8 }
+                            MouseArea { anchors.fill: parent }
+                            Loader {
+                                id: btPageLoad
+                                active: ccBtPage.shown || ccBtPage.visible
+                                x: 12; y: 12
+                                width: parent.width - 24
+                                sourceComponent: btContent
+                                onLoaded: { item.pp = ccPal; item.showBack = true; item.back.connect(function () { ui.ccPage = ""; }); }
+                            }
+                        }
+
+                        // Focus page: pick any Focus profile inside Control Center
+                        Item {
+                            id: ccFocusPage
+                            readonly property bool shown: ui.ccPage === "focus"
+                            width: parent.width
+                            height: focusPageCol.implicitHeight + 24
+                            opacity: shown ? 1 : 0
+                            visible: opacity > 0.01
+                            Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                            GGlass { visible: root.ccStyle !== "macos"; anchors.fill: parent; gx: ccg; cornerR: 26; thickness: 22; shadowAmt: 0.45 }
+                            CornerBorder { visible: root.ccStyle !== "macos"; z: 2; anchors.fill: parent; cornerR: 26; dark: ccg.dark; tint: ccg.borderTint; amount: ccg.borderAmount; lineW: 0.8 }
+                            MouseArea { anchors.fill: parent }
+                            Column {
+                                id: focusPageCol
+                                x: 12; y: 12
+                                width: parent.width - 24
+                                spacing: 6
+                                Item {
+                                    width: parent.width; height: 28
+                                    Row {
+                                        anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 6
+                                        Item {
+                                            width: 24; height: 24
+                                            Rectangle { anchors.fill: parent; radius: 12; color: focusBackMa.containsMouse ? ccPal.hover : "transparent" }
+                                            Glyph { anchors.centerIn: parent; width: 13; height: 13; kind: "chevL"; color: ccPal.fg }
+                                            MouseArea { id: focusBackMa; anchors.fill: parent; hoverEnabled: true; onClicked: ui.ccPage = "" }
+                                        }
                                         Text {
-                                            width: parent.width; elide: Text.ElideRight
-                                            text: I18n.tr(fRow.modelData.name)
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: I18n.tr("Focus")
+                                            color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
+                                        }
+                                    }
+                                }
+                                Repeater {
+                                    model: ccFocusPage.visible ? root.focusProfiles : []
+                                    delegate: Rectangle {
+                                        id: fRow
+                                        required property var modelData
+                                        readonly property bool active: root.focusActiveId === modelData.id
+                                        width: focusPageCol.width; height: 42; radius: 12
+                                        color: active ? Qt.rgba(Qt.color(modelData.color).r, Qt.color(modelData.color).g, Qt.color(modelData.color).b, 0.24)
+                                                      : (fRowMa.containsMouse ? ccPal.hover : Qt.rgba(1, 1, 1, ccPal.dark ? 0.05 : 0.25))
+                                        border.width: active ? 1 : 0
+                                        border.color: active ? Qt.rgba(Qt.color(modelData.color).r, Qt.color(modelData.color).g, Qt.color(modelData.color).b, 0.55) : "transparent"
+                                        Rectangle {
+                                            x: 8; anchors.verticalCenter: parent.verticalCenter
+                                            width: 28; height: 28; radius: 14
+                                            color: fRow.active ? fRow.modelData.color : ccPal.btnOff
+                                            Glyph { anchors.centerIn: parent; width: 15; height: 15; kind: fRow.modelData.glyph; color: fRow.active ? "white" : ccPal.fg }
+                                        }
+                                        Column {
+                                            x: 44; anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width - 78
+                                            spacing: 1
+                                            Text {
+                                                width: parent.width; elide: Text.ElideRight
+                                                text: I18n.tr(fRow.modelData.name)
+                                                color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
+                                            }
+                                            Text {
+                                                width: parent.width; elide: Text.ElideRight
+                                                text: fRow.modelData.schedule && fRow.modelData.schedule.enabled
+                                                      ? (fRow.modelData.schedule.start + " \u2013 " + fRow.modelData.schedule.end)
+                                                      : (fRow.modelData.allowApps && fRow.modelData.allowApps.length > 0
+                                                         ? (fRow.modelData.allowApps.length + " " + I18n.tr("allowed apps"))
+                                                         : I18n.tr("Silences notifications"))
+                                                color: ccPal.fg2; font.family: Fonts.forWeight(Font.Normal, ccPal.fam); font.pixelSize: 10
+                                            }
+                                        }
+                                        Text {
+                                            visible: fRow.active
+                                            anchors.right: parent.right; anchors.rightMargin: 12
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: I18n.tr("On")
+                                            color: fRow.modelData.color; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
+                                        }
+                                        MouseArea {
+                                            id: fRowMa
+                                            anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.setFocusMode(fRow.active ? "" : fRow.modelData.id, false)
+                                        }
+                                    }
+                                }
+                                Rectangle { width: parent.width; height: 1; color: ccPal.sep }
+                                Item {
+                                    width: parent.width; height: 28
+                                    Rectangle { visible: fSetMa.containsMouse; anchors.fill: parent; radius: 8; color: ccPal.hover }
+                                    Text {
+                                        x: 8; anchors.verticalCenter: parent.verticalCenter
+                                        text: I18n.tr("Focus Settings\u2026")
+                                        color: ccPal.fg2; font.family: Fonts.forWeight(Font.Normal, ccPal.fam); font.pixelSize: 12
+                                    }
+                                    MouseArea {
+                                        id: fSetMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                        onClicked: { ui.pop = ""; if (root.hub && root.hub.openSettings) root.hub.openSettings("focus"); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Screen Mirroring / Display Casting sub-page
+                        Item {
+                            id: ccMirrorPage
+                            readonly property bool shown: ui.ccPage === "mirroring"
+                            width: parent.width
+                            height: mirrorPageCol.implicitHeight + 24
+                            opacity: shown ? 1 : 0
+                            visible: opacity > 0.01
+                            Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                            GGlass { visible: root.ccStyle !== "macos"; anchors.fill: parent; gx: ccg; cornerR: 26; thickness: 22; shadowAmt: 0.45 }
+                            CornerBorder { visible: root.ccStyle !== "macos"; z: 2; anchors.fill: parent; cornerR: 26; dark: ccg.dark; tint: ccg.borderTint; amount: ccg.borderAmount; lineW: 0.8 }
+                            MouseArea { anchors.fill: parent }
+                            Column {
+                                id: mirrorPageCol
+                                x: 12; y: 12
+                                width: parent.width - 24
+                                spacing: 6
+                                Item {
+                                    width: parent.width; height: 28
+                                    Row {
+                                        anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 6
+                                        Item {
+                                            width: 24; height: 24
+                                            Rectangle { anchors.fill: parent; radius: 12; color: mirrorBackMa.containsMouse ? ccPal.hover : "transparent" }
+                                            Glyph { anchors.centerIn: parent; width: 13; height: 13; kind: "chevL"; color: ccPal.fg }
+                                            MouseArea { id: mirrorBackMa; anchors.fill: parent; hoverEnabled: true; onClicked: ui.ccPage = "" }
+                                        }
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: I18n.tr("Screen Mirroring")
+                                            color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
+                                        }
+                                    }
+                                }
+                                Repeater {
+                                    model: ccMirrorPage.visible ? Quickshell.screens : []
+                                    delegate: Rectangle {
+                                        id: mMonRow
+                                        required property var modelData
+                                        readonly property string srcName: Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : (Quickshell.screens.length > 0 ? Quickshell.screens[0].name : "")
+                                        readonly property bool isSource: modelData.name === srcName
+                                        readonly property bool isMirrored: root.mirroringActive && root.mirrorDest === modelData.name
+                                        width: mirrorPageCol.width; height: 36; radius: 10
+                                        color: isMirrored ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.25)
+                                                          : (mMonMa.containsMouse && !isSource ? ccPal.hover : Qt.rgba(1, 1, 1, ccPal.dark ? 0.05 : 0.25))
+                                        Text {
+                                            x: 10; anchors.verticalCenter: parent.verticalCenter
+                                            text: mMonRow.modelData.name + " (" + mMonRow.modelData.width + "\u00d7" + mMonRow.modelData.height + ")"
                                             color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
                                         }
                                         Text {
-                                            width: parent.width; elide: Text.ElideRight
-                                            text: fRow.modelData.schedule && fRow.modelData.schedule.enabled
-                                                  ? (fRow.modelData.schedule.start + " \u2013 " + fRow.modelData.schedule.end)
-                                                  : (fRow.modelData.allowApps && fRow.modelData.allowApps.length > 0
-                                                     ? (fRow.modelData.allowApps.length + " " + I18n.tr("allowed apps"))
-                                                     : I18n.tr("Silences notifications"))
-                                            color: ccPal.fg2; font.family: Fonts.forWeight(Font.Normal, ccPal.fam); font.pixelSize: 10
+                                            anchors.right: parent.right; anchors.rightMargin: 10
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: mMonRow.isSource ? I18n.tr("This Display") : (mMonRow.isMirrored ? I18n.tr("Stop") : I18n.tr("Mirror"))
+                                            color: mMonRow.isMirrored ? root.accent : ccPal.fg2
+                                            font.family: Fonts.forWeight(Font.Normal, ccPal.fam); font.pixelSize: 11
                                         }
-                                    }
-                                    Text {
-                                        visible: fRow.active
-                                        anchors.right: parent.right; anchors.rightMargin: 12
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: I18n.tr("On")
-                                        color: fRow.modelData.color; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
-                                    }
-                                    MouseArea {
-                                        id: fRowMa
-                                        anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.setFocusMode(fRow.active ? "" : fRow.modelData.id, false)
-                                    }
-                                }
-                            }
-                            Rectangle { width: parent.width; height: 1; color: ccPal.sep }
-                            Item {
-                                width: parent.width; height: 28
-                                Rectangle { visible: fSetMa.containsMouse; anchors.fill: parent; radius: 8; color: ccPal.hover }
-                                Text {
-                                    x: 8; anchors.verticalCenter: parent.verticalCenter
-                                    text: I18n.tr("Focus Settings\u2026")
-                                    color: ccPal.fg2; font.family: Fonts.forWeight(Font.Normal, ccPal.fam); font.pixelSize: 12
-                                }
-                                MouseArea {
-                                    id: fSetMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                    onClicked: { ui.pop = ""; if (root.hub && root.hub.openSettings) root.hub.openSettings("focus"); }
-                                }
-                            }
-                        }
-                    }
-
-                    // Screen Mirroring / Display Casting sub-page
-                    Item {
-                        id: ccMirrorPage
-                        readonly property bool shown: ui.ccPage === "mirroring"
-                        width: parent.width
-                        height: mirrorPageCol.implicitHeight + 24
-                        opacity: shown ? 1 : 0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                        GGlass { visible: root.ccStyle !== "macos"; anchors.fill: parent; gx: ccg; cornerR: 26; thickness: 22; shadowAmt: 0.45 }
-                        CornerBorder { visible: root.ccStyle !== "macos"; z: 2; anchors.fill: parent; cornerR: 26; dark: ccg.dark; tint: ccg.borderTint; amount: ccg.borderAmount; lineW: 0.8 }
-                        MouseArea { anchors.fill: parent }
-                        Column {
-                            id: mirrorPageCol
-                            x: 12; y: 12
-                            width: parent.width - 24
-                            spacing: 6
-                            Item {
-                                width: parent.width; height: 28
-                                Row {
-                                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 6
-                                    Item {
-                                        width: 24; height: 24
-                                        Rectangle { anchors.fill: parent; radius: 12; color: mirrorBackMa.containsMouse ? ccPal.hover : "transparent" }
-                                        Glyph { anchors.centerIn: parent; width: 13; height: 13; kind: "chevL"; color: ccPal.fg }
-                                        MouseArea { id: mirrorBackMa; anchors.fill: parent; hoverEnabled: true; onClicked: ui.ccPage = "" }
-                                    }
-                                    Text {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: I18n.tr("Screen Mirroring")
-                                        color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
-                                    }
-                                }
-                            }
-                            Repeater {
-                                model: ccMirrorPage.visible ? Quickshell.screens : []
-                                delegate: Rectangle {
-                                    id: mMonRow
-                                    required property var modelData
-                                    readonly property string srcName: Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : (Quickshell.screens.length > 0 ? Quickshell.screens[0].name : "")
-                                    readonly property bool isSource: modelData.name === srcName
-                                    readonly property bool isMirrored: root.mirroringActive && root.mirrorDest === modelData.name
-                                    width: mirrorPageCol.width; height: 36; radius: 10
-                                    color: isMirrored ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.25)
-                                                      : (mMonMa.containsMouse && !isSource ? ccPal.hover : Qt.rgba(1, 1, 1, ccPal.dark ? 0.05 : 0.25))
-                                    Text {
-                                        x: 10; anchors.verticalCenter: parent.verticalCenter
-                                        text: mMonRow.modelData.name + " (" + mMonRow.modelData.width + "\u00d7" + mMonRow.modelData.height + ")"
-                                        color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
-                                    }
-                                    Text {
-                                        anchors.right: parent.right; anchors.rightMargin: 10
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: mMonRow.isSource ? I18n.tr("This Display") : (mMonRow.isMirrored ? I18n.tr("Stop") : I18n.tr("Mirror"))
-                                        color: mMonRow.isMirrored ? root.accent : ccPal.fg2
-                                        font.family: Fonts.forWeight(Font.Normal, ccPal.fam); font.pixelSize: 11
-                                    }
-                                    MouseArea {
-                                        id: mMonMa
-                                        anchors.fill: parent; enabled: !mMonRow.isSource; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            if (mMonRow.isMirrored) root.stopMirroring();
-                                            else root.mirrorMonitors(mMonRow.srcName, mMonRow.modelData.name);
-                                        }
-                                    }
-                                }
-                            }
-                            Rectangle { width: parent.width; height: 1; color: ccPal.sep }
-                            Repeater {
-                                model: [
-                                    { id: "wl-mirror", label: I18n.tr("Mirror Window (wl-mirror)") },
-                                    { id: "scrcpy", label: I18n.tr("Phone Mirroring (scrcpy)") },
-                                    { id: "cast", label: I18n.tr("Wireless Display (Miracast)") }
-                                ]
-                                delegate: Item {
-                                    id: castRow
-                                    required property var modelData
-                                    width: mirrorPageCol.width; height: 28
-                                    Rectangle { visible: castMa.containsMouse; anchors.fill: parent; radius: 8; color: ccPal.hover }
-                                    Text {
-                                        x: 8; anchors.verticalCenter: parent.verticalCenter
-                                        text: castRow.modelData.label
-                                        color: ccPal.fg; font.family: Fonts.forWeight(Font.Normal, ccPal.fam); font.pixelSize: 12
-                                    }
-                                    MouseArea {
-                                        id: castMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: { ui.pop = ""; root.launchCastTool(castRow.modelData.id); }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Column {
-                        id: ccCol
-                        x: 0; y: 0
-                        width: parent.width
-                        spacing: 10
-                        opacity: ui.ccPage === "" ? 1 : 0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-
-                        // ── privacy: a small glass pill (icons + the apps using them), only while something is active ──
-                        Item {
-                            id: ccPriv
-                            visible: root.privacyAny && root.barWidgetEnabled("privacy")
-                            width: parent.width
-                            height: visible ? 32 : 0
-                            // one icon per kind of use (screen sharing and recording share the purple one)
-                            readonly property var icons: {
-                                var a = [], seen = {};
-                                for (var i = 0; i < root.privacyRows.length; i++) {
-                                    var r = root.privacyRows[i];
-                                    if (seen[r.c + r.glyph]) continue;
-                                    seen[r.c + r.glyph] = true;
-                                    a.push({ glyph: r.glyph, c: r.c });
-                                }
-                                return a;
-                            }
-                            // every app using the mic / camera / screen, once each
-                            readonly property string names: {
-                                var all = root.privacy.mic.concat(root.privacy.cam).concat(root.privacy.share), out = [];
-                                for (var i = 0; i < all.length; i++) if (out.indexOf(all[i]) < 0) out.push(all[i]);
-                                if (out.length === 0 && root.recording) return "Screen Recording " + root.recTime();
-                                return out.join(", ");
-                            }
-                            Item {
-                                id: privPill
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                height: 32
-                                width: Math.min(parent.width, 14 + privIcons.width + 8 + privText.implicitWidth + (root.recording ? 8 + 44 : 0) + 14)
-                                CCTile { anchors.fill: parent; t: ccPal; gx: ccg; radius: 16 }
-                                Row {
-                                    id: privIcons
-                                    x: 14
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 4
-                                    Repeater {
-                                        model: ccPriv.icons
-                                        delegate: Rectangle {
-                                            required property var modelData
-                                            width: 18; height: 18; radius: 9
-                                            color: modelData.c
-                                            Glyph { anchors.centerIn: parent; width: 10; height: 10; kind: modelData.glyph; color: "white" }
-                                        }
-                                    }
-                                }
-                                Text {
-                                    id: privText
-                                    x: 14 + privIcons.width + 8
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: Math.min(implicitWidth, privPill.width - x - 14 - (root.recording ? 52 : 0))
-                                    elide: Text.ElideRight
-                                    text: ccPriv.names
-                                    color: ccPal.fg
-                                    font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
-                                }
-                                // while recording, the pill also carries the Stop button
-                                Rectangle {
-                                    visible: root.recording
-                                    anchors.right: parent.right; anchors.rightMargin: 7
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 44; height: 20; radius: 10
-                                    color: "#FF453A"
-                                    Text { anchors.centerIn: parent; text: "Stop"; color: "white"; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 11; font.weight: Font.DemiBold }
-                                    MouseArea { anchors.fill: parent; onClicked: root.toggleRecording() }
-                                }
-                            }
-                        }
-
-                        // ── the control grid ──
-                        Item {
-                            id: ccGrid
-                            width: parent.width
-                            height: Math.max(66, root.ccPlan.total)
-                            readonly property real cw: (width - 3 * root.ccGap) / 4
-                            readonly property real chh: root.ccCellH
-
-                            Text {
-                                visible: root.ccPlan.items.length === 0
-                                anchors.centerIn: parent
-                                text: I18n.tr("No controls. Use Edit Controls to add some.")
-                                color: ccPal.fg2; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 12
-                            }
-
-                            // edit mode: the empty cells of the grid (and two spare rows) as soft circles, like the Home Screen grid
-                            Repeater {
-                                model: ui.ccEdit ? root.ccPlan.free : []
-                                delegate: Rectangle {
-                                    required property var modelData
-                                    x: modelData.col * (ccGrid.cw + root.ccGap) + (ccGrid.cw - width) / 2
-                                    y: modelData.y + (root.ccCellH - height) / 2
-                                    width: 63; height: 63; radius: 31.5
-                                    color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.13) : Qt.rgba(0, 0, 0, 0.09)
-                                    border.width: 1
-                                    border.color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
-                                }
-                            }
-                            // nearest free spot for the control being dragged (used on release; nothing is drawn for it)
-                            property var ghost: null
-                            // cells the dragged control came from: they keep showing as empty circles while it is moved
-                            property var dragCells: []
-                            Repeater {
-                                model: ccGrid.dragCells
-                                delegate: Rectangle {
-                                    required property var modelData
-                                    x: modelData.col * (ccGrid.cw + root.ccGap) + (ccGrid.cw - width) / 2
-                                    y: modelData.y + (root.ccCellH - height) / 2
-                                    width: 63; height: 63; radius: 31.5
-                                    color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.13) : Qt.rgba(0, 0, 0, 0.09)
-                                    border.width: 1
-                                    border.color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
-                                }
-                            }
-
-                            Repeater {
-                                model: root.ccCatalog
-                                delegate: Item {
-                                    id: ct
-                                    required property var modelData
-                                    readonly property var slot: {
-                                        var it = root.ccPlan.items;
-                                        for (var i = 0; i < it.length; i++) if (it[i].id === modelData.id) return it[i];
-                                        return null;
-                                    }
-                                    property real dx: 0
-                                    property real dy: 0
-                                    property bool dragging: false
-                                    property bool sizing: false                  // the corner knob is held (and for a moment after): the tile eases to its new size
-                                    property real liveW: -1                      // while the knob is held the tile follows the pointer in real time
-                                    property real liveH: -1
-                                    Timer { id: sizeSettle; interval: 200; onTriggered: ct.sizing = false }
-                                    readonly property int sizeCount: modelData.sizes ? modelData.sizes.length : 1
-
-                                    visible: slot !== null
-                                    x: (slot ? slot.col * (ccGrid.cw + root.ccGap) : 0) + dx
-                                    y: (slot ? slot.y : 0) + dy
-                                    width: liveW >= 0 ? liveW : (slot ? slot.w * ccGrid.cw + (slot.w - 1) * root.ccGap : 0)
-                                    height: liveH >= 0 ? liveH : (slot ? slot.hpx : 0)
-                                    z: dragging ? 100 : 0
-                                    // stretch-and-settle, a touch later for each row / column (ColorOS 17)
-                                    property real ap: 1
-                                    Connections {
-                                        target: cc
-                                        function onOpenSeqChanged() { ct.ap = 0; tileIn.restart(); }
-                                    }
-                                    SequentialAnimation {
-                                        id: tileIn
-                                        PauseAnimation { duration: ct.slot ? Math.min(220, ct.slot.row * 55 + ct.slot.col * 18) : 0 }
-                                        NumberAnimation { target: ct; property: "ap"; from: 0; to: 1; duration: 460; easing.type: Easing.OutBack; easing.overshoot: 1.8 }
-                                    }
-                                    transform: Translate { y: (1 - ct.ap) * 16 }
-                                    opacity: Math.max(0, Math.min(1, ct.ap * 1.6))
-                                    scale: dragging ? 1.04 : 1
-                                    Behavior on x { enabled: !ct.dragging; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                                    Behavior on y { enabled: !ct.dragging; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                                    Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
-                                    Behavior on width { enabled: ct.sizing && ct.liveW < 0; NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
-                                    Behavior on height { enabled: ct.sizing && ct.liveH < 0; NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
-
-                                    // one-cell controls (the circle buttons) are drawn as a smaller circle centred in their grid cell
-                                    readonly property bool small: slot !== null && slot.w === 1 && slot.h === 1
-                                    Loader {
-                                        id: ctLoader
-                                        anchors.centerIn: parent
-                                        width: (ct.small && ct.liveW < 0) ? 63 : ct.width
-                                        height: (ct.small && ct.liveH < 0) ? 63 : ct.height
-                                        active: ct.slot !== null
-                                        sourceComponent: cc.ccComp(ct.modelData.id)
-                                    }
-                                    // keyboard: Tab moved here (macOS focus ring, concentric with the control), Return / Space clicks it
-                                    readonly property bool kbFocus: ui.ccKbId === modelData.id
-                                    Connections {
-                                        target: ui
-                                        function onCcKbFireChanged() { if (ct.kbFocus && ctLoader.item && typeof ctLoader.item.clicked === "function") ctLoader.item.clicked(); }
-                                    }
-                                    Rectangle {
-                                        visible: ct.kbFocus
-                                        z: 80
-                                        anchors.centerIn: ctLoader
-                                        width: ctLoader.width + 7; height: ctLoader.height + 7
-                                        radius: 3.5 + (ct.small ? 31.5 : Math.min((ctLoader.item && ctLoader.item.radius !== undefined) ? ctLoader.item.radius : 34, ctLoader.width / 2, ctLoader.height / 2))
-                                        color: "transparent"
-                                        border.width: 3
-                                        border.color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.75)
-                                    }
-
-                                    // edit mode: the resize knob on the control's bottom-right corner (same one the desktop widgets have).
-                                    // Dragging it steps through the sizes the control has (circle / pill / big square, narrow / wide player).
-                                    Item {
-                                        id: ctShape
-                                        anchors.centerIn: parent
-                                        width: (ct.small && ct.liveW < 0) ? 63 : ct.width
-                                        height: (ct.small && ct.liveH < 0) ? 63 : ct.height
-                                        z: 70
-                                        ResizeKnob {
-                                            id: ctKnob
-                                            active: ui.ccEdit && ct.slot !== null && ct.sizeCount > 1
-                                            ref: ccGrid
-                                            tightHit: true              // the clickable area is just the drawn knob
-                                            hitInset: 4                 // ...and a little smaller than it (the stroke's padding + 1px)
-                                            cornerR: ct.small ? 31.5
-                                                     : Math.min((ctLoader.item && ctLoader.item.radius !== undefined) ? ctLoader.item.radius : 34, ctShape.width / 2, ctShape.height / 2)
-                                            inset: ct.small ? 1.5 : 1
-                                            property real p0x: 0
-                                            property real p0y: 0
-                                            property real w0: 0
-                                            property real h0: 0
-                                            property bool armed: false
-                                            onDragStarted: { armed = false; sizeSettle.stop(); ct.sizing = true; ct.liveW = ct.width; ct.liveH = ct.height; }
-                                            onDragMoved: (x, y) => {
-                                                if (!armed) { p0x = x; p0y = y; w0 = ct.width; h0 = ct.height; armed = true; return; }
-                                                var gw = ccGrid.cw + root.ccGap, gh = root.ccCellH + root.ccGap;
-                                                var sz = root.ccSizeForDrag(ct.modelData.id, (w0 + (x - p0x) + root.ccGap) / gw, (h0 + (y - p0y) + root.ccGap) / gh);
-                                                if (sz) root.ccResize(ct.modelData.id, sz[0], sz[1]);
-                                                // real time: the tile's frame tracks the pointer between its smallest and largest size
-                                                var dd = root.ccDef(ct.modelData.id), minC = 4, maxC = 1, minR = 4, maxR = 1;
-                                                if (dd && dd.sizes) for (var q = 0; q < dd.sizes.length; q++) {
-                                                    minC = Math.min(minC, dd.sizes[q][0]); maxC = Math.max(maxC, dd.sizes[q][0]);
-                                                    minR = Math.min(minR, dd.sizes[q][1]); maxR = Math.max(maxR, dd.sizes[q][1]);
-                                                }
-                                                var loW = minC * ccGrid.cw + (minC - 1) * root.ccGap, hiW = maxC * ccGrid.cw + (maxC - 1) * root.ccGap;
-                                                var loH = minR * root.ccCellH + (minR - 1) * root.ccGap, hiH = maxR * root.ccCellH + (maxR - 1) * root.ccGap;
-                                                ct.liveW = Math.max(loW, Math.min(hiW, w0 + (x - p0x)));
-                                                ct.liveH = Math.max(loH, Math.min(hiH, h0 + (y - p0y)));
-                                            }
-                                            onDragEnded: { armed = false; ct.liveW = -1; ct.liveH = -1; sizeSettle.restart(); }
-                                        }
-                                    }
-
-                                    // edit mode: this layer sits above the control, so clicks drag it instead of using it
-                                    MouseArea {
-                                        id: dragArea
-                                        anchors.fill: parent
-                                        z: 50
-                                        enabled: ui.ccEdit
-                                        visible: ui.ccEdit      // a hidden area can't leave the grab cursor behind
-                                        preventStealing: true
-                                        cursorShape: !ui.ccEdit ? Qt.ArrowCursor : (ct.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
-                                        property point startP: Qt.point(0, 0)
-                                        onPressed: mouse => {
-                                            var q = mapToItem(ccGrid, mouse.x, mouse.y);
-                                            startP = Qt.point(q.x, q.y);
-                                            var cells = [];
-                                            for (var rr = 0; rr < ct.slot.h; rr++)
-                                                for (var cc2 = 0; cc2 < ct.slot.w; cc2++)
-                                                    cells.push({ col: ct.slot.col + cc2, y: root.ccPlan.ys[ct.slot.row + rr] });
-                                            ccGrid.dragCells = cells;
-                                            ct.dragging = true;
-                                        }
-                                        onPositionChanged: mouse => {
-                                            if (!pressed) return;
-                                            var q = mapToItem(ccGrid, mouse.x, mouse.y);
-                                            ct.dx = q.x - startP.x;
-                                            ct.dy = q.y - startP.y;
-                                            // preview of the cell it would land in (the nearest free spot)
-                                            ccGrid.ghost = root.ccSnap(ct.modelData.id, ct.slot.col * (ccGrid.cw + root.ccGap) + ct.dx, ct.slot.y + ct.dy, ccGrid.cw);
-                                        }
-                                        onReleased: mouse => {
-                                            var snap = ccGrid.ghost;
-                                            ccGrid.ghost = null;
-                                            ccGrid.dragCells = [];
-                                            ct.dragging = false;
-                                            ct.dx = 0; ct.dy = 0;
-                                            root.ccMove(ct.modelData.id, snap);       // nothing else moves: the other controls keep their cells
-                                        }
-                                        onCanceled: { ccGrid.ghost = null; ccGrid.dragCells = []; ct.dragging = false; ct.dx = 0; ct.dy = 0; }
-                                    }
-
-                                    // remove badge
-                                    Rectangle {
-                                        visible: ui.ccEdit
-                                        z: 60
-                                        x: -5; y: -5
-                                        width: 22; height: 22; radius: 11
-                                        color: Qt.rgba(1, 1, 1, 0.65)
-                                        border.width: 0
-                                        Rectangle { anchors.centerIn: parent; width: 10; height: 2; radius: 1; color: "#314C67" }
                                         MouseArea {
-                                            anchors.fill: parent; anchors.margins: -3
-                                            onClicked: root.ccRemove(ct.modelData.id)
+                                            id: mMonMa
+                                            anchors.fill: parent; enabled: !mMonRow.isSource; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                if (mMonRow.isMirrored) root.stopMirroring();
+                                                else root.mirrorMonitors(mMonRow.srcName, mMonRow.modelData.name);
+                                            }
+                                        }
+                                    }
+                                }
+                                Rectangle { width: parent.width; height: 1; color: ccPal.sep }
+                                Repeater {
+                                    model: [
+                                        { id: "wl-mirror", label: I18n.tr("Mirror Window (wl-mirror)") },
+                                        { id: "scrcpy", label: I18n.tr("Phone Mirroring (scrcpy)") },
+                                        { id: "cast", label: I18n.tr("Wireless Display (Miracast)") }
+                                    ]
+                                    delegate: Item {
+                                        id: castRow
+                                        required property var modelData
+                                        width: mirrorPageCol.width; height: 28
+                                        Rectangle { visible: castMa.containsMouse; anchors.fill: parent; radius: 8; color: ccPal.hover }
+                                        Text {
+                                            x: 8; anchors.verticalCenter: parent.verticalCenter
+                                            text: castRow.modelData.label
+                                            color: ccPal.fg; font.family: Fonts.forWeight(Font.Normal, ccPal.fam); font.pixelSize: 12
+                                        }
+                                        MouseArea {
+                                            id: castMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: { ui.pop = ""; root.launchCastTool(castRow.modelData.id); }
                                         }
                                     }
                                 }
                             }
                         }
 
-                        // ── edit mode: controls that are not on the grid yet ──
                         Column {
-                            visible: ui.ccEdit && ccAddRep.count > 0
+                            id: ccCol
+                            x: 0; y: 0
                             width: parent.width
-                            spacing: 8
-                            Text {
-                                leftPadding: 4
-                                text: I18n.tr("Add Controls")
-                                color: ccPal.fg2
-                                font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
+                            spacing: 10
+                            opacity: ui.ccPage === "" ? 1 : 0
+                            visible: opacity > 0.01
+                            Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+
+                            // ── privacy: a small glass pill (icons + the apps using them), only while something is active ──
+                            Item {
+                                id: ccPriv
+                                visible: root.privacyAny && root.barWidgetEnabled("privacy")
+                                width: parent.width
+                                height: visible ? 32 : 0
+                                // one icon per kind of use (screen sharing and recording share the purple one)
+                                readonly property var icons: {
+                                    var a = [], seen = {};
+                                    for (var i = 0; i < root.privacyRows.length; i++) {
+                                        var r = root.privacyRows[i];
+                                        if (seen[r.c + r.glyph]) continue;
+                                        seen[r.c + r.glyph] = true;
+                                        a.push({ glyph: r.glyph, c: r.c });
+                                    }
+                                    return a;
+                                }
+                                // every app using the mic / camera / screen, once each
+                                readonly property string names: {
+                                    var all = root.privacy.mic.concat(root.privacy.cam).concat(root.privacy.share), out = [];
+                                    for (var i = 0; i < all.length; i++) if (out.indexOf(all[i]) < 0) out.push(all[i]);
+                                    if (out.length === 0 && root.recording) return "Screen Recording " + root.recTime();
+                                    return out.join(", ");
+                                }
+                                Item {
+                                    id: privPill
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    height: 32
+                                    width: Math.min(parent.width, 14 + privIcons.width + 8 + privText.implicitWidth + (root.recording ? 8 + 44 : 0) + 14)
+                                    CCTile { anchors.fill: parent; t: ccPal; gx: ccg; radius: 16 }
+                                    Row {
+                                        id: privIcons
+                                        x: 14
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 4
+                                        Repeater {
+                                            model: ccPriv.icons
+                                            delegate: Rectangle {
+                                                required property var modelData
+                                                width: 18; height: 18; radius: 9
+                                                color: modelData.c
+                                                Glyph { anchors.centerIn: parent; width: 10; height: 10; kind: modelData.glyph; color: "white" }
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        id: privText
+                                        x: 14 + privIcons.width + 8
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: Math.min(implicitWidth, privPill.width - x - 14 - (root.recording ? 52 : 0))
+                                        elide: Text.ElideRight
+                                        text: ccPriv.names
+                                        color: ccPal.fg
+                                        font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
+                                    }
+                                    // while recording, the pill also carries the Stop button
+                                    Rectangle {
+                                        visible: root.recording
+                                        anchors.right: parent.right; anchors.rightMargin: 7
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 44; height: 20; radius: 10
+                                        color: "#FF453A"
+                                        Text { anchors.centerIn: parent; text: "Stop"; color: "white"; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 11; font.weight: Font.DemiBold }
+                                        MouseArea { anchors.fill: parent; onClicked: root.toggleRecording() }
+                                    }
+                                }
                             }
-                            Flow {
+
+                            // ── the control grid ──
+                            Item {
+                                id: ccGrid
+                                width: parent.width
+                                height: Math.max(66, root.ccPlan.total)
+                                readonly property real cw: (width - 3 * root.ccGap) / 4
+                                readonly property real chh: root.ccCellH
+
+                                Text {
+                                    visible: root.ccPlan.items.length === 0
+                                    anchors.centerIn: parent
+                                    text: I18n.tr("No controls. Use Edit Controls to add some.")
+                                    color: ccPal.fg2; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 12
+                                }
+
+                                // edit mode: the empty cells of the grid (and two spare rows) as soft circles, like the Home Screen grid
+                                Repeater {
+                                    model: ui.ccEdit ? root.ccPlan.free : []
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        x: modelData.col * (ccGrid.cw + root.ccGap) + (ccGrid.cw - width) / 2
+                                        y: modelData.y + (root.ccCellH - height) / 2
+                                        width: 63; height: 63; radius: 31.5
+                                        color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.13) : Qt.rgba(0, 0, 0, 0.09)
+                                        border.width: 1
+                                        border.color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
+                                    }
+                                }
+                                // nearest free spot for the control being dragged (used on release; nothing is drawn for it)
+                                property var ghost: null
+                                // cells the dragged control came from: they keep showing as empty circles while it is moved
+                                property var dragCells: []
+                                Repeater {
+                                    model: ccGrid.dragCells
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        x: modelData.col * (ccGrid.cw + root.ccGap) + (ccGrid.cw - width) / 2
+                                        y: modelData.y + (root.ccCellH - height) / 2
+                                        width: 63; height: 63; radius: 31.5
+                                        color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.13) : Qt.rgba(0, 0, 0, 0.09)
+                                        border.width: 1
+                                        border.color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
+                                    }
+                                }
+
+                                Repeater {
+                                    model: root.ccCatalog
+                                    delegate: Item {
+                                        id: ct
+                                        required property var modelData
+                                        readonly property var slot: {
+                                            var it = root.ccPlan.items;
+                                            for (var i = 0; i < it.length; i++) if (it[i].id === modelData.id) return it[i];
+                                            return null;
+                                        }
+                                        property real dx: 0
+                                        property real dy: 0
+                                        property bool dragging: false
+                                        property bool sizing: false                  // the corner knob is held (and for a moment after): the tile eases to its new size
+                                        property real liveW: -1                      // while the knob is held the tile follows the pointer in real time
+                                        property real liveH: -1
+                                        Timer { id: sizeSettle; interval: 200; onTriggered: ct.sizing = false }
+                                        readonly property int sizeCount: modelData.sizes ? modelData.sizes.length : 1
+
+                                        visible: slot !== null
+                                        x: (slot ? slot.col * (ccGrid.cw + root.ccGap) : 0) + dx
+                                        y: (slot ? slot.y : 0) + dy
+                                        width: liveW >= 0 ? liveW : (slot ? slot.w * ccGrid.cw + (slot.w - 1) * root.ccGap : 0)
+                                        height: liveH >= 0 ? liveH : (slot ? slot.hpx : 0)
+                                        z: dragging ? 100 : 0
+                                        // stretch-and-settle, a touch later for each row / column (ColorOS 17)
+                                        property real ap: 1
+                                        Connections {
+                                            target: cc
+                                            function onOpenSeqChanged() { ct.ap = 0; tileIn.restart(); }
+                                        }
+                                        SequentialAnimation {
+                                            id: tileIn
+                                            PauseAnimation { duration: ct.slot ? Math.min(220, ct.slot.row * 55 + ct.slot.col * 18) : 0 }
+                                            NumberAnimation { target: ct; property: "ap"; from: 0; to: 1; duration: 460; easing.type: Easing.OutBack; easing.overshoot: 1.8 }
+                                        }
+                                        transform: Translate { y: (1 - ct.ap) * 16 }
+                                        opacity: Math.max(0, Math.min(1, ct.ap * 1.6))
+                                        scale: dragging ? 1.04 : 1
+                                        Behavior on x { enabled: !ct.dragging; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                        Behavior on y { enabled: !ct.dragging; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                        Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                                        Behavior on width { enabled: ct.sizing && ct.liveW < 0; NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+                                        Behavior on height { enabled: ct.sizing && ct.liveH < 0; NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+
+                                        // one-cell controls (the circle buttons) are drawn as a smaller circle centred in their grid cell
+                                        readonly property bool small: slot !== null && slot.w === 1 && slot.h === 1
+                                        Loader {
+                                            id: ctLoader
+                                            anchors.centerIn: parent
+                                            width: (ct.small && ct.liveW < 0) ? 63 : ct.width
+                                            height: (ct.small && ct.liveH < 0) ? 63 : ct.height
+                                            active: ct.slot !== null
+                                            sourceComponent: cc.ccComp(ct.modelData.id)
+                                        }
+                                        // keyboard: Tab moved here (macOS focus ring, concentric with the control), Return / Space clicks it
+                                        readonly property bool kbFocus: ui.ccKbId === modelData.id
+                                        Connections {
+                                            target: ui
+                                            function onCcKbFireChanged() { if (ct.kbFocus && ctLoader.item && typeof ctLoader.item.clicked === "function") ctLoader.item.clicked(); }
+                                        }
+                                        Rectangle {
+                                            visible: ct.kbFocus
+                                            z: 80
+                                            anchors.centerIn: ctLoader
+                                            width: ctLoader.width + 7; height: ctLoader.height + 7
+                                            radius: 3.5 + (ct.small ? 31.5 : Math.min((ctLoader.item && ctLoader.item.radius !== undefined) ? ctLoader.item.radius : 34, ctLoader.width / 2, ctLoader.height / 2))
+                                            color: "transparent"
+                                            border.width: 3
+                                            border.color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.75)
+                                        }
+
+                                        // edit mode: the resize knob on the control's bottom-right corner (same one the desktop widgets have).
+                                        // Dragging it steps through the sizes the control has (circle / pill / big square, narrow / wide player).
+                                        Item {
+                                            id: ctShape
+                                            anchors.centerIn: parent
+                                            width: (ct.small && ct.liveW < 0) ? 63 : ct.width
+                                            height: (ct.small && ct.liveH < 0) ? 63 : ct.height
+                                            z: 70
+                                            ResizeKnob {
+                                                id: ctKnob
+                                                active: ui.ccEdit && ct.slot !== null && ct.sizeCount > 1
+                                                ref: ccGrid
+                                                tightHit: true              // the clickable area is just the drawn knob
+                                                hitInset: 4                 // ...and a little smaller than it (the stroke's padding + 1px)
+                                                cornerR: ct.small ? 31.5
+                                                         : Math.min((ctLoader.item && ctLoader.item.radius !== undefined) ? ctLoader.item.radius : 34, ctShape.width / 2, ctShape.height / 2)
+                                                inset: ct.small ? 1.5 : 1
+                                                property real p0x: 0
+                                                property real p0y: 0
+                                                property real w0: 0
+                                                property real h0: 0
+                                                property bool armed: false
+                                                onDragStarted: { armed = false; sizeSettle.stop(); ct.sizing = true; ct.liveW = ct.width; ct.liveH = ct.height; }
+                                                onDragMoved: (x, y) => {
+                                                    if (!armed) { p0x = x; p0y = y; w0 = ct.width; h0 = ct.height; armed = true; return; }
+                                                    var gw = ccGrid.cw + root.ccGap, gh = root.ccCellH + root.ccGap;
+                                                    var sz = root.ccSizeForDrag(ct.modelData.id, (w0 + (x - p0x) + root.ccGap) / gw, (h0 + (y - p0y) + root.ccGap) / gh);
+                                                    if (sz) root.ccResize(ct.modelData.id, sz[0], sz[1]);
+                                                    // real time: the tile's frame tracks the pointer between its smallest and largest size
+                                                    var dd = root.ccDef(ct.modelData.id), minC = 4, maxC = 1, minR = 4, maxR = 1;
+                                                    if (dd && dd.sizes) for (var q = 0; q < dd.sizes.length; q++) {
+                                                        minC = Math.min(minC, dd.sizes[q][0]); maxC = Math.max(maxC, dd.sizes[q][0]);
+                                                        minR = Math.min(minR, dd.sizes[q][1]); maxR = Math.max(maxR, dd.sizes[q][1]);
+                                                    }
+                                                    var loW = minC * ccGrid.cw + (minC - 1) * root.ccGap, hiW = maxC * ccGrid.cw + (maxC - 1) * root.ccGap;
+                                                    var loH = minR * root.ccCellH + (minR - 1) * root.ccGap, hiH = maxR * root.ccCellH + (maxR - 1) * root.ccGap;
+                                                    ct.liveW = Math.max(loW, Math.min(hiW, w0 + (x - p0x)));
+                                                    ct.liveH = Math.max(loH, Math.min(hiH, h0 + (y - p0y)));
+                                                }
+                                                onDragEnded: { armed = false; ct.liveW = -1; ct.liveH = -1; sizeSettle.restart(); }
+                                            }
+                                        }
+
+                                        // edit mode: this layer sits above the control, so clicks drag it instead of using it
+                                        MouseArea {
+                                            id: dragArea
+                                            anchors.fill: parent
+                                            z: 50
+                                            enabled: ui.ccEdit
+                                            visible: ui.ccEdit      // a hidden area can't leave the grab cursor behind
+                                            preventStealing: true
+                                            cursorShape: !ui.ccEdit ? Qt.ArrowCursor : (ct.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
+                                            property point startP: Qt.point(0, 0)
+                                            onPressed: mouse => {
+                                                var q = mapToItem(ccGrid, mouse.x, mouse.y);
+                                                startP = Qt.point(q.x, q.y);
+                                                var cells = [];
+                                                for (var rr = 0; rr < ct.slot.h; rr++)
+                                                    for (var cc2 = 0; cc2 < ct.slot.w; cc2++)
+                                                        cells.push({ col: ct.slot.col + cc2, y: root.ccPlan.ys[ct.slot.row + rr] });
+                                                ccGrid.dragCells = cells;
+                                                ct.dragging = true;
+                                            }
+                                            onPositionChanged: mouse => {
+                                                if (!pressed) return;
+                                                var q = mapToItem(ccGrid, mouse.x, mouse.y);
+                                                ct.dx = q.x - startP.x;
+                                                ct.dy = q.y - startP.y;
+                                                // preview of the cell it would land in (the nearest free spot)
+                                                ccGrid.ghost = root.ccSnap(ct.modelData.id, ct.slot.col * (ccGrid.cw + root.ccGap) + ct.dx, ct.slot.y + ct.dy, ccGrid.cw);
+                                            }
+                                            onReleased: mouse => {
+                                                var snap = ccGrid.ghost;
+                                                ccGrid.ghost = null;
+                                                ccGrid.dragCells = [];
+                                                ct.dragging = false;
+                                                ct.dx = 0; ct.dy = 0;
+                                                root.ccMove(ct.modelData.id, snap);       // nothing else moves: the other controls keep their cells
+                                            }
+                                            onCanceled: { ccGrid.ghost = null; ccGrid.dragCells = []; ct.dragging = false; ct.dx = 0; ct.dy = 0; }
+                                        }
+
+                                        // remove badge
+                                        Rectangle {
+                                            visible: ui.ccEdit
+                                            z: 60
+                                            x: -5; y: -5
+                                            width: 22; height: 22; radius: 11
+                                            color: Qt.rgba(1, 1, 1, 0.65)
+                                            border.width: 0
+                                            Rectangle { anchors.centerIn: parent; width: 10; height: 2; radius: 1; color: "#314C67" }
+                                            MouseArea {
+                                                anchors.fill: parent; anchors.margins: -3
+                                                onClicked: root.ccRemove(ct.modelData.id)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ── edit mode: controls that are not on the grid yet ──
+                            Column {
+                                visible: ui.ccEdit && ccAddRep.count > 0
                                 width: parent.width
                                 spacing: 8
-                                Repeater {
-                                    id: ccAddRep
-                                    model: root.ccCatalog.filter(function (d) { return root.ccControls.indexOf(d.id) < 0; })
-                                    delegate: CCTile {
-                                        id: chip
-                                        required property var modelData
-                                        t: ccPal; gx: ccg
-                                        radius: 17
-                                        width: chipRow.implicitWidth + 24; height: 34
-                                        Row {
-                                            id: chipRow
-                                            anchors.centerIn: parent
-                                            spacing: 7
-                                            Rectangle {
-                                                width: 18; height: 18; radius: 9
-                                                color: "#30D158"
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                Text { anchors.centerIn: parent; text: "+"; color: "white"; font.family: Fonts.forWeight(Font.Bold, pal.fam); font.pixelSize: 14; font.weight: Font.Bold }
+                                Text {
+                                    leftPadding: 4
+                                    text: I18n.tr("Add Controls")
+                                    color: ccPal.fg2
+                                    font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
+                                }
+                                Flow {
+                                    width: parent.width
+                                    spacing: 8
+                                    Repeater {
+                                        id: ccAddRep
+                                        model: root.ccCatalog.filter(function (d) { return root.ccControls.indexOf(d.id) < 0; })
+                                        delegate: CCTile {
+                                            id: chip
+                                            required property var modelData
+                                            t: ccPal; gx: ccg
+                                            radius: 17
+                                            width: chipRow.implicitWidth + 24; height: 34
+                                            Row {
+                                                id: chipRow
+                                                anchors.centerIn: parent
+                                                spacing: 7
+                                                Rectangle {
+                                                    width: 18; height: 18; radius: 9
+                                                    color: "#30D158"
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    Text { anchors.centerIn: parent; text: "+"; color: "white"; font.family: Fonts.forWeight(Font.Bold, pal.fam); font.pixelSize: 14; font.weight: Font.Bold }
+                                                }
+                                                Glyph {
+                                                    width: 16; height: 16
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    kind: chip.modelData.glyph; color: ccPal.fg
+                                                }
+                                                Text {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: I18n.tr(chip.modelData.label)
+                                                    color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 12
+                                                }
                                             }
-                                            Glyph {
-                                                width: 16; height: 16
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                kind: chip.modelData.glyph; color: ccPal.fg
-                                            }
-                                            Text {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: I18n.tr(chip.modelData.label)
-                                                color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 12
-                                            }
+                                            opacity: root.ccCanAdd(chip.modelData.id) ? 1 : 0.4
+                                            MouseArea { anchors.fill: parent; onClicked: root.ccAdd(chip.modelData.id) }
                                         }
-                                        opacity: root.ccCanAdd(chip.modelData.id) ? 1 : 0.4
-                                        MouseArea { anchors.fill: parent; onClicked: root.ccAdd(chip.modelData.id) }
                                     }
                                 }
                             }
-                        }
 
-                        // ── edit controls / done ──
-                        Item {
-                            id: ccEditRow
-                            width: parent.width; height: 28
-                            // same stretch-and-settle as the control tiles, arriving after the last row
-                            property real ap: 1
-                            Connections {
-                                target: cc
-                                function onOpenSeqChanged() { ccEditRow.ap = 0; editIn.restart(); }
-                            }
-                            SequentialAnimation {
-                                id: editIn
-                                PauseAnimation { duration: Math.min(220, root.ccPlan.rows * 55 + 40) }
-                                NumberAnimation { target: ccEditRow; property: "ap"; from: 0; to: 1; duration: 460; easing.type: Easing.OutBack; easing.overshoot: 1.8 }
-                            }
-                            transform: Translate { y: (1 - ccEditRow.ap) * 16 }
-                            opacity: Math.max(0, Math.min(1, ccEditRow.ap * 1.6))
-                            Row {
-                                anchors.centerIn: parent
-                                spacing: 8
-                                CCPill {
-                                    visible: ui.ccEdit
-                                    t: ccPal; gx: ccg
-                                    text: I18n.tr("Reset")
-                                    onClicked: { root.ccControls = root.ccDefault.slice(); root.ccPos = []; root.ccSizes = []; }
+                            // ── edit controls / done ──
+                            Item {
+                                id: ccEditRow
+                                width: parent.width; height: 28
+                                // same stretch-and-settle as the control tiles, arriving after the last row
+                                property real ap: 1
+                                Connections {
+                                    target: cc
+                                    function onOpenSeqChanged() { ccEditRow.ap = 0; editIn.restart(); }
                                 }
-                                CCPill {
-                                    t: ccPal; gx: ccg
-                                    text: ui.ccEdit ? I18n.tr("Done") : I18n.tr("Edit Controls")
-                                    strong: ui.ccEdit
-                                    onClicked: ui.ccEdit = !ui.ccEdit
+                                SequentialAnimation {
+                                    id: editIn
+                                    PauseAnimation { duration: Math.min(220, root.ccPlan.rows * 55 + 40) }
+                                    NumberAnimation { target: ccEditRow; property: "ap"; from: 0; to: 1; duration: 460; easing.type: Easing.OutBack; easing.overshoot: 1.8 }
+                                }
+                                transform: Translate { y: (1 - ccEditRow.ap) * 16 }
+                                opacity: Math.max(0, Math.min(1, ccEditRow.ap * 1.6))
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 8
+                                    CCPill {
+                                        visible: ui.ccEdit
+                                        t: ccPal; gx: ccg
+                                        text: I18n.tr("Reset")
+                                        onClicked: { root.ccControls = root.ccDefault.slice(); root.ccPos = []; root.ccSizes = []; }
+                                    }
+                                    CCPill {
+                                        t: ccPal; gx: ccg
+                                        text: ui.ccEdit ? I18n.tr("Done") : I18n.tr("Edit Controls")
+                                        strong: ui.ccEdit
+                                        onClicked: ui.ccEdit = !ui.ccEdit
+                                    }
                                 }
                             }
                         }
