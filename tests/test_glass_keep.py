@@ -1,0 +1,217 @@
+"""Black-box check of the kept last frame in MacShell/GlassCapture.qml (the copy that covers a window while its capture is rebuilt).
+
+Runs the real GlassCapture.qml + SafeCapture.qml in Qt's offscreen platform. Only Quickshell is faked: `Quickshell.env()` and a
+ScreencopyView that behaves like Quickshell's (a frame lands `frameDelay` ms after a request; `live` going true requests one; a live view
+requests the next one after each frame; the first frame comes by itself after attach). Every frame paints a colour that encodes its number.
+A scenario then makes the compositor end the capture (`lose`) and grabs what the glass shows: the kept copy, whose colour says which
+frame it holds.
+
+Guards: a single-shot capture still lands every snapped frame in the copy within 0.5 s (also a frame that lands after the next tick, the
+last frame of a stopped stream, a frame taken while fading / hidden / glass off), a window switch never shows the old window, a stream
+keeps its 2 Hz copy, and a single-shot capture that asks for nothing does not refresh the copy (no periodic redraw of the glass chain).
+"""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+QML = Path("/usr/lib/qt6/bin/qml")
+MACSHELL = Path(__file__).resolve().parent.parent / "MacShell"
+
+FAKE_VIEW = """
+import QtQuick
+Item {
+    id: v
+    property var captureSource: null
+    property bool live: false
+    property bool paintCursor: false
+    property bool hasContent: false
+    property int frame: 0
+    property int frameDelay: 20
+    property bool ctx: false
+    property bool pending: false
+    property var frames: []               // [frame, ms] of every frame that landed
+    signal stopped()
+    function captureFrame() { if (ctx && !pending) { pending = true; reqT.interval = frameDelay; reqT.restart(); } }
+    function lose() { reqT.stop(); pending = false; ctx = false; hasContent = false; implicitWidth = 0; implicitHeight = 0; stopped(); }
+    onCaptureSourceChanged: { reqT.stop(); pending = false; hasContent = false; implicitWidth = 0; implicitHeight = 0;
+                              ctx = captureSource !== null; if (ctx) captureFrame(); }
+    onLiveChanged: if (live) captureFrame()
+    Timer {
+        id: reqT
+        onTriggered: {
+            v.pending = false;
+            if (!v.ctx) return;
+            v.frame = (v.captureSource && v.captureSource.base || 0) + v.frames.length + 1;
+            v.frames.push([v.frame, Date.now()]);
+            v.implicitWidth = 64; v.implicitHeight = 64; v.hasContent = true;
+            if (v.live) v.captureFrame();
+        }
+    }
+    Rectangle { anchors.fill: parent; visible: v.hasContent; color: Qt.rgba((v.frame % 256) / 255, Math.floor(v.frame / 256) / 255, 200 / 255, 1) }
+}
+"""
+
+HARNESS = """
+import QtQuick
+import "file://%(macshell)s"
+Window {
+    id: w
+    visible: true; width: 64; height: 64; color: "black"
+    property var steps: %(steps)s
+    property int si: 0
+    property real t0: 0
+    property int grabs: 0
+    property var view: null
+    property var tlA: ({ base: 0 })
+    property var tlB: ({ base: 1000 })
+    GlassCapture { id: g; anchors.fill: parent }
+    function log(o) { console.log("EV " + JSON.stringify(o)); }
+    function act(s) {
+        var a = s[1], v = s[2];
+        if (a === "want") g.want = v === "A" ? tlA : v === "B" ? tlB : null;
+        else if (a === "live") g.wantLive = v;
+        else if (a === "glassOn") g.glassOn = v;
+        else if (a === "visible") g.visible = v;
+        else if (a === "snap") g.snap();
+        else if (a === "delay") view.frameDelay = v;
+        else if (a === "count") log({ ev: "count", tag: v, grabs: grabs });
+        else if (a === "probe") {
+            // the compositor ends the capture: the glass now shows the kept copy (grabbed in the same instant)
+            var last = view.frames.length ? view.frames[view.frames.length - 1] : [0, 0];
+            var f = "%(out)s/" + v + ".ppm";
+            view.lose();
+            g.grabToImage(function (r) { r.saveToFile(f); log({ ev: "probe", tag: v, file: f, last: last[0], lastAge: Date.now() - last[1] }); });
+        }
+        else if (a === "end") { log({ ev: "frames", frames: view.frames.map(function (x) { return [x[0], x[1] - w.t0]; }) }); Qt.quit(); }
+    }
+    Component.onCompleted: {
+        for (var i = 0; i < g.children.length; i++) {
+            var c = g.children[i];
+            if (String(c).indexOf("ShaderEffectSource") >= 0) c.scheduledUpdateCompleted.connect(function () { w.grabs++; });
+            if (String(c).indexOf("SafeCapture") >= 0) w.view = c;     // SafeCapture is the (fake) ScreencopyView
+        }
+        t0 = Date.now();
+        tick.start();
+    }
+    Timer {
+        id: tick
+        interval: 4; repeat: true
+        onTriggered: { while (w.si < w.steps.length && Date.now() - w.t0 >= w.steps[w.si][0]) w.act(w.steps[w.si++]); }
+    }
+}
+"""
+
+
+def frame_of(ppm):
+    """Frame number painted at the centre of a binary PPM (P6) grab; None if it is not a frame colour."""
+    data = ppm.read_bytes()
+    parts, pos = [], 0
+    while len(parts) < 4:
+        while data[pos:pos + 1].isspace():
+            pos += 1
+        end = pos
+        while not data[end:end + 1].isspace():
+            end += 1
+        parts.append(data[pos:end])
+        pos = end
+    w, h = int(parts[1]), int(parts[2])
+    px = data[pos + 1:]
+    o = ((h // 2) * w + w // 2) * 3
+    r, g, b = px[o], px[o + 1], px[o + 2]
+    return r + 256 * g if b == 200 else None
+
+
+def run(steps):
+    with tempfile.TemporaryDirectory() as d:
+        fake = Path(d) / "fake" / "Quickshell"
+        (fake / "Wayland").mkdir(parents=True)
+        (fake / "qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\n")
+        (fake / "Quickshell.qml").write_text("pragma Singleton\nimport QtQml\nQtObject { function env(k) { return undefined; } }\n")
+        (fake / "Wayland" / "qmldir").write_text("module Quickshell.Wayland\nScreencopyView 1.0 ScreencopyView.qml\n")
+        (fake / "Wayland" / "ScreencopyView.qml").write_text(FAKE_VIEW)
+        f = Path(d) / "t.qml"
+        f.write_text(HARNESS % {"macshell": MACSHELL, "steps": json.dumps(steps), "out": d})
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1")
+        qml = str(QML) if QML.exists() else "qml"
+        out = subprocess.run([qml, "-I", str(Path(d) / "fake"), str(f)], env=env, capture_output=True, text=True, timeout=60)
+        evs = [json.loads(l.split("EV ", 1)[1]) for l in (out.stdout + out.stderr).splitlines() if "EV " in l]
+        res = {"count": {}, "probe": {}, "frames": None, "log": out.stderr[-3000:]}
+        for e in evs:
+            if e["ev"] == "count":
+                res["count"][e["tag"]] = e["grabs"]
+            elif e["ev"] == "probe":
+                e["kept"] = frame_of(Path(e["file"]))
+                res["probe"][e["tag"]] = e
+            elif e["ev"] == "frames":
+                res["frames"] = e["frames"]
+    return res
+
+
+# first frame at ~50 ms (attach in a CaptureGate slot + 20 ms), crossfade 100 ms: the capture is settled by 400 ms
+START = [[0, "want", "A"]]
+
+
+@unittest.skipUnless(QML.exists() or shutil.which("qml"), "Qt qml runtime not installed")
+class GlassKeep(unittest.TestCase):
+    def check(self, r, tag, frame=None):
+        p = r["probe"].get(tag)
+        self.assertIsNotNone(p, f"probe {tag} missing\n{r['log']}")
+        self.assertEqual(p["kept"], p["last"] if frame is None else frame,
+                         f"{tag}: the glass shows frame {p['kept']} but the last frame ({p['last']}) landed {p['lastAge']} ms ago")
+
+    def test_single_shot_lands_in_keep(self):
+        r = run(START + [[600, "snap"], [700, "snap"], [1300, "probe", "snapped"], [1400, "end"]])
+        self.check(r, "snapped")
+
+    def test_single_shot_frame_after_the_tick(self):
+        # second request just before the tick that the first one started, and its frame lands after that tick
+        r = run(START + [[600, "snap"], [800, "delay", 150], [1050, "snap"], [1700, "probe", "late"], [1800, "end"]])
+        self.check(r, "late")
+
+    def test_stream_stop_lands_in_keep(self):
+        r = run(START + [[500, "live", True], [1000, "delay", 200], [1210, "live", False], [2000, "probe", "stopped"], [2100, "end"]])
+        self.check(r, "stopped")
+
+    def test_snap_while_fading_hidden_or_glass_off(self):
+        r = run(START + [[60, "snap"], [500, "probe", "fading"], [600, "end"]])
+        self.check(r, "fading")
+        r = run(START + [[500, "visible", False], [600, "snap"], [800, "visible", True], [900, "probe", "shown"], [1000, "end"]])
+        self.check(r, "shown")
+        r = run(START + [[500, "glassOn", False], [600, "snap"], [800, "glassOn", True], [900, "probe", "glass"], [1000, "end"]])
+        self.check(r, "glass")
+
+    def test_window_switch_never_keeps_the_old_window(self):
+        r = run(START + [[500, "snap"], [1100, "want", "B"], [1700, "probe", "switched"], [1800, "end"]])
+        self.check(r, "switched")
+        self.assertGreater(r["probe"]["switched"]["kept"], 1000, "the kept copy still shows the previous window")
+
+    def test_stream_keeps_its_2hz_copy(self):
+        r = run(START + [[400, "live", True], [500, "count", "a"], [2500, "count", "b"], [2510, "probe", "live"], [2600, "end"]])
+        n = r["count"]["b"] - r["count"]["a"]
+        self.assertTrue(3 <= n <= 5, f"a stream refreshed its kept copy {n} times in 2 s, expected about 4 (2 Hz)")
+        p = r["probe"]["live"]
+        landed = {f: t for f, t in r["frames"]}
+        self.assertIsNotNone(p["kept"], r["log"])
+        self.assertGreaterEqual(landed[p["kept"]], landed[p["last"]] - 560, "the kept copy of a stream is older than 0.5 s")
+
+    def test_idle_single_shot_does_not_refresh(self):
+        r = run(START + [[500, "count", "a"], [2500, "count", "b"], [2510, "probe", "idle"], [2600, "end"]])
+        self.check(r, "idle")
+        n = r["count"]["b"] - r["count"]["a"]
+        self.assertLessEqual(n, 1, f"a capture that asked for no frame refreshed its kept copy {n} times in 2 s")
+
+    def test_dock_cadence_copies_once_per_frame(self):
+        # the Dock's windows away from it snap every 1.2 s: one copy per snapped frame (plus at most one late tick), not 2 Hz
+        r = run(START + [[500, "count", "a"]] + [[600 + 1200 * k, "snap"] for k in range(4)] + [[5300, "count", "b"], [5310, "probe", "dock"], [5400, "end"]])
+        self.check(r, "dock")
+        n = r["count"]["b"] - r["count"]["a"]
+        self.assertLessEqual(n, 8, f"{n} copies for 4 snapped frames")
+        self.assertGreaterEqual(n, 4)
+
+
+if __name__ == "__main__":
+    unittest.main()
