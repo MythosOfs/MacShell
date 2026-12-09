@@ -14456,6 +14456,7 @@ Scope {
                         visible: clipGhost.en && clipGhost.en.kind === "image"
                         anchors.fill: parent; anchors.margins: 6
                         source: clipGhost.en && clipGhost.en.thumb ? clipGhost.en.thumb : ""
+                        sourceSize: Qt.size(72, 72)          // same request as the clipboard row: pixmap cache hit
                         fillMode: Image.PreserveAspectCrop; asynchronous: true
                     }
                     Text {

@@ -339,14 +339,14 @@
     "file": "MacShell/CaptureSuite.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
-    "scope_sha256": "e255422b95b50dae5ab7bb73ad66ddccfbfa5ea8b7ae5818ccb2ff19ba47b2b1",
+    "scope_sha256": "4fd345752f0154a7fb7511b4e2ccdbcedb252454ec0f68f92df395a56177103e",
     "target_type": "Image",
     "kind": "BIND",
     "property": "source",
-    "expr_sha256": "a7a9e552e541cc990d6dbe68154ab167066354624b693aeffde1767f6b62a7ef",
+    "expr_sha256": "81701d8fec0f35c802dd51036ff76cbb27ff0a61424d647a02e849c8c6aadf44",
     "rhs_deps_sha256": "none",
     "expected_count": 1,
-    "expr_preview": "\"file://\" + root.markupPath.split(\"/\").map(function (p) { return encodeURIComponent(p); }).join(\"/\")",
+    "expr_preview": "mkImg.staged ? \"file://\" + root.markupPath.split(\"/\").map(function (p) { return encodeURIComponent(p); }).join(\"/\") : \"\"",
     "reason": "UI/data Image.source binding in CaptureSuite.qml (bind:source)"
   },
   {

@@ -452,6 +452,7 @@ Scope {
         id: finderLoader
         active: root.finderOpen
         sourceComponent: PanelWindow {
+            id: fnWin
             screen: root.focusedScreen()
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
@@ -652,11 +653,20 @@ Scope {
                                 Column {
                                     visible: root.finderSelected !== null
                                     anchors.fill: parent; anchors.margins: 12; spacing: 8
-                                    Image {
+                                    Item {
                                         visible: !!(root.finderSelected && root.finderSelected.isImage)
                                         width: parent.width; height: 150
-                                        source: (root.finderSelected && root.finderSelected.isImage) ? ("file://" + encodeURI(root.finderSelected.path)) : ""
-                                        fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
+                                        Image {
+                                            // Decoded at most 2x the 150 px box. Default fillMode on purpose: PreserveAspectFit
+                                            // plus sourceSize would upscale small or thin images at decode; this only scales down
+                                            // and the fit comes from the size below (same rect as PreserveAspectFit).
+                                            readonly property real fit: implicitWidth > 0 && implicitHeight > 0 ? Math.min(parent.width / implicitWidth, parent.height / implicitHeight) : 0
+                                            anchors.centerIn: parent
+                                            width: implicitWidth * fit; height: implicitHeight * fit
+                                            sourceSize.height: Math.ceil(150 * Math.max(2, fnWin.devicePixelRatio))
+                                            source: (root.finderSelected && root.finderSelected.isImage) ? ("file://" + encodeURI(root.finderSelected.path)) : ""
+                                            asynchronous: true; smooth: true
+                                        }
                                     }
                                     Text {
                                         width: parent.width; wrapMode: Text.WordWrap
