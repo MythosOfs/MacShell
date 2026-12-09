@@ -107,7 +107,10 @@ function fanItemTransform(index, total) {
     };
 }
 
-function buildOpenFilesArgs(desktopExec, paths) {
+// command: the entry's Exec as an argv (Quickshell's DesktopEntry.command, quoting already resolved). It runs as it is,
+// never through a shell: a file field code (%f %F %u %U) is replaced by the paths, other field codes are dropped, and
+// without a file code the paths are appended.
+function buildOpenFilesArgs(command, paths) {
     var cleanPaths = [];
     if (Array.isArray(paths)) {
         for (var i = 0; i < paths.length; i++) {
@@ -119,12 +122,20 @@ function buildOpenFilesArgs(desktopExec, paths) {
         }
     }
     if (cleanPaths.length === 0) return null;
-    var raw = String(desktopExec || "").trim();
-    if (!raw) return ["xdg-open", cleanPaths[0]];
-    // Strip desktop entry field codes (%f, %F, %u, %U, %i, %c, %k, %d, %D, %n, %N, %v, %m)
-    var base = raw.replace(/%[fFuUdDnNickvm]/g, "").replace(/\s+/g, " ").trim();
-    if (!base) return ["xdg-open", cleanPaths[0]];
-    return ["sh", "-c", base + ' "$@"', "sh"].concat(cleanPaths);
+    var out = [], placed = false;
+    if (Array.isArray(command)) {
+        for (var j = 0; j < command.length; j++) {
+            var a = String(command[j]);
+            if (/^%[fFuU]$/.test(a)) {
+                if (!placed) out = out.concat(cleanPaths);
+                placed = true;
+            } else if (!/^%[dDnNickvm]$/.test(a)) {
+                out.push(a);
+            }
+        }
+    }
+    if (out.length === 0) return ["xdg-open", cleanPaths[0]];
+    return placed ? out : out.concat(cleanPaths);
 }
 
 function parseFolderListing(stdoutText, folderPath) {

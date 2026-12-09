@@ -55,10 +55,17 @@ assert.equal(DL.formatBadgeText(0), "");
 assert.equal(DL.formatBadgeText(7), "7");
 assert.equal(DL.formatBadgeText(120), "99+");
 
-// Open dropped files safely (no shell injection, strips %U/%F)
-const args = DL.buildOpenFilesArgs("code --reuse-window %F", ["file:///tmp/my%20file.txt", "/tmp/b.md"]);
-assert.deepEqual(args, ["sh", "-c", 'code --reuse-window "$@"', "sh", "/tmp/my file.txt", "/tmp/b.md"]);
-assert.equal(DL.buildOpenFilesArgs("code %F", []), null);
+// Open dropped files as a plain argv (MAC-036: no join + sh -c, field codes replaced by the paths)
+const args = DL.buildOpenFilesArgs(["code", "--reuse-window"], ["file:///tmp/my%20file.txt", "/tmp/b.md"]);
+assert.deepEqual(args, ["code", "--reuse-window", "/tmp/my file.txt", "/tmp/b.md"]);
+assert.deepEqual(DL.buildOpenFilesArgs(["wine", "C:\\Program Files\\a.exe", "%F"], ["/tmp/x y.txt"]),
+    ["wine", "C:\\Program Files\\a.exe", "/tmp/x y.txt"]);
+assert.deepEqual(DL.buildOpenFilesArgs(["app", "%U", "--tail", "%i"], ["/a", "/b"]), ["app", "/a", "/b", "--tail"]);
+assert.deepEqual(DL.buildOpenFilesArgs(["sh", "-c", 'exec app "$@" # note', "dummy"], ["/tmp/$(x);y"]),
+    ["sh", "-c", 'exec app "$@" # note', "dummy", "/tmp/$(x);y"]);
+assert.deepEqual(DL.buildOpenFilesArgs(["env", "VAR=a b", "app"], ["/f"]), ["env", "VAR=a b", "app", "/f"]);
+assert.deepEqual(DL.buildOpenFilesArgs([], ["/f"]), ["xdg-open", "/f"]);
+assert.equal(DL.buildOpenFilesArgs(["code", "%F"], []), null);
 
 // Static wiring & perf guards
 const dockQml = readFileSync(new URL("../MacShell/MacDock.qml", import.meta.url), "utf8");

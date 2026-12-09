@@ -658,7 +658,9 @@ Scope {
         sh('sh ~/.config/quickshell/MacLock/lock-via-ipc.sh');
     }
     function sleepMachine() {
-        sh('sh ~/.config/quickshell/MacLock/lock-via-ipc.sh; sleep 0.5; systemctl suspend');
+        // fail closed: never suspend with the session open (lock helper exits non-zero when the lock did not engage)
+        sh('if sh ~/.config/quickshell/MacLock/lock-via-ipc.sh; then sleep 0.5; systemctl suspend; '
+           + 'else notify-send -a MacShell "Sleep aborted" "The screen could not be locked."; fi');
     }
     function logOut() {
         sh('if command -v uwsm >/dev/null 2>&1 && uwsm check is-active >/dev/null 2>&1; then uwsm stop; '
@@ -734,11 +736,13 @@ Scope {
     Process {
         id: gsettingsMonitorProc
         command: ["gsettings", "monitor", "org.gnome.desktop.interface", "color-scheme"]
-        running: root.appearanceMode === "auto" && !root.gaming
+        running: gsettingsMonitorRetry.active && gsettingsMonitorRetry.wanted
         stdout: SplitParser {
             onRead: line => root.applyExternalScheme(String(line || "").trim())
         }
+        onExited: gsettingsMonitorRetry.exited()
     }
+    WatcherRetry { id: gsettingsMonitorRetry; active: root.appearanceMode === "auto" && !root.gaming }
     QtObject {
         id: bpal
         readonly property bool dark: !root.barTextDark
@@ -2046,6 +2050,7 @@ Scope {
             Text {
                 width: parent.width
                 text: nb.urgency === 2 ? I18n.tr("TIME SENSITIVE") : nb.app
+                textFormat: Text.PlainText
                 horizontalAlignment: /[\u0590-\u08ff]/.test(text) ? Text.AlignRight : Text.AlignLeft
                 visible: text !== ""
                 color: nb.urgency === 2 ? nb.t.fg2 : nb.t.fg
@@ -2057,6 +2062,7 @@ Scope {
             Text {
                 width: parent.width
                 text: nb.summary
+                textFormat: Text.PlainText
                 horizontalAlignment: /[\u0590-\u08ff]/.test(text) ? Text.AlignRight : Text.AlignLeft
                 visible: text !== ""
                 color: nb.t.fg
@@ -2066,6 +2072,7 @@ Scope {
             Text {
                 width: parent.width
                 text: nb.body
+                textFormat: Text.PlainText
                 horizontalAlignment: /[\u0590-\u08ff]/.test(text) ? Text.AlignRight : Text.AlignLeft
                 visible: text !== ""
                 color: nb.t.fg
@@ -2371,7 +2378,7 @@ Scope {
     Process {
         id: appMenuBridge
         command: ["python3", "-B", root.appMenuScript, "watch"]
-        running: root.barEnabled && root.globalMenuEnabled && root.barWidgetEnabled("appMenus") && !root.gaming
+        running: appMenuBridgeRetry.active && appMenuBridgeRetry.wanted
         stdinEnabled: true
         stdout: SplitParser {
             onRead: line => {
@@ -2405,6 +2412,11 @@ Scope {
                 root.dbusMenus = [];
             }
         }
+        onExited: appMenuBridgeRetry.exited()
+    }
+    WatcherRetry {
+        id: appMenuBridgeRetry
+        active: root.barEnabled && root.globalMenuEnabled && root.barWidgetEnabled("appMenus") && !root.gaming
     }
     function queryAppMenu() {
         if (!appMenuBridge.running || !globalMenuEnabled) {
@@ -3987,7 +3999,15 @@ Scope {
         onTriggered: root.evaluateFocusSchedules()
     }
     property bool nightOn: false
-    Process { id: nightProc; command: ["hyprsunset", "-t", String(root.nightTemp)]; running: root.nightOn }
+    property bool nightRestart: false
+    Process { id: nightProc; command: ["hyprsunset", "-t", String(root.nightTemp)]; running: root.nightOn && !root.nightRestart }
+    // a new command only applies to the next start: restart hyprsunset once the Colour Temperature slider settles
+    onNightTempChanged: nightTempApply.restart()
+    Timer {
+        id: nightTempApply
+        interval: 250
+        onTriggered: if (nightProc.running) { root.nightRestart = true; root.nightRestart = false; }
+    }
     property bool keepAwake: false
     Process {
         id: awakeProc
@@ -5803,7 +5823,10 @@ Scope {
             var old = notifHist.get(notifHist.count - 1).nid;
             notifHist.remove(notifHist.count - 1);
             root.notifClearReply(old);
+            // release it from the server too (expired, not "closed by the user"), or it stays tracked until Clear All
+            var oldRef = root.notifRefs[old];
             delete root.notifRefs[old];
+            if (oldRef) { try { oldRef.expire(); } catch (e) {} }
         }
         var focusAllows = root.activeFocusProfile
             ? FocusModes.shouldAllowNotification(root.activeFocusProfile, rec.app, urg)

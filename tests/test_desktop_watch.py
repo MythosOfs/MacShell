@@ -403,6 +403,100 @@ ShellRoot {{
         svgs = sorted(p.name for p in svg_dir.iterdir()) if svg_dir.is_dir() else []
         self.assertEqual(len(svgs), 8, f"expected the 8 folder SVGs, got {svgs}")
 
+    def test_watcher_comes_back_after_desktop_folder_is_deleted(self) -> None:
+        """MAC-031: inotifywait ends with the deleted folder; after the backoff the folder is recreated and watched again."""
+        td = pathlib.Path(tempfile.mkdtemp(prefix="macshell-deskgone-"))
+        self.addCleanup(shutil.rmtree, td, True)
+        home = td / "home"
+        cfg = home / ".config"
+        xdg_desk = home / "Schreibtisch"
+        cfg.mkdir(parents=True)
+        xdg_desk.mkdir(parents=True)
+        (cfg / "user-dirs.dirs").write_text('XDG_DESKTOP_DIR="$HOME/Schreibtisch"\n', encoding="utf-8")
+
+        qml = f"""
+import QtQuick
+import Quickshell
+import "{MACSHELL_DIR.as_uri()}" as MS
+
+ShellRoot {{
+    MS.Desktop {{
+        id: desk
+        onRawItemsChanged: console.log("ITEMS:" + JSON.stringify(rawItems.map(x => x.name)))
+        onDeskWatchReadyChanged: console.log("WATCH_READY:" + deskWatchReady)
+    }}
+}}
+"""
+        qs = self._run_harness(qml, home, cfg)
+        lines: list[str] = []
+        self.assertTrue(_read_lines_until(qs, lambda ln: "WATCH_READY:true" in ln, timeout=8.0, collected=lines),
+                        "Desktop never became watch-ready:\n" + "\n".join(lines))
+        first: list[list[str]] = []
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not first:
+            first = _child_inotifywait_cmds(qs.pid)
+            time.sleep(0.05)
+        self.assertEqual(len(first), 1, f"no initial inotifywait: {first}")
+
+        shutil.rmtree(xdg_desk)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and _child_inotifywait_cmds(qs.pid):
+            time.sleep(0.05)
+        self.assertEqual(_child_inotifywait_cmds(qs.pid), [], "inotifywait should end with its folder")
+
+        cmds: list[list[str]] = []
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not cmds:
+            cmds = _child_inotifywait_cmds(qs.pid)
+            time.sleep(0.1)
+        self.assertEqual(len(cmds), 1, "watcher did not come back after the backoff:\n" + "\n".join(lines))
+        self.assertEqual(cmds[0][-1], str(xdg_desk))
+        self.assertTrue(xdg_desk.is_dir(), "Desktop folder was not recreated")
+
+        (xdg_desk / "after-restart.txt").write_text("x\n", encoding="utf-8")
+        self.assertTrue(
+            _read_lines_until(qs, lambda ln: "ITEMS:" in ln and "after-restart.txt" in ln, timeout=5.0, collected=lines),
+            "new file after the restart did not show up:\n" + "\n".join(lines),
+        )
+
+    def test_watcher_retry_backs_off_and_stops_when_inactive(self) -> None:
+        """MAC-031: a watcher that keeps dying restarts with a growing delay, and not at all once it is switched off."""
+        td = pathlib.Path(tempfile.mkdtemp(prefix="macshell-retry-"))
+        self.addCleanup(shutil.rmtree, td, True)
+        home = td / "home"
+        cfg = home / ".config"
+        cfg.mkdir(parents=True)
+
+        qml = f"""
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import "{MACSHELL_DIR.as_uri()}" as MS
+
+ShellRoot {{
+    property bool on: true
+    Process {{
+        id: dying
+        running: retry.active && retry.wanted
+        command: ["true"]
+        onStarted: console.log("START:" + Date.now())
+        onExited: retry.exited()
+    }}
+    MS.WatcherRetry {{ id: retry; active: on }}
+    Timer {{ interval: 16500; running: true; onTriggered: {{ on = false; console.log("OFF") }} }}
+}}
+"""
+        qs = self._run_harness(qml, home, cfg)
+        lines: list[str] = []
+        self.assertTrue(_read_lines_until(qs, lambda ln: "OFF" in ln, timeout=25.0, collected=lines),
+                        "no OFF line:\n" + "\n".join(lines))
+        _read_lines_until(qs, lambda ln: False, timeout=6.0, collected=lines)
+        starts = [int(ln.split("START:")[1]) for ln in lines if "START:" in ln]
+        # t=0, +5 s, +10 s (doubled after a quick exit); the next would be +20 s, after OFF
+        self.assertEqual(len(starts), 3, "\n".join(lines))
+        gaps = [b - a for a, b in zip(starts, starts[1:])]
+        self.assertTrue(4500 <= gaps[0] <= 6500 and 9500 <= gaps[1] <= 11500, f"gaps {gaps}")
+
 
 if __name__ == "__main__":
     unittest.main()

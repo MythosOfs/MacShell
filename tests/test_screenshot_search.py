@@ -568,5 +568,51 @@ class ShotFinishScriptTest(unittest.TestCase):
         self.assertEqual(tmp_fail.read_bytes(), self.PAYLOAD)
 
 
+class IndexGateDesktopTest(unittest.TestCase):
+    """MAC-035: the index gate looks at the same Desktop folder as the indexer (~/Desktop without user-dirs.dirs)."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        (self.home / "Desktop").mkdir()
+        self.env = {**os.environ, "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
+                    "XDG_CACHE_HOME": str(self.home / ".cache")}
+
+    def signature(self):
+        code = ("import importlib.util, sys\n"
+                "spec = importlib.util.spec_from_file_location('gate', sys.argv[1])\n"
+                "gate = importlib.util.module_from_spec(spec); spec.loader.exec_module(gate)\n"
+                "print(gate.signature(sys.argv[2], ''))\n")
+        gate = SCRIPT.with_name("screenshot-index-check.py")
+        return subprocess.check_output([sys.executable, "-I", "-B", "-c", code, str(gate), str(self.home)],
+                                       env=self.env, text=True, timeout=30)
+
+    def test_desktop_fallback_without_user_dirs(self):
+        before = self.signature()
+        shot = self.home / "Desktop" / "Screenshot-2026-12-09.png"
+        shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+        after = self.signature()
+        self.assertNotEqual(before, after)
+        self.assertIn(str(shot), after)
+
+    def test_desktop_entry_pointing_at_home_means_desktop(self):
+        cfg = self.home / ".config"
+        cfg.mkdir()
+        (cfg / "user-dirs.dirs").write_text('XDG_DESKTOP_DIR="$HOME/"\n')
+        shot = self.home / "Desktop" / "screenshot-a.png"
+        shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+        self.assertIn(str(shot), self.signature())
+
+    def test_configured_desktop_is_used(self):
+        cfg = self.home / ".config"
+        cfg.mkdir()
+        (self.home / "Schreibtisch").mkdir()
+        (cfg / "user-dirs.dirs").write_text('XDG_DESKTOP_DIR="$HOME/Schreibtisch"\n')
+        shot = self.home / "Schreibtisch" / "Screenshot-b.png"
+        shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+        self.assertIn(str(shot), self.signature())
+
+
 if __name__ == "__main__":
     unittest.main()

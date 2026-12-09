@@ -16,16 +16,20 @@ FULL = os.path.join(HERE, "screenshot-search.py")
 
 
 def desktop_folder(home):
+    # Same answer as the indexer's `xdg-user-dir DESKTOP` (read directly: this runs every 20 s), and like the indexer a
+    # missing entry or one that points at the home folder itself means ~/Desktop.
     cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
     try:
         with open(os.path.join(cfg, "user-dirs.dirs")) as lines:
             for line in lines:
                 line = line.strip()
                 if line.startswith("XDG_DESKTOP_DIR="):
-                    return line.split("=", 1)[1].strip().strip('"').replace("$HOME", home)
+                    path = line.split("=", 1)[1].strip().strip('"').replace("$HOME", home)
+                    if path and os.path.realpath(path) != os.path.realpath(home):
+                        return path
     except OSError:
         pass
-    return home
+    return os.path.join(home, "Desktop")
 
 
 def signature(home, folder):

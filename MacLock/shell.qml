@@ -39,7 +39,18 @@ ShellRoot {
 
     // the monitor that was focused when the lock started gets the full layout
     property string primary: ""
+    function hasScreen(name) {
+        const s = Quickshell.screens;
+        for (let i = 0; i < s.length; i++) if (s[i].name === name) return true;
+        return false;
+    }
     function pickPrimary() {
+        // the primary output went away (dock unplugged, output disabled): pick a new one, or no screen shows the login
+        if (primary !== "" && !hasScreen(primary)) {
+            const f = Hyprland.focusedMonitor;
+            primary = f && hasScreen(f.name) ? f.name : (Quickshell.screens.length > 0 ? Quickshell.screens[0].name : "");
+            return;
+        }
         if (primary === "" && Hyprland.focusedMonitor) primary = Hyprland.focusedMonitor.name;
     }
     Component.onCompleted: pickPrimary()
@@ -49,6 +60,7 @@ ShellRoot {
         onTriggered: if (root.primary === "" && Quickshell.screens.length > 0) root.primary = Quickshell.screens[0].name
     }
     Connections { target: Hyprland; function onFocusedMonitorChanged() { root.pickPrimary(); } }
+    Connections { target: Quickshell; function onScreensChanged() { root.pickPrimary(); } }
 
     QtObject {
         id: lockState

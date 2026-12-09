@@ -500,9 +500,23 @@ Scope {
     }
     Process {
         id: deskWatch
-        running: root.enabled && root.xdgDesktop !== "" && root.deskWatchReady && !root.deskPoll
-        command: ["inotifywait", "-m", "-q", "-e", "create", "-e", "delete", "-e", "moved_to", "-e", "moved_from", "-e", "attrib", root.dir]
-        stdout: SplitParser { onRead: data => rescan.restart() }
+        running: deskWatchRetry.active && deskWatchRetry.wanted
+        command: ["inotifywait", "-m", "-q", "-e", "create", "-e", "delete", "-e", "moved_to", "-e", "moved_from", "-e", "attrib",
+            "-e", "delete_self", "-e", "move_self", root.dir]
+        stdout: SplitParser {
+            onRead: data => {
+                // the folder itself was deleted or renamed: inotifywait -m keeps running but watches nothing, so end it
+                if (/ (DELETE|MOVE)_SELF/.test(data)) deskWatch.signal(15);
+                rescan.restart();
+            }
+        }
+        onExited: deskWatchRetry.exited()
+    }
+    // the watcher ended (folder deleted, inotifywait killed): probe again (recreates the folder and rescans), then watch again
+    WatcherRetry {
+        id: deskWatchRetry
+        active: root.enabled && root.xdgDesktop !== "" && root.deskWatchReady && !root.deskPoll
+        onTriggered: root.deskWatchReady = false
     }
     FileView {
         id: placeFile

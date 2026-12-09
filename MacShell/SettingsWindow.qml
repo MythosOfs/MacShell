@@ -3136,8 +3136,7 @@ Window {
             readonly property var allDevs: bar ? bar.btDevices : []
             readonly property var myDevs: allDevs.filter(function (d) { return d.paired || d.connected; })
             readonly property var nearby: allDevs.filter(function (d) { return !d.paired && !d.connected; })
-            Component.onCompleted: { if (bar) { bar.refreshBt(); bar.scanBt(); } }
-            Timer { interval: 4000; repeat: true; running: prefsWindow.visible && prefsWindow.panes[prefsWindow.cur].id === "bluetooth"; onTriggered: if (btPane.bar) btPane.bar.refreshBt() }
+            Component.onCompleted: { if (bar) bar.scanBt(); }
             SCard {
                 t: pal
                 SRow {

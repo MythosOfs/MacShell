@@ -78,22 +78,23 @@ Scope {
         id: procPoll
         command: ["sh", "-c",
             root.actTab === "memory"
-            ? "ps -eo pid=,comm=,pcpu=,pmem=,rss= --sort=-rss | head -n 45"
+            ? "ps -eo pid=,pcpu=,pmem=,rss=,comm= --sort=-rss | head -n 45"
             : (root.actTab === "disk"
-               ? "ps -eo pid=,comm=,pcpu=,pmem=,rss= --sort=-rss | head -n 45"
-               : "ps -eo pid=,comm=,pcpu=,pmem=,rss= --sort=-pcpu | head -n 45")]
+               ? "ps -eo pid=,pcpu=,pmem=,rss=,comm= --sort=-rss | head -n 45"
+               : "ps -eo pid=,pcpu=,pmem=,rss=,comm= --sort=-pcpu | head -n 45")]
         stdout: StdioCollector {
             onStreamFinished: {
                 var out = [], lines = text.trim().split("\n");
                 for (var i = 0; i < lines.length; i++) {
-                    var m = /^\s*(\d+)\s+(\S+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)/.exec(lines[i]);
+                    // comm comes last: names may contain spaces ("Web Content", "Isolated Web Co")
+                    var m = /^\s*(\d+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)\s+(.+)$/.exec(lines[i]);
                     if (!m) continue;
                     out.push({
                         pid: parseInt(m[1], 10),
-                        name: m[2],
-                        cpu: parseFloat(m[3]) || 0,
-                        mem: parseFloat(m[4]) || 0,
-                        rssMb: Math.round((parseInt(m[5], 10) || 0) / 1024)
+                        name: m[5],
+                        cpu: parseFloat(m[2]) || 0,
+                        mem: parseFloat(m[3]) || 0,
+                        rssMb: Math.round((parseInt(m[4], 10) || 0) / 1024)
                     });
                 }
                 root.procList = out;

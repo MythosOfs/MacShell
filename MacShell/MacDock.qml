@@ -401,14 +401,14 @@ Scope {
 
     function openFilesWithApp(item, paths) {
         if (!item || !Array.isArray(paths) || paths.length === 0) return;
-        var execStr = "";
         var ent = null;
         var rid = item.appId || item.key;
         try { ent = DesktopEntries.byId(rid); } catch (e) {}
         if (!ent && DesktopEntries.heuristicLookup) { try { ent = DesktopEntries.heuristicLookup(item.key); } catch (e2) {} }
-        if (ent && ent.command && ent.command.length > 0) execStr = ent.command.join(" ");
-        else if (ent && ent.execString) execStr = ent.execString;
-        var args = DockLogic.buildOpenFilesArgs(execStr, paths);
+        // the parsed argv as it is (no join + sh -c: that re-split arguments with spaces and ran shell syntax again)
+        var cmd = [];
+        if (ent && ent.command) for (var i = 0; i < ent.command.length; i++) cmd.push(String(ent.command[i]));
+        var args = DockLogic.buildOpenFilesArgs(cmd, paths);
         if (args) Quickshell.execDetached(args);
     }
     function dropFilesOnApp(appKey, paths) {
@@ -691,9 +691,23 @@ Scope {
     }
     Process {
         id: trashWatch
-        running: root.showTrash && root.trashReady && !root.trashPoll
-        command: ["inotifywait", "-m", "-q", "-e", "create", "-e", "delete", "-e", "moved_to", "-e", "moved_from", root.trashDir]
-        stdout: SplitParser { onRead: data => trashDebounce.restart() }
+        running: trashWatchRetry.active && trashWatchRetry.wanted
+        command: ["inotifywait", "-m", "-q", "-e", "create", "-e", "delete", "-e", "moved_to", "-e", "moved_from",
+            "-e", "delete_self", "-e", "move_self", root.trashDir]
+        stdout: SplitParser {
+            onRead: data => {
+                // the folder itself was deleted or renamed: inotifywait -m keeps running but watches nothing, so end it
+                if (/ (DELETE|MOVE)_SELF/.test(data)) trashWatch.signal(15);
+                trashDebounce.restart();
+            }
+        }
+        onExited: trashWatchRetry.exited()
+    }
+    // the watcher ended (folder deleted, inotifywait killed): check again (recreates it, recounts), then watch again
+    WatcherRetry {
+        id: trashWatchRetry
+        active: root.showTrash && root.trashReady && !root.trashPoll
+        onTriggered: root.trashCheck()
     }
     // Empty Trash: KDE's ktrash when it exists (it also cleans trashes on other drives and keeps Dolphin's trash icon in sync),
     // otherwise the standard XDG trash folder is cleared directly. (gio is not used: without gvfs it "succeeds" without doing anything.)
