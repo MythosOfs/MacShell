@@ -33,7 +33,12 @@ class ClipWatchOrphanTest(unittest.TestCase):
         self.env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}"}
 
     def test_watcher_dies_with_the_shell(self):
-        cmd = ["sh", "-c", qml_string("clipWatchCmd"), "text", qml_string("clipStoreCmd")]
+        self.assert_dies_with_shell(["sh", "-c", qml_string("clipWatchCmd"), "text", qml_string("clipStoreCmd")])
+
+    def test_copy_toast_watcher_dies_with_the_shell(self):
+        self.assert_dies_with_shell(["sh", "-c", qml_string("copyWatchCmd")])
+
+    def assert_dies_with_shell(self, cmd):
         # stand-in for qs: starts the watcher like Process does, then is killed without cleanup
         shell = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time; subprocess.Popen(sys.argv[1:]); time.sleep(60)", *cmd],
                                  env=self.env)

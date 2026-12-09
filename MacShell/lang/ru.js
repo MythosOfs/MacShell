@@ -86,6 +86,7 @@ var strings = {
     "Search…": "Поиск…",
     "Emoji & Symbols": "Эмодзи и символы",
     "Clipboard History…": "История буфера обмена…",
+    "Copied to Clipboard": "Скопировано в буфер обмена",
     "Pick Color": "Выбрать цвет",
     "Reload": "Обновить",
     "Reload Ignoring Cache": "Обновить без кэша",

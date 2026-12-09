@@ -1,0 +1,88 @@
+/* MacShell Liquid Glass for Ghostty's own GTK4/libadwaita surfaces: alert dialogs ("Close window?"), toasts and the
+ * small overlays (resize, URL, search, key state). Loaded by ghostty-glass.conf through gtk-custom-css, so it sits at
+ * application priority above the user's gtk.css theme. GTK CSS has no backdrop filter: the glass is a translucent dark
+ * tint over whatever is behind the window, a light top rim, a hairline and a soft drop shadow, like the bar's popovers. */
+
+/* Alert dialog: a floating glass sheet over a light dim, macOS dims far less than Adwaita */
+dialog.alert floating-sheet > dimming { background-color: rgba(0, 0, 0, 0.18); }
+
+dialog.alert floating-sheet > sheet,
+dialog.alert floating-sheet > sheet.background {
+  border-radius: 26px;
+  background-color: rgba(28, 28, 32, 0.74);
+  background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.025) 45%, rgba(255, 255, 255, 0));
+  color: rgba(255, 255, 255, 0.94);
+  outline: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30),
+              inset 0 0 0 1px rgba(255, 255, 255, 0.10),
+              inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+              0 0 0 0.5px rgba(0, 0, 0, 0.55),
+              0 18px 48px rgba(0, 0, 0, 0.42),
+              0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
+dialog.alert .message-area { padding: 22px 24px 14px; }
+dialog.alert .message-area .heading,
+dialog.alert .message-area .title-2 {
+  font-family: "SF Pro Display", "SF Pro", "Inter", sans-serif;
+  font-size: 15px; font-weight: 600; letter-spacing: -0.01em;
+  color: rgba(255, 255, 255, 0.96);
+}
+dialog.alert .message-area .body {
+  font-family: "SF Pro Text", "SF Pro", "Inter", sans-serif;
+  font-size: 13px; color: rgba(255, 255, 255, 0.80);
+}
+
+/* Responses: separate pills instead of a split bar */
+dialog.alert .response-area { padding: 6px 18px 18px; border-spacing: 10px; }
+dialog.alert .response-area > separator { min-width: 0; min-height: 0; background: none; }
+dialog.alert .response-area > button {
+  min-height: 32px; padding: 0 16px; margin: 0;
+  border-radius: 9999px; border: none;
+  font-family: "SF Pro Text", "SF Pro", "Inter", sans-serif; font-size: 13px; font-weight: 500;
+  color: rgba(255, 255, 255, 0.94);
+  background-color: rgba(255, 255, 255, 0.13);
+  background-image: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  transition: background-color 160ms cubic-bezier(0.215, 0.61, 0.355, 1);
+}
+dialog.alert .response-area > button:hover { background-color: rgba(255, 255, 255, 0.19); }
+dialog.alert .response-area > button:active { background-color: rgba(255, 255, 255, 0.09); }
+dialog.alert .response-area > button.destructive, dialog.alert .response-area > button.destructive-action {
+  color: #ffffff; background-color: #ff453a;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+dialog.alert .response-area > button.destructive:hover, dialog.alert .response-area > button.destructive-action:hover { background-color: #ff5a50; }
+dialog.alert .response-area > button.destructive:active, dialog.alert .response-area > button.destructive-action:active { background-color: #e03d33; }
+dialog.alert .response-area > button.suggested, dialog.alert .response-area > button.suggested-action {
+  color: #ffffff; background-color: #0a84ff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+dialog.alert .response-area > button.suggested:hover, dialog.alert .response-area > button.suggested-action:hover { background-color: #2491ff; }
+dialog.alert .response-area > button.suggested:active, dialog.alert .response-area > button.suggested-action:active { background-color: #0a74e0; }
+/* keyboard focus: a soft accent ring around the pill, not the theme's hard border */
+dialog.alert .response-area > button:focus-visible { outline: 3px solid rgba(10, 132, 255, 0.45); outline-offset: 1px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16); }
+
+/* Toasts ("Reloaded the configuration" and the like): a glass capsule */
+toast {
+  border-radius: 9999px;
+  padding: 7px 8px 7px 16px;
+  background-color: rgba(28, 28, 32, 0.70);
+  background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0));
+  color: rgba(255, 255, 255, 0.94);
+  font-family: "SF Pro Text", "SF Pro", "Inter", sans-serif; font-size: 13px; font-weight: 500;
+  outline: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.09),
+              0 0 0 0.5px rgba(0, 0, 0, 0.5), 0 10px 28px rgba(0, 0, 0, 0.38);
+}
+toast button { border-radius: 9999px; }
+
+/* Ghostty's in-terminal overlays */
+label.resize-overlay, label.url-overlay, .search-overlay, .key-state-overlay {
+  background-color: rgba(28, 28, 32, 0.72);
+  color: rgba(255, 255, 255, 0.92);
+  outline: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 1px rgba(255, 255, 255, 0.09), 0 6px 18px rgba(0, 0, 0, 0.30);
+}
+label.resize-overlay { border-radius: 9999px; padding: 4px 12px; font-feature-settings: "tnum"; }
+.search-overlay, .key-state-overlay { border-radius: 14px; }
