@@ -201,5 +201,25 @@ def get_sysmon():
         "net": net_str
     }
 
+def stream(interval):
+    """Print one JSON snapshot per line forever, so a widget keeps one process instead of
+    spawning a fresh interpreter every few seconds. Each snapshot still shares the state
+    file with other samplers, exactly like the one-shot mode."""
+    while True:
+        print(json.dumps(get_sysmon()), flush=True)
+        time.sleep(interval)
+
 if __name__ == '__main__':
-    print(json.dumps(get_sysmon()))
+    import sys
+    args = sys.argv[1:]
+    if args and args[0] == '--stream':
+        try:
+            interval = float(args[1]) if len(args) > 1 else 2.0
+        except ValueError:
+            interval = 2.0
+        try:
+            stream(max(0.1, interval))
+        except (KeyboardInterrupt, BrokenPipeError):
+            pass
+    else:
+        print(json.dumps(get_sysmon()))

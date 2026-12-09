@@ -67,12 +67,13 @@ Item {
 
     Process {
         id: sysProc
-        command: ["python3", "-B", w.readerScript]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                try {
-                    var s = text.trim();
-                    if (s.indexOf("{") >= 0) {
+        command: ["python3", "-I", "-B", w.readerScript, "--stream", "3000"]
+        running: w.visible && !w.occluded
+        stdout: SplitParser {
+            onRead: data => {
+                var s = String(data || "").trim();
+                if (s.indexOf("{") >= 0) {
+                    try {
                         var o = JSON.parse(s);
                         w.cpuPct = o.cpu !== undefined ? o.cpu : w.cpuPct;
                         w.gpuPct = o.gpu !== undefined ? o.gpu : w.gpuPct;
@@ -84,23 +85,10 @@ Item {
                         w.diskTotal = o.disk_total !== undefined ? (o.disk_total + " GB") : (o.disk_total || w.diskTotal);
                         w.tempVal = o.temp !== undefined ? o.temp : w.tempVal;
                         w.netSpeed = o.net || o.net_speed || w.netSpeed;
-                    }
-                } catch (e) {}
+                    } catch (e) {}
+                }
             }
         }
-    }
-
-    Timer {
-        interval: 3000
-        running: w.visible && !w.occluded
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: {
-            if (!sysProc.running) sysProc.running = true;
-        }
-    }
-    onOccludedChanged: {
-        if (w.visible && !w.preview && !occluded && !sysProc.running) sysProc.running = true;
     }
 
     // ───────────── Backdrop ─────────────
