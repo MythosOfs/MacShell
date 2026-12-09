@@ -2131,7 +2131,8 @@ lua_block() { # lua_block <with-rules 0|1>
     printf '%s\n' '-- Load the generated MacShell autostart and keybind module.'
     printf '%s\n' 'require("macshell")'
     if [ "${1:-0}" = 1 ]; then
-        printf '%s\n' '-- Liquid Glass: blur behind the shell surfaces'
+        printf '%s\n' '-- Blur behind the shell surfaces, for the "Normal Blur" Dock / menu style. Liquid Glass draws its own opaque glass over it:'
+        printf '%s\n' '-- with Dock and menu bar on Liquid Glass, drop "blur = true, ignore_alpha = ..." from macdock / macspot (invisible GPU work).'
         printf '%s\n' 'hl.layer_rule({ name = "macdock",  match = { namespace = "macdock"  }, blur = true, ignore_alpha = 0.2,  no_anim = true })'
         printf '%s\n' 'hl.layer_rule({ name = "macspot",  match = { namespace = "macspot"  }, blur = true, ignore_alpha = 0.05, no_anim = true })'
         printf '%s\n' 'hl.layer_rule({ name = "macbarbg", match = { namespace = "macbarbg" }, blur = true, ignore_alpha = 0.05, no_anim = true })'

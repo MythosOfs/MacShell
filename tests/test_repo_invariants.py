@@ -2964,6 +2964,30 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertRegex(code, r"\bsettings\.watchFiles:\s*false\b",
                          "MacLock/shell.qml must set settings.watchFiles: false (no hot reload under the lock)")
 
+    def test_self_fading_overlays_skip_hyprland_layer_fade(self):
+        """M27-B4: an overlay that stays mapped until its own QML fade ends gets no_anim (Hyprland's fade would multiply
+        with it); an overlay without its own animation keeps Hyprland's fade, its only one."""
+        shell = strip_qml_comments((ROOT / "MacShell" / "shell.qml").read_text(encoding="utf-8"))
+        m = re.search(r"name = \"macshell-overlay-noanim\", match = \{ namespace = \"([^\"]+)\" \}, no_anim = true", shell)
+        self.assertIsNotNone(m, "shell.qml must register the macshell-overlay-noanim layer rule")
+        rule = re.compile(m.group(1))
+        self.assertIn("macshell_overlay_rule = macshell_overlay_rule or ", shell, "the start-up registration must be idempotent")
+        self.assertRegex(shell, r'"configreloaded"\) overlayRuleReload\.restart\(\)', "the rule must come back after a Hyprland reload")
+        # windows whose `visible` waits for their own fade-out (`... || panel.opacity > 0`), plus the OSD (`shown` does the same)
+        self_fading = {"macosd"}
+        for f in sorted((ROOT / "MacShell").glob("*.qml")):
+            for chunk in strip_qml_comments(f.read_text(encoding="utf-8")).split("PanelWindow {")[1:]:
+                ns = re.search(r'WlrLayershell\.namespace:\s*"([^"]+)"', chunk)
+                vis = re.search(r"^\s*visible:(.*)$", chunk, re.M)
+                if ns and vis and re.search(r"\.opacity\s*>", vis.group(1)):
+                    self_fading.add(ns.group(1))
+        self.assertGreaterEqual(self_fading, {"macosd", "macswitch", "macwall", "macshell-clock-alert"})
+        for ns in sorted(self_fading):
+            self.assertTrue(rule.fullmatch(ns), f"{ns} fades itself and needs no_anim")
+        for ns in ("macforcequit", "macactivity", "macquicklook", "macpolkit", "macquicknote", "maccapturebar", "macthumb",
+                   "macdock", "macbar", "macmc", "macshell-minimize"):
+            self.assertFalse(rule.search(ns), f"{ns} must keep Hyprland's layer fade (or has its own rule)")
+
     def test_greeter_launch_no_login_shell(self):
         greeter = strip_qml_comments((ROOT / "MacGreeter" / "shell.qml").read_text(encoding="utf-8"))
         fn_src = extract_js_function(greeter, "launchSession")

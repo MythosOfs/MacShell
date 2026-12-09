@@ -628,6 +628,26 @@ ShellRoot {
         }
     }
 
+    // Overlays that fade themselves and stay mapped until their own fade has finished (OSD, window switcher, wallpaper
+    // picker, clock alert): Hyprland's layer fade on map multiplies with the QML fade. Measured on a private stack with
+    // Leon's animations: the wallpaper picker took 184-233 ms to settle instead of 101-117 ms, the OSD 215 ms instead of
+    // 149-171 ms. Overlays without an animation of their own (Force Quit, Activity, Quick Look, polkit, Quick Note, capture
+    // bar and thumbnail) keep Hyprland's fade, it is their only one.
+    Scope {
+        id: overlayNoAnim
+        function register(force) {
+            var rule = 'hl.layer_rule({ name = "macshell-overlay-noanim", match = { namespace = "^(macosd|macswitch|macwall|macshell-clock-alert)$" }, no_anim = true })';
+            Quickshell.execDetached(["hyprctl", "eval", force ? ('macshell_overlay_rule = ' + rule) : ('macshell_overlay_rule = macshell_overlay_rule or ' + rule)]);
+        }
+        Component.onCompleted: register(false)
+        Timer { id: overlayRuleReload; interval: 400; onTriggered: overlayNoAnim.register(true) }
+        // stays below sharedHub: tests/test_windecor_minimizefx.mjs runs the first onRawEvent in this file
+        Connections {
+            target: Hyprland
+            function onRawEvent(event) { if (event.name === "configreloaded") overlayRuleReload.restart(); }
+        }
+    }
+
     MacBar { id: macBar; hub: sharedHub }
     MacDock { id: macDock; hub: sharedHub; bar: macBar }
     // Keep the desktop layer below widgets; desktop placement also reserves each widget's live footprint.
