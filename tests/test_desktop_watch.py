@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import weakref
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MACSHELL_DIR = ROOT / "MacShell"
@@ -54,6 +55,11 @@ def _child_inotifywait_cmds(parent_pid: int) -> list[list[str]]:
     return cmds
 
 
+# Lines already read from a process's pipe but not yet handed to a predicate. One os.read can return several
+# lines; the ones after a match belong to the next _read_lines_until call, not the bin.
+_unread: weakref.WeakKeyDictionary[subprocess.Popen[str], str] = weakref.WeakKeyDictionary()
+
+
 def _read_lines_until(
     proc: subprocess.Popen[str],
     predicate,
@@ -63,8 +69,16 @@ def _read_lines_until(
     assert proc.stdout is not None
     fd = proc.stdout.fileno()
     deadline = time.monotonic() + timeout
-    buf = ""
-    while time.monotonic() < deadline:
+    buf = _unread.pop(proc, "")
+    while True:
+        while "\n" in buf:
+            line, buf = buf.split("\n", 1)
+            collected.append(line)
+            if predicate(line):
+                _unread[proc] = buf
+                return True
+        if time.monotonic() >= deadline:
+            break
         remaining = max(0.0, deadline - time.monotonic())
         ready, _, _ = select.select([fd], [], [], min(0.1, remaining))
         if ready:
@@ -72,11 +86,6 @@ def _read_lines_until(
             if not chunk:
                 break
             buf += chunk.decode("utf-8", errors="replace")
-            while "\n" in buf:
-                line, buf = buf.split("\n", 1)
-                collected.append(line)
-                if predicate(line):
-                    return True
         elif proc.poll() is not None:
             break
     if buf:
