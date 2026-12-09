@@ -4196,6 +4196,32 @@ Scope {
     Process { id: clipWatchText; command: ["sh", "-c", root.clipWatchCmd, "text", root.clipStoreCmd] }
     Process { id: clipWatchImg; command: ["sh", "-c", root.clipWatchCmd, "image", root.clipStoreCmd] }
 
+    // Copy confirmation for Ghostty in the glass OSD (Item 306). Ghostty's own "Copied to clipboard" is a flat libadwaita
+    // toast; turn it off with `app-notifications = no-clipboard-copy` in ~/.config/ghostty/config. Every new clipboard offer
+    // prints its MIME types on one line (wl-paste --watch also fires once at start, that line is skipped). A copy counts when
+    // Ghostty is the active window and the offer has text but none of wl-copy's X11 atoms (Ghostty offers only
+    // text/plain;charset=utf-8, text/plain and text/html), so MacShell's own wl-copy writes and screenshots stay quiet.
+    readonly property string copyWatchCmd: "w='cat >/dev/null; [ \"$CLIPBOARD_STATE\" = data ] && wl-paste --list-types | tr \"\\n\" \" \"; echo'; "
+        + "command -v setpriv >/dev/null 2>&1 && exec setpriv --pdeathsig TERM -- wl-paste --watch sh -c \"$w\"; "
+        + "exec wl-paste --watch sh -c \"$w\""
+    function copyOffered(types) {
+        var t = " " + types + " ";
+        if (activeAppId !== "com.mitchellh.ghostty" || t.indexOf(" text/plain") < 0 || / (TEXT|STRING|UTF8_STRING) /.test(t)) return;
+        osdKind = "copy";
+        osdVisible = true;
+        osdTimer.restart();
+    }
+    Process {
+        id: copyWatch
+        property bool primed: false
+        running: root.barEnabled && root.settingsReady
+        onRunningChanged: primed = false
+        command: ["sh", "-c", root.copyWatchCmd]
+        stdout: SplitParser {
+            onRead: line => { if (copyWatch.primed) root.copyOffered(String(line || "")); else copyWatch.primed = true; }
+        }
+    }
+
     function clipRefresh() {
         if (clipLoading) return;
         clipLoading = true;
@@ -14491,7 +14517,9 @@ Scope {
                 Item {
                     id: levelOsd
                     z: 1000
-                    width: 256; height: 67
+                    readonly property bool copy: root.osdKind === "copy"
+                    // copy: a smaller capsule sized to its label, concentric padding (glyph inset = vertical inset)
+                    width: copy ? copyRow.implicitWidth + 2 * 16 + 4 : 256; height: copy ? 48 : 67
                     x: osdRoot.width - width - 22
                     y: root.barH + 14
                     visible: ui.toastScreen && opacity > 0
@@ -14530,6 +14558,7 @@ Scope {
                         outline: false      // no dark hairline around the capsule
                     }
                     Glyph {
+                        visible: !levelOsd.copy
                         x: 20; anchors.verticalCenter: parent.verticalCenter
                         width: 24; height: 24
                         kind: root.osdKind === "brightness" ? "sun" : "speaker"
@@ -14539,6 +14568,7 @@ Scope {
                     // segmented level bar: bright segments are filled, the rest are dim
                     Row {
                         id: osdBar
+                        visible: !levelOsd.copy
                         x: 62; anchors.verticalCenter: parent.verticalCenter
                         readonly property int n: 22
                         readonly property real segW: (levelOsd.width - 62 - 24 - (n - 1) * 3) / n
@@ -14553,6 +14583,24 @@ Scope {
                                 opacity: Math.max(0.28, Math.min(1, root.osdValue * osdBar.n - index) * 0.95)
                                 Behavior on opacity { NumberAnimation { duration: 90 } }
                             }
+                        }
+                    }
+                    Row {
+                        id: copyRow
+                        visible: levelOsd.copy
+                        x: 16; anchors.verticalCenter: parent.verticalCenter
+                        spacing: 9
+                        Glyph {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 20; height: 20
+                            kind: "clipboard"
+                            color: pal.fg
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: I18n.tr("Copied to Clipboard")
+                            color: pal.fg
+                            font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 14; font.weight: Font.DemiBold
                         }
                     }
                 }

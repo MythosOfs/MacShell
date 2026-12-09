@@ -86,6 +86,7 @@ var strings = {
     "Search…": "Buscar…",
     "Emoji & Symbols": "Emoji y símbolos",
     "Clipboard History…": "Historial del portapapeles…",
+    "Copied to Clipboard": "Copiado al portapapeles",
     "Pick Color": "Elegir color",
     "Reload": "Recargar",
     "Reload Ignoring Cache": "Recargar ignorando la caché",
