@@ -35,6 +35,13 @@ Item {
         value = target; velocity = 0;
     }
 
+    // Let the spring run from wherever `value` / `velocity` were put (a drop, a throw) towards the unchanged target.
+    function fling(v) {
+        velocity = v;
+        if (!animated) { snap(); return; }
+        fa.start();
+    }
+
     onTargetChanged: {
         if (!animated) { fa.stop(); value = target; velocity = 0; return; }
         if (Math.abs(target - value) > epsilon || Math.abs(velocity) > epsilon * 10) fa.start();

@@ -27,7 +27,7 @@ var strings = {
     "Makes every desktop widget smaller or larger (": "Уменьшает или увеличивает все виджеты рабочего стола (",
     "Recording ": "Запись ",
     "No wallpapers match “": "Нет обоев по запросу “",
-    "Search the web for “": "Искать в интернете “",
+    "Ask “": "Спросить “",
     "Date": "Дата",
     "Preview": "Превью",
     "This computer is discoverable as \"": "Этот компьютер виден другим как \"",
@@ -545,7 +545,7 @@ var strings = {
     "Quick folders": "Быстрые папки",
 
     // Spotlight
-    "Spotlight Search": "Поиск Spotlight",
+    "Search or Ask": "Найти или спросить",
     "Suggestions": "Предложения",
     "Top Hits": "Лучшие результаты",
     "Recents": "Недавние",
@@ -560,7 +560,7 @@ var strings = {
     "Copy to clipboard": "Скопировать в буфер",
     "Return to copy": "Return — скопировать",
     "Return to insert": "Return — вставить",
-    "Web Search · Return to open": "Поиск в интернете · Return — открыть",
+    "Search or Ask · Web · Return to open": "Найти или спросить · Интернет · Return — открыть",
     "Searching files…": "Поиск файлов…",
     "Searching…": "Поиск…",
     "No matching files": "Файлы не найдены",

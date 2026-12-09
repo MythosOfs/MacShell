@@ -2664,39 +2664,52 @@ Scope {
                                 }
 
                                 // ── launch bounce ──
-                                // Bounces while the app launches. When the app opens, the bounce in progress finishes its landing, then a
-                                // couple of smaller bounces settle it back onto the Dock. Nothing plays while the Dock is tucked away.
+                                // Bounces while the app launches: the icon rises, then drops onto the Dock on a 0.34 / 0.62 spring (macOS
+                                // 27), whose one small rebound is the landing. Once the app is open the last landing just ends there.
+                                // Nothing plays while the Dock is tucked away; Reduce Motion lands without the rebound.
                                 readonly property bool wantBounce: !cell.isSep && root.bounceOnLaunch && root.launching[cell.modelData.key] !== undefined
-                                property bool bounceShown: false          // a bounce was actually visible, so it deserves a settle
                                 function bounceStep() {
                                     if (ui.tucked) return;
-                                    if (cell.wantBounce) { cell.bounceShown = true; if (!bounceAnim.running && !settleAnim.running) bounceAnim.start(); }
-                                    else if (cell.bounceShown && !bounceAnim.running && !settleAnim.running) { cell.bounceShown = false; settleAnim.start(); }
+                                    if (cell.wantBounce && !bounceAnim.running && !landS.running) bounceAnim.start();
                                 }
                                 onWantBounceChanged: bounceStep()
+                                // drop from the current height: the height is |value| (the spring's swing below 0 is the rebound)
+                                property bool landing: false
+                                function land() {
+                                    landing = true; landS.value = img.lift; landS.fling(0);
+                                    if (!landS.running) { landing = false; img.lift = 0; bounceStep(); }      // Reduce Motion: no spring ran
+                                }
+                                function stopLand() { landing = false; landS.snap(); }
+                                Spring {
+                                    id: landS
+                                    target: 0; response: 0.34; damping: 0.62; epsilon: 0.3
+                                    animated: !(root.bar && root.bar.reduceMotion)
+                                    onValueChanged: if (cell.landing) img.lift = Math.abs(value)
+                                    onRunningChanged: if (!running && cell.landing) { cell.landing = false; img.lift = 0; cell.bounceStep(); }
+                                }
                                 Connections {
                                     target: ui
                                     function onTuckedChanged() {
                                         if (ui.tucked) {                       // dock slid away: drop the bounce, it must not poke out
-                                            bounceAnim.stop(); settleAnim.stop(); img.lift = 0; cell.bounceShown = false;
+                                            bounceAnim.stop(); trashHop.stop(); trashEmpty.stop(); cell.stopLand(); img.lift = 0;
                                         } else cell.bounceStep();
                                     }
                                 }
-                                // something was just thrown into the Trash: the icon hops once and settles with a small bounce
+                                // something was just thrown into the Trash: the icon hops once and lands on the spring
                                 Connections {
                                     target: ui
-                                    function onTrashKickChanged() { if (cell.modelData.special === "trash" && !ui.tucked) { trashHop.restart(); } }
+                                    function onTrashKickChanged() { if (cell.modelData.special === "trash" && !ui.tucked) { cell.stopLand(); trashHop.restart(); } }
                                 }
                                 SequentialAnimation {
                                     id: trashHop
                                     NumberAnimation { target: img; property: "lift"; to: root.iconSize * 0.30; duration: 150; easing.type: Easing.OutCubic }
-                                    NumberAnimation { target: img; property: "lift"; to: 0; duration: 420; easing.type: Easing.OutBounce }
+                                    ScriptAction { script: cell.land() }
                                 }
 
                                 // ── Empty Trash: a short shake and one hop ──
                                 Connections {
                                     target: ui
-                                    function onTrashEmptyKickChanged() { if (cell.modelData.special === "trash" && !ui.tucked) trashEmpty.restart(); }
+                                    function onTrashEmptyKickChanged() { if (cell.modelData.special === "trash" && !ui.tucked) { cell.stopLand(); trashEmpty.restart(); } }
                                 }
                                 SequentialAnimation {
                                     id: trashEmpty
@@ -2704,27 +2717,13 @@ Scope {
                                     NumberAnimation { target: img; property: "wob"; to: 7; duration: 110 }
                                     NumberAnimation { target: img; property: "wob"; to: 0; duration: 80 }
                                     NumberAnimation { target: img; property: "lift"; to: root.iconSize * 0.34; duration: 160; easing.type: Easing.OutCubic }
-                                    NumberAnimation { target: img; property: "lift"; to: 0; duration: 420; easing.type: Easing.OutBounce }
+                                    ScriptAction { script: cell.land() }
                                 }
                                 SequentialAnimation {
                                     id: bounceAnim
                                     NumberAnimation { target: img; property: "lift"; to: root.iconSize * 0.42
                                                       duration: 280; easing.type: Easing.OutCubic }
-                                    NumberAnimation { target: img; property: "lift"; to: 0
-                                                      duration: 280; easing.type: Easing.InCubic }
-                                    onFinished: cell.bounceStep()              // goes again while still launching, otherwise settles
-                                }
-                                SequentialAnimation {
-                                    id: settleAnim
-                                    NumberAnimation { target: img; property: "lift"; to: root.iconSize * 0.16
-                                                      duration: 170; easing.type: Easing.OutQuad }
-                                    NumberAnimation { target: img; property: "lift"; to: 0
-                                                      duration: 170; easing.type: Easing.InQuad }
-                                    NumberAnimation { target: img; property: "lift"; to: root.iconSize * 0.06
-                                                      duration: 120; easing.type: Easing.OutQuad }
-                                    NumberAnimation { target: img; property: "lift"; to: 0
-                                                      duration: 120; easing.type: Easing.InQuad }
-                                    onFinished: cell.bounceStep()              // relaunched while settling: bounce again
+                                    ScriptAction { script: cell.land() }      // the landing goes again while still launching
                                 }
 
                                 // ── hover label ──

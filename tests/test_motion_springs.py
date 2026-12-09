@@ -25,7 +25,13 @@ Window {
     property real rNow: -1
     Connections { target: s; function onValueChanged() { smax = Math.max(smax, s.value); if (t99 < 0 && s.value >= 0.99) t99 = (Date.now() - t0) / 1000; } }
     Connections { target: b; function onValueChanged() { bmax = Math.max(bmax, b.value); } }
-    Timer { interval: 1400; running: true; onTriggered: { console.log("RESULT " + JSON.stringify({ smax: smax, t99: t99, send: s.value, bmax: bmax, bend: b.value, rNow: rNow })); Qt.quit(); } }
+    // Dock landing (launch bounce, Trash hop): dropped from 27 px onto the Dock, the height is |value| of a 0.34 / 0.62 spring
+    Spring { id: d; response: 0.34; damping: 0.62; epsilon: 0.3 }
+    property var dPeaks: []; property real dLast: 0; property bool dUp: false; property bool dDone: false
+    Timer { interval: 100; running: true; onTriggered: { dLast = 27; d.value = 27; d.fling(0); } }
+    Connections { target: d; function onValueChanged() { var h = Math.abs(d.value); if (h > dLast) dUp = true; else if (dUp && h < dLast) { dPeaks.push(dLast); dUp = false; } dLast = h; } }
+    Connections { target: d; function onRunningChanged() { if (!d.running) dDone = true; } }
+    Timer { interval: 1400; running: true; onTriggered: { console.log("RESULT " + JSON.stringify({ smax: smax, t99: t99, send: s.value, bmax: bmax, bend: b.value, rNow: rNow, dPeaks: dPeaks.filter(function (p) { return p >= 0.5; }), dEnd: d.value, dDone: dDone })); Qt.quit(); } }
 }
 """
 
@@ -47,6 +53,9 @@ class SpringMotion(unittest.TestCase):
         self.assertGreater(r["bmax"], 1.02, "damping < 1 must overshoot")
         self.assertEqual(r["bend"], 1)
         self.assertEqual(r["rNow"], 1, "animated: false (reduced motion) must jump at once")
+        self.assertEqual(len(r["dPeaks"]), 1, f"the Dock landing must rebound exactly once (visible peaks {r['dPeaks']})")
+        self.assertTrue(1.0 < r["dPeaks"][0] < 4.0, "one small rebound, about 8 %% of the drop")
+        self.assertTrue(r["dDone"] and r["dEnd"] == 0, "the landing must come to rest on the Dock")
 
 
 if __name__ == "__main__":

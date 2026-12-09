@@ -135,6 +135,23 @@ function nextMenuRow(items, idx, d) {
     return -1;
 }
 
+// Menu bar overflow (notch, narrow screen, many status items): the right-side ids that do not fit into avail, taken from the
+// left end of the order (next to the app menus) like macOS. The clock and Control Center always stay; once anything overflows
+// the chevron that opens the overflow menu needs chevronW as well.
+function overflowSlots(order, widths, avail, chevronW) {
+    var total = 0, i;
+    for (i = 0; i < order.length; i++) total += Number(widths[order[i]] || 0);
+    if (total <= avail) return [];
+    var hidden = [], need = total + chevronW - avail;
+    for (i = 0; i < order.length && need > 0; i++) {
+        var id = order[i], w = Number(widths[id] || 0);
+        if (w <= 0 || id === "clock" || id === "controlCenter") continue;
+        hidden.push(id);
+        need -= w;
+    }
+    return hidden;
+}
+
 // Left/Right between menu titles: the neighbour of cur in direction d, wrapping, never the audio hub (it is not a menu).
 function adjacentMenuTitle(ids, cur, d) {
     var n = ids.length, at = ids.indexOf(cur);

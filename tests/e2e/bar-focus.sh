@@ -3,6 +3,8 @@
 # 2560x1440 outputs, own runtime dir, dbus and env -i; leaves the user's session untouched.
 # A menu or popover open must not keep typing from an app clicked below the bar's surface (it is ~930 px high) or on the other
 # output, and menus/popovers opened by mouse or Ctrl+F2 (`ipc menubar focus`) must still take Esc, arrows and Return.
+# R1-R5 do the same for the Wi-Fi, Bluetooth, volume, notification and hub popovers (nmcli / bluetoothctl are stubs).
+# The private bus has no service dir: nothing (portals, ...) is ever activated from it.
 # Clicks come from vptr.c (zwlr_virtual_pointer_v1 into this compositor, never uinput), keys from wtype.
 # Usage: gpu-job tests/e2e/bar-focus.sh [MacShell dir]   (exit 0 = pass, 77 = skipped; artifacts in $BAR_FOCUS_KEEP if set)
 set -e
@@ -47,8 +49,10 @@ term dp2 DP-2 3200 500; term dp1 DP-1 1500 1050
 read -r X1 Y1 <<< "$(center dp1)"; read -r X2 Y2 <<< "$(center dp2)"
 expect "app on DP-1 sits below the bar surface (y $Y1)" "$([ "$Y1" -gt 960 ] && echo 1 || echo 0)" 1
 MB="0,0 900x520"; CCB="1900,40 660x860"; AM="0,30 300x420"; APPLE="22 12"; CC="${BAR_FOCUS_CC:-2413 12}"
+PR="1700,36 860x760"; PL="0,36 760x760"     # where the status-item popovers and the hub popover drop down
 click "$X1" "$Y1"; wtype start; key Return; expect "app types with nothing open" "$(typed dp1 start)" 1
-point 1200 700; grab "$MB" base; grab "$CCB" cc-base; grab "$AM" am-base; grim -g "0,0 2560x40" "$W/bar.png"
+point 1200 700; grab "$MB" base; grab "$CCB" cc-base; grab "$AM" am-base; grab "$PR" pr-base; grab "$PL" pl-base
+grim -g "0,0 2560x40" "$W/bar.png"
 # menu opened by mouse: arrows move the highlight, Esc closes
 click $APPLE; point 40 14; grab "$MB" m-open; key Down Down; grab "$MB" m-down; key Escape; point 1200 700; grab "$MB" m-esc
 expect "mouse menu opens" "$(differs base m-open)" 1; expect "mouse menu: Down moves the highlight" "$(differs m-open m-down)" 1
@@ -75,6 +79,25 @@ click "$X1" "$Y1"; wtype end; key Return; expect "app types after all closed" "$
 # menu opened by mouse: Down + Return runs the highlighted item and closes the menu
 click $APPLE; point 40 14; grab "$AM" r-open; key Down Return; sleep 0.6; point 1200 700; grab "$AM" r-ret
 expect "mouse menu: Down + Return runs the item and closes" "$(differs am-base r-open)$(differs am-base r-ret)" 10
+# R1-R5: the popovers (Wi-Fi, Bluetooth, volume, notifications, hub) take Esc and, like the menus, never keep typing from an app
+# clicked below the bar surface; R1 also from an app on the other output. Default x = this stack's bar (BAR_FOCUS_POPS overrides).
+popcase() {   # $1 case, $2 x of the bar item, $3 capture region, $4 its empty capture
+  click "$2" 12; sleep 0.8; grab "$3" "$1-open"; key Escape; point 1200 700; grab "$3" "$1-esc"
+  click "$2" 12; sleep 0.8; click "$X1" "$Y1"; wtype "$1below"; key Return
+  expect "$1 popover opens, Esc closes; open again, click app below: typing reaches it" \
+    "$(differs "$4" "$1-open")$(differs "$4" "$1-esc")$(typed dp1 "$1below")" 101
+  key Escape; click 1200 700
+}
+read -r XW XB XV XN XH <<< "${BAR_FOCUS_POPS:-2347 2263 2291 2319 50}"
+popcase r1 "$XW" "$PR" pr-base
+click "$XW" 12; sleep 0.8; click "$X2" "$Y2"; wtype r1other; key Return
+expect "r1 popover open, then click app on the other output: typing reaches it" "$(typed dp2 r1other)" 1
+hyprctl eval 'hl.dispatch(hl.dsp.focus({ monitor = "DP-1" }))' > /dev/null; click "$X1" "$Y1"; key Escape; click 1200 700
+popcase r2 "$XB" "$PR" pr-base
+popcase r3 "$XV" "$PR" pr-base
+popcase r4 "$XN" "$PR" pr-base
+popcase r5 "$XH" "$PL" pl-base
+click "$X1" "$Y1"; wtype last; key Return; expect "app types after the popovers" "$(typed dp1 last)" 1
 exit $((fails > 0))
 fi
 
@@ -97,10 +120,23 @@ cleanup() {
     return 0
 }
 trap cleanup EXIT
-chmod 700 "$R"; mkdir -p "$W/stubs" "$W/log" "$W/bus" "$W/svc"
+chmod 700 "$R"; mkdir -p "$W/stubs" "$W/log" "$W/bus"
 # no hardware, network, logind or systemd side effects; pgrep/pkill only see this stack
 for s in brightnessctl curl dbus-update-activation-environment ddcutil loginctl systemctl systemd-run; do printf '#!/bin/sh\nexit 1\n' > "$W/stubs/$s"; done
 printf '#!/bin/sh\nexit 0\n' > "$W/stubs/killall"
+# NetworkManager / BlueZ never change on the host: canned Wi-Fi answers for the Wi-Fi popover, every action a no-op
+cat > "$W/stubs/nmcli" << 'EOF'
+#!/bin/sh
+case "$*" in
+*"IN-USE,SSID,SIGNAL,SECURITY dev wifi list"*) printf '*:Testnetz:82:WPA2\n :Nachbar:41:WPA2\n :Cafe:63:\n' ;;
+*"NAME,TYPE,DEVICE connection show"*) printf 'Testnetz:802-11-wireless:wlan0\n' ;;
+*"NAME,TYPE connection show"*) printf 'Testnetz:802-11-wireless\n' ;;
+*"DEVICE,TYPE,STATE,CONNECTION dev"*) printf 'wlan0:wifi:connected:Testnetz\n' ;;
+*"DEVICE,TYPE dev"*) printf 'wlan0:wifi\n' ;;
+esac
+exit 0
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$W/stubs/bluetoothctl"
 for s in pgrep pkill; do printf '#!/bin/sh\nexec /usr/bin/%s --cgroup "%s" "$@"\n' "$s" "$CG" > "$W/stubs/$s"; done
 chmod +x "$W/stubs/"*
 # the subset of wlr-protocols' wlr-virtual-pointer-unstable-v1 that vptr.c uses (not packaged on every distro)
@@ -141,7 +177,7 @@ hl.animation({ leaf = "windows", enabled = false })
 EOF
 cat > "$W/bus.conf" << EOF
 <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig><type>session</type><listen>unix:dir=$W/bus</listen><auth>EXTERNAL</auth><servicedir>$W/svc</servicedir>
+<busconfig><type>session</type><listen>unix:dir=$W/bus</listen><auth>EXTERNAL</auth>
 <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
 EOF
 set +e

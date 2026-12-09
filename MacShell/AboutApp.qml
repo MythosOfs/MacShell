@@ -168,7 +168,8 @@ Scope {
             readonly property color text2: dark ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.5)
             readonly property color text3: dark ? Qt.rgba(1, 1, 1, 0.38) : Qt.rgba(0, 0, 0, 0.42)
             readonly property color border: dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.18)
-            readonly property color edgeOuter: Qt.rgba(1, 1, 1, 0.50)     // thin dark line on the outside
+            readonly property color edgeOuter: Qt.rgba(1, 1, 1, 0.55)     // light line on the outside (= WINLOOK active_border)
+            readonly property real edgeInactiveA: 0.08                      // = WINLOOK inactive_border
             readonly property color edgeInner: dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.65)      // soft highlight just inside it
             function lightBorder(active, c) { return active ? Qt.darker(c, dark ? 1.12 : 1.22) : "transparent"; }
             readonly property color lightOff: dark ? Qt.rgba(1, 1, 1, 0.2) : Qt.rgba(0, 0, 0, 0.15)
@@ -183,7 +184,9 @@ Scope {
             scale: win.uiS; transformOrigin: Item.TopLeft
             radius: 18
             color: pal.bg
-            border.width: 1; border.color: pal.edgeOuter
+            // window look per state: light edge while focused, almost none when not (spring: on 0.20 s, off 0.24 s)
+            Spring { id: focusS; target: win.active ? 1 : 0; response: win.active ? 0.20 : 0.24; animated: !(root.bar && root.bar.reduceMotion) }
+            border.width: 1; border.color: Qt.rgba(1, 1, 1, pal.edgeInactiveA + (pal.edgeOuter.a - pal.edgeInactiveA) * focusS.value)
             clip: true
 
             // inner highlight: together with the outer line this is the two-tone edge macOS windows have
@@ -191,7 +194,7 @@ Scope {
                 anchors.fill: parent; anchors.margins: 1
                 radius: frame.radius - 1
                 color: "transparent"
-                border.width: 1; border.color: pal.edgeInner
+                border.width: 1; border.color: Qt.rgba(pal.edgeInner.r, pal.edgeInner.g, pal.edgeInner.b, pal.edgeInner.a * (0.4 + 0.6 * focusS.value))
                 z: 50
             }
 

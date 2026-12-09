@@ -36,7 +36,7 @@ Scope {
     // ── settings ──
     property bool enabled: false
     property bool showTitle: true
-    property int radius: 10                       // window corner radius (macOS: 10)
+    property int radius: 18                       // window corner radius (= the window look's rounding, install.sh WINLOOK_LUA)
     property var excludeClasses: ["org.quickshell", "quickshell"]
     readonly property int barH: 28                // macOS titlebar height
     property bool ready: false
@@ -73,7 +73,10 @@ Scope {
     readonly property color barActive: darkMode ? "#383838" : "#ECECEC"
     readonly property color barInactive: darkMode ? "#2D2D2D" : "#F5F5F5"
     readonly property color barLine: darkMode ? Qt.rgba(0, 0, 0, 0.55) : Qt.rgba(0, 0, 0, 0.13)
-    readonly property color outlineOuter: darkMode ? Qt.rgba(0, 0, 0, 0.62) : Qt.rgba(0, 0, 0, 0.30)
+    // outer edge per state, the same as Hyprland's border on undecorated windows (WINLOOK active / inactive_border)
+    readonly property real edgeActiveA: 0.55
+    readonly property real edgeInactiveA: 0.08
+    readonly property bool reduceMotion: !!(hub && hub.bar && hub.bar.reduceMotion)
     readonly property color outlineInner: darkMode ? Qt.rgba(1, 1, 1, 0.13) : Qt.rgba(1, 1, 1, 0.55)
     readonly property var lights: [
         { c: "#FF5F57", b: "#E2463F", g: "×" },
@@ -284,6 +287,8 @@ Scope {
                     readonly property bool active: m ? m.active : false
                     readonly property color barColor: active ? root.barActive : root.barInactive
                     readonly property int r: root.radius
+                    // focus change on a critically damped spring: gaining focus 0.20 s, losing it 0.24 s
+                    Spring { id: focusS; target: deco.active ? 1 : 0; response: deco.active ? 0.20 : 0.24; animated: !root.reduceMotion }
 
                     visible: m !== undefined && m !== null && opacity > 0.01
                     opacity: m && m.shown ? 1 : 0
@@ -473,7 +478,7 @@ Scope {
                         radius: deco.r
                         color: "transparent"
                         border.width: 1
-                        border.color: deco.active ? root.outlineOuter : Qt.rgba(root.outlineOuter.r, root.outlineOuter.g, root.outlineOuter.b, root.outlineOuter.a * 0.6)
+                        border.color: Qt.rgba(1, 1, 1, root.edgeInactiveA + (root.edgeActiveA - root.edgeInactiveA) * focusS.value)
                     }
                     Rectangle {
                         anchors.fill: parent; anchors.margins: 1
@@ -481,7 +486,7 @@ Scope {
                         color: "transparent"
                         border.width: 1
                         border.color: root.outlineInner
-                        opacity: deco.active ? 1 : 0.5
+                        opacity: 0.5 + 0.5 * focusS.value
                     }
                 }
             }

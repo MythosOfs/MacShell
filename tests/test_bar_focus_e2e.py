@@ -1,7 +1,8 @@
 """Menu bar keyboard focus on a private 2-output compositor (tests/e2e/bar-focus.sh, Review 276-P1): an open menu or popover
 must not keep typing from an app clicked below the bar surface or on the other output; Esc, arrows and Return still work.
+R1-R5: the same for the Wi-Fi, Bluetooth, volume, notification and hub popovers.
 
-About a minute; runs only with MACSHELL_E2E=1, always through gpu-job (GPU guard, cgroup cleanup, private display)."""
+About two minutes; runs only with MACSHELL_E2E=1, always through gpu-job (GPU guard, cgroup cleanup, private display)."""
 import os
 import shutil
 from pathlib import Path

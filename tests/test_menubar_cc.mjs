@@ -11,7 +11,7 @@ function loadPragmaLib(relPath, exportsList) {
 
 const MB = loadPragmaLib("MacShell/MenuBar.js", [
     "DEFAULT_RIGHT_ORDER", "normalizeRightOrder", "reorderRightItems", "hideableBarItem",
-    "shouldAutoHideBar", "parseWifiStatus", "cleanMnemonic", "formatShortcut", "flattenMenuItems", "nextMenuRow", "adjacentMenuTitle",
+    "shouldAutoHideBar", "parseWifiStatus", "cleanMnemonic", "formatShortcut", "flattenMenuItems", "nextMenuRow", "adjacentMenuTitle", "overflowSlots",
     "fmtShortClock", "buildLiveActivities", "computeScreenCoverage"
 ]);
 
@@ -108,6 +108,15 @@ assert.equal(MB.adjacentMenuTitle(titles, "app", -1), "apple");
 assert.equal(MB.adjacentMenuTitle(titles, "edit", 1), "apple", "Right wraps from the last menu");
 assert.equal(MB.adjacentMenuTitle(titles, "apple", -1), "edit", "Left wraps from the first menu");
 assert.equal(MB.adjacentMenuTitle(titles, "cc", 1), "", "a popover that is no menu title has no neighbour");
+
+// menu bar overflow: what does not fit moves into the overflow menu, from the app-menu side; clock and Control Center stay
+const ord = ["tray", "bluetooth", "volume", "battery", "wifi", "controlCenter", "clock"];
+const wid = { tray: 60, bluetooth: 26, volume: 26, battery: 40, wifi: 26, controlCenter: 26, clock: 120 };
+assert.deepEqual(MB.overflowSlots(ord, wid, 324, 22), [], "everything fits: nothing overflows, no chevron");
+assert.deepEqual(MB.overflowSlots(ord, wid, 323, 22), ["tray"], "1 px short: the leftmost item goes, the chevron fits in its place");
+assert.deepEqual(MB.overflowSlots(ord, wid, 250, 22), ["tray", "bluetooth", "volume"], "items leave from the left until the rest fits");
+assert.deepEqual(MB.overflowSlots(ord, { ...wid, tray: 0 }, 250, 22), ["bluetooth", "volume"], "hidden (width 0) items are skipped");
+assert.deepEqual(MB.overflowSlots(ord, wid, 10, 22), ["tray", "bluetooth", "volume", "battery", "wifi"], "clock and Control Center are pinned");
 
 // ── Live Activities ──
 const acts = MB.buildLiveActivities({

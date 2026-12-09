@@ -5,8 +5,9 @@ import QtQuick.Effects
 // (Force Quit, Activity Monitor, the password prompt, Quick Look). It is the same GlassCtx / GGlass / liquidglass shader
 // and the same settings as the Control Center and Spotlight, plus the menu-bar menus' MenuBorder.
 //
-// Backdrop: ONE still picture of the screen, taken when the window opens. Until that picture is in, the owner keeps its
-// whole window at opacity 0 (bind it to `ready`), so the picture shows what is behind the window and never the window itself.
+// Backdrop: ONE still picture of the screen, taken when the window opens (and again on each screen it follows the focus to).
+// Until that picture is in, the owner keeps its whole window at opacity 0 (bind it to `ready`), so the picture shows what is
+// behind the window and never the window itself.
 // The owner's dimming scrim is laid over that picture too (`scrim`), so the glass refracts exactly what is around it.
 // Only the panel's surroundings are blurred (half size), once: the picture is still, nothing re-renders while it is open.
 //
@@ -61,6 +62,9 @@ Item {
         running: true
         onTriggered: triggeredOnce = true
     }
+    // The dialog follows the focused monitor (the owner binds `screen` to it): the new screen needs its own picture, and until
+    // that is in, the window hides again, or the capture would show the dialog itself instead of what is behind it.
+    onScreenChanged: { waitT.triggeredOnce = false; waitT.restart(); }
 
     // ── backdrop: the screen picture + the owner's scrim, in screen coordinates (never drawn: a ShaderEffectSource ignores
     // its source's own opacity, the same idiom the menu bar's backdrop uses) ──

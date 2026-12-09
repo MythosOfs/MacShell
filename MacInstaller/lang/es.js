@@ -27,7 +27,7 @@ var strings = {
     "Makes every desktop widget smaller or larger (": "Hace cada widget más pequeño o grande (",
     "Recording ": "Grabando ",
     "No wallpapers match “": "Ningún fondo coincide con “",
-    "Search the web for “": "Buscar en la web “",
+    "Ask “": "Preguntar “",
     "Date": "Fecha",
     "Preview": "Vista previa",
     "This computer is discoverable as \"": "Este equipo es visible como \"",
@@ -543,7 +543,7 @@ var strings = {
     "Quick folders": "Carpetas rápidas",
 
     // Spotlight
-    "Spotlight Search": "Búsqueda Spotlight",
+    "Search or Ask": "Buscar o preguntar",
     "Suggestions": "Sugerencias",
     "Top Hits": "Destacados",
     "Recents": "Recientes",
@@ -558,7 +558,7 @@ var strings = {
     "Copy to clipboard": "Copiar al portapapeles",
     "Return to copy": "Retorno para copiar",
     "Return to insert": "Retorno para insertar",
-    "Web Search · Return to open": "Búsqueda web · Retorno para abrir",
+    "Search or Ask · Web · Return to open": "Buscar o preguntar · Web · Retorno para abrir",
     "Searching files…": "Buscando archivos…",
     "Searching…": "Buscando…",
     "No matching files": "Sin archivos coincidentes",

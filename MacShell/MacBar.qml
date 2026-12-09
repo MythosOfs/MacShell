@@ -4830,7 +4830,8 @@ Scope {
         }
         for(var k=0;k<acts.length&&out.length<actCap;k++)out.push(acts[k]);
         for(var p=0;p<prefs.length&&out.length<6;p++)out.push(prefs[p]);
-        if(s.length>0 && out.length<7) out.push({title:I18n.tr("Search the web for “")+q.trim()+"”",sub:I18n.tr("Web Search · Return to open"),glyph:"search",run:function(){Quickshell.execDetached(["xdg-open","https://search.brave.com/search?q="+encodeURIComponent(q.trim())]);}});
+        // macOS 27 "Search or Ask": the last row always asks the web about the query (Spotlight and Siri share one field there)
+        if(s.length>0) { out=out.slice(0,7); out.push({title:I18n.tr("Ask “")+q.trim()+"”",sub:I18n.tr("Search or Ask · Web · Return to open"),glyph:"search",run:function(){Quickshell.execDetached(["xdg-open","https://search.brave.com/search?q="+encodeURIComponent(q.trim())]);}}); }
         return out.slice(0,8);
     }
 
@@ -6581,6 +6582,12 @@ Scope {
                 property bool trayExpanded: false   // the collapsed tray is open
                 property var trayItem: null         // SystemTrayItem whose menu is open in the tray popover
                 property var trayStack: []          // submenu path (QsMenuEntry objects) inside that menu
+                property int trayKbIdx: -1          // highlighted row of the tray menu (arrow keys and hover share it)
+                property bool trayKbFirst: false    // a submenu was opened from the keyboard: highlight its first row once it is there
+                onTrayStackChanged: trayKbIdx = -1
+                onTrayItemChanged: trayKbIdx = -1
+                property string ccKbId: ""          // Control Center control that Tab moved to ("" = none)
+                property int ccKbFire: 0            // Return / Space on it: the control with ccKbId clicks itself
                 Timer { interval: 1500; repeat: true; running: ui.pop === "vol"; onTriggered: root.audioTick++ }
                 readonly property bool toastScreen: Quickshell.screens.length === 1 || (Hyprland.focusedMonitor !== null && Hyprland.focusedMonitor.name === win.modelData.name)
                 // the Control Center IPC: the focused screen opens it
@@ -6732,7 +6739,7 @@ Scope {
                 }
                 // bounding box of all glass that is on screen right now (popovers, notification popups) + a refraction margin
                 readonly property rect glassRect: {
-                    var items = [menuPop, cc, cal, wifiPop, btPop, trayPop, notifPop, toastArea, volPop, kbPop, hubPop, sysPop], x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
+                    var items = [menuPop, cc, cal, wifiPop, btPop, trayPop, overflowPop, notifPop, toastArea, volPop, kbPop, hubPop, sysPop], x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
                     for (var i = 0; i < items.length; i++) {
                         var it = items[i];
                         if (!it.visible && !(it === hubPop && ui.pop === "hub") && !(it === cc && ui.pop === "cc")) continue;
@@ -6742,7 +6749,7 @@ Scope {
                     return any ? Qt.rect(x0 - 64, y0 - 64, x1 - x0 + 128, y1 - y0 + 128) : Qt.rect(0, 0, 0, 0);
                 }
                 readonly property bool isMenu: root.isMenuPopId(pop)
-                readonly property bool anyVisible: menuPop.visible || cc.visible || cal.visible || wifiPop.visible || btPop.visible || trayPop.visible || notifPop.visible || toastArea.visible || volPop.visible || kbPop.visible || hubPop.visible || sysPop.visible
+                readonly property bool anyVisible: menuPop.visible || cc.visible || cal.visible || wifiPop.visible || btPop.visible || trayPop.visible || overflowPop.visible || notifPop.visible || toastArea.visible || volPop.visible || kbPop.visible || hubPop.visible || sysPop.visible
                 onAnyVisibleChanged: root.popCount = Math.max(0, root.popCount + (anyVisible ? 1 : -1))
                 Component.onDestruction: if (anyVisible) root.popCount = Math.max(0, root.popCount - 1)
                 onPopChanged: {
@@ -6757,6 +6764,7 @@ Scope {
                     if (pop !== "" && pop !== "spot" && pop !== "help") { forceActiveFocus(); kbGrabStartT.restart(); }
                     if (pop !== "cc") ccEdit = false;
                     if (pop !== "cc") ccPage = "";
+                    ccKbId = "";
                     root.notifOpen = (pop === "notif");
                     if (root.notifOpen) root.notifUnread = 0;
                     if (pop === "wifi") { root.wifiError = ""; root.scanWifi(); root.refreshConnections(); }
@@ -6839,6 +6847,25 @@ Scope {
                 Keys.onPressed: ev => popKey(ev)
                 onWifiPromptChanged: if (wifiPrompt === "" && pop !== "" && pop !== "spot" && pop !== "help") forceActiveFocus()
                 function menuStep(d) { menuKbIdx = MenuBar.nextMenuRow(menuPop.activeItems, menuKbIdx, d); }
+                function trayEntries() { return trayOpener.children ? trayOpener.children.values : []; }
+                function trayStep(d) {
+                    trayKbIdx = MenuBar.nextMenuRow(trayEntries().map(function (e) { return { kind: e.isSeparator ? "sep" : "", disabled: !e.enabled }; }), trayKbIdx, d);
+                }
+                function trayActivate(subOnly) {
+                    var e = trayEntries()[trayKbIdx];
+                    if (!e || e.isSeparator || !e.enabled) return;
+                    if (e.hasChildren) { trayStack = trayStack.concat([e]); trayKbFirst = true; Qt.callLater(trayPickFirst); }
+                    else if (!subOnly) { e.triggered(); pop = ""; }
+                }
+                function trayPickFirst() { if (trayKbFirst && trayEntries().length > 0) { trayKbFirst = false; trayStep(1); } }
+                // Tab / Shift+Tab walk the Control Center controls in reading order (row, then column)
+                function ccStep(d) {
+                    var it = (root.ccPlan.items || []).slice().sort(function (a, b) { return a.row - b.row || a.col - b.col; });
+                    if (it.length === 0) return;
+                    var at = -1;
+                    for (var i = 0; i < it.length; i++) if (it[i].id === ccKbId) at = i;
+                    ccKbId = it[at < 0 ? (d > 0 ? 0 : it.length - 1) : ((at + d) % it.length + it.length) % it.length].id;
+                }
                 function menuActivate() {
                     var m = (menuPop.activeItems || [])[menuKbIdx];
                     if (!m || m.kind === "sep" || m.disabled === true) return;
@@ -6862,7 +6889,24 @@ Scope {
                     var k = ev.key;
                     if (k === Qt.Key_Escape) {
                         if (isMenu && menuSubStack.length > 0) menuSubStack = menuSubStack.slice(0, menuSubStack.length - 1);
+                        else if (pop === "tray" && trayStack.length > 0) trayStack = trayStack.slice(0, trayStack.length - 1);
                         else pop = "";
+                    } else if (pop === "tray") {            // status-item menu: same keys as the app menus
+                        if (k === Qt.Key_Down) trayStep(1);
+                        else if (k === Qt.Key_Up) trayStep(-1);
+                        else if (k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) trayActivate(false);
+                        else if (k === Qt.Key_Right) trayActivate(true);
+                        else if (k === Qt.Key_Left && trayStack.length > 0) trayStack = trayStack.slice(0, trayStack.length - 1);
+                        else return;
+                    } else if (pop === "cal") {             // calendar: arrows page through the months
+                        if (k === Qt.Key_Left) shiftMonth(-1);
+                        else if (k === Qt.Key_Right) shiftMonth(1);
+                        else return;
+                    } else if (pop === "cc" && ccPage === "" && !ccEdit) {
+                        if (k === Qt.Key_Tab) ccStep(1);
+                        else if (k === Qt.Key_Backtab) ccStep(-1);
+                        else if ((k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) && ccKbId !== "") ccKbFire++;
+                        else return;
                     } else if (!isMenu || menuPop.showingHelpSearch) return;
                     else if (k === Qt.Key_Down) menuStep(1);
                     else if (k === Qt.Key_Up) menuStep(-1);
@@ -7581,14 +7625,26 @@ Scope {
                             controlCenter: ccBtn.visible ? ccBtn.width : 0,
                             clock: clockBtn.visible ? clockBtn.width : 0
                         })
+                        // macOS 27: status items that do not fit next to the app menus (notch, narrow screen, many items) move into
+                        // the overflow menu under a chevron instead of overlapping the menus. Clock and Control Center always stay.
+                        readonly property real avail: (barBg.width - 6 - leftRow.x - leftRow.width * leftRow.scale - 12) / scale
+                        readonly property var over: {
+                            var ids = MenuBar.overflowSlots(root.rightBarOrder, slotWidths, avail, overChev.width), m = {};
+                            for (var i = 0; i < ids.length; i++) m[ids[i]] = true;
+                            m._any = ids.length > 0;
+                            return m;
+                        }
+                        // x of every item: in the bar (chevron first) or, when it overflowed, in the overflow menu (_shelf = its width)
                         readonly property var slotX: {
-                            var order = root.rightBarOrder, pos = {}, acc = 0;
+                            var order = root.rightBarOrder, pos = {}, acc = over._any ? overChev.width : 0, sacc = 0;
                             for (var i = 0; i < order.length; i++) {
-                                var sid = order[i];
+                                var sid = order[i], w = Number(slotWidths[sid] || 0);
+                                if (over[sid]) { pos[sid] = sacc; sacc += w; continue; }
                                 pos[sid] = acc;
-                                acc += Number(slotWidths[sid] || 0);
+                                acc += w;
                             }
                             pos._total = acc;
+                            pos._shelf = sacc;
                             return pos;
                         }
                         width: slotX._total || 0
@@ -7596,7 +7652,7 @@ Scope {
                             var order = root.rightBarOrder;
                             for (var i = 0; i < order.length; i++) {
                                 var sid = order[i], w = Number(slotWidths[sid] || 0);
-                                if (w <= 0) continue;
+                                if (w <= 0 || over[sid]) continue;
                                 var sx = Number(slotX[sid] || 0);
                                 if (px >= sx && px <= sx + w) return sid;
                             }
@@ -7676,10 +7732,28 @@ Scope {
                             }
                         }
 
+                        // overflow chevron: opens the menu with the items that did not fit
+                        Item {
+                            id: overChev
+                            visible: rightRow.over._any
+                            width: 24; height: 28
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: parent.width - 2; height: parent.height - 6; radius: 6
+                                color: ui.pop === "overflow" ? bpal.hover : "transparent"
+                            }
+                            Glyph { anchors.centerIn: parent; width: 16; height: 16; kind: "chevrons"; level: 1; color: bpal.fg2 }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: { overflowPop.ax = overChev.mapToItem(ui, 0, 0).x; ui.openPop("overflow", overflowPop.ax); }
+                            }
+                        }
+
                         // tray + collapse arrow wrapped as one reorderable slot
                         Row {
                             id: traySlot
                             x: (rightRow.slotX.tray || 0) + (rightRow.dragId === "tray" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.tray ? overflowShelf : rightRow
                             y: rightRow.dragId === "tray" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "tray" && rightRow.dragHideArmed ? 0.45 : 1
                             visible: root.showTray && SystemTray.items.values.length > 0
@@ -7770,6 +7844,7 @@ Scope {
                             width: visible ? (liveActRow.implicitWidth + 6) : 0
                             height: 28
                             x: (rightRow.slotX.liveActivity || 0) + (rightRow.dragId === "liveActivity" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.liveActivity ? overflowShelf : rightRow
                             y: rightRow.dragId === "liveActivity" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "liveActivity" && rightRow.dragHideArmed ? 0.45 : 1
 
@@ -7845,6 +7920,7 @@ Scope {
                             width: visible ? (focusPillRect.width + 6) : 0
                             height: 28
                             x: (rightRow.slotX.focus || 0) + (rightRow.dragId === "focus" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.focus ? overflowShelf : rightRow
                             y: rightRow.dragId === "focus" ? rightRow.dragDy : 0
                             Rectangle {
                                 id: focusPillRect
@@ -7890,6 +7966,7 @@ Scope {
                         Item {
                             id: btBtn
                             x: (rightRow.slotX.bluetooth || 0) + (rightRow.dragId === "bluetooth" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.bluetooth ? overflowShelf : rightRow
                             y: rightRow.dragId === "bluetooth" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "bluetooth" && rightRow.dragHideArmed ? 0.45 : 1
                             visible: root.barWidgetEnabled("bluetooth")
@@ -7906,6 +7983,7 @@ Scope {
                         Item {
                             id: volBtn
                             x: (rightRow.slotX.volume || 0) + (rightRow.dragId === "volume" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.volume ? overflowShelf : rightRow
                             y: rightRow.dragId === "volume" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "volume" && rightRow.dragHideArmed ? 0.45 : 1
                             visible: root.barWidgetEnabled("volume")
@@ -7926,6 +8004,7 @@ Scope {
                         Item {
                             id: kbBtn
                             x: (rightRow.slotX.keyboard || 0) + (rightRow.dragId === "keyboard" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.keyboard ? overflowShelf : rightRow
                             y: rightRow.dragId === "keyboard" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "keyboard" && rightRow.dragHideArmed ? 0.45 : 1
                             visible: root.barWidgetEnabled("keyboard") && root.kbLayouts.length !== 1
@@ -7969,6 +8048,7 @@ Scope {
                         Item {
                             id: sysResBtn
                             x: (rightRow.slotX.cpuRam || 0) + (rightRow.dragId === "cpuRam" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.cpuRam ? overflowShelf : rightRow
                             y: rightRow.dragId === "cpuRam" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "cpuRam" && rightRow.dragHideArmed ? 0.45 : 1
                             visible: root.barWidgetEnabled("cpuRam")
@@ -8112,6 +8192,7 @@ Scope {
                         Item {
                             id: batBtn
                             x: (rightRow.slotX.battery || 0) + (rightRow.dragId === "battery" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.battery ? overflowShelf : rightRow
                             y: rightRow.dragId === "battery" ? rightRow.dragDy : 0
                             visible: root.hasBattery
                             width: root.hasBattery ? batRow.width + 14 : 0; height: 28
@@ -8159,6 +8240,7 @@ Scope {
                         Item {
                             id: bellBtn
                             x: (rightRow.slotX.notifications || 0) + (rightRow.dragId === "notifications" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.notifications ? overflowShelf : rightRow
                             y: rightRow.dragId === "notifications" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "notifications" && rightRow.dragHideArmed ? 0.45 : 1
                             visible: root.barWidgetEnabled("notifications")
@@ -8181,6 +8263,7 @@ Scope {
                         Item {
                             id: wifiBtn
                             x: (rightRow.slotX.wifi || 0) + (rightRow.dragId === "wifi" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.wifi ? overflowShelf : rightRow
                             y: rightRow.dragId === "wifi" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "wifi" && rightRow.dragHideArmed ? 0.45 : 1
                             visible: root.barWidgetEnabled("wifi")
@@ -8197,6 +8280,7 @@ Scope {
                         Item {
                             id: searchBtn
                             x: (rightRow.slotX.search || 0) + (rightRow.dragId === "search" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.search ? overflowShelf : rightRow
                             y: rightRow.dragId === "search" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "search" && rightRow.dragHideArmed ? 0.45 : 1
                             visible: root.showSearch
@@ -11213,7 +11297,7 @@ Scope {
                         return (t || "").replace(/__/g, "\u0001").replace(/_/g, "").replace(/\u0001/g, "_");
                     }
                     width: 260
-                    height: Math.min(trayCol.height + 20, root.popRoom - 20)
+                    height: Math.min(trayCol.height + 14, root.popRoom - 20)
                     x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 6, ui.trayX - 4))
                     y: root.barH + 3
                     opacity: shown ? 1 : 0
@@ -11224,6 +11308,7 @@ Scope {
                     Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
                     QsMenuOpener { id: trayOpener; menu: trayPop.cur }
+                    Connections { target: trayOpener.children; function onValuesChanged() { ui.trayPickFirst(); } }
 
                     LGlass {
                         anchors.fill: parent
@@ -11239,7 +11324,7 @@ Scope {
                         flatInner: 1
                         rimTint: 1
                         ringW: 0
-                        cornerR: 24
+                        cornerR: 14
                         tint: root.glassOpacity
                         thickness: 22
                         strength: root.glassLiquid * 1.25
@@ -11254,7 +11339,7 @@ Scope {
                         id: trayBorder
                         z: 2
                         anchors.fill: parent
-                        cornerR: 24
+                        cornerR: 14
                         dark: root.panelDarkMode
                         tint: root.menuBorderColor
                         amount: 1
@@ -11262,9 +11347,9 @@ Scope {
 
                     Flickable {
                         id: trayFlick
-                        x: 8; y: 10
-                        width: parent.width - 16
-                        height: parent.height - 20
+                        x: 6; y: 7                          // 14 outer radius = 8 (row highlight) + 6 inset, like the menus
+                        width: parent.width - 12
+                        height: parent.height - 14
                         contentWidth: width
                         contentHeight: trayCol.height
                         clip: true
@@ -11284,7 +11369,7 @@ Scope {
                                 height: visible ? 26 : 0
                                 Rectangle {
                                     anchors.fill: parent
-                                    radius: 11
+                                    radius: 8
                                     color: backMa.containsMouse ? root.accent : "transparent"
                                 }
                                 Text {
@@ -11314,9 +11399,10 @@ Scope {
                                 delegate: Item {
                                     id: te
                                     required property var modelData
+                                    required property int index
                                     readonly property bool isSep: modelData.isSeparator
                                     readonly property bool live: !isSep && modelData.enabled
-                                    readonly property bool hot: live && tma.containsMouse
+                                    readonly property bool hot: live && ui.trayKbIdx === index
                                     width: trayCol.width
                                     height: isSep ? 11 : 26
 
@@ -11329,7 +11415,7 @@ Scope {
                                     Rectangle {
                                         visible: te.hot
                                         anchors.fill: parent
-                                        radius: 11
+                                        radius: 8
                                         color: root.accent
                                     }
                                     // check mark / radio dot / app-provided icon
@@ -11377,6 +11463,7 @@ Scope {
                                         anchors.fill: parent
                                         enabled: te.live
                                         hoverEnabled: true
+                                        onContainsMouseChanged: if (containsMouse) ui.trayKbIdx = te.index; else if (ui.trayKbIdx === te.index) ui.trayKbIdx = -1
                                         onClicked: {
                                             if (te.modelData.hasChildren) {
                                                 ui.trayStack = ui.trayStack.concat([te.modelData]);
@@ -11390,6 +11477,76 @@ Scope {
                             }
                         }
                     }
+                }
+
+                // ═════════ menu bar overflow: the status items that did not fit, in a glass strip under the chevron ═════════
+                // Glass in the bar's tone (the items keep their bar colours); radius 14 like the menus = 6 (item hover) + 8 inset.
+                Item {
+                    id: overflowPop
+                    z: 10
+                    property real ax: 0
+                    readonly property bool shown: ui.pop === "overflow"
+                    width: rightRow.slotX._shelf * rightRow.scale / root.barPopupScale + 16      // items keep their bar size
+                    height: 28 * rightRow.scale / root.barPopupScale + 12
+                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 6, ax - 4))
+                    y: root.barH + 3
+                    opacity: shown ? 1 : 0
+                    visible: opacity > 0
+                    scale: root.barPopupScale * (shown ? 1 : 0.97)
+                    transformOrigin: Item.TopLeft
+                    Behavior on opacity { NumberAnimation { duration: 90 } }
+                    Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+
+                    LGlass {
+                        anchors.fill: parent
+                        backdrop: ui.glassSrc
+                        shaderUrl: root.glassShaderUrl
+                        liquid: root.liquidActive
+                        dark: bpal.dark
+                        bx: overflowPop.x; by: overflowPop.y
+                        capScale: root.barPopupScale
+                        magnifyMul: 0
+                        refreshOnResize: true
+                        shadowAmt: 0
+                        flatInner: 1
+                        rimTint: 1
+                        ringW: 0
+                        cornerR: 14
+                        tint: root.glassOpacity
+                        thickness: 22
+                        strength: root.glassLiquid * 1.25
+                        rim: root.glassRim
+                        grain: root.glassGrain
+                        blur: 28
+                        debug: root.glassDebug
+                        onShaderError: root.glassState = "failed"
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 14
+                        color: bpal.dark ? Qt.rgba(0, 0, 0, 0.30) : Qt.rgba(1, 1, 1, 0.40)
+                    }
+                    MenuBorder {
+                        z: 2
+                        anchors.fill: parent
+                        cornerR: 14
+                        dark: bpal.dark
+                        tint: root.menuBorderColor
+                        amount: 1
+                    }
+                }
+                // The overflowed items live here, not inside overflowPop: an item's "visible" includes its parents, and the bar
+                // sizes its slots from "visible", so a closed (invisible) popover would pull them back into the bar and loop.
+                Item {
+                    id: overflowShelf
+                    z: 11
+                    x: overflowPop.x + 8 * overflowPop.scale
+                    y: overflowPop.y + 6 * overflowPop.scale
+                    width: rightRow.slotX._shelf; height: 28
+                    scale: overflowPop.scale / root.barPopupScale * rightRow.scale
+                    transformOrigin: Item.TopLeft
+                    opacity: overflowPop.opacity
+                    enabled: overflowPop.shown
                 }
 
                 // ═════════ Wi-Fi list (shared by the top-bar popover and the Control Center page) ═════════
@@ -12628,7 +12785,9 @@ Scope {
                         dark: root.ccDark
                         // macOS style: the panel is the glass, so each control only keeps a faint shape on top of it
                         intensity: root.glassIntensity
-                        tint: root.ccStyle === "macos" ? root.glassOpacity * 0.30 : root.glassOpacity
+                        // the tiles follow the Liquid Glass slider noticeably towards Tinted (Standard unchanged: intensity 1 there);
+                        // towards Clear the old tint is the contrast floor (like ScreenGlass): white labels stay as readable as before
+                        tint: (root.ccStyle === "macos" ? 0.30 : 1) * root.glassOpacity * Math.max(1, root.glassIntensity)
                         strength: root.ccStyle === "macos" ? root.glassLiquid * 0.30 : root.glassLiquid
                         rim: root.ccStyle === "macos" ? root.glassRim * 0.10 : root.glassRim * 0.25
                         rimTint: 1
@@ -13488,6 +13647,22 @@ Scope {
                                         height: (ct.small && ct.liveH < 0) ? 63 : ct.height
                                         active: ct.slot !== null
                                         sourceComponent: cc.ccComp(ct.modelData.id)
+                                    }
+                                    // keyboard: Tab moved here (macOS focus ring, concentric with the control), Return / Space clicks it
+                                    readonly property bool kbFocus: ui.ccKbId === modelData.id
+                                    Connections {
+                                        target: ui
+                                        function onCcKbFireChanged() { if (ct.kbFocus && ctLoader.item && typeof ctLoader.item.clicked === "function") ctLoader.item.clicked(); }
+                                    }
+                                    Rectangle {
+                                        visible: ct.kbFocus
+                                        z: 80
+                                        anchors.centerIn: ctLoader
+                                        width: ctLoader.width + 7; height: ctLoader.height + 7
+                                        radius: 3.5 + (ct.small ? 31.5 : Math.min((ctLoader.item && ctLoader.item.radius !== undefined) ? ctLoader.item.radius : 34, ctLoader.width / 2, ctLoader.height / 2))
+                                        color: "transparent"
+                                        border.width: 3
+                                        border.color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.75)
                                     }
 
                                     // edit mode: the resize knob on the control's bottom-right corner (same one the desktop widgets have).
@@ -14814,7 +14989,7 @@ Scope {
                         spacing: 12
                         opacity: !ui.spFull ? 1 : 0
                         visible: opacity > 0
-                        Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }
 
                         Item {
                             id: spPill
@@ -14830,7 +15005,7 @@ Scope {
                                 width: 18; height: 18
                                 kind: "search"; color: panelPal.fg2
                             }
-                            // placeholder: blur-morphs between "Spotlight Search" and the hovered button's name
+                            // placeholder: blur-morphs between "Search or Ask" and the hovered button's name
                             MorphText {
                                 x: spInput.x + 3
                                 width: spInput.width
@@ -14839,7 +15014,7 @@ Scope {
                                 animateWidth: false
                                 duration: 460
                                 blurMax: 48
-                                text: ui.spHoverLabel !== "" ? ui.spHoverLabel : I18n.tr("Spotlight Search")
+                                text: ui.spHoverLabel !== "" ? ui.spHoverLabel : I18n.tr("Search or Ask")
                                 color: panelPal.fg2
                                 font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 17
                                 elide: Text.ElideRight
@@ -14919,7 +15094,7 @@ Scope {
                                 on: modelData.id === "files" ? (ui.spMode === "home" && /^(file|find)\s/i.test(ui.spQuery)) : ui.spMode === modelData.id
                                 HoverHandler {
                                     id: btnHover
-                                    // crossing the gap to the next button must not flash "Spotlight Search": only go back
+                                    // crossing the gap to the next button must not flash "Search or Ask": only go back
                                     // to it once the pointer has been off every button for 0.35 s
                                     onHoveredChanged: {
                                         if (hovered) { spHoverClear.stop(); ui.spHoverLabel = modelData.label; }
@@ -14971,12 +15146,17 @@ Scope {
                         readonly property int selIdx: Math.max(0, Math.min(ui.spSel, items.length - 1))
                         opacity: (!ui.spFull && items.length > 0) ? 1 : 0
                         visible: opacity > 0
-                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 160; easing.type: Easing.OutCubic } }
+                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }
                         // file search shows 5 rows at a time; more results scroll
                         readonly property int maxRows: /^(file|find)\s+/i.test(ui.spQuery) ? 5 : 99
-                        height: listTop + Math.max(showSplitPreview ? 230 : 0, Math.min(items.length > 0 ? items.length : keep, maxRows) * 46) + pad
-                        // expands / contracts downward only: the pill above never moves
-                        Behavior on height { NumberAnimation { duration: root.reduceMotion ? 0 : 220; easing.type: Easing.OutCubic } }
+                        // expands / contracts downward only: the pill above never moves. Spring 0.22 (macOS 27), Reduce Motion jumps.
+                        height: resHS.value
+                        Spring {
+                            id: resHS
+                            target: resPanel.listTop + Math.max(resPanel.showSplitPreview ? 230 : 0, Math.min(resPanel.items.length > 0 ? resPanel.items.length : resPanel.keep, resPanel.maxRows) * 46) + resPanel.pad
+                            response: 0.22; epsilon: 0.25
+                            animated: !root.reduceMotion
+                        }
                         GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 30; strengthMul: 1.0; shadowAmt: 0.14 }
                         MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: root.panelDarkMode; tint: root.menuBorderColor }
                         Item {
@@ -15098,10 +15278,7 @@ Scope {
                         id: clipPanel
                         opacity: ui.spMode === "clip" ? 1 : 0
                         visible: opacity > 0
-                        scale: ui.spMode === "clip" ? 1 : 0.96
-                        transformOrigin: Item.Top
-                        Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
-                        Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }     // tab switch = 120 ms crossfade
                         width: spot.width
                         readonly property var items: ui.spMode === "clip" ? ui.spResults : []
                         readonly property int rowH: 56
@@ -15113,8 +15290,8 @@ Scope {
                         readonly property string emptySub: root.clipState === "missing" ? "Install cliphist and wl-clipboard, then open this tab again"
                             : (!root.clipHistory ? "Turn it on in System Settings \u2192 Menu Bar"
                             : (ui.spQuery.trim() === "" && !root.clipLoading ? "Copy some text or an image and it will show up here" : ""))
-                        height: 64 + (items.length > 0 ? shown * rowH + 14 : 118)
-                        Behavior on height { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                        height: clipHS.value
+                        Spring { id: clipHS; target: 64 + (clipPanel.items.length > 0 ? clipPanel.shown * clipPanel.rowH + 14 : 118); response: 0.22; epsilon: 0.25; animated: !root.reduceMotion }
                         GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 34; strengthMul: 1.0; shadowAmt: 0.22 }
                         MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: root.panelDarkMode; tint: root.menuBorderColor }
 
@@ -15389,10 +15566,7 @@ Scope {
                         id: emojiPanel
                         opacity: ui.spMode === "emoji" ? 1 : 0
                         visible: opacity > 0
-                        scale: ui.spMode === "emoji" ? 1 : 0.96
-                        transformOrigin: Item.Top
-                        Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
-                        Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }     // tab switch = 120 ms crossfade
                         width: spot.width
                         readonly property int cell: 50
                         readonly property int gridRows: 6
@@ -15559,10 +15733,7 @@ Scope {
                         id: appsPanel
                         opacity: ui.spMode === "apps" ? 1 : 0
                         visible: opacity > 0
-                        scale: ui.spMode === "apps" ? 1 : 0.96
-                        transformOrigin: Item.Top
-                        Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
-                        Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }     // tab switch = 120 ms crossfade
                         // morph blur: the panel comes into focus as it fades in (a touch slower than the fade, so the blur is
                         // still resolving as the panel lands) and softens again as it leaves. The layer only exists while this
                         // runs, so the open panel is drawn directly: crisp text, no extra render pass. "Reduce motion" skips it.

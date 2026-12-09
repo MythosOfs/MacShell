@@ -595,7 +595,8 @@ Window {
         readonly property color cardBorder: dark ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(0, 0, 0, 0.12)
         readonly property color windowBorder: dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.22)
         // two-tone macOS window edge: a thin dark line outside, a soft highlight just inside it
-        readonly property color edgeOuter: Qt.rgba(1, 1, 1, 0.50)
+        readonly property color edgeOuter: Qt.rgba(1, 1, 1, 0.55)      // = WINLOOK active_border rgba(ffffff8c)
+        readonly property real edgeInactiveA: 0.08                       // = WINLOOK inactive_border rgba(ffffff14)
         readonly property color edgeInner: dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.65)
         readonly property color sep: dark ? Qt.rgba(1, 1, 1, 0.09) : Qt.rgba(0, 0, 0, 0.12)
         readonly property color text: dark ? "#F5F5F7" : "#1D1D1F"
@@ -624,17 +625,20 @@ Window {
         // drawn at a scaled size: the whole window content shrinks with the UI scale, the window itself shrinks to match
         width: parent.width / root.uiS; height: parent.height / root.uiS
         scale: root.uiS; transformOrigin: Item.TopLeft
-        radius: 12
+        radius: 18                  // the window look's corner radius (install.sh WINLOOK_LUA: rounding = 18)
         color: "transparent"        // the sidebar is translucent (blur of what is behind the window), the pages are opaque
         border.width: 1
-        border.color: pal.edgeOuter
+        // window look per state (same as Hyprland's border for other windows): a light edge while focused, almost none
+        // when not; the change rides a critically damped spring (on 0.20 s, off 0.24 s)
+        Spring { id: focusS; target: prefsWindow.active ? 1 : 0; response: prefsWindow.active ? 0.20 : 0.24; animated: !(root.bar && root.bar.reduceMotion) }
+        border.color: Qt.rgba(1, 1, 1, pal.edgeInactiveA + (pal.edgeOuter.a - pal.edgeInactiveA) * focusS.value)
 
         // inner highlight (on top of everything, never takes the mouse)
         Rectangle {
             anchors.fill: parent; anchors.margins: 1
             radius: frame.radius - 1
             color: "transparent"
-            border.width: 1; border.color: pal.edgeInner
+            border.width: 1; border.color: Qt.rgba(pal.edgeInner.r, pal.edgeInner.g, pal.edgeInner.b, pal.edgeInner.a * (0.4 + 0.6 * focusS.value))
             z: 900
         }
 
@@ -687,11 +691,11 @@ Window {
             }
         }
 
-        // opaque page area: from the sidebar's right edge to the window edge (rounded on the right only)
+        // opaque page area: from the sidebar column's right edge to the window edge (rounded on the right only)
         Rectangle {
-            x: sidebar.x + sidebar.width; y: 1
+            x: sidebar.edge; y: 1
             width: parent.width - x - 1; height: parent.height - 2
-            radius: 11
+            radius: frame.radius - 1
             color: pal.contentSolid
             Rectangle { anchors.left: parent.left; width: 12; height: parent.height; color: parent.color }
         }
@@ -721,28 +725,31 @@ Window {
         Rectangle {
             id: sidebar
             z: 4
-            // the sidebar is the normal flat one, attached to the window edge (set floating to true for the inset glass card)
-            readonly property bool floating: false
-            x: sidebar.floating ? 8 : 1; y: sidebar.floating ? 8 : 1
+            // macOS 27: the sidebar is a glass card floating inside its translucent column (set floating to false for the flat one
+            // attached to the window edge). Concentric corners: card radius = window radius - inset.
+            readonly property bool floating: true
+            readonly property real inset: floating ? 8 : 1
+            readonly property real edge: x + width + (floating ? inset : 0)     // where the opaque page area starts
+            x: sidebar.inset; y: sidebar.inset
             width: sidebar.floating ? 224 : 232
-            height: parent.height - (sidebar.floating ? 16 : 2)
-            radius: sidebar.floating ? 18 : 11
+            height: parent.height - 2 * sidebar.inset
+            radius: frame.radius - sidebar.inset
             // frosted: a translucent pane over Hyprland's blur of what's behind the window (no Liquid Glass shader)
             color: sidebar.floating ? (pal.dark ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(1, 1, 1, 0.35)) : "transparent"
             border.width: sidebar.floating ? 1 : 0
-            border.color: pal.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
-            // translucent fill, drawn as ONE layer so the rounded body and the square right edge don't add up to a darker band:
-            // both shapes are opaque inside the layer, and the layer carries the translucency
+            border.color: pal.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(1, 1, 1, 0.55)
+            // the column's translucent fill (behind the card), drawn as ONE layer so the rounded body and the square right edge
+            // don't add up to a darker band: both shapes are opaque inside the layer, and the layer carries the translucency
             Item {
-                visible: !sidebar.floating
-                anchors.fill: parent
+                x: 1 - sidebar.x; y: 1 - sidebar.y
+                width: sidebar.edge - 1; height: frame.height - 2
                 z: -1
                 layer.enabled: true
                 opacity: pal.sidebarGlass.a
-                Rectangle { anchors.fill: parent; radius: sidebar.radius; color: Qt.rgba(pal.sidebarGlass.r, pal.sidebarGlass.g, pal.sidebarGlass.b, 1) }
+                Rectangle { anchors.fill: parent; radius: frame.radius - 1; color: Qt.rgba(pal.sidebarGlass.r, pal.sidebarGlass.g, pal.sidebarGlass.b, 1) }
                 Rectangle { anchors.right: parent.right; width: 14; height: parent.height; color: Qt.rgba(pal.sidebarGlass.r, pal.sidebarGlass.g, pal.sidebarGlass.b, 1) }
+                Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Qt.rgba(pal.sep.r, pal.sep.g, pal.sep.b, 1) }
             }
-            Rectangle { visible: !sidebar.floating; anchors.right: parent.right; width: 1; height: parent.height; color: pal.sep }
 
             // Hidden Liquid Glass capture: the wallpaper exactly where the window sits, grabbed as ONE picture.
             // Nothing is drawn fullscreen — only the back / forward pill refracts this picture (via pillSrc).
@@ -874,13 +881,13 @@ Window {
                 x: 12; y: 50
                 width: parent.width - 24
                 height: 28
-                radius: 7
+                radius: height / 2          // macOS 27: a capsule search field at the top of the sidebar
                 color: pal.field
 
                 Rectangle {   // focus ring
                     anchors.fill: parent
                     anchors.margins: -2
-                    radius: 9
+                    radius: search.radius + 2
                     color: "transparent"
                     border.width: 3
                     border.color: Qt.rgba(pal.accent.r, pal.accent.g, pal.accent.b, 0.5)
@@ -1078,8 +1085,8 @@ Window {
             x: header.x + navPill.x - m; y: header.y + navPill.y - m
             width: navPill.width + 2 * m; height: navPill.height + 2 * m
             Rectangle { anchors.fill: parent; color: pal.contentSolid }
-            Rectangle { x: 0; y: 0; width: Math.max(0, sidebar.x + sidebar.width - pillBack.x); height: parent.height; color: pal.sidebar }
-            Rectangle { x: Math.max(0, sidebar.x + sidebar.width - pillBack.x); y: 0; width: 1; height: parent.height; color: pal.sep }
+            Rectangle { x: 0; y: 0; width: Math.max(0, sidebar.edge - pillBack.x); height: parent.height; color: pal.sidebar }
+            Rectangle { x: Math.max(0, sidebar.edge - pillBack.x); y: 0; width: 1; height: parent.height; color: pal.sep }
             ShaderEffectSource {
                 x: flick.x - pillBack.x; y: flick.y - pillBack.y
                 width: Math.max(1, parent.width - x); height: Math.max(1, parent.height - y)
@@ -1094,8 +1101,8 @@ Window {
         Item {
             id: header
             z: 6
-            x: sidebar.x + sidebar.width + 1
-            width: parent.width - sidebar.x - sidebar.width - 2
+            x: sidebar.edge + 1
+            width: parent.width - sidebar.edge - 2
             height: 52
             GlassSlab {                         // Liquid Glass pill behind the back / forward buttons
                 id: navPill
@@ -1177,9 +1184,9 @@ Window {
         // ───────── scrolling content ─────────
         Flickable {
             id: flick
-            x: sidebar.x + sidebar.width + 1
+            x: sidebar.edge + 1
             y: 1
-            width: parent.width - sidebar.x - sidebar.width - 2
+            width: parent.width - sidebar.edge - 2
             height: parent.height - 2
             contentWidth: width
             contentHeight: paneLoader.height + 36 + 52
