@@ -122,10 +122,11 @@ assert.ok(helpHits.some(h => String(h.item && h.item.label).toLowerCase().includ
 
 // ── wiring: helpSearchHits uses the cached pool property, not a rebuild per keystroke ──
 const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
-assert.ok(/readonly property var menuSearchPool: \{[^}]*dbusMenuTick[^}]*allMenuSearchPool\(\)/s.test(bar),
-    "menuSearchPool must be a cached binding that pins the dbus menu revision");
-assert.ok(bar.includes("MenuBar.flattenMenuItems(root.menuSearchPool, helpQuery, 14)"),
-    "helpSearchHits must read the cached menuSearchPool");
+assert.ok(/readonly property var helpPool: \{[^}]*pop !== "help"[^}]*dbusMenuTick[^}]*allMenuSearchPool\(\)/s.test(bar),
+    "helpPool must be gated on the open Help menu and pin the dbus menu revision");
+assert.ok(bar.includes("MenuBar.flattenMenuItems(helpPool, helpQuery, 14)"),
+    "helpSearchHits must read the cached helpPool");
+assert.ok(!bar.includes("menuSearchPool"), "the eager root-level menuSearchPool binding must be gone");
 assert.ok(bar.includes("SearchCore.buildAppIndex(appList)"), "appSearchIndex must be a binding on appList");
 assert.ok(bar.includes("SearchCore.filterClip(clipEntries, q, 150, clipRunner)"), "clipFiltered must use the cached helper");
 

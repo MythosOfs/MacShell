@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import re
 import select
 import signal
 import subprocess
@@ -70,6 +71,31 @@ class SysmonPersistentTests(unittest.TestCase):
             leftovers = subprocess.run(["ps", "-o", "pid=", "--ppid", str(proc.pid)],
                                        capture_output=True, text=True).stdout.split()
             self.assertEqual(leftovers, [], "orphan/child left after stop")
+
+    def test_qml_passes_seconds_to_stream(self):
+        """The interval the QML actually passes must be seconds, and the reader must honour it."""
+        cases = {"MacShell/SystemDialogs.qml": 2.0, "MacShell/SystemMonitorWidget.qml": 3.0}
+        for rel, want in cases.items():
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            m = re.search(r'"--stream",\s*"([^"]+)"', src)
+            self.assertIsNotNone(m, f"{rel}: no --stream argument")
+            raw = m.group(1)
+            val = float(raw)
+            self.assertEqual(val, want, f"{rel}: --stream {raw}")
+            # 2000/3000 would mean milliseconds; the reader reads seconds
+            self.assertLess(val, 60, f"{rel}: --stream {raw} looks like milliseconds, not seconds")
+            with tempfile.TemporaryDirectory() as d:
+                proc = subprocess.Popen(["python3", "-I", "-B", str(SCRIPT), "--stream", raw],
+                                        env=self._env(d), stdout=subprocess.PIPE, text=True)
+                try:
+                    first = json.loads(read_line(proc, timeout=val + 8).strip())
+                    second = json.loads(read_line(proc, timeout=val + 8).strip())
+                finally:
+                    proc.send_signal(signal.SIGTERM)
+                    proc.wait(timeout=10)
+                    proc.stdout.close()
+                self.assertEqual(set(first), set(second))
+                self.assertIn("cpu", second)
 
     def test_stream_interval_is_honoured(self):
         with tempfile.TemporaryDirectory() as d:

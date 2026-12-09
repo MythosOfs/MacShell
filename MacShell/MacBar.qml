@@ -2504,13 +2504,6 @@ Scope {
         }
         return pool;
     }
-    // The help search pool is rebuilt by this binding only when something it read changes:
-    // dbusMenus/dbusMenuTick, active app/window, appName, globalMenuEnabled and the language
-    // (I18n.tr reads Qt.uiLanguage). Reading dbusMenuTick pins the menu revision explicitly.
-    readonly property var menuSearchPool: {
-        var _menuRevision = dbusMenuTick;
-        return allMenuSearchPool();
-    }
 
     // audio
     readonly property var sink: Pipewire.defaultAudioSink
@@ -6553,8 +6546,15 @@ Scope {
                 onMenuModelChanged: menuKbIdx = -1
                 onMenuSubStackChanged: menuKbIdx = -1
                 property string helpQuery: ""
+                // Built lazily while the Help menu is open and dropped as soon as it closes: changes of
+                // active window/title, dbusMenuTick or language rebuild it only when it is actually shown.
+                readonly property var helpPool: {
+                    if (pop !== "help") return [];
+                    var _menuRevision = dbusMenuTick;
+                    return root.allMenuSearchPool();
+                }
                 readonly property var helpSearchHits: (pop === "help" && helpQuery.trim() !== "")
-                                                      ? MenuBar.flattenMenuItems(root.menuSearchPool, helpQuery, 14) : []
+                                                      ? MenuBar.flattenMenuItems(helpPool, helpQuery, 14) : []
                 property string armed: ""
                 property int calYear: 2026
                 property int calMonth: 0
