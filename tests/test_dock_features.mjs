@@ -11,7 +11,7 @@ function loadPragmaLib(relPath, exportsList) {
 const DL = loadPragmaLib("MacShell/DockLogic.js", [
     "normalizePosition", "isVerticalPosition", "expandHome", "folderBaseName",
     "normalizeFolders", "updateRecentApps", "badgeCountFor", "formatBadgeText",
-    "fanItemTransform", "buildOpenFilesArgs", "parseFolderListing"
+    "fanItemTransform", "buildOpenFilesArgs", "parseFolderListing", "computeBusyMonitors"
 ]);
 
 // Position helpers
@@ -68,6 +68,37 @@ assert.deepEqual(DL.buildOpenFilesArgs([], ["/f"]), ["xdg-open", "/f"]);
 assert.equal(DL.buildOpenFilesArgs(["code", "%F"], []), null);
 
 // Static wiring & perf guards
+// M27-B2a: smart hide counts floating windows that reach into the Dock zone (monitor-local rect, offset by the monitor's x/y)
+{
+    const mons = [
+        { id: 0, name: "DP-1", x: 1920, y: 0, activeWorkspace: { id: 1 }, specialWorkspace: { id: 0 } },
+        { id: 1, name: "HDMI-A-1", x: 0, y: 0, activeWorkspace: { id: 2 }, specialWorkspace: { id: -98 } }
+    ];
+    const rects = { "DP-1": { x: 660, y: 994, w: 600, h: 86 } };   // 1920x1080, bottom Dock 600 px wide
+    const win = (o) => Object.assign({ mapped: true, hidden: false, floating: true, monitor: 0, workspace: { id: 1 } }, o);
+    const overDock = win({ at: [1920 + 700, 600], size: [400, 420] });          // bottom edge at 1020 > 994 - pad
+    const high = win({ at: [1920 + 700, 100], size: [400, 300] });              // ends at 400, far above the Dock
+    const nearDock = win({ at: [1920 + 700, 600], size: [400, 390] });          // ends at 990: inside the 8 px pad
+    const beside = win({ at: [1920 + 0, 700], size: [300, 380] });              // bottom-left corner, left of the Dock
+    const tiled = win({ floating: false, at: [1920, 0], size: [1920, 900] });
+    const special = win({ monitor: 1, workspace: { id: -98 }, at: [0, 0], size: [1920, 1080] });
+    assert.deepEqual(DL.computeBusyMonitors(mons, [overDock], rects), { "DP-1": true }, "floating over Dock zone -> busy");
+    assert.deepEqual(DL.computeBusyMonitors(mons, [nearDock], rects), { "DP-1": true }, "floating within pad -> busy");
+    assert.deepEqual(DL.computeBusyMonitors(mons, [high], rects), {}, "floating far above -> not busy");
+    assert.deepEqual(DL.computeBusyMonitors(mons, [beside], rects), {}, "floating beside the Dock -> not busy");
+    assert.deepEqual(DL.computeBusyMonitors(mons, [win({ at: [700, 600], size: [400, 420] })], rects), {},
+        "monitor offset applies (same local rect on x=0 is a different place)");
+    assert.deepEqual(DL.computeBusyMonitors(mons, [win({ at: [2620, 600], size: [400, 420], mapped: false })], rects), {}, "unmapped -> ignored");
+    assert.deepEqual(DL.computeBusyMonitors(mons, [win({ at: [2620, 600], size: [400, 420], workspace: { id: 5 } })], rects), {},
+        "inactive workspace -> ignored");
+    assert.deepEqual(DL.computeBusyMonitors(mons, [tiled], rects), { "DP-1": true }, "tiled -> busy as before");
+    assert.deepEqual(DL.computeBusyMonitors(mons, [special], rects), {}, "no Dock rect for that monitor -> floating ignored");
+    assert.deepEqual(DL.computeBusyMonitors(mons, [overDock, tiled, special]), { "DP-1": true }, "no dockRects -> old behaviour");
+    assert.deepEqual(DL.computeBusyMonitors(mons, [overDock, special]), {}, "no dockRects -> floating ignored as before");
+    assert.deepEqual(DL.computeBusyMonitors(mons, [win({ floating: false, monitor: 1, workspace: { id: -98 } })]), { "HDMI-A-1": true },
+        "no dockRects -> open special workspace still counts");
+}
+
 const dockQml = readFileSync(new URL("../MacShell/MacDock.qml", import.meta.url), "utf8");
 assert.ok(dockQml.includes("dockPosition") && dockQml.includes("isVertical"), "Vertical Dock positioning missing");
 assert.ok(dockQml.includes("stackPopLoader") && dockQml.includes("fanItemTransform"), "Dock Folder Stacks missing");
@@ -78,6 +109,11 @@ assert.ok(dockQml.includes("live: menu.visible && root.liquidActive"), "Dock men
 // MAC-005: the Dock's PanelWindow pool (glass + captures) must only build for screens the Dock is pinned to
 assert.ok(dockQml.includes("Quickshell.screens.filter(s => root.monitor === \"\" || s.name === root.monitor)"),
     "Dock Variants must filter screens by root.monitor");
+
+// M27-B2b: the Dock follows the menu bar's reduceTransparency
+assert.ok(dockQml.includes('glassState === "ready" && !(bar && bar.gaming) && !(bar && bar.reduceTransparency)'),
+    "Dock glass must turn off with bar.reduceTransparency");
+assert.equal(dockQml.split("!(bar && bar.reduceTransparency)").length - 1, 2, "liquidActive and settingsGlass both gated");
 
 const deskQml = readFileSync(new URL("../MacShell/Desktop.qml", import.meta.url), "utf8");
 assert.ok(deskQml.includes("appDropHit") && deskQml.includes("dropFilesOnApp"), "Desktop -> Dock app drop wiring missing");

@@ -179,8 +179,17 @@ function hyprSnapshot(hypr) {
     return { monitors: mo, clients: cl };
 }
 
-// Smart hide: monitor name → true while a non-floating, mapped, visible window sits on its active (or open special) workspace.
-function computeBusyMonitors(monitors, clients) {
+// Smart hide: monitor name → true while a mapped, visible window sits on its active (or open special) workspace: a tiled one
+// always, a floating one only when dockRects (optional: monitor name → {x, y, w, h}, the Dock zone in monitor-local logical
+// pixels) is given and the window's rectangle (`at`/`size`, global layout pixels) reaches into that zone plus DOCK_ZONE_PAD.
+var DOCK_ZONE_PAD = 8;
+function floatingOverDock(cl, mon, r) {
+    if (!r || !Array.isArray(cl.at) || !Array.isArray(cl.size)) return false;
+    var zx = (Number(mon.x) || 0) + r.x - DOCK_ZONE_PAD, zy = (Number(mon.y) || 0) + r.y - DOCK_ZONE_PAD;
+    var zw = r.w + 2 * DOCK_ZONE_PAD, zh = r.h + 2 * DOCK_ZONE_PAD;
+    return cl.at[0] < zx + zw && cl.at[0] + cl.size[0] > zx && cl.at[1] < zy + zh && cl.at[1] + cl.size[1] > zy;
+}
+function computeBusyMonitors(monitors, clients, dockRects) {
     if (!Array.isArray(monitors)) monitors = [];
     if (!Array.isArray(clients)) clients = [];
     var busy = {};
@@ -189,9 +198,11 @@ function computeBusyMonitors(monitors, clients) {
         if (!mon || mon.id === undefined || !mon.name) continue;
         var ids = [mon.activeWorkspace && mon.activeWorkspace.id !== undefined ? mon.activeWorkspace.id : -999];
         if (mon.specialWorkspace && mon.specialWorkspace.id !== undefined && mon.specialWorkspace.id !== 0) ids.push(mon.specialWorkspace.id);
+        var rect = dockRects ? dockRects[mon.name] : null;
         for (var c = 0; c < clients.length; c++) {
             var cl = clients[c];
-            if (!cl || cl.floating || !cl.mapped || cl.hidden) continue;
+            if (!cl || !cl.mapped || cl.hidden) continue;
+            if (cl.floating && !floatingOverDock(cl, mon, rect)) continue;
             if (cl.monitor !== mon.id) continue;
             if (!cl.workspace || cl.workspace.id === undefined) continue;
             if (ids.indexOf(cl.workspace.id) >= 0) { busy[mon.name] = true; break; }

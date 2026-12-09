@@ -1140,7 +1140,7 @@ Scope {
     // ═════════════ LIQUID GLASS BACKEND ═════════════
     // glassState: "idle" → "ready" | "failed". "failed" (the shader did not load) falls back to Normal Blur.
     property string glassState: "idle"
-    readonly property bool liquidActive: dockStyle === "liquid" && glassState === "ready" && !(bar && bar.gaming)
+    readonly property bool liquidActive: dockStyle === "liquid" && glassState === "ready" && !(bar && bar.gaming) && !(bar && bar.reduceTransparency)
     property bool backdropLoaded: liquidActive
     property bool backdropDraining: false
     onLiquidActiveChanged: {
@@ -1150,7 +1150,7 @@ Scope {
     Timer { id: backdropUnloadT; interval: 450; onTriggered: if (!root.liquidActive) { root.backdropLoaded = false; root.backdropDraining = false; } }
     // Settings' own glass (back / forward pill, knobs of switches and sliders): available whenever the shader is built,
     // whatever the Dock style is
-    readonly property bool settingsGlass: glassState === "ready" && !(bar && bar.gaming)
+    readonly property bool settingsGlass: glassState === "ready" && !(bar && bar.gaming) && !(bar && bar.reduceTransparency)
     // < > pill glass: glass on + this window's position on its monitor is known (also gates the hidden wallpaper capture)
     readonly property bool winGlassBg: settingsGlass && !!prefsWindow && prefsWindow.glassGeoOk
     // liquidglass.frag / dockglass.frag ship precompiled next to this file (scripts/check.sh keeps each .qsb in sync with its .frag)
@@ -1211,8 +1211,11 @@ Scope {
         monProc.running = true;
     }
 
+    // floating windows count only where they reach into a shown Dock's zone (trashProbes holds each screen's Dock surface)
     function computeBusy(clients) {
-        busyMonitors = DockLogic.computeBusyMonitors(monData, clients);
+        var rects = {};
+        for (var nm in trashProbes) { var u = trashProbes[nm]; if (u) rects[nm] = u.dockZone(); }
+        busyMonitors = DockLogic.computeBusyMonitors(monData, clients, rects);
     }
 
     Process {
@@ -1464,6 +1467,15 @@ Scope {
                 // Is the screen point (sx, sy) over this Dock's Trash cell? (the Dock's surface only covers the bottom of the screen,
                 // so the point is turned into this surface's own coordinates first)
                 property string dropAppKey: ""
+                // the untucked Dock in monitor-local logical pixels, stretched to its screen edge (smart hide for floating windows);
+                // null while this screen shows no Dock
+                function dockZone() {
+                    if (!win.visible) return null;
+                    var sw = win.modelData.width, sh = win.modelData.height, w = dock.width * dock.scale, h = dock.height * dock.scale;
+                    if (root.dockPosition === "left") return { x: 0, y: win.margins.top + (sh - win.margins.top - h) / 2, w: root.margin + w, h: h };
+                    if (root.dockPosition === "right") return { x: sw - root.margin - w, y: win.margins.top + (sh - win.margins.top - h) / 2, w: root.margin + w, h: h };
+                    return { x: (sw - w) / 2, y: sh - root.margin - h, w: w, h: root.margin + h };
+                }
                 function screenToUi(sx, sy) {
                     var lx = root.dockPosition === "right" ? (sx - (win.modelData.width - win.width)) : sx;
                     var ly = root.isVertical ? sy : (sy - (win.modelData.height - win.height));
