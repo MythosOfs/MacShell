@@ -263,7 +263,7 @@ ShellRoot {
         function onCaptureFail() {
             if (CaptureGate.isStorm()) { stormEnd.restart(); if (!sharedHub.storm) sharedHub.storm = true; }
         }
-        Component.onCompleted: CaptureGate.registerFailListener(onCaptureFail)
+        Component.onCompleted: { CaptureGate.registerFailListener(onCaptureFail); wallpaperToolCheck.running = true; }
         Component.onDestruction: CaptureGate.unregisterFailListener(onCaptureFail)
         Timer { id: stormEnd; interval: 1200; onTriggered: sharedHub.storm = false }
         // Dock previews no longer pause as a whole while windows open / close (that froze every preview for ~1.5 s):
@@ -315,6 +315,45 @@ ShellRoot {
 
         Timer { id: wpKick; interval: 250; onTriggered: sharedHub.refreshWallpaper() }
         function refreshWallpaper() { if (!wpProc.running) wpProc.running = true; }
+
+        // A wallpaper set from outside the shell (another tool, a script) sends no event. With awww/swww installed a
+        // tiny query checks just the live path instead of re-running the whole wpProc parse every 30 s. Without those
+        // tools the only outside source is hyprpaper / Noctalia's settings.toml, which only the full probe reads, so
+        // fall back to it then (otherwise a hyprpaper change would go unnoticed in the non-liquid idle bar).
+        property bool wallpaperToolAvailable: false
+        function probeLiveWallpaper() {
+            if (wallpaperToolAvailable) {
+                if (!liveWallpaperProc.running) liveWallpaperProc.running = true;
+            } else if (!wpProc.running) {
+                wpProc.running = true;                              // hyprpaper/Noctalia fallback: full parse
+            }
+        }
+        Process {
+            id: wallpaperToolCheck
+            command: ["sh", "-c", "command -v awww >/dev/null 2>&1 || command -v swww >/dev/null 2>&1"]
+            onExited: code => { sharedHub.wallpaperToolAvailable = (code === 0); }
+        }
+        Process {
+            id: liveWallpaperProc
+            command: ["sh", "-c",
+                "p=$(awww query 2>/dev/null)\n"
+                + "[ -z \"$p\" ] && p=$(swww query 2>/dev/null)\n"
+                + "printf '%s' \"$p\" | { IFS= read -r l || true; l=${l#*image: }; printf '%s' \"$l\"; }\n"
+            ]
+            stdout: StdioCollector {
+                onStreamFinished: {
+                    var p = text.trim();
+                    // awww/swww present but no daemon answering (hyprpaper in use): the live path cannot tell, so
+                    // let the full probe (hyprpaper/Noctalia) re-read rather than leave the accent stale.
+                    if (p === "") { if (!wpProc.running) wpProc.running = true; return; }
+                    if (p === (sharedHub.wallpaperMap["wallpaper.live"] || "")) return;
+                    var m = {};
+                    for (var k in sharedHub.wallpaperMap) m[k] = sharedHub.wallpaperMap[k];
+                    m["wallpaper.live"] = p;                 // same change path as wpProc: the bar re-samples the accent
+                    sharedHub.wallpaperMap = m;
+                }
+            }
+        }
 
         // window + monitor geometry for the Liquid Glass backdrops
         Process {

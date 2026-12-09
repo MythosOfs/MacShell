@@ -5,8 +5,14 @@ R="${1:-/var/lib/macshell-greeter}"
 tab=$(printf '\t')
 users=$(
     for d in "$R"/users/*/; do
+        u=$(basename "$d")
+        # Only real directories owned by the user they are named for: a symlink or a
+        # foreign-owned folder must not be able to impersonate another account.
+        [ -L "${d%/}" ] && continue
+        [ -d "${d%/}" ] || continue
+        [ "$(stat -c %U -- "${d%/}" 2>/dev/null)" = "$u" ] || continue
         [ -f "${d}profile.json" ] || continue
-        jq -c --arg u "$(basename "$d")" '. + {user: $u}' "${d}profile.json" 2>/dev/null
+        jq -c --arg u "$u" '. + {user: $u}' "${d}profile.json" 2>/dev/null
     done
     getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 && $7 !~ /(nologin|false)$/ { print $1 "\t" $5 }' | while IFS="$tab" read -r u n; do
         [ -f "$R/users/$u/profile.json" ] && continue
