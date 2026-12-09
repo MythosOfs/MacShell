@@ -3,14 +3,25 @@
 # Copies what the login screen shows (your name and picture, your wallpaper, the lock-screen clock look, the language and
 # the keyboard layout) to /var/lib/macshell-greeter/users/<you>/, where the "greeter" account can read it.
 # It needs no root: the login screen installer makes that folder writable for every user. Safe to run any time.
-R=/var/lib/macshell-greeter
+R="${MACSHELL_GREETER_ROOT:-/var/lib/macshell-greeter}"
 QUIET=0; [ "${1:-}" = --quiet ] && QUIET=1
 say() { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
 [ -d "$R/users" ] || { say "The login screen is not installed ($R/users is missing): run  macshell-install --login-screen"; exit 0; }
 command -v jq >/dev/null 2>&1 || { say "jq is required"; exit 1; }
 U=$(id -un); D="$R/users/$U"; CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
 umask 022
-mkdir -p "$D" 2>/dev/null || { say "cannot write to $D"; exit 1; }
+# Never follow a symlink or write into a folder owned by someone else: both would let
+# another account redirect the greeter data (or get it written) under a foreign name.
+[ -L "$D" ] && { say "$D is a symlink; refusing to write there"; exit 1; }
+if [ -e "$D" ]; then
+    [ -d "$D" ] || { say "$D exists and is not a directory; refusing to write there"; exit 1; }
+    [ "$(stat -c %U -- "$D" 2>/dev/null)" = "$U" ] || { say "$D is not owned by $U; refusing to write there"; exit 1; }
+else
+    mkdir -p "$D" 2>/dev/null || { say "cannot write to $D"; exit 1; }
+    # re-check after creation (a race could have planted a symlink in between)
+    [ -L "$D" ] && { say "$D is a symlink; refusing to write there"; exit 1; }
+    [ "$(stat -c %U -- "$D" 2>/dev/null)" = "$U" ] || { say "$D is not owned by $U; refusing to write there"; exit 1; }
+fi
 S="$CFG/macbar/settings.json"; S2="$CFG/macdock/settings.json"
 
 # ── wallpaper: the same lookup order MacLock uses; a video wallpaper becomes its first frame ──

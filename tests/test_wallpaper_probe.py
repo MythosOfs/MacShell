@@ -17,9 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SHELL_QML = ROOT / "MacShell" / "shell.qml"
 
 
-def _extract_wp_command() -> str:
+def _extract_command(marker: str) -> str:
     src = SHELL_QML.read_text(encoding="utf-8")
-    at = src.index("id: wpProc")
+    at = src.index(marker)
     at = src.index('command: ["sh", "-c",', at)
     start = at + len('command: ["sh", "-c",')
     end = src.index("\n            ]", start)
@@ -64,7 +64,7 @@ class WallpaperProbeTest(unittest.TestCase):
             self.calls.unlink()
         env = {"HOME": str(self.home), "PATH": str(self.bin), "CALLS": str(self.calls)}
         env.update(env_extra or {})
-        r = subprocess.run(["/bin/sh", "-c", _extract_wp_command()], env=env, capture_output=True, text=True, timeout=20)
+        r = subprocess.run(["/bin/sh", "-c", _extract_command("id: wpProc")], env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(r.returncode, 0, r.stderr)
         out: dict[str, str] = {}
         for line in r.stdout.splitlines():

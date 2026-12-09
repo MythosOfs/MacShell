@@ -1,0 +1,119 @@
+"""MAC-009: greeter sync/list must not follow symlinks or foreign-owned user folders.
+
+Run with the real shell scripts against a tmp greeter root:
+- list.sh only offers directories whose owner (stat -c %U) matches the folder name and that are not symlinks.
+- macshell-greeter-sync refuses a symlinked or foreign-owned users/<you>/ folder and writes nothing there.
+"""
+from __future__ import annotations
+
+import getpass
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LIST_SH = ROOT / "MacGreeter" / "list.sh"
+SYNC = ROOT / "MacGreeter" / "macshell-greeter-sync"
+ME = getpass.getuser()
+
+
+def run_list(root_arg: Path) -> dict:
+    r = subprocess.run(["sh", str(LIST_SH), str(root_arg)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def write_profile(user_dir: Path, name: str) -> None:
+    user_dir.mkdir(parents=True, exist_ok=True)
+    (user_dir / "profile.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+
+
+class ListOwnerGuardTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.root = Path(self.td.name) / "greeter"
+        (self.root / "users").mkdir(parents=True)
+        (self.root / "state").mkdir(parents=True)
+
+    def test_own_real_dir_is_listed(self) -> None:
+        write_profile(self.root / "users" / ME, "Me Myself")
+        users = {u.get("user"): u for u in run_list(self.root)["users"]}
+        self.assertEqual(users.get(ME, {}).get("name"), "Me Myself")
+
+    def test_foreign_owned_dir_is_ignored(self) -> None:
+        # folder named for somebody else but owned by the test user: owner != name
+        write_profile(self.root / "users" / "zzforeignuser", "Foreign")
+        users = run_list(self.root)["users"]
+        self.assertNotIn("zzforeignuser", {u.get("user") for u in users})
+
+    def test_symlink_dir_is_ignored(self) -> None:
+        target = Path(self.td.name) / "elsewhere"
+        write_profile(target, "Linked")
+        (self.root / "users" / "zzlinkuser").symlink_to(target, target_is_directory=True)
+        users = run_list(self.root)["users"]
+        self.assertNotIn("zzlinkuser", {u.get("user") for u in users})
+
+
+class SyncOwnerGuardTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.base = Path(self.td.name)
+        self.groot = self.base / "greeter"
+        (self.groot / "users").mkdir(parents=True)
+        self.bin = self.base / "bin"
+        self.bin.mkdir()
+        self.home = self.base / "home"
+        self.home.mkdir()
+
+    def stub(self, name: str, body: str) -> None:
+        p = self.bin / name
+        p.write_text("#!/bin/sh\n" + body + "\n")
+        p.chmod(0o755)
+
+    def env(self, extra: dict | None = None) -> dict:
+        env = {
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "HOME": str(self.home),
+            "MACSHELL_GREETER_ROOT": str(self.groot),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+        }
+        env.update(extra or {})
+        return env
+
+    def test_sync_refuses_symlink_user_dir(self) -> None:
+        target = self.base / "target"
+        target.mkdir()
+        (self.groot / "users" / ME).symlink_to(target, target_is_directory=True)
+        r = subprocess.run(["sh", str(SYNC)], env=self.env(), capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((target / "profile.json").exists(), "sync wrote through the symlink")
+
+    def test_sync_refuses_foreign_owned_user_dir(self) -> None:
+        # id/stat stubbed: the (real) tmp folder pretends to belong to fakeuser, sync runs as fakeuser
+        self.stub("id", 'echo fakeuser')
+        self.stub("stat", 'echo someoneelse')
+        user_dir = self.groot / "users" / "fakeuser"
+        user_dir.mkdir()
+        r = subprocess.run(["sh", str(SYNC)], env=self.env(), capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((user_dir / "profile.json").exists(), "sync wrote into a foreign-owned folder")
+
+    def test_sync_writes_own_user_dir(self) -> None:
+        self.stub("id", 'echo fakeuser')
+        self.stub("stat", 'echo fakeuser')
+        # no hyprctl in this env is fine: an empty keyboard layout is skipped by the script
+        r = subprocess.run(["sh", str(SYNC)], env=self.env(), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        profile = self.groot / "users" / "fakeuser" / "profile.json"
+        self.assertTrue(profile.exists(), r.stdout + r.stderr)
+        data = json.loads(profile.read_text())
+        self.assertEqual(data.get("name"), "fakeuser")
+
+
+if __name__ == "__main__":
+    unittest.main()

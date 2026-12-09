@@ -22,37 +22,60 @@ try:
 except FileNotFoundError:
     original = ""
 
-if lock_cmd in original:
-    changed = original
-else:
-    lines = original.splitlines()
-    start = end = None
-    depth = 0
-    for i, line in enumerate(lines):
-        if start is None and re.match(r"^\s*general\s*\{\s*(?:#.*)?$", line):
-            start = i
-            depth = 1
-            continue
-        if start is not None:
-            code = line.split("#", 1)[0]
-            depth += code.count("{") - code.count("}")
-            if depth <= 0:
-                end = i
-                break
+lines = original.splitlines()
+start = end = None
+depth = 0
+for i, line in enumerate(lines):
+    if start is None and re.match(r"^\s*general\s*\{\s*(?:#.*)?$", line):
+        start = i
+        depth = 1
+        continue
+    if start is not None:
+        code = line.split("#", 1)[0]
+        depth += code.count("{") - code.count("}")
+        if depth <= 0:
+            end = i
+            break
 
-    if start is None:
-        if original and not original.endswith("\n"):
-            lines.append("")
-        lines.extend(["general {", f"    before_sleep_cmd = {lock_cmd}", "}"])
-    else:
-        if end is None:
-            lines.append("}")
-            end = len(lines) - 1
-        hook_idx = None
+if start is None:
+    if original and not original.endswith("\n"):
+        lines.append("")
+    lines.extend([
+        "general {",
+        "    # wait for the session lock (ext-session-lock) before suspending, so before_sleep_cmd can lock first",
+        "    inhibit_sleep = 3",
+        f"    before_sleep_cmd = {lock_cmd}",
+        "}",
+    ])
+else:
+    if end is None:
+        lines.append("}")
+        end = len(lines) - 1
+
+    def find_key(key):
         for i in range(start + 1, end):
-            if re.match(r"^\s*before_sleep_cmd\s*=", lines[i]):
-                hook_idx = i
-                break
+            if re.match(r"^\s*" + re.escape(key) + r"\s*=", lines[i]):
+                return i
+        return None
+
+    # inhibit_sleep = 3: hypridle waits for an ext-session-lock before suspending.
+    # Idempotent: an existing `inhibit_sleep = 3` is left untouched.
+    inh_idx = find_key("inhibit_sleep")
+    if inh_idx is None:
+        lines.insert(start + 1, "    inhibit_sleep = 3")
+        end += 1
+    else:
+        m = re.match(r"^(\s*inhibit_sleep\s*=\s*)(\S+)(.*)$", lines[inh_idx])
+        if m and m.group(2) != "3":
+            lines[inh_idx] = f"{m.group(1)}3{m.group(3)}"
+        elif not m:
+            lines[inh_idx] = "    inhibit_sleep = 3"
+
+    # before_sleep_cmd: add the lock command, or append it to the existing hook.
+    if lock_cmd in original:
+        pass
+    else:
+        hook_idx = find_key("before_sleep_cmd")
         if hook_idx is None:
             lines.insert(end, f"    before_sleep_cmd = {lock_cmd}")
         else:
@@ -65,7 +88,7 @@ else:
                 lines[hook_idx] = f"{m.group(1)}{combined}{suffix}"
             else:
                 lines[hook_idx] = f"    before_sleep_cmd = {lock_cmd}"
-    changed = "\n".join(lines).rstrip() + "\n"
+changed = "\n".join(lines).rstrip() + "\n" if (lines or original) else original
 
 if changed != original:
     if os.path.exists(path) and not os.path.exists(path + ".macshell-backup"):

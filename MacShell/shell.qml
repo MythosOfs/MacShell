@@ -263,7 +263,7 @@ ShellRoot {
         function onCaptureFail() {
             if (CaptureGate.isStorm()) { stormEnd.restart(); if (!sharedHub.storm) sharedHub.storm = true; }
         }
-        Component.onCompleted: CaptureGate.registerFailListener(onCaptureFail)
+        Component.onCompleted: { CaptureGate.registerFailListener(onCaptureFail); wallpaperToolCheck.running = true; }
         Component.onDestruction: CaptureGate.unregisterFailListener(onCaptureFail)
         Timer { id: stormEnd; interval: 1200; onTriggered: sharedHub.storm = false }
         // Dock previews no longer pause as a whole while windows open / close (that froze every preview for ~1.5 s):
@@ -315,6 +315,37 @@ ShellRoot {
 
         Timer { id: wpKick; interval: 250; onTriggered: sharedHub.refreshWallpaper() }
         function refreshWallpaper() { if (!wpProc.running) wpProc.running = true; }
+
+        // A wallpaper set from outside the shell (another tool, a script) sends no event. Instead of re-running the
+        // whole wpProc parse every 30 s (tr/sed/head/hyprctl pipes), a tiny awww/swww query checks just the live path.
+        // No idle process at all when neither tool is installed: the presence check runs once at startup.
+        property bool wallpaperToolAvailable: false
+        function probeLiveWallpaper() {
+            if (wallpaperToolAvailable && !liveWallpaperProc.running) liveWallpaperProc.running = true;
+        }
+        Process {
+            id: wallpaperToolCheck
+            command: ["sh", "-c", "command -v awww >/dev/null 2>&1 || command -v swww >/dev/null 2>&1"]
+            onExited: code => { sharedHub.wallpaperToolAvailable = (code === 0); }
+        }
+        Process {
+            id: liveWallpaperProc
+            command: ["sh", "-c",
+                "p=$(awww query 2>/dev/null)\n"
+                + "[ -z \"$p\" ] && p=$(swww query 2>/dev/null)\n"
+                + "printf '%s' \"$p\" | { IFS= read -r l || true; l=${l#*image: }; printf '%s' \"$l\"; }\n"
+            ]
+            stdout: StdioCollector {
+                onStreamFinished: {
+                    var p = text.trim();
+                    if (p === "" || p === (sharedHub.wallpaperMap["wallpaper.live"] || "")) return;
+                    var m = {};
+                    for (var k in sharedHub.wallpaperMap) m[k] = sharedHub.wallpaperMap[k];
+                    m["wallpaper.live"] = p;                 // same change path as wpProc: the bar re-samples the accent
+                    sharedHub.wallpaperMap = m;
+                }
+            }
+        }
 
         // window + monitor geometry for the Liquid Glass backdrops
         Process {
