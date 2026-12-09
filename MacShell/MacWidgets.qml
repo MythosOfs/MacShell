@@ -14,6 +14,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import Quickshell.Hyprland
 import Quickshell.Services.Mpris
 import "I18n.js" as I18n
 import "DesktopWidgets.js" as DesktopWidgets
@@ -33,6 +34,7 @@ Scope {
     property string locMode: "auto"        // "auto" (IP) | "city"
     property string cityName: ""
     property real widgetScale: 1.0         // the "Widget size" slider: scales every widget and the grid (0.6 - 1.5)
+    property string widgetDim: "auto"      // "auto": widgets fade while windows are open on their desktop | "never"
 
     readonly property string fontFamily: dock ? dock.fontFamily : "Open Runde"
     readonly property string boldFontFamily: hub && hub.boldFontFamily ? hub.boldFontFamily : "Open Runde Semibold"
@@ -370,6 +372,7 @@ Scope {
     onLocModeChanged: { scheduleSave(); refreshSoon(); }
     onCityNameChanged: { scheduleSave(); refreshSoon(); }
     onWidgetScaleChanged: { scheduleSave(); if (ready) rescaleTimer.restart(); }
+    onWidgetDimChanged: scheduleSave()
     // after the slider settles, snap every widget onto the new grid
     Timer { id: rescaleTimer; interval: 300; onTriggered: { root.normalizePositions(); root.recount(); root.scheduleSave(); } }
 
@@ -379,7 +382,7 @@ Scope {
             var m = wmodel.get(i);
             list.push({ id: m.wid, type: m.wtype, style: m.wstyle, size: m.wsize, mode: m.wmode || "auto", src: m.wsrc || "", screen: m.wscreen || "", x: m.wx, y: m.wy });
         }
-        store.setText(JSON.stringify({ tempUnit: tempUnit, locMode: locMode, cityName: cityName, widgetScale: widgetScale, widgets: list }, null, 2));
+        store.setText(JSON.stringify({ tempUnit: tempUnit, locMode: locMode, cityName: cityName, widgetScale: widgetScale, widgetDim: widgetDim, widgets: list }, null, 2));
     }
     function applySettings(o) {
         if (!o || typeof o !== "object") return;
@@ -387,6 +390,7 @@ Scope {
         if (o.locMode === "auto" || o.locMode === "city") locMode = o.locMode;
         if (typeof o.cityName === "string") cityName = o.cityName;
         if (typeof o.widgetScale === "number" && isFinite(o.widgetScale)) widgetScale = Math.max(0.6, Math.min(1.5, o.widgetScale));
+        if (o.widgetDim === "auto" || o.widgetDim === "never") widgetDim = o.widgetDim;
         if (Array.isArray(o.widgets)) {
             wmodel.clear();
             for (var i = 0; i < o.widgets.length; i++) {
@@ -758,10 +762,50 @@ Scope {
         stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[macwidgets-glass] qsb:", text.trim()) }
         onExited: (code, status) => root.glassState = (code === 0 ? "ready" : "failed")
     }
-    Binding { target: root.hub; property: "widgetsWantWallpaper"; value: root.anyLiquid }
+    Binding { target: root.hub; property: "widgetsWantWallpaper"; value: root.anyLiquid && !root.reduceTransparency }
+
+    // Reduce transparency (bar setting): Liquid Glass widgets draw their plain fallback (Clock / Player have no "normal" style)
+    readonly property bool reduceTransparency: !!(hub && hub.bar && hub.bar.reduceTransparency)
+    function effectiveStyle(type, style, reduce) {
+        if (style !== "liquid" || !reduce) return style;
+        return (type === "clock" || type === "player") ? "dark" : "normal";
+    }
+
+    // ───────────── auto-dim (macOS "Dim widgets: automatically") ─────────────
+    // `windows` = the Hyprland toplevels on a monitor's active workspace (or their IPC objects). Any mapped, unhidden one
+    // dims that monitor's widgets; edit mode, hover and widgetDim "never" lift it. Event-driven: Quickshell updates the
+    // workspace's toplevel list from Hyprland's events, no polling.
+    readonly property real dimOpacity: 0.45
+    readonly property bool reduceMotion: !!(hub && hub.bar && hub.bar.reduceMotion)
+    function shouldDim(windows, mode, editing, hovered) {
+        if (mode !== "auto" || editing || hovered) return false;
+        for (var i = 0; i < (windows || []).length; i++) {
+            var w = windows[i], o = (w && w.lastIpcObject) ? w.lastIpcObject : w;
+            if (o && o.mapped !== false && o.hidden !== true) return true;
+        }
+        return false;
+    }
+    function windowsOn(screen) {
+        var m = screen ? Hyprland.monitorFor(screen) : null;
+        var ws = m ? m.activeWorkspace : null;
+        return (ws && ws.toplevels) ? ws.toplevels.values : [];
+    }
+    // every monitor that shows widgets is dimmed: the widget glass drops its live video (still wallpaper, no decoder)
+    readonly property bool widgetsDimmed: {
+        var revision = rev;
+        if (widgetDim !== "auto" || editing || wmodel.count === 0) return false;
+        var scs = Quickshell.screens;
+        for (var i = 0; i < scs.length; i++) {
+            var shows = false;
+            for (var j = 0; j < wmodel.count && !shows; j++)
+                shows = DesktopWidgets.widgetMatchesScreen(wmodel.get(j).wscreen, scs[i].name, primaryScreenName);
+            if (shows && !shouldDim(windowsOn(scs[i]), widgetDim, false, false)) return false;
+        }
+        return true;
+    }
 
     // animated wallpaper the widget glass plays behind itself: only while the Dock's "Real-time glass" AND "Animated wallpaper in glass" are on
-    readonly property string liveWallVideo: (dock && dock.glassLive && hub && hub.bar) ? hub.bar.glassVideo : ""
+    readonly property string liveWallVideo: (dock && dock.glassLive && hub && hub.bar && !widgetsDimmed) ? hub.bar.glassVideo : ""
     // the widgets sit on the first screen's desktop: their video pauses while windows cover it (or in Game Mode)
     readonly property bool liveWallPaused: {
         if (!hub || !hub.bar) return false;
@@ -794,6 +838,9 @@ Scope {
             anchors { left: true; right: true; top: true; bottom: true }
             color: "transparent"
             exclusionMode: ExclusionMode.Ignore
+
+            // this monitor's open windows (see shouldDim)
+            readonly property var deskWindows: root.windowsOn(modelData)
 
             WlrLayershell.namespace: "macwidgets"
             WlrLayershell.layer: WlrLayer.Bottom
@@ -897,11 +944,21 @@ Scope {
                         Behavior on height { enabled: ww.liveH < 0 && ww.settling; NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
                         Timer { id: settleT; interval: 200; onTriggered: ww.settling = false }
 
+                        // auto-dim: fade while windows are open on this desktop; hovering the widget lifts it
+                        HoverHandler { id: dimHover }
+                        Spring {
+                            id: dimS
+                            target: root.shouldDim(win.deskWindows, root.widgetDim, root.editing, dimHover.hovered) ? root.dimOpacity : 1
+                            response: 0.45
+                            animated: !root.reduceMotion
+                        }
+                        opacity: dimS.value
+
                         WidgetVisual {
                             id: visual
                             anchors.fill: parent
                             host: root
-                            wtype: ww.wtype; wstyle: ww.wstyle; wsize: ww.wsize; wmode: ww.wmode; wsrc: ww.wsrc
+                            wtype: ww.wtype; wstyle: root.effectiveStyle(ww.wtype, ww.wstyle, root.reduceTransparency); wsize: ww.wsize; wmode: ww.wmode; wsrc: ww.wsrc
                             sx: ww.x; sy: ww.y
                             sname: win.modelData.name; sw: win.modelData.width; sh: win.modelData.height
                         }
