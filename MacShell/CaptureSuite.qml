@@ -298,6 +298,7 @@ Scope {
         id: markupLoader
         active: root.markupOpen && root.markupPath !== ""
         sourceComponent: PanelWindow {
+            id: mkWin
             screen: root.focusedScreen()
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
@@ -418,9 +419,20 @@ Scope {
 
                         Image {
                             id: mkImg
-                            anchors.fill: parent
-                            source: "file://" + root.markupPath.split("/").map(function (p) { return encodeURIComponent(p); }).join("/")
-                            fillMode: Image.PreserveAspectFit; smooth: true
+                            // Decoded at the stage's device-pixel size, the size Save & Copy grabs. Default fillMode on
+                            // purpose: PreserveAspectFit plus sourceSize would upscale small or thin captures at decode; this
+                            // only scales down and the fit comes from the size below (same rect as PreserveAspectFit).
+                            // The source waits for a real stage (a 0x0 sourceSize, first layout pass, decodes in full) plus one
+                            // event-loop turn: on the same change either binding may apply first, and a source applied before
+                            // sourceSize decodes a second time.
+                            readonly property real fit: implicitWidth > 0 && implicitHeight > 0 ? Math.min(mkStage.width / implicitWidth, mkStage.height / implicitHeight) : 0
+                            anchors.centerIn: parent
+                            width: implicitWidth * fit; height: implicitHeight * fit
+                            sourceSize: Qt.size(Math.max(0, Math.ceil(mkStage.width * mkWin.devicePixelRatio)), Math.max(0, Math.ceil(mkStage.height * mkWin.devicePixelRatio)))
+                            property bool staged: false
+                            Timer { interval: 0; running: mkStage.width > 0 && mkStage.height > 0; onTriggered: mkImg.staged = true }
+                            source: mkImg.staged ? "file://" + root.markupPath.split("/").map(function (p) { return encodeURIComponent(p); }).join("/") : ""
+                            smooth: true
                         }
 
                         Canvas {
