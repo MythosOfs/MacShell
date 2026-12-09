@@ -353,6 +353,56 @@ ShellRoot {{
             "added-in-b.txt did not appear after dir change:\n" + "\n".join(lines),
         )
 
+    def test_desktop_init_follows_desktop_icons(self) -> None:
+        """Item 297 R4-6: with desktopIcons off neither xdg-user-dir nor the folder SVGs run; turning it on initializes."""
+        td = pathlib.Path(tempfile.mkdtemp(prefix="macshell-deskgate-"))
+        self.addCleanup(shutil.rmtree, td, True)
+        home = td / "home"
+        cfg = home / ".config"
+        xdg_desk = home / "Schreibtisch"
+        cfg.mkdir(parents=True)
+        xdg_desk.mkdir(parents=True)
+        (cfg / "user-dirs.dirs").write_text('XDG_DESKTOP_DIR="$HOME/Schreibtisch"\n', encoding="utf-8")
+
+        qml = f"""
+import QtQuick
+import Quickshell
+import "{MACSHELL_DIR.as_uri()}" as MS
+
+ShellRoot {{
+    QtObject {{ id: fakeDock; property bool desktopIcons: false }}
+    QtObject {{ id: fakeHub; property var dock: fakeDock }}
+    MS.Desktop {{
+        id: desk
+        hub: fakeHub
+        onXdgDesktopChanged: console.log("XDG:" + xdgDesktop)
+        onFolderIconsReadyChanged: console.log("FOLDER:" + folderIconsReady)
+    }}
+    Timer {{ interval: 1200; running: true; onTriggered: {{ console.log("TOGGLE"); fakeDock.desktopIcons = true }} }}
+    Timer {{ interval: 800; running: true; onTriggered: console.log("EARLY:xdg=[" + desk.xdgDesktop + "] folder=" + desk.folderIconsReady) }}
+}}
+"""
+        qs = self._run_harness(qml, home, cfg)
+        lines: list[str] = []
+        svg_dir = home / ".cache" / "macshell" / "desktop-folders"
+
+        saw_early = _read_lines_until(qs, lambda ln: "EARLY:" in ln, timeout=8.0, collected=lines)
+        self.assertTrue(saw_early, "no EARLY line:\n" + "\n".join(lines))
+        early = next(ln for ln in lines if "EARLY:" in ln)
+        self.assertIn("xdg=[]", early, f"xdg-user-dir ran while desktopIcons was false: {early}")
+        self.assertIn("folder=false", early, f"folder SVGs ran while desktopIcons was false: {early}")
+        self.assertFalse(svg_dir.exists() and any(svg_dir.iterdir()), "folder SVGs exist before desktopIcons was enabled")
+
+        saw_toggle = _read_lines_until(qs, lambda ln: "TOGGLE" in ln, timeout=8.0, collected=lines)
+        self.assertTrue(saw_toggle, "no TOGGLE line:\n" + "\n".join(lines))
+        saw_folder = _read_lines_until(qs, lambda ln: "FOLDER:true" in ln, timeout=8.0, collected=lines)
+        self.assertTrue(saw_folder, "folder SVGs did not run after desktopIcons was enabled:\n" + "\n".join(lines))
+        saw_xdg = _read_lines_until(qs, lambda ln: "XDG:" + str(xdg_desk) in ln, timeout=8.0, collected=lines)
+        self.assertTrue(saw_xdg, "xdg-user-dir did not run after desktopIcons was enabled:\n" + "\n".join(lines))
+
+        svgs = sorted(p.name for p in svg_dir.iterdir()) if svg_dir.is_dir() else []
+        self.assertEqual(len(svgs), 8, f"expected the 8 folder SVGs, got {svgs}")
+
 
 if __name__ == "__main__":
     unittest.main()

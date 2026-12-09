@@ -84,7 +84,8 @@ Scope {
     }
 
     Process {
-        running: true
+        // Only resolve the Desktop folder when the desktop icons are actually shown; the watchers below are gated the same way.
+        running: root.enabled
         command: ["sh", "-c", "d=''; if command -v xdg-user-dir >/dev/null 2>&1; then d=$(xdg-user-dir DESKTOP 2>/dev/null); fi; printf '%s' \"${d:-$HOME/Desktop}\""]
         stdout: StdioCollector {
             onStreamFinished: {
@@ -270,7 +271,8 @@ Scope {
         return cmd;
     }
     Process {
-        running: true
+        // The eight folder SVGs are only written when the desktop icons are shown (and again if they are turned on later).
+        running: root.enabled
         command: root.folderGenCommand()
         onExited: root.folderIconsReady = true
     }
