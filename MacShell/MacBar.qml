@@ -84,6 +84,7 @@ import "EmojiData.js" as EmojiData
 import "I18n.js" as I18n
 import "Fonts.js" as Fonts
 import "MenuBar.js" as MenuBar
+import "SearchCore.js" as SearchCore
 import "FocusModes.js" as FocusModes
 import "Spotlight.js" as Spotlight
 import "DesktopWidgets.js" as DesktopWidgets
@@ -4240,6 +4241,9 @@ Scope {
         }
         var w = clipWhen(ts);
         en.sub = en.label + (w !== "" ? " \u2022 " + w : "");
+        var low = SearchCore.clipLower(txt, en.label);
+        en._text = low._text;
+        en._label = low._label;
         return en;
     }
     function clipParse(out) {
@@ -4259,18 +4263,7 @@ Scope {
     }
     function clipRunner(en) { return function () { root.clipPick(en, undefined); }; }
     function clipFiltered(q) {
-        q = (q || "").trim().toLowerCase();
-        var src = clipEntries, out = [];
-        for (var i = 0; i < src.length && out.length < 150; i++) {
-            var en = src[i];
-            if (q !== "" && en.text.toLowerCase().indexOf(q) < 0 && en.label.toLowerCase().indexOf(q) < 0) continue;
-            var it = {};
-            for (var k in en) it[k] = en[k];
-            it.confirm = false;
-            it.run = clipRunner(en);
-            out.push(it);
-        }
-        return out;
+        return SearchCore.filterClip(clipEntries, q, 150, clipRunner);
     }
     function clipPick(en, paste) {
         var id = parseInt(en.id);
@@ -4455,26 +4448,10 @@ Scope {
         for (i = 0; i < catOrder.length; i++) if (map[catOrder[i]]) secs.push({ name: catOrder[i], apps: map[catOrder[i]] });
         return secs;
     }
+    // Lowercased names / generic names / comments / keywords, rebuilt whenever appList changes.
+    readonly property var appSearchIndex: SearchCore.buildAppIndex(appList)
     function searchApps(q) {
-        q = (q || "").trim().toLowerCase();
-        if (q === "") return [];
-        var list = appList, hits = [];
-        for (var i = 0; i < list.length; i++) {
-            var e = list[i], n = e.name.toLowerCase(), sc = 0;
-            if (n === q) sc = 100;
-            else if (n.indexOf(q) === 0) sc = 80;
-            else if (n.indexOf(" " + q) >= 0) sc = 60;
-            else if (n.indexOf(q) >= 0) sc = 40;
-            else if ((e.genericName || "").toLowerCase().indexOf(q) >= 0) sc = 25;
-            else if ((e.comment || "").toLowerCase().indexOf(q) >= 0) sc = 10;
-            else {
-                var kw = e.keywords || [];
-                for (var k = 0; k < kw.length; k++) if (String(kw[k]).toLowerCase().indexOf(q) >= 0) { sc = 15; break; }
-            }
-            if (sc > 0) hits.push({ e: e, s: sc + Math.min(appUsage[e.id] || 0, 20) });
-        }
-        hits.sort(function (a, b) { return b.s - a.s; });
-        return hits.map(function (h) { return h.e; });
+        return SearchCore.searchApps(appSearchIndex, q, appUsage);
     }
     function appSearchSection(q) {
         var r = searchApps(q);
@@ -6569,8 +6546,15 @@ Scope {
                 onMenuModelChanged: menuKbIdx = -1
                 onMenuSubStackChanged: menuKbIdx = -1
                 property string helpQuery: ""
+                // Built lazily while the Help menu is open and dropped as soon as it closes: changes of
+                // active window/title, dbusMenuTick or language rebuild it only when it is actually shown.
+                readonly property var helpPool: {
+                    if (pop !== "help") return [];
+                    var _menuRevision = dbusMenuTick;
+                    return root.allMenuSearchPool();
+                }
                 readonly property var helpSearchHits: (pop === "help" && helpQuery.trim() !== "")
-                                                      ? MenuBar.flattenMenuItems(root.allMenuSearchPool(), helpQuery, 14) : []
+                                                      ? MenuBar.flattenMenuItems(helpPool, helpQuery, 14) : []
                 property string armed: ""
                 property int calYear: 2026
                 property int calMonth: 0

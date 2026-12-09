@@ -43,20 +43,24 @@ Scope {
     property int liveDiskPct: 0
     property string liveNetSpeed: "\u2014"
     readonly property string sysmonScript: decodeURIComponent(String(Qt.resolvedUrl("sysmon_reader.py")).replace(/^file:\/\//, ""))
-    function openActivity() { activityOpen = true; refreshProcs(); refreshSummary(); }
+    function openActivity() { activityOpen = true; refreshProcs(); }
     onActivityOpenChanged: if (!activityOpen) actKeep.restart()
     Timer { id: actKeep; interval: 400 }
     function closeActivity() { activityOpen = false; }
     function toggleActivity() { if (activityOpen) closeActivity(); else openActivity(); }
 
-    function refreshSummary() { if (!sumPoll.running) sumPoll.running = true; }
+    // One long-lived sampler while the Activity Monitor is open: --stream prints a snapshot line
+    // every 2 s, so no new python3 process is spawned per update.
     Process {
         id: sumPoll
-        command: ["python3", "-B", root.sysmonScript]
-        stdout: StdioCollector {
-            onStreamFinished: {
+        command: ["python3", "-I", "-B", root.sysmonScript, "--stream", "2"]
+        running: root.activityOpen
+        stdout: SplitParser {
+            onRead: data => {
+                var s = String(data || "").trim();
+                if (!s) return;
                 try {
-                    var o = JSON.parse(text.trim());
+                    var o = JSON.parse(s);
                     if (o.cpu !== undefined) root.liveCpuPct = Math.round(o.cpu);
                     if (o.ram !== undefined) root.liveRamPct = Math.round(o.ram);
                     else if (o.ram_pct !== undefined) root.liveRamPct = Math.round(o.ram_pct);
@@ -99,7 +103,7 @@ Scope {
     Timer {
         interval: 2000; repeat: true
         running: root.activityOpen
-        onTriggered: { root.refreshProcs(); root.refreshSummary(); }
+        onTriggered: root.refreshProcs()
     }
     onActTabChanged: if (activityOpen) refreshProcs()
 

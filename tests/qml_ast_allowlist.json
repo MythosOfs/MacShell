@@ -1626,20 +1626,6 @@
   {
     "file": "MacShell/MacBar.qml",
     "object_type": "Scope",
-    "enclosing_scope": "fn:clipFiltered(q)",
-    "scope_sha256": "56922872027a2e6f2e228627a526c903784f825fe2946e75985e0796ab41c951",
-    "target_type": "Item",
-    "kind": "COMP_ASSIGN",
-    "property": "it[k]",
-    "expr_sha256": "2a1b059fdb77a5a4c6f54e197cdb43b3b655e95d15714cb5d8432cd0946999ea",
-    "rhs_deps_sha256": "eaa42b35a9ff2d59d1a6929d0c6337c1d7fd41d49839820bbf03fc4e6edd3b40",
-    "expected_count": 1,
-    "expr_preview": "en[k]",
-    "reason": "non-plain-map computed write it[k] (Item) in Scope (fn:clipFiltered(q))"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "Scope",
     "enclosing_scope": "fn:discordAction(subcmd,arg)",
     "scope_sha256": "0416fef609a63cac8ee67c2655babd542cfd43df934e8b3afb34f043f223b9c0",
     "target_type": "Object",
