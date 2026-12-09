@@ -17,7 +17,8 @@ Item {
     id: glassCap
 
     // The tiling-safe behaviour below (pause while a window is re-tiled, crossfade, no-wallpaper surface, kept last frame) is ON by default
-    // and costs next to nothing: the kept-frame copy runs twice a second and only while glass is on screen (`glassOn`).
+    // and costs next to nothing: the kept-frame copy only runs while glass is on screen (`glassOn`), twice a second for a stream and only after
+    // a new frame for a single-shot capture (see keepT).
     // MACSHELL_GLASSFX=0 (environment) switches all of it off (the plain capture); MACSHELL_KEEP=0 only the last-frame layer.
     property bool glassOn: true        // the owner sets it false while no glass is drawn (nothing to keep warm then)
     readonly property bool fx: Quickshell.env("MACSHELL_GLASSFX") !== "0"
@@ -131,14 +132,29 @@ Item {
         }
         function onImplicitWidthChanged() { if (glassCap.hasContent) glassCap.updKeep(); }
         function onImplicitHeightChanged() { if (glassCap.hasContent) glassCap.updKeep(); }
+        // `live` dropping is the end of a frame request: a single shot (snap(), also the one after a resize) or a stream that stopped.
+        // That frame lands a moment later, so the kept copy is due once more (see keepT).
+        function onLiveChanged() { if (!cap.live) { glassCap.askedAt = Date.now(); glassCap.keepDue = true; } }
     }
     Component.onCompleted: if (fx) fadeIn = 0.02
 
+    // The kept copy follows the capture at most 0.5 s behind. A stream (`wantLive`) changes on any frame, so its copy is refreshed twice a second.
+    // A single-shot capture only changes when a frame was asked for: its copy is refreshed on the first tick after the request, when that
+    // frame has landed, and then rests (each refresh redraws the whole glass chain, for nothing while the picture stands still). Each time the
+    // copy may refresh again (glass back on, picture back, fade / resize over, visible again) it is refreshed at once.
+    readonly property bool keepOk: keep.on && glassCap.glassOn && glassCap.hasContent && !glassCap.fading && !glassCap.settling && cap.want !== null && glassCap.visible
+    property bool keepDue: false        // single shot: a frame was asked for that the copy has not taken yet
+    property real askedAt: 0
+    onKeepOkChanged: if (keepOk && !wantLive) keep.scheduleUpdate()
     Timer {
         id: keepT
-        interval: 500; repeat: true; triggeredOnStart: true
-        running: keep.on && glassCap.glassOn && glassCap.hasContent && !glassCap.fading && !glassCap.settling && cap.want !== null && glassCap.visible
-        onTriggered: keep.scheduleUpdate()
+        interval: 500; repeat: true; triggeredOnStart: glassCap.wantLive
+        running: glassCap.keepOk && (glassCap.wantLive || glassCap.keepDue)
+        onTriggered: {
+            keep.scheduleUpdate();
+            // a frame asked for less than a tick ago may still be on its way: one more tick
+            if (!glassCap.wantLive && Date.now() - glassCap.askedAt >= interval) glassCap.keepDue = false;
+        }
     }
 
     SafeCapture {
@@ -168,8 +184,9 @@ Item {
         hideSource: false
         visible: on && glassCap.keepValid && glassCap.glassOn
         // NOT live: copying every window's capture into a second texture on every frame doubled the GPU work of the glass (the lag when a
-        // menu / Control Center opens over several windows). The copy is refreshed twice a second, and right before the window is resized
-        // or a fade ends (when it matters), so after a loss the kept frame is at most half a second old.
+        // menu / Control Center opens over several windows). The copy is refreshed by keepT (a stream twice a second, a single shot after its
+        // new frame), and right before the window is resized or a fade ends (when it matters), so after a loss the kept frame is at most half a
+        // second old.
         live: false
         opacity: (glassCap.hasContent && !glassCap.fading) ? 0.001 : 1
         recursive: false
