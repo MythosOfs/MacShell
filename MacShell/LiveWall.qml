@@ -13,6 +13,7 @@ Item {
     property bool live: false        // real-time glass switched on
     property bool paused: false      // e.g. the desktop is completely covered by windows
     readonly property bool active: live && video !== ""
+    property int users: 0            // MacWidgets' shared wall: number of WallCrops showing it
 
     Loader {
         anchors.fill: parent

@@ -16,6 +16,7 @@ Item {
     property string sname: ""            // screen name
     property real sw: 1920
     property real sh: 1080
+    property Item sharedWall: null       // the desktop window's shared animated-wallpaper LiveWall (glass widgets crop it)
         Component {
             id: weatherVisual
             WeatherWidget {
@@ -39,7 +40,7 @@ Item {
                 shaderUrl: "file://" + host.glassShaderOut
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
-                wallPaused: host.liveWallPaused
+                sharedWall: v.sharedWall
                 screenW: v.sw
                 screenH: v.sh
                 glassOpacity: host.glassOpacity
@@ -67,7 +68,7 @@ Item {
                 shaderUrl: "file://" + host.glassShaderOut
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
-                wallPaused: host.liveWallPaused
+                sharedWall: v.sharedWall
                 screenW: v.sw
                 screenH: v.sh
                 glassOpacity: host.glassOpacity
@@ -94,6 +95,7 @@ Item {
                 shaderUrl: "file://" + host.glassShaderOut
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
+                sharedWall: v.sharedWall
                 wallPaused: host.liveWallPaused
                 desktopCovered: host.hub && host.hub.bar ? host.hub.bar.screenCovered[v.sname] === true : false
                 screenW: v.sw
@@ -142,7 +144,7 @@ Item {
                 shaderUrl: "file://" + host.glassShaderOut
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
-                wallPaused: host.liveWallPaused
+                sharedWall: v.sharedWall
                 screenW: v.sw
                 screenH: v.sh
                 glassOpacity: host.glassOpacity
@@ -232,7 +234,7 @@ Item {
                 shaderUrl: "file://" + host.glassShaderOut
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
-                wallPaused: host.liveWallPaused
+                sharedWall: v.sharedWall
                 screenW: v.sw
                 screenH: v.sh
                 glassOpacity: host.glassOpacity

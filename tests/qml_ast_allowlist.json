@@ -661,14 +661,14 @@
     "file": "MacShell/Desktop.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
-    "scope_sha256": "94e2bbb1d62a9cf249fd9d0dd465627b19ee5447db9dfd58207e5f6005f8f385",
+    "scope_sha256": "a5b2bfc473372e10dce9478cd79c95fa947db36d10386d9022f1ae7e879225e7",
     "target_type": "Image",
     "kind": "BIND",
     "property": "source",
-    "expr_sha256": "e4a5390c96bf01527503c60bef49710bf434b7778b3cea23f1b4c6c4ce7692cc",
+    "expr_sha256": "5d84f8af07db777d59c54876e6b879aa955add513040b70e0701fb6c83900d70",
     "rhs_deps_sha256": "none",
     "expected_count": 1,
-    "expr_preview": "previewSheet.item && previewSheet.item.kind === \"Image\" ? root.fileUrl(previewSheet.item.path) : \"\"",
+    "expr_preview": "previewSheet.item && previewSheet.item.kind === \"Image\" && root.info.ready && !root.info.dims ? root.fileUrl(previewSheet.item.path) : \"\"",
     "reason": "UI/data Image.source binding in Desktop.qml (bind:source)"
   },
   {

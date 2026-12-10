@@ -69,6 +69,9 @@ vec3 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
     float rot = ign(gl_FragCoord.xy) * 6.2831853;
     vec3  acc = vec3(0.0);
     float wsum = 0.0;
+    // no refraction here (the flat inside of the slab: slope 0 -> disp exactly 0): all three channels sample the same spot,
+    // so one fetch per tap gives the same pixels as three
+    bool  mono = disp == vec2(0.0);
     for (int i = 0; i < TAPS; ++i) {
         float fi = float(i) + 0.5;
         float r  = sqrt(fi / float(TAPS));
@@ -76,9 +79,13 @@ vec3 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
         float w  = exp(-2.2 * r * r);
         vec2  o  = vec2(cos(a), sin(a)) * r * R;
         vec3  c;
-        c.r = backdropLod(pItem + o + disp * (1.0 + disperse), lod).r;
-        c.g = backdropLod(pItem + o + disp,                    lod).g;
-        c.b = backdropLod(pItem + o + disp * (1.0 - disperse), lod).b;
+        if (mono) {
+            c = backdropLod(pItem + o + disp, lod);
+        } else {
+            c.r = backdropLod(pItem + o + disp * (1.0 + disperse), lod).r;
+            c.g = backdropLod(pItem + o + disp,                    lod).g;
+            c.b = backdropLod(pItem + o + disp * (1.0 - disperse), lod).b;
+        }
         acc  += c * w;
         wsum += w;
     }

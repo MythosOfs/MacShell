@@ -355,13 +355,17 @@ Scope {
 
     // ── info for Quick Preview ──
     property var info: ({})
+    // Image size from the file header (no full decode); empty for formats it does not know, then the preview falls back to Qt.
+    readonly property string dimsScript: decodeURIComponent(String(Qt.resolvedUrl("assets/image-dims.py")).replace(/^file:\/\//, ""))
     function loadInfo(it) {
         info = ({});
         statProc.running = false;
         statProc.command = ["sh", "-c",
             "stat -L --printf '%s\\t%W\\t%Y\\t%A\\t%U\\n' -- \"$1\" 2>/dev/null || stat --printf '%s\\t%W\\t%Y\\t%A\\t%U\\n' -- \"$1\"; "
             + "if [ -d \"$1\" ]; then ls -A -- \"$1\" 2>/dev/null | wc -l; else { file -b --mime-type -- \"$1\" 2>/dev/null || echo; }; fi; "
-            + "if [ -L \"$1\" ]; then readlink -f -- \"$1\"; fi; true", "sh", it.path];
+            + "if [ -L \"$1\" ]; then readlink -f -- \"$1\"; else echo; fi; "
+            + "if [ \"$2\" = 1 ]; then python3 -I \"$3\" \"$1\" 2>/dev/null; fi; true",
+            "sh", it.path, it.kind === "Image" ? "1" : "0", dimsScript];
         statProc.running = true;
     }
     Process {
@@ -370,7 +374,7 @@ Scope {
             onStreamFinished: {
                 var l = text.split("\n"), a = (l[0] || "").split("\t");
                 root.info = { size: Number(a[0]), birth: Number(a[1]), mod: Number(a[2]), perms: a[3] || "", owner: a[4] || "",
-                              extra: (l[1] || "").trim(), link: (l[2] || "").trim(), ready: true };
+                              extra: (l[1] || "").trim(), link: (l[2] || "").trim(), dims: (l[3] || "").trim(), ready: true };
             }
         }
     }
@@ -1346,13 +1350,16 @@ Scope {
                         r.push([I18n.tr("Size"), it.isDir ? (f.ready ? n + " " + (n === 1 ? I18n.tr("item") : I18n.tr("items")) : "—") : root.humanSize(f.size)]);
                         r.push([I18n.tr("Created"), root.fmtDate(f.birth)]);
                         r.push([I18n.tr("Modified"), root.fmtDate(f.mod)]);
-                        if (it.kind === "Image" && probe.status === Image.Ready) r.push([I18n.tr("Dimensions"), probe.implicitWidth + " × " + probe.implicitHeight]);
+                        if (it.kind === "Image" && f.dims) r.push([I18n.tr("Dimensions"), f.dims.replace("x", " × ")]);
+                        else if (it.kind === "Image" && probe.status === Image.Ready) r.push([I18n.tr("Dimensions"), probe.implicitWidth + " × " + probe.implicitHeight]);
                         r.push([I18n.tr("Where"), root.dir]);
                         if (f.link) r.push([I18n.tr("Links to"), f.link]);
                         if (f.perms) r.push([I18n.tr("Permissions"), f.perms + (f.owner ? "  •  " + f.owner : "")]);
                         return r;
                     }
-                    Image { id: probe; visible: false; asynchronous: true; source: previewSheet.item && previewSheet.item.kind === "Image" ? root.fileUrl(previewSheet.item.path) : "" }
+                    // fallback only: decodes the whole image, so it loads just when the header read (root.info.dims) found nothing
+                    Image { id: probe; visible: false; asynchronous: true
+                            source: previewSheet.item && previewSheet.item.kind === "Image" && root.info.ready && !root.info.dims ? root.fileUrl(previewSheet.item.path) : "" }
                     Item {
                         anchors.fill: parent
                         Image {

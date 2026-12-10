@@ -7147,6 +7147,17 @@ Scope {
                             paused: root.gaming || root.screenCovered[win.modelData.name] === true
                         }
 
+                        // the mirrored widgets' animated wallpaper: one per screen, shown through their WallCrops (as in MacWidgets)
+                        LiveWall {
+                            id: proxyWall
+                            visible: users > 0
+                            width: win.modelData.width
+                            height: win.modelData.height
+                            video: root.hub && root.hub.widgets ? root.hub.widgets.liveWallVideo : ""
+                            live: video !== "" && users > 0
+                            paused: root.hub && root.hub.widgets ? root.hub.widgets.liveWallPaused : false
+                        }
+
                         // the desktop widgets (they sit on the desktop layer, below every window), drawn from the same
                         // content as the real ones, so the glass shows them under the live windows
                         Repeater {
@@ -7169,6 +7180,7 @@ Scope {
                                 WidgetVisual {
                                     anchors.fill: parent
                                     host: root.hub.widgets
+                                    sharedWall: proxyWall
                                     wtype: mw.wtype; wstyle: mw.wstyle; wsize: mw.wsize; wmode: mw.wmode; wsrc: mw.wsrc
                                     sx: mw.x; sy: mw.y
                                     sname: win.modelData.name; sw: win.modelData.width; sh: win.modelData.height
@@ -14182,6 +14194,16 @@ Scope {
                                 item.region = Qt.binding(function () { return Qt.rect(wpPanel.x - 96, wpPanel.y - 96, wpPanel.width + 192, wpPanel.height + 192); }); }
                 }
                 MouseArea { anchors.fill: parent; onPressed: root.wpOpen = false }      // click outside closes
+                // One rounded mask shared by every grid cell (all cells have the same size), instead of an
+                // identical mask layer per delegate.
+                Item {
+                    id: wcMask
+                    width: wpGrid.cellWidth - 10; height: wpGrid.cellHeight - 10
+                    visible: false
+                    layer.enabled: true
+                    layer.smooth: true
+                    Rectangle { anchors.fill: parent; radius: 12; color: "black" }
+                }
 
                 Item {
                     id: wpPanel
@@ -14367,14 +14389,6 @@ Scope {
                                 id: wcBox
                                 anchors.fill: parent
                                 anchors.margins: 5
-                                Item {
-                                    id: wcMask
-                                    anchors.fill: parent
-                                    visible: false
-                                    layer.enabled: true
-                                    layer.smooth: true
-                                    Rectangle { anchors.fill: parent; radius: 12; color: "black" }
-                                }
                                 Item {
                                     anchors.fill: parent
                                     layer.enabled: true

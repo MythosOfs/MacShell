@@ -32,6 +32,7 @@ Item {
     property url wallUrl: ""
     property string wallVideo: ""        // animated wallpaper to play behind the glass ("" = none / real-time glass off)
     property bool wallPaused: false      // desktop covered / Game Mode: keep the decoder idle
+    property Item sharedWall: null       // MacWidgets: the window's one screen-sized LiveWall, shown through WallCrop
     property real screenW: 1920
     property real screenH: 1080
     property real glassOpacity: 0.42
@@ -226,22 +227,12 @@ Item {
                     smooth: true
                 }
 
-                LiveWall {
-
-                    x: -(w.screenX - gl.padPx - gl.margin)
-
-                    y: -(w.screenY - gl.padPx - gl.margin)
-
-                    width: w.screenW
-
-                    height: w.screenH
-
-                    video: w.wallVideo
-
-                    live: w.wallVideo !== ""
-
-                    paused: w.wallPaused
-
+                WallCrop {   // the screen's shared animated wallpaper (MacWidgets), cut to this backdrop
+                    wall: w.wallVideo !== "" ? w.sharedWall : null
+                    sourceRect: Qt.rect(w.screenX - gl.padPx - gl.margin, w.screenY - gl.padPx - gl.margin, backdrop.width, backdrop.height)
+                    width: backdrop.width
+                    height: backdrop.height
+                    textureSize: bsrc.textureSize   // the video straight at the capture's resolution, as when it sat in the backdrop
                 }
             }
 

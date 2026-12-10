@@ -864,6 +864,18 @@ Scope {
                 id: ui
                 anchors.fill: parent
 
+                // One animated-wallpaper decoder for all glass widgets on this screen: never drawn on the desktop itself (every
+                // WallCrop hides its source), each widget's WallCrop shows its piece. Plays only while some widget shows it (users),
+                // with the same pause rule as before.
+                LiveWall {
+                    id: deskWall
+                    visible: users > 0
+                    width: win.modelData.width
+                    height: win.modelData.height
+                    video: root.liveWallVideo
+                    live: root.liveWallVideo !== "" && users > 0
+                    paused: root.liveWallPaused
+                }
 
                 Rectangle {   // slight dim while editing
                     anchors.fill: parent
@@ -961,6 +973,7 @@ Scope {
                             wtype: ww.wtype; wstyle: root.effectiveStyle(ww.wtype, ww.wstyle, root.reduceTransparency); wsize: ww.wsize; wmode: ww.wmode; wsrc: ww.wsrc
                             sx: ww.x; sy: ww.y
                             sname: win.modelData.name; sw: win.modelData.width; sh: win.modelData.height
+                            sharedWall: deskWall
                         }
 
                         scale: dragArea.pressed ? 1.03 : 1.0
