@@ -3206,6 +3206,7 @@
     "reason": "Helium tab favicon; heliumParse keeps only data:image/...;base64 URLs (Image.source binding in MacBar.qml)"
   },
   {
+    "file": "MacShell/MacBar.qml",
     "object_type": "Scope",
     "enclosing_scope": "fn:notifIconChoices(n)",
     "scope_sha256": "791f9bef516b29c4397bf4655b3c67d5fdb363af0d3e39d398bf4eb609053650",
