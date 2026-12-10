@@ -2895,12 +2895,13 @@ Scope {
             }
         }
     }
-    // one long-running nvidia-smi (NVML init once) instead of a new one every 2 s; --id=0 keeps the first GPU like before
+    // one long-running nvidia-smi (NVML init once) instead of a new one every 2 s; --id=0 keeps the first GPU like before,
+    // stdbuf -oL so each sample reaches the pipe right away
     readonly property bool nvidiaWanted: barEnabled && barWidgetEnabled("cpuRam") && !!_sysResSrc && _sysResSrc.gpu === "NVIDIA"
     onNvidiaWantedChanged: nvidiaProc.running = nvidiaWanted
     Process {
         id: nvidiaProc
-        command: ["nvidia-smi", "--id=0", "--loop-ms=2000", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
+        command: ["stdbuf", "-oL", "nvidia-smi", "--id=0", "--loop-ms=2000", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
         stdout: SplitParser { onRead: line => root.parseSysRes("BUSY:" + String(line || "").trim()) }
         onExited: if (root.nvidiaWanted) nvidiaRestart.restart()
     }
