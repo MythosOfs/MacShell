@@ -238,7 +238,7 @@ diff --git a/src/core/generation.hpp b/src/core/generation.hpp
  	// otherwise null.
  	static EngineGeneration* currentGeneration();
  
-+	// Returns the shell's generation that is not being torn down (not a reload popup's), or null.
++	// Returns the shell's generation (not a reload popup's) that is not being torn down or is quitting, or null.
 +	static EngineGeneration* shellGeneration();
 +
  	RootWrapper* wrapper = nullptr;
@@ -247,13 +247,15 @@ diff --git a/src/core/generation.hpp b/src/core/generation.hpp
 diff --git a/src/core/generation.cpp b/src/core/generation.cpp
 --- a/src/core/generation.cpp
 +++ b/src/core/generation.cpp
-@@ -334,6 +334,14 @@
+@@ -334,6 +334,16 @@
  	} else return nullptr;
  }
  
 +EngineGeneration* EngineGeneration::shellGeneration() {
 +	for (auto* generation: g_generations.values()) {
-+		if (generation->wrapper != nullptr && !generation->destroying) return generation;
++		if (generation->wrapper != nullptr && (!generation->destroying || generation->shouldTerminate)) {
++			return generation;
++		}
 +	}
 +
 +	return nullptr;
@@ -265,7 +267,7 @@ diff --git a/src/core/generation.cpp b/src/core/generation.cpp
 diff --git a/src/ipc/ipc.cpp b/src/ipc/ipc.cpp
 --- a/src/ipc/ipc.cpp
 +++ b/src/ipc/ipc.cpp
-@@ -137,7 +137,10 @@
+@@ -137,7 +137,12 @@
  
  void IpcKillCommand::exec(IpcServerConnection* /*unused*/) {
  	qInfo() << "Exiting due to IPC request.";
@@ -273,6 +275,8 @@ diff --git a/src/ipc/ipc.cpp b/src/ipc/ipc.cpp
 +	// After a reload the reload popup has a generation of its own, and the previous one may still be
 +	// tearing down. Leaving the event loop then deletes the shell's windows after the application and
 +	// crashes in their destructors, so quit the shell's generation: it exits once its root is gone.
++	// A second kill while that quit runs gets the same generation (quitting), so it waits for that exit
++	// instead of leaving the event loop in the middle of the teardown.
 +	auto* generation = EngineGeneration::shellGeneration();
  	if (generation) generation->quit();
  	else QCoreApplication::exit(0);

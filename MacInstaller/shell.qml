@@ -286,8 +286,15 @@ Scope {
         : !login.enabled ? "Installed, but greetd is not switched on: set it up again"
         : "On: MacLock is shown at the next boot" + (login.synced ? "" : " · your wallpaper is not synced yet")
     function startShell() { shellDetached("setsid sh " + q(binDir + "/macshell-start") + " >/dev/null 2>&1 &"); }
-    function stopShell() { shellDetached("pkill -f 'macshell-start'; qs kill -c MacShell"); }
-    function restartShell() { shellDetached("qs kill -c MacShell >/dev/null 2>&1; sleep 1; setsid sh " + q(binDir + "/macshell-start") + " >/dev/null 2>&1 &"); }
+    // `qs kill` within seconds of a live reload crashes the packaged Quickshell (contrib/quickshell-capture-fix fixes it,
+    // but the packaged qs may be the one running): an install or update just changed the shell's files and reloaded it,
+    // so wait until they have been unchanged for 20 s (ctime: rsync keeps the source's mtimes), at most 60 s.
+    function settleCmd(dir) {
+        return "d=" + q(dir) + "; n=0; while [ \"$n\" -lt 60 ] && [ -n \"$(find -H \"$d\" -newerct '20 seconds ago' -print -quit 2>/dev/null)\" ]; do sleep 1; n=$((n + 1)); done; ";
+    }
+    readonly property string shellSettle: settleCmd((Quickshell.env("XDG_CONFIG_HOME") || (home + "/.config")) + "/quickshell/MacShell")
+    function stopShell() { shellDetached(shellSettle + "pkill -f 'macshell-start'; qs kill -c MacShell"); }
+    function restartShell() { shellDetached(shellSettle + "qs kill -c MacShell >/dev/null 2>&1; sleep 1; setsid sh " + q(binDir + "/macshell-start") + " >/dev/null 2>&1 &"); }
 
     // ───────────── processes ─────────────
     Process {

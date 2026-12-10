@@ -349,14 +349,16 @@ SOURCES = sorted((Path.home() / ".local/state/quickshell-capture-fix").glob("qui
 
 @unittest.skipUnless(SOURCES and shutil.which("git"), "needs the Quickshell source manage refresh keeps")
 class PatchApplies(unittest.TestCase):
-    """The hand-maintained patch still applies to the source manage builds from (a broken hunk means the stock qs)."""
+    """The hand-maintained patch still applies to the source manage builds from (a broken hunk means the stock qs).
+    manage keeps only the installed version's source; every kept one is checked, so a second one is never skipped."""
     def test_patch_applies_to_kept_source(self):
-        with tempfile.TemporaryDirectory() as d:
-            subprocess.run(["tar", "-xzf", str(SOURCES[-1]), "-C", d], check=True)
-            subprocess.run(["git", "-C", d, "init", "-q"], check=True)
-            r = subprocess.run(["git", "-C", d, "apply", "--check", str(MANAGE.parent / "quickshell-capture-fix.patch")],
-                               capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr)
+        for src in SOURCES:
+            with self.subTest(src.name), tempfile.TemporaryDirectory() as d:
+                subprocess.run(["tar", "-xzf", str(src), "-C", d], check=True)
+                subprocess.run(["git", "-C", d, "init", "-q"], check=True)
+                r = subprocess.run(["git", "-C", d, "apply", "--check", str(MANAGE.parent / "quickshell-capture-fix.patch")],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
 
 
 def selected_qs():
@@ -371,16 +373,20 @@ def selected_qs():
 @unittest.skipUnless(os.environ.get("MACSHELL_E2E") == "1", "set MACSHELL_E2E=1 to run the compositor test")
 @unittest.skipUnless(shutil.which("gpu-job"), "needs gpu-job")
 class ReloadExitE2E(unittest.TestCase):
-    """tests/e2e/reload-exit.sh: `qs kill` right after a live reload ends the shell without a crash."""
+    """tests/e2e/reload-exit.sh: `qs kill` right after a live reload ends the shell without a crash, also when a second
+    kill arrives during the first one's teardown."""
     def test_kill_right_after_reload(self):
         qs = selected_qs()
         if not qs:
             self.skipTest("no capture-fix build selected and RX_QS unset")
-        r = subprocess.run(["gpu-job", "--shared", str(ROOT / "tests/e2e/reload-exit.sh")], env={**os.environ, "RX_QS": qs},
-                           capture_output=True, text=True, timeout=900)
-        if r.returncode == 77:
-            self.skipTest(r.stdout.strip())
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for kills in ("1", "2"):
+            with self.subTest(kills=kills):
+                r = subprocess.run(["gpu-job", "--shared", str(ROOT / "tests/e2e/reload-exit.sh")],
+                                   env={**os.environ, "RX_QS": qs, "RX_KILLS": kills},
+                                   capture_output=True, text=True, timeout=900)
+                if r.returncode == 77:
+                    self.skipTest(r.stdout.strip())
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 @unittest.skipUnless(os.environ.get("MACSHELL_E2E") == "1", "set MACSHELL_E2E=1 to run the compositor test")

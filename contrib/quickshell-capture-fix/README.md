@@ -16,6 +16,14 @@ under `RootWrapper::~RootWrapper`). After a reload the reload popup has an engin
 one may still be tearing down; with more than one generation Quickshell 0.3.2's kill leaves the event loop directly, so
 the shell's windows are deleted after the application. The patch makes the kill quit the shell's generation instead,
 which exits once its root is gone. `tests/e2e/reload-exit.sh` reproduces it (stock: 0 of 4 rounds pass, patched: 10 of 10).
+v5.1 (2026-12-10): a second `qs kill` while the first one's quit is still tearing down gets that quitting generation
+again and waits for its exit, instead of leaving the event loop in the middle of the teardown (`RX_KILLS=2`).
+Without the patch (packaged `qs`, e.g. after `macshell-start` fell back to it) the crash stays; the installer's Stop and
+Restart therefore wait until the shell's files have been unchanged for 20 s before they send `qs kill`.
+
+The compositor test is not part of `scripts/check.sh` (it starts mutter and a nested Hyprland, so it runs only through
+`gpu-job`). Run it after changing the patch, against a build of the patch in the repo, not the installed one:
+`MACSHELL_E2E=1 RX_QS=<path to that build's qs> python3 -m unittest tests.test_quickshell_capture_fix.ReloadExitE2E`.
 
 The stock `createBuffer()` guard only checks `width == 0` and runs before the dmabuf attempt, so it misses the wrap and
 the dmabuf-to-SHM fallback (the request is mutated during `createDmabuf`). The patch therefore rejects any dimension

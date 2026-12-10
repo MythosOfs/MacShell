@@ -6,11 +6,13 @@
 # application. The fix is in contrib/quickshell-capture-fix (IpcKillCommand quits the shell's generation).
 # Private stack like mission-control.sh: mutter --headless --no-x11 -> nested Hyprland (3 outputs), own runtime dir, dbus
 # and env -i, Xwayland off. Each round starts the shell, edits a QML file (Quickshell reloads), waits RX_GAP s and asks it
-# to quit with `qs kill`; a round fails when the shell prints "Quickshell has crashed" or does not end within 20 s.
+# to quit with `qs kill`; a round fails when no reload was seen, the shell prints "Quickshell has crashed" or it does not
+# end within 20 s.
 # Usage: gpu-job --shared tests/e2e/reload-exit.sh [MacShell dir]   (exit 0 = pass, 77 = skipped)
 #   RX_QS     qs binary (default: qs in PATH)        RX_ROUNDS  rounds (default 5)
 #   RX_GAP    seconds between reload and kill (default 0, while the reload popup is up)   RX_RELOAD=0  no reload (control)
 #   RX_KEEP   directory that keeps the logs             RX_LEON=1  use copies of ~/.config/{macbar,macdock,macshell}
+#   RX_KILLS  qs kill calls sent back to back (default 1; 2 = a second kill during the first one's teardown)
 set -e
 H=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inner ]; then
@@ -52,7 +54,7 @@ if [ "$1" != --inner ]; then
 EOF
     set +e
     setsid -w env -i HOME="$W/home" USER="$USER" LANG=C.UTF-8 PATH="$W/stubs:/usr/local/bin:/usr/bin:/bin" \
-      RX_ROUNDS="${RX_ROUNDS:-5}" RX_GAP="${RX_GAP:-0}" RX_RELOAD="${RX_RELOAD:-1}" \
+      RX_ROUNDS="${RX_ROUNDS:-5}" RX_GAP="${RX_GAP:-0}" RX_RELOAD="${RX_RELOAD:-1}" RX_KILLS="${RX_KILLS:-1}" \
       XDG_RUNTIME_DIR="$R" XDG_CONFIG_HOME="$W/home/.config" XDG_DATA_HOME="$W/home/.local/share" \
       XDG_CACHE_HOME="$W/home/.cache" XDG_STATE_HOME="$W/home/.local/state" XDG_DATA_DIRS=/usr/local/share:/usr/share \
       dbus-run-session --config-file="$W/bus.conf" -- "$H/reload-exit.sh" --inner "$W" > "$W/log/scope.log" 2>&1 &
@@ -83,6 +85,7 @@ hl.monitor({ output = "DP-3", mode = "2560x1440@60", position = "5120x0", scale 
 hl.config({ xwayland = { enabled = false }, misc = { disable_hyprland_logo = true, disable_splash_rendering = true } })
 EOF
 WAYLAND_DISPLAY=wl-host HYPRLAND_NO_SD_VARS=1 Hyprland -c "$W/hypr.lua" > "$L/hypr.log" 2>&1 &
+HY=$!
 for _ in $(seq 200); do sig=$(ls "$R/hypr" 2> /dev/null | head -1); [ -n "$sig" ] && [ -S "$R/hypr/$sig/.socket.sock" ] && break; sleep 0.1; done
 export HYPRLAND_INSTANCE_SIGNATURE="$sig"
 for n in 1 2 3; do hyprctl output create headless "DP-$n" > /dev/null; done; sleep 1
@@ -100,12 +103,17 @@ for i in $(seq "$RX_ROUNDS"); do
         # what a file-by-file deploy does to the running shell: a changed QML file under the watched config dir
         printf '\n' >> "$C/MacBar.qml"
         for _ in $(seq 300); do [ "$(loaded "$log")" -ge 2 ] && break; sleep 0.1; done
-        [ "$(loaded "$log")" -ge 2 ] || echo "note round $i: no reload seen" >> "$L/result.txt"
     fi
+    reloaded=$(loaded "$log")
     sleep "$RX_GAP"
-    qs -c MacShell kill > /dev/null 2>&1
+    # RX_KILLS=2: a second kill while the first one's teardown runs
+    for _ in $(seq "$RX_KILLS"); do qs -c MacShell kill > /dev/null 2>&1; done
     for _ in $(seq 200); do kill -0 $QS 2> /dev/null || break; grep -q "has crashed" "$log" && break; sleep 0.1; done
-    if grep -q "has crashed" "$log"; then
+    if [ "$RX_RELOAD" = 1 ] && [ "$reloaded" -lt 2 ]; then
+        # without the reload the round only tested the control case and must not count as a pass
+        echo "FAIL round $i: no reload seen" >> "$L/result.txt"
+        kill -KILL $QS 2> /dev/null
+    elif grep -q "has crashed" "$log"; then
         echo "FAIL round $i: $(grep -m1 'has crashed' "$log")" >> "$L/result.txt"
         kill -KILL $QS 2> /dev/null
     elif kill -0 $QS 2> /dev/null; then
@@ -118,6 +126,9 @@ for i in $(seq "$RX_ROUNDS"); do
     pkill -KILL -f "(^|/)(qs|quickshell)( |\$)" 2> /dev/null   # the crash handler's relaunch and reporter
     sleep 1
 done
-echo "rounds passed: $pass/$RX_ROUNDS (reload=$RX_RELOAD gap=${RX_GAP}s)" >> "$L/result.txt"
+echo "rounds passed: $pass/$RX_ROUNDS (reload=$RX_RELOAD gap=${RX_GAP}s kills=$RX_KILLS)" >> "$L/result.txt"
+# The nested Hyprland 0.57 segfaults when SIGTERM ends it (and ignores hl.dsp.exit() here); its core dump would make
+# gpu-job quarantine the GPU. SIGKILL leaves no core. Crashes during the rounds still dump.
+kill -KILL $HY 2> /dev/null; wait $HY 2> /dev/null
 kill $(jobs -p) 2> /dev/null
 [ "$pass" = "$RX_ROUNDS" ]
