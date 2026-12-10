@@ -14659,7 +14659,8 @@ Scope {
             readonly property bool openish: ui.pop === "spot" || (spotUi.item !== null && spotUi.item.spotItem.vis > 0)
             // set on the first open: the Spotlight UI (spotUi below) is built then and kept from that point on
             property bool spotEver: false
-            onOpenishChanged: { root.popCount += (openish ? 1 : -1); if (!openish) glassGo = false; else { spotEver = true; root.emojiEnsure(); } }     // keeps the window-geometry poller running while Spotlight is open
+            onSpotEverChanged: root.emojiEnsure()     // emoji catalog loads on the first Spotlight open (MAC-044)
+            onOpenishChanged: { root.popCount += (openish ? 1 : -1); if (!openish) glassGo = false; else spotEver = true; }     // keeps the window-geometry poller running while Spotlight is open
             // The windows behind Spotlight only start STREAMING once its open animation is over: starting every window capture
             // (a compositor round trip each) in the middle of the 220 ms pop was what made toggling Spotlight stutter. Until then the
             // backdrop shows the warm single captures (refreshed 4x a second), which is not visible in a half-transparent pop.
