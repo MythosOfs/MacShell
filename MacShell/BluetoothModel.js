@@ -26,6 +26,22 @@ function connectedCount(devices) {
     return n;
 }
 
+// same name pattern as AUDIO_NAME_RE in assets/mac-earbuds-ctl
+var AUDIO_NAME_RE = /buds|airpods|headphones|earbuds|headset|wh-|wf-|sony|bose|sennheiser|jbl|nothing|beats|anker|soundcore/i;
+
+// connected devices mac-earbuds-ctl could count as audio; an empty icon stays in (the script may still match it by UUID)
+function connectedAudioCount(devices) {
+    var n = 0;
+    for (var i = 0; i < devices.length; i++) {
+        var d = devices[i];
+        if (!d.connected) continue;
+        var icon = String(d.icon || "").toLowerCase();
+        if (!icon || /audio|headset|headphones/.test(icon)
+            || AUDIO_NAME_RE.test(String(d.name || "")) || AUDIO_NAME_RE.test(String(d.deviceName || ""))) n++;
+    }
+    return n;
+}
+
 function connectedName(devices) {
     var n = 0, first = "";
     for (var i = 0; i < devices.length; i++) {

@@ -53,7 +53,7 @@ ShellRoot {
         }
         if (primary === "" && Hyprland.focusedMonitor) primary = Hyprland.focusedMonitor.name;
     }
-    Component.onCompleted: pickPrimary()
+    Component.onCompleted: { pickPrimary(); lockState.checkCaps(); }
     // Hyprland's state arrives a moment after startup; only fall back to the first screen if it never does
     Timer {
         interval: 400; running: true
@@ -103,6 +103,7 @@ ShellRoot {
         function checkCaps() { if (!capsProc.running) capsProc.running = true; }
 
         function poke() {
+            if (!engaged) checkCaps();     // only on the edge: poke() also runs on every mouse move
             engaged = true;
             idleTimer.restart();
         }
@@ -162,7 +163,9 @@ ShellRoot {
             onStreamFinished: lockState.capsLock = text.trim() === "true"
         }
     }
-    Timer { interval: 700; repeat: true; running: true; triggeredOnStart: true; onTriggered: lockState.checkCaps() }
+    // polled only while the password field is engaged (9 s idle ends it); Caps Lock cannot change without a key press,
+    // any key press pokes (engage = one check) and Caps Lock itself re-checks via capsSoon. An idle lock spawns nothing.
+    Timer { interval: 700; repeat: true; running: lockState.engaged; triggeredOnStart: true; onTriggered: lockState.checkCaps() }
 
     Timer { interval: 1000; running: true; repeat: true; triggeredOnStart: true; onTriggered: lockState.now = new Date() }
     // preview-only test hook: MACLOCK_TEST_MORPH=1 flips 12/24-hour every 1.5 s so the clock morph can be checked

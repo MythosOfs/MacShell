@@ -2771,8 +2771,7 @@ Scope {
             if (gv === "") lost = true;
             out.push(root._sysResSrc.gpu + ":" + gv);
         }
-        else if (root._sysResSrc.gpu === "NVIDIA") { if (!nvidiaProc.running) nvidiaProc.running = true; }
-        else out.push("NONE");
+        else if (root._sysResSrc.gpu !== "NVIDIA") out.push("NONE");   // NVIDIA: nvidiaProc streams BUSY lines
         root.parseSysRes(out.join("\n"));
         // disk usage moves slowly; df still runs, but every 30 s instead of every 2 s
         if (root._sysResTick % 15 === 0 && !diskProc.running) diskProc.running = true;
@@ -2915,11 +2914,17 @@ Scope {
             }
         }
     }
+    // one long-running nvidia-smi (NVML init once) instead of a new one every 2 s; --id=0 keeps the first GPU like before,
+    // stdbuf -oL so each sample reaches the pipe right away
+    readonly property bool nvidiaWanted: barEnabled && barWidgetEnabled("cpuRam") && !!_sysResSrc && _sysResSrc.gpu === "NVIDIA"
+    onNvidiaWantedChanged: nvidiaProc.running = nvidiaWanted
     Process {
         id: nvidiaProc
-        command: ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
-        stdout: StdioCollector { onStreamFinished: root.parseSysRes("BUSY:" + text.trim().split("\n")[0]) }
+        command: ["stdbuf", "-oL", "nvidia-smi", "--id=0", "--loop-ms=2000", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
+        stdout: SplitParser { onRead: line => root.parseSysRes("BUSY:" + String(line || "").trim()) }
+        onExited: if (root.nvidiaWanted) nvidiaRestart.restart()
     }
+    Timer { id: nvidiaRestart; interval: 2000; onTriggered: if (root.nvidiaWanted && !nvidiaProc.running) nvidiaProc.running = true }
 
     // battery
     readonly property var bat: UPower.displayDevice
@@ -3137,8 +3142,9 @@ Scope {
     function shouldPollDiscord(popOpen, hasDiscordStreams, prevInCall) {
         return !!(popOpen || hasDiscordStreams || prevInCall);
     }
-    function shouldPollEarbuds(popOpen, btOn, btConnected, prevConnected) {
-        return !!(popOpen || (btOn && btConnected > 0) || prevConnected);
+    // btAudio = connected devices that may be audio (BluetoothModel.connectedAudioCount): a BT mouse or keyboard alone does not poll
+    function shouldPollEarbuds(popOpen, btOn, btAudio, prevConnected) {
+        return !!(popOpen || (btOn && btAudio > 0) || prevConnected);
     }
     Timer {
         interval: root.popCount > 0 ? 3000 : 15000
@@ -3149,7 +3155,7 @@ Scope {
             var popOpen = root.popCount > 0;
             var hasStreams = root.discordInNodes.length > 0 || root.discordOutNodes.length > 0;
             if (root.shouldPollDiscord(popOpen, hasStreams, !!root.discordState.inCall)) root.refreshDiscord();
-            if (root.shouldPollEarbuds(popOpen, root.btOn, root.btConnected, !!root.earbudsState.connected)) root.refreshEarbuds();
+            if (root.shouldPollEarbuds(popOpen, root.btOn, root.btConnectedAudio, !!root.earbudsState.connected)) root.refreshEarbuds();
         }
     }
 
@@ -3301,6 +3307,7 @@ Scope {
     // Bluetooth status comes from Quickshell's BlueZ binding (D-Bus signals), no busctl poll.
     property bool btOn: Bluetooth.defaultAdapter ? Bluetooth.defaultAdapter.enabled : false
     readonly property int btConnected: BluetoothModel.connectedCount(Bluetooth.devices.values || [])
+    readonly property int btConnectedAudio: BluetoothModel.connectedAudioCount(Bluetooth.devices.values || [])
     readonly property string btConnectedName: BluetoothModel.connectedName(Bluetooth.devices.values || [])
     property bool btScanning: false
     readonly property var btDevices: BluetoothModel.entries(Bluetooth.devices.values || [], root.btIconFor)
@@ -3382,8 +3389,23 @@ Scope {
         if (brightMode === "ddc" && brightKnown) return;
         // DDC reads take ~a second and fight with writes, so skip them while a write is in flight or queued
         if (brightProc.running || brightSet.running || brightApply.running || brightPending >= 0) return;
+        if (brightMode === "bl" && brightDev !== "") {
+            blCurFile.reload(); blMaxFile.reload();
+            var p = backlightPct(parseInt(blCurFile.text()), parseInt(blMaxFile.text()));
+            if (p >= 0) { brightness = p / 100; return; }
+            brightDev = "";                                               // device gone: ask the script again
+        }
         brightProc.running = true;
     }
+    // laptop backlight is read in-process from sysfs once the script has named the device (no sh + brightnessctl every tick);
+    // the percent is rounded like `brightnessctl -m` (float math, roundf), so the value matches the script's
+    function backlightPct(cur, max) {
+        if (isNaN(cur) || isNaN(max) || max <= 0 || cur < 0) return -1;
+        return Math.round(Math.fround(Math.fround(Math.fround(cur) / Math.fround(max)) * 100));
+    }
+    property string brightDev: ""
+    FileView { id: blCurFile; path: root.brightDev ? "/sys/class/backlight/" + root.brightDev + "/brightness" : ""; preload: false; blockAllReads: true; printErrors: false }
+    FileView { id: blMaxFile; path: root.brightDev ? "/sys/class/backlight/" + root.brightDev + "/max_brightness" : ""; preload: false; blockAllReads: true; printErrors: false }
     Timer { interval: 700; running: true; onTriggered: root.refreshBrightness() }     // the one reading at start-up
     Process {
         id: brightProc
@@ -3394,6 +3416,7 @@ Scope {
                 if (f.length < 2) return;
                 root.brightMode = f[0];
                 root.brightKnown = true;
+                root.brightDev = f[0] === "bl" && /^[A-Za-z0-9_.:-]+$/.test(f[2] || "") ? f[2] : "";
                 var p = parseInt(f[1]);
                 if (!isNaN(p) && f[0] !== "none") root.brightness = p / 100;
             }
@@ -4197,7 +4220,7 @@ Scope {
         if (clipHistory && barEnabled && settingsReady) clipProbe.running = true;
         else { clipWatchText.running = false; clipWatchImg.running = false; }
     }
-    onSettingsReadyChanged: { clipStart(); emojiEnsure(); updateScreenshotRenameSince(); }
+    onSettingsReadyChanged: { clipStart(); updateScreenshotRenameSince(); }
     onClipHistoryChanged: clipStart()
     Process {
         id: clipProbe
@@ -4368,6 +4391,10 @@ Scope {
         emojiTried = true;
         emojiLoadProc.running = true;
     }
+    // the catalog is loaded off the startup burst: on the first Spotlight open / Emoji panel, or 15 s after settings are ready.
+    // Not purely on demand: the system list differs from EmojiData.js after a few entries, so loading it only when the
+    // Emoji panel first opens would swap the grid visibly during the pop-in.
+    Timer { interval: 15000; running: root.settingsReady && !root.emojiTried; onTriggered: root.emojiEnsure() }
     readonly property string emojiLoadCmd: [
         "t=''; for f in /usr/share/unicode/emoji/emoji-test.txt /usr/share/unicode/ucd/emoji/emoji-test.txt /usr/share/unicode-emoji/emoji-test.txt /usr/local/share/unicode/emoji/emoji-test.txt \"$HOME/.local/share/unicode/emoji-test.txt\"; do [ -r \"$f\" ] && { t=\"$f\"; break; }; done",
         "[ -z \"$t\" ] && t=$(find /usr/share /usr/local/share -maxdepth 6 -name emoji-test.txt 2>/dev/null | head -n1)",
@@ -6691,7 +6718,7 @@ Scope {
                     spMode = m; spQuery = ""; spHoverLabel = ""; spSel = 0; armed = ""; clipMenu = false;
                     if (spotUi.item) spotUi.item.clearSearchInputs();
                     if (m === "clip") root.clipRefresh();
-                    if (m === "emoji") emCat = root.emojiRecent.length > 0 ? 0 : 1;
+                    if (m === "emoji") { root.emojiEnsure(); emCat = root.emojiRecent.length > 0 ? 0 : 1; }
                     if (spotUi.item) spotUi.item.focusSearch();
                 }
                 // Back to the plain search pill with nothing typed, without grabbing focus (used once Spotlight has finished closing,
@@ -6975,7 +7002,9 @@ Scope {
                     var d = new Date(calYear, calMonth + delta, 1);
                     calYear = d.getFullYear(); calMonth = d.getMonth();
                 }
-                readonly property var calData: { clock.date; return calCells(); }
+                // depends on the day, not every clock tick: a new array makes the Repeater rebuild all 42 cells
+                readonly property string calDay: Qt.formatDate(clock.date, "yyyyMMdd")
+                readonly property var calData: { calDay; return calCells(); }
 
                 // ── Liquid Glass backdrop: wallpaper + live windows behind the popovers, in screen coordinates ──
                 // The backdrop (wallpaper + one capture per window) used to be built from scratch every time a popover opened,
@@ -14693,6 +14722,7 @@ Scope {
             readonly property bool openish: ui.pop === "spot" || (spotUi.item !== null && spotUi.item.spotItem.vis > 0)
             // set on the first open: the Spotlight UI (spotUi below) is built then and kept from that point on
             property bool spotEver: false
+            onSpotEverChanged: root.emojiEnsure()     // emoji catalog loads on the first Spotlight open (MAC-044)
             onOpenishChanged: { root.popCount += (openish ? 1 : -1); if (!openish) glassGo = false; else spotEver = true; }     // keeps the window-geometry poller running while Spotlight is open
             // The windows behind Spotlight only start STREAMING once its open animation is over: starting every window capture
             // (a compositor round trip each) in the middle of the 220 ms pop was what made toggling Spotlight stutter. Until then the
