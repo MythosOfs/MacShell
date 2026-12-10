@@ -3055,6 +3055,12 @@ Scope {
         spatial360: false, touchLock: false, lowLatency: false, devices: []
     })
     property bool earbudsEqExpanded: false
+    // keeps the old supportedEq array when its content is unchanged, so the EQ list Repeater is not rebuilt on every poll
+    function setEarbudsState(o) {
+        var old = root.earbudsState.supportedEq;
+        if (old && JSON.stringify(o.supportedEq) === JSON.stringify(old)) o.supportedEq = old;
+        root.earbudsState = o;
+    }
     function refreshEarbuds() { if (!hubEarbudsProc.running) hubEarbudsProc.running = true; }
     Process {
         id: hubEarbudsProc
@@ -3064,7 +3070,7 @@ Scope {
                 if (Date.now() - root.lastEarbudsActMs < 1500) return;
                 try {
                     var o = JSON.parse(text.trim());
-                    if (o && typeof o === "object" && !o.error) root.earbudsState = o;
+                    if (o && typeof o === "object" && !o.error) root.setEarbudsState(o);
                 } catch (e) {}
             }
         }
@@ -3121,7 +3127,7 @@ Scope {
             onStreamFinished: {
                 try {
                     var o = JSON.parse(text.trim());
-                    if (o && typeof o === "object" && o.name !== undefined) root.earbudsState = o;
+                    if (o && typeof o === "object" && o.name !== undefined) root.setEarbudsState(o);
                 } catch (e) {}
             }
         }
@@ -3147,12 +3153,12 @@ Scope {
         return !!(popOpen || (btOn && btAudio > 0) || prevConnected);
     }
     Timer {
-        interval: root.popCount > 0 ? 3000 : 15000
+        interval: root.hubOpenCount > 0 ? 3000 : 15000
         repeat: true
         running: root.barEnabled && root.showAudioHub && !root.gaming
         triggeredOnStart: true
         onTriggered: {
-            var popOpen = root.popCount > 0;
+            var popOpen = root.hubOpenCount > 0;
             var hasStreams = root.discordInNodes.length > 0 || root.discordOutNodes.length > 0;
             if (root.shouldPollDiscord(popOpen, hasStreams, !!root.discordState.inCall)) root.refreshDiscord();
             if (root.shouldPollEarbuds(popOpen, root.btOn, root.btConnectedAudio, !!root.earbudsState.connected)) root.refreshEarbuds();
@@ -5658,7 +5664,7 @@ Scope {
         if (wallpaperColorProc.running) { wallpaperColorTimer.restart(); return; }
         var p = root.dominantWallpaperPath;
         if (p.indexOf("file://") === 0) p = decodeURIComponent(p.substring(7));
-        if (p === "") { wallpaperColorTimer.restart(); return; }
+        if (p === "") return;   // no picture yet: the path hooks and the 30-s tick restart sampling
         if (p === root.wallpaperAccentFor && !root.wallpaperSampleForce) return;   // same picture, nothing to do
         root.wallpaperSampleForce = false;
         wallpaperColorProc.samplePath = p;
@@ -5696,7 +5702,8 @@ Scope {
     readonly property var monData: hub ? hub.monData : []
     readonly property var glassClients: hub ? hub.glassClients : []
     property int popCount: 0
-    onBarEnabledChanged: { if (!barEnabled) popCount = 0; clipStart(); }
+    property int hubOpenCount: 0
+    onBarEnabledChanged: { if (!barEnabled) { popCount = 0; hubOpenCount = 0; } clipStart(); }
     Binding { target: root.hub; property: "barWantsGeo"; value: root.liquidActive }
     // window captures are admitted by the shared gate in shell.qml (hub.tlFor): 0.2 s after a window appears, one every 110 ms
 
@@ -6811,7 +6818,10 @@ Scope {
                 readonly property bool isMenu: root.isMenuPopId(pop)
                 readonly property bool anyVisible: menuPop.visible || !!(ccL.item && ccL.item.visible) || cal.visible || !!(wifiPopL.item && wifiPopL.item.visible) || !!(btPopL.item && btPopL.item.visible) || trayPop.visible || overflowPop.visible || !!(notifPopL.item && notifPopL.item.visible) || toastArea.visible || !!(volPopL.item && volPopL.item.visible) || kbPop.visible || !!(hubPopL.item && hubPopL.item.visible) || sysPop.visible
                 onAnyVisibleChanged: root.popCount = Math.max(0, root.popCount + (anyVisible ? 1 : -1))
-                Component.onDestruction: if (anyVisible) root.popCount = Math.max(0, root.popCount - 1)
+                Component.onDestruction: { if (anyVisible) root.popCount = Math.max(0, root.popCount - 1); if (hubVisible) root.hubOpenCount = Math.max(0, root.hubOpenCount - 1); }
+                // only the audio hub needs the 3-s Discord/earbuds live poll; other popovers keep the 15-s background poll
+                readonly property bool hubVisible: !!(hubPopL.item && hubPopL.item.visible)
+                onHubVisibleChanged: root.hubOpenCount = Math.max(0, root.hubOpenCount + (hubVisible ? 1 : -1))
                 onPopChanged: {
                     if (pop !== "" && pop !== "spot") toneT.restart();
                     if (pop === "spot" && ui.toastScreen) spotToneT.restart();      // measured once the open animation is over (see spotToneT)
@@ -9257,17 +9267,19 @@ Scope {
                                         // ── Z-Strata 2: Three Elevated Liquid Glass Droplet Pods with Contact Shadows & Parallax ──
                                         Repeater {
                                             model: [
-                                                { side: -1, kind: "budL", shortTag: "L", fullTag: "Left",  val: root.earbudsState.battery ? root.earbudsState.battery.left : null },
-                                                { side:  0, kind: "case", shortTag: "Case", fullTag: "Case", val: root.earbudsState.battery ? root.earbudsState.battery.case : null },
-                                                { side:  1, kind: "budR", shortTag: "R", fullTag: "Right", val: root.earbudsState.battery ? root.earbudsState.battery.right : null }
+                                                // static model: battery values are bound in the delegate, so a status poll does not rebuild the pods
+                                                { side: -1, kind: "budL", shortTag: "L", fullTag: "Left" },
+                                                { side:  0, kind: "case", shortTag: "Case", fullTag: "Case" },
+                                                { side:  1, kind: "budR", shortTag: "R", fullTag: "Right" }
                                             ]
                                             delegate: Item {
                                                 id: podNode
                                                 required property var modelData
                                                 readonly property bool isCenter: modelData.side === 0
                                                 readonly property real orbD: isCenter ? 70 : 56
-                                                readonly property bool hasVal: modelData.val !== null && modelData.val !== undefined
-                                                readonly property real pct: hasVal ? Math.max(0, Math.min(100, Number(modelData.val))) : (root.earbudsState.connected ? 100 : 0)
+                                                readonly property var val: { var b = root.earbudsState.battery; return b ? (modelData.side < 0 ? b.left : modelData.side > 0 ? b.right : b.case) : null; }
+                                                readonly property bool hasVal: val !== null && val !== undefined
+                                                readonly property real pct: hasVal ? Math.max(0, Math.min(100, Number(val))) : (root.earbudsState.connected ? 100 : 0)
 
                                                 // 3D elliptical orbital sweep + continuous water buoyancy + visionOS Z-parallax
                                                 readonly property real clampedOrb: Math.max(0, Math.min(1.08, budsStage.orbitT))

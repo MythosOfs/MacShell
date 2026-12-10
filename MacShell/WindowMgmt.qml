@@ -108,6 +108,7 @@ Scope {
         } else {
             restoreAllStaged();
             stageByScreen = ({});
+            stageFp = "";
         }
     }
 
@@ -504,6 +505,7 @@ Scope {
     property var stageGroupOverrides: ({})   // addr -> groupId
     property var stageParkedOrigin: ({})     // addr -> { ws, mon }
     property var stageByScreen: ({})         // screenName -> { active, inactive }
+    property string stageFp: ""              // stagesFingerprint() of stageByScreen
     property bool stageSwitching: false
 
     Timer {
@@ -553,6 +555,10 @@ Scope {
                 }
             }
         }
+        // glassClients changes on every geometry tick (60 Hz while dragging); only rebuild the strip when the stages differ
+        var fp = WM.stagesFingerprint(byScr);
+        if (fp === stageFp) return;
+        stageFp = fp;
         stageByScreen = byScr;
     }
 

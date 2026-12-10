@@ -1,0 +1,143 @@
+// MAC-055: Desktop.qml computeLayout()/nearestFreePlace() must give exactly the same layout as the old
+// O(items x cells x (widgets + occupied)) version. The reference below is the pre-MAC-055 code, verbatim.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const qml = readFileSync(new URL("../MacShell/Desktop.qml", import.meta.url), "utf8");
+
+function extract(src, name) {
+    const start = src.indexOf(`    function ${name}(`);
+    assert.ok(start >= 0, `function ${name} not found`);
+    let i = src.indexOf("{", start), depth = 0;
+    for (; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}" && --depth === 0) break;
+    }
+    return src.slice(start, i + 1);
+}
+
+const shared = ["positionKey", "rectanglesOverlap", "widgetRects", "dockRect"];
+const newSrc = [...shared, "gridCells", "isCellFree", "computeLayout", "nearestFreePlace"].map((n) => extract(qml, n)).join("\n");
+const refSrc = shared.map((n) => extract(qml, n)).join("\n") + `
+    function collidesWithWidget(x, y, screenName) {
+        var rects = widgetRects(screenName);
+        for (var i = 0; i < rects.length; i++)
+            if (rectanglesOverlap(x, y, cellW, cellH, rects[i], 8)) return true;
+        return false;
+    }
+    function collidesWithDock(x, y, screenName, screenW, screenH) {
+        var r = dockRect(screenName, screenW, screenH);
+        if (!r) return false;
+        return rectanglesOverlap(x, y, cellW, cellH, r, 4);
+    }
+    function gridCells(screenW, screenH) {
+        var cols = Math.max(0, Math.floor((screenW - 2 * gridSide) / cellW));
+        var rows = Math.max(0, Math.floor((screenH - gridTop - gridBottom) / cellH));
+        var left = screenW - gridSide - cols * cellW, cells = [];
+        for (var col = cols - 1; col >= 0; col--)
+            for (var row = 0; row < rows; row++)
+                cells.push({ x: left + col * cellW, y: gridTop + row * cellH });
+        return cells;
+    }
+    function isCellFree(cell, screenName, screenW, screenH, occupied) {
+        if (collidesWithWidget(cell.x, cell.y, screenName) || collidesWithDock(cell.x, cell.y, screenName, screenW, screenH)) return false;
+        for (var i = 0; i < occupied.length; i++)
+            if (rectanglesOverlap(cell.x, cell.y, cellW, cellH, occupied[i], 0)) return false;
+        return true;
+    }
+    function computeLayout(screenName, screenW, screenH) {
+        var cells = gridCells(screenW, screenH), result = ({}), occupied = [];
+        var legacyAllowed = Quickshell.screens.length > 0 && screenName === Quickshell.screens[0].name;
+        for (var i = 0; i < items.length; i++) {
+            var name = items[i].name, wanted = places[positionKey(screenName, name)];
+            if (!wanted && legacyAllowed) wanted = places[name];
+            var best = null, bestDistance = Infinity;
+            for (var j = 0; j < cells.length; j++) {
+                var c = cells[j];
+                if (!isCellFree(c, screenName, screenW, screenH, occupied)) continue;
+                if (!wanted) { best = c; break; }
+                var wantedX = Number(wanted.x) < 0 ? screenW + Number(wanted.x) : Number(wanted.x);
+                var dx = c.x - wantedX, dy = c.y - Number(wanted.y), dist = dx * dx + dy * dy;
+                if (dist < bestDistance) { bestDistance = dist; best = c; }
+            }
+            result[name] = best;
+            if (best) occupied.push({ x: best.x, y: best.y, width: cellW, height: cellH });
+        }
+        return result;
+    }
+    function nearestFreePlace(name, screenName, x, y, screenW, screenH, layout) {
+        var cells = gridCells(screenW, screenH), occupied = [], best = null, bestDistance = Infinity;
+        for (var key in layout) {
+            var p = layout[key];
+            if (key !== name && p) occupied.push({ x: p.x, y: p.y, width: cellW, height: cellH });
+        }
+        for (var i = 0; i < cells.length; i++) {
+            var c = cells[i];
+            if (!isCellFree(c, screenName, screenW, screenH, occupied)) continue;
+            var dx = c.x - x, dy = c.y - y, dist = dx * dx + dy * dy;
+            if (dist < bestDistance) { bestDistance = dist; best = c; }
+        }
+        return best;
+    }`;
+
+// deterministic PRNG so a failure is reproducible
+let seed = 0x5eed;
+const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296);
+const ri = (a, b) => a + Math.floor(rnd() * (b - a + 1));
+
+function makeCtx(src, env) {
+    const ctx = vm.createContext({ Math, Number, String, Infinity, ...env, gridMemo: {} });
+    vm.runInContext(src, ctx);
+    return ctx;
+}
+
+function scenario(full) {
+    const iconSize = [48, 64, 80][ri(0, 2)];
+    const widgets = [];
+    for (let i = 0, n = full ? 4 : ri(0, 6); i < n; i++) widgets.push({ wx: ri(0, 2400), wy: ri(0, 1300), wsize: ["s", "m", "l"][ri(0, 2)] });
+    const items = [];
+    for (let i = 0, n = full ? 200 : ri(1, 200); i < n; i++) items.push({ name: `file${i}.txt` });
+    const places = {};
+    for (const it of items) {
+        const r = rnd();
+        if (r < 0.4) places[`DP-1::${it.name}`] = { x: ri(-2500, 2500), y: ri(0, 1400) };
+        else if (r < 0.55) places[it.name] = { x: ri(0, 2500), y: ri(0, 1400) };   // legacy key (primary screen only)
+        else if (r < 0.65) places[`HDMI-A-1::${it.name}`] = { x: String(ri(-1900, 1900)), y: String(ri(0, 1000)) };
+    }
+    const dock = rnd() < 0.2 ? null : {
+        dockEnabled: rnd() < 0.9, monitor: ["", "DP-1", "HDMI-A-1"][ri(0, 2)], dockPosition: ["bottom", "left", "right"][ri(0, 2)],
+        bgHeight: ri(60, 120), bgWidth: ri(300, 1600), totalW0: ri(0, 900),
+    };
+    return {
+        cellW: Math.max(96, iconSize + 32), cellH: iconSize + 56, gridTop: 42, gridBottom: 24, gridSide: 16,
+        items, places, dock,
+        hub: { widgets: { model: { count: widgets.length, get: (i) => widgets[i] }, dims: (s) => (s === "s" ? [170, 170] : s === "m" ? [360, 170] : [360, 380]) } },
+        Quickshell: { screens: [{ name: "DP-1" }, { name: "HDMI-A-1" }] },
+    };
+}
+
+const screens = [["DP-1", 2560, 1440], ["DP-1", 1920, 1080], ["HDMI-A-1", 1920, 1080], ["HDMI-A-1", 1706.6666666666667, 960.5], ["DP-1", 1366.4, 768]];
+let compared = 0, tRef = 0, tNew = 0;
+for (let s = 0; s < 20; s++) {
+    const env = scenario(s < 2);   // the first two: full desktop (200 items, 4 widgets)
+    const ref = makeCtx(refSrc, env), neu = makeCtx(newSrc, env);
+    for (const [name, w, h] of screens) {
+        let t = performance.now();
+        const a = ref.computeLayout(name, w, h);
+        tRef += performance.now() - t; t = performance.now();
+        const b = neu.computeLayout(name, w, h);
+        const b2 = neu.computeLayout(name, w, h);   // second pass hits the gridCells memo
+        tNew += performance.now() - t;
+        // JSON keeps key order and compares exact numbers; objects from two vm contexts have different prototypes
+        assert.equal(JSON.stringify(b), JSON.stringify(a), `layout differs (scenario ${s}, ${name} ${w}x${h})`);
+        assert.equal(JSON.stringify(b2), JSON.stringify(a));
+        // icon drag: nearest free cell around random points, with the item itself removed from the layout
+        for (let k = 0; k < 5; k++) {
+            const keys = Object.keys(a), n = keys[ri(0, keys.length - 1)], x = ri(-200, w + 200), y = ri(-200, h + 200);
+            assert.equal(JSON.stringify(neu.nearestFreePlace(n, name, x, y, w, h, b)), JSON.stringify(ref.nearestFreePlace(n, name, x, y, w, h, a)));
+        }
+        compared++;
+    }
+}
+console.log(`ok (${compared} layouts identical; computeLayout ref ${tRef.toFixed(0)} ms vs new ${(tNew / 2).toFixed(0)} ms per pass)`);
