@@ -17,7 +17,7 @@ const between = (text, start, end) => {
 
 // MAC-027: a vanished primary output is replaced, so some screen still shows the login column
 {
-    const src = between(read("MacLock/shell.qml"), "function hasScreen(name)", "Component.onCompleted: pickPrimary()");
+    const src = between(read("MacLock/shell.qml"), "function hasScreen(name)", "Component.onCompleted: { pickPrimary();");
     const make = new Function("Quickshell", "Hyprland", "initial",
         `var primary = initial;\n${src}\nreturn { pickPrimary, get: () => primary };`);
     const scr = (...names) => ({ screens: names.map(name => ({ name })) });
