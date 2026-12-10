@@ -147,6 +147,17 @@ const Gate = loadJs(gateJsSrc);
     const st2 = WM.buildStages(clients, 1, 1, { "0x10": "app:kitty", "0x11": "app:kitty", "0x20": "app:kitty" });
     assert.equal(st2.active.windows.length, 3);
     assert.deepEqual(plain(st2.inactive).map((s) => s.appClass), ["code"]);
+
+    // MAC-053: moving/resizing a window keeps the fingerprint, stage-relevant changes do not
+    const fp = (cs) => WM.stagesFingerprint({ "DP-1": WM.buildStages(cs, 1, 1, {}) });
+    const base = fp(clients);
+    const moved = clients.map((c) => (c.address === "0x10" ? { ...c, at: [500, 300], size: [700, 400] } : c));
+    assert.equal(fp(moved), base);
+    assert.notEqual(fp(clients.map((c) => (c.address === "0x20" ? { ...c, title: "Other" } : c))), base);
+    assert.notEqual(fp(clients.map((c) => (c.address === "0x11" ? { ...c, focusHistoryID: -1 } : c))), base);
+    assert.notEqual(fp(clients.map((c) => (c.address === "0x30" ? { ...c, workspace: { id: 1, name: "1" } } : c))), base);
+    assert.notEqual(fp(clients.slice(1)), base);
+    assert.match(wmQml, /var fp = WM\.stagesFingerprint\(byScr\);\s*if \(fp === stageFp\) return;\s*stageFp = fp;\s*stageByScreen = byScr;/);
 }
 
 // 6. Reveal Desktop target collection

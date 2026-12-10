@@ -105,12 +105,6 @@ Scope {
         }
         return out;
     }
-    function collidesWithWidget(x, y, screenName) {
-        var rects = widgetRects(screenName);
-        for (var i = 0; i < rects.length; i++)
-            if (rectanglesOverlap(x, y, cellW, cellH, rects[i], 8)) return true;
-        return false;
-    }
     // the Dock's footprint on a screen (null when it is off or on another monitor), and the strip the top bar takes
     function dockRect(screenName, screenW, screenH) {
         var d = dock;
@@ -166,12 +160,12 @@ Scope {
         }
         return { x: bx, y: by, score: best };
     }
-    function collidesWithDock(x, y, screenName, screenW, screenH) {
-        var r = dockRect(screenName, screenW, screenH);
-        if (!r) return false;
-        return rectanglesOverlap(x, y, cellW, cellH, r, 4);
-    }
+    // the grid only depends on the screen and cell size (reading cellW/cellH for the key keeps them binding
+    // dependencies). Mutated in place, so filling it does not notify the layout bindings.
+    readonly property var gridMemo: ({ key: "", cells: [] })
     function gridCells(screenW, screenH) {
+        var key = screenW + "x" + screenH + ":" + cellW + "x" + cellH;
+        if (gridMemo.key === key) return gridMemo.cells;
         var cols = Math.max(0, Math.floor((screenW - 2 * gridSide) / cellW));
         var rows = Math.max(0, Math.floor((screenH - gridTop - gridBottom) / cellH));
         var left = screenW - gridSide - cols * cellW, cells = [];
@@ -179,16 +173,20 @@ Scope {
         for (var col = cols - 1; col >= 0; col--)
             for (var row = 0; row < rows; row++)
                 cells.push({ x: left + col * cellW, y: gridTop + row * cellH });
+        gridMemo.key = key; gridMemo.cells = cells;
         return cells;
     }
-    function isCellFree(cell, screenName, screenW, screenH, occupied) {
-        if (collidesWithWidget(cell.x, cell.y, screenName) || collidesWithDock(cell.x, cell.y, screenName, screenW, screenH)) return false;
-        for (var i = 0; i < occupied.length; i++)
-            if (rectanglesOverlap(cell.x, cell.y, cellW, cellH, occupied[i], 0)) return false;
-        return true;
+    // widgets/dock: widgetRects() and dockRect() of the screen, computed once per layout pass; taken: set of "x,y"
+    // of occupied grid cells (two grid cells overlap only when they are the same cell)
+    function isCellFree(cell, widgets, dockR, taken) {
+        if (taken[cell.x + "," + cell.y]) return false;
+        for (var i = 0; i < widgets.length; i++)
+            if (rectanglesOverlap(cell.x, cell.y, cellW, cellH, widgets[i], 8)) return false;
+        return !(dockR && rectanglesOverlap(cell.x, cell.y, cellW, cellH, dockR, 4));
     }
     function computeLayout(screenName, screenW, screenH) {
-        var cells = gridCells(screenW, screenH), result = ({}), occupied = [];
+        var cells = gridCells(screenW, screenH), result = ({}), taken = ({});
+        var wr = widgetRects(screenName), dr = dockRect(screenName, screenW, screenH);
         var legacyAllowed = Quickshell.screens.length > 0 && screenName === Quickshell.screens[0].name;
         for (var i = 0; i < items.length; i++) {
             var name = items[i].name, wanted = places[positionKey(screenName, name)];
@@ -196,26 +194,27 @@ Scope {
             var best = null, bestDistance = Infinity;
             for (var j = 0; j < cells.length; j++) {
                 var c = cells[j];
-                if (!isCellFree(c, screenName, screenW, screenH, occupied)) continue;
+                if (!isCellFree(c, wr, dr, taken)) continue;
                 if (!wanted) { best = c; break; }
                 var wantedX = Number(wanted.x) < 0 ? screenW + Number(wanted.x) : Number(wanted.x);
                 var dx = c.x - wantedX, dy = c.y - Number(wanted.y), dist = dx * dx + dy * dy;
-                if (dist < bestDistance) { bestDistance = dist; best = c; }
+                if (dist < bestDistance) { bestDistance = dist; best = c; if (dist === 0) break; }
             }
             result[name] = best;
-            if (best) occupied.push({ x: best.x, y: best.y, width: cellW, height: cellH });
+            if (best) taken[best.x + "," + best.y] = true;
         }
         return result;
     }
     function nearestFreePlace(name, screenName, x, y, screenW, screenH, layout) {
-        var cells = gridCells(screenW, screenH), occupied = [], best = null, bestDistance = Infinity;
+        var cells = gridCells(screenW, screenH), taken = ({}), best = null, bestDistance = Infinity;
+        var wr = widgetRects(screenName), dr = dockRect(screenName, screenW, screenH);
         for (var key in layout) {
             var p = layout[key];
-            if (key !== name && p) occupied.push({ x: p.x, y: p.y, width: cellW, height: cellH });
+            if (key !== name && p) taken[p.x + "," + p.y] = true;
         }
         for (var i = 0; i < cells.length; i++) {
             var c = cells[i];
-            if (!isCellFree(c, screenName, screenW, screenH, occupied)) continue;
+            if (!isCellFree(c, wr, dr, taken)) continue;
             var dx = c.x - x, dy = c.y - y, dist = dx * dx + dy * dy;
             if (dist < bestDistance) { bestDistance = dist; best = c; }
         }

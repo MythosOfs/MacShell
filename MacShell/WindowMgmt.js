@@ -421,6 +421,24 @@ function buildStages(clients, monId, activeWsId, groupOverrides) {
     return { active: active, inactive: inactive };
 }
 
+// Everything the Stage Manager reads from buildStages() per screen (stage ids/order, app, title, focus state and
+// the window addresses/parked flags in focus order), but not window position or size: a dragged window keeps it.
+function stagesFingerprint(byScreen) {
+    var out = [];
+    var stageKey = function (st) {
+        if (!st) return null;
+        var ws = [];
+        for (var i = 0; i < st.windows.length; i++) ws.push([st.windows[i].addr, st.windows[i].parked, st.windows[i].title]);
+        return [st.id, st.appClass, st.title, st.isActive, ws];
+    };
+    for (var name in byScreen) {
+        var r = byScreen[name], ina = [];
+        for (var j = 0; j < r.inactive.length; j++) ina.push(stageKey(r.inactive[j]));
+        out.push([name, stageKey(r.active), ina]);
+    }
+    return JSON.stringify(out);
+}
+
 function collectRevealTargets(clients, monId, activeWsId) {
     var cs = Array.isArray(clients) ? clients : [];
     var out = [];
