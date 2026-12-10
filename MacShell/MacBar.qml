@@ -955,6 +955,19 @@ Scope {
                 poly([mArm, 4.5, mTip, 9, mArm, 13.5], false);
                 poly([mArm + 5.5, 4.5, mTip + 5.5, 9, mArm + 5.5, 13.5], false);
                 ctx.lineWidth = 1.5;
+            } else if (k === "chevron") {
+                // one chevron, level 0 points right and level 1 points down (turned about the centre)
+                ctx.translate(9, 9); ctx.rotate(Math.max(0, Math.min(1, level)) * PI / 2); ctx.translate(-9, -9);
+                ctx.lineWidth = 2;
+                poly([7, 4.5, 11.5, 9, 7, 13.5], false);
+                ctx.lineWidth = 1.5;
+            } else if (k === "globe") {
+                circ(9, 9, 6.8); ctx.stroke();
+                ctx.beginPath(); ctx.ellipse(6.1, 2.2, 5.8, 13.6); ctx.stroke();
+                line(2.4, 9, 15.6, 9);
+                ctx.lineWidth = 1.1;
+                line(3.6, 5.6, 14.4, 5.6); line(3.6, 12.4, 14.4, 12.4);
+                ctx.lineWidth = 1.5;
             } else if (k === "bluetooth") {
                 ctx.lineWidth = 2.1;
                 poly([5, 5.5, 13, 12.5, 9, 16, 9, 2, 13, 5.5, 5, 12.5], false);
@@ -2643,6 +2656,85 @@ Scope {
             var n = app.nodes[i];
             if (n && n.audio) { n.audio.muted = false; n.audio.volume = value; }
         }
+    }
+
+    // ── Helium per-tab mixer (contrib/helium-tab-mixer): the browser extension reports its audible tabs through
+    // helium-audio-bridge.py on a Unix socket; the Helium app row of the sound popover folds out into one slider per tab.
+    // Connected only while a popover is open and Helium plays, so an idle shell gets no socket traffic.
+    readonly property string heliumAppKey: {
+        var l = appAudioStreams, fallback = "";
+        for (var i = 0; i < l.length; i++) {
+            var id = (l[i].key + " " + l[i].name).toLowerCase();
+            if (id.indexOf("helium") >= 0) return l[i].key;
+            if (!fallback && id.indexOf("chromium") >= 0) fallback = l[i].key;
+        }
+        return fallback;
+    }
+    readonly property string heliumSockPath: {
+        var d = Quickshell.env("XDG_RUNTIME_DIR");
+        return d ? d + "/macshell-helium-audio.sock" : "";
+    }
+    readonly property bool heliumWanted: heliumSockPath !== "" && popCount > 0 && heliumAppKey !== ""
+    property var heliumTabs: []          // [{id, title, domain, muted, volume, favIconUrl}] as the bridge sent them
+    property var heliumIds: []           // the Repeater model: only changes when tabs come or go, not on every volume tick
+    property bool heliumExpanded: false
+    readonly property bool heliumOnline: heliumSock.connected && heliumTabs.length > 0
+    // one bridge line -> {tabs, ids}; ids keeps the old array when the set of tabs did not change. null: not a tab list
+    function heliumParse(line, oldIds) {
+        var m;
+        try { m = JSON.parse(line); } catch (e) { return null; }
+        if (!m || m.type !== "tabs" || !Array.isArray(m.tabs)) return null;
+        var tabs = [], ids = [];
+        for (var i = 0; i < m.tabs.length; i++) {
+            var t = m.tabs[i];
+            if (!t || typeof t.id !== "number") continue;
+            // the icon feeds an Image: inline raster data only, never a file or network URL
+            var icon = typeof t.favIconUrl === "string" && /^data:image\/(png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon);base64,/.test(t.favIconUrl) ? t.favIconUrl : "";
+            tabs.push({ id: t.id, title: String(t.title || ""), domain: String(t.domain || ""), muted: t.muted === true,
+                        volume: Math.max(0, Math.min(100, Number(t.volume) || 0)), favIconUrl: icon });
+            ids.push(t.id);
+        }
+        return { tabs: tabs, ids: JSON.stringify(ids) === JSON.stringify(oldIds) ? oldIds : ids };
+    }
+    function heliumTab(id) {
+        var l = heliumTabs;
+        for (var i = 0; i < l.length; i++) if (l[i].id === id) return l[i];
+        return null;
+    }
+    function heliumSend(obj) {
+        if (heliumSock.connected) { heliumSock.write(JSON.stringify(obj) + "\n"); heliumSock.flush(); }
+    }
+    // slider drags arrive per pointer event; the bridge gets at most one level every 60 ms (the latest one)
+    property var heliumPending: null
+    function heliumSetVolume(id, v) {
+        if (heliumPending && heliumPending.tabId !== id) heliumFlush();
+        heliumPending = { type: "set_volume", tabId: id, volume: Math.round(Math.max(0, Math.min(1, v)) * 100) };
+        if (!heliumVolTimer.running) heliumVolTimer.start();
+    }
+    function heliumFlush() {
+        if (heliumPending) heliumSend(heliumPending);
+        heliumPending = null;
+    }
+    Timer { id: heliumVolTimer; interval: 60; onTriggered: root.heliumFlush() }
+    Socket {
+        id: heliumSock
+        path: root.heliumSockPath
+        parser: SplitParser {
+            onRead: line => {
+                var r = root.heliumParse(line, root.heliumIds);
+                if (!r) return;
+                root.heliumTabs = r.tabs;
+                if (r.ids !== root.heliumIds) root.heliumIds = r.ids;
+            }
+        }
+        onConnectionStateChanged: if (!connected) { root.heliumTabs = []; root.heliumIds = []; }
+    }
+    onHeliumWantedChanged: if (!heliumWanted) heliumSock.connected = false
+    // (re)connect while wanted: the bridge only exists while the browser runs, so a missing socket is the normal case
+    Timer {
+        interval: 3000; repeat: true; triggeredOnStart: true
+        running: root.heliumWanted && !heliumSock.connected
+        onTriggered: { heliumSock.connected = false; heliumSock.connected = true; }
     }
     readonly property var audioOutputs: audioDevices(true)
     readonly property var audioInputs: audioDevices(false)
@@ -10396,13 +10488,46 @@ Scope {
                                         property real dragV: 0
                                         readonly property real vol: dragging ? dragV : (app ? app.volume : 0)
                                         Timer { id: dragEnd; interval: 500; onTriggered: appRow.dragging = false }
+                                        // the browser row folds out into its tabs (Helium Tab Mixer), only while the bridge reports some
+                                        readonly property bool tabbed: modelData === root.heliumAppKey && root.heliumOnline
+                                        Spring { id: tabsS; target: appRow.tabbed && root.heliumExpanded ? 1 : 0; response: 0.32; animated: !root.reduceMotion }
+                                        readonly property real tabsT: Math.max(0, tabsS.value)
                                         visible: app !== null
-                                        width: volCol.width - 28; height: app ? 54 : 0
+                                        width: volCol.width - 28; height: app ? 54 + tabsBox.fullH * tabsT : 0
                                         Text {
-                                            x: 4; y: 0; width: parent.width - 8
+                                            x: 4; y: 0; width: parent.width - 8 - (tabsPill.visible ? tabsPill.width + 6 : 0)
                                             text: (appRow.app ? appRow.app.name : "") + "  ·  " + Math.round(appRow.vol * 100) + "%"
                                             color: pal.fg; elide: Text.ElideRight
                                             font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
+                                        }
+                                        // tab count + chevron; the whole name line toggles the list
+                                        Rectangle {
+                                            id: tabsPill
+                                            visible: appRow.tabbed
+                                            anchors.right: parent.right; y: -2
+                                            width: pillRow.implicitWidth + 14; height: 19; radius: 9.5
+                                            color: tabsMa.pressed ? pal.btnHover : pal.btnOff
+                                            opacity: tabsMa.containsMouse || tabsMa.pressed || root.heliumExpanded ? 1 : 0.75
+                                            Behavior on opacity { NumberAnimation { duration: 120 } }
+                                            Row {
+                                                id: pillRow
+                                                anchors.centerIn: parent
+                                                spacing: 2
+                                                Text {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: root.heliumTabs.length
+                                                    color: pal.fg; font.features: { "tnum": 1 }
+                                                    font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 11; font.weight: Font.DemiBold
+                                                }
+                                                Glyph { anchors.verticalCenter: parent.verticalCenter; width: 13; height: 13; kind: "chevron"; level: appRow.tabsT; color: pal.fg }
+                                            }
+                                        }
+                                        MouseArea {
+                                            id: tabsMa
+                                            enabled: appRow.tabbed
+                                            width: parent.width; height: 18
+                                            hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.heliumExpanded = !root.heliumExpanded
                                         }
                                         CCSlider {
                                             t: pal; gx: volPopGlass.ctx; x: 0; y: 20; width: parent.width
@@ -10412,6 +10537,111 @@ Scope {
                                             onMoved: v => {
                                                 appRow.dragV = v; appRow.dragging = true; dragEnd.restart();
                                                 root.setAppVolume(appRow.app, v);
+                                            }
+                                        }
+                                        Item {
+                                            id: tabsBox
+                                            readonly property real rowH: 46
+                                            // up to three and a half rows, then it scrolls (the half row shows there is more)
+                                            readonly property real fullH: appRow.tabbed ? Math.min(tabsCol.height, rowH * 3.5) + 4 : 0
+                                            y: 52; width: parent.width; height: fullH * appRow.tabsT
+                                            visible: appRow.tabsT > 0.002
+                                            opacity: Math.min(1, appRow.tabsT * 1.6)
+                                            clip: true
+                                            Flickable {
+                                                id: tabsList
+                                                y: -6 * (1 - appRow.tabsT)
+                                                width: parent.width; height: tabsBox.fullH - 4
+                                                contentWidth: width; contentHeight: tabsCol.height
+                                                boundsBehavior: Flickable.StopAtBounds
+                                                interactive: contentHeight > height
+                                                clip: true
+                                                Column {
+                                                    id: tabsCol
+                                                    width: tabsList.width
+                                                    Repeater {
+                                                        model: root.heliumIds
+                                                        delegate: Item {
+                                                            id: tabRow
+                                                            required property var modelData      // the tab id
+                                                            readonly property var tab: root.heliumTab(modelData)
+                                                            readonly property bool muted: !!(tab && tab.muted)
+                                                            property bool dragging: false
+                                                            property real dragV: 0
+                                                            readonly property real vol: dragging ? dragV : (tab ? tab.volume / 100 : 1)
+                                                            Timer { id: tabDragEnd; interval: 700; onTriggered: tabRow.dragging = false }
+                                                            width: tabsCol.width; height: tabsBox.rowH
+                                                            HoverHandler { id: tabHover }
+                                                            Rectangle {
+                                                                x: 8; width: parent.width - 8; height: parent.height - 2; y: 1
+                                                                radius: 10; color: pal.hover
+                                                                opacity: tabHover.hovered ? 1 : 0
+                                                                Behavior on opacity { NumberAnimation { duration: 90 } }
+                                                            }
+                                                            Item {
+                                                                x: 16; y: 5; width: parent.width - 16 - 8 - (tabsList.interactive ? 6 : 0); height: 16
+                                                                opacity: tabRow.muted ? 0.5 : 1
+                                                                Behavior on opacity { NumberAnimation { duration: 120 } }
+                                                                Image {
+                                                                    id: tabIcon
+                                                                    width: 16; height: 16
+                                                                    source: tabRow.tab && tabRow.tab.favIconUrl ? tabRow.tab.favIconUrl : ""
+                                                                    sourceSize.width: 32; sourceSize.height: 32
+                                                                    fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true
+                                                                    visible: status === Image.Ready
+                                                                }
+                                                                Glyph { width: 16; height: 16; kind: "globe"; color: pal.fg2; visible: tabIcon.status !== Image.Ready }
+                                                                Text {
+                                                                    x: 23; width: parent.width - 23 - tabPct.width - 8
+                                                                    anchors.verticalCenter: parent.verticalCenter
+                                                                    text: tabRow.tab ? tabRow.tab.title : ""
+                                                                    color: pal.fg; elide: Text.ElideRight; maximumLineCount: 1
+                                                                    font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
+                                                                }
+                                                                Text {
+                                                                    id: tabPct
+                                                                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                                                    text: Math.round(tabRow.vol * 100) + "%"
+                                                                    color: pal.fg2; font.features: { "tnum": 1 }
+                                                                    font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11
+                                                                }
+                                                            }
+                                                            // the left speaker mutes the tab: a soft circle shows it is a button
+                                                            Rectangle {
+                                                                x: 10; y: 22; width: 24; height: 24; radius: 12
+                                                                color: tabMuteMa.pressed ? pal.btnHover : pal.hover
+                                                                opacity: tabMuteMa.containsMouse || tabMuteMa.pressed ? 1 : 0
+                                                                Behavior on opacity { NumberAnimation { duration: 90 } }
+                                                            }
+                                                            CCSlider {
+                                                                t: pal; gx: volPopGlass.ctx
+                                                                x: 10; y: 20; width: parent.width - 10 - (tabsList.interactive ? 6 : 0)
+                                                                value: tabRow.vol
+                                                                opacity: tabRow.muted ? 0.5 : 1
+                                                                leftKind: "speaker"; leftLevel: tabRow.muted ? 0 : (tabRow.vol < 0.34 ? 1 : (tabRow.vol < 0.67 ? 2 : 3))
+                                                                rightKind: "speaker"; rightLevel: 3
+                                                                onMoved: v => {
+                                                                    tabRow.dragV = v; tabRow.dragging = true; tabDragEnd.restart();
+                                                                    if (tabRow.muted && !tabRow.dragUnmuted) { tabRow.dragUnmuted = true; root.heliumSend({ type: "set_muted", tabId: tabRow.modelData, muted: false }); }
+                                                                    root.heliumSetVolume(tabRow.modelData, v);
+                                                                }
+                                                            }
+                                                            property bool dragUnmuted: false        // dragging a muted tab's slider unmutes it once, like the app rows
+                                                            onMutedChanged: dragUnmuted = false
+                                                            MouseArea {
+                                                                id: tabMuteMa
+                                                                x: 10; y: 20; width: 28; height: 28
+                                                                hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                                onClicked: root.heliumSend({ type: "set_muted", tabId: tabRow.modelData, muted: !tabRow.muted })
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            LiquidScrollBar {
+                                                flick: tabsList; compact: true; alwaysVisible: true; dark: pal.dark
+                                                visible: tabsList.interactive
+                                                anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.bottomMargin: 4
                                             }
                                         }
                                     }

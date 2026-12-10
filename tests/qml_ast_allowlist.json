@@ -3176,5 +3176,33 @@
     "expected_count": 1,
     "expr_preview": "root.configDir + \"/settings.json\"",
     "reason": "UI/data FileView BIND path in MacBar.qml (bind:path)"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "object_type": "Socket",
+    "enclosing_scope": "bind:path",
+    "scope_sha256": "614cd01533e5e94278be3e5b15bd26654b1071acbf493525bae0ddcc907c878f",
+    "target_type": "Socket",
+    "kind": "BIND",
+    "property": "path",
+    "expr_sha256": "b4864cc7e72e0374367cdb1a381798264a99578082637d3d72b6c884807dc80b",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "root.heliumSockPath",
+    "reason": "Helium Tab Mixer bridge socket, fixed $XDG_RUNTIME_DIR/macshell-helium-audio.sock (Socket.path binding in MacBar.qml)"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "object_type": "Image",
+    "enclosing_scope": "bind:source",
+    "scope_sha256": "ed43bdc591682555d1f88ea9f9b7395a4e05ababffe08f85ab58a96c94fc94b8",
+    "target_type": "Image",
+    "kind": "BIND",
+    "property": "source",
+    "expr_sha256": "505b2055ee4b6eb6798c3be1fce117f23f4903aa8b82a90ceac829de739ecab6",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "tabRow.tab && tabRow.tab.favIconUrl ? tabRow.tab.favIconUrl : \"\"",
+    "reason": "Helium tab favicon; heliumParse keeps only data:image/...;base64 URLs (Image.source binding in MacBar.qml)"
   }
 ]

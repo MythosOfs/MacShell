@@ -24,8 +24,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 227
-EXPECTED_ALLOWLIST_SHA256 = "8e94a196c4f4d1e77f6110fb9a0cba520f33fd72838993c50e0e8d2c43d48365"
+EXPECTED_ALLOWLIST_COUNT = 229
+EXPECTED_ALLOWLIST_SHA256 = "d2928befcdd6872a747634ee5cbf20cff3354a105d2f34030b8b6df15456548f"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -2189,7 +2189,8 @@ def build_qml_stubs(stubs_dir: Path, fake_home: Path) -> None:
     (qs / "LazyLoader.qml").write_text("import QtQuick\nItem { property bool active: false; property bool loading: false; property Component component; property url source: ''; property var item: null }\n")
     (qs / "Region.qml").write_text("import QtQuick\nQtObject { default property list<QtObject> regions; property var item: null; property int x: 0; property int y: 0; property int width: 0; property int height: 0; property int intersection: 0 }\n")
 
-    (qs / "Io" / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nFileView 1.0 FileView.qml\nIpcHandler 1.0 IpcHandler.qml\nStdioCollector 1.0 StdioCollector.qml\nSplitParser 1.0 SplitParser.qml\nSocket 1.0 Process.qml\n")
+    (qs / "Io" / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nFileView 1.0 FileView.qml\nIpcHandler 1.0 IpcHandler.qml\nStdioCollector 1.0 StdioCollector.qml\nSplitParser 1.0 SplitParser.qml\nSocket 1.0 Socket.qml\n")
+    (qs / "Io" / "Socket.qml").write_text("import QtQuick\nQtObject { property string path: ''; property bool connected: false; property var parser: null; signal connectionStateChanged(); signal error(int error); function write(s) {} function flush() {} }\n")
     (qs / "Io" / "Process.qml").write_text("import QtQuick\nQtObject { property var command: []; property bool running: false; property var environment: ({}); property var stdout: null; property var stderr: null; property var stdinEnabled: false; signal started(); signal exited(int exitCode, int exitStatus); function exec(c) {} function write(s) {} }\n")
     (qs / "Io" / "FileView.qml").write_text("import QtQuick\nQtObject { property string path: ''; property bool watchChanges: false; property bool atomicWrites: false; property bool blockWrites: false; property bool blockLoading: false; property bool blockAllReads: false; property bool preload: false; property bool printErrors: false; signal loaded(); signal fileChanged(); signal loadFailed(int error); signal saveFailed(int error); signal saved(); function text() { return ''; } function setText(s) {} function reload() {} }\n")
     (qs / "Io" / "IpcHandler.qml").write_text("import QtQuick\nQtObject { property string target: '' }\n")
