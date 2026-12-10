@@ -2008,6 +2008,7 @@ Scope {
         property string summary: ""
         property string body: ""
         property string icon: ""
+        property string iconAlt: ""
         property int urgency: 1
         property real stamp: 0
         property real nowMs: 0
@@ -2045,7 +2046,11 @@ Scope {
                 id: nimg
                 anchors.fill: parent
                 visible: status === Image.Ready
-                source: nb.icon
+                // a file icon that does not load falls back once to the next candidate (notifIconChoices), then the bell
+                property bool primaryFailed: false
+                Connections { target: nb; function onIconChanged() { nimg.primaryFailed = false; } }
+                onStatusChanged: if (status === Image.Error && !primaryFailed && nb.iconAlt !== "") primaryFailed = true
+                source: primaryFailed ? nb.iconAlt : nb.icon
                 sourceSize.width: 96; sourceSize.height: 96
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true; smooth: true
@@ -5933,46 +5938,189 @@ Scope {
         try { if (n.hints && (n.hints["sound-file"] || n.hints["sound-name"])) return false; } catch (e) {}
         return systemNotifApps.indexOf(app) >= 0;
     }
+    // ── notification icon: image hint → app_icon → desktop-entry hint (Flatpak reverse-DNS id, Snap <snap>_<app>) → app
+    // name → "" (NotifBody draws the bell). Theme names go through Qt's icon theme lookup as before; file paths are only
+    // checked as strings and handed to the asynchronous Image, so no notification can make the UI thread read a file.
+    property var notifIconCache: ({})        // app_icon / desktop-entry / app name → themed candidates (positive hits only)
+    property int notifIconCacheSize: 0
+    Connections { target: DesktopEntries.applications; function onValuesChanged() { root.notifIconCache = ({}); root.notifIconCacheSize = 0; } }
+    // an absolute path or file: URI → a file:// URL, or "" when it is not a plain image file
+    function notifIconFile(s) {
+        var p = String(s || "");
+        if (/^file:/.test(p)) {
+            p = p.replace(/^file:(\/\/(localhost)?)?/, "");
+            try { p = decodeURIComponent(p); } catch (e) { return ""; }
+        }
+        if (p.charAt(0) !== "/" || p.length > 1024 || /[\x00-\x1f\x7f]/.test(p)) return "";
+        if (/(^|\/)\.\.?(\/|$)/.test(p) || /^\/(proc|sys|dev)(\/|$)/.test(p)) return "";
+        if (!/\.(png|svgz?|jpe?g|xpm|webp|ico|bmp|gif)$/i.test(p)) return "";
+        return "file://" + p.split("/").map(encodeURIComponent).join("/");
+    }
+    // a theme icon name → image://icon/… when the theme has it, else ""
+    function notifIconName(s) {
+        var nm = String(s || "").trim();
+        if (nm === "" || nm.length > 255 || /[\/\\?#%\x00-\x1f\x7f]/.test(nm)) return "";
+        return Quickshell.iconPath(nm, true) || "";
+    }
+    function notifIconRef(s) {
+        var v = String(s || "").trim();
+        return (v.charAt(0) === "/" || /^file:/.test(v)) ? root.notifIconFile(v) : root.notifIconName(v);
+    }
+    // the desktop-entry hint → DesktopEntry (byId is case-insensitive and covers Flatpak ids; Snap apps often send just
+    // the snap name while snapd installs <snap>_<app>.desktop)
+    function notifDesktopEntry(hint) {
+        var id = String(hint || "").trim().replace(/\.desktop$/i, "");
+        if (id === "" || id.length > 255 || !/^[A-Za-z0-9._+-]+$/.test(id)) return null;
+        var e = null;
+        try { e = DesktopEntries.byId(id); } catch (err) { e = null; }
+        if (!e && id.indexOf("_") < 0) { try { e = DesktopEntries.byId(id + "_" + id); } catch (err) { e = null; } }
+        if (!e) { try { e = DesktopEntries.heuristicLookup ? DesktopEntries.heuristicLookup(id) : null; } catch (err) { e = null; } }
+        return e || null;
+    }
+    // → { icon, alt }: alt is the next candidate, shown when icon (a file that may be missing) fails to load
+    function notifIconChoices(n) {
+        var out = [];
+        function add(v) { if (v && out.indexOf(v) < 0) out.push(v); }
+        var img = String(n.image || "");
+        if (img.indexOf("image://qsimage/") === 0) add(img);                   // image-data hint
+        else if (img.indexOf("image://icon/") === 0) add(img.charAt(13) === "/" ? root.notifIconFile(img.substring(13)) : root.notifIconName(img.substring(13)));
+        else if (/^file:/.test(img)) add(root.notifIconFile(img));
+        var appIcon = String(n.appIcon || ""), desk = String(n.desktopEntry || ""), name = String(n.appName || "").trim();
+        var key = appIcon + "\n" + desk + "\n" + name;
+        var app = root.notifIconCache[key];
+        if (app === undefined) {
+            app = [];
+            function addApp(v) { if (v && app.indexOf(v) < 0) app.push(v); }
+            addApp(root.notifIconRef(appIcon));
+            var e = root.notifDesktopEntry(desk);
+            if (e) addApp(root.notifIconRef(e.icon));
+            if (name !== "") {
+                var e2 = null;
+                try { e2 = DesktopEntries.heuristicLookup ? DesktopEntries.heuristicLookup(name) : null; } catch (err) { e2 = null; }
+                if (e2) addApp(root.notifIconRef(e2.icon));
+                addApp(root.notifIconName(name.toLowerCase()));
+            }
+            if (app.length > 0) {
+                if (root.notifIconCacheSize >= 64) { root.notifIconCache = ({}); root.notifIconCacheSize = 0; }
+                root.notifIconCache[key] = app;
+                root.notifIconCacheSize++;
+            }
+        }
+        for (var i = 0; i < app.length; i++) add(app[i]);
+        return { icon: out[0] || "", alt: out[1] || "" };
+    }
+    // stack tag (dunst / notify-osd): a new notification with the same app + tag replaces the old card instead of adding one
+    function notifStackKey(n) {
+        var h = null;
+        try { h = n.hints; } catch (e) { h = null; }
+        if (!h) return "";
+        var names = ["x-canonical-private-synchronous", "synchronous", "x-dunst-stack-tag"];
+        for (var i = 0; i < names.length; i++) {
+            var v = h[names[i]];
+            if (v === undefined || v === null) continue;
+            var tag = String(v).trim();
+            if (tag !== "") return String(n.appName || "").trim().toLowerCase() + "\u001f" + tag.slice(0, 256);
+        }
+        return "";
+    }
+    // Auto-dismiss clock of a popup: { left: ms still to show, since: when it last started running, 0 = paused }.
+    // Hover / an open reply pause it with the time left kept; the Timer resumes with at least 1.5 s (never more than life).
+    function notifLifeTick(st, running, now) {
+        if (running) return st.since > 0 ? st : { left: st.left, since: now };
+        if (st.since <= 0) return st;
+        return { left: Math.max(0, st.left - (now - st.since)), since: 0 };
+    }
+    // Clicking a notification brings its app forward. Quickshell 0.3.2 cannot hand the app an xdg-activation token (its
+    // D-Bus XML lists the ActivationToken signal, but nothing emits it and QML cannot request a token), and Hyprland does
+    // not let a window raise itself without one, so MacShell focuses the app's most recently used window itself.
+    function notifWindowFor(tls, hint, app) {
+        var keys = {};
+        function key(s) { s = String(s || "").trim().toLowerCase().replace(/\.desktop$/, ""); if (s !== "") keys[s] = true; }
+        key(hint); key(app);
+        var e = root.notifDesktopEntry(hint) || root.lookup(String(app || "").trim());
+        if (e) { key(e.id); key(e.startupClass); }
+        var best = "", bestRank = Infinity;
+        for (var i = 0; i < tls.length; i++) {
+            var t = tls[i], o = t.lastIpcObject || {};
+            var cls = String(o["class"] || (t.wayland ? t.wayland.appId : "") || "").toLowerCase();
+            if (cls === "") continue;
+            var hit = keys[cls] === true;
+            if (!hit && e) { var we = root.lookup(cls); hit = !!we && we.id === e.id; }
+            if (!hit) continue;
+            var addr = String(o.address || t.address || "");
+            if (/^[0-9a-fA-F]+$/.test(addr)) addr = "0x" + addr;
+            if (!/^0x[0-9a-fA-F]+$/.test(addr)) continue;
+            var rank = typeof o.focusHistoryID === "number" && o.focusHistoryID >= 0 ? o.focusHistoryID : 100000 + i;
+            if (rank < bestRank) { bestRank = rank; best = addr; }
+        }
+        return best;
+    }
+    function notifFocusApp(id) {
+        var i = notifIndex(notifHist, id), r = i >= 0 ? notifHist.get(i) : null;
+        if (!r) { i = notifIndex(notifToasts, id); r = i >= 0 ? notifToasts.get(i) : null; }
+        if (!r) return "";
+        var addr = "";
+        try { addr = root.notifWindowFor(Hyprland.toplevels.values, r.desk, r.app); } catch (e) { addr = ""; }
+        if (addr !== "") root.hlx('hl.dsp.focus({ window = "address:' + addr + '" })');
+        return addr;
+    }
     function notifReceive(n) {
         n.tracked = true;
-        var id = ++root.notifSeq;
+        var stack = root.notifStackKey(n), prev = -1;
+        if (stack !== "") for (var si = 0; si < notifHist.count; si++) if (notifHist.get(si).stack === stack) { prev = si; break; }
+        var id = prev >= 0 ? notifHist.get(prev).nid : ++root.notifSeq;
+        var oldN = prev >= 0 ? root.notifRefs[id] : null;
         root.notifRefs[id] = n;
-        var ic = "";
-        if (n.image && n.image !== "") ic = n.image;
-        else if (n.appIcon && n.appIcon !== "") ic = Quickshell.iconPath(n.appIcon, true);
+        // the replaced notification is closed as expired (not "dismissed by the user"); its closed handler sees it is
+        // no longer notifRefs[id] and leaves the card alone
+        if (oldN && oldN !== n) { try { oldN.expire(); } catch (e) {} }
+        var ic = root.notifIconChoices(n);
         var urg = 1;
         if (n.urgency === NotificationUrgency.Critical) urg = 2;
         else if (n.urgency === NotificationUrgency.Low) urg = 0;
         var rec = {
             nid: id, app: n.appName || "", summary: n.summary || "", body: n.body || "",
-            icon: ic || "", urgency: urg, time: Date.now(),
-            timeout: n.expireTimeout > 0 ? Math.round(n.expireTimeout * 1000) : 0,
+            icon: ic.icon, iconAlt: ic.alt, urgency: urg, time: Date.now(),
+            // Quickshell 0.3.2 documents seconds but passes the D-Bus milliseconds through; accept both
+            timeout: n.expireTimeout > 0 ? Math.round(n.expireTimeout >= 100 ? n.expireTimeout : n.expireTimeout * 1000) : 0,
             actionsJson: JSON.stringify(root.notifExtractActions(n)),
             hasReply: Boolean(n.hasInlineReply),
-            replyPlaceholder: String(n.inlineReplyPlaceholder || "")
+            replyPlaceholder: String(n.inlineReplyPlaceholder || ""),
+            desk: String(n.desktopEntry || ""), stack: stack,
+            gen: prev >= 0 ? (notifHist.get(prev).gen || 0) + 1 : 0      // set last: the popup restarts its clock on it
         };
-        notifHist.insert(0, rec);
-        while (notifHist.count > 60) {
-            var old = notifHist.get(notifHist.count - 1).nid;
-            notifHist.remove(notifHist.count - 1);
-            root.notifClearReply(old);
-            // release it from the server too (expired, not "closed by the user"), or it stays tracked until Clear All
-            var oldRef = root.notifRefs[old];
-            delete root.notifRefs[old];
-            if (oldRef) { try { oldRef.expire(); } catch (e) {} }
-        }
         var focusAllows = root.activeFocusProfile
             ? FocusModes.shouldAllowNotification(root.activeFocusProfile, rec.app, urg)
             : (!root.notifDnd || urg === 2);
-        if (focusAllows && !root.notifOpen) {
-            notifToasts.insert(0, rec);
-            while (notifToasts.count > 4) {
-                var oldT = notifToasts.get(notifToasts.count - 1).nid;
-                notifToasts.remove(notifToasts.count - 1);
-                root.notifClearReply(oldT);
+        var countUnread = !root.notifOpen;
+        if (prev >= 0) {
+            // replace in place: same card in the centre (moved to the top), same popup if it is still up
+            countUnread = countUnread && prev >= root.notifUnread;   // an unread card stays one unread card
+            for (var role in rec) notifHist.setProperty(prev, role, rec[role]);
+            if (prev > 0) notifHist.move(prev, 0, 1);
+            var ti = notifIndex(notifToasts, id);
+            if (ti >= 0) { for (var r2 in rec) notifToasts.setProperty(ti, r2, rec[r2]); }
+            else if (focusAllows && !root.notifOpen) notifToasts.insert(0, rec);
+            if (!rec.hasReply) root.notifClearReply(id);
+        } else {
+            notifHist.insert(0, rec);
+            while (notifHist.count > 60) {
+                var old = notifHist.get(notifHist.count - 1).nid;
+                notifHist.remove(notifHist.count - 1);
+                root.notifClearReply(old);
+                // release it from the server too (expired, not "closed by the user"), or it stays tracked until Clear All
+                var oldRef = root.notifRefs[old];
+                delete root.notifRefs[old];
+                if (oldRef) { try { oldRef.expire(); } catch (e) {} }
             }
+            if (focusAllows && !root.notifOpen) notifToasts.insert(0, rec);
         }
-        if (!root.notifOpen) {
+        while (notifToasts.count > 4) {
+            var oldT = notifToasts.get(notifToasts.count - 1).nid;
+            notifToasts.remove(notifToasts.count - 1);
+            root.notifClearReply(oldT);
+        }
+        if (countUnread) {
             root.notifUnread++;
             var appK = String(rec.app || "").trim().toLowerCase();
             if (appK) {
@@ -5982,10 +6130,11 @@ Scope {
                 root.notifAppCounts = nc;
             }
         }
-        try { n.closed.connect(function () { root.notifHandleClosed(id); }); } catch (e) {}
+        try { n.closed.connect(function () { if (root.notifRefs[id] === n) root.notifHandleClosed(id); }); } catch (e) {}
         // apps that update a notification in place (progress, now playing…): push the new text into the popup and
         // the history, the popup then blur-morphs to it
         function upd(role, val) {
+            if (root.notifRefs[id] !== n) return;                   // replaced by a newer notification with the same stack tag
             var i = notifIndex(notifToasts, id); if (i >= 0) notifToasts.setProperty(i, role, val);
             var j = notifIndex(notifHist, id); if (j >= 0) notifHist.setProperty(j, role, val);
         }
@@ -6072,6 +6221,7 @@ Scope {
                     if (n.actions[i].identifier === "default") { n.actions[i].invoke(); break; }
             } catch (e) {}
         }
+        root.notifFocusApp(id);
         notifToastRemove(id);
     }
     function notifInvokeAction(id, actionId, removeToast) {
@@ -10832,9 +10982,22 @@ Scope {
                                 required property string actionsJson
                                 required property bool hasReply
                                 required property string replyPlaceholder
+                                required property string iconAlt
+                                required property int gen
                                 property bool shown: false
                                 property bool leaving: false
                                 readonly property int life: timeout > 0 ? timeout : (urgency === 2 ? 10000 : 6000)
+                                // the clock runs only while the popup is on screen, not hovered (HoverHandler stays hovered
+                                // over the action buttons) and not being replied to; pausing keeps the time left
+                                readonly property bool lifeRunning: toastArea.visible && toast.shown && !toast.leaving && !thov.hovered && root.notifReplyNid !== toast.nid
+                                property var lifeState: ({ left: 0, since: 0 })
+                                onLifeRunningChanged: lifeState = root.notifLifeTick(lifeState, lifeRunning, Date.now())
+                                // replaced through its stack tag: new text, full time again, and back if it was fading out
+                                onGenChanged: {
+                                    if (toast.leaving && toast.visible) { goneTimer.stop(); toast.leaving = false; }
+                                    toast.lifeState = { left: toast.life, since: toast.lifeRunning ? Date.now() : 0 };
+                                    if (lifeTimer.running) lifeTimer.restart();
+                                }
                                 // t: 0 = a small pill at the right edge (off to the side), 1 = the full card in place
                                 property real t: (shown && !leaving) ? 1 : 0
                                 Behavior on t { NumberAnimation { duration: 770; easing.type: toast.leaving ? Easing.OutCubic : Easing.OutQuint } }
@@ -10843,7 +11006,7 @@ Scope {
                                 // the slot grows with the card, so the stack below makes room smoothly
                                 height: tbody.height * (0.35 + 0.65 * tc) + (toastCol.spacing * (tc - 1))
                                 opacity: Math.min(1, tc * 2.2)
-                                Component.onCompleted: shown = true
+                                Component.onCompleted: { lifeState = { left: life, since: 0 }; shown = true; }
                                 function dismiss() { if (leaving) return; leaving = true; root.notifClearReply(toast.nid); goneTimer.restart(); }
                                 // Notification Center opened: record this popup's spot and hand over instantly — the card in the
                                 // panel starts exactly here and flies into its slot (one object, no duplicate)
@@ -10866,8 +11029,9 @@ Scope {
                                 }
                                 Timer { interval: 790; id: goneTimer; onTriggered: root.notifToastRemove(toast.nid) }
                                 Timer {
-                                    interval: toast.life
-                                    running: toastArea.visible && toast.shown && !toast.leaving && !thov.hovered && root.notifReplyNid !== toast.nid
+                                    id: lifeTimer
+                                    interval: Math.max(Math.min(toast.life, 1500), toast.lifeState.left)
+                                    running: toast.lifeRunning
                                     onTriggered: toast.dismiss()
                                 }
                                 HoverHandler { id: thov }
@@ -10927,7 +11091,7 @@ Scope {
                                     id: tbody
                                     t: pal
                                     width: toast.width
-                                    app: toast.app; summary: toast.summary; body: toast.body; icon: toast.icon
+                                    app: toast.app; summary: toast.summary; body: toast.body; icon: toast.icon; iconAlt: toast.iconAlt
                                     urgency: toast.urgency; stamp: toast.time; nowMs: clock.date.getTime()
                                     actionsJson: toast.actionsJson
                                     hasReply: toast.hasReply
@@ -11136,6 +11300,7 @@ Scope {
                                         required property string actionsJson
                                         required property bool hasReply
                                         required property string replyPlaceholder
+                                        required property string iconAlt
                                         readonly property var grpInfo: root.notifGrouped ? (root.notifGroupState.extraCounts[nid] || null) : null
                                         readonly property bool grpHidden: root.notifGrouped && !root.notifGroupState.visibleIds[nid]
                                         visible: !grpHidden
@@ -11222,6 +11387,7 @@ Scope {
                                         readonly property string summary: hcd.summary
                                         readonly property string body: hcd.body
                                         readonly property string icon: hcd.icon
+                                        readonly property string iconAlt: hcd.iconAlt
                                         readonly property int urgency: hcd.urgency
                                         readonly property real time: hcd.time
                                         readonly property string actionsJson: hcd.actionsJson
@@ -11241,7 +11407,7 @@ Scope {
                                             id: hbody
                                             t: pal
                                             width: parent.width
-                                            app: hc.app; summary: hc.summary; body: hc.body; icon: hc.icon
+                                            app: hc.app; summary: hc.summary; body: hc.body; icon: hc.icon; iconAlt: hc.iconAlt
                                             urgency: hc.urgency; stamp: hc.time; nowMs: clock.date.getTime()
                                             actionsJson: hc.actionsJson
                                             hasReply: hc.hasReply

@@ -24,8 +24,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 229
-EXPECTED_ALLOWLIST_SHA256 = "d2928befcdd6872a747634ee5cbf20cff3354a105d2f34030b8b6df15456548f"
+EXPECTED_ALLOWLIST_COUNT = 230
+EXPECTED_ALLOWLIST_SHA256 = "69209b2378a650dad8f3c9d7bbbf2e1887e5e834a5bbead7a3ab57bf8a9fdec6"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")

@@ -159,6 +159,8 @@ function makeSignal() {
         notifUnread: 0,
         notifReplyNid: -1,
         notifExtractActions,
+        notifIconChoices: () => ({ icon: "", alt: "" }),
+        notifStackKey: () => "",
         notifClearReply(id) { notifClearReplyFn(id, root); },
         notifToastRemove(id) { const i = idxOf(toasts, id); if (i >= 0) toasts.remove(i); },
         notifHandleClosed(id) { notifHandleClosedFn(id, root, root.notifToastRemove, idxOf, hist); },
@@ -227,6 +229,8 @@ function makeSignal() {
         notifAppCounts: {},
         notifReplyNid: -1,
         notifExtractActions,
+        notifIconChoices: () => ({ icon: "", alt: "" }),
+        notifStackKey: () => "",
         notifClearReply() {},
         notifHandleClosed() {},
         isSystemNotif: () => true,
@@ -257,9 +261,9 @@ function makeSignal() {
 
 // Hidden monitor toast delegates must not run auto-dismiss timers or expire an active reply
 {
-    const timerBlock = qml.slice(qml.indexOf("interval: toast.life"), qml.indexOf("onTriggered: toast.dismiss()") + 30);
-    const runMatch = timerBlock.match(/running:\s*(.+)/);
-    assert.ok(runMatch, "toast auto-dismiss Timer running binding must exist");
+    const runMatch = qml.match(/readonly property bool lifeRunning:\s*(.+)/);
+    assert.ok(runMatch, "toast auto-dismiss lifeRunning binding must exist");
+    assert.ok(/running:\s*toast\.lifeRunning/.test(qml), "toast auto-dismiss Timer must run on lifeRunning");
     const timerRunning = new Function("toastArea", "toast", "thov", "root", `return (${runMatch[1]});`);
     // Hidden screen while active reply is open on another screen -> must NOT run
     assert.equal(timerRunning({ visible: false }, { shown: true, leaving: false, nid: 5 }, { hovered: false }, { notifReplyNid: 5 }), false);

@@ -53,7 +53,7 @@ const bar = read("MacShell/MacBar.qml");
 
 // MAC-029: a notification pushed out of the 60-entry history is released from the server
 {
-    const overflow = between(bar, "while (notifHist.count > 60) {", "var focusAllows");
+    const overflow = between(bar, "while (notifHist.count > 60) {", "notifToasts.insert(0, rec)");
     assert.ok(/\.expire\(\)/.test(overflow), "history overflow must expire() the dropped notification");
     assert.ok(overflow.indexOf("delete root.notifRefs[old]") >= 0);
 }
