@@ -1287,6 +1287,67 @@ Scope {
     }
 
     // Liquid Glass slab (liquidglass.frag) or a flat translucent fallback
+    // Spotlight chip (macOS 27 scope / category chips): 28 px glass pill, accent when active
+    component SpChip: Item {
+        id: chip
+        property string label: ""
+        property bool on: false
+        signal picked()
+        width: chipText.implicitWidth + 24
+        height: 28
+        scale: chipMa.pressed ? 0.96 : 1
+        Behavior on scale { NumberAnimation { duration: root.reduceMotion ? 0 : 110; easing.type: Easing.OutCubic } }
+        Rectangle {
+            anchors.fill: parent; radius: 14
+            color: chip.on ? root.accent : (chipMa.containsMouse ? panelPal.hover : (panelPal.dark ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.05)))
+            Behavior on color { ColorAnimation { duration: root.reduceMotion ? 0 : 120 } }
+        }
+        Text {
+            id: chipText
+            anchors.centerIn: parent
+            text: chip.label
+            textFormat: Text.PlainText
+            color: chip.on ? "white" : panelPal.fg2
+            font.family: root.fontForWeight(Font.Medium, panelPal.fam); font.pixelSize: 13; font.weight: Font.Medium
+        }
+        MouseArea { id: chipMa; anchors.fill: parent; anchors.margins: -3; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: chip.picked() }
+    }
+    // horizontally scrolling row of SpChips; keeps the active chip in view when the keyboard moves it
+    component SpChipRow: Flickable {
+        id: cr
+        property var chips: []              // [{ id, label }]
+        property string current: ""
+        signal pick(string id)
+        height: 28
+        contentWidth: crRow.width; contentHeight: 28
+        flickableDirection: Flickable.HorizontalFlick
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentWidth > width
+        clip: true
+        onCurrentChanged: {
+            for (var i = 0; i < crRep.count; i++) {
+                var c = crRep.itemAt(i);
+                if (!c || !c.on) continue;
+                if (c.x < contentX) contentX = c.x;
+                else if (c.x + c.width > contentX + width) contentX = c.x + c.width - width;
+            }
+            if (current === "" || current === (chips.length > 0 ? chips[0].id : "")) contentX = 0;
+        }
+        Row {
+            id: crRow
+            spacing: 6
+            Repeater {
+                id: crRep
+                model: cr.chips
+                delegate: SpChip {
+                    required property var modelData
+                    label: modelData.label
+                    on: modelData.id === cr.current
+                    onPicked: cr.pick(modelData.id)
+                }
+            }
+        }
+    }
     component LGlass: Item {
         id: g
         property Item backdrop: null
@@ -4479,6 +4540,8 @@ Scope {
     function searchApps(q) {
         return SearchCore.searchApps(appSearchIndex, q, appUsage);
     }
+    // category chip labels of the Applications panel (Suggestions is the home view itself, not a category)
+    readonly property var appCatNames: appSections.slice(1).map(function (s) { return s.name; })
     function appSearchSection(q) {
         var r = searchApps(q);
         return r.length > 0 ? [{ name: "Top Hits", apps: r }] : [];
@@ -4702,6 +4765,14 @@ Scope {
         else message = I18n.tr("No matching screenshots");
         return [{title: message, sub: I18n.tr("Screenshots"), glyph: "search"}];
     }
+    // Spotlight results for one scope chip. "all" (or a typed "file " prefix) is the mixed home list; the other chips list only
+    // their kind, with a "No Results" row so the panel and its chips stay on screen when a scope has nothing.
+    function scopedItems(q, scope) {
+        if (scope === "all" || /^(file|find)\s/i.test(q || "")) return homeItems(q);
+        var r = scope === "apps" ? appItems(q, 12) : scope === "files" ? homeItems("file " + q)
+              : scope === "settings" ? settingsItems(q, 12) : actionItems(q);
+        return r.length > 0 ? r : [{ title: I18n.tr("No Results"), sub: "", glyph: "search", hint: true, run: function () {} }];
+    }
     function homeItems(q) {
         var out = [], s = (q || "").trim().toLowerCase();
         if (isScreenshotQuery(q)) return screenshotItems(q);
@@ -4709,11 +4780,11 @@ Scope {
             var fq=s.replace(/^(file|find)\s+/,"").trim();
             if (fq === "") {
                 out = recentItems();
-                if (out.length === 0) out.push({title:recentLoading?I18n.tr("Loading recent files…"):I18n.tr("No recent files"),sub:I18n.tr("Files"),glyph:"folder",run:function(){}});
+                if (out.length === 0) out.push({title:recentLoading?I18n.tr("Loading recent files…"):I18n.tr("No recent files"),sub:I18n.tr("Files"),glyph:"folder",hint:true,run:function(){}});
                 return out;
             }
             if(fileQuery!==fq) updateFileSearch(fq);
-            out=fileItems(fq); if(out.length===0) out.push({title:fileSearchPending?I18n.tr("Searching files…"):I18n.tr("No matching files"),sub:I18n.tr("Files"),glyph:"folder",run:function(){}});
+            out=fileItems(fq); if(out.length===0) out.push({title:fileSearchPending?I18n.tr("Searching files…"):I18n.tr("No matching files"),sub:I18n.tr("Files"),glyph:"folder",hint:true,run:function(){}});
             return out;
         }
         if(s.length>0) out=appItems(q,4);
@@ -4834,7 +4905,7 @@ Scope {
         for(var k=0;k<acts.length&&out.length<actCap;k++)out.push(acts[k]);
         for(var p=0;p<prefs.length&&out.length<6;p++)out.push(prefs[p]);
         // macOS 27 "Search or Ask": the last row always asks the web about the query (Spotlight and Siri share one field there)
-        if(s.length>0) { out=out.slice(0,7); out.push({title:I18n.tr("Ask “")+q.trim()+"”",sub:I18n.tr("Search or Ask · Web · Return to open"),glyph:"search",run:function(){Quickshell.execDetached(["xdg-open","https://search.brave.com/search?q="+encodeURIComponent(q.trim())]);}}); }
+        if(s.length>0) { out=out.slice(0,7); out.push({title:I18n.tr("Ask “")+q.trim()+"”",sub:I18n.tr("Search or Ask · Web · Return to open"),glyph:"search",ask:true,run:function(){Quickshell.execDetached(["xdg-open","https://search.brave.com/search?q="+encodeURIComponent(q.trim())]);}}); }
         return out.slice(0,8);
     }
 
@@ -6650,15 +6721,21 @@ Scope {
                 property bool spHover: false            // spSel was just changed by the pointer, so lists must not scroll to it
                 readonly property int emCols: 12
                 readonly property bool spFull: spMode === "apps" || spMode === "clip" || spMode === "emoji"
+                // macOS 27 scope chips over the results (all | apps | files | settings | actions); a typed "file " prefix counts as Files
+                property string spScope: "all"
+                readonly property var spScopes: ["all", "apps", "files", "settings", "actions"]
+                readonly property string spScopeEff: /^(file|find)\s/i.test(spQuery) ? "files" : spScope
+                // category chips of the Applications panel: "" = every section
+                property string spAppCat: ""
                 property var spResults: spMode === "actions" ? root.actionItems(spQuery)
                                         : (spMode === "clip" ? root.clipFiltered(spQuery)
                                         : (spMode === "emoji" ? root.emojiItems(spQuery, emCat)
-                                        : (spQuery.trim() === "" ? [] : root.homeItems(spQuery))))
+                                        : (spQuery.trim() === "" ? [] : root.scopedItems(spQuery, spScope))))
                 onSpQueryChanged: if (spMode === "home") screenshotSearch.request = root.isScreenshotQuery(spQuery) ? spQuery : ""
                 onSpModeChanged: if (spMode !== "home") screenshotSearch.request = ""
 
                 function spSetMode(m) {
-                    spMode = m; spQuery = ""; spHoverLabel = ""; spSel = 0; armed = ""; clipMenu = false;
+                    spMode = m; spQuery = ""; spHoverLabel = ""; spSel = 0; armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
                     if (spotUi.item) spotUi.item.clearSearchInputs();
                     if (m === "clip") root.clipRefresh();
                     if (m === "emoji") emCat = root.emojiRecent.length > 0 ? 0 : 1;
@@ -6667,8 +6744,8 @@ Scope {
                 // Back to the plain search pill with nothing typed, without grabbing focus (used once Spotlight has finished closing,
                 // so the next open starts from the home layout instead of collapsing the Apps / Clipboard / Emoji panel while it fades in)
                 function spResetClosed() {
-                    if (spMode === "home" && spQuery === "" && (spotUi.item ? spotUi.item.searchTextEmpty() : true) && !clipMenu && armed === "" && spHoverLabel === "") return;
-                    spMode = "home"; spQuery = ""; spHoverLabel = ""; spSel = 0; spExpanded = ({}); armed = ""; clipMenu = false;
+                    if (spMode === "home" && spQuery === "" && (spotUi.item ? spotUi.item.searchTextEmpty() : true) && !clipMenu && armed === "" && spHoverLabel === "" && spScope === "all" && spAppCat === "") return;
+                    spMode = "home"; spQuery = ""; spHoverLabel = ""; spSel = 0; spExpanded = ({}); armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
                     if (spotUi.item) spotUi.item.clearSearchInputs();
                 }
                 function spEscape() {
@@ -6683,7 +6760,7 @@ Scope {
                 }
                 function spActivate(i) {
                     var it = spResults[i];
-                    if (!it || !it.run) return;
+                    if (!it || !it.run || it.hint) return;      // placeholder rows ("No Results", "Searching files…") keep Spotlight open
                     if (it.confirm === true && armed !== it.title) { armed = it.title; return; }
                     pop = "";
                     it.run();
@@ -6700,6 +6777,7 @@ Scope {
                 function spKey(ev) {
                     var k = ev.key, n = spResults.length;
                     if (k === Qt.Key_Escape) { spEscape(); ev.accepted = true; }
+                    else if ((ev.modifiers & Qt.ControlModifier) && (k === Qt.Key_Left || k === Qt.Key_Right) && spChipStep(k === Qt.Key_Right ? 1 : -1)) ev.accepted = true;
                     else if (spMode === "emoji" && (k === Qt.Key_Left || k === Qt.Key_Right || k === Qt.Key_Up || k === Qt.Key_Down)) {
                         var d = k === Qt.Key_Left ? -1 : (k === Qt.Key_Right ? 1 : (k === Qt.Key_Up ? -emCols : emCols));
                         if (n > 0) spSel = Math.max(0, Math.min(n - 1, Math.min(spSel, n - 1) + d));
@@ -6723,6 +6801,21 @@ Scope {
                         } else spEnter();
                         ev.accepted = true;
                     }
+                }
+                // Ctrl+Left/Right walks the chip row that is showing: scope chips over search results, category chips in Applications.
+                // Returns false when no chip row is visible, so the key keeps its normal meaning (word jump in the field).
+                function spChipStep(d) {
+                    if (spMode === "home" && spQuery.trim() !== "") {
+                        var i = spScopes.indexOf(spScopeEff), j = Math.max(0, Math.min(spScopes.length - 1, i + d));
+                        if (j !== i && spotUi.item) spotUi.item.setScope(spScopes[j]);
+                        return true;
+                    }
+                    if (spMode === "apps" && spQuery.trim() === "") {
+                        var cats = [""].concat(root.appCatNames), c = cats.indexOf(spAppCat);
+                        spAppCat = cats[Math.max(0, Math.min(cats.length - 1, c + d))];
+                        return true;
+                    }
+                    return false;
                 }
                 function spToggleSection(name) {
                     var o = {};
@@ -6780,7 +6873,7 @@ Scope {
                     if (pop === "bt") { root.btError = ""; root.scanBt(); }
                     if (pop === "hub") { root.refreshHubAll(); }
                     if (pop === "spot") {
-                        spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); clipMenu = false;
+                        spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); clipMenu = false; spScope = "all"; spAppCat = "";
                         if (spotUi.item) spotUi.item.clearSearchInputs();
                         if (spotUi.item) spotUi.item.focusSearch();
                     }
@@ -14691,6 +14784,13 @@ Scope {
                         function clearSearchInputs() { spInput.text = ""; appsInput.text = ""; clipInput.text = ""; emojiInput.text = ""; }
                         function focusSearch() { spFocusTimer.restart(); }
                         function searchTextEmpty() { return spInput.text === ""; }
+                        // scope chip picked (click or Ctrl+Left/Right): the active chip again clears the filter; a typed "file " prefix
+                        // is dropped, since the chip now says what is searched
+                        function setScope(id) {
+                            var next = (ui.spScopeEff === id && id !== "all") ? "all" : id;
+                            if (/^(file|find)\s/i.test(spInput.text)) spInput.text = spInput.text.replace(/^(file|find)\s+/i, "");
+                            ui.spScope = next; ui.spSel = 0;
+                        }
                         // first open: ui's onPopChanged ran before this tree existed, so the focus kick happens here
                         Component.onCompleted: if (ui.pop === "spot") spFocusTimer.restart()
 
@@ -15032,7 +15132,8 @@ Scope {
                             height: ui.spFull ? curPanel.height : (resPanel.visible ? resPanel.y + resPanel.height : spRow.height)
                             x: Math.round((spotRoot.width - width) / 2)
                             // the search pill sits a little above the vertical centre of the screen (0.4 of the height; 0.5 = dead centre); the Applications panel centres itself instead
-                            y: Math.round(spotRoot.height * 0.4 - (ui.spFull ? curPanel.height / 2 : 24))
+                            y: Math.round(spotRoot.height * 0.4 - (ui.spFull ? curPanel.height / 2 : pillH / 2))
+                            readonly property int pillH: 52             // macOS 27: a near-capsule search pill (radius = h / 2)
                             Behavior on y { enabled: spot.vis > 0.99; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                             // opens with a springy pop; dismiss: quick fade + shrink
                             property real vis: 0
@@ -15042,7 +15143,9 @@ Scope {
                             visible: vis > 0.001
                             readonly property real uiS: root.barPopupScale      // Settings → Menu Bar → UI scale
                             scale: uiS * (ui.spCalm ? 0.98 : 0.97)
-                            transformOrigin: Item.Center
+                            // search view scales from the top: with a UI scale != 1 a centre origin would push the pill up and
+                            // down as the results panel under it grows and shrinks
+                            transformOrigin: ui.spFull ? Item.Center : Item.Top
                             states: State {
                                 name: "open"
                                 when: ui.pop === "spot"
@@ -15067,8 +15170,12 @@ Scope {
                                 }
                             ]
 
-                            // results are showing under the search field: the field melts into the results card (no buttons, no own border)
-                            readonly property bool joined: !ui.spFull && resPanel.items.length > 0
+                            // results are showing: the pill takes the full width and the round buttons step aside (the results sit in
+                            // their own panel below it, macOS 27)
+                            readonly property bool wide: !ui.spFull && resPanel.items.length > 0
+                            // the pill is always smoked dark glass (also in light mode); its translucent lower part never gets lighter
+                            // than the glass opacity the user chose (a near-opaque glass tint makes the pill near-opaque too)
+                            readonly property real smokeLow: Math.max(0.55, Math.min(0.92, spg.tint * (root.panelDarkMode ? 1 : 0.55)))
                             Timer { id: spHoverClear; interval: 350; onTriggered: ui.spHoverLabel = "" }
                             Timer {
                                 id: spFocusTimer
@@ -15087,17 +15194,34 @@ Scope {
 
                                 Item {
                                     id: spPill
-                                    width: spot.joined ? spot.width : spot.width - 5 * 60
+                                    width: spot.wide ? spot.width : spot.width - 5 * (spot.pillH + spRow.spacing)
                                     Behavior on width { NumberAnimation { duration: root.reduceMotion ? 0 : 200; easing.type: Easing.OutCubic } }
-                                    height: 48
-                                    GGlass { anchors.fill: parent; gx: spg; cornerR: 24; thickness: 22; strengthMul: 1.0; shadowAmt: 0; flatInner: 1      // flatInner: no darker inner edge
-                                             opacity: spot.joined ? 0 : 1; Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 160; easing.type: Easing.OutCubic } } }
-                                    MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 24; dark: root.panelDarkMode; tint: root.menuBorderColor
-                                                 opacity: spot.joined ? 0 : 1; Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 160; easing.type: Easing.OutCubic } } }
+                                    height: spot.pillH
+                                    // the selected result (the top hit until arrows move): Return opens it, Tab / Right takes its name
+                                    readonly property var hit: {
+                                        var it = resPanel.selectedItem;
+                                        return (it && !it.hint && !it.ask && it.title) ? it : null;
+                                    }
+                                    // tintMul 0: the smoke below replaces the light / dark glass tint, so the pill looks the same in both themes
+                                    GGlass { anchors.fill: parent; gx: spg; cornerR: height / 2; thickness: 22; strengthMul: 1.0; shadowAmt: 0.12; flatInner: 1; tintMul: 0 }
+                                    Rectangle {                                     // smoke: near black on top, translucent towards the bottom
+                                        anchors.fill: parent; radius: height / 2
+                                        gradient: Gradient {
+                                            GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.9) }
+                                            GradientStop { position: 0.45; color: Qt.rgba(0, 0, 0, Math.max(0.8, spot.smokeLow)) }
+                                            GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, spot.smokeLow) }
+                                        }
+                                    }
+                                    Item {                                          // light rim along the upper edge only
+                                        width: parent.width; height: parent.height / 2
+                                        clip: true
+                                        Rectangle { width: spPill.width; height: spPill.height; radius: height / 2; color: "transparent"; border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.16) }
+                                    }
+                                    MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: height / 2; dark: true; tint: root.menuBorderColor }
                                     Glyph {
-                                        x: 18; anchors.verticalCenter: parent.verticalCenter
+                                        x: 19; anchors.verticalCenter: parent.verticalCenter
                                         width: 18; height: 18
-                                        kind: "search"; color: panelPal.fg2
+                                        kind: "search"; color: Qt.rgba(1, 1, 1, 0.6)
                                     }
                                     // placeholder: blur-morphs between "Search or Ask" and the hovered button's name
                                     MorphText {
@@ -15109,28 +15233,88 @@ Scope {
                                         duration: 460
                                         blurMax: 48
                                         text: ui.spHoverLabel !== "" ? ui.spHoverLabel : I18n.tr("Search or Ask")
-                                        color: panelPal.fg2
+                                        color: Qt.rgba(1, 1, 1, 0.55)
                                         font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 17
                                         elide: Text.ElideRight
                                     }
                                     TextInput {
                                         id: spInput
                                         x: 46
-                                        width: parent.width - 46 - 44          // constant width: the field never changes size while typing
+                                        width: parent.width - 46 - 84          // constant width: the field never changes size while typing (right: hit icon + clear)
                                         anchors.verticalCenter: parent.verticalCenter
                                         clip: true
-                                        color: panelPal.fg
+                                        color: "white"
                                         selectionColor: root.accent
                                         selectedTextColor: "white"
                                         font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 17
                                         horizontalAlignment: /[\u0590-\u08ff]/.test(text) ? Text.AlignRight : Text.AlignLeft
                                         onTextChanged: { if (!ui.spFull) { ui.spQuery = text; ui.spSel = 0; ui.armed = ""; if (/^(file|find)\s+/i.test(text)) { var fq0 = text.replace(/^(file|find)\s+/i, "").trim(); if (fq0 === "") root.loadRecents(); else root.updateFileSearch(fq0); } } }
-                                        Keys.onPressed: event => ui.spKey(event)
+                                        Keys.onPressed: event => {
+                                            // Tab, or Right with the caret at the end, takes the inline completion's name into the field
+                                            var plain = !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier));
+                                            if (plain && spComp.shown && (event.key === Qt.Key_Tab || (event.key === Qt.Key_Right && cursorPosition === text.length && selectedText === ""))) {
+                                                text = spPill.hit.title; cursorPosition = text.length;
+                                                event.accepted = true;
+                                                return;
+                                            }
+                                            ui.spKey(event);
+                                        }
+                                    }
+                                    // inline completion: "— <name of the selected hit>" on a soft chip right behind the typed text
+                                    Rectangle {
+                                        id: spComp
+                                        readonly property real room: spInput.x + spInput.width - x
+                                        readonly property bool shown: spPill.hit !== null && !ui.spFull && spInput.text.trim() !== ""
+                                            && spInput.text.trim().toLowerCase() !== String(spPill.hit.title).toLowerCase()      // accepted: nothing left to complete
+                                            && spInput.horizontalAlignment === Text.AlignLeft && room >= 56
+                                        x: spInput.x + Math.ceil(spInput.contentWidth) + 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: Math.min(compText.implicitWidth + 12, room)
+                                        height: compText.implicitHeight + 4
+                                        radius: 8
+                                        color: Qt.rgba(1, 1, 1, 0.08)
+                                        visible: shown
+                                        Text {
+                                            id: compText
+                                            x: 6; anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width - 12
+                                            elide: Text.ElideRight
+                                            textFormat: Text.PlainText
+                                            text: spPill.hit ? "\u2014 " + spPill.hit.title : ""
+                                            color: Qt.rgba(1, 1, 1, 0.7)
+                                            font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 17
+                                        }
+                                    }
+                                    // the selected hit's icon at the right end of the pill
+                                    Item {
+                                        id: spHitIcon
+                                        anchors.right: parent.right; anchors.rightMargin: 16
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 30; height: 30
+                                        readonly property string ico: (spPill.hit && spPill.hit.icon) ? String(spPill.hit.icon) : ""
+                                        opacity: spPill.hit !== null && !ui.spFull ? 1 : 0
+                                        visible: opacity > 0
+                                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 140; easing.type: Easing.OutCubic } }
+                                        Image {
+                                            visible: spHitIcon.ico !== ""
+                                            anchors.fill: parent
+                                            source: spHitIcon.ico
+                                            sourceSize: Qt.size(64, 64)
+                                            fillMode: Image.PreserveAspectFit
+                                            asynchronous: true
+                                            smooth: true
+                                        }
+                                        Rectangle {                                 // glyph results (settings, actions, files) get a small glass tile
+                                            visible: spHitIcon.ico === ""
+                                            anchors.fill: parent; radius: 8
+                                            color: Qt.rgba(1, 1, 1, 0.12)
+                                            Glyph { anchors.centerIn: parent; width: 18; height: 18; kind: (spPill.hit && spPill.hit.glyph) ? spPill.hit.glyph : ""; color: "white" }
+                                        }
                                     }
                                     // clear button: appears once there is a query; keeps focus in the field
                                     Item {
                                         id: spClear
-                                        anchors.right: parent.right; anchors.rightMargin: 14
+                                        anchors.right: parent.right; anchors.rightMargin: spHitIcon.visible ? 16 + 30 + 10 : 14
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 22; height: 22
                                         opacity: spInput.text !== "" && !ui.spFull ? 1 : 0
@@ -15139,10 +15323,10 @@ Scope {
                                         Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 140; easing.type: Easing.OutCubic } }
                                         Rectangle {
                                             anchors.fill: parent; radius: 11
-                                            color: root.panelDarkMode ? Qt.rgba(1, 1, 1, clearMa.containsMouse ? 0.24 : 0.14) : Qt.rgba(0, 0, 0, clearMa.containsMouse ? 0.16 : 0.09)
+                                            color: Qt.rgba(1, 1, 1, clearMa.containsMouse ? 0.24 : 0.14)
                                             Behavior on color { ColorAnimation { duration: root.reduceMotion ? 0 : 120 } }
                                         }
-                                        Glyph { anchors.centerIn: parent; width: 14; height: 14; kind: "close"; color: panelPal.fg2 }
+                                        Glyph { anchors.centerIn: parent; width: 14; height: 14; kind: "close"; color: Qt.rgba(1, 1, 1, 0.62) }
                                         MouseArea {
                                             id: clearMa
                                             anchors.fill: parent
@@ -15161,12 +15345,12 @@ Scope {
                                         required property var modelData
                                         required property int index
                                         t: pal; gx: spg
-                                        d: 48
+                                        d: spot.pillH
                                         matchMenuBorder: true
                                         // entrance when Spotlight opens: fade + scale 0.88 -> 1 + rise 4 px, 24 ms stagger (never blocks clicks / keys)
                                         property real inT: 1
-                                        opacity: inT * (spot.joined ? 0 : 1)
-                                        enabled: !spot.joined
+                                        opacity: inT * (spot.wide ? 0 : 1)
+                                        enabled: !spot.wide
                                         Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 140; easing.type: Easing.OutCubic } }
                                         transform: [
                                             Translate { y: (1 - navBtn.inT) * 4 },
@@ -15215,12 +15399,13 @@ Scope {
                             // ── results under the pill ──
                             Item {
                                 id: resPanel
-                                // One card with the search row: it reaches 8 px around the pill and the buttons and carries the results
-                                // under them, so the results are attached to Spotlight instead of floating apart. The pill never moves.
+                                // macOS 27: its own panel, set apart 20 px under the pill (own glass, radius and border), with a row of
+                                // scope chips on top in the home search. The pill never moves.
                                 readonly property int pad: 8
-                                readonly property int listTop: pad + spRow.height + 4
-                                x: -pad; y: -pad
-                                width: spot.width + 2 * pad
+                                readonly property bool chips: ui.spMode === "home"
+                                readonly property int listTop: chips ? 10 + 28 + 6 : pad
+                                x: 0; y: spRow.height + 20
+                                width: spot.width
                                 readonly property var items: ui.spFull ? [] : ui.spResults      // clipboard / emoji / apps have their own panels
                                 readonly property var selectedItem: (items.length > 0 && selIdx >= 0 && selIdx < items.length) ? items[selIdx] : null
                                 readonly property bool showSplitPreview: !ui.spFull && selectedItem !== null && (!!selectedItem.filePath || !!selectedItem.card || !!selectedItem.preview)
@@ -15241,8 +15426,8 @@ Scope {
                                 opacity: (!ui.spFull && items.length > 0) ? 1 : 0
                                 visible: opacity > 0
                                 Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }
-                                // file search shows 5 rows at a time; more results scroll
-                                readonly property int maxRows: /^(file|find)\s+/i.test(ui.spQuery) ? 5 : 99
+                                // file search shows 5 rows at a time, the other scopes 8 (Apps / Settings list up to 12); more results scroll
+                                readonly property int maxRows: ui.spScopeEff === "files" ? 5 : 8
                                 // expands / contracts downward only: the pill above never moves. Spring 0.22 (macOS 27), Reduce Motion jumps.
                                 height: resHS.value
                                 Spring {
@@ -15251,8 +15436,17 @@ Scope {
                                     response: 0.22; epsilon: 0.25
                                     animated: !root.reduceMotion
                                 }
-                                GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 30; strengthMul: 1.0; shadowAmt: 0.14 }
-                                MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: root.panelDarkMode; tint: root.menuBorderColor }
+                                GGlass { anchors.fill: parent; gx: spg; cornerR: 28; thickness: 30; strengthMul: 1.0; shadowAmt: 0.14 }
+                                MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 28; dark: root.panelDarkMode; tint: root.menuBorderColor }
+                                SpChipRow {
+                                    visible: resPanel.chips
+                                    x: 12; y: 10
+                                    width: parent.width - 24
+                                    chips: [{ id: "all", label: I18n.tr("All") }, { id: "apps", label: I18n.tr("Apps") }, { id: "files", label: I18n.tr("Files") },
+                                            { id: "settings", label: I18n.tr("Settings") }, { id: "actions", label: I18n.tr("Actions") }]
+                                    current: ui.spScopeEff
+                                    onPick: id => { spotRoot.setScope(id); spInput.forceActiveFocus(); }
+                                }
                                 Item {
                                     x: 8; y: resPanel.listTop
                                     width: resPanel.showSplitPreview ? Math.round((parent.width - 16) * 0.54) : (parent.width - 16)
@@ -15270,7 +15464,7 @@ Scope {
                                     Behavior on contentY { enabled: !resFlick.moving && !resFlick.dragging; NumberAnimation { duration: root.reduceMotion ? 0 : 120; easing.type: Easing.OutCubic } }
                                     Rectangle {
                                         y: resPanel.selIdx * 46
-                                        width: parent.width; height: 46; radius: 16
+                                        width: parent.width; height: 46; radius: 20      // concentric with the panel (28 - 8 inset)
                                         color: (resPanel.items[resPanel.selIdx] && resPanel.items[resPanel.selIdx].confirm === true
                                                 && ui.armed === resPanel.items[resPanel.selIdx].title) ? "#FF453A" : root.accent
                                         Behavior on y { NumberAnimation { duration: root.reduceMotion ? 0 : 120; easing.type: Easing.OutCubic } }
@@ -15306,9 +15500,9 @@ Scope {
                                                 }
                                             }
                                             Item {
-                                                x: 12
+                                                x: 15
                                                 anchors.verticalCenter: parent.verticalCenter
-                                                width: 30; height: 30
+                                                width: 24; height: 24
                                                 Image {
                                                     visible: rr.ico !== ""
                                                     anchors.fill: parent
@@ -15327,11 +15521,11 @@ Scope {
                                                 }
                                             }
                                             Text {
-                                                x: 54
+                                                x: 50
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 anchors.verticalCenterOffset: rr.twoLine ? -8 : 0
-                                                width: rr.twoLine ? parent.width - 54 - 16
-                                                       : parent.width - 54 - 16 - Math.min(rowSub.implicitWidth, parent.width * 0.4) - 12
+                                                width: rr.twoLine ? parent.width - 50 - 16
+                                                       : parent.width - 50 - 16 - Math.min(rowSub.implicitWidth, parent.width * 0.4) - 12
                                                 elide: Text.ElideRight
                                                 textFormat: Text.PlainText
                                                 text: rr.armedNow ? I18n.tr("Press Return again to confirm") : (rr.modelData ? rr.modelData.title : "")
@@ -15341,10 +15535,10 @@ Scope {
                                             Text {
                                                 id: rowSub
                                                 // file results: the path sits on its own line under the name, so long names/paths never overlap
-                                                x: rr.twoLine ? 54 : parent.width - 16 - width
+                                                x: rr.twoLine ? 50 : parent.width - 16 - width
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 anchors.verticalCenterOffset: rr.twoLine ? 9 : 0
-                                                width: rr.twoLine ? parent.width - 54 - 16 : Math.min(implicitWidth, parent.width * 0.4)
+                                                width: rr.twoLine ? parent.width - 50 - 16 : Math.min(implicitWidth, parent.width * 0.4)
                                                 elide: rr.twoLine ? Text.ElideMiddle : Text.ElideRight
                                                 textFormat: Text.PlainText
                                                 text: rr.modelData ? rr.modelData.sub : ""
@@ -15852,7 +16046,10 @@ Scope {
                                     autoPaddingEnabled: true
                                 }
                                 width: spot.width
-                                height: Math.min(64 + appsCol.height + 14, 520)
+                                // macOS 27 category chips under the field (only while it is empty); a picked chip shows just that category
+                                readonly property bool catChips: ui.spQuery.trim() === "" && root.appCatNames.length > 0
+                                readonly property int listY: catChips ? 64 + 28 + 8 : 64
+                                height: Math.min(listY + appsCol.height + 14, 520)
                                 GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 34; strengthMul: 1.0; shadowAmt: 0.22 }
                                 MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: root.panelDarkMode; tint: root.menuBorderColor }
 
@@ -15889,11 +16086,20 @@ Scope {
                                     }
                                 }
 
+                                SpChipRow {
+                                    visible: appsPanel.catChips
+                                    x: 24; y: 64
+                                    width: parent.width - 48
+                                    chips: root.appCatNames.map(function (n) { return { id: n, label: I18n.tr(n) }; })
+                                    current: ui.spAppCat
+                                    onPick: id => { ui.spAppCat = ui.spAppCat === id ? "" : id; appsFlick.contentY = 0; appsInput.forceActiveFocus(); }
+                                }
+
                                 Flickable {
                                     id: appsFlick
-                                    y: 64
+                                    y: appsPanel.listY
                                     width: parent.width
-                                    height: parent.height - 64 - 6
+                                    height: parent.height - appsPanel.listY - 6
                                     contentWidth: width
                                     contentHeight: appsCol.height + 8
                                     clip: true
@@ -15907,13 +16113,16 @@ Scope {
                                         Repeater {
                                             id: appsRep
                                             // built only while the panel shows: every desktop-entry rescan re-creates all app cells
-                                            model: !appsPanel.visible ? [] : ui.spQuery.trim() === "" ? root.appSections : root.appSearchSection(ui.spQuery)
+                                            model: !appsPanel.visible ? [] : ui.spQuery.trim() !== "" ? root.appSearchSection(ui.spQuery)
+                                                   : ui.spAppCat === "" ? root.appSections
+                                                   : root.appSections.filter(function (s) { return s.name === ui.spAppCat; })
                                             delegate: Column {
                                                 id: sec
                                                 required property var modelData
                                                 required property int index
                                                 readonly property bool searching: ui.spQuery.trim() !== ""
-                                                readonly property bool expanded: searching || ui.spExpanded[modelData.name] === true
+                                                readonly property bool picked: !searching && ui.spAppCat !== ""        // a category chip shows its whole section
+                                                readonly property bool expanded: searching || picked || ui.spExpanded[modelData.name] === true
                                                 readonly property int shown: expanded ? modelData.apps.length : Math.min(5, modelData.apps.length)
                                                 width: appsCol.width
 
@@ -15929,7 +16138,7 @@ Scope {
                                                         font.family: root.fontForWeight(Font.Bold, panelPal.fam); font.pixelSize: 13; font.weight: Font.Bold
                                                     }
                                                     Text {
-                                                        visible: !sec.searching && sec.modelData.apps.length > 5
+                                                        visible: !sec.searching && !sec.picked && sec.modelData.apps.length > 5
                                                         anchors.right: parent.right
                                                         anchors.verticalCenter: parent.verticalCenter
                                                         text: sec.expanded ? I18n.tr("Show Less") : I18n.tr("Show More")
