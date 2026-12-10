@@ -1,6 +1,6 @@
 #!/bin/sh
 # Brightness backend for MacBar.qml.
-#   brightness.sh get       -> prints "<mode> <percent>"   (mode = bl | ddc | none)
+#   brightness.sh get       -> prints "<mode> <percent> [<backlight device>]"   (mode = bl | ddc | none; device only for bl)
 #   brightness.sh set <1-100>
 # Laptop panels use brightnessctl (sysfs backlight). If there is no backlight device (desktop PCs, external
 # monitors) it falls back to ddcutil (DDC/CI, VCP feature 0x10) and sets every display ddcutil can see.
@@ -23,7 +23,7 @@ get)
     l=$(bl_line)
     if [ -n "$l" ]; then
         p=$(printf '%s' "$l" | cut -d, -f4 | tr -d '%')
-        echo "bl ${p:-50}"
+        echo "bl ${p:-50} $(printf '%s' "$l" | cut -d, -f1)"
     elif has_ddc; then
         n=$(ddc_displays | head -n1)
         [ -z "$n" ] && { echo "none 50"; exit 0; }
