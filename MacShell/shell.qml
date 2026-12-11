@@ -510,7 +510,16 @@ ShellRoot {
         // when this Quickshell build can't provide the data.
         property bool ipcOk: false
         property bool ipcBroken: false
+        property int ipcFailCount: 0
+        readonly property int ipcRetryMs: Math.min(60000, 2000 * Math.pow(2, Math.min(Math.max(0, ipcFailCount - 1), 5)))
         property int monTick: 0
+        onIpcBrokenChanged: {
+            if (ipcBroken) {
+                ipcFailCount = Math.min(ipcFailCount + 1, 10);
+                if (barWantsGeo || dockWantsGeo || decorWantsGeo || wmWantsGeo) ipcProbeT.restart();
+            }
+        }
+        onIpcOkChanged: if (ipcOk) ipcFailCount = 0
         function ipcPoll() {
             var ts, ms, i, o, m, cl = [], mo = [];
             try {
@@ -523,6 +532,7 @@ ShellRoot {
                 if ((++monTick % 6) === 0) Hyprland.refreshMonitors();
             } catch (err) { ipcBroken = true; ipcOk = false; return; }
             if (mo.length === 0 || (ts.length > 0 && cl.length === 0)) { ipcOk = false; return; }
+            ipcBroken = false;
             ipcOk = true;
             tlSeed();
             // fingerprint the GEOMETRY only: a window retitling itself (a terminal, a browser tab, a player) is no
@@ -570,6 +580,14 @@ ShellRoot {
                 else { try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { } if (!geoProc.running) geoProc.running = true; }
                 if (sharedHub.kickPass >= 6) kickT.stop();
             }
+        }
+        Timer {
+            // Re-probe Hyprland IPC with exponential backoff (2s -> 4s -> 8s -> 16s -> 32s -> 60s cap) after a transient error
+            id: ipcProbeT
+            interval: sharedHub.ipcRetryMs
+            repeat: false
+            running: (sharedHub.barWantsGeo || sharedHub.dockWantsGeo || sharedHub.decorWantsGeo || sharedHub.wmWantsGeo) && sharedHub.ipcBroken
+            onTriggered: sharedHub.ipcBroken = false // main poll Timer (triggeredOnStart: true) immediately runs ipcPoll()
         }
         Timer {
             // fast (60 Hz) for 1.5 s after any window event, otherwise a relaxed 2.5 Hz check (idle CPU)

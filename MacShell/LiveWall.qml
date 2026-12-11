@@ -6,24 +6,45 @@
 // and no decoder exists at all. `paused` keeps the decoder idle (desktop covered by windows, Game Mode) without tearing it down.
 import QtQuick
 import QtMultimedia
+import "LiveWallRegistry.js" as LiveWallRegistry
 
 Item {
     id: lw
     property string video: ""        // absolute path of the video wallpaper, "" = a still picture
+    property string role: ""         // host role ("bar", "dock", "widgets", "desktop", "settings") for per-role multi-monitor dedup
     property bool live: false        // real-time glass switched on
     property bool paused: false      // e.g. the desktop is completely covered by windows
+    property bool keepVisible: false // true when drawn directly (e.g. MacBar) and also sampled by WallCrops
+    property int priority: 0         // higher wins the per-(role, video) decoder lease across monitors
+    property bool preferred: false   // tie-breaker (e.g. primary/focused monitor)
+    property bool ownsDecoder: false // managed by LiveWallRegistry: at most one MediaPlayer per (role, video)
     readonly property bool active: live && video !== ""
     property int users: 0            // MacWidgets' shared wall: number of WallCrops showing it
-    property int unloadAfterMs: 30000
+    property int unloadAfterMs: 5000
     property bool unloaded: false
+    property string _regKey: ""
 
-    onActiveChanged: if (!active) unloaded = false
+    function _syncLease() {
+        var next = lw.active ? LiveWallRegistry.makeKey(lw.role, lw.video) : "";
+        LiveWallRegistry.sync(lw, lw._regKey, next);
+        lw._regKey = next;
+    }
+
+    Component.onCompleted: _syncLease()
+    Component.onDestruction: { LiveWallRegistry.unregister(lw, lw._regKey); lw._regKey = ""; }
+    onActiveChanged: { if (!active) unloaded = false; _syncLease(); }
+    onVideoChanged: _syncLease()
+    onRoleChanged: _syncLease()
     onPausedChanged: {
         if (!paused) {
             pauseUnloadT.stop();
             unloaded = false;
         }
+        _syncLease();
     }
+    onUnloadedChanged: _syncLease()
+    onPriorityChanged: _syncLease()
+    onPreferredChanged: _syncLease()
     Timer {
         id: pauseUnloadT
         interval: lw.unloadAfterMs
@@ -34,7 +55,7 @@ Item {
     Loader {
         id: wallLoader
         anchors.fill: parent
-        active: lw.active && !lw.unloaded
+        active: lw.active && !lw.unloaded && lw.ownsDecoder
         sourceComponent: Item {
             id: box
             readonly property bool run: !lw.paused

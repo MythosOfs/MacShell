@@ -97,10 +97,12 @@ Scope {
     }
     function widgetRects(screenName) {
         var w = hub ? hub.widgets : null, screens = Quickshell.screens, out = [];
-        // Widgets are currently hosted on the primary screen; other monitors have no widget footprint to reserve.
-        if (!w || !w.model || screens.length === 0 || screenName !== screens[0].name) return out;
+        if (!w || !w.model || screens.length === 0) return out;
+        var primary = w.primaryScreenName || screens[0].name;
         for (var i = 0; i < w.model.count; i++) {
-            var m = w.model.get(i), d = w.dims(m.wsize);
+            var m = w.model.get(i);
+            if (!DesktopWidgets.widgetMatchesScreen(m.wscreen, screenName, primary)) continue;
+            var d = w.dims(m.wsize);
             out.push({ x: m.wx, y: m.wy, width: d[0], height: d[1] });
         }
         return out;
@@ -807,8 +809,11 @@ Scope {
                     }
                     LiveWall {
                         anchors.fill: parent
+                        role: "desktop"
                         video: root.bar ? root.bar.glassVideo : ""
                         live: !!root.dock && root.dock.glassLive && dctx.open
+                        priority: 35
+                        preferred: Quickshell.screens.length > 0 && w.modelData.name === Quickshell.screens[0].name
                         paused: !w.glassNeeded || (!!root.bar && (root.bar.gaming || root.bar.screenCovered[w.modelData.name] === true))
                     }
                 }

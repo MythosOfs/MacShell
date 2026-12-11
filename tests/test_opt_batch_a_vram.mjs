@@ -15,11 +15,12 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
     assert.match(src, /dz\.dissolving\s*=\s*true;\s*snap\.scheduleUpdate\(\);\s*dzAnim\.restart\(\)/);
 }
 
-// 2. LockScreen.qml: glassTex, sceneTex, and lyrView gated on visibility/state
+// 2. LockScreen.qml: glassTex, sceneTex, and lyrView gated on visibility/state + primary
 {
     const src = read("MacLock/LockScreen.qml");
-    assert.match(src, /id:\s*glassTex[\s\S]*?live:\s*ls\.shown\s*&&\s*!ls\.leaving/);
-    assert.match(src, /id:\s*sceneTex[\s\S]*?live:\s*!wallVideo\.active\s*&&\s*!canvasBgLoader\.active\s*&&\s*ls\.shown\s*&&\s*!ls\.leaving/);
+    assert.match(src, /readonly property bool glassChainActive:\s*ls\.isPrimary\s*&&\s*ls\.shown/);
+    assert.match(src, /id:\s*glassTex[\s\S]*?sourceItem:\s*ls\.glassChainActive\s*\?\s*sceneBlurFx\s*:\s*null[\s\S]*?live:\s*ls\.glassChainActive\s*&&\s*!ls\.leaving\s*&&\s*!wallVideo\.active\s*&&\s*!canvasBgLoader\.active\s*&&\s*ls\.sceneBurst/);
+    assert.match(src, /id:\s*sceneTex[\s\S]*?sourceItem:\s*ls\.glassChainActive\s*\?\s*scene\s*:\s*null[\s\S]*?live:\s*ls\.glassChainActive\s*&&\s*!ls\.leaving\s*&&\s*!wallVideo\.active\s*&&\s*!canvasBgLoader\.active\s*&&\s*ls\.sceneBurst/);
     assert.match(src, /id:\s*lyrView[\s\S]*?layer\.enabled:\s*lyr\.opacity\s*>\s*0\.01/);
 }
 
