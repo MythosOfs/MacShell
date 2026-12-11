@@ -344,7 +344,8 @@ class Daemon:
             self.stop_llama()
             host, port, key = endpoint[0], endpoint[1], ""
         else:
-            model = os.path.expanduser(cfg["aiModel"])
+            # aiModel "" = Auto (System Settings): the smallest model found under ~/models
+            model = os.path.expanduser(cfg["aiModel"]) or next((m["path"] for m in find_models()), "")
             if not model or not model.endswith(".gguf") or not os.path.isfile(model):
                 return {"ok": False, "error": "no-model",
                         "answer": "No small model is set. Choose a GGUF (1.5–4B) in System Settings → Spotlight."}

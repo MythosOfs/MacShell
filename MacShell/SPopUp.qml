@@ -10,6 +10,7 @@ Item {
     required property var t
     property var model: []
     property int current: 0
+    property real menuWidth: 180     // the open menu can be wider than the button (it grows to the left)
     signal picked(int index)
     width: 220; height: 26
     Rectangle {
@@ -42,7 +43,7 @@ Item {
     Popup {
         id: menu
         readonly property real rowH: 26
-        width: Math.max(pu.width, 180)
+        width: Math.max(pu.width, pu.menuWidth)
         x: pu.width - width
         // macOS: the current item sits right on the button; if that would leave the window, the menu shifts to fit,
         // and a menu taller than the window scrolls (no separate popup window: those fought Hyprland's pointer grabs)

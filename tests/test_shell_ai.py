@@ -159,6 +159,29 @@ class Daemon(unittest.TestCase):
         self.assertFalse(sock.exists())
         self.assertFalse((self.run_dir / "macshell-shell-ai.key").exists())
 
+    def test_auto_model_uses_the_smallest_found_and_settings_keep_the_exact_path(self):
+        models = pathlib.Path(self.tmp.name) / "models"
+        (models / "a").mkdir(parents=True)
+        (models / "b").mkdir()
+        (models / "a" / "big.gguf").write_bytes(b"GGUF" * 64)
+        (models / "b" / "small.gguf").write_bytes(b"GGUF")
+        self.env["MACSHELL_MODELS_DIR"] = str(models)
+        self.config(aiEnabled=True)
+        self.assertEqual(self.cli("config")["aiModel"], "")
+        self.assertEqual(self.cli("ask", "hallo")["action"]["tool"], "set_volume")   # Auto started a model
+        self.cli("stop")
+        # the Settings pop-up stores the exact path of a found model, or "" again for Auto
+        for value in (str(models / "a" / "big.gguf"), "~/models/b/small.gguf", ""):
+            subprocess.run([sys.executable, "-I", str(SCRIPT), "config-set", "aiModel", value], env=self.env, check=True,
+                           capture_output=True, timeout=20)
+            self.assertEqual(self.cli("config")["aiModel"], value)
+
+    def test_auto_without_models_says_so(self):
+        self.env["MACSHELL_MODELS_DIR"] = str(pathlib.Path(self.tmp.name) / "none")
+        self.config(aiEnabled=True)
+        self.assertEqual(self.cli("ask", "hallo")["error"], "no-model")
+        self.assertFalse(self.pidfile.exists())
+
     def test_remote_endpoint_is_refused(self):
         self.config(aiEnabled=True, aiEndpoint="http://203.0.113.7:8080")
         r = self.cli("ask", "hallo")

@@ -13,6 +13,7 @@ import "Fonts.js" as Fonts
 import "FocusModes.js" as FocusModes
 import "SystemSettingsPanes.js" as SysPanes
 import "SettingsNav.js" as Nav
+import "ShellAiModels.js" as AiModels
 
 Window {
     id: prefsWindow
@@ -46,6 +47,7 @@ Window {
         required property var t
         property string title: ""
         property string subtitle: ""
+        property bool subtitleOneLine: false    // a path: one line, shortened in the middle instead of wrapping
         property url iconSource: ""
         default property alias control: slot.data
         width: parent ? parent.width : 0
@@ -98,7 +100,8 @@ Window {
                 visible: r.subtitle !== ""
                 width: parent.width
                 text: r.subtitle
-                wrapMode: Text.WordWrap
+                wrapMode: r.subtitleOneLine ? Text.NoWrap : Text.WordWrap
+                elide: r.subtitleOneLine ? Text.ElideMiddle : Text.ElideNone
                 color: r.t.text2
                 font.family: prefsWindow.dock.fontForWeight(Font.Normal, r.t.fam)
                 font.pixelSize: 12
@@ -1959,6 +1962,7 @@ Window {
             SCard {
                 t: pal
                 readonly property var sc: root.bar ? root.bar.spotContent : null
+                property bool aiCustom: false      // "Custom path…" picked in the Model pop-up (shows the path field)
                 id: spotCard
                 SRow {
                     t: pal
@@ -1982,13 +1986,36 @@ Window {
                     }
                 }
                 SRow {
+                    id: modelRow
                     t: pal
                     visible: spotCard.sc ? spotCard.sc.aiEnabled : false
+                    readonly property var models: spotCard.sc ? spotCard.sc.models : []
+                    readonly property string path: spotCard.sc ? spotCard.sc.aiModel : ""
+                    readonly property int pick: AiModels.choice(models, path, spotCard.aiCustom)
                     title: I18n.tr("Model")
-                    subtitle: spotCard.sc && spotCard.sc.models.length > 0 ? I18n.tr("Found") + ": " + spotCard.sc.models.map(function (m) { return m.path.replace(/^\/home\/[^\/]+/, "~"); }).join(", ") : I18n.tr("A GGUF file, 1.5–4B parameters")
+                    subtitleOneLine: true
+                    subtitle: pick === 0 ? (models.length === 0 ? I18n.tr("No local GGUF models found")
+                                                                : models.length === 1 ? I18n.tr("Auto — 1 model found")
+                                                                : I18n.tr("Auto — %1 models found").arg(models.length))
+                            : path !== "" ? AiModels.tilde(path) : I18n.tr("Enter the path to a GGUF file below")
+                    SPopUp {
+                        t: pal; width: 300; menuWidth: 400
+                        model: [I18n.tr("Auto")].concat(AiModels.labels(modelRow.models), [I18n.tr("Custom path…")])
+                        current: modelRow.pick
+                        onPicked: i => {
+                            spotCard.aiCustom = i === modelRow.models.length + 1;
+                            if (!spotCard.aiCustom) spotCard.sc.setConfig("aiModel", i === 0 ? "" : modelRow.models[i - 1].path);
+                        }
+                    }
+                }
+                SRow {
+                    t: pal
+                    visible: modelRow.visible && modelRow.pick === modelRow.models.length + 1
+                    title: I18n.tr("Model file")
+                    subtitle: I18n.tr("A GGUF file, 1.5–4B parameters")
                     SField {
-                        t: pal
-                        value: spotCard.sc ? spotCard.sc.aiModel : ""
+                        t: pal; width: 300
+                        value: AiModels.tilde(modelRow.path)
                         placeholder: "~/models/…/model.gguf"
                         onCommitted: v => { if (spotCard.sc) spotCard.sc.setConfig("aiModel", v); }
                     }

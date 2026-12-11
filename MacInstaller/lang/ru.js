@@ -766,5 +766,13 @@ var strings = {
     ", then type the code shown here. Super+Ctrl+I takes control, Ctrl+Alt+Esc gives it back.": ", затем введите показанный здесь код. Super+Ctrl+I берёт управление, Ctrl+Alt+Esc возвращает его.",
     "Couldn't start the Bluetooth bridge. ": "Не удалось запустить Bluetooth-мост. ",
     "Not available – open Sharing settings": "Недоступно – откройте настройки общего доступа",
-    "Mouse and keyboard go to the iPhone – Ctrl+Alt+Esc gives them back": "Мышь и клавиатура переходят к iPhone – Ctrl+Alt+Esc возвращает их"
+    "Mouse and keyboard go to the iPhone – Ctrl+Alt+Esc gives them back": "Мышь и клавиатура переходят к iPhone – Ctrl+Alt+Esc возвращает их",
+    "Model": "Модель",
+    "Model file": "Файл модели",
+    "A GGUF file, 1.5–4B parameters": "Файл GGUF, 1,5–4 млрд параметров",
+    "Custom path…": "Свой путь…",
+    "No local GGUF models found": "Локальные модели GGUF не найдены",
+    "Auto — 1 model found": "Авто — найдена 1 модель",
+    "Auto — %1 models found": "Авто — найдено моделей: %1",
+    "Enter the path to a GGUF file below": "Укажите путь к файлу GGUF ниже"
 };
