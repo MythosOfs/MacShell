@@ -109,9 +109,9 @@ ShellRoot {
             }
             return hms.length > 0 ? hms[0].lastIpcObject : (ms.length > 0 ? ms[0] : null);
         }
-        function dockTargetRect(mon, appId) {
+        function dockTargetRect(mon, appId, addr) {
             var name = mon ? mon.name : "";
-            var r = (dock && dock.iconRectFor && name !== "") ? dock.iconRectFor(name, appId) : null;
+            var r = (dock && dock.iconRectFor && name !== "") ? dock.iconRectFor(name, appId, addr) : null;
             if (r && r.width > 0 && r.height > 0) return r;
             var mx = mon ? mon.x : 0, my = mon ? mon.y : 0, mw = mon ? mon.width : 1920, mh = mon ? mon.height : 1080;
             return { x: mx + mw / 2 - 26, y: my + mh - 64, width: 52, height: 52 };
@@ -136,7 +136,7 @@ ShellRoot {
             info[norm] = { ws: wsId, mon: monName, win: winRect, appId: appId };
             minimizedInfo = info;
             minimizedOrder = minimizedOrder.filter(function (x) { return x !== norm; }).concat([norm]);
-            var target = dockTargetRect(m, appId);
+            var target = dockTargetRect(m, appId, norm);
             var moveCmd = 'hl.dsp.window.move({ workspace = "special:minimized", follow = false, window = "address:' + norm + '" })';
             if (minimizeFx && monName !== "" && hit.tl.wayland) {
                 var minJob = {
@@ -185,7 +185,7 @@ ShellRoot {
             var destWs = (saved && saved.ws > 0) ? saved.ws : (m && m.activeWorkspace && m.activeWorkspace.id > 0 ? m.activeWorkspace.id : 1);
             var winRect = (saved && saved.win) ? saved.win : ((o && o.at && o.size) ? { x: o.at[0], y: o.at[1], width: o.size[0], height: o.size[1] } : null);
             var appId = (saved && saved.appId) ? saved.appId : String(o["class"] || "");
-            var target = dockTargetRect(m, appId);
+            var target = dockTargetRect(m, appId, norm);
             var info = {};
             for (var k in minimizedInfo) if (k !== norm) info[k] = minimizedInfo[k];
             minimizedInfo = info;

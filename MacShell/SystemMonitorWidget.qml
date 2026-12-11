@@ -35,6 +35,7 @@ Item {
     property real glassRim: 0.45
     property real glassGrain: 0.03
     property bool darkGlass: true
+    property color tintColor: "transparent"   // "Tinted" style: accent wash laid over the glass, under the content
 
     signal glassFailed()
 
@@ -215,6 +216,12 @@ Item {
                 property real rimTint: 1
             }
         }
+    }
+    Rectangle {
+        anchors.fill: parent
+        radius: w.radiusPx
+        color: w.tintColor
+        visible: w.tintColor.a > 0
     }
 
     Rectangle {

@@ -243,6 +243,7 @@ Scope {
     property bool windowCapture: true    // live window capture for those previews (off: the cells show the app icon, nothing is captured). Liquid Glass is not affected
     property string minimizeEffect: "genie" // genie | fade | instant (built-in MinimizeFx)
     property real minimizeSpeed: 0.42       // Genie duration in seconds (0.2 .. 1.2)
+    property bool minimizeToAppIcon: true    // macOS "Minimize windows into application icon"; off: each minimized window keeps its own tile before the Trash
     property int hideDelay: 450          // ms before the dock hides after the pointer leaves
     readonly property var accentChoices: [
         { name: "Blue",     c: "#0a84ff" }, { name: "Purple", c: "#bf5af2" },
@@ -516,7 +517,7 @@ Scope {
         showTrash = true; showLabels = true; showIndicators = true; showRunningApps = true; iconTile = true; bounceOnLaunch = true; showThumbs = true; windowCapture = true; glassLive = true;
         dockPosition = "bottom"; showBadges = true; showRecentApps = true; maxRecentApps = 3; recentApps = [];
         dockFolders = [{ path: Quickshell.env("HOME") + "/Downloads", name: "Downloads", view: "fan" }];
-        minimizeEffect = "genie"; minimizeSpeed = 0.42;
+        minimizeEffect = "genie"; minimizeSpeed = 0.42; minimizeToAppIcon = true;
         if (hub && hub.decor) { hub.decor.enabled = false; hub.decor.showTitle = true; }
     }
 
@@ -524,11 +525,12 @@ Scope {
     readonly property string settingsSig: [dockEnabled, settingsEnabled, desktopIcons, desktopIconSize, iconSize, magnification, magnificationEnabled, spacing, margin,
         cornerRadius, darkMode, appearanceMode, glassOpacity, glassBlur, glassLiquid, dockStyle, wallpaperPath, String(accent), fontFamily, hideMode, hideDelay, monitor,
         showTrash, showLabels, showIndicators, bounceOnLaunch, showThumbs, windowCapture, glassLive, iconTint, iconTintColor, iconTintStrength, showRunningApps, iconTile,
-        minimizeEffect, minimizeSpeed, dockPosition, showBadges, showRecentApps, maxRecentApps, JSON.stringify(recentApps), JSON.stringify(dockFolders)].join("|")
+        minimizeEffect, minimizeSpeed, minimizeToAppIcon, dockPosition, showBadges, showRecentApps, maxRecentApps, JSON.stringify(recentApps), JSON.stringify(dockFolders)].join("|")
     property bool settingsReady: false
     onSettingsSigChanged: if (settingsReady) saveTimer.restart()
     onShowTrashChanged: { rebuild(); if (showTrash) trashCheck(); }
     onShowThumbsChanged: rebuild()
+    onMinimizeToAppIconChanged: rebuild()
     onWindowCaptureChanged: rebuild()
     onShowRecentAppsChanged: rebuild()
 
@@ -543,7 +545,7 @@ Scope {
             showTrash: showTrash, showLabels: showLabels, showIndicators: showIndicators, showRunningApps: showRunningApps, iconTile: iconTile,
             bounceOnLaunch: bounceOnLaunch, showThumbs: showThumbs, windowCapture: windowCapture, glassLive: glassLive,
             iconTint: iconTint, iconTintColor: iconTintColor, iconTintStrength: iconTintStrength,
-            minimizeEffect: minimizeEffect, minimizeSpeed: minimizeSpeed,
+            minimizeEffect: minimizeEffect, minimizeSpeed: minimizeSpeed, minimizeToAppIcon: minimizeToAppIcon,
             dockPosition: dockPosition, showBadges: showBadges, showRecentApps: showRecentApps, maxRecentApps: maxRecentApps,
             recentApps: recentApps, dockFolders: dockFolders
         };
@@ -555,7 +557,7 @@ Scope {
         var keys = ["dockEnabled", "settingsEnabled", "desktopIcons", "desktopIconSize", "iconSize", "magnification", "magnificationEnabled", "spacing", "margin", "cornerRadius",
                     "darkMode", "appearanceMode", "glassOpacity", "dockStyle", "wallpaperPath", "glassDebug", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "accent", "fontFamily", "hideMode", "hideDelay", "monitor",
                     "showTrash", "showLabels", "showIndicators", "showRunningApps", "iconTile", "bounceOnLaunch", "showThumbs", "windowCapture", "glassLive", "iconTint", "iconTintColor", "iconTintStrength",
-                    "minimizeEffect", "minimizeSpeed", "dockPosition", "showBadges", "showRecentApps", "maxRecentApps", "recentApps", "dockFolders"];
+                    "minimizeEffect", "minimizeSpeed", "minimizeToAppIcon", "dockPosition", "showBadges", "showRecentApps", "maxRecentApps", "recentApps", "dockFolders"];
         for (var i = 0; i < keys.length; i++) {
             if (o[keys[i]] === undefined) continue;
             try { root[keys[i]] = o[keys[i]]; } catch (err) { }
@@ -771,9 +773,22 @@ Scope {
         return true;
     }
 
-    function iconRectFor(screenName, appId) {
+    // a window on the hidden minimize workspace (the shell's own record first: it is set before Hyprland moves the window)
+    function isMinimizedTl(tl) {
+        var v = Hyprland.toplevels.values;
+        for (var i = 0; i < v.length; i++) {
+            if (v[i].wayland !== tl) continue;
+            var o = v[i].lastIpcObject || {};
+            if (hub && hub.hasMinimizedRecord && hub.hasMinimizedRecord(o.address || v[i].address)) return true;
+            return !!(o.workspace && String(o.workspace.name || "") === "special:minimized");
+        }
+        return false;
+    }
+    // where the genie lands: the app's icon, or (into-app-icon off) the window's own tile, or the slot one opens before the Trash
+    function iconRectFor(screenName, appId, addr) {
         var p = trashProbes[screenName];
         if (!p || typeof p.iconRect !== "function") return null;
+        if (!minimizeToAppIcon && addr) return p.winRect(addr) || p.slotRect() || p.iconRect(appId);
         return p.iconRect(appId);
     }
     function restoreNativeTracked(tl) {
@@ -1039,20 +1054,22 @@ Scope {
             }
         }
 
-        // window previews: one cell per open window, in their own section next to the Trash
+        // window previews: one cell per open window, in their own section next to the Trash. With "Minimize windows into
+        // application icon" off, a minimized window always keeps its tile there (even with previews off)
         var winItems = [], liveWins = [];
-        if (showThumbs) {
+        if (showThumbs || !minimizeToAppIcon) {
             for (var w = 0; w < tls.length; w++) {
                 var tl = tls[w];
                 if (!tl.appId || tl.title === "macshell Settings") continue;
-                // live capture off: a preview cell is only an app icon, so a pinned app (its icon is already in the Dock) gets none; unpinned apps keep theirs
-                if (!windowCapture && seen[keyOf(appOf(tl))]) continue;
+                var minimized = !minimizeToAppIcon && isMinimizedTl(tl);
+                if (!DockLogic.windowCellWanted({ showThumbs: showThumbs, windowCapture: windowCapture, pinned: !!seen[keyOf(appOf(tl))],
+                                                  minimized: minimized, minimizeToAppIcon: minimizeToAppIcon })) continue;
                 var e3 = lookup(appOf(tl));
                 var wid = winIdFor(tl);
                 liveWins.push(tl);
                 if (winAge(tl) < 250) { if (!youngWin.running) youngWin.start(); continue; }     // no preview (= no capture) for brand-new windows
                 var own3 = isShellApp(tl.appId);
-                winItems.push({ kind: "win", key: "win:" + wid, tl: tl,
+                winItems.push({ kind: "win", key: "win:" + wid, tl: tl, minimized: minimized,
                                 name: own3 ? (tl.title || "MacShell") : (e3 ? e3.name : tl.appId),
                                 icon: own3 ? logoPath : (e3 ? e3.icon : tl.appId.toLowerCase()),
                                 entry: null, running: false, pinned: false });
@@ -1247,13 +1264,16 @@ Scope {
         target: Hyprland
         function onRawEvent(event) {
             if (!root.shouldRefreshDockForEvent(event.name)) return;
+            // a restore leaves special:minimized only after the shell dropped its record: re-read the tiles on the move
+            if (!root.minimizeToAppIcon && event.name.indexOf("movewindow") === 0) root.minTilesStale = true;
             busyDebounce.restart(); tickDebounce.restart();
         }
     }
     // 120 ms after the last event: ask Hyprland for a fresh monitor/window snapshot over Quickshell's IPC socket (no process),
     // read it once the answer is in (a round trip takes ~1 ms; 40 ms leaves room on a busy desktop)
     Timer { id: busyDebounce; interval: 120; onTriggered: { try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { } busyRead.restart(); } }
-    Timer { id: busyRead; interval: 40; onTriggered: root.refreshBusy() }
+    property bool minTilesStale: false
+    Timer { id: busyRead; interval: 40; onTriggered: { root.refreshBusy(); if (root.minTilesStale) { root.minTilesStale = false; root.rebuild(); } } }
 
     // The Settings window has to be floating from its FIRST frame, otherwise Hyprland tiles it full size and it only jumps to
     // floating afterwards (the float dispatches below can only run once the window is mapped). A static window rule is applied
@@ -1271,6 +1291,12 @@ Scope {
     Connections {
         target: Hyprland
         function onRawEvent(event) { if (event.name === "configreloaded") ruleReload.restart(); }
+    }
+    // minimized-window tiles follow the shell's minimize / restore record
+    Connections {
+        target: root.hub
+        ignoreUnknownSignals: true
+        function onMinimizedOrderChanged() { if (!root.minimizeToAppIcon) Qt.callLater(root.rebuild); }
     }
 
     Component.onCompleted: {
@@ -1552,6 +1578,36 @@ Scope {
                         }
                     }
                     return null;
+                }
+                function cellRect(c) {
+                    var icon = c.iconImg;
+                    var p = icon.mapToItem(null, 0, 0);
+                    var top = win.modelData.y + win.modelData.height - win.height;
+                    return { x: Math.round(win.modelData.x + p.x), y: Math.round(top + p.y), width: Math.round(icon.width), height: Math.round(icon.height) };
+                }
+                function winRect(addr) {
+                    var want = String(addr || "").replace(/^0x/i, "").trim().toLowerCase();
+                    for (var i = 0; i < rep.count; i++) {
+                        var c = rep.itemAt(i);
+                        if (c && !c.isSep && c.modelData.kind === "win" && !c.leavingCell && c.winAddr === want && c.iconImg.width > 1) return cellRect(c);
+                    }
+                    return null;
+                }
+                // a new window tile opens right before the Apps / folders / Trash group: aim half a cell left of its first icon
+                function slotRect() {
+                    var last = null;
+                    for (var i = 0; i < rep.count; i++) {
+                        var c = rep.itemAt(i);
+                        if (!c || c.isSep) continue;
+                        if (c.modelData.special === "apps" || c.modelData.special === "folder" || c.modelData.special === "trash") {
+                            var r = cellRect(c);
+                            var step = (root.iconSize + root.spacing) / 2;
+                            return root.isVertical ? { x: r.x, y: r.y - step, width: r.width, height: r.height }
+                                                   : { x: r.x - step, y: r.y, width: r.width, height: r.height };
+                        }
+                        last = c;
+                    }
+                    return last ? cellRect(last) : null;
                 }
                 function genieWriteRects() {
                     if (!genieProbe.loaded) return;

@@ -210,3 +210,12 @@ function computeBusyMonitors(monitors, clients, dockRects) {
     }
     return busy;
 }
+
+// Which open window gets its own Dock cell next to the Trash. "Show window previews" gives every window one, except that with
+// live capture off a pinned app's windows skip it (the cell would only repeat the icon). With "Minimize windows into application
+// icon" off a minimized window always keeps its tile, whatever the other two settings say (macOS).
+function windowCellWanted(o) {
+    if (o.minimized && !o.minimizeToAppIcon) return true;
+    if (!o.showThumbs) return false;
+    return !!o.windowCapture || !o.pinned;
+}

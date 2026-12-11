@@ -45,6 +45,7 @@ Item {
     property color borderTint: "#8A9AB5"      // Control Center border colour
     property real glassGrain: 0.03
     property bool darkGlass: true       // the shell's Dark / Light setting (used by mode "auto")
+    property color tintColor: "transparent"   // "Tinted" style: accent wash laid over the glass, under the content
     property bool preview: false        // inside the Settings gallery: no wallpaper, simplified glass
 
     // ── desktop edit mode ──
@@ -245,6 +246,12 @@ Item {
                 property real ringW: 0               // the border is the Control Center CornerBorder below
             }
         }
+    }
+    Rectangle {
+        anchors.fill: parent
+        radius: w.radiusPx
+        color: w.tintColor
+        visible: w.tintColor.a > 0
     }
 
     // Control Center border (all styles)

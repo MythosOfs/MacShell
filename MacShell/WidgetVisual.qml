@@ -17,11 +17,17 @@ Item {
     property real sw: 1920
     property real sh: 1080
     property Item sharedWall: null       // the desktop window's shared animated-wallpaper LiveWall (glass widgets crop it)
+    // "Tinted" (macOS 27): Liquid Glass washed with the accent colour and always white text. The widget draws its glass
+    // (or its Reduce-Transparency fallback) as usual and lays the accent over it, more opaque when transparency is reduced.
+    readonly property bool tinted: wstyle === "tinted"
+    readonly property string baseStyle: tinted ? host.effectiveStyle(wtype, "liquid", host.reduceTransparency) : wstyle
+    readonly property color tintColor: tinted ? Qt.alpha(host.tintAccent, host.reduceTransparency ? 0.9 : 0.55) : "transparent"
+    readonly property bool darkText: tinted || host.darkGlass
         Component {
             id: weatherVisual
             WeatherWidget {
                 scaleF: host.widgetScale
-                style: wstyle
+                style: v.baseStyle
                 size: wsize
                 fam: host.fontFamily
                 screenX: v.sx; screenY: v.sy
@@ -49,7 +55,8 @@ Item {
                 glassRim: host.glassRim
                 borderTint: host.borderTint
                 glassGrain: host.glassGrain
-                darkGlass: host.darkGlass
+                darkGlass: v.darkText
+                tintColor: v.tintColor
                 editing: host.editing
                 onGlassFailed: host.glassState = "failed"
             }
@@ -58,9 +65,9 @@ Item {
             id: calendarVisual
             CalendarWidget {
                 scaleF: host.widgetScale
-                style: wstyle
+                style: v.baseStyle
                 size: wsize
-                mode: wmode
+                mode: v.tinted ? "dark" : wmode
                 fam: host.fontFamily
                 screenX: v.sx; screenY: v.sy
                 weekStart: 0
@@ -77,7 +84,8 @@ Item {
                 glassRim: host.glassRim
                 borderTint: host.borderTint
                 glassGrain: host.glassGrain
-                darkGlass: host.darkGlass
+                darkGlass: v.darkText
+                tintColor: v.tintColor
                 editing: host.editing
                 onGlassFailed: host.glassState = "failed"
             }
@@ -86,7 +94,7 @@ Item {
             id: clockVisual
             ClockWidget {
                 scaleF: host.widgetScale
-                style: wstyle
+                style: v.baseStyle
                 size: wsize
                 fam: host.fontFamily
                 boldFam: host.boldFontFamily
@@ -106,7 +114,8 @@ Item {
                 glassRim: host.glassRim
                 borderTint: host.borderTint
                 glassGrain: host.glassGrain
-                darkGlass: host.darkGlass
+                darkGlass: v.darkText
+                tintColor: v.tintColor
                 preview: false
                 editing: host.editing
                 onGlassFailed: host.glassState = "failed"
@@ -116,7 +125,7 @@ Item {
             id: playerVisual
             PlayerWidget {
                 scaleF: host.widgetScale
-                style: wstyle
+                style: v.baseStyle
                 size: wsize
                 contentScale: host.playerScale
                 fam: host.fontFamily
@@ -153,7 +162,8 @@ Item {
                 glassRim: host.glassRim
                 borderTint: host.borderTint
                 glassGrain: host.glassGrain
-                darkGlass: host.darkGlass
+                darkGlass: v.darkText
+                tintColor: v.tintColor
                 editing: host.editing
                 onSeek: seconds => { if (host.player && host.player.canSeek) host.player.position = seconds; }
                 onTogglePlaying: { if (host.player && host.player.canTogglePlaying) host.player.togglePlaying(); }
@@ -201,7 +211,7 @@ Item {
             id: sysmonVisual
             SystemMonitorWidget {
                 scaleF: host.widgetScale
-                style: wstyle
+                style: v.baseStyle
                 size: wsize
                 fam: host.fontFamily
                 screenX: v.sx; screenY: v.sy
@@ -215,7 +225,8 @@ Item {
                 glassLiquid: host.glassLiquid
                 glassRim: host.glassRim
                 glassGrain: host.glassGrain
-                darkGlass: host.darkGlass
+                darkGlass: v.darkText
+                tintColor: v.tintColor
                 editing: host.editing
                 desktopCovered: host.hub && host.hub.bar ? host.hub.bar.screenCovered[v.sname] === true : false
                 onGlassFailed: host.glassState = "failed"
@@ -225,9 +236,9 @@ Item {
             id: cardVisual
             CardWidget {
                 scaleF: host.widgetScale
-                style: wstyle
+                style: v.baseStyle
                 size: wsize
-                mode: wmode
+                mode: v.tinted ? "dark" : wmode
                 fam: host.fontFamily
                 screenX: v.sx; screenY: v.sy
                 glassReady: host.glassState === "ready"
@@ -243,7 +254,8 @@ Item {
                 glassRim: host.glassRim
                 borderTint: host.borderTint
                 glassGrain: host.glassGrain
-                darkGlass: host.darkGlass
+                darkGlass: v.darkText
+                tintColor: v.tintColor
                 editing: host.editing
                 content: (host && host.extra) ? host.extra.comp(v.wtype) : null
                 fullBleed: v.wtype === "photos"

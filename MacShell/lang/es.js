@@ -703,5 +703,8 @@ var strings = {
     "Paused": "En pausa",
     "Running": "En ejecución",
     "No alarms": "Sin alarmas",
-    "Loading…": "Cargando…"
+    "Loading…": "Cargando…",
+    "Minimize windows into application icon": "Minimizar ventanas en el icono de la aplicación",
+    "Off: each minimized window keeps its own preview tile next to the Trash": "Desactivado: cada ventana minimizada conserva su propia miniatura junto a la Papelera",
+    "Suggested": "Sugerencias"
 };

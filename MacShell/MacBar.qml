@@ -408,6 +408,7 @@ Scope {
     property var ccSizes: []
     property bool ccEditing: false             // Control Center is in "Edit Controls" mode (shows the empty cells and two spare rows)
     property bool ccMigRec: false              // one-time: add the Screen Recording tile to an existing Control Center layout
+    property var ccUsage: ({})                 // how often each control was used (feeds the "Suggested" row in Edit Controls)
     property bool recording: false
     property int recSecs: 0
     property string barAutoHide: "never"     // "never" | "fullscreen" | "always"
@@ -438,7 +439,7 @@ Scope {
         "barStyle", "barGlass", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "liveWallGlass", "glassDebug", "wallpaperPath", "use24h", "language", "showDate",
         "showSeconds", "showBatteryPercent", "showCpu", "showRam", "showGpu", "showDisk", "showTemp", "showNet", "showTray", "trayCollapse", "showSearch", "showAudioHub",
         "spotlightEnabled", "reduceMotion", "reduceTransparency", "showBorders", "increaseContrast", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
-        "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
+        "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "ccUsage", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
         "notifDnd", "dnd", "nightOn", "keepAwake",
         "barAutoHide", "globalMenuEnabled", "liveActivities", "barRightOrder", "focusActiveId", "focusProfiles", "spotlightActions",
@@ -580,6 +581,38 @@ Scope {
         }
         return o;
     }
+    // Edit Controls → "Suggested": the n controls not on the grid yet, most used first. A feature that is on or present right now
+    // (Game Mode running, a keyboard backlight, …) gets `boost` on top; ties keep the catalog order.
+    function ccSuggest(catalog, placed, usage, boost, n) {
+        var c = [];
+        for (var i = 0; i < catalog.length; i++) {
+            var id = catalog[i].id;
+            if (placed.indexOf(id) >= 0) continue;
+            c.push({ id: id, i: i, score: (Number(usage[id]) || 0) + (Number(boost[id]) || 0) });
+        }
+        c.sort(function (a, b) { return b.score - a.score || a.i - b.i; });
+        return c.slice(0, n).map(function (x) { return x.id; });
+    }
+    readonly property var ccBoost: ({ kbbacklight: kbBrightAvailable ? 3 : 0, mirroring: iphoneMirroring ? 3 : 0,
+                                      gaming: (gamingMode || gamingAutoActive) ? 3 : 0, record: recording ? 3 : 0,
+                                      keepawake: keepAwake ? 3 : 0, nightshift: nightOn ? 3 : 0 })
+    readonly property var ccSuggested: ccSuggest(ccCatalog, ccControls, ccUsage, ccBoost, 4)
+    function ccNoteUse(id) {
+        var u = {};
+        for (var k in ccUsage) u[k] = ccUsage[k];
+        u[id] = (u[id] || 0) + 1;
+        ccUsage = u;                                     // String(object) never changes, so the settings signature misses it
+        saveTimer.restart();
+    }
+    // a feature switched on from somewhere else (menu, shortcut, auto mode) counts for its control while that control is not placed
+    Connections {
+        target: root
+        function onNightOnChanged() { root.ccNoteOutside("nightshift", root.nightOn); }
+        function onKeepAwakeChanged() { root.ccNoteOutside("keepawake", root.keepAwake); }
+        function onGamingModeChanged() { root.ccNoteOutside("gaming", root.gamingMode); }
+        function onRecordingChanged() { root.ccNoteOutside("record", root.recording); }
+    }
+    function ccNoteOutside(id, on) { if (on && settingsReady && ccControls.indexOf(id) < 0) ccNoteUse(id); }
     function ccCanAdd(id) {
         if (ccControls.indexOf(id) >= 0) return false;
         var frozen = ccFreeze(ccLayout(ccControls, 0));
@@ -14658,6 +14691,11 @@ Scope {
                                         // keyboard: Tab moved here (macOS focus ring, concentric with the control), Return / Space clicks it
                                         readonly property bool kbFocus: ui.ccKbId === modelData.id
                                         Connections {
+                                            target: ctLoader.item
+                                            ignoreUnknownSignals: true
+                                            function onClicked() { if (!ui.ccEdit) root.ccNoteUse(ct.modelData.id); }
+                                        }
+                                        Connections {
                                             target: ui
                                             function onCcKbFireChanged() { if (ct.kbFocus && ctLoader.item && typeof ctLoader.item.clicked === "function") ctLoader.item.clicked(); }
                                         }
@@ -14772,6 +14810,62 @@ Scope {
                                 }
                             }
 
+                            // ── edit mode: "Suggested", the most used controls that are not on the grid yet (one click adds one) ──
+                            Column {
+                                id: ccSuggestCol
+                                visible: ui.ccEdit && root.ccSuggested.length > 0
+                                width: parent.width
+                                spacing: 8
+                                Text {
+                                    leftPadding: 4
+                                    text: I18n.tr("Suggested")
+                                    color: ccPal.fg2
+                                    font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
+                                }
+                                Row {
+                                    id: ccSuggestRow
+                                    spacing: 8
+                                    readonly property real cellW: (parent.width - 3 * spacing) / 4
+                                    Repeater {
+                                        model: root.ccSuggested
+                                        delegate: CCTile {
+                                            id: sug
+                                            required property string modelData
+                                            readonly property var def: root.ccDef(modelData) || ({ label: modelData, glyph: "" })
+                                            readonly property bool canAdd: root.ccCanAdd(modelData)
+                                            t: ccPal; gx: ccg
+                                            radius: 20
+                                            width: ccSuggestRow.cellW; height: 76
+                                            clickable: canAdd
+                                            opacity: canAdd ? 1 : 0.4
+                                            onClicked: root.ccAdd(modelData)
+                                            Rectangle {      // the icon in its circle, like a small control
+                                                id: sugIcon
+                                                anchors.horizontalCenter: parent.horizontalCenter
+                                                y: 11
+                                                width: 32; height: 32; radius: 16
+                                                color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08)
+                                                Glyph { anchors.centerIn: parent; width: 17; height: 17; kind: sug.def.glyph; color: ccPal.fg }
+                                            }
+                                            Text {
+                                                anchors.top: sugIcon.bottom; anchors.topMargin: 6
+                                                x: 6; width: parent.width - 12
+                                                horizontalAlignment: Text.AlignHCenter
+                                                elide: Text.ElideRight
+                                                text: I18n.tr(sug.def.label)
+                                                color: ccPal.fg; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 11
+                                            }
+                                            Rectangle {      // green "+" badge, top right (concentric inset with the tile corner)
+                                                x: parent.width - width - 6; y: 6
+                                                width: 18; height: 18; radius: 9
+                                                color: "#30D158"
+                                                Text { anchors.centerIn: parent; text: "+"; color: "white"; font.family: Fonts.forWeight(Font.Bold, pal.fam); font.pixelSize: 14; font.weight: Font.Bold }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             // ── edit mode: controls that are not on the grid yet ──
                             Column {
                                 visible: ui.ccEdit && ccAddRep.count > 0
@@ -14788,7 +14882,7 @@ Scope {
                                     spacing: 8
                                     Repeater {
                                         id: ccAddRep
-                                        model: root.ccCatalog.filter(function (d) { return root.ccControls.indexOf(d.id) < 0; })
+                                        model: root.ccCatalog.filter(function (d) { return root.ccControls.indexOf(d.id) < 0 && root.ccSuggested.indexOf(d.id) < 0; })
                                         delegate: CCTile {
                                             id: chip
                                             required property var modelData

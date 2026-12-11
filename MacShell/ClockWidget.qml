@@ -42,6 +42,7 @@ Item {
     property color borderTint: "#8A9AB5"      // Control Center border colour
     property real glassGrain: 0.03
     property bool darkGlass: true
+    property color tintColor: "transparent"   // "Tinted" style: accent wash laid over the glass, under the content
 
     signal glassFailed()
 
@@ -310,6 +311,12 @@ Item {
                 property real ringW: 0
             }
         }
+    }
+    Rectangle {
+        anchors.fill: parent
+        radius: w.radiusPx
+        color: w.tintColor
+        visible: w.tintColor.a > 0
     }
 
     // Control Center border (all styles)

@@ -2651,6 +2651,12 @@ Window {
                 }
                 SRow {
                     t: pal
+                    title: I18n.tr("Minimize windows into application icon")
+                    subtitle: I18n.tr("Off: each minimized window keeps its own preview tile next to the Trash")
+                    SSwitch { t: pal; checked: root.minimizeToAppIcon; onToggled: v => root.minimizeToAppIcon = v }
+                }
+                SRow {
+                    t: pal
                     title: I18n.tr("Drag windows to screen edges to tile")
                     subtitle: I18n.tr("Snap dragged titlebars to halves, quarters, or Fill Screen")
                     SSwitch {
@@ -3622,6 +3628,26 @@ Window {
             readonly property var wdg: root.hub ? root.hub.widgets : null
             readonly property int total: (wdg && wdg.rev >= 0) ? wdg.widgetCount : 0
             readonly property bool editing: wdg ? wdg.editing : false
+            // every widget type with its styles ([key, label]); the add list and the placed rows' style picker share it
+            readonly property var widgetTypes: [
+                { type: "weather",  name: I18n.tr("Weather"),  hint: I18n.tr("Current conditions, hourly and daily forecast"), styles: [["liquid", I18n.tr("Liquid Glass")], ["tinted", I18n.tr("Tinted")], ["normal", I18n.tr("Normal")]] },
+                { type: "calendar", name: I18n.tr("Calendar"), hint: I18n.tr("Today's date and the month"), styles: [["liquid", I18n.tr("Liquid Glass")], ["tinted", I18n.tr("Tinted")], ["normal", I18n.tr("Normal")]] },
+                { type: "clock",    name: I18n.tr("Clock"),    hint: I18n.tr("Analog clock face"), styles: [["liquid", I18n.tr("Liquid Glass")], ["tinted", I18n.tr("Tinted")], ["light", I18n.tr("Light")], ["dark", I18n.tr("Dark")]] },
+                { type: "player",   name: I18n.tr("Player"),   hint: I18n.tr("Now Playing with controls and lyrics"), styles: [["liquid", I18n.tr("Liquid Glass")], ["tinted", I18n.tr("Tinted")], ["light", I18n.tr("Light")], ["dark", I18n.tr("Dark")]] },
+                { type: "image",    name: I18n.tr("Image"),    hint: I18n.tr("Your own picture (you choose the file)"), styles: [["normal", I18n.tr("Photo")]] },
+                { type: "gif",      name: I18n.tr("GIF"),      hint: I18n.tr("Animated GIF or WebP loop"), styles: [["normal", I18n.tr("Loop")]] },
+                { type: "sysmon",    name: I18n.tr("System Monitor"), hint: I18n.tr("Live CPU, RAM, Disk, Thermal and Network"), styles: [["liquid", I18n.tr("Liquid Glass")], ["tinted", I18n.tr("Tinted")], ["normal", I18n.tr("Normal")]] },
+                { type: "reminders", name: I18n.tr("Reminders"),      hint: I18n.tr("To-do list and checklist"), styles: [["liquid", I18n.tr("Liquid Glass")], ["tinted", I18n.tr("Tinted")], ["normal", I18n.tr("Normal")]] },
+                { type: "batteries", name: I18n.tr("Batteries"),      hint: I18n.tr("Laptop and Bluetooth device battery levels"), styles: [["liquid", I18n.tr("Liquid Glass")], ["tinted", I18n.tr("Tinted")], ["normal", I18n.tr("Normal")]] },
+                { type: "notes",     name: I18n.tr("Notes"),          hint: I18n.tr("Quick notes from ~/.config/macwidgets/notes.md"), styles: [["liquid", I18n.tr("Liquid Glass")], ["tinted", I18n.tr("Tinted")], ["normal", I18n.tr("Normal")]] },
+                { type: "photos",    name: I18n.tr("Photos"),         hint: I18n.tr("Featured pictures from ~/Pictures"), styles: [["liquid", I18n.tr("Liquid Glass")], ["tinted", I18n.tr("Tinted")], ["normal", I18n.tr("Normal")]] },
+                { type: "alarms",    name: I18n.tr("Alarms"),         hint: I18n.tr("Alarms, active timer and stopwatch"), styles: [["liquid", I18n.tr("Liquid Glass")], ["tinted", I18n.tr("Tinted")], ["normal", I18n.tr("Normal")]] },
+                { type: "stocks",    name: I18n.tr("Stocks"),         hint: I18n.tr("Watchlist quotes and sparklines"), styles: [["liquid", I18n.tr("Liquid Glass")], ["tinted", I18n.tr("Tinted")], ["normal", I18n.tr("Normal")]] }
+            ]
+            function stylesOf(type) {
+                for (var i = 0; i < widgetTypes.length; i++) if (widgetTypes[i].type === type) return widgetTypes[i].styles;
+                return [];
+            }
             function removeAll() {
                 if (!wdg) return;
                 var ids = [];
@@ -3670,21 +3696,7 @@ Window {
             SCard {
                 t: pal
                 Repeater {
-                    model: [
-                        { type: "weather",  name: I18n.tr("Weather"),  hint: I18n.tr("Current conditions, hourly and daily forecast"), styles: [["liquid", I18n.tr("Liquid Glass")], ["normal", I18n.tr("Normal")]] },
-                        { type: "calendar", name: I18n.tr("Calendar"), hint: I18n.tr("Today's date and the month"), styles: [["liquid", I18n.tr("Liquid Glass")], ["normal", I18n.tr("Normal")]] },
-                        { type: "clock",    name: I18n.tr("Clock"),    hint: I18n.tr("Analog clock face"), styles: [["liquid", I18n.tr("Liquid Glass")], ["light", I18n.tr("Light")], ["dark", I18n.tr("Dark")]] },
-                        { type: "player",   name: I18n.tr("Player"),   hint: I18n.tr("Now Playing with controls and lyrics"), styles: [["liquid", I18n.tr("Liquid Glass")], ["light", I18n.tr("Light")], ["dark", I18n.tr("Dark")]] },
-                        { type: "image",    name: I18n.tr("Image"),    hint: I18n.tr("Your own picture (you choose the file)"), styles: [["normal", I18n.tr("Photo")]] },
-                        { type: "gif",      name: I18n.tr("GIF"),      hint: I18n.tr("Animated GIF or WebP loop"), styles: [["normal", I18n.tr("Loop")]] },
-                        { type: "sysmon",    name: I18n.tr("System Monitor"), hint: I18n.tr("Live CPU, RAM, Disk, Thermal and Network"), styles: [["liquid", I18n.tr("Liquid Glass")], ["normal", I18n.tr("Normal")]] },
-                        { type: "reminders", name: I18n.tr("Reminders"),      hint: I18n.tr("To-do list and checklist"), styles: [["liquid", I18n.tr("Liquid Glass")], ["normal", I18n.tr("Normal")]] },
-                        { type: "batteries", name: I18n.tr("Batteries"),      hint: I18n.tr("Laptop and Bluetooth device battery levels"), styles: [["liquid", I18n.tr("Liquid Glass")], ["normal", I18n.tr("Normal")]] },
-                        { type: "notes",     name: I18n.tr("Notes"),          hint: I18n.tr("Quick notes from ~/.config/macwidgets/notes.md"), styles: [["liquid", I18n.tr("Liquid Glass")], ["normal", I18n.tr("Normal")]] },
-                        { type: "photos",    name: I18n.tr("Photos"),         hint: I18n.tr("Featured pictures from ~/Pictures"), styles: [["liquid", I18n.tr("Liquid Glass")], ["normal", I18n.tr("Normal")]] },
-                        { type: "alarms",    name: I18n.tr("Alarms"),         hint: I18n.tr("Alarms, active timer and stopwatch"), styles: [["liquid", I18n.tr("Liquid Glass")], ["normal", I18n.tr("Normal")]] },
-                        { type: "stocks",    name: I18n.tr("Stocks"),         hint: I18n.tr("Watchlist quotes and sparklines"), styles: [["liquid", I18n.tr("Liquid Glass")], ["normal", I18n.tr("Normal")]] }
-                    ]
+                    model: wgPane.widgetTypes
                     delegate: Item {
                         id: addRow
                         required property var modelData
@@ -3794,7 +3806,20 @@ Window {
                         t: pal
                         title: (wgPane.wdg ? (wgPane.wdg.typeNames[wtype] || wtype) : wtype)
                         subtitle: (wgPane.wdg ? (wgPane.wdg.sizeNames[wsize] || wsize) : wsize) + "  \u00B7  " + (wgPane.wdg ? (wgPane.wdg.styleNames[wstyle] || wstyle) : wstyle)
-                        SButton { t: pal; text: I18n.tr("Remove"); onClicked: { if (wgPane.wdg) wgPane.wdg.removeWidget(placedRow.wid); } }
+                        readonly property var styles: wgPane.stylesOf(wtype)
+                        Row {
+                            spacing: 10
+                            SSegmented {
+                                anchors.verticalCenter: parent.verticalCenter
+                                t: pal
+                                visible: placedRow.styles.length > 1
+                                model: placedRow.styles.map(function (s) { return s[1]; })
+                                segWidth: 88
+                                current: Math.max(0, placedRow.styles.findIndex(function (s) { return s[0] === placedRow.wstyle; }))
+                                onPicked: i => { if (wgPane.wdg) wgPane.wdg.setStyle(placedRow.wid, placedRow.styles[i][0]); }
+                            }
+                            SButton { t: pal; text: I18n.tr("Remove"); onClicked: { if (wgPane.wdg) wgPane.wdg.removeWidget(placedRow.wid); } }
+                        }
                     }
                 }
                 SRow {

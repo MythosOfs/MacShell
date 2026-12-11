@@ -64,7 +64,7 @@ Scope {
     }
     readonly property alias extra: extraWidgets
 
-    readonly property var styleNames: ({ liquid: "Liquid Glass", normal: "Normal", light: "Light", dark: "Dark" })
+    readonly property var styleNames: ({ liquid: "Liquid Glass", tinted: "Tinted", normal: "Normal", light: "Light", dark: "Dark" })
     readonly property var typeNames: ({
         weather: "Weather", calendar: "Calendar", clock: "Clock", player: "Player",
         image: "Image", gif: "GIF", sysmon: "System Monitor", reminders: "Reminders",
@@ -103,9 +103,17 @@ Scope {
     }
     function spans(size) { return size === "large" ? [2, 2] : (size === "medium" ? [2, 1] : [1, 1]); }
 
+    // a saved style, checked against what the widget type offers (anything unknown becomes Liquid Glass)
+    function loadStyle(type, style) {
+        if (type === "image" || type === "gif") return "normal";
+        if (style === "tinted") return "tinted";
+        if (type === "clock" || type === "player") return (style === "light" || style === "dark") ? style : "liquid";
+        return style === "normal" ? "normal" : "liquid";
+    }
+    function isGlassStyle(style) { return style === "liquid" || style === "tinted"; }
     function recount() {
         var l = false;
-        for (var i = 0; i < wmodel.count; i++) if (wmodel.get(i).wstyle === "liquid") l = true;
+        for (var i = 0; i < wmodel.count; i++) if (root.isGlassStyle(wmodel.get(i).wstyle)) l = true;
         anyLiquid = l;
         rev++;
     }
@@ -398,9 +406,7 @@ Scope {
                 var t = w ? (w.type || w.wtype) : "";
                 if (!t || !Object.prototype.hasOwnProperty.call(root.typeNames, t)) continue;
                 wmodel.append({ wid: String(w.id || ("w" + i)), wtype: t,
-                                wstyle: (t === "image" || t === "gif") ? "normal" : (t === "clock" || t === "player")
-                                    ? ((w.style === "light" || w.style === "dark") ? w.style : "liquid")
-                                    : (w.style === "normal" ? "normal" : "liquid"),
+                                wstyle: root.loadStyle(t, w.style),
                                 wsize: (w.size === "medium" || w.size === "large") ? w.size : "small",
                                 wmode: (w.mode === "light" || w.mode === "dark") ? w.mode : "auto",
                                 wsrc: typeof w.src === "string" ? w.src : "",
@@ -766,6 +772,7 @@ Scope {
 
     // Reduce transparency (bar setting): Liquid Glass widgets draw their plain fallback (Clock / Player have no "normal" style)
     readonly property bool reduceTransparency: !!(hub && hub.bar && hub.bar.reduceTransparency)
+    readonly property color tintAccent: hub && hub.bar ? hub.bar.accent : "#0A84FF"   // "Tinted" widgets wash their glass with it
     function effectiveStyle(type, style, reduce) {
         if (style !== "liquid" || !reduce) return style;
         return (type === "clock" || type === "player") ? "dark" : "normal";

@@ -181,6 +181,7 @@ var INDEX = [
     {"p":"dock","t":"Show window title"},
     {"p":"dock","t":"Minimize effect","s":"Animation when minimizing or restoring windows to the Dock"},
     {"p":"dock","t":"Genie speed"},
+    {"p":"dock","t":"Minimize windows into application icon","s":"Off: each minimized window keeps its own preview tile next to the Trash"},
     {"p":"dock","t":"Drag windows to screen edges to tile","s":"Snap dragged titlebars to halves, quarters, or Fill Screen"},
     {"p":"dock","t":"Tiled window margins"},
     {"p":"dock","t":"Desktop & Stage Manager"},
