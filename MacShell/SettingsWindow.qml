@@ -239,6 +239,43 @@ Window {
         MouseArea { id: ma; anchors.fill: parent; onClicked: b.clicked() }
     }
 
+    // one-line text field that saves on Return / focus loss
+    component SField: Rectangle {
+        id: f
+        required property var t
+        property string value: ""
+        property string placeholder: ""
+        signal committed(string text)
+        width: 240; height: 24; radius: 6
+        color: t.ctrl
+        border.width: 1
+        border.color: t.cardBorder
+        TextInput {
+            id: fin
+            anchors.fill: parent
+            anchors.leftMargin: 8; anchors.rightMargin: 8
+            verticalAlignment: TextInput.AlignVCenter
+            clip: true
+            selectByMouse: true
+            color: f.t.text
+            selectionColor: f.t.accent
+            font.family: prefsWindow.dock.fontForWeight(Font.Normal, f.t.fam)
+            font.pixelSize: 12
+            text: f.value
+            onEditingFinished: if (text !== f.value) f.committed(text.trim())
+        }
+        Text {
+            visible: fin.text === ""
+            x: 8; width: parent.width - 16
+            anchors.verticalCenter: parent.verticalCenter
+            elide: Text.ElideMiddle
+            text: f.placeholder
+            color: f.t.text3
+            font.family: prefsWindow.dock.fontForWeight(Font.Normal, f.t.fam)
+            font.pixelSize: 12
+        }
+    }
+
     // Light / Dark appearance thumbnail
     component SThemeTile: Item {
         id: tile
@@ -1792,6 +1829,57 @@ Window {
                         t: pal
                         checked: root.bar ? root.bar.clipAutoPaste : false
                         onToggled: v => { if (root.bar) root.bar.clipAutoPaste = v; }
+                    }
+                }
+            }
+            SLabel { t: pal; header: true; text: I18n.tr("Spotlight") }
+            SCard {
+                t: pal
+                readonly property var sc: root.bar ? root.bar.spotContent : null
+                id: spotCard
+                SRow {
+                    t: pal
+                    title: I18n.tr("Note folders")
+                    subtitle: I18n.tr("Spotlight searches the text of Markdown and text notes here (separate with commas)")
+                    SField {
+                        t: pal
+                        value: spotCard.sc ? spotCard.sc.contentDirs.join(", ") : ""
+                        placeholder: "~/Documents, ~/Notes"
+                        onCommitted: v => { if (spotCard.sc) spotCard.sc.setConfig("contentDirs", v); }
+                    }
+                }
+                SRow {
+                    t: pal
+                    title: I18n.tr("Shell AI")
+                    subtitle: I18n.tr("Type ? or Ask in Spotlight. A small local model starts only for a question and unloads after 3 minutes")
+                    SSwitch {
+                        t: pal
+                        checked: spotCard.sc ? spotCard.sc.aiEnabled : false
+                        onToggled: v => { if (spotCard.sc) spotCard.sc.setConfig("aiEnabled", v); }
+                    }
+                }
+                SRow {
+                    t: pal
+                    visible: spotCard.sc ? spotCard.sc.aiEnabled : false
+                    title: I18n.tr("Model")
+                    subtitle: spotCard.sc && spotCard.sc.models.length > 0 ? I18n.tr("Found") + ": " + spotCard.sc.models.map(function (m) { return m.path.replace(/^\/home\/[^\/]+/, "~"); }).join(", ") : I18n.tr("A GGUF file, 1.5–4B parameters")
+                    SField {
+                        t: pal
+                        value: spotCard.sc ? spotCard.sc.aiModel : ""
+                        placeholder: "~/models/…/model.gguf"
+                        onCommitted: v => { if (spotCard.sc) spotCard.sc.setConfig("aiModel", v); }
+                    }
+                }
+                SRow {
+                    t: pal
+                    visible: spotCard.sc ? spotCard.sc.aiEnabled : false
+                    title: I18n.tr("Local endpoint")
+                    subtitle: I18n.tr("Optional: an OpenAI-compatible server on this computer instead of the model file")
+                    SField {
+                        t: pal
+                        value: spotCard.sc ? spotCard.sc.aiEndpoint : ""
+                        placeholder: "http://127.0.0.1:8080"
+                        onCommitted: v => { if (spotCard.sc) spotCard.sc.setConfig("aiEndpoint", v); }
                     }
                 }
             }

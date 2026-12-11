@@ -4097,6 +4097,8 @@ Scope {
         dictPending = true;
         dictDebounce.restart();
     }
+    // Spotlight app content (Helium, windows, media, notes) + opt-in Shell AI: SpotlightContent.qml
+    readonly property SpotlightContent spotContent: SpotlightContent { bar: root }
     ScreenshotSearch {
         id: screenshotSearch
         enabled: root.settingsReady && root.screenshotSearchEnabled
@@ -4971,6 +4973,7 @@ Scope {
     function homeItems(q) {
         var out = [], s = (q || "").trim().toLowerCase();
         if (isScreenshotQuery(q)) return screenshotItems(q);
+        if (typeof spotContent !== "undefined" && spotContent && spotContent.isAsk(q)) return spotContent.askItems(q);
         if (/^(file|find)\s+/i.test(q || "")) {
             var fq=s.replace(/^(file|find)\s+/,"").trim();
             if (fq === "") {
@@ -5090,6 +5093,7 @@ Scope {
         var acts=actionItems(q,true);
         if(acts.length>0 && acts[0].preferred) out.unshift(acts.shift());
         var wins=windowItems(q); for(var j=0;j<wins.length&&out.length<6;j++)out.push(wins[j]);
+        var cont=(typeof spotContent !== "undefined" && spotContent) ? spotContent.items(q, out) : []; for(var ci=0;ci<cont.length&&ci<4&&out.length<6;ci++)out.push(cont[ci]);
         var prefs=settingsItems(q,3);
         var actCap=6;
         if(prefs.length>0){
@@ -7177,7 +7181,7 @@ Scope {
                     var it = spResults[i];
                     if (!it || !it.run || it.hint) return;      // placeholder rows ("No Results", "Searching files…") keep Spotlight open
                     if (it.confirm === true && armed !== it.title) { armed = it.title; return; }
-                    pop = "";
+                    if (it.keepOpen !== true) pop = "";
                     it.run();
                 }
                 function spEnter() {
