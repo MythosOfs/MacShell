@@ -7,6 +7,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Services.Pipewire
 import Quickshell.Services.UPower
+import Quickshell.Services.SystemTray
 import "I18n.js" as I18n
 import "Fonts.js" as Fonts
 import "FocusModes.js" as FocusModes
@@ -1648,6 +1649,38 @@ Window {
                 }
                 SRow {
                     t: pal
+                    title: I18n.tr("Clock style")
+                    SSegmented {
+                        t: pal
+                        model: [I18n.tr("Digital"), I18n.tr("Analog")]
+                        segWidth: 82
+                        current: root.bar && root.bar.clockStyle === "analog" ? 1 : 0
+                        onPicked: i => { if (root.bar) root.bar.clockStyle = ["digital", "analog"][i]; }
+                    }
+                }
+                SRow {
+                    t: pal
+                    title: I18n.tr("Flash the time separators")
+                    SSwitch {
+                        t: pal
+                        checked: root.bar ? root.bar.clockFlashSep : false
+                        onToggled: v => { if (root.bar) root.bar.clockFlashSep = v; }
+                    }
+                }
+                SRow {
+                    t: pal
+                    title: I18n.tr("Announce the time")
+                    subtitle: I18n.tr("Speaks the time on the hour, half hour or quarter hour with spd-say (speech-dispatcher), if installed")
+                    SSegmented {
+                        t: pal
+                        model: [I18n.tr("Off"), I18n.tr("Hourly"), I18n.tr("Half Hour"), I18n.tr("Quarter")]
+                        segWidth: 70
+                        current: !root.bar ? 0 : Math.max(0, ["off", "hour", "half", "quarter"].indexOf(root.bar.clockAnnounce))
+                        onPicked: i => { if (root.bar) root.bar.clockAnnounce = ["off", "hour", "half", "quarter"][i]; }
+                    }
+                }
+                SRow {
+                    t: pal
                     title: I18n.tr("Week starts on Monday")
                     SSwitch {
                         t: pal
@@ -1666,6 +1699,18 @@ Window {
                         t: pal
                         checked: root.bar ? root.bar.showBatteryPercent : false
                         onToggled: v => { if (root.bar) root.bar.showBatteryPercent = v; }
+                    }
+                }
+                SRow {
+                    t: pal
+                    title: I18n.tr("Show Energy Mode")
+                    subtitle: I18n.tr("A badge for the power-profiles-daemon mode. When Active: only in Low Power or High Performance")
+                    SSegmented {
+                        t: pal
+                        model: [I18n.tr("Always"), I18n.tr("When Active"), I18n.tr("Never")]
+                        segWidth: 92
+                        current: !root.bar ? 1 : Math.max(0, ["always", "active", "never"].indexOf(root.bar.energyModeShow))
+                        onPicked: i => { if (root.bar) root.bar.energyModeShow = ["always", "active", "never"][i]; }
                     }
                 }
                 SRow {
@@ -1738,6 +1783,69 @@ Window {
                 }
             }
 
+            SLabel { t: pal; header: true; text: I18n.tr("Menu Bar Controls") }
+            SCard {
+                t: pal
+                SRow {
+                    t: pal
+                    title: I18n.tr("Control Center items in the menu bar")
+                    subtitle: I18n.tr("Show When Active keeps an item hidden until it is in use. In Control Center edit mode, drag a tile into the menu bar to pin it, or Alt-drag it off the bar to remove it")
+                }
+                Repeater {
+                    model: root.bar ? root.bar.barControlRows : []
+                    delegate: SRow {
+                        required property var modelData
+                        t: pal
+                        title: modelData.label
+                        SSegmented {
+                            t: pal
+                            model: [I18n.tr("Always"), I18n.tr("When Active"), I18n.tr("Never")]
+                            segWidth: 92
+                            current: !root.bar ? 2 : Math.max(0, ["always", "active", "never"].indexOf(root.bar.barMode(modelData.id)))
+                            onPicked: i => { if (root.bar) root.bar.setBarMode(modelData.id, ["always", "active", "never"][i]); }
+                        }
+                    }
+                }
+            }
+
+            SLabel { t: pal; header: true; text: I18n.tr("Allow in the Menu Bar") }
+            SCard {
+                id: trayAllowCard
+                t: pal
+                // running status-notifier apps plus the ones already kept out, so a blocked app that quit can be re-allowed
+                readonly property var apps: {
+                    var out = [], seen = {}, v = SystemTray.items.values;
+                    for (var i = 0; i < v.length; i++) {
+                        var id = String(v[i].id || "");
+                        if (id === "" || seen[id]) continue;
+                        seen[id] = true;
+                        out.push({ id: id, label: String(v[i].title || v[i].tooltipTitle || id) });
+                    }
+                    var b = root.bar ? root.bar.trayBlocked : [];
+                    for (var j = 0; j < b.length; j++) if (!seen[b[j]]) { seen[b[j]] = true; out.push({ id: b[j], label: b[j] }); }
+                    return out;
+                }
+                SRow {
+                    t: pal
+                    title: I18n.tr("Apps in the system tray")
+                    subtitle: trayAllowCard.apps.length === 0 ? I18n.tr("No apps have added an item to the menu bar yet")
+                                                              : I18n.tr("Turn an app off to keep its icon out of the menu bar")
+                }
+                Repeater {
+                    model: trayAllowCard.apps
+                    delegate: SRow {
+                        required property var modelData
+                        t: pal
+                        title: modelData.label
+                        SSwitch {
+                            t: pal
+                            checked: root.bar ? root.bar.trayBlocked.indexOf(modelData.id) < 0 : true
+                            onToggled: v => { if (root.bar) root.bar.setTrayAllowed(modelData.id, v); }
+                        }
+                    }
+                }
+            }
+
             SLabel { t: pal; header: true; text: I18n.tr("Top Bar Widgets") }
             SCard {
                 t: pal
@@ -1757,6 +1865,11 @@ Window {
                 SRow {
                     t: pal; title: I18n.tr("Workspace switcher")
                     SSwitch { t: pal; checked: root.bar ? root.bar.barWidgetEnabled("workspaces") : true; onToggled: v => { if (root.bar) root.bar.setBarWidget("workspaces", v); } }
+                }
+                SRow {
+                    t: pal; title: I18n.tr("Weather")
+                    subtitle: I18n.tr("Current conditions and temperature; click for the hourly forecast. Uses the desktop Weather widget's data and location")
+                    SSwitch { t: pal; checked: root.bar ? root.bar.barWidgetEnabled("weather") : false; onToggled: v => { if (root.bar) root.bar.setBarWidget("weather", v); } }
                 }
                 SRow {
                     t: pal; title: I18n.tr("System Monitor")

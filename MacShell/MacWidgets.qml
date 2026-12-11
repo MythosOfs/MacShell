@@ -583,6 +583,9 @@ Scope {
     property string wxPlace: ""
     property var wxHourly: []
     property var wxDaily: []
+    // the menu bar's Weather item reads this same data (MacBar sets wxWanted), so a desktop widget is not needed and nothing fetches twice
+    property bool wxWanted: false
+    readonly property bool wxNeeded: count("weather") > 0 || wxWanted
 
     function wmo(code, day) {
         switch (code) {
@@ -620,7 +623,7 @@ Scope {
     }
 
     function refresh() {
-        if (!ready || count("weather") === 0) return;
+        if (!ready || !wxNeeded) return;
         if (locProc.running || geoProc.running || wxProc.running) return;
         if (locMode === "city" && cityName.trim() !== "") { geoProc.running = true; }
         else { locProc.running = true; }
@@ -630,10 +633,10 @@ Scope {
     Timer {
         interval: 15 * 60 * 1000
         repeat: true
-        running: root.ready && root.count("weather") > 0
+        running: root.ready && root.wxNeeded
         onTriggered: root.refresh()
     }
-    onWidgetCountChanged: if (count("weather") > 0 && !wxReady) refreshSoon()
+    onWxNeededChanged: if (wxNeeded && !wxReady) refreshSoon()
 
     // A failed lookup (no network yet right after login, a flaky DNS, an API hiccup) is retried with a growing delay
     // instead of waiting for the 15-minute timer; a success resets the delay.

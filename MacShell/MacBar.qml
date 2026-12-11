@@ -417,6 +417,67 @@ Scope {
     property bool liveActivities: true       // compact Live Activities pills in the Menu Bar
     property var barRightOrder: MenuBar.DEFAULT_RIGHT_ORDER.slice()
     readonly property var rightBarOrder: MenuBar.normalizeRightOrder(barRightOrder)
+    // Settings › Menu Bar rows: "id:mode" strings (always | active | never), see MenuBar.BAR_CONTROLS. Control Center controls with a
+    // mode other than never sit in the bar's "ccPinned" slot; dragging a tile from Edit Controls onto the bar sets "always".
+    property var barItemModes: []
+    property string clockStyle: "digital"     // Clock Options: "digital" | "analog"
+    property bool clockFlashSep: false        // Clock Options: blink the time separators every second
+    property string clockAnnounce: "off"      // Clock Options: speak the time (spd-say): "off" | "hour" | "half" | "quarter"
+    property var trayBlocked: []              // "Allow in the Menu Bar": ids of status-notifier apps kept out of the tray
+    property string energyModeShow: "active"  // Battery Options: energy mode badge "always" | "active" | "never"
+    function barMode(id) {
+        var c = MenuBar.barControl(id);
+        return MenuBar.barItemMode(barItemModes, id, !!(c && c.bar && barWidgetEnabled(c.bar)));
+    }
+    function setBarMode(id, mode) {
+        var c = MenuBar.barControl(id);
+        if (!c) return;
+        if (c.bar) setBarWidget(c.bar, mode !== "never");
+        barItemModes = MenuBar.setBarItemMode(barItemModes, id, mode);
+    }
+    // what "Show When Active" means per row (#1)
+    readonly property var barActive: ({
+        focus: activeFocusProfile !== null,
+        mirroring: mirroringActive,
+        display: nightOn || brightMode === "ddc",
+        sound: muted || (sink !== null && !/\.pci-|platform-/.test(String(sink.name || ""))),   // muted or not the built-in output
+        nowplaying: !!(player && player.isPlaying),
+        timer: !!(hub && hub.clock && hub.clock.timer && hub.clock.timer.state === "running"),
+        wifi: wifiOn && wifiSsid !== "",
+        bluetooth: btOn && btConnected > 0,
+        airplane: airplane,
+        nightshift: nightOn,
+        keepawake: keepAwake,
+        gaming: gaming,
+        record: recording || recRun,
+        airdrop: airdropActive,
+        kbbacklight: kbBrightness > 0
+    })
+    function ccPinGlyph(id) {
+        for (var i = 0; i < ccCatalog.length; i++) if (ccCatalog[i].id === id) return ccCatalog[i].glyph;
+        return "cc";
+    }
+    // Settings › Menu Bar › Controls rows, labelled like their Control Center tiles
+    readonly property var barControlRows: MenuBar.BAR_CONTROLS.map(c => {
+        for (var i = 0; i < ccCatalog.length; i++) if (ccCatalog[i].id === c.id) return { id: c.id, label: ccCatalog[i].label };
+        return { id: c.id, label: I18n.tr("Timer") };
+    })
+    function barShown(id) { return MenuBar.barItemShown(barMode(id), barActive[id]); }
+    readonly property var barPinned: MenuBar.pinnedControls(barItemModes, barActive)
+    function trayAllowed(item) { return !item || trayBlocked.indexOf(String(item.id || "")) < 0; }
+    function setTrayAllowed(id, on) {
+        var next = trayBlocked.filter(x => x !== id);
+        if (!on && id !== "") next.push(id);
+        trayBlocked = next;
+    }
+    readonly property int trayAllowedCount: {
+        var n = 0, v = SystemTray.items.values;
+        for (var i = 0; i < v.length; i++) if (trayAllowed(v[i])) n++;
+        return n;
+    }
+    readonly property string energyProfile: PowerProfiles.profile === PowerProfile.PowerSaver ? "power-saver"
+        : (PowerProfiles.profile === PowerProfile.Performance ? "performance" : "balanced")
+    readonly property string energyBadge: MenuBar.energyBadge(energyModeShow, energyProfile)
     property var spotlightActions: []        // user-defined custom Spotlight actions: [{ title, cmd, key }]
     property string focusActiveId: ""        // "" = off, or profile id from focusProfiles
     property var focusProfiles: FocusModes.defaultProfiles()
@@ -449,7 +510,7 @@ Scope {
         "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "ccUsage", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
         "notifDnd", "dnd", "nightOn", "keepAwake",
-        "barAutoHide", "globalMenuEnabled", "liveActivities", "barRightOrder", "focusActiveId", "focusProfiles", "spotlightActions",
+        "barAutoHide", "globalMenuEnabled", "liveActivities", "barRightOrder", "barItemModes", "clockStyle", "clockFlashSep", "clockAnnounce", "trayBlocked", "energyModeShow", "focusActiveId", "focusProfiles", "spotlightActions",
         "kbRepeatRate", "kbRepeatDelay", "mouseSens", "mouseNatural", "tpNatural", "tpTap", "tpDwt", "tpScroll"]
     // Optional bar widgets; tray and Spotlight use their existing showTray/showSearch settings.
     property var barWidgets: ["appleMenu", "appMenus", "workspaces", "volume", "keyboard", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"]
@@ -1176,6 +1237,18 @@ Scope {
                 speaker(3, false);
             } else if (k === "bolt") {
                 poly([10, 1.5, 4.5, 10, 8.4, 10, 7.6, 16.5, 13.5, 7.6, 9.6, 7.6], true);
+            } else if (k === "leaf") {                                  // energy mode: Low Power (power-saver)
+                ctx.beginPath(); ctx.moveTo(3.5, 14.5);
+                ctx.bezierCurveTo(2.5, 7, 7, 2.8, 15, 3);
+                ctx.bezierCurveTo(15.4, 11, 11, 15.2, 3.5, 14.5);
+                ctx.closePath(); ctx.fill();
+                ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 1.4;
+                line(2.2, 15.8, 6.5, 11.5);
+            } else if (k === "gauge") {                                 // energy mode: High Performance / Automatic
+                ctx.beginPath(); ctx.arc(9, 11, 6.5, PI * 0.82, PI * 2.18); ctx.stroke();
+                var ga = PI * (1.1 + 0.4 * level);
+                line(9, 11, 9 + Math.cos(ga) * 4.6, 11 + Math.sin(ga) * 4.6);
+                circ(9, 11, 1.2); ctx.fill();
             } else if (k === "appstore") {
                 ctx.lineWidth = 2.3;
                 line(10.0, 2.56, 5.5, 11.56);                       // left leg
@@ -2480,7 +2553,22 @@ Scope {
     }
 
     // ═════════════ STATE & DATA SOURCES ═════════════
-    SystemClock { id: clock; precision: root.showSeconds ? SystemClock.Seconds : SystemClock.Minutes }
+    // seconds only when the clock shows them or blinks its separators (digital style)
+    SystemClock { id: clock; precision: (root.showSeconds || (root.clockFlashSep && root.clockStyle !== "analog")) ? SystemClock.Seconds : SystemClock.Minutes }
+    // Clock Options → "Announce the time": once per due minute, through speech-dispatcher when it is installed
+    property string clockSaidAt: ""
+    Connections {
+        target: clock
+        enabled: root.clockAnnounce !== "off"
+        function onDateChanged() {
+            var d = clock.date, key = d.getHours() + ":" + d.getMinutes();
+            if (!MenuBar.clockAnnounceDue(root.clockAnnounce, d.getMinutes()) || key === root.clockSaidAt) return;
+            root.clockSaidAt = key;
+            var said = I18n.tr("It's %1").arg(Qt.formatTime(d, root.use24h ? "HH:mm" : "h:mm AP"));
+            Quickshell.execDetached(["sh", "-c", "command -v spd-say >/dev/null 2>&1 && exec spd-say -- \"$1\"", "sh", said]);
+        }
+    }
+    readonly property bool clockSepHidden: clockFlashSep && clockStyle !== "analog" && clock.date.getSeconds() % 2 === 1
 
     readonly property string clockText: {
         var d = clock.date;
@@ -5898,6 +5986,7 @@ Scope {
         barRightOrder = MenuBar.DEFAULT_RIGHT_ORDER.slice();
         barWidgets = ["appleMenu", "appMenus", "workspaces", "volume", "keyboard", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"];
         ccControls = ccDefault.slice(); ccPos = []; ccSizes = [];
+        barItemModes = []; clockStyle = "digital"; clockFlashSep = false; clockAnnounce = "off"; trayBlocked = []; energyModeShow = "active";
         uiScaleAuto = true; uiScaleManual = 1.0;
         btAudioAutoSwitch = true;
     }
@@ -5932,6 +6021,8 @@ Scope {
         }
         root.focusProfiles = FocusModes.normalizeProfiles(root.focusProfiles);
         root.barRightOrder = MenuBar.normalizeRightOrder(root.barRightOrder);
+        if (!Array.isArray(root.barItemModes)) root.barItemModes = [];
+        if (!Array.isArray(root.trayBlocked)) root.trayBlocked = [];
         if (root.notifDnd && root.focusActiveId === "") root.focusActiveId = "dnd";
         root.settingsReady = true;
         inputApplyT.restart();
@@ -5976,6 +6067,8 @@ Scope {
     // wallpaper the glass refracts (override → Noctalia settings.toml → awww/swww/hyprpaper)
     readonly property var wallpaperMap: hub ? hub.wallpaperMap : ({})
     Binding { target: root.hub; property: "barWantsWallpaper"; value: root.liquidActive }
+    // the menu bar Weather item keeps the desktop widget's weather data loading even without a weather widget on the desktop
+    Binding { target: root.hub ? root.hub.widgets : null; property: "wxWanted"; value: root.barWidgetEnabled("weather"); when: !!(root.hub && root.hub.widgets) }
     function wallpaperFor(screenName) {
         var p = wallpaperPath !== "" ? wallpaperPath
               : (wallpaperMap["wallpaper.monitors." + screenName] || wallpaperMap["wallpaper.last"]
@@ -7140,7 +7233,12 @@ Scope {
                 property int calMonth: 0
                 property string wifiPrompt: ""      // ssid whose password field is open in the Wi-Fi popover
                 property bool ccEdit: false         // Control Center is in "Edit Controls" mode
-                onCcEditChanged: root.ccEditing = ccEdit
+                property string ccQuery: ""         // Edit Controls → "Search Controls"
+                property bool ccPinHover: false     // a control is being dragged over the menu bar (dropping pins it there)
+                onCcEditChanged: {
+                    root.ccEditing = ccEdit;
+                    if (!ccEdit) ccQuery = "";
+                }
                 property string ccPage: ""          // "" = the control grid, "wifi" = the Wi-Fi list shown inside the Control Center
                 onCcPageChanged: wifiPrompt = ""
                 property bool trayExpanded: false   // the collapsed tray is open
@@ -7351,7 +7449,7 @@ Scope {
                 }
                 // bounding box of all glass that is on screen right now (popovers, notification popups) + a refraction margin
                 readonly property rect glassRect: {
-                    var items = [menuPop, ccL.item, cal, wifiPopL.item, btPopL.item, trayPop, overflowPop, notifPopL.item, toastArea, volPopL.item, batPopL.item, kbPop, hubPopL.item, sysPop], x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
+                    var items = [menuPop, ccL.item, cal, wifiPopL.item, btPopL.item, trayPop, overflowPop, notifPopL.item, toastArea, volPopL.item, batPopL.item, wxPopL.item, kbPop, hubPopL.item, sysPop], x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
                     for (var i = 0; i < items.length; i++) {
                         var it = items[i];
                         if (!it || (!it.visible && !(it === hubPopL.item && ui.pop === "hub") && !(it === ccL.item && ui.pop === "cc"))) continue;
@@ -7361,7 +7459,7 @@ Scope {
                     return any ? Qt.rect(x0 - 64, y0 - 64, x1 - x0 + 128, y1 - y0 + 128) : Qt.rect(0, 0, 0, 0);
                 }
                 readonly property bool isMenu: root.isMenuPopId(pop)
-                readonly property bool anyVisible: menuPop.visible || !!(ccL.item && ccL.item.visible) || cal.visible || !!(wifiPopL.item && wifiPopL.item.visible) || !!(btPopL.item && btPopL.item.visible) || trayPop.visible || overflowPop.visible || !!(notifPopL.item && notifPopL.item.visible) || toastArea.visible || !!(volPopL.item && volPopL.item.visible) || !!(batPopL.item && batPopL.item.visible) || kbPop.visible || !!(hubPopL.item && hubPopL.item.visible) || sysPop.visible
+                readonly property bool anyVisible: menuPop.visible || !!(ccL.item && ccL.item.visible) || cal.visible || !!(wifiPopL.item && wifiPopL.item.visible) || !!(btPopL.item && btPopL.item.visible) || trayPop.visible || overflowPop.visible || !!(notifPopL.item && notifPopL.item.visible) || toastArea.visible || !!(volPopL.item && volPopL.item.visible) || !!(batPopL.item && batPopL.item.visible) || !!(wxPopL.item && wxPopL.item.visible) || kbPop.visible || !!(hubPopL.item && hubPopL.item.visible) || sysPop.visible
                 onAnyVisibleChanged: root.popCount = Math.max(0, root.popCount + (anyVisible ? 1 : -1))
                 Component.onDestruction: { if (anyVisible) root.popCount = Math.max(0, root.popCount - 1); if (hubVisible) root.hubOpenCount = Math.max(0, root.hubOpenCount - 1); }
                 // only the audio hub needs the 3-s Discord/earbuds live poll; other popovers keep the 15-s background poll
@@ -7381,7 +7479,7 @@ Scope {
                     if (pop !== "cc") ccPage = "";
                     ccKbId = "";
                     // lazy popover trees (R3-K1): build on the first open on this screen, keep afterwards
-                    var lazyPop = { hub: hubPopL, vol: volPopL, bat: batPopL, notif: notifPopL, wifi: wifiPopL, bt: btPopL, cc: ccL }[pop];
+                    var lazyPop = { hub: hubPopL, vol: volPopL, bat: batPopL, weather: wxPopL, notif: notifPopL, wifi: wifiPopL, bt: btPopL, cc: ccL }[pop];
                     if (lazyPop) lazyPop.active = true;
                     // Notification Center is a per-screen popover, but notifOpen is global: only the owning
                     // screen may open or close it, so a closing popover on screen B cannot clear screen A's state.
@@ -8241,6 +8339,7 @@ Scope {
                         scale: root.barWidgetScale
 
                         property string dragId: ""
+                        property string dragSub: ""        // the pinned control under the pointer when dragId is "ccPinned"
                         property bool dragHideArmed: false
                         property real dragDx: 0
                         property real dragDy: 0
@@ -8249,6 +8348,8 @@ Scope {
                             tray: traySlot.visible ? traySlot.width : 0,
                             liveActivity: liveActBtn.visible ? liveActBtn.width : 0,
                             focus: focusPillBtn.visible ? focusPillBtn.width : 0,
+                            ccPinned: ccPinSlot.visible ? ccPinSlot.width : 0,
+                            weather: wxBtn.visible ? wxBtn.width : 0,
                             bluetooth: btBtn.visible ? btBtn.width : 0,
                             volume: volBtn.visible ? volBtn.width : 0,
                             keyboard: kbBtn.visible ? kbBtn.width : 0,
@@ -8293,11 +8394,27 @@ Scope {
                             }
                             return "";
                         }
+                        // a pinned control: switches toggle right away, the rest open their Control Center page
+                        function pinClick(id) {
+                            switch (id) {
+                            case "airplane": root.toggleAirplane(); return;
+                            case "nightshift": root.nightOn = !root.nightOn; return;
+                            case "keepawake": root.keepAwake = !root.keepAwake; return;
+                            case "gaming": root.gamingMode = !root.gaming; return;
+                            case "record": root.toggleRecording(); return;
+                            case "airdrop": root.toggleAirDrop(); return;
+                            case "timer": if (root.hub && root.hub.clock) root.hub.clock.open("timers"); return;
+                            case "mirroring": if (root.mirroringActive) { root.stopMirroring(); return; } ui.ccPage = "mirroring"; break;
+                            default: ui.ccPage = "";
+                            }
+                            if (ui.pop !== "cc") ui.openPop("cc", 0);
+                        }
                         function hideSlot(sid) {
                             var spec = MenuBar.hideableBarItem(sid);
                             if (!spec) return;
                             if (spec.kind === "barWidget") root.setBarWidget(spec.id, false);
                             else if (spec.kind === "prop") root[spec.prop] = false;
+                            else if (spec.kind === "pinned" && dragSub !== "") root.setBarMode(dragSub, "never");
                         }
 
                         // Alt/Meta + drag overlay: transparent to normal clicks, activates only when modifier is held
@@ -8309,12 +8426,15 @@ Scope {
                             property real startY: 0
                             cursorShape: rightRow.dragId !== "" ? Qt.ClosedHandCursor : Qt.ArrowCursor
                             onPressed: mouse => {
-                                if ((mouse.modifiers & (Qt.AltModifier | Qt.MetaModifier)) === 0) {
+                                var sid = rightRow.slotHit(mouse.x);
+                                // a pinned control can also be dragged out without a modifier while Edit Controls is open (like macOS)
+                                var editPin = ui.ccEdit && sid === "ccPinned";
+                                if ((mouse.modifiers & (Qt.AltModifier | Qt.MetaModifier)) === 0 && !editPin) {
                                     mouse.accepted = false;
                                     return;
                                 }
-                                var sid = rightRow.slotHit(mouse.x);
                                 if (!sid) { mouse.accepted = false; return; }
+                                rightRow.dragSub = sid === "ccPinned" ? ccPinSlot.idAt(mouse.x - (rightRow.slotX.ccPinned || 0)) : "";
                                 rightRow.dragId = sid;
                                 rightRow.dragHideArmed = false;
                                 rightRow.dragDx = 0;
@@ -8367,6 +8487,16 @@ Scope {
                             }
                         }
 
+                        // Edit Controls: a control dragged over the bar shows where it will land (the pinned slot)
+                        Rectangle {
+                            visible: ui.ccPinHover
+                            z: 60
+                            x: (rightRow.slotX.ccPinned || 0) - width - 2; y: 3
+                            width: 28; height: 22; radius: 6
+                            color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.28)
+                            border.width: 1.5; border.color: root.accent
+                            Text { anchors.centerIn: parent; text: "+"; color: bpal.fg; font.pixelSize: 15; font.weight: Font.DemiBold }
+                        }
                         // Accessibility "Show borders": a contour around every status item in the bar (tray icons draw their own)
                         Repeater {
                             model: root.showBorders ? root.rightBarOrder : []
@@ -8407,7 +8537,7 @@ Scope {
                             parent: rightRow.over.tray ? overflowShelf : rightRow
                             y: rightRow.dragId === "tray" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "tray" && rightRow.dragHideArmed ? 0.45 : 1
-                            visible: root.showTray && SystemTray.items.values.length > 0
+                            visible: root.showTray && root.trayAllowedCount > 0
                             height: 28
                             spacing: 0
 
@@ -8416,7 +8546,10 @@ Scope {
                                 delegate: Item {
                                     id: tray
                                     required property var modelData
-                                    readonly property bool shown: ui.trayExpanded || !root.trayCollapse
+                                    // Settings › Menu Bar › "Allow in the Menu Bar" can keep an app out of the tray
+                                    readonly property bool allowed: root.trayAllowed(modelData)
+                                    readonly property bool shown: allowed && (ui.trayExpanded || !root.trayCollapse)
+                                    visible: allowed
                                     width: shown ? 26 : 0; height: 28
                                     opacity: shown ? 1 : 0
                                     clip: true
@@ -8461,7 +8594,7 @@ Scope {
 
                             // arrow that opens and closes the collapsed tray
                             Item {
-                                visible: root.showTray && root.trayCollapse && SystemTray.items.values.length > 0
+                                visible: root.showTray && root.trayCollapse && root.trayAllowedCount > 0
                                 width: visible ? 24 : 0
                                 height: 28
                                 Glyph {
@@ -8572,7 +8705,8 @@ Scope {
                         Item {
                             id: focusPillBtn
                             readonly property var prof: root.activeFocusProfile
-                            visible: prof !== null
+                            // Settings › Menu Bar › Focus: Show When Active (default) | Always (a plain moon while Focus is off) | Never
+                            visible: root.barShown("focus")
                             width: visible ? (focusPillRect.width + 6) : 0
                             height: 28
                             x: (rightRow.slotX.focus || 0) + (rightRow.dragId === "focus" ? rightRow.dragDx : 0)
@@ -8584,8 +8718,8 @@ Scope {
                                 height: 20; radius: 10
                                 width: focusPillRow.implicitWidth + 14
                                 readonly property color tintC: focusPillBtn.prof ? Qt.color(focusPillBtn.prof.color) : "#AF52DE"
-                                color: Qt.rgba(tintC.r, tintC.g, tintC.b, 0.24)
-                                border.width: 1
+                                color: focusPillBtn.prof ? Qt.rgba(tintC.r, tintC.g, tintC.b, 0.24) : "transparent"
+                                border.width: focusPillBtn.prof ? 1 : 0
                                 border.color: Qt.rgba(tintC.r, tintC.g, tintC.b, 0.55)
                                 Row {
                                     id: focusPillRow
@@ -8598,6 +8732,7 @@ Scope {
                                         color: bpal.fg
                                     }
                                     Text {
+                                        visible: focusPillBtn.prof !== null
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: focusPillBtn.prof ? I18n.tr(focusPillBtn.prof.name) : ""
                                         color: bpal.fg
@@ -8618,6 +8753,80 @@ Scope {
                             }
                         }
 
+                        // Control Center controls pinned to the menu bar (Settings › Menu Bar, or a tile dragged onto the bar in Edit Controls);
+                        // Alt/Meta-drag one down off the bar, or drag it while Edit Controls is open, to take it out again
+                        Row {
+                            id: ccPinSlot
+                            x: (rightRow.slotX.ccPinned || 0) + (rightRow.dragId === "ccPinned" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.ccPinned ? overflowShelf : rightRow
+                            y: rightRow.dragId === "ccPinned" ? rightRow.dragDy : 0
+                            visible: root.barPinned.length > 0
+                            height: 28
+                            function idAt(px) { var i = Math.floor(px / 28); return i >= 0 && i < root.barPinned.length ? root.barPinned[i] : ""; }
+                            Repeater {
+                                model: root.barPinned
+                                delegate: Item {
+                                    id: pinItem
+                                    required property string modelData
+                                    readonly property bool on: !!root.barActive[modelData]
+                                    width: 28; height: 28
+                                    opacity: rightRow.dragId === "ccPinned" && rightRow.dragSub === modelData && rightRow.dragHideArmed ? 0.45 : 1
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: parent.width - 2; height: parent.height - 6; radius: 6
+                                        color: pinMa.containsMouse ? bpal.hover : "transparent"
+                                    }
+                                    Glyph {
+                                        visible: pinItem.modelData !== "timer"
+                                        anchors.centerIn: parent; width: 16; height: 16
+                                        kind: pinItem.modelData === "record" && root.recording ? "stoprec" : root.ccPinGlyph(pinItem.modelData)
+                                        color: pinItem.modelData === "record" && pinItem.on ? "#FF453A" : (pinItem.on ? bpal.fg : bpal.fg2)
+                                    }
+                                    ClockGlyph {
+                                        visible: pinItem.modelData === "timer"
+                                        anchors.centerIn: parent; width: 15; height: 15
+                                        kind: "timer"; color: pinItem.on ? bpal.fg : bpal.fg2
+                                    }
+                                    MouseArea {
+                                        id: pinMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        onClicked: rightRow.pinClick(pinItem.modelData)
+                                    }
+                                }
+                            }
+                        }
+                        // Weather (opt-in): symbol + temperature from the desktop widget's data; a click opens the forecast popover
+                        Item {
+                            id: wxBtn
+                            readonly property var wx: root.hub && root.hub.widgets ? root.hub.widgets : null
+                            readonly property bool on: root.barWidgetEnabled("weather") && wx !== null && wx.wxReady
+                            x: (rightRow.slotX.weather || 0) + (rightRow.dragId === "weather" ? rightRow.dragDx : 0)
+                            parent: rightRow.over.weather ? overflowShelf : rightRow
+                            y: rightRow.dragId === "weather" ? rightRow.dragDy : 0
+                            opacity: rightRow.dragId === "weather" && rightRow.dragHideArmed ? 0.45 : 1
+                            visible: on
+                            width: on ? wxRow.implicitWidth + 14 : 0; height: 28
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: parent.width - 2; height: parent.height - 6; radius: 6
+                                color: ui.pop === "weather" ? bpal.hover : "transparent"
+                            }
+                            Row {
+                                id: wxRow
+                                anchors.centerIn: parent
+                                spacing: 4
+                                WeatherIcon { anchors.verticalCenter: parent.verticalCenter; size: 17; kind: wxBtn.wx && wxBtn.wx.wxInfo ? wxBtn.wx.wxInfo.k : "sun" }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: wxBtn.wx ? Math.round(wxBtn.wx.wxTemp) + "\u00b0" : ""
+                                    color: bpal.fg
+                                    font.family: root.fontForWeight(Font.DemiBold, bpal.fam); font.pixelSize: 13; font.weight: Font.DemiBold
+                                    font.features: { "tnum": 1 }
+                                }
+                            }
+                            MouseArea { anchors.fill: parent; onClicked: ui.openPop("weather", wxBtn.mapToItem(ui, 0, 0).x + wxBtn.width / 2) }
+                        }
                         // Bluetooth has its own optional widget; it remains visible when the radio is off.
                         Item {
                             id: btBtn
@@ -8625,8 +8834,8 @@ Scope {
                             parent: rightRow.over.bluetooth ? overflowShelf : rightRow
                             y: rightRow.dragId === "bluetooth" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "bluetooth" && rightRow.dragHideArmed ? 0.45 : 1
-                            visible: root.barWidgetEnabled("bluetooth")
-                            width: root.barWidgetEnabled("bluetooth") ? 26 : 0; height: 28
+                            visible: root.barShown("bluetooth")       // bar widget on/off + Always / Show When Active
+                            width: root.barShown("bluetooth") ? 26 : 0; height: 28
                             Rectangle {
                                 anchors.centerIn: parent
                                 width: parent.width - 2; height: parent.height - 6; radius: 6
@@ -8642,8 +8851,8 @@ Scope {
                             parent: rightRow.over.volume ? overflowShelf : rightRow
                             y: rightRow.dragId === "volume" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "volume" && rightRow.dragHideArmed ? 0.45 : 1
-                            visible: root.barWidgetEnabled("volume")
-                            width: root.barWidgetEnabled("volume") ? 28 : 0; height: 28
+                            visible: root.barShown("sound")       // bar widget on/off + Always / Show When Active
+                            width: root.barShown("sound") ? 28 : 0; height: 28
                             Rectangle {
                                 anchors.centerIn: parent
                                 width: parent.width - 2; height: parent.height - 6; radius: 6
@@ -8850,8 +9059,9 @@ Scope {
                             x: (rightRow.slotX.battery || 0) + (rightRow.dragId === "battery" ? rightRow.dragDx : 0)
                             parent: rightRow.over.battery ? overflowShelf : rightRow
                             y: rightRow.dragId === "battery" ? rightRow.dragDy : 0
-                            visible: root.hasBattery
-                            width: root.hasBattery ? batRow.width + 14 : 0; height: 28
+                            // Battery Options → "Show Energy Mode": the badge also shows on machines without a battery
+                            visible: root.hasBattery || root.energyBadge !== ""
+                            width: (root.hasBattery || root.energyBadge !== "") ? batRow.width + 14 : 0; height: 28
                             Rectangle {
                                 anchors.centerIn: parent
                                 width: parent.width - 2; height: parent.height - 6; radius: 7
@@ -8861,9 +9071,17 @@ Scope {
                                 id: batRow
                                 anchors.centerIn: parent
                                 spacing: 5
+                                Glyph {
+                                    visible: root.energyBadge !== ""
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 15; height: 15
+                                    kind: root.energyBadge
+                                    level: root.energyProfile === "performance" ? 2 : 1
+                                    color: root.energyProfile === "power-saver" ? "#FFD60A" : (root.energyProfile === "performance" ? "#FF9F0A" : bpal.fg)
+                                }
                                 Text {
                                     id: batPctText
-                                    visible: root.showBatteryPercent
+                                    visible: root.showBatteryPercent && root.hasBattery
                                     anchors.verticalCenter: parent.verticalCenter
                                     // room for "100%" so the icons beside it do not shift as the charge changes
                                     width: Math.ceil(Math.max(implicitWidth, batPctFull.advanceWidth))
@@ -8874,6 +9092,7 @@ Scope {
                                     TextMetrics { id: batPctFull; font: batPctText.font; text: "100%" }
                                 }
                                 Item {
+                                    visible: root.hasBattery
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: 25; height: 12
                                     Rectangle {
@@ -8932,8 +9151,8 @@ Scope {
                             parent: rightRow.over.wifi ? overflowShelf : rightRow
                             y: rightRow.dragId === "wifi" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "wifi" && rightRow.dragHideArmed ? 0.45 : 1
-                            visible: root.barWidgetEnabled("wifi")
-                            width: root.barWidgetEnabled("wifi") ? 28 : 0; height: 28
+                            visible: root.barShown("wifi")       // bar widget on/off + Always / Show When Active
+                            width: root.barShown("wifi") ? 28 : 0; height: 28
                             Rectangle {
                                 anchors.centerIn: parent
                                 width: parent.width - 2; height: parent.height - 6; radius: 6
@@ -8998,9 +9217,13 @@ Scope {
                             y: rightRow.dragId === "clock" ? rightRow.dragDy : 0
                             opacity: rightRow.dragId === "clock" && rightRow.dragHideArmed ? 0.45 : 1
                             visible: root.barWidgetEnabled("clock")
+                            // Clock Options → Style Analog: a small dial instead of the digits, the date (if shown) stays as text beside it
+                            readonly property bool analog: root.clockStyle === "analog"
+                            readonly property string dateOnly: root.showDate ? I18n.locale().toString(clock.date, "ddd d MMM") : ""
                             // Proportional digits made the clock (and every status icon left of it) shift each minute / second: the width is
                             // reserved for the same text with every digit swapped for the font's widest one, the text sits right-aligned in it.
-                            readonly property real textW: Math.ceil(Math.max(clockText.implicitWidth, clockWidest.advanceWidth))
+                            readonly property real textW: analog ? (dateOnly !== "" ? Math.ceil(clockText.implicitWidth) + 6 : 0) + 17
+                                                                 : Math.ceil(Math.max(clockText.implicitWidth, clockWidest.advanceWidth))
                             width: root.barWidgetEnabled("clock") ? textW + 16 : 0
                             height: 28
                             FontMetrics { id: clockFm; font: clockText.font }
@@ -9020,9 +9243,12 @@ Scope {
                             }
                             Text {
                                 id: clockText
-                                anchors.right: parent.right; anchors.rightMargin: 8
+                                anchors.right: parent.right; anchors.rightMargin: clockBtn.analog ? 8 + 17 + 6 : 8
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: root.clockText
+                                // "Flash the time separators": the colons turn transparent every other second (rich text keeps their width)
+                                textFormat: root.clockFlashSep && !clockBtn.analog ? Text.StyledText : Text.PlainText
+                                text: clockBtn.analog ? clockBtn.dateOnly
+                                      : (root.clockFlashSep ? MenuBar.clockFlashMarkup(root.clockText, root.clockSepHidden) : root.clockText)
                                 color: bpal.fg
                                 font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily)
                                 font.pixelSize: 14
@@ -9033,6 +9259,35 @@ Scope {
                                 renderType: Text.QtRendering
                                 verticalAlignment: Text.AlignVCenter
                                 anchors.verticalCenterOffset: 0.5
+                            }
+                            Canvas {
+                                id: clockDial
+                                visible: clockBtn.analog
+                                anchors.right: parent.right; anchors.rightMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 17; height: 17
+                                readonly property var dialTime: clock.date
+                                readonly property color ink: bpal.fg
+                                onDialTimeChanged: if (visible) requestPaint()
+                                onInkChanged: requestPaint()
+                                onVisibleChanged: if (visible) requestPaint()
+                                onPaint: {
+                                    var c = getContext("2d"), r = width / 2, d = dialTime;
+                                    c.reset();
+                                    c.translate(r, r);
+                                    c.strokeStyle = ink; c.fillStyle = ink; c.lineCap = "round";
+                                    c.lineWidth = 1.3;
+                                    c.beginPath(); c.arc(0, 0, r - 0.8, 0, Math.PI * 2); c.stroke();
+                                    function hand(turn, len, w) {
+                                        var a = turn * Math.PI * 2 - Math.PI / 2;
+                                        c.lineWidth = w;
+                                        c.beginPath(); c.moveTo(0, 0); c.lineTo(Math.cos(a) * len, Math.sin(a) * len); c.stroke();
+                                    }
+                                    hand(((d.getHours() % 12) + d.getMinutes() / 60) / 12, r * 0.48, 1.7);
+                                    hand((d.getMinutes() + d.getSeconds() / 60) / 60, r * 0.72, 1.3);
+                                    if (root.showSeconds) { c.strokeStyle = root.accent; hand(d.getSeconds() / 60, r * 0.78, 0.8); }
+                                    c.beginPath(); c.arc(0, 0, 1.3, 0, Math.PI * 2); c.fill();
+                                }
                             }
                             MouseArea {
                                 anchors.fill: parent
@@ -11063,6 +11318,150 @@ Scope {
                     }
                 }
 
+                // ═════════ weather popover (click the Weather item; same data as the desktop widget, no fetch of its own) ═════════
+                Loader {
+                    id: wxPopL
+                    z: 10
+                    // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1)
+                    active: false
+                    sourceComponent: Item {
+                        id: wxPop
+                        z: 10
+                        readonly property var wx: root.hub && root.hub.widgets ? root.hub.widgets : null
+                        property real mx: 0
+                        readonly property bool latchOn: ui.pop === "weather" && wxPopL.status === Loader.Ready
+                        onLatchOnChanged: if (latchOn) mx = ui.menuX
+                        readonly property real ps: root.barPopupScale
+                        readonly property real fullW: 300
+                        readonly property real fullH: wxCol.height + 28
+                        readonly property real srcW: 50
+                        readonly property real srcH: 22
+                        readonly property real srcX: wxPop.mx - 25
+                        readonly property real srcY: Math.max(0, (root.barH - srcH) / 2)
+                        readonly property real dstX: Math.max(6, Math.min(ui.width - fullW * ps - 8, wxPop.mx - fullW * ps / 2))
+                        readonly property real dstY: root.barH + 6
+
+                        readonly property bool opening: latchOn
+                        Spring { id: wxPopOpenS; target: wxPop.opening ? 1 : 0; response: wxPop.opening ? 0.28 : 0.2; animated: !root.reduceMotion }
+                        readonly property real openT: wxPopOpenS.value
+                        readonly property real t: Math.max(0, Math.min(1, openT))
+                        readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
+
+                        width: (srcW + (fullW * ps - srcW) * openT) / ps
+                        height: (srcH + (fullH * ps - srcH) * openT) / ps
+                        x: srcX + (dstX - srcX) * openT
+                        y: srcY + (dstY - srcY) * openT
+                        opacity: Math.min(1, t * 4)
+                        visible: openT > 0.002
+                        scale: ps
+                        transformOrigin: Item.TopLeft
+
+                        readonly property real blurAmt: Math.pow(1 - t, 1.3)
+                        readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
+                        layer.enabled: morphing
+                        layer.smooth: true
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blurMax: 48
+                            blur: wxPop.blurAmt * 0.9
+                            autoPaddingEnabled: true
+                        }
+
+                        PopGlassCtx { id: wxPopGlass; pop: wxPop; frame: ui; source: ui.glassSrc; fullW: wxPop.fullW; fullH: wxPop.fullH }
+                        GGlass { anchors.fill: parent; gx: wxPopGlass.ctx; cornerR: Math.min(24, 8 + 16 * wxPop.t); thickness: 22; shadowAmt: 0; flatInner: 1 }
+                        MenuBorder { z: 2; anchors.fill: parent; cornerR: Math.min(24, 8 + 16 * wxPop.t); dark: wxPopGlass.ctx.dark; tint: wxPopGlass.ctx.borderTint; amount: 1 }
+                        MouseArea { anchors.fill: parent }      // clicks inside don't close the popover
+
+                        Item {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            clip: true
+                        Item {
+                            x: -1; y: -1 + 10 * (1 - wxPop.contentT)
+                            width: wxPop.fullW; height: wxPop.fullH
+                            opacity: wxPop.contentT
+                        Column {
+                            id: wxCol
+                            x: 14; y: 14
+                            width: wxPop.fullW - 28
+
+                            Text {
+                                x: 2; width: parent.width - 4; elide: Text.ElideRight
+                                text: wxPop.wx ? wxPop.wx.wxCity : ""
+                                color: pal.fg; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold
+                            }
+                            Item {
+                                width: parent.width; height: 52
+                                Text {
+                                    id: wxNow
+                                    x: 2; anchors.verticalCenter: parent.verticalCenter
+                                    text: wxPop.wx ? Math.round(wxPop.wx.wxTemp) + "\u00b0" : ""
+                                    color: pal.fg; font.family: root.fontForWeight(Font.Light, pal.fam); font.pixelSize: 38; font.weight: Font.Light
+                                    font.features: { "tnum": 1 }
+                                }
+                                Column {
+                                    anchors.right: parent.right; anchors.rightMargin: 2; anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 2
+                                    WeatherIcon { anchors.right: parent.right; size: 20; kind: wxPop.wx && wxPop.wx.wxInfo ? wxPop.wx.wxInfo.k : "sun" }
+                                    Text {
+                                        anchors.right: parent.right
+                                        text: wxPop.wx && wxPop.wx.wxInfo ? I18n.tr(wxPop.wx.wxInfo.t) : ""
+                                        color: pal.fg; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
+                                    }
+                                    Text {
+                                        anchors.right: parent.right
+                                        text: wxPop.wx ? "H:" + Math.round(wxPop.wx.wxHi) + "\u00b0  L:" + Math.round(wxPop.wx.wxLo) + "\u00b0" : ""
+                                        color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12; font.features: { "tnum": 1 }
+                                    }
+                                }
+                            }
+                            Item { width: 1; height: 8 }
+                            Rectangle { width: parent.width; height: 1; color: pal.sep }
+                            Item { width: 1; height: 8 }
+                            Row {
+                                id: wxHours
+                                width: parent.width
+                                readonly property var hours: wxPop.wx && Array.isArray(wxPop.wx.wxHourly) ? wxPop.wx.wxHourly.slice(0, 6) : []
+                                Repeater {
+                                    model: wxHours.hours
+                                    delegate: Column {
+                                        required property var modelData
+                                        width: wxHours.width / Math.max(1, wxHours.hours.length)
+                                        spacing: 4
+                                        Text {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            text: modelData.h === "Now" ? I18n.tr("Now") : String(modelData.h)
+                                            color: pal.fg2; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 11; font.weight: Font.DemiBold
+                                        }
+                                        WeatherIcon { anchors.horizontalCenter: parent.horizontalCenter; size: 18; kind: String(modelData.k || "sun") }
+                                        Text {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            text: Math.round(Number(modelData.t)) + "\u00b0"
+                                            color: pal.fg; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 12; font.weight: Font.DemiBold
+                                            font.features: { "tnum": 1 }
+                                        }
+                                    }
+                                }
+                            }
+                            Item { width: 1; height: 8 }
+                            Rectangle { width: parent.width; height: 1; color: pal.sep }
+                            Item { width: 1; height: 5 }
+                            Item {
+                                width: parent.width; height: 30
+                                Rectangle { anchors.fill: parent; anchors.leftMargin: -6; anchors.rightMargin: -6; radius: 8; color: pal.hover; visible: wxSetMa.containsMouse }
+                                Text {
+                                    x: 2; anchors.verticalCenter: parent.verticalCenter
+                                    text: I18n.tr("Menu Bar Settings…"); color: pal.fg
+                                    font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13
+                                }
+                                MouseArea { id: wxSetMa; anchors.fill: parent; hoverEnabled: true; onClicked: { ui.pop = ""; root.openSettings("menubar"); } }
+                            }
+                        }
+                        }
+                        }
+                    }
+                }
+
                 Loader {
                     id: volPopL
                     z: 10
@@ -11498,7 +11897,7 @@ Scope {
                     // a menu / popover open where the notifications are: they slide down below it, and back up after
                     readonly property real popBottom: {
                         if (ui.pop === "" || ui.pop === "spot") return 0;
-                        var items = [menuPop, ccL.item, cal, wifiPopL.item, trayPop, volPopL.item, batPopL.item, kbPop], b = 0;
+                        var items = [menuPop, ccL.item, cal, wifiPopL.item, trayPop, volPopL.item, batPopL.item, wxPopL.item, kbPop], b = 0;
                         for (var i = 0; i < items.length; i++) {
                             var it = items[i];
                             if (!it || !it.visible) continue;
@@ -14853,18 +15252,22 @@ Scope {
                                                 var q = mapToItem(ccGrid, mouse.x, mouse.y);
                                                 ct.dx = q.x - startP.x;
                                                 ct.dy = q.y - startP.y;
+                                                // over the menu bar: dropping pins the control there (it stays in the Control Center too)
+                                                ui.ccPinHover = MenuBar.barControl(ct.modelData.id) !== null && mapToItem(ui, mouse.x, mouse.y).y < root.barH;
                                                 // preview of the cell it would land in (the nearest free spot)
-                                                ccGrid.ghost = root.ccSnap(ct.modelData.id, ct.slot.col * (ccGrid.cw + root.ccGap) + ct.dx, ct.slot.y + ct.dy, ccGrid.cw);
+                                                ccGrid.ghost = ui.ccPinHover ? null : root.ccSnap(ct.modelData.id, ct.slot.col * (ccGrid.cw + root.ccGap) + ct.dx, ct.slot.y + ct.dy, ccGrid.cw);
                                             }
                                             onReleased: mouse => {
-                                                var snap = ccGrid.ghost;
+                                                var snap = ccGrid.ghost, pin = ui.ccPinHover;
                                                 ccGrid.ghost = null;
                                                 ccGrid.dragCells = [];
                                                 ct.dragging = false;
                                                 ct.dx = 0; ct.dy = 0;
-                                                root.ccMove(ct.modelData.id, snap);       // nothing else moves: the other controls keep their cells
+                                                ui.ccPinHover = false;
+                                                if (pin) root.setBarMode(ct.modelData.id, "always");
+                                                else root.ccMove(ct.modelData.id, snap);       // nothing else moves: the other controls keep their cells
                                             }
-                                            onCanceled: { ccGrid.ghost = null; ccGrid.dragCells = []; ct.dragging = false; ct.dx = 0; ct.dy = 0; }
+                                            onCanceled: { ccGrid.ghost = null; ccGrid.dragCells = []; ct.dragging = false; ct.dx = 0; ct.dy = 0; ui.ccPinHover = false; }
                                         }
 
                                         // remove badge
@@ -14885,10 +15288,57 @@ Scope {
                                 }
                             }
 
+                            // ── edit mode: "Search Controls" filters the Suggested row and the Add Controls list below ──
+                            Rectangle {
+                                id: ccSearch
+                                visible: ui.ccEdit
+                                width: parent.width; height: 32; radius: 16
+                                color: ccPal.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06)
+                                border.width: ccQueryIn.activeFocus ? 1.5 : 0
+                                border.color: root.accent
+                                Glyph { id: ccSearchIco; x: 11; anchors.verticalCenter: parent.verticalCenter; width: 14; height: 14; kind: "search"; color: ccPal.fg2 }
+                                TextInput {
+                                    id: ccQueryIn
+                                    anchors.left: ccSearchIco.right; anchors.leftMargin: 8
+                                    anchors.right: ccQueryClear.left; anchors.rightMargin: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: ui.ccQuery
+                                    onTextEdited: ui.ccQuery = text
+                                    color: ccPal.fg; selectionColor: root.accent; selectByMouse: true; clip: true
+                                    font.family: Fonts.forWeight(Font.Normal, root.boldFontFamily); font.pixelSize: 13
+                                    Keys.onEscapePressed: ev => { if (text !== "") { ui.ccQuery = ""; ev.accepted = true; } else ev.accepted = false; }
+                                    Text {
+                                        visible: ccQueryIn.text === ""
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: I18n.tr("Search Controls")
+                                        color: ccPal.fg2; font: ccQueryIn.font
+                                    }
+                                }
+                                Item {
+                                    id: ccQueryClear
+                                    anchors.right: parent.right; anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: ui.ccQuery !== "" ? 20 : 0; height: 20
+                                    Rectangle { anchors.fill: parent; radius: 10; visible: ui.ccQuery !== ""; color: ccPal.fg2; opacity: 0.5 }
+                                    Text { anchors.centerIn: parent; visible: ui.ccQuery !== ""; text: "\u00d7"; color: ccPal.dark ? "#000" : "#fff"; font.pixelSize: 13; font.weight: Font.Bold }
+                                    MouseArea { anchors.fill: parent; enabled: ui.ccQuery !== ""; onClicked: ui.ccQuery = "" }
+                                }
+                            }
+                            Text {
+                                visible: ui.ccEdit && ui.ccQuery !== "" && ccSuggestCol.shown.length === 0 && ccAddRep.count === 0
+                                width: parent.width; horizontalAlignment: Text.AlignHCenter
+                                text: I18n.tr("No Results")
+                                color: ccPal.fg2; font.family: Fonts.forWeight(Font.DemiBold, root.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
+                            }
+
                             // ── edit mode: "Suggested", the most used controls that are not on the grid yet (one click adds one) ──
                             Column {
                                 id: ccSuggestCol
-                                visible: ui.ccEdit && root.ccSuggested.length > 0
+                                readonly property var shown: root.ccSuggested.filter(function (id) {
+                                    var d = root.ccDef(id);
+                                    return MenuBar.ccMatches(d ? d.label : id, id, ui.ccQuery);
+                                })
+                                visible: ui.ccEdit && shown.length > 0
                                 width: parent.width
                                 spacing: 8
                                 Text {
@@ -14902,7 +15352,7 @@ Scope {
                                     spacing: 8
                                     readonly property real cellW: (parent.width - 3 * spacing) / 4
                                     Repeater {
-                                        model: root.ccSuggested
+                                        model: ccSuggestCol.shown
                                         delegate: CCTile {
                                             id: sug
                                             required property string modelData
@@ -14957,7 +15407,7 @@ Scope {
                                     spacing: 8
                                     Repeater {
                                         id: ccAddRep
-                                        model: root.ccCatalog.filter(function (d) { return root.ccControls.indexOf(d.id) < 0 && root.ccSuggested.indexOf(d.id) < 0; })
+                                        model: root.ccCatalog.filter(function (d) { return root.ccControls.indexOf(d.id) < 0 && root.ccSuggested.indexOf(d.id) < 0 && MenuBar.ccMatches(d.label, d.id, ui.ccQuery); })
                                         delegate: CCTile {
                                             id: chip
                                             required property var modelData

@@ -23,8 +23,7 @@ const FM = loadPragmaLib("MacShell/FocusModes.js", [
 
 // ── MenuBar.js: right-side order & hide ──
 const norm = MB.normalizeRightOrder(["clock", "unknown", "wifi", "clock"]);
-assert.equal(norm[0], "clock");
-assert.equal(norm[1], "wifi");
+assert.ok(norm.indexOf("clock") < norm.indexOf("wifi"), "saved relative order is kept");
 assert.equal(norm.length, MB.DEFAULT_RIGHT_ORDER.length);
 assert.ok(!norm.includes("unknown"));
 

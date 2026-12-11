@@ -1409,7 +1409,7 @@
     "property": "source",
     "expr_sha256": "e4bbeb90bdd37ba5f7443e7dd4020fb6dca0b115514c350ef66ad8ac94b572d5",
     "rhs_deps_sha256": "none",
-    "expected_count": 5,
+    "expected_count": 6,
     "expr_preview": "ui.glassSrc;",
     "reason": "UI/data PopGlassCtx.source binding in MacBar.qml (bind:source)"
   },
@@ -1431,7 +1431,7 @@
     "file": "MacShell/MacBar.qml",
     "object_type": "Item",
     "enclosing_scope": "fn:hideSlot(sid)",
-    "scope_sha256": "fc800773b68f6134110d2c62f223c4985e4ec410fcc5655f27c0084e68933cb1",
+    "scope_sha256": "4d5c7a34c08cc9d938a7593efe5b44df72370f6f18c7ab55785db9674eb9d980",
     "target_type": "Scope",
     "kind": "COMP_ASSIGN",
     "property": "root[spec.prop]",

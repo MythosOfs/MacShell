@@ -1,12 +1,14 @@
 .pragma library
 
 var DEFAULT_RIGHT_ORDER = [
-    "tray", "liveActivity", "focus", "bluetooth", "volume", "keyboard",
+    "tray", "liveActivity", "focus", "ccPinned", "weather", "bluetooth", "volume", "keyboard",
     "cpuRam", "battery", "notifications", "wifi", "search", "controlCenter", "clock"
 ];
 
+// keeps the saved order; an id missing from it (one added in an update) goes in front of the next item that follows it by default,
+// so a new item lands where it belongs instead of after the clock
 function normalizeRightOrder(raw) {
-    var out = [], seen = {}, i, id;
+    var out = [], seen = {}, i, j, id;
     if (Array.isArray(raw)) {
         for (i = 0; i < raw.length; i++) {
             id = String(raw[i] || "");
@@ -16,11 +18,108 @@ function normalizeRightOrder(raw) {
             }
         }
     }
-    for (i = 0; i < DEFAULT_RIGHT_ORDER.length; i++) {
+    for (i = DEFAULT_RIGHT_ORDER.length - 1; i >= 0; i--) {
         id = DEFAULT_RIGHT_ORDER[i];
-        if (!seen[id]) out.push(id);
+        if (seen[id]) continue;
+        var at = out.length;
+        for (j = i + 1; j < DEFAULT_RIGHT_ORDER.length; j++) {
+            var k = out.indexOf(DEFAULT_RIGHT_ORDER[j]);
+            if (k >= 0) { at = k; break; }
+        }
+        out.splice(at, 0, id);
+        seen[id] = true;
     }
     return out;
+}
+
+// Settings › Menu Bar rows (#1): each picks "always" | "active" (Show When Active) | "never". Rows with `bar` already have a status item;
+// for them the bar widget stays the on/off state (Never = widget off) and only always/active is stored. The others are Control Center
+// controls pinned into the "ccPinned" slot of the bar.
+var BAR_CONTROLS = [
+    { id: "focus", def: "active" },
+    { id: "mirroring", def: "never" },
+    { id: "display", def: "never" },
+    { id: "sound", def: "always", bar: "volume" },
+    { id: "nowplaying", def: "never" },
+    { id: "timer", def: "never" },
+    { id: "wifi", def: "always", bar: "wifi" },
+    { id: "bluetooth", def: "always", bar: "bluetooth" },
+    { id: "airplane", def: "never" },
+    { id: "nightshift", def: "never" },
+    { id: "keepawake", def: "never" },
+    { id: "gaming", def: "never" },
+    { id: "record", def: "never" },
+    { id: "airdrop", def: "never" },
+    { id: "kbbacklight", def: "never" }
+];
+var BAR_MODES = ["always", "active", "never"];
+
+function barControl(id) {
+    for (var i = 0; i < BAR_CONTROLS.length; i++) if (BAR_CONTROLS[i].id === id) return BAR_CONTROLS[i];
+    return null;
+}
+
+// `modes`: saved "id:mode" strings; `barOn`: whether the row's bar widget is enabled (rows with `bar` only)
+function barItemMode(modes, id, barOn) {
+    var c = barControl(id);
+    if (!c) return "never";
+    var m = "";
+    for (var i = 0; i < (modes || []).length; i++) {
+        var p = String(modes[i]).split(":");
+        if (p.length === 2 && p[0] === id && BAR_MODES.indexOf(p[1]) >= 0) m = p[1];
+    }
+    if (c.bar) return !barOn ? "never" : (m === "active" ? "active" : "always");
+    return m || c.def;
+}
+
+function setBarItemMode(modes, id, mode) {
+    var out = [];
+    for (var i = 0; i < (modes || []).length; i++) if (String(modes[i]).split(":")[0] !== id) out.push(String(modes[i]));
+    if (barControl(id) && BAR_MODES.indexOf(mode) >= 0) out.push(id + ":" + mode);
+    return out;
+}
+
+function barItemShown(mode, active) {
+    return mode === "always" || (mode === "active" && !!active);
+}
+
+// the pinned Control Center icons the bar shows now, in BAR_CONTROLS order; `active`: { id: bool }
+function pinnedControls(modes, active) {
+    var out = [];
+    for (var i = 0; i < BAR_CONTROLS.length; i++) {
+        var c = BAR_CONTROLS[i];
+        if (c.bar || c.id === "focus") continue;
+        if (barItemShown(barItemMode(modes, c.id, false), active && active[c.id])) out.push(c.id);
+    }
+    return out;
+}
+
+// Edit Controls → "Search Controls": case-insensitive match on the shown label or the id
+function ccMatches(label, id, query) {
+    var q = String(query || "").trim().toLowerCase();
+    if (q === "") return true;
+    return String(label || "").toLowerCase().indexOf(q) >= 0 || String(id || "").toLowerCase().indexOf(q) >= 0;
+}
+
+// Clock Options → "Flash the time separators": the clock as rich text with the colons transparent (they keep their width)
+function clockFlashMarkup(text, hide) {
+    var s = String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return hide ? s.replace(/:/g, "<font color=\"#00000000\">:</font>") : s;
+}
+
+// Clock Options → "Announce the time": "hour" | "half" | "quarter" | "off"
+function clockAnnounceDue(mode, minute) {
+    if (mode === "hour") return minute === 0;
+    if (mode === "half") return minute % 30 === 0;
+    if (mode === "quarter") return minute % 15 === 0;
+    return false;
+}
+
+// Battery Options → "Show Energy Mode": the badge beside the battery; profile = "power-saver" | "balanced" | "performance"
+function energyBadge(show, profile) {
+    var active = profile === "power-saver" || profile === "performance";
+    if (!barItemShown(show, active)) return "";
+    return profile === "power-saver" ? "leaf" : "gauge";
 }
 
 function reorderRightItems(order, dragId, targetId) {
@@ -36,6 +135,8 @@ function reorderRightItems(order, dragId, targetId) {
 function hideableBarItem(id) {
     var map = {
         tray: { kind: "prop", prop: "showTray" },
+        ccPinned: { kind: "pinned" },
+        weather: { kind: "barWidget", id: "weather" },
         liveActivity: { kind: "prop", prop: "liveActivities" },
         bluetooth: { kind: "barWidget", id: "bluetooth" },
         volume: { kind: "barWidget", id: "volume" },
