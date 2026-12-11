@@ -45,7 +45,7 @@ const pk = read("MacShell/PolkitAuth.qml");
 const sw = read("MacShell/SettingsWindow.qml");
 assert.ok(cap.includes("swipeX") && cap.includes("root.markupText") && cap.includes("delaySecs"), "CaptureSuite macOS swipe-to-dismiss / text markup / delay parity missing");
 assert.ok(dlg.includes("Force Quit Applications") && dlg.includes("Activity Monitor"), "Force Quit & Activity Monitor parity missing");
-assert.ok(pk.includes("fprintd-list") && pk.includes("Authentication Required"), "Polkit password + fingerprint parity missing");
+assert.ok(pk.includes("Authentication Required") && pk.includes('["sudo", "-k", "-S", "-v"]'), "Polkit password auth parity missing");
 for (const pane of ["paneStorage", "panePrivacy", "paneAccessibility", "paneLoginItems", "paneDateTime", "panePrinters", "paneSharing", "paneSysUpdate"]) {
     assert.ok(sw.includes(`id: ${pane}`), `Missing System Settings pane ${pane}`);
 }

@@ -109,9 +109,16 @@ ShellRoot {
         }
         function submit() {
             if (busy || unlocking || pass.length === 0) return;
+            if (pam.active) pam.abort();
             busy = true;
             message = "";
-            if (!pam.start()) { busy = false; fail("Couldn't start authentication"); }
+            if (!pam.start()) {
+                pamTimeout.stop();
+                busy = false;
+                fail("Couldn't start authentication");
+                return;
+            }
+            pamTimeout.restart();
         }
         function fail(msg) {
             pass = "";
@@ -188,19 +195,39 @@ ShellRoot {
     }
     Timer { id: quitTimer; interval: 150; onTriggered: Qt.quit() }
 
+    Timer {
+        id: pamTimeout
+        interval: 15000
+        onTriggered: {
+            if (!lockState.busy) return;
+            lockState.busy = false;
+            if (pam.active) pam.abort();
+            lockState.fail("Authentication timed out");
+        }
+    }
+
     PamContext {
         id: pam
         configDirectory: "/etc/pam.d"
         config: "hyprlock"
         onPamMessage: {
+            if (!lockState.busy) return;
             if (this.responseRequired) this.respond(lockState.pass);
         }
         onCompleted: result => {
+            pamTimeout.stop();
+            if (!lockState.busy) return;
             lockState.busy = false;
-            if (result === PamResult.Success) lockState.unlock();
-            else lockState.fail(result === PamResult.MaxTries ? "Too many attempts, try again shortly" : "Incorrect password");
+            if (result === PamResult.Success) {
+                lockState.pass = "";
+                lockState.unlock();
+            } else {
+                lockState.fail(result === PamResult.MaxTries ? "Too many attempts, try again shortly" : "Incorrect password");
+            }
         }
         onError: err => {
+            pamTimeout.stop();
+            if (!lockState.busy) return;
             lockState.busy = false;
             lockState.fail("Authentication error");
         }

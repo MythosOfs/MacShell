@@ -279,8 +279,8 @@ setup_auto_update() {
         return 0
     fi
     mkdir -p "$UNIT_DIR"
-    local upd="$BIN_DIR/macshell-update update --yes --notify"
-    [ -x "$BIN_DIR/macshell-update" ] || upd="$BIN_DIR/macshell-install --update"
+    local upd="\"$BIN_DIR/macshell-update\" update --yes --notify"
+    [ -x "$BIN_DIR/macshell-update" ] || upd="\"$BIN_DIR/macshell-install\" --update"
     cat > "$UNIT_DIR/macshell-update.service" <<UNIT
 [Unit]
 Description=Update MacShell and MacLock from GitHub

@@ -3634,29 +3634,65 @@ Window {
             spacing: 10
             property var info: ({ count: 0, sample: [] })
             property bool checking: false
+            property string checkError: ""
+            property int lastExitCode: 0
             Component.onCompleted: checkNow()
-            function checkNow() { if (!updProc.running) { checking = true; updProc.running = true; } }
+            function checkNow() {
+                if (!updProc.running) {
+                    checkError = "";
+                    lastExitCode = 0;
+                    checking = true;
+                    updProc.running = true;
+                }
+            }
             Process {
                 id: updProc
                 command: ["sh", "-c",
-                    "if command -v checkupdates >/dev/null 2>&1; then checkupdates 2>/dev/null || true; " +
-                    "elif command -v pacman >/dev/null 2>&1; then pacman -Qu 2>/dev/null || true; " +
-                    "elif command -v apt >/dev/null 2>&1; then apt list --upgradable 2>/dev/null | tail -n +2; " +
-                    "elif command -v dnf >/dev/null 2>&1; then dnf check-update -q 2>/dev/null || true; fi"]
+                    "if command -v checkupdates >/dev/null 2>&1; then " +
+                        "out=$(checkupdates 2>&1); rc=$?; " +
+                        "if [ \"$rc\" -eq 0 ]; then printf '%s\\n' \"$out\"; exit 0; " +
+                        "elif [ \"$rc\" -eq 2 ]; then exit 0; " +
+                        "else printf '%s\\n' \"$out\" >&2; exit 1; fi; " +
+                    "elif command -v pacman >/dev/null 2>&1; then " +
+                        "err=$(mktemp) || exit 1; out=$(pacman -Qu 2>\"$err\"); rc=$?; " +
+                        "if [ \"$rc\" -eq 0 ]; then rm -f \"$err\"; printf '%s\\n' \"$out\"; exit 0; " +
+                        "elif [ \"$rc\" -eq 1 ] && [ ! -s \"$err\" ]; then rm -f \"$err\"; exit 0; " +
+                        "else cat \"$err\" >&2; rm -f \"$err\"; exit 1; fi; " +
+                    "elif command -v apt >/dev/null 2>&1; then " +
+                        "out=$(apt list --upgradable 2>/dev/null); rc=$?; " +
+                        "if [ \"$rc\" -eq 0 ]; then printf '%s\\n' \"$out\" | tail -n +2; exit 0; else exit 1; fi; " +
+                    "elif command -v dnf >/dev/null 2>&1; then " +
+                        "out=$(dnf check-update -q 2>&1); rc=$?; " +
+                        "if [ \"$rc\" -eq 0 ]; then exit 0; elif [ \"$rc\" -eq 100 ]; then printf '%s\\n' \"$out\"; exit 0; " +
+                        "else printf '%s\\n' \"$out\" >&2; exit 1; fi; " +
+                    "else echo 'No supported package manager found' >&2; exit 2; fi"]
                 stdout: StdioCollector {
                     onStreamFinished: {
-                        updPaneCol.info = SysPanes.parseUpdatesCount(text);
-                        updPaneCol.checking = false;
+                        if (updPaneCol.lastExitCode === 0) {
+                            updPaneCol.info = SysPanes.parseUpdatesCount(text);
+                        }
                     }
                 }
-                onExited: updPaneCol.checking = false
+                onExited: (code, status) => {
+                    updPaneCol.lastExitCode = code;
+                    updPaneCol.checking = false;
+                    if (code === 0) {
+                        updPaneCol.checkError = "";
+                    } else {
+                        updPaneCol.info = { count: 0, sample: [] };
+                        updPaneCol.checkError = code === 2
+                            ? I18n.tr("No supported package manager found")
+                            : I18n.tr("Couldn't check for updates");
+                    }
+                }
             }
             SCard {
                 t: pal
                 SRow {
                     t: pal; title: I18n.tr("System Packages")
                     subtitle: updPaneCol.checking ? I18n.tr("Checking for updates\u2026")
-                              : (updPaneCol.info.count > 0 ? (updPaneCol.info.count + " " + I18n.tr("updates available")) : I18n.tr("Your system is up to date"))
+                              : (updPaneCol.checkError !== "" ? updPaneCol.checkError
+                              : (updPaneCol.info.count > 0 ? (updPaneCol.info.count + " " + I18n.tr("updates available")) : I18n.tr("Your system is up to date")))
                     Row {
                         spacing: 6
                         SButton { t: pal; text: I18n.tr("Check Again"); onClicked: updPaneCol.checkNow() }

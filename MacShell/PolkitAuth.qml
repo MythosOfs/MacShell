@@ -1,4 +1,4 @@
-// PolkitAuth — Native macOS Liquid Glass Authentication Prompt supporting password & fprintd fingerprint status.
+// PolkitAuth — Native macOS Liquid Glass Authentication Prompt (sudo -k -S -v + argv exec, no sh -c).
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -22,59 +22,190 @@ Scope {
     property string userName: Quickshell.env("USER") || "user"
     property string errorText: ""
     property bool busy: false
-    property bool fingerprintAvailable: false
-    property string pendingCommand: ""
+    property bool commandBlocked: false
+    property var pendingArgv: []
+    property int authSeq: 0
+
+    function parseCommandArgv(cmd) {
+        var argv = [];
+        if (Array.isArray(cmd)) {
+            for (var i = 0; i < cmd.length; i++) {
+                var a = String(cmd[i] === undefined || cmd[i] === null ? "" : cmd[i]);
+                if (a.indexOf("\x00") >= 0) return null;
+                argv.push(a);
+            }
+        } else if (typeof cmd === "string") {
+            var s = cmd.trim();
+            if (s === "") return [];
+            if (s.indexOf("\x00") >= 0) return null;
+            if (s.charAt(0) === "[") {
+                var parsed = null;
+                try { parsed = JSON.parse(s); } catch (e) { parsed = null; }
+                if (Array.isArray(parsed)) return parseCommandArgv(parsed);
+            }
+            var cur = "", quote = "", esc = false, hasTok = false;
+            for (var j = 0; j < s.length; j++) {
+                var ch = s.charAt(j);
+                if (esc) { cur += ch; esc = false; hasTok = true; continue; }
+                if (quote !== "") {
+                    if (quote === "\"" && ch === "\\") { esc = true; continue; }
+                    if (ch === quote) { quote = ""; continue; }
+                    cur += ch; hasTok = true; continue;
+                }
+                if (ch === "\\" ) { esc = true; hasTok = true; continue; }
+                if (ch === "'" || ch === "\"") { quote = ch; hasTok = true; continue; }
+                if (/\s/.test(ch)) {
+                    if (hasTok) { argv.push(cur); cur = ""; hasTok = false; }
+                    continue;
+                }
+                cur += ch; hasTok = true;
+            }
+            if (quote !== "" || esc) return null;
+            if (hasTok) argv.push(cur);
+        } else {
+            return [];
+        }
+        if (argv.length === 0) return [];
+        if (argv[0] === "" || argv[0].charAt(0) === "-") return null;
+        var base = argv[0].split("/").pop();
+        if (base === "sh" || base === "bash" || base === "zsh" || base === "dash" || base === "ash" || base === "ksh") {
+            for (var k = 1; k < argv.length; k++) {
+                if (/^-[A-Za-z]*c[A-Za-z]*$/.test(argv[k]) || argv[k] === "--command") return null;
+            }
+        }
+        return argv;
+    }
+
+    function classifySudoError(stderrText, code, isExec) {
+        var lines = String(stderrText || "").split(/\r?\n/).map(function (l) {
+            return l.replace(/^\[sudo\]\s+password for [^:]+:\s*/i, "").trim();
+        }).filter(function (l) { return l !== ""; });
+        var joined = lines.join(" ").toLowerCase();
+        if (joined.indexOf("not in the sudoers") >= 0 || joined.indexOf("not allowed to execute") >= 0)
+            return I18n.tr("Your account is not authorized to use sudo.");
+        if (joined.indexOf("account is locked") >= 0 || joined.indexOf("account has expired") >= 0 || joined.indexOf("pam") >= 0)
+            return I18n.tr("Account is locked or authentication is unavailable.");
+        if (joined.indexOf("no tty") >= 0 || joined.indexOf("askpass") >= 0)
+            return I18n.tr("Authentication backend error.");
+        if (!isExec && (joined.indexOf("sorry, try again") >= 0 || joined.indexOf("incorrect password") >= 0 || joined.indexOf("authentication failure") >= 0))
+            return I18n.tr("Incorrect password. Please try again.");
+        if (lines.length > 0) return lines[lines.length - 1].slice(0, 160);
+        return isExec
+            ? (I18n.tr("Command failed") + " (exit " + code + ").")
+            : I18n.tr("Incorrect password. Please try again.");
+    }
+
+    function abortAuth() {
+        authTimeout.stop();
+        authProc.pw = "";
+        authProc.failedSeq = -1;
+        authProc.hasCommand = false;
+        if (authProc.running) authProc.running = false;
+    }
 
     function prompt(msg, cmd, action) {
+        authSeq++;
+        abortAuth();
         message = String(msg || I18n.tr("Authentication is required to perform this action."));
-        pendingCommand = String(cmd || "");
         actionId = String(action || "");
-        errorText = "";
         busy = false;
+        var parsed = parseCommandArgv(cmd);
+        if (parsed === null) {
+            pendingArgv = [];
+            commandBlocked = true;
+            errorText = I18n.tr("Blocked unsafe command format.");
+            open = true;
+            return;
+        }
+        pendingArgv = parsed;
+        commandBlocked = false;
+        errorText = "";
         open = true;
-        if (!fpCheck.running) fpCheck.running = true;
     }
     // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
     onOpenChanged: if (!open) keepT.restart()
     Timer { id: keepT; interval: 400 }
     function close() {
+        authSeq++;
+        abortAuth();
         open = false;
         busy = false;
+        commandBlocked = false;
         errorText = "";
-        pendingCommand = "";
+        pendingArgv = [];
     }
 
-    Process {
-        id: fpCheck
-        command: ["sh", "-c", "command -v fprintd-list >/dev/null 2>&1 && fprintd-list \"$USER\" 2>/dev/null | grep -qi 'finger' && echo 1 || echo 0"]
-        stdout: StdioCollector { onStreamFinished: root.fingerprintAvailable = text.trim() === "1" }
+    Timer {
+        id: authTimeout
+        interval: 30000
+        onTriggered: {
+            if (!authProc.running || authProc.runSeq !== root.authSeq) return;
+            authProc.pw = "";
+            authProc.running = false;
+            root.busy = false;
+            root.errorText = I18n.tr("Authentication timed out.");
+        }
     }
     Process {
         id: authProc
         property string pw: ""
+        property int runSeq: 0
+        property int failedSeq: -1
+        property int failedCode: 0
+        property bool hasCommand: false
         stdinEnabled: true
-        command: ["sudo", "-S", "-v"]
+        command: ["sudo", "-k", "-S", "-v"]
+        stderr: StdioCollector {
+            id: authErr
+            onStreamFinished: {
+                if (authProc.failedSeq === root.authSeq) {
+                    root.errorText = root.classifySudoError(text, authProc.failedCode, authProc.hasCommand);
+                }
+            }
+        }
         onStarted: {
-            try { write(pw + "\n"); } catch (e) {}
+            var p = pw;
             pw = "";
+            try {
+                write(p + "\n");
+            } catch (e) {
+                authTimeout.stop();
+                if (runSeq === root.authSeq) {
+                    root.busy = false;
+                    root.errorText = I18n.tr("Could not send password to sudo.");
+                }
+                running = false;
+            }
         }
         onExited: (code, status) => {
-            root.busy = false;
+            authTimeout.stop();
+            pw = "";
+            if (runSeq !== root.authSeq) return;
             if (code === 0) {
-                var c = root.pendingCommand;
+                root.busy = false;
                 root.close();
-                if (c !== "") Quickshell.execDetached(["sudo", "-n", "sh", "-c", c]);
             } else {
-                root.errorText = I18n.tr("Incorrect password. Please try again.");
+                root.busy = false;
+                failedSeq = runSeq;
+                failedCode = code;
+                root.errorText = root.classifySudoError(authErr.text, code, hasCommand);
             }
         }
     }
     function submitPassword(pw) {
-        if (!pw || busy) return;
+        if (!pw || busy || commandBlocked || authProc.running) return;
         busy = true;
         errorText = "";
+        authProc.runSeq = root.authSeq;
+        authProc.failedSeq = -1;
+        var argv = root.pendingArgv.slice();
+        authProc.hasCommand = argv.length > 0;
+        authProc.command = argv.length > 0
+            ? ["sudo", "-k", "-S", "--"].concat(argv)
+            : ["sudo", "-k", "-S", "-v"];
         authProc.pw = pw;
         authProc.running = true;
+        authTimeout.restart();
     }
 
     Loader {
@@ -132,12 +263,6 @@ Scope {
                         color: root.darkMode ? Qt.rgba(1, 1, 1, 0.82) : Qt.rgba(0, 0, 0, 0.72)
                         font.pixelSize: 12
                     }
-                    Text {
-                        visible: root.fingerprintAvailable
-                        width: parent.width; horizontalAlignment: Text.AlignHCenter
-                        text: I18n.tr("Touch ID / Fingerprint available or enter password")
-                        color: root.accent; font.pixelSize: 11
-                    }
                     Rectangle {
                         width: parent.width; height: 32; radius: 8
                         color: root.darkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06)
@@ -147,6 +272,7 @@ Scope {
                             anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
                             verticalAlignment: TextInput.AlignVCenter
                             echoMode: TextInput.Password
+                            enabled: !root.commandBlocked
                             focus: true
                             color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 13
                             Keys.onEscapePressed: root.close()
@@ -175,10 +301,10 @@ Scope {
                         }
                         Rectangle {
                             width: 120; height: 30; radius: 8; color: root.accent
-                            opacity: root.busy ? 0.55 : 1
+                            opacity: (root.busy || root.commandBlocked) ? 0.55 : 1
                             Text { anchors.centerIn: parent; text: root.busy ? I18n.tr("Checking\u2026") : I18n.tr("Unlock"); color: "#FFFFFF"; font.pixelSize: 12; font.weight: Font.DemiBold }
                             MouseArea {
-                                anchors.fill: parent; enabled: !root.busy; cursorShape: Qt.PointingHandCursor
+                                anchors.fill: parent; enabled: !root.busy && !root.commandBlocked; cursorShape: Qt.PointingHandCursor
                                 onClicked: { var p = pkPw.text; pkPw.text = ""; root.submitPassword(p); }
                             }
                         }
