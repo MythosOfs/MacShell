@@ -34,8 +34,8 @@ local hwkeys = {
     { "XF86AudioMicMute",      hw("micMute",        "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),     false },
     { "XF86MonBrightnessUp",   hw("brightnessUp",   "brightnessctl -q -c backlight set 5%+ 2>/dev/null || ddcutil setvcp 10 + 5"),                      true  },
     { "XF86MonBrightnessDown", hw("brightnessDown", "brightnessctl -q -n1 -c backlight set 5%- 2>/dev/null || ddcutil setvcp 10 - 5"),                  true  },
-    { "XF86KbdBrightnessUp",   "brightnessctl -q -d '*kbd_backlight*' set 10%+",                         true  },
-    { "XF86KbdBrightnessDown", "brightnessctl -q -d '*kbd_backlight*' set 10%-",                         true  },
+    { "XF86KbdBrightnessUp",   hw("kbdBrightnessUp",   "brightnessctl -q -d \"*kbd_backlight*\" set 10%+"), true  },
+    { "XF86KbdBrightnessDown", hw("kbdBrightnessDown", "brightnessctl -q -d \"*kbd_backlight*\" set 10%-"), true  },
     { "XF86AudioPlay",         "playerctl play-pause",                                                   false },
     { "XF86AudioPause",        "playerctl pause",                                                        false },
     { "XF86AudioNext",         "playerctl next",                                                         false },
@@ -45,6 +45,9 @@ for _, k in ipairs(hwkeys) do
     pcall(hl.unbind, k[1])
     hl.bind(k[1], hl.dsp.exec_cmd(k[2]), { locked = true, repeating = k[3] })
 end
+-- Caps Lock OSD: a non-consuming bind on release (the key still toggles Caps Lock as usual); the shell then reads the new state.
+-- ignore_mods: on release the Lock modifier is already part of the mod mask, an exact-mods bind would never match.
+hl.bind("Caps_Lock", hl.dsp.exec_cmd(hw("capsLock", "true")), { locked = true, release = true, non_consuming = true, ignore_mods = true })
 
 -- MacLock (lock screen)
 hl.bind("SUPER + L",          hl.dsp.exec_cmd("sh ~/.config/quickshell/MacLock/lock-via-ipc.sh"))

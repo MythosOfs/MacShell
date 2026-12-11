@@ -88,6 +88,7 @@ import "SearchCore.js" as SearchCore
 import "FocusModes.js" as FocusModes
 import "Spotlight.js" as Spotlight
 import "DesktopWidgets.js" as DesktopWidgets
+import "OsdKinds.js" as OsdKinds
 
 Scope {
     id: root
@@ -427,6 +428,12 @@ Scope {
     property var kbLayouts: []                // configured layouts of the main keyboard: [{ code, name }]
     property int kbIndex: 0                   // index of the active one
     property string kbMain: ""                // name of the main keyboard (Hyprland)
+    property bool kbPrimed: false             // the first layout read is done: later changes are real switches (input OSD)
+    onKeyboardLayoutChanged: {
+        if (!kbPrimed || kbLayouts.length < 2) return;
+        var L = kbLayouts[kbIndex];
+        showOsd("input", 1, L && L.code.substring(0, 2).toUpperCase() === keyboardLayout ? L.name : keyboardLayout);
+    }
     property string recordFile: ""
     property string fileQuery: ""
     property string fileSearchFor: ""
@@ -489,7 +496,8 @@ Scope {
         { id: "sound",      label: I18n.tr("Sound"),         glyph: "speaker",    w: 4, h: 1, sizes: [[4, 1]] },
         { id: "kbbacklight", label: I18n.tr("Keyboard Brightness"), glyph: "kblight", w: 4, h: 1, sizes: [[4, 1]] },
         { id: "mirroring",  label: I18n.tr("Screen Mirroring"), glyph: "mirror",  w: 2, h: 1, sizes: ccBtnSizes },
-        { id: "airdrop",    label: I18n.tr("AirDrop"),       glyph: "airdrop",    w: 1, h: 1, sizes: ccBtnSizes }
+        { id: "airdrop",    label: I18n.tr("AirDrop"),       glyph: "airdrop",    w: 1, h: 1, sizes: ccBtnSizes },
+        { id: "stagemanager", label: I18n.tr("Stage Manager"), glyph: "stage",    w: 1, h: 1, sizes: ccBtnSizes }
     ]
     readonly property var ccDefault: ["wifi", "nowplaying", "bluetooth", "airplane", "focus", "record", "nightshift", "keepawake", "display", "sound"]
     // the control's definition with the size picked for it (the default when none is saved, or when the saved one isn't allowed any more)
@@ -595,7 +603,8 @@ Scope {
     }
     readonly property var ccBoost: ({ kbbacklight: kbBrightAvailable ? 3 : 0, mirroring: iphoneMirroring ? 3 : 0,
                                       gaming: (gamingMode || gamingAutoActive) ? 3 : 0, record: recording ? 3 : 0,
-                                      keepawake: keepAwake ? 3 : 0, nightshift: nightOn ? 3 : 0 })
+                                      keepawake: keepAwake ? 3 : 0, nightshift: nightOn ? 3 : 0,
+                                      stagemanager: stageManagerOn ? 3 : 0 })
     readonly property var ccSuggested: ccSuggest(ccCatalog, ccControls, ccUsage, ccBoost, 4)
     function ccNoteUse(id) {
         var u = {};
@@ -611,7 +620,10 @@ Scope {
         function onKeepAwakeChanged() { root.ccNoteOutside("keepawake", root.keepAwake); }
         function onGamingModeChanged() { root.ccNoteOutside("gaming", root.gamingMode); }
         function onRecordingChanged() { root.ccNoteOutside("record", root.recording); }
+        function onStageManagerOnChanged() { root.ccNoteOutside("stagemanager", root.stageManagerOn); }
     }
+    readonly property bool stageManagerOn: !!(hub && hub.wm && hub.wm.stageManager)
+    function toggleStageManager() { if (hub && hub.wm) hub.wm.stageManager = !hub.wm.stageManager; }
     function ccNoteOutside(id, on) { if (on && settingsReady && ccControls.indexOf(id) < 0) ccNoteUse(id); }
     function ccCanAdd(id) {
         if (ccControls.indexOf(id) >= 0) return false;
@@ -1282,6 +1294,20 @@ Scope {
             } else if (k === "clock") {
                 circ(9, 9, 6.4); ctx.stroke();
                 line(9, 5.2, 9, 9); line(9, 9, 12.2, 10.6);
+            } else if (k === "capslock") {
+                // ⇪: an outlined up-arrow over a bar; flag = Caps Lock is on (filled arrow)
+                var ca = [9, 2.4, 15.2, 8.8, 11.8, 8.8, 11.8, 12, 6.2, 12, 6.2, 8.8, 2.8, 8.8];
+                ctx.beginPath(); ctx.moveTo(ca[0], ca[1]);
+                for (var ci = 2; ci < ca.length; ci += 2) ctx.lineTo(ca[ci], ca[ci + 1]);
+                ctx.closePath();
+                if (flag) ctx.fill(); else ctx.stroke();
+                rrect(6.2, 13.8, 5.6, 2, 0.6); if (flag) ctx.fill(); else ctx.stroke();
+            } else if (k === "stage") {
+                // Stage Manager: the front window on the right, the recent-app strip on the left
+                rrect(6.6, 3.4, 9.4, 11.2, 2); ctx.stroke();
+                rrect(2, 4.4, 2.8, 2.6, 0.8); ctx.fill();
+                rrect(2, 7.7, 2.8, 2.6, 0.8); ctx.fill();
+                rrect(2, 11, 2.8, 2.6, 0.8); ctx.fill();
             } else if (k === "kblight") {
                 line(3.2, 13.5, 14.8, 13.5);
                 line(6.2, 11.2, 11.8, 11.2);
@@ -2658,6 +2684,7 @@ Scope {
     onOsdVisibleChanged: if (osdVisible) osdEver = true
     property string osdKind: "volume"
     property real osdValue: 0
+    property string osdText: ""              // "input": the layout's name (OsdKinds.label)
     // The OSD is for hardware keys only: changes made from this shell (Control Center, volume popover, bar scroll,
     // device switching) open a short quiet window for their kind, during which the resulting change is not shown.
     property real osdQuietVolUntil: 0
@@ -2678,12 +2705,15 @@ Scope {
         Quickshell.execDetached(["pw-play", "--volume=" + (vol === undefined ? 0.8 : vol), soundDir + "/" + name + ".wav"]);
     }
     onChargingChanged: if (charging && osdReady) playSound("charge")
-    function showOsd(kind, value) {
+    // kinds: volume / brightness / kbd (level bar), caps / input / micmute / copy (compact capsule), see OsdKinds.js
+    function showOsd(kind, value, text) {
         if (!osdReady) return;
-        if (Date.now() < (kind === "brightness" ? osdQuietBrightUntil : osdQuietVolUntil)) return;
+        if (kind === "volume" && Date.now() < osdQuietVolUntil) return;
+        if (kind === "brightness" && Date.now() < osdQuietBrightUntil) return;
         if (kind === "volume") playSound("pop", 0.55 + 0.45 * Math.max(0, Math.min(1, value)));
         osdKind = kind;
         osdValue = Math.max(0, Math.min(1, value));
+        osdText = text || "";
         osdVisible = true;
         osdTimer.restart();
     }
@@ -3677,19 +3707,42 @@ Scope {
         sink.audio.muted = !sink.audio.muted;
         showOsd("volume", sink.audio.muted ? 0 : sink.audio.volume);
     }
-    function hwMicMute() { if (micSource && micSource.audio) micSource.audio.muted = !micSource.audio.muted; }
+    function hwMicMute() {
+        if (!micSource || !micSource.audio) return;
+        micSource.audio.muted = !micSource.audio.muted;
+        showOsd("micmute", micSource.audio.muted ? 0 : 1);
+    }
     function hwBrightness(d) {
         brightness = Math.max(0.01, Math.min(1, Math.round((brightness + d) * 100) / 100));
         brightApply.restart();
         showOsd("brightness", brightness);
     }
     Timer { interval: root.popCount > 0 ? 2500 : 8000; repeat: true; running: root.barEnabled && !root.gaming && root.brightMode === "bl"; onTriggered: root.refreshBrightness() }
+    // Caps Lock key (IPC hardware capsLock, a non-consuming release bind in macshell.lua): read the new state once, no polling
+    function hwCapsLock() { if (!capsProc.running) capsProc.running = true; }
+    Process {
+        id: capsProc
+        command: ["hyprctl", "-j", "devices"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var on = OsdKinds.capsFromDevices(text);
+                if (on !== null) root.showOsd("caps", on ? 1 : 0);
+            }
+        }
+    }
 
     // ═════════════ KEYBOARD BRIGHTNESS (Control Center module) ═════════════
     property real kbBrightness: 0.0
     property bool kbBrightAvailable: false
     property string kbBrightDevice: ""
     function refreshKbBrightness() { if (!kbBrightProc.running) kbBrightProc.running = true; }
+    // keyboard-backlight keys (IPC hardware kbdBrightnessUp/Down): the first press finds the LED device, then steps it
+    property real kbPendingStep: 0
+    function hwKbdBrightness(d) {
+        if (!kbBrightAvailable || kbBrightDevice === "") { kbPendingStep += d; refreshKbBrightness(); return; }
+        setKbBrightness(Math.round((kbBrightness + d) * 100) / 100);
+        showOsd("kbd", kbBrightness);
+    }
     function setKbBrightness(v) {
         kbBrightness = Math.max(0, Math.min(1, v));
         if (!kbBrightAvailable || kbBrightDevice === "") return;
@@ -3717,9 +3770,13 @@ Scope {
                     root.kbBrightAvailable = true;
                     var cur = Number(p[1]) || 0, max = Math.max(1, Number(p[2]) || 1);
                     root.kbBrightness = Math.max(0, Math.min(1, cur / max));
+                    var step = root.kbPendingStep;
+                    root.kbPendingStep = 0;
+                    if (step !== 0) root.hwKbdBrightness(step);
                 } else {
                     root.kbBrightAvailable = false;
                     root.kbBrightDevice = "";
+                    root.kbPendingStep = 0;     // no backlight LED: the key does nothing, no OSD
                 }
             }
         }
@@ -3871,6 +3928,7 @@ Scope {
                     root.kbMain = k.name || "";
                     root.kbLayouts = list;
                     root.kbSetActive(k.active_keymap || "", k.active_layout_index);
+                    root.kbPrimed = true;
                 } catch (err) { }
             }
         }
@@ -4389,12 +4447,16 @@ Scope {
     // Laptop / keyboard hardware keys (volume, mute, brightness). The compositor must bind the keys (the installer's
     // macshell.lua does); the shell then does the work itself, so the numbers, the on-screen display and the UI sounds
     // all stay in step.   qs -c MacShell ipc call hardware volumeUp | volumeDown | mute | micMute | brightnessUp | brightnessDown
+    //                     | kbdBrightnessUp | kbdBrightnessDown | capsLock (shows the Caps Lock state, does not toggle it)
     IpcHandler {
         target: "hardware"
         function volumeUp(): void { root.hwVolume(0.05); }
         function volumeDown(): void { root.hwVolume(-0.05); }
         function mute(): void { root.hwMute(); }
         function micMute(): void { root.hwMicMute(); }
+        function capsLock(): void { root.hwCapsLock(); }
+        function kbdBrightnessUp(): void { root.hwKbdBrightness(0.1); }
+        function kbdBrightnessDown(): void { root.hwKbdBrightness(-0.1); }
         function brightnessUp(): void { root.hwBrightness(0.05); }
         function brightnessDown(): void { root.hwBrightness(-0.05); }
     }
@@ -4839,7 +4901,7 @@ Scope {
             { title: I18n.tr("Mission Control"), aliases: ["mc", "spaces", "overview"], glyph: "layers",
               run: function () { if (hub && hub.mc) hub.mc.toggleMission(""); } },
             { title: I18n.tr("Toggle Stage Manager"), aliases: ["stage", "stagemanager"], glyph: "layers",
-              run: function () { if (hub && hub.wm) hub.wm.stageManager = !hub.wm.stageManager; } },
+              run: function () { root.toggleStageManager(); } },
             { title: I18n.tr("Show Desktop"), aliases: ["desktop"], glyph: "folder",
               run: function () { if (hub && hub.wm) hub.wm.toggleRevealDesktop(""); } },
             { title: I18n.tr("New Quick Note"), aliases: ["quick note", "quicknote"], glyph: "doc",
@@ -5299,7 +5361,7 @@ Scope {
                 }
                 m.push(mi("Mission Control", "", function () { if (hub && hub.mc) hub.mc.toggleMission(""); }));
                 if (has) m.push(mi("App Expos\u00e9", "", function () { if (hub && hub.mc) hub.mc.toggleExpose(id, ""); }));
-                m.push(mchk("Stage Manager", "", !!(hub && hub.wm && hub.wm.stageManager), function () { if (hub && hub.wm) hub.wm.stageManager = !hub.wm.stageManager; }));
+                m.push(mchk("Stage Manager", "", root.stageManagerOn, function () { root.toggleStageManager(); }));
                 m.push(mi((hub && hub.wm && hub.wm.desktopRevealed) ? "Restore Desktop Windows" : "Show Desktop", "", function () { if (hub && hub.wm) hub.wm.toggleRevealDesktop(""); }));
                 m.push(msep());
                 m.push(mi("Show Hidden Windows", "", disp('hl.dsp.workspace.toggle_special("hidden")')));
@@ -13859,6 +13921,7 @@ Scope {
                             case "airdrop": return cAirDrop;
                             case "record": return cRecord;
                             case "gaming": return cGaming;
+                            case "stagemanager": return cStage;
                             }
                             return null;
                         }
@@ -13983,6 +14046,18 @@ Scope {
                                 title: I18n.tr("Keep Awake")
                                 subtitle: root.keepAwake ? I18n.tr("On") : I18n.tr("Off")
                                 onClicked: root.keepAwake = !root.keepAwake
+                            }
+                        }
+                        // Stage Manager (WindowMgmt): the tile only flips the saved switch; turning it off puts every parked window back
+                        Component {
+                            id: cStage
+                            CCButton {
+                                t: ccPal; gx: ccg
+                                on: root.stageManagerOn
+                                kind: "stage"
+                                title: I18n.tr("Stage Manager")
+                                subtitle: root.stageManagerOn ? I18n.tr("On") : I18n.tr("Off")
+                                onClicked: root.toggleStageManager()
                             }
                         }
                         Component {
@@ -15576,8 +15651,8 @@ Scope {
                 Item {
                     id: levelOsd
                     z: 1000
-                    readonly property bool copy: root.osdKind === "copy"
-                    // copy: a smaller capsule sized to its label, concentric padding (glyph inset = vertical inset)
+                    // copy / caps / input / micmute: a smaller capsule sized to its label, concentric padding (glyph inset = vertical inset)
+                    readonly property bool copy: !OsdKinds.isLevel(root.osdKind)
                     width: copy ? copyRow.implicitWidth + 2 * 16 + 4 : 256; height: copy ? 48 : 67
                     x: osdRoot.width - width - 22
                     y: root.barH + 14
@@ -15620,8 +15695,8 @@ Scope {
                         visible: !levelOsd.copy
                         x: 20; anchors.verticalCenter: parent.verticalCenter
                         width: 24; height: 24
-                        kind: root.osdKind === "brightness" ? "sun" : "speaker"
-                        level: root.osdKind === "brightness" ? 3 : (root.osdValue < 0.34 ? 1 : (root.osdValue < 0.67 ? 2 : 3))
+                        kind: OsdKinds.glyph(root.osdKind)
+                        level: root.osdKind !== "volume" ? 3 : (root.osdValue < 0.34 ? 1 : (root.osdValue < 0.67 ? 2 : 3))
                         color: "white"
                     }
                     // segmented level bar: bright segments are filled, the rest are dim
@@ -15650,14 +15725,31 @@ Scope {
                         x: 16; anchors.verticalCenter: parent.verticalCenter
                         spacing: 9
                         Glyph {
+                            visible: root.osdKind !== "input"
                             anchors.verticalCenter: parent.verticalCenter
                             width: 20; height: 20
-                            kind: "clipboard"
+                            kind: OsdKinds.glyph(root.osdKind) || "clipboard"
+                            flag: OsdKinds.glyphFlag(root.osdKind, root.osdValue)
                             color: pal.fg
+                        }
+                        // input source: the layout's code in a small rounded badge (macOS input-menu style), then its name
+                        Rectangle {
+                            visible: root.osdKind === "input"
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(26, inputCode.implicitWidth + 10); height: 20; radius: 5
+                            color: "transparent"
+                            border.width: 1.5; border.color: pal.fg
+                            Text {
+                                id: inputCode
+                                anchors.centerIn: parent
+                                text: root.keyboardLayout
+                                color: pal.fg
+                                font.family: root.fontForWeight(Font.Bold, pal.fam); font.pixelSize: 11; font.weight: Font.Bold
+                            }
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: I18n.tr("Copied to Clipboard")
+                            text: I18n.tr(OsdKinds.label(root.osdKind, root.osdValue, root.osdText))
                             color: pal.fg
                             font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 14; font.weight: Font.DemiBold
                         }

@@ -704,5 +704,10 @@ var strings = {
     "Loading…": "Загрузка…",
     "Minimize windows into application icon": "Сворачивать окна в значок программы",
     "Off: each minimized window keeps its own preview tile next to the Trash": "Выкл.: каждое свёрнутое окно получает свою миниатюру рядом с Корзиной",
-    "Suggested": "Предложения"
+    "Suggested": "Предложения",
+    "Stage Manager": "Stage Manager",
+    "Caps Lock On": "Caps Lock вкл.",
+    "Caps Lock Off": "Caps Lock выкл.",
+    "Microphone On": "Микрофон вкл.",
+    "Microphone Muted": "Микрофон выключен"
 };

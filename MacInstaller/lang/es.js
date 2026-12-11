@@ -706,5 +706,10 @@ var strings = {
     "Loading…": "Cargando…",
     "Minimize windows into application icon": "Minimizar ventanas en el icono de la aplicación",
     "Off: each minimized window keeps its own preview tile next to the Trash": "Desactivado: cada ventana minimizada conserva su propia miniatura junto a la Papelera",
-    "Suggested": "Sugerencias"
+    "Suggested": "Sugerencias",
+    "Stage Manager": "Organizador visual",
+    "Caps Lock On": "Bloq Mayús activado",
+    "Caps Lock Off": "Bloq Mayús desactivado",
+    "Microphone On": "Micrófono activado",
+    "Microphone Muted": "Micrófono silenciado"
 };
