@@ -108,6 +108,7 @@ ShellRoot {
             if (!root.underGreetd) { fail("Not started by greetd"); return; }
             if (root.loginUser === "") { fail("No user to log in"); return; }
             busy = true;
+            authTimeout.restart();
             Greetd.createSession(root.loginUser);
         }
         function fail(msg) { pass = ""; message = msg; fails++; msgTimer.restart(); }
@@ -126,18 +127,45 @@ ShellRoot {
     Timer { interval: (parseInt(Quickshell.env("MACGREETER_PREVIEW_SECONDS")) || 90) * 1000; running: root.preview; onTriggered: Qt.quit() }
     Timer { interval: 700; repeat: true; running: gs.engaged; triggeredOnStart: true; onTriggered: gs.checkCaps() }
 
+    Timer {
+        id: authTimeout
+        interval: 15000
+        onTriggered: {
+            if (!gs.busy) return;
+            gs.busy = false;
+            if (root.underGreetd && !root.preview) Greetd.cancelSession();
+            gs.fail("Authentication timed out");
+        }
+    }
+
     // ── greetd ──
     Connections {
         target: Greetd
         function onAuthMessage(message, error, responseRequired, echoResponse) {
+            if (!gs.busy) return;
             if (responseRequired) Greetd.respond(gs.pass);
         }
         function onAuthFailure(message) {
+            authTimeout.stop();
+            if (!gs.busy) return;
             gs.busy = false;
             gs.fail("Incorrect password");
             Greetd.cancelSession();
         }
-        function onReadyToLaunch() { gs.busy = false; gs.unlock(); }
+        function onError(err) {
+            authTimeout.stop();
+            if (!gs.busy) return;
+            gs.busy = false;
+            gs.fail("Authentication error");
+            Greetd.cancelSession();
+        }
+        function onReadyToLaunch() {
+            authTimeout.stop();
+            if (!gs.busy) return;
+            gs.busy = false;
+            gs.pass = "";
+            gs.unlock();
+        }
     }
 
     // ── one-shot lookups ──

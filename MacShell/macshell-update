@@ -2,7 +2,7 @@
 # macshell-update: checks GitHub for a newer MacShell and installs it.
 #
 #   macshell-update check [--json]     is there a newer version?   (exit 0 = up to date, 10 = update available)
-#   macshell-update update [--yes] [--force] [--ref REF]
+#   macshell-update update [--yes] [--force] [--notify] [--ref REF]
 #   macshell-update rollback           go back to the previous install
 #   macshell-update status             what is installed
 #
@@ -22,7 +22,69 @@ REPO="${MACSHELL_REPO:-$(state_get repo)}"; REPO="${REPO:-0-ss/MacShell}"
 BRANCH="${MACSHELL_BRANCH:-$(state_get branch)}"; BRANCH="${BRANCH:-main}"
 DEST="${MACSHELL_DEST:-$(state_get dest)}"; DEST="${DEST:-$CONFIG_HOME/quickshell/MacShell}"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-JSON=0 YES=0 FORCE=0 REF=""
+JSON=0 YES=0 FORCE=0 NOTIFY=0 REF=""
+
+safe_dest() { # safe_dest <path> <variable name>
+    local raw="$1" name="$2" p norm_home norm_cfg norm_data
+    [ -n "$raw" ] || { echo "$name is empty" >&2; return 1; }
+    while [ "$raw" != "/" ] && [ "${raw%/}" != "$raw" ]; do raw="${raw%/}"; done
+    [ ! -L "$raw" ] || { echo "$name=$1 is a symlink; refusing to modify" >&2; return 1; }
+    if command -v realpath >/dev/null 2>&1; then
+        p=$(realpath -m -- "$raw" 2>/dev/null) || { echo "$name=$raw cannot be resolved" >&2; return 1; }
+        norm_home=$(realpath -m -- "$HOME" 2>/dev/null || printf '%s' "${HOME%/}")
+        norm_cfg=$(realpath -m -- "$CONFIG_HOME" 2>/dev/null || printf '%s' "${CONFIG_HOME%/}")
+        norm_data=$(realpath -m -- "$DATA_HOME" 2>/dev/null || printf '%s' "${DATA_HOME%/}")
+    else
+        case "$raw" in *'/..'*|'../'*|'..'*) echo "$name=$raw contains '..'; refusing" >&2; return 1 ;; esac
+        p="${raw%/}"
+        norm_home="${HOME%/}"
+        norm_cfg="${CONFIG_HOME%/}"
+        norm_data="${DATA_HOME%/}"
+    fi
+    p="${p%/}"
+    case "$p" in
+        ""|"/"|"$norm_home"|"$norm_cfg"|"$norm_cfg/quickshell"|"$norm_data"|"$norm_home/.local"|\
+        /usr|/etc|/home|/opt|/var|/tmp|/root|/bin|/sbin|/lib|/lib64|/boot|/dev|/proc|/sys|/run)
+            echo "$name=$raw is not a safe destination (pick a dedicated folder such as $CONFIG_HOME/quickshell/MacShell)" >&2
+            return 1 ;;
+    esac
+    return 0
+}
+
+atomic_restore_dir() { # atomic_restore_dir <backup-src> <dest> <var-name>
+    local src="$1" dest="$2" name="$3" parent stage prev
+    while [ "$dest" != "/" ] && [ "${dest%/}" != "$dest" ]; do dest="${dest%/}"; done
+    safe_dest "$dest" "$name" || return 1
+    parent=$(dirname -- "$dest")
+    mkdir -p -- "$parent" || return 1
+    stage=$(mktemp -d "${dest}.restore.XXXXXX") || return 1
+    if ! cp -a -- "$src/." "$stage/"; then
+        rm -rf -- "$stage"
+        return 1
+    fi
+    if [ -e "$dest" ]; then
+        prev=$(mktemp -d "${dest}.prev.XXXXXX") || { rm -rf -- "$stage"; return 1; }
+        if ! mv -T -- "$dest" "$prev/old"; then
+            rm -rf -- "$prev" "$stage"
+            return 1
+        fi
+        if mv -T -- "$stage" "$dest"; then
+            rm -rf -- "$prev"
+            return 0
+        else
+            mv -T -- "$prev/old" "$dest" 2>/dev/null || true
+            rm -rf -- "$prev" "$stage"
+            return 1
+        fi
+    else
+        if mv -T -- "$stage" "$dest"; then
+            return 0
+        else
+            rm -rf -- "$stage"
+            return 1
+        fi
+    fi
+}
 
 gh_api() { curl -fsSL --max-time 15 ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} -H "Accept: $1" "$2"; }
 latest_release() {
@@ -121,36 +183,50 @@ cmd_update() {
         read -r a || a=""
         case "${a:-y}" in [Yy]*) ;; *) echo "Cancelled."; return 1 ;; esac
     fi
+    safe_dest "$DEST" MACSHELL_DEST || return 1
     tmp=$(mktemp -d) || return 1
     # shellcheck disable=SC2064
-    trap "rm -rf '$tmp'" RETURN
+    trap "rm -rf -- '$tmp'" EXIT INT TERM
     mkdir -p "$tmp/src"
     echo "Downloading $REPO ($(short "$id"))..."
     curl -fsSL --max-time 180 "https://github.com/$REPO/archive/$id.tar.gz" | tar -xz --strip-components=1 -C "$tmp/src" \
-        || { echo "Download failed." >&2; return 1; }
-    if [ ! -f "$tmp/src/install.sh" ]; then echo "install.sh is missing in that version." >&2; return 1; fi
+        || { echo "Download failed." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1; }
+    if [ ! -f "$tmp/src/install.sh" ]; then echo "install.sh is missing in that version." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1; fi
+    local rc=0
     MACSHELL_REPO="$REPO" MACSHELL_BRANCH="$BRANCH" MACSHELL_DEST="$DEST" \
-        bash "$tmp/src/install.sh" --update --yes --from-dir "$tmp/src" --resolved-id "$id" --resolved-type "$type"
+        bash "$tmp/src/install.sh" --update --yes --from-dir "$tmp/src" --resolved-id "$id" --resolved-type "$type" || rc=$?
+    rm -rf -- "$tmp"
+    trap - EXIT INT TERM
+    if [ "$rc" -eq 0 ] && [ "$NOTIFY" = 1 ] && command -v notify-send >/dev/null 2>&1; then
+        notify-send "MacShell" "Updated to $(short "$id")" 2>/dev/null || true
+    fi
+    return "$rc"
 }
 
 cmd_rollback() {
     local last
     last=$(ls -1dt "$BACKUP_DIR"/*/ 2>/dev/null | head -n1)
-    [ -n "$last" ] && [ -d "${last}MacShell" ] || { echo "No backup to restore." >&2; return 1; }
+    [ -n "$last" ] && [ -d "${last}MacShell" ] && [ -f "${last}MacShell/shell.qml" ] || { echo "No valid backup to restore." >&2; return 1; }
+    safe_dest "$DEST" MACSHELL_DEST || return 1
+    local lock_dest="${MACLOCK_DEST:-$(state_get lock_dest)}"
+    lock_dest="${lock_dest:-$CONFIG_HOME/quickshell/MacLock}"
+    if [ -d "${last}MacLock" ] && [ "$lock_dest" != "$DEST" ]; then
+        safe_dest "$lock_dest" MACLOCK_DEST || return 1
+    fi
     if [ "$YES" = 0 ]; then
         printf 'Restore the install saved in %s? [y/N] ' "$last"
         read -r a || a=""
         case "$a" in [Yy]*) ;; *) echo "Cancelled."; return 1 ;; esac
     fi
-    rm -rf "$DEST" && mkdir -p "$DEST" && cp -a "${last}MacShell/." "$DEST/" || return 1
+    atomic_restore_dir "${last}MacShell" "$DEST" MACSHELL_DEST || return 1
     # install.sh backs up MacShell and MacLock under the same timestamp; restore both so they stay on one version.
-    local lock_dest="${MACLOCK_DEST:-$(state_get lock_dest)}"
-    lock_dest="${lock_dest:-$CONFIG_HOME/quickshell/MacLock}"
-    if [ -d "${last}MacLock" ] && [ "$lock_dest" != "$DEST" ]; then
-        rm -rf "$lock_dest" && mkdir -p "$lock_dest" && cp -a "${last}MacLock/." "$lock_dest/" || return 1
+    if [ -d "${last}MacLock" ] && [ -f "${last}MacLock/shell.qml" ] && [ "$lock_dest" != "$DEST" ]; then
+        atomic_restore_dir "${last}MacLock" "$lock_dest" MACLOCK_DEST || return 1
         touch "$lock_dest/shell.qml"
     fi
-    sed -i 's/^installed=.*/installed=unknown/' "$STATE_FILE" 2>/dev/null
+    if [ -f "$STATE_FILE" ]; then
+        sed -i -e 's/^installed=.*/installed=unknown/' -e 's/^installed_version=.*/installed_version=unknown/' "$STATE_FILE" 2>/dev/null || true
+    fi
     touch "$DEST/shell.qml"
     echo "Restored. MacShell reloads by itself."
 }
@@ -171,6 +247,7 @@ while [ $# -gt 0 ]; do
         --json) JSON=1 ;;
         -y|--yes) YES=1 ;;
         --force) FORCE=1 ;;
+        --notify) NOTIFY=1 ;;
         --ref) REF="${2:-}"; shift ;;
         -h|--help) cmd=help ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;

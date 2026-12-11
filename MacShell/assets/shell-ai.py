@@ -31,6 +31,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -479,7 +480,63 @@ def parse_sse_line(line: str) -> tuple[str, dict | None]:
 # ── daemon ───────────────────────────────────────────────────────────────────
 
 def runtime_dir() -> Path:
-    return Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/macshell-{os.getuid()}")
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return Path(xdg)
+    run_user = Path(f"/run/user/{os.getuid()}")
+    try:
+        st = os.lstat(run_user)
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and (stat.S_IMODE(st.st_mode) & 0o077) == 0:
+            return run_user
+    except OSError:
+        pass
+    state = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state"))
+    return state / "macshell" / "run"
+
+
+def ensure_runtime_dir(path: Path | None = None) -> Path:
+    rd = path if path is not None else runtime_dir()
+    uid = os.getuid()
+    try:
+        st = os.lstat(rd)
+    except FileNotFoundError:
+        rd.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.mkdir(rd, 0o700)
+        except FileExistsError:
+            pass
+    try:
+        fd = os.open(rd, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as e:
+        raise PermissionError(f"runtime directory is not a real directory: {rd}") from e
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise PermissionError(f"runtime directory is not a real directory: {rd}")
+        if st.st_uid != uid:
+            raise PermissionError(f"runtime directory not owned by uid {uid}: {rd}")
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            os.fchmod(fd, 0o700)
+            st = os.fstat(fd)
+            if st.st_uid != uid or (stat.S_IMODE(st.st_mode) & 0o077):
+                raise PermissionError(f"runtime directory permissions are not 0700: {rd}")
+    finally:
+        os.close(fd)
+    return rd
+
+
+def _open_secure_file(path: Path, flags: int, mode: int = 0o600) -> int:
+    fd = os.open(path, flags | os.O_NOFOLLOW, mode)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise PermissionError(f"insecure runtime file: {path}")
+        if stat.S_IMODE(st.st_mode) != mode:
+            os.fchmod(fd, mode)
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
 
 
 def sock_path() -> Path:
@@ -593,8 +650,9 @@ class Daemon:
             return ""
         self.stop_llama()
         self.port, self.key = free_port(), secrets.token_hex(16)
-        keyfile = runtime_dir() / "macshell-shell-ai.key"
-        fd = os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        rd = ensure_runtime_dir()
+        keyfile = rd / "macshell-shell-ai.key"
+        fd = _open_secure_file(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(self.key + "\n")
         log = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "macshell" / "shell-ai-llama.log"
@@ -706,14 +764,15 @@ class Daemon:
         return result
 
     def serve(self) -> int:
-        rd = runtime_dir()
-        rd.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lock = open(rd / "macshell-shell-ai.lock", "w")
+        rd = ensure_runtime_dir()
+        lock_fd = _open_secure_file(rd / "macshell-shell-ai.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+        lock = os.fdopen(lock_fd, "w")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
+            lock.close()
             return 0                                          # another daemon is already serving
-        path = sock_path()
+        path = rd / "macshell-shell-ai.sock"
         try:
             path.unlink()
         except FileNotFoundError:

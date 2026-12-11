@@ -4,6 +4,7 @@
 
 import errno
 import fcntl
+import http.client
 import json
 import os
 from pathlib import Path
@@ -811,7 +812,6 @@ def rename_capture(path, stamp, title, since_ms):
 
 def describe(data, mime_type, port, window_app=""):
     import base64
-    import http.client
     magick = shutil.which("magick")
     if magick:
         codec = mime_type.split("/", 1)[1]
@@ -846,11 +846,6 @@ def describe(data, mime_type, port, window_app=""):
             text = json.loads(response.read(128 * 1024))["choices"][0]["message"]["content"]
     except http.client.HTTPException as error:
         raise OSError(str(error)) from error
-        if response.status in (400, 413, 422):
-            raise ImageRejected
-        if response.status != 200:
-            raise OSError(f"vision server HTTP {response.status}")
-        text = json.loads(response.read(128 * 1024))["choices"][0]["message"]["content"]
     result = json.loads(text)
     title = clean_text(result["title"], 120)
     # Window metadata wins over model guesses; fall back to the model's app field only when absent.
