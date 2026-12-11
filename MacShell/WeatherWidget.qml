@@ -70,8 +70,10 @@ Item {
     width: (isSmall ? 158 : (isLarge ? 358 : 338)) * s
     height: (isLarge ? 354 : 168) * scaleF
 
-    // The cloud glyphs are not shown: only the sun / moon get an icon.
-    function showIcon(k) { return k === "sun" || k === "moon"; }
+    function showIcon(k) {
+        return k === "sun" || k === "moon" || k === "partly" || k === "partlyNight"
+            || k === "cloud" || k === "fog" || k === "rain" || k === "snow" || k === "storm";
+    }
 
     // ── light / dark (same rules as the Clock and Calendar widgets) ──
     readonly property bool dark: darkGlass

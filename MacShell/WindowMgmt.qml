@@ -893,7 +893,7 @@ Scope {
         var cs = liveClients();
         for (var i = 0; i < cs.length; i++) {
             var c = cs[i];
-            if (c.mapped && !c.hidden && c.monitor === mon.id && c.workspace && c.workspace.id === wsId && (c.fullscreen === true || c.fullscreen === 2))
+            if (c.mapped && !c.hidden && c.monitor === mon.id && c.workspace && c.workspace.id === wsId && (c.fullscreen === true || (typeof c.fullscreen === "number" && (c.fullscreen & 2) !== 0)))
                 return true;
         }
         return false;

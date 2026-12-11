@@ -415,11 +415,13 @@ Scope {
     function dropFilesOnApp(appKey, paths) {
         var it = itemMap[appKey];
         if (!it) return;
+        var clean = DockLogic.normalizeLocalPaths(paths);
+        if (clean.length === 0) return;
         if (it.special === "folder" && it.folderPath) {
-            Quickshell.execDetached(["sh", "-c", "dest=\"$1\"; shift; for f in \"$@\"; do mv -n -- \"$f\" \"$dest/\"; done", "sh", it.folderPath].concat(paths));
+            Quickshell.execDetached(["sh", "-c", "dest=\"$1\"; shift; for f in \"$@\"; do mv -n -- \"$f\" \"$dest/\"; done", "sh", it.folderPath].concat(clean));
             return;
         }
-        openFilesWithApp(it, paths);
+        openFilesWithApp(it, clean);
     }
     function appDropHit(screenName, sx, sy) {
         var p = trashProbes[screenName];
@@ -2952,7 +2954,8 @@ Scope {
                                         for (var ui2 = 0; ui2 < drop.urls.length; ui2++) paths.push(String(drop.urls[ui2]));
                                         if (cell.modelData.special === "trash") {
                                             if (root.hub && root.hub.desktop && root.hub.desktop.trashMany) {
-                                                root.hub.desktop.trashMany(paths.map(function (u) { return u.indexOf("file://") === 0 ? decodeURIComponent(u.substring(7)) : u; }));
+                                                var trashPaths = DockLogic.normalizeLocalPaths(paths);
+                                                if (trashPaths.length > 0) root.hub.desktop.trashMany(trashPaths);
                                             }
                                         } else {
                                             root.dropFilesOnApp(cell.modelData.key, paths);

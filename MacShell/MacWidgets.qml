@@ -46,8 +46,8 @@ Scope {
     readonly property real glassLiquid: dock ? dock.glassLiquid : 1.0
     readonly property real glassRim: dock ? dock.glassRim : 0.45
     readonly property real glassGrain: dock ? dock.glassGrain : 0.03
-    // widgets keep their own look: the shell's Light / Dark setting does not change them (each widget's own style still can)
-    readonly property bool darkGlass: true
+    // follows the shell's Dark / Light setting (per-widget mode overrides like Calendar/Card still take precedence)
+    readonly property bool darkGlass: (hub && hub.bar) ? hub.bar.darkMode : true
     // Control Center border colour (follows the wallpaper's dominant colour)
     readonly property color borderTint: (hub && hub.bar) ? hub.bar.menuBorderColor : "#8A9AB5"
 
@@ -748,15 +748,60 @@ Scope {
     // ───────────── Liquid Glass backend ─────────────
     // Same shader as the Dock / Menu Bar (liquidglass.frag), compiled with qsb into ~/.config/macwidgets/.
     property string glassState: "idle"                     // idle → building → ready | failed
+    property int glassRetries: 0
+    readonly property int glassMaxRetries: 3
     readonly property string glassShaderSrc: decodeURIComponent(Qt.resolvedUrl("liquidglass.frag").toString().replace("file://", ""))
     readonly property string glassShaderOut: configDir + "/liquidglass.frag.qsb"
-    onAnyLiquidChanged: if (anyLiquid) startGlass()
+    onAnyLiquidChanged: {
+        if (anyLiquid) {
+            if (glassState === "failed") retryGlass();
+            else startGlass();
+        } else {
+            glassRetryT.stop();
+        }
+    }
     onReadyChanged: if (ready && anyLiquid) startGlass()
-    function startGlass() {
-        if (!ready || glassState === "ready" || glassState === "building" || glassState === "failed") return;
+    onGlassStateChanged: {
+        if (glassState === "ready") {
+            glassRetryT.stop();
+            glassStableT.restart();
+        } else {
+            glassStableT.stop();
+            if (glassState === "failed" && ready && anyLiquid && glassRetries < glassMaxRetries) {
+                glassRetryT.interval = Math.min(90000, 10000 * Math.pow(3, glassRetries));
+                glassRetryT.restart();
+            }
+        }
+    }
+    function startGlass(force) {
+        if (!ready || glassState === "ready" || glassState === "building") return;
+        if (glassState === "failed" && !force) return;
+        glassRetryT.stop();
+        glassStableT.stop();
         glassState = "building";
         qsbProc.running = true;
         if (hub) hub.refreshWallpaper();
+    }
+    function retryGlass() {
+        glassRetries = 0;
+        glassStableT.stop();
+        if (glassState === "failed") glassState = "idle";
+        startGlass(true);
+    }
+    Timer {
+        id: glassStableT
+        interval: 5000
+        repeat: false
+        onTriggered: if (root.glassState === "ready") root.glassRetries = 0
+    }
+    Timer {
+        id: glassRetryT
+        repeat: false
+        onTriggered: {
+            if (!root.ready || !root.anyLiquid || root.glassState !== "failed") return;
+            root.glassRetries++;
+            root.startGlass(true);
+        }
     }
     Process {
         id: qsbProc

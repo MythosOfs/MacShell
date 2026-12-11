@@ -107,20 +107,27 @@ function fanItemTransform(index, total) {
     };
 }
 
-// command: the entry's Exec as an argv (Quickshell's DesktopEntry.command, quoting already resolved). It runs as it is,
-// never through a shell: a file field code (%f %F %u %U) is replaced by the paths, other field codes are dropped, and
-// without a file code the paths are appended.
-function buildOpenFilesArgs(command, paths) {
+function normalizeLocalPaths(paths) {
     var cleanPaths = [];
     if (Array.isArray(paths)) {
         for (var i = 0; i < paths.length; i++) {
             var p = String(paths[i] || "").trim();
             if (p.indexOf("file://") === 0) {
-                try { p = decodeURIComponent(p.substring(7)); } catch (e) { p = p.substring(7); }
+                p = p.substring(7);
+                if (p.indexOf("localhost/") === 0) p = p.substring(9);
+                try { p = decodeURIComponent(p); } catch (e) {}
             }
             if (p) cleanPaths.push(p);
         }
     }
+    return cleanPaths;
+}
+
+// command: the entry's Exec as an argv (Quickshell's DesktopEntry.command, quoting already resolved). It runs as it is,
+// never through a shell: a file field code (%f %F %u %U) is replaced by the paths, other field codes are dropped, and
+// without a file code the paths are appended.
+function buildOpenFilesArgs(command, paths) {
+    var cleanPaths = normalizeLocalPaths(paths);
     if (cleanPaths.length === 0) return null;
     var out = [], placed = false;
     if (Array.isArray(command)) {

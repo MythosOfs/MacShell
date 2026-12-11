@@ -82,6 +82,11 @@ ShellRoot {
         property string avatar: root.cu && root.cu.avatar ? root.cu.avatar : ""
         property string wallpaper: root.cu && root.cu.wallpaper ? root.cu.wallpaper : ""
         property string wallpaperVideo: ""
+        property string aerialVideo: ""
+        property real aerialRate: 1.0
+        property string canvasMode: "off"
+        property string canvasVideo: ""
+        property string canvasSource: ""
         property bool use24h: !(root.cu && root.cu.use24h === false)
         property var clockCfg: root.cu && root.cu.clock ? root.cu.clock : ({})
         property int wifiLevel: -1
