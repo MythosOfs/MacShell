@@ -159,6 +159,8 @@ Scope {
                 visible: false
                 function checkReady() {
                     if (hasContent && ow.mine && fx.job && held === fx.job.tl && !fx.captured) {
+                        if (fx.effect === "fade") fadeTex.scheduleUpdate();
+                        else capTex.scheduleUpdate();
                         fx.captured = true;
                         captureWait.stop();
                         fx.start();
@@ -172,7 +174,7 @@ Scope {
                     function onJobChanged() { Qt.callLater(cap.checkReady); }
                 }
             }
-            ShaderEffectSource { id: capTex; sourceItem: cap; hideSource: true; visible: false; live: true; smooth: true }
+            ShaderEffectSource { id: capTex; sourceItem: (ow.mine && fx.effect === "genie") ? cap : null; hideSource: true; visible: false; live: false; smooth: true }
 
             // Genie
             ShaderEffect {
@@ -197,7 +199,7 @@ Scope {
                 height: ow.w.height
                 opacity: 1 - fx.progress
                 scale: 1 - 0.08 * fx.progress
-                ShaderEffectSource { anchors.fill: parent; sourceItem: cap; live: true }
+                ShaderEffectSource { id: fadeTex; anchors.fill: parent; sourceItem: (ow.mine && fx.effect === "fade") ? cap : null; hideSource: true; live: false }
             }
         }
     }

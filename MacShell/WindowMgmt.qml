@@ -792,6 +792,7 @@ Scope {
                                     width: 40; height: 40
                                     source: card.iconSrc
                                     sourceSize: Qt.size(80, 80)
+                                    asynchronous: true
                                     smooth: true
                                 }
 

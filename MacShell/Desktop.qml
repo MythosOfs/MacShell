@@ -801,8 +801,8 @@ Scope {
                         cache: true
                         smooth: true
                         fillMode: Image.PreserveAspectCrop
-                        sourceSize.width: width
-                        source: root.dock && root.dock.wallpaperFor && root.dock.fileUrl
+                        sourceSize.width: Math.max(1, Math.round(width * 0.5 * Math.max(1, w.devicePixelRatio || 1)))
+                        source: w.glassNeeded && root.dock && root.dock.wallpaperFor && root.dock.fileUrl
                             ? root.dock.fileUrl(root.dock.wallpaperFor(w.modelData.name)) : ""
                     }
                     LiveWall {

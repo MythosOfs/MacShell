@@ -31,12 +31,13 @@ Item {
     readonly property real sp1: (topHold + topDepth) / stripH
     readonly property real hp0: Math.min(0.85, topHold / Math.max(1, height))
     readonly property real hp1: Math.min(0.95, Math.max(hp0 + 0.01, (topHold + topDepth) / Math.max(1, height)))
+    readonly property bool active: fb.visible && fb.target !== null && fb.topAmount > 0.01
 
     ShaderEffectSource {
         id: raw
-        sourceItem: fb.target
-        hideSource: fb.target !== null
-        live: true
+        sourceItem: fb.active ? fb.target : null
+        hideSource: fb.active
+        live: fb.active
         visible: false
         width: fb.width; height: fb.height
     }
@@ -44,7 +45,7 @@ Item {
     // sharp copy: fades out under the toolbar, back to full over the ramp
     Item {
         id: sharpMask
-        visible: false; layer.enabled: true
+        visible: false; layer.enabled: fb.active
         width: fb.width; height: fb.height
         Rectangle {
             anchors.fill: parent
@@ -65,6 +66,7 @@ Item {
     }
     MultiEffect {
         anchors.fill: parent
+        visible: fb.active
         source: raw
         autoPaddingEnabled: false
         maskEnabled: true
@@ -74,18 +76,18 @@ Item {
     // blurred copy: strongest under the toolbar, melting away down the ramp
     Item {
         id: part
-        visible: fb.target !== null && fb.topAmount > 0.01
+        visible: fb.active
         width: fb.width; height: fb.stripH
         ShaderEffectSource {
             id: src
-            sourceItem: fb.target
+            sourceItem: fb.active ? fb.target : null
             sourceRect: Qt.rect(0, 0, part.width, part.height)
             width: part.width; height: part.height
-            live: true; visible: false
+            live: fb.active; visible: false
         }
         Item {
             id: blurMask
-            visible: false; layer.enabled: true
+            visible: false; layer.enabled: fb.active
             width: part.width; height: part.height
             Rectangle {
                 anchors.fill: parent

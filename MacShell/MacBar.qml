@@ -5656,6 +5656,8 @@ Scope {
                 id: grabTimer
                 interval: 40                         // let the cut-out settle at its final size before it is grabbed
                 onTriggered: {
+                    if (frozen.status === Image.Loading) { grabTimer.restart(); return; }
+                    if (frozen.status !== Image.Ready || !cutLoader.item) { root.shotClose(); return; }
                     var out = root.shotTmp + "/macshot-out-" + Date.now() + ".png";
                     var kk = shw.k;
                     var meta = {
@@ -5687,16 +5689,35 @@ Scope {
                     }
                 }
 
-                Image { id: frozen; anchors.fill: parent; source: shw.snap; fillMode: Image.Stretch; smooth: true }
-                Rectangle { anchors.fill: parent; color: "black"; opacity: 0.42 }
+                Image {
+                    id: frozen; anchors.fill: parent; source: shw.snap; fillMode: Image.Stretch; smooth: true; asynchronous: true; cache: false
+                    onStatusChanged: if (status === Image.Ready && shw.grabbing) grabTimer.restart()
+                }
+                // Dim everything outside the selection (avoids a second full-screen Image copy of shw.snap)
+                Rectangle { visible: !shw.hasSel; anchors.fill: parent; color: "black"; opacity: 0.42 }
+                Rectangle { visible: shw.hasSel; x: 0; y: 0; width: shw.width; height: Math.max(0, shw.selY); color: "black"; opacity: 0.42 }
+                Rectangle { visible: shw.hasSel; x: 0; y: shw.selY + shw.selH; width: shw.width; height: Math.max(0, shw.height - (shw.selY + shw.selH)); color: "black"; opacity: 0.42 }
+                Rectangle { visible: shw.hasSel; x: 0; y: shw.selY; width: Math.max(0, shw.selX); height: shw.selH; color: "black"; opacity: 0.42 }
+                Rectangle { visible: shw.hasSel; x: shw.selX + shw.selW; y: shw.selY; width: Math.max(0, shw.width - (shw.selX + shw.selW)); height: shw.selH; color: "black"; opacity: 0.42 }
 
-                // the selected area, undimmed. This item is what gets cropped, so nothing else may be drawn inside it
+                // the selected area, undimmed. Only populates a crop-sized ShaderEffectSource while grabbing so grabToImage captures native pixels without a second full-screen Image decode
                 Item {
                     id: cut
                     visible: shw.hasSel
                     x: shw.selX; y: shw.selY; width: shw.selW; height: shw.selH
                     clip: true
-                    Image { x: -cut.x; y: -cut.y; width: shw.width; height: shw.height; source: shw.snap; fillMode: Image.Stretch; smooth: true }
+                    Loader {
+                        id: cutLoader
+                        active: shw.grabbing && shw.hasSel && frozen.status === Image.Ready
+                        anchors.fill: parent
+                        sourceComponent: ShaderEffectSource {
+                            sourceItem: frozen
+                            sourceRect: Qt.rect(cut.x, cut.y, cut.width, cut.height)
+                            textureSize: Qt.size(Math.max(1, Math.round(cut.width * shw.k)), Math.max(1, Math.round(cut.height * shw.k)))
+                            live: false
+                            smooth: true
+                        }
+                    }
                 }
                 Rectangle {
                     visible: shw.hasSel && !shw.grabbing
@@ -16098,7 +16119,7 @@ Scope {
                                         sourceSize.width: 420
                                         fillMode: Image.PreserveAspectCrop
                                         asynchronous: true
-                                        cache: true
+                                        cache: false
                                         smooth: true
                                     }
                                     Rectangle {
@@ -16123,6 +16144,7 @@ Scope {
                                         active: wc.modelData.video && wc.modelData.preview !== "" && (wcMa.containsMouse || wc.sel) && root.wpOpen
                                         sourceComponent: AnimatedImage {
                                             source: root.fileUrl(wc.modelData.preview)
+                                            sourceSize: Qt.size(420, 420)
                                             fillMode: Image.PreserveAspectCrop
                                             asynchronous: true
                                             cache: false
@@ -16734,9 +16756,10 @@ Scope {
                                 id: peekImg
                                 anchors.fill: parent; anchors.margins: 8
                                 source: shotPeek.src
-                                sourceSize: Qt.size(1920, 1920)          // decoded at most this large, aspect kept
+                                sourceSize: Qt.size(Math.max(1, Math.ceil(960 * Math.max(1, Screen.devicePixelRatio))),
+                                                    Math.max(1, Math.ceil(720 * Math.max(1, Screen.devicePixelRatio))))
                                 fillMode: Image.PreserveAspectFit
-                                asynchronous: true; smooth: true; mipmap: true
+                                asynchronous: true; cache: false; smooth: true; mipmap: true
                             }
                         }
 

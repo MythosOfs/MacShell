@@ -51,7 +51,7 @@ Item {
         id: ownSes
         sourceItem: (gs.own && gs.glass) ? ownLayer : null
         hideSource: true
-        live: true
+        live: gs.own && gs.glass && gs.visible
         mipmap: true
         visible: false
     }

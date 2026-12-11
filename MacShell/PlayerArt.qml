@@ -24,7 +24,7 @@ Item {
         anchors.fill: parent
         radius: art.r
         visible: false
-        layer.enabled: true
+        layer.enabled: art.visible && (idle.visible || artImg.status === Image.Ready)
     }
     // placeholder (nothing playing / no artwork): the embossed music note on gray, built from a vector path + 3D shading
     Item {
@@ -53,7 +53,7 @@ Item {
                 id: noteSrc
                 width: 512; height: 512
                 visible: false
-                layer.enabled: true
+                layer.enabled: idle.visible
                 layer.samples: 4
                 Shape {
                     anchors.fill: parent
@@ -90,7 +90,7 @@ Item {
                 id: rimSrc
                 width: 512; height: 512
                 visible: false
-                layer.enabled: true
+                layer.enabled: idle.visible
                 Shape {
                     x: 10; y: 2
                     width: 512; height: 512

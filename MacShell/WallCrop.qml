@@ -19,4 +19,5 @@ ShaderEffectSource {
     sourceItem: wall
     hideSource: true                    // the wall is drawn only through its crops (a hidden VideoOutput would get no frames)
     visible: wall !== null && wall.active
+    live: visible
 }

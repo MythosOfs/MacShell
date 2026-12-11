@@ -164,12 +164,13 @@ Item {
     }
 
     // shared, pre-blurred copy of the scene that every glass slab (and the clock) refracts
+    onShownChanged: if (shown && !leaving && (wallVideo.active || canvasBgLoader.active)) sceneTex.scheduleUpdate()
     ShaderEffectSource {
         id: sceneTex
         sourceItem: scene
         // with a video wallpaper the scene changes every frame: the glass copy refreshes at 12 fps instead
         // (blur + every glass shader re-running 30-60x a second was the main GPU cost on the lock screen)
-        live: !wallVideo.active && !canvasBgLoader.active
+        live: !wallVideo.active && !canvasBgLoader.active && ls.shown && !ls.leaving
         visible: false
         textureSize: Qt.size(Math.max(1, Math.round(ls.width / 2)), Math.max(1, Math.round(ls.height / 2)))
     }
@@ -191,7 +192,7 @@ Item {
     ShaderEffectSource {
         id: glassTex
         sourceItem: sceneBlurFx
-        live: true
+        live: ls.shown && !ls.leaving
         mipmap: true
         visible: false
     }
@@ -1344,7 +1345,7 @@ Item {
             id: lyrView
             anchors.fill: parent
             clip: true
-            layer.enabled: true
+            layer.enabled: lyr.opacity > 0.01
             layer.effect: ShaderEffect {
                 fragmentShader: Qt.resolvedUrl("fade.frag.qsb")
                 property real fadeTop: 0.24

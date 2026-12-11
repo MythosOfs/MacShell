@@ -1406,10 +1406,10 @@ Scope {
                         hold: true
                         healOnResize: false
                         graceMs: 250
-                        layer.enabled: true
+                        layer.enabled: oldSnap.visible && oldSv.hasContent === true
                         layer.effect: MultiEffect { maskEnabled: true; maskSource: oldMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
                     }
-                    Item { id: oldMask; anchors.fill: parent; visible: false; layer.enabled: true; Rectangle { anchors.fill: parent; radius: 10; color: "black" } }
+                    Item { id: oldMask; anchors.fill: parent; visible: false; layer.enabled: oldSv.layer.enabled; Rectangle { anchors.fill: parent; radius: 10; color: "black" } }
                     ParallelAnimation {
                         id: oldOut
                         NumberAnimation { target: oldSnap; property: "opacity"; from: 1; to: 0; duration: 340; easing.type: Easing.OutCubic }
@@ -1466,10 +1466,10 @@ Scope {
                         wantLive: tearGhost.isWin && tearWin.visible && tearGhost.visible && !root.previewHold
                         hold: root.previewHold
                         healOnResize: false
-                        layer.enabled: true
+                        layer.enabled: gsv.visible
                         layer.effect: MultiEffect { maskEnabled: true; maskSource: gsvMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
                     }
-                    Item { id: gsvMask; anchors.fill: parent; visible: false; layer.enabled: true; Rectangle { anchors.fill: parent; radius: 10; color: "black" } }
+                    Item { id: gsvMask; anchors.fill: parent; visible: false; layer.enabled: gsv.visible; Rectangle { anchors.fill: parent; radius: 10; color: "black" } }
                     Rectangle {
                         visible: tearGhost.isWin
                         anchors.fill: parent; radius: 10; color: "transparent"
@@ -1993,11 +1993,13 @@ Scope {
                             id: wpNext
                             visible: false
                             width: 1; height: 1
+                            readonly property url targetSrc: root.fileUrl(root.wallpaperFor(win.modelData.name))
+                            onTargetSrcChanged: if (targetSrc.toString() === "") wpShown.source = ""
                             onStatusChanged: {
                                 console.log("[macdock-glass] wallpaper image status:", status, "(1 = ready, 2 = loading, 3 = error)", source);
                                 if (status === Image.Ready) wpShown.source = source;
                             }
-                            source: root.fileUrl(root.wallpaperFor(win.modelData.name))
+                            source: targetSrc !== wpShown.source ? targetSrc : ""
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
                             sourceSize.width: flatRoot.ts > 0 ? bd.width * flatRoot.ts : bd.width
@@ -2601,7 +2603,7 @@ Scope {
                                     width: img.width
                                     height: img.height
                                     visible: false
-                                    layer.enabled: true
+                                    layer.enabled: root.iconTile && !cell.isSep && !cell.thumbReady
                                     Rectangle {
                                         anchors.fill: parent
                                         radius: width * 0.245
@@ -2614,7 +2616,7 @@ Scope {
                                     height: width
                                     color: domCanvas.dom
                                     visible: false
-                                    layer.enabled: true
+                                    layer.enabled: root.iconTile && !cell.isSep && !cell.thumbReady
                                 }
                                 MultiEffect {
                                     id: fillFx
@@ -2746,6 +2748,7 @@ Scope {
                                     sourceSize: Qt.size(Math.ceil(root.iconSize * root.magnification * 0.6),
                                                         Math.ceil(root.iconSize * root.magnification * 0.6))
                                     fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
                                     smooth: true
                                     mipmap: true
                                 }

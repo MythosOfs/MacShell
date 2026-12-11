@@ -62,7 +62,7 @@ Item {
             opacity: b.visA
             scale: 0.7 + 0.3 * b.visA
             visible: opacity > 0.01
-            layer.enabled: true
+            layer.enabled: visible && (b.pulse > 0.001 || b.visA < 0.999)
             layer.effect: MultiEffect { blurEnabled: true; blurMax: 24; blur: Math.min(1, (1 - b.visA) * 0.9 + b.pulse * 0.45) }
         }
         PlayerGlyph {
@@ -73,7 +73,7 @@ Item {
             opacity: b.visB
             scale: 0.7 + 0.3 * b.visB
             visible: opacity > 0.01
-            layer.enabled: true
+            layer.enabled: visible && (b.pulse > 0.001 || b.visB < 0.999)
             layer.effect: MultiEffect { blurEnabled: true; blurMax: 24; blur: Math.min(1, (1 - b.visB) * 0.9 + b.pulse * 0.45) }
         }
     }

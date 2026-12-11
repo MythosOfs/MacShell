@@ -941,6 +941,7 @@ Scope {
                                 anchors.verticalCenter: parent.verticalCenter
                                 source: ico
                                 sourceSize: Qt.size(64, 64)
+                                asynchronous: true
                                 smooth: true
                             }
                             Column {
@@ -1117,6 +1118,7 @@ Scope {
                                             width: 56; height: 56
                                             source: wCard.ico
                                             sourceSize: Qt.size(112, 112)
+                                            asynchronous: true
                                             smooth: true
                                         }
                                         Text {
@@ -1232,6 +1234,7 @@ Scope {
                                         anchors.verticalCenter: parent.verticalCenter
                                         source: wCard.ico
                                         sourceSize: Qt.size(32, 32)
+                                        asynchronous: true
                                         smooth: true
                                     }
                                     Text {
@@ -1324,6 +1327,7 @@ Scope {
                                 width: 22; height: 22
                                 source: ico
                                 sourceSize: Qt.size(44, 44)
+                                asynchronous: true
                             }
                             Text {
                                 width: 104
