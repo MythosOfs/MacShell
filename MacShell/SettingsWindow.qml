@@ -766,6 +766,101 @@ Window {
             }
         }
 
+        // Liquid Glass sidebar column. Hyprland's own window blur is far too weak to frost it (the wallpaper showed through
+        // almost unfiltered), so the column draws its own backdrop: the wallpaper exactly where the window sits, blurred once
+        // like Spotlight, under the same liquidglass shader as the Control Center. Static picture: nothing re-renders while
+        // it is open; the Loader is gone while Settings is closed. It reaches 24 px under the opaque page area, which hides
+        // its right corners. Without it (no Liquid Glass, no position yet) the old tint over Hyprland's blur stays.
+        Loader {
+            id: sbGlass
+            x: 1; y: 1; z: -1
+            width: sidebar.edge + 23; height: frame.height - 2
+            active: prefsWindow.visible && root.liquidActive && prefsGlassGeo.ok && root.wallpaperFor(prefsGlassGeo.mon) !== ""
+            readonly property bool on: status === Loader.Ready && item.ready
+            readonly property var ctx: on ? item.ctx : null
+            sourceComponent: Item {
+                id: sgl
+                readonly property real m: 64            // backdrop margin (room for the blur and the refraction)
+                readonly property bool ready: wpImg.status === Image.Ready
+                readonly property alias ctx: gctx
+                opacity: ready ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                Item {
+                    id: wp
+                    x: -sgl.m; y: -sgl.m
+                    width: sgl.width + 2 * sgl.m; height: sgl.height + 2 * sgl.m
+                    Rectangle { anchors.fill: parent; color: "#141418" }
+                    Image {
+                        id: wpImg
+                        x: sgl.m - 1 - prefsGlassGeo.x
+                        y: sgl.m - 1 - prefsGlassGeo.y
+                        width: prefsGlassGeo.mw; height: prefsGlassGeo.mh
+                        source: root.fileUrl(root.wallpaperFor(prefsGlassGeo.mon))
+                        sourceSize.width: prefsGlassGeo.mw
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true; smooth: true
+                    }
+                }
+                ShaderEffectSource {
+                    id: wpSrc
+                    sourceItem: wp
+                    hideSource: true
+                    textureSize: Qt.size(Math.max(1, Math.round(wp.width / 2)), Math.max(1, Math.round(wp.height / 2)))
+                    visible: false
+                }
+                MultiEffect {
+                    id: wpBlur
+                    source: wpSrc
+                    width: wpSrc.textureSize.width; height: wpSrc.textureSize.height
+                    blurEnabled: true
+                    blurMax: 64                         // Spotlight's strong frost: the sidebar rows stay readable over anything
+                    blur: 1.0
+                    autoPaddingEnabled: false
+                    visible: false
+                }
+                ShaderEffectSource {
+                    id: wpBlurSrc
+                    sourceItem: wpBlur
+                    mipmap: true                        // liquidglass.frag samples with textureLod(): it needs mip levels
+                    visible: false
+                }
+                GlassCtx {
+                    id: gctx
+                    showBorders: root.bar ? root.bar.showBorders : false
+                    contrastBoost: root.bar && root.bar.increaseContrast ? 0.25 : 0
+                    src: wpBlurSrc
+                    frame: frame
+                    srcRect: Qt.rect(1 - sgl.m, 1 - sgl.m, wp.width, wp.height)
+                    liquid: true
+                    shaderUrl: root.glassShaderUrl
+                    dark: pal.dark
+                    veil: pal.dark ? 1.2 : 0              // twice Spotlight's: white rows stay >= 4.5:1 even over a bright yellow wallpaper
+                    lightVeil: 1.0
+                    tint: root.bar ? root.bar.glassOpacity : 0.42
+                    intensity: root.bar ? Math.max(1, root.bar.glassIntensity) : 1     // text-heavy: only towards Tinted
+                    strength: (root.bar ? root.bar.glassLiquid : 1) * 0.6
+                    rim: (root.bar ? root.bar.glassRim : 0.45) * 0.35
+                    rimTint: 1
+                    ringW: 0.35
+                    whiteEdge: false
+                    grain: root.bar ? root.bar.glassGrain : 0.015
+                    magnifyMul: 0
+                    onFailed: root.glassState = "failed"
+                }
+                // the column: a big flat pane (barely any lens), the floating sidebar card on top is the real lens
+                GGlass {
+                    anchors.fill: parent
+                    gx: gctx
+                    cornerR: frame.radius - 1
+                    thickness: 18
+                    strengthMul: 0.35
+                    shadowAmt: 0
+                    flatInner: 1
+                }
+                Rectangle { x: sidebar.edge - 2; width: 1; height: parent.height; color: pal.sep }    // hairline to the page area
+            }
+        }
+
         // opaque page area: from the sidebar column's right edge to the window edge (rounded on the right only)
         Rectangle {
             x: sidebar.edge; y: 1
@@ -809,13 +904,21 @@ Window {
             width: sidebar.floating ? 224 : 232
             height: parent.height - 2 * sidebar.inset
             radius: frame.radius - sidebar.inset
-            // frosted: a translucent pane over Hyprland's blur of what's behind the window (no Liquid Glass shader)
-            color: sidebar.floating ? (pal.dark ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(1, 1, 1, 0.35)) : "transparent"
+            // Liquid Glass (sbGlass): the card is a glass lens over the frosted column, with a specular rim. Fallback: a
+            // translucent pane over Hyprland's blur of what's behind the window
+            color: sidebar.floating && !sbGlass.on ? (pal.dark ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(1, 1, 1, 0.35)) : "transparent"
             border.width: sidebar.floating ? 1 : 0
             border.color: pal.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(1, 1, 1, 0.55)
+            Loader {
+                active: sidebar.floating && sbGlass.on
+                anchors.fill: parent
+                z: -1
+                sourceComponent: GGlass { gx: sbGlass.ctx; cornerR: sidebar.radius; thickness: 22; shadowAmt: 0.18; flatInner: 1 }
+            }
             // the column's translucent fill (behind the card), drawn as ONE layer so the rounded body and the square right edge
             // don't add up to a darker band: both shapes are opaque inside the layer, and the layer carries the translucency
             Item {
+                visible: !sbGlass.on
                 x: 1 - sidebar.x; y: 1 - sidebar.y
                 width: sidebar.edge - 1; height: frame.height - 2
                 z: -1
