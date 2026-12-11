@@ -1,6 +1,6 @@
 /* Test-only virtual pointer for tests/e2e/bar-focus.sh: clicks inside the private nested compositor only (never uinput, so never
    the user's desktop). One device for the whole run: a device per click made the seat gain and lose its pointer, clients got
-   enter at -1,-1 and missed the click. Usage: vptr <layout_w> <layout_h> < commands; "move X Y" (layout px), "click", "press" or "release", "scroll N" (wheel notches), "ok" each. */
+   enter at -1,-1 and missed the click. Usage: vptr <layout_w> <layout_h> < commands; "move X Y" (layout px), "click", "press" or "release", "scroll N" (wheel notches), "scrollpx DY" (px, + = down), "ok" each. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +31,9 @@ int main(int c, char **v) {
             wl_display_roundtrip(dpy); usleep(30000);
             zwlr_virtual_pointer_v1_button(p, t += 16, 0x110, 1); zwlr_virtual_pointer_v1_frame(p); wl_display_roundtrip(dpy); usleep(90000);
             zwlr_virtual_pointer_v1_button(p, t += 90, 0x110, 0); zwlr_virtual_pointer_v1_frame(p);
+        } else if (sscanf(line, "scrollpx %d", &dy) == 1) {
+            zwlr_virtual_pointer_v1_axis_source(p, WL_POINTER_AXIS_SOURCE_WHEEL);
+            zwlr_virtual_pointer_v1_axis(p, t += 16, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(dy)); zwlr_virtual_pointer_v1_frame(p);
         } else if (!strncmp(line, "press", 5) || !strncmp(line, "release", 7)) {
             zwlr_virtual_pointer_v1_button(p, t += 16, 0x110, line[0] == 'p'); zwlr_virtual_pointer_v1_frame(p);
         } else if (sscanf(line, "scroll %d", &dy) == 1) {      /* wheel notches, positive = down */

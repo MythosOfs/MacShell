@@ -527,7 +527,9 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             renderType: Text.NativeRendering
             anchors.horizontalCenter: parent.horizontalCenter
+            // without the large clock the time rides along in this small header line
             text: I18n.locale().toString(ls.st.now, ls.ckShortDate ? I18n.tr("ddd MMM d") : I18n.tr("dddd, MMMM d"))
+                  + (ls.bigClock ? "" : "  " + ls.timeStr)
             color: Qt.rgba(1, 1, 1, 0.92)
             font.family: ls.ckFont === "serif" && ls.ckFontOk ? "Noto Serif Display" : ls.fam
             font.pixelSize: (ls.ckShortDate ? 23 : 25) * ls.u; font.weight: Font.DemiBold
@@ -542,7 +544,10 @@ Item {
             anchors.topMargin: -14 * ls.u
             anchors.horizontalCenter: parent.horizontalCenter
             width: timeTxt.implicitWidth + 40
-            height: timeTxt.implicitHeight
+            // "Show large clock" scope: fades out and folds away (the media bubble below moves up with it)
+            height: timeTxt.implicitHeight * ls.bigT
+            opacity: ls.bigT
+            visible: ls.bigT > 0
             // room captured around the digits: the morph scales / realigns a little past the text box, and the glass
             // refracts past its edges — without it the clock got cropped mid-animation
             readonly property real mp: Math.max(48 * ls.u, ls.clockPx * 0.5)
@@ -556,9 +561,7 @@ Item {
                 animateWidth: false         // box snaps to the new width; the digits stay centred through the morph
                 stretch: false
                 scaleIn: 1.03; scaleOut: 0.97
-                // 12- or 24-hour, as set in MacShell (no AM/PM, like the macOS / iOS lock screen)
-                // (Qt's "h" only goes 12-hour together with AP, so the hour is computed here)
-                text: ls.st.use24h ? Qt.formatTime(ls.st.now, I18n.tr("H:mm")) : ((ls.st.now.getHours() % 12) || 12) + Qt.formatTime(ls.st.now, ":mm")
+                text: ls.timeStr
                 color: "white"
                 font.family: ls.ckFamily; font.pixelSize: ls.clockPx; font.weight: Font.Bold
                 font.variableAxes: ({ "wght": ls.clockWght })
@@ -746,6 +749,15 @@ Item {
         }
     }
     readonly property bool ckShortDate: ckCfg.d === "short"
+    // "Show large clock": both (screen saver and lock screen, default) | lock (hidden while the Aerial screen saver
+    // runs, i.e. before the lock is engaged) | never (only the small time in the date line)
+    readonly property string ckScope: ["both", "lock", "never"].indexOf(ckCfg.s) >= 0 ? ckCfg.s : "both"
+    readonly property bool bigClock: ckScope === "both" || (ckScope === "lock" && (ls.st.aerialVideo === "" || ls.st.engaged))
+    property real bigT: bigClock ? 1 : 0
+    Behavior on bigT { NumberAnimation { duration: 450; easing.type: Easing.OutCubic } }
+    // 12- or 24-hour, as set in MacShell (no AM/PM, like the macOS / iOS lock screen)
+    // (Qt's "h" only goes 12-hour together with AP, so the hour is computed here)
+    readonly property string timeStr: ls.st.use24h ? Qt.formatTime(ls.st.now, I18n.tr("H:mm")) : ((ls.st.now.getHours() % 12) || 12) + Qt.formatTime(ls.st.now, ":mm")
     // size per font (all shrink together when the cover / lyrics need the room)
     readonly property real ckBase: (ckFont === "serif" ? 168 : (ckFont === "rounded" ? 176 : 172))
                                    * (ckWeight < 330 ? 1.12 : 1.0)

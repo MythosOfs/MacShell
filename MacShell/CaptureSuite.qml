@@ -22,7 +22,9 @@ Scope {
     property int delaySecs: 0          // 0 | 5 | 10
     property int countdown: 0
     property string pendingMode: ""    // "screen" | "sel" | "window" | "record"
-    property bool recordMic: false
+    // Options menu (macOS Cmd+Shift+5 › Options): timer, microphone, system audio. The choices live in MacBar's settings.
+    property bool optionsOpen: false
+    property var micSources: []        // [{ name, desc }] PipeWire inputs, read each time the menu opens
 
     // ── Floating Screenshot Thumbnail state ──
     property string thumbPath: ""
@@ -38,7 +40,48 @@ Scope {
     property var markupShapes: []         // [{ tool, color, x0, y0, x1, y1, pts, text }]
 
     function openToolbar() { toolbarOpen = true; }
-    function closeToolbar() { toolbarOpen = false; countdown = 0; delayTimer.stop(); }
+    function closeToolbar() { toolbarOpen = false; optionsOpen = false; countdown = 0; delayTimer.stop(); }
+    function toggleOptions() {
+        optionsOpen = !optionsOpen;
+        if (optionsOpen && !micProc.running) micProc.running = true;
+    }
+    // `pactl -f json list sources` → the microphones (no output monitors, not the recording mix itself)
+    function parseMicSources(text) {
+        var out = [], a;
+        try { a = JSON.parse(text); } catch (e) { return out; }
+        if (!Array.isArray(a)) return out;
+        for (var i = 0; i < a.length; i++) {
+            var n = String(a[i].name || ""), cls = a[i].properties ? String(a[i].properties["device.class"] || "") : "";
+            if (n === "" || cls === "monitor" || /\.monitor$/.test(n) || n.indexOf("macbar_rec_mix") === 0) continue;
+            out.push({ name: n, desc: String(a[i].description || n) });
+        }
+        return out;
+    }
+    // the menu as rows: { h } section title, { sep }, { l, c, a } a choice (label, checked, action)
+    // the picked microphone stays listed while it is unplugged (the recording then skips it)
+    function optionRows(delay, sources, mic, sys) {
+        var r = [{ h: I18n.tr("Timer") }], seen = mic === "";
+        [0, 5, 10].forEach(function (d) { r.push({ l: d === 0 ? I18n.tr("None") : d + " " + I18n.tr("Seconds"), c: delay === d, a: "delay:" + d }); });
+        r.push({ sep: true }, { h: I18n.tr("Microphone") }, { l: I18n.tr("None"), c: mic === "", a: "mic:" });
+        for (var i = 0; i < sources.length; i++) {
+            r.push({ l: sources[i].desc, c: sources[i].name === mic, a: "mic:" + sources[i].name });
+            if (sources[i].name === mic) seen = true;
+        }
+        if (!seen) r.push({ l: mic + " " + I18n.tr("(not connected)"), c: true, a: "mic:" + mic });
+        r.push({ sep: true }, { h: I18n.tr("Capture") }, { l: I18n.tr("Include System Audio"), c: sys, a: "sys" });
+        return r;
+    }
+    function optionPicked(a) {
+        if (a.indexOf("delay:") === 0) delaySecs = parseInt(a.substring(6));
+        else if (!bar) return;
+        else if (a.indexOf("mic:") === 0) bar.recordMicSource = a.substring(4);
+        else if (a === "sys") bar.recordSystemAudio = !bar.recordSystemAudio;
+    }
+    Process {
+        id: micProc
+        command: ["pactl", "-f", "json", "list", "sources"]
+        stdout: StdioCollector { onStreamFinished: root.micSources = root.parseMicSources(text) }
+    }
     function toggleToolbar() { if (toolbarOpen) closeToolbar(); else openToolbar(); }
 
     function showThumbnail(path) {
@@ -70,6 +113,7 @@ Scope {
 
     function runCapture(mode) {
         toolbarOpen = false;
+        optionsOpen = false;
         if (delaySecs > 0) {
             pendingMode = mode;
             countdown = delaySecs;
@@ -121,7 +165,9 @@ Scope {
         sourceComponent: PanelWindow {
             screen: root.focusedScreen()
             anchors { bottom: true; left: true; right: true }
-            implicitHeight: 190
+            id: tbWin
+            // grows only while the Options menu is open, so the empty strip above the toolbar does not eat clicks
+            implicitHeight: root.optionsOpen ? Math.max(190, optMenu.height + 8 + tbPill.height + tbPill.anchors.bottomMargin + 12) : 190
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
             WlrLayershell.namespace: "maccapturebar"
@@ -131,7 +177,9 @@ Scope {
             Item {
                 anchors.fill: parent
                 focus: root.toolbarOpen
-                Keys.onEscapePressed: root.closeToolbar()
+                Keys.onEscapePressed: { if (root.optionsOpen) root.optionsOpen = false; else root.closeToolbar(); }
+                // a click beside the menu closes it (macOS menus do the same)
+                MouseArea { anchors.fill: parent; enabled: root.optionsOpen; onClicked: root.optionsOpen = false }
 
                 // Countdown pill
                 Rectangle {
@@ -150,6 +198,7 @@ Scope {
 
                 // Main toolbar pill (sits cleanly above the Dock like macOS Cmd+Shift+5)
                 Rectangle {
+                    id: tbPill
                     visible: root.toolbarOpen
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
@@ -191,20 +240,18 @@ Scope {
 
                         Rectangle { width: 1; height: 28; anchors.verticalCenter: parent.verticalCenter; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12) }
 
-                        // Timer delay cycle (0s -> 5s -> 10s)
+                        // Options ▾ (timer, microphone, system audio), like the macOS capture toolbar
                         Rectangle {
-                            height: 38; radius: 12; width: tdLbl.implicitWidth + 18
-                            color: tdMa.containsMouse ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.05))
+                            id: optBtn
+                            height: 38; radius: 12; width: optLbl.implicitWidth + 22
+                            color: (optMa.containsMouse || root.optionsOpen) ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.05))
                             Text {
-                                id: tdLbl; anchors.centerIn: parent
-                                text: root.delaySecs > 0 ? (root.delaySecs + "s Delay") : I18n.tr("No Delay")
-                                color: tdMa.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
+                                id: optLbl; anchors.centerIn: parent
+                                text: I18n.tr("Options") + "  \u25BE"
+                                color: (optMa.containsMouse || root.optionsOpen) ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
                                 font.family: Fonts.forWeight(Font.Normal, root.fam); font.pixelSize: 12
                             }
-                            MouseArea {
-                                id: tdMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: root.delaySecs = root.delaySecs === 0 ? 5 : (root.delaySecs === 5 ? 10 : 0)
-                            }
+                            MouseArea { id: optMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleOptions() }
                         }
 
                         // Close button
@@ -213,6 +260,74 @@ Scope {
                             color: tcMa.containsMouse ? "#FF453A" : (root.darkMode ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08))
                             Text { anchors.centerIn: parent; text: "\u00d7"; color: tcMa.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 15 }
                             MouseArea { id: tcMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.closeToolbar() }
+                        }
+                    }
+                }
+
+                // Options menu: opens upwards from the Options button (scale + fade from its anchor, 160 ms)
+                Rectangle {
+                    id: optMenu
+                    readonly property var rows: root.optionRows(root.delaySecs, root.micSources,
+                        root.bar ? root.bar.recordMicSource : "", root.bar ? root.bar.recordSystemAudio : false)
+                    visible: opacity > 0.01
+                    opacity: root.optionsOpen ? 1 : 0
+                    scale: root.optionsOpen ? 1 : 0.96
+                    transformOrigin: Item.Bottom
+                    Behavior on opacity { NumberAnimation { duration: root.optionsOpen ? 160 : 110; easing.type: Easing.OutCubic } }
+                    Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                    x: Math.min(parent.width - width - 12, Math.max(12, tbPill.x + tbRow.x + optBtn.x + optBtn.width / 2 - width / 2))
+                    y: tbPill.y - height - 8
+                    width: optCol.width + 12
+                    height: optCol.implicitHeight + 12
+                    radius: 12
+                    color: root.darkMode ? Qt.rgba(0.16, 0.16, 0.18, 0.97) : Qt.rgba(0.97, 0.97, 0.98, 0.97)
+                    border.width: 1; border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12)
+                    MouseArea { anchors.fill: parent }          // clicks between rows must not fall through and close the menu
+
+                    Column {
+                        id: optCol
+                        x: 6; y: 6
+                        width: 260
+                        spacing: 1
+                        Repeater {
+                            model: optMenu.rows
+                            delegate: Item {
+                                id: orow
+                                required property var modelData
+                                readonly property bool isRow: modelData.a !== undefined
+                                width: optCol.width
+                                height: modelData.sep ? 9 : (isRow ? 24 : 22)
+                                Rectangle {
+                                    visible: !!orow.modelData.sep
+                                    x: 8; width: parent.width - 16; height: 1; anchors.verticalCenter: parent.verticalCenter
+                                    color: root.darkMode ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.10)
+                                }
+                                Text {
+                                    visible: orow.modelData.h !== undefined
+                                    x: 22; anchors.bottom: parent.bottom; anchors.bottomMargin: 3
+                                    text: orow.modelData.h || ""
+                                    color: root.darkMode ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
+                                    font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 11
+                                }
+                                Rectangle {
+                                    visible: orow.isRow
+                                    anchors.fill: parent; radius: 6
+                                    color: ormA.containsMouse ? root.accent : "transparent"
+                                    Text {
+                                        x: 7; anchors.verticalCenter: parent.verticalCenter
+                                        visible: !!orow.modelData.c; text: "\u2713"
+                                        color: ormA.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
+                                        font.pixelSize: 12
+                                    }
+                                    Text {
+                                        x: 22; width: parent.width - 30; anchors.verticalCenter: parent.verticalCenter
+                                        text: orow.modelData.l || ""; elide: Text.ElideRight
+                                        color: ormA.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
+                                        font.family: Fonts.forWeight(Font.Normal, root.fam); font.pixelSize: 13
+                                    }
+                                    MouseArea { id: ormA; anchors.fill: parent; hoverEnabled: true; enabled: orow.isRow; onClicked: root.optionPicked(orow.modelData.a) }
+                                }
+                            }
                         }
                     }
                 }

@@ -4491,6 +4491,11 @@ Window {
             property string syncNotice: ""
             property string syncOutput: ""
             Component.onCompleted: slotGet.running = true
+            // live clock for the previews below; ticks only while this pane is on screen
+            property date clockNow: new Date()
+            readonly property string clockStr: root.bar && !root.bar.use24h ? ((clockNow.getHours() % 12) || 12) + Qt.formatTime(clockNow, ":mm")
+                                                                         : Qt.formatTime(clockNow, "H:mm")
+            Timer { interval: 1000; repeat: true; running: lockPane.visible && prefsWindow.visible; triggeredOnStart: true; onTriggered: lockPane.clockNow = new Date() }
             Process { id: slotGet; command: ["sh", "-c", "jq -r '.mediaSlot // \"top\"' \"$HOME/.config/maclock/settings.json\" 2>/dev/null || echo top"]
                       stdout: StdioCollector { onStreamFinished: lockPane.slot = text.trim() === "bottom" ? "bottom" : "top" } }
             Process {
@@ -4562,6 +4567,70 @@ Window {
             SLabel { t: pal; text: I18n.tr("Clock"); font.weight: Font.DemiBold; topPadding: 6 }
             SCard {
                 t: pal
+                // live preview: the real clock with the settings below, on the wallpaper
+                Item {
+                    width: parent.width; height: 206
+                    Rectangle {
+                        id: ckPrev
+                        anchors.fill: parent; anchors.margins: 12
+                        radius: 10; clip: true
+                        color: "#3E3530"
+                        readonly property var b: root.bar
+                        readonly property bool big: !b || b.lockClockScope !== "never"
+                        readonly property real inten: b ? b.lockClockIntensity : 0.6
+                        readonly property color tint: b ? b.lockClockTint : "#FFFFFF"
+                        readonly property bool solid: !!b && b.lockClockMaterial === "solid"
+                        readonly property string fam: b && b.lockClockFont === "serif" ? (fSerif.status === FontLoader.Ready ? fSerif.name : "Noto Serif Display")
+                                                      : (b && b.lockClockFont === "inter" ? "Open Runde" : (fNunito.status === FontLoader.Ready ? fNunito.name : "Nunito"))
+                        readonly property int wght: b ? b.lockClockWeight : 680
+                        Image {
+                            anchors.fill: parent
+                            source: root.fileUrl(root.wallpaperFor(prefsGlassGeo.mon))
+                            sourceSize.width: 640
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                        }
+                        Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.18) }
+                        Column {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: ckPrev.big ? 14 : (ckPrev.height - height) / 2
+                            Behavior on y { NumberAnimation { duration: 450; easing.type: Easing.OutCubic } }
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: I18n.locale().toString(lockPane.clockNow, ckPrev.b && ckPrev.b.lockClockDate === "short" ? I18n.tr("ddd MMM d") : I18n.tr("dddd, MMMM d"))
+                                      + (ckPrev.big ? "" : "  " + lockPane.clockStr)
+                                color: Qt.rgba(1, 1, 1, 0.92)
+                                font.family: ckPrev.fam; font.pixelSize: 14; font.weight: Font.DemiBold
+                            }
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: lockPane.clockStr
+                                height: ckPrev.big ? implicitHeight : 0
+                                opacity: ckPrev.big ? 1 : 0
+                                Behavior on opacity { NumberAnimation { duration: 450; easing.type: Easing.OutCubic } }
+                                font.family: Fonts.forWeight(Math.max(100, Math.min(900, ckPrev.wght)), ckPrev.fam); font.pixelSize: 104
+                                font.weight: Math.max(100, Math.min(900, ckPrev.wght))
+                                font.variableAxes: ({ "wght": ckPrev.wght })
+                                font.letterSpacing: ckPrev.wght < 330 ? 0 : -1
+                                // Solid = vibrancy (brightness slider), Glass = a clear body with a lit rim (clear → frosted)
+                                color: Qt.rgba(ckPrev.tint.r, ckPrev.tint.g, ckPrev.tint.b, ckPrev.solid ? 0.5 + 0.45 * ckPrev.inten : 0.1 + 0.5 * ckPrev.inten)
+                                style: ckPrev.solid ? Text.Normal : Text.Outline
+                                styleColor: Qt.rgba(ckPrev.tint.r, ckPrev.tint.g, ckPrev.tint.b, 0.85)
+                                Behavior on color { ColorAnimation { duration: 300 } }
+                            }
+                        }
+                    }
+                }
+                SRow {
+                    t: pal; title: I18n.tr("Show large clock")
+                    SPopUp {
+                        t: pal; width: 270
+                        model: [I18n.tr("Never"), I18n.tr("On Lock Screen"), I18n.tr("On Screen Saver and Lock Screen")]
+                        readonly property var ids: ["never", "lock", "both"]
+                        current: Math.max(0, ids.indexOf(root.bar ? root.bar.lockClockScope : "both"))
+                        onPicked: i => { if (root.bar) root.bar.lockClockScope = ids[i]; }
+                    }
+                }
                 // preset tiles
                 Item {
                     width: parent.width; height: 132
@@ -4591,7 +4660,7 @@ Window {
                                     Behavior on border.width { NumberAnimation { duration: 160 } }
                                     Text {
                                         anchors.centerIn: parent
-                                        text: "9:41"
+                                        text: lockPane.clockStr
                                         font.family: Fonts.forWeight(Math.max(100, Math.min(900, tile.modelData.w)), tile.modelData.fam); font.pixelSize: tile.modelData.tall ? 40 : 30
                                         font.weight: Math.max(100, Math.min(900, tile.modelData.w))
                                         font.variableAxes: ({ "wght": tile.modelData.w })
@@ -4680,7 +4749,7 @@ Window {
                     t: pal; text: I18n.tr("Preview")
                     onClicked: {
                         var b = root.bar;
-                        var cfg = JSON.stringify({ f: b.lockClockFont, w: b.lockClockWeight, m: b.lockClockMaterial, i: b.lockClockIntensity, c: b.lockClockTint, d: b.lockClockDate });
+                        var cfg = JSON.stringify({ f: b.lockClockFont, w: b.lockClockWeight, m: b.lockClockMaterial, i: b.lockClockIntensity, c: b.lockClockTint, d: b.lockClockDate, s: b.lockClockScope });
                         Quickshell.execDetached(["sh", "-c", "MACLOCK_PREVIEW=1 MACLOCK_CLOCK=\"$1\" timeout 6 qs -c MacLock >/dev/null 2>&1", "sh", cfg]);
                     }
                 }
@@ -4930,6 +4999,86 @@ Window {
                         segWidth: 78
                         current: ["auto", "light", "dark", "dynamic"].indexOf(root.bar ? root.bar.wallpaperAppearance : "auto")
                         onPicked: i => { if (root.bar) root.bar.wallpaperAppearance = ["auto", "light", "dark", "dynamic"][i]; }
+                    }
+                }
+            }
+
+            // macOS "Show on all Spaces": off = every workspace keeps its own picture
+            SCard {
+                t: pal
+                SRow {
+                    t: pal
+                    title: I18n.tr("Show on all Spaces")
+                    subtitle: root.bar && !root.bar.wallpaperAllSpaces
+                        ? I18n.tr("Off: a picture you pick is for the Space in front. Click a Space to go there and pick its picture.")
+                        : I18n.tr("One picture on every workspace. Turn off to give each Space its own (pictures only)")
+                    SSwitch {
+                        t: pal
+                        checked: root.bar ? root.bar.wallpaperAllSpaces : true
+                        onToggled: v => { if (root.bar) root.bar.wallpaperAllSpaces = v; }
+                    }
+                }
+                Flow {
+                    id: spaceFlow
+                    visible: root.bar && !root.bar.wallpaperAllSpaces
+                    width: parent.width - 28; x: 14
+                    topPadding: 4; bottomPadding: 12
+                    spacing: 10
+                    Repeater {
+                        model: root.bar && !root.bar.wallpaperAllSpaces ? root.bar.spaceIds(root.bar.wsIds, root.bar.wallpaperSpaces) : []
+                        delegate: Column {
+                            id: spTile
+                            required property int modelData
+                            readonly property string own: root.bar ? root.bar.spaceWallpaper(root.bar.wallpaperSpaces, modelData, "") : ""
+                            readonly property string pic: own !== "" ? own : (root.bar ? root.bar.wpRestorePath : "")
+                            readonly property bool front: root.bar && root.bar.focusedWsId === modelData
+                            spacing: 4
+                            Item {
+                                width: 96; height: 60
+                                scale: spMa.pressed ? 0.96 : 1
+                                Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                                Rectangle { anchors.fill: parent; radius: 8; color: pal.ctrl }
+                                Image {
+                                    anchors.fill: parent; anchors.margins: 1
+                                    source: root.fileUrl(spTile.pic)
+                                    sourceSize.width: 192
+                                    fillMode: Image.PreserveAspectCrop
+                                    asynchronous: true; smooth: true
+                                    opacity: spTile.own !== "" ? 1 : 0.55
+                                    layer.enabled: true
+                                    layer.effect: MultiEffect { maskEnabled: true; maskSource: spMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
+                                }
+                                Rectangle { id: spMask; anchors.fill: parent; anchors.margins: 1; radius: 7; visible: false; layer.enabled: true }
+                                Rectangle {
+                                    anchors.fill: parent; radius: 8; color: "transparent"
+                                    border.width: spTile.front ? 2.5 : 1; border.color: spTile.front ? pal.accent : pal.cardBorder
+                                    Behavior on border.width { NumberAnimation { duration: 160 } }
+                                }
+                                MouseArea { id: spMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (root.bar) root.bar.hlWorkspace(String(spTile.modelData)) }
+                                // forget this Space's own picture (it shows the all-Spaces one again)
+                                Rectangle {
+                                    visible: spTile.own !== "" && spMa.containsMouse || spClrMa.containsMouse
+                                    anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 4
+                                    width: 18; height: 18; radius: 9
+                                    color: spClrMa.containsMouse ? "#FF453A" : Qt.rgba(0, 0, 0, 0.6)
+                                    Text { anchors.centerIn: parent; text: "×"; color: "white"; font.pixelSize: 12 }
+                                    MouseArea {
+                                        id: spClrMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            root.bar.wallpaperSpaces = root.bar.withSpaceWallpaper(root.bar.wallpaperSpaces, spTile.modelData, "");
+                                            if (spTile.front) root.bar.wpShowSpace();
+                                        }
+                                    }
+                                }
+                            }
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: I18n.tr("Desktop") + " " + spTile.modelData
+                                color: spTile.front ? pal.accent : pal.text2
+                                font.family: root.fontForWeight(spTile.front ? Font.DemiBold : Font.Normal, pal.fam); font.pixelSize: 11
+                                font.weight: spTile.front ? Font.DemiBold : Font.Normal
+                            }
+                        }
                     }
                 }
             }

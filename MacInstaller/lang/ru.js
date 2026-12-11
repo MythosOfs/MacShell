@@ -709,5 +709,17 @@ var strings = {
     "Caps Lock On": "Caps Lock вкл.",
     "Caps Lock Off": "Caps Lock выкл.",
     "Microphone On": "Микрофон вкл.",
-    "Microphone Muted": "Микрофон выключен"
+    "Microphone Muted": "Микрофон выключен",
+    "None": "Нет",
+    "Capture": "Запись",
+    "Options": "Параметры",
+    "Seconds": "с",
+    "(not connected)": "(не подключён)",
+    "Include System Audio": "Включить системный звук",
+    "Show large clock": "Показывать большие часы",
+    "On Lock Screen": "На экране блокировки",
+    "On Screen Saver and Lock Screen": "На заставке и экране блокировки",
+    "Show on all Spaces": "Показывать на всех столах",
+    "One picture on every workspace. Turn off to give each Space its own (pictures only)": "Одна картинка на всех рабочих столах. Выключите, чтобы у каждого стола была своя (только изображения)",
+    "Off: a picture you pick is for the Space in front. Click a Space to go there and pick its picture.": "Выключено: выбранная картинка — для активного стола. Нажмите на стол, чтобы перейти к нему и выбрать картинку."
 };

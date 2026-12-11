@@ -2571,7 +2571,7 @@
     "property": "source",
     "expr_sha256": "15a7bebffd03719743d0963376ed0de8ef5db74a1e765209ad217d6ac85177a5",
     "rhs_deps_sha256": "646ee088595e772af8520fb5ac51bb9c5e19e9bd99595128ad851ee9407bb0c4",
-    "expected_count": 1,
+    "expected_count": 2,
     "expr_preview": "root.fileUrl(root.wallpaperFor(prefsGlassGeo.mon))",
     "reason": "UI/data Image.source binding in SettingsWindow.qml (bind:source)"
   },
@@ -3232,5 +3232,19 @@
     "expected_count": 1,
     "expr_preview": "app",
     "reason": "plain-map computed write root.notifIconCache[key] (bounded icon cache, keyed by app/hint) in Scope (fn:notifIconChoices(n))"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "object_type": "Image",
+    "enclosing_scope": "bind:source",
+    "scope_sha256": "a4d9e12c9da375edf548ef2744d5a6471aa7c53ecbbd5326f2e12c06b72be8e0",
+    "target_type": "Image",
+    "kind": "BIND",
+    "property": "source",
+    "expr_sha256": "b4b727c34e6d810735f4b4d973a2cf91168a24b2b68bc83bd9dbf6aa151e48c8",
+    "rhs_deps_sha256": "646ee088595e772af8520fb5ac51bb9c5e19e9bd99595128ad851ee9407bb0c4",
+    "expected_count": 1,
+    "expr_preview": "root.fileUrl(spTile.pic)",
+    "reason": "UI/data Image.source binding in SettingsWindow.qml (bind:source): per-Space wallpaper thumbnail"
   }
 ]

@@ -259,6 +259,7 @@ Scope {
     readonly property string openPathScript: decodeURIComponent(String(Qt.resolvedUrl("assets/open-path.sh")).replace(/^file:\/\//, ""))
     readonly property string brightScript: decodeURIComponent(String(Qt.resolvedUrl("assets/brightness.sh")).replace(/^file:\/\//, ""))
     readonly property string toneScript: decodeURIComponent(String(Qt.resolvedUrl("assets/tone.sh")).replace(/^file:\/\//, ""))
+    readonly property string recordScript: decodeURIComponent(String(Qt.resolvedUrl("assets/record.sh")).replace(/^file:\/\//, ""))
     // cur: 1 = dark text now (bright backdrop), -1 = white text now, 0 = undecided; v/sd = brightness / spread 0..1
     function pickTone(cur, v, sd, fresh) {
         v = Math.max(0, Math.min(1, v)); sd = Math.max(0, Math.min(0.5, sd || 0));
@@ -324,6 +325,8 @@ Scope {
     property real lockClockIntensity: 0.6        // solid: how bright / opaque; glass: clear (0) … frosted (1)
     property string lockClockTint: "#FFFFFF"
     property string lockClockDate: "long"        // long ("Friday, October 16") | short ("Fri Oct 16")
+    // macOS "Show large clock": both (screen saver and lock screen) | lock (not over the Aerial screen saver) | never (small line)
+    property string lockClockScope: "both"
     readonly property var lockClockPresets: ({
         glass:   { f: "rounded",   w: 680, m: "glass", i: 0.6,  d: "long" },
         classic: { f: "rounded",   w: 600, m: "solid", i: 0.8,  d: "long" },
@@ -496,6 +499,8 @@ Scope {
         showOsd("input", 1, L && L.code.substring(0, 2).toUpperCase() === keyboardLayout ? L.name : keyboardLayout);
     }
     property string recordFile: ""
+    property string recordMicSource: ""       // PipeWire source recorded with the screen ("" = no microphone); Capture toolbar › Options
+    property bool recordSystemAudio: false    // also record what plays on the default output (its monitor source)
     property string fileQuery: ""
     property string fileSearchFor: ""
     property bool fileSearchPending: false
@@ -508,7 +513,8 @@ Scope {
         "showSeconds", "showBatteryPercent", "showCpu", "showRam", "showGpu", "showDisk", "showTemp", "showNet", "showTray", "trayCollapse", "showSearch", "showAudioHub",
         "spotlightEnabled", "reduceMotion", "reduceTransparency", "showBorders", "increaseContrast", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
         "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "ccUsage", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
-        "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
+        "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "lockClockScope", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
+        "wallpaperAllSpaces", "wallpaperSpaces", "recordMicSource", "recordSystemAudio",
         "notifDnd", "dnd", "nightOn", "keepAwake",
         "barAutoHide", "globalMenuEnabled", "liveActivities", "barRightOrder", "barItemModes", "clockStyle", "clockFlashSep", "clockAnnounce", "trayBlocked", "energyModeShow", "focusActiveId", "focusProfiles", "spotlightActions",
         "kbRepeatRate", "kbRepeatDelay", "mouseSens", "mouseNatural", "tpNatural", "tpTap", "tpDwt", "tpScroll"]
@@ -4124,27 +4130,15 @@ Scope {
     Timer { id: recStartDelay; interval: 900; onTriggered: if (root.recording) root.recRun = true }
     Process {
         id: recordProc
-        command: ["sh", "-c", [
-            'f="$1"; out="$2"; pf="${XDG_RUNTIME_DIR:-/tmp}/macbar-recorder.pid"; log="${XDG_RUNTIME_DIR:-/tmp}/macbar-recorder.log"',
-            'mkdir -p "$(dirname "$f")"',
-            '# a recorder left behind by an earlier crash would record forever: finish it first',
-            'if [ -f "$pf" ]; then op=$(cat "$pf" 2>/dev/null); if [ -n "$op" ] && [ "$(cat /proc/$op/comm 2>/dev/null)" = wf-recorder ]; then kill -INT "$op" 2>/dev/null; sleep 0.6; fi; fi',
-            'echo $$ > "$pf"',
-            'set -- -f "$f" -p preset=veryfast -p crf=20',
-            '# with more than one monitor wf-recorder stops to ask which one (and fails with no terminal): record the focused one',
-            '[ -n "$out" ] && set -- "$@" -o "$out"',
-            'exec 2>"$log" </dev/null',
-            '# wf-recorder records at the monitor refresh rate (144 fps on a 144 Hz screen): cap it at 60',
-            'if wf-recorder --help 2>&1 | grep -q -- "--framerate"; then set -- "$@" -r 60; fi',
-            '# --pdeathsig: if the shell dies, the recorder is told to finish (and close the file) instead of running on',
-            'if command -v setpriv >/dev/null 2>&1; then exec setpriv --pdeathsig INT wf-recorder "$@"; fi',
-            'exec wf-recorder "$@"'
-        ].join("\n"), "sh", root.recordFile, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""]
+        // assets/record.sh: wf-recorder on the focused monitor, with the microphone / system audio picked in Capture › Options
+        command: ["sh", root.recordScript, root.recordFile, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "",
+            root.recordMicSource, root.recordSystemAudio ? "1" : "0"]
         running: root.recRun
         onExited: (code, status) => {
             root.recRun = false;
             if (root.recording) root.recording = false;
-            Quickshell.execDetached(["sh", "-c", "rm -f \"${XDG_RUNTIME_DIR:-/tmp}/macbar-recorder.pid\"; if [ -s \"$1\" ]; then notify-send -a macbar 'Screen Recording Saved' \"$1\"; "
+            Quickshell.execDetached(["sh", root.recordScript, "--cleanup"]);      // the temporary microphone + system audio mix
+            Quickshell.execDetached(["sh", "-c", "rm -f \"${XDG_RUNTIME_DIR:-/tmp}/macbar-recorder.pid\"; if [ -s \"$1\" ]; then w=$(grep -m1 -e 'recording without' -e 'microphone only' \"${XDG_RUNTIME_DIR:-/tmp}/macbar-recorder.log\" 2>/dev/null); notify-send -a macbar 'Screen Recording Saved' \"$1${w:+ ($w)}\"; "
                 + "elif ! command -v wf-recorder >/dev/null 2>&1; then notify-send -a macbar 'Screen Recording Failed' 'wf-recorder is not installed'; "
                 + "else notify-send -a macbar 'Screen Recording Failed' \"$(grep -v '^\\s*$' \"${XDG_RUNTIME_DIR:-/tmp}/macbar-recorder.log\" 2>/dev/null | tail -n 2)\"; fi", "sh", root.recordFile]);
         }
@@ -4172,7 +4166,7 @@ Scope {
     // recorders orphaned by an earlier crash of this shell (their parent is gone) would keep recording: finish them once at start-up
     Process {
         running: true
-        command: ["sh", "-c", "for p in $(pgrep -x wf-recorder); do pp=$(ps -o ppid= -p \"$p\" | tr -d ' '); c=$(cat /proc/$pp/comm 2>/dev/null); case \"$c\" in systemd|init) kill -INT \"$p\";; esac; done; exit 0"]
+        command: ["sh", "-c", "for p in $(pgrep -x wf-recorder); do pp=$(ps -o ppid= -p \"$p\" | tr -d ' '); c=$(cat /proc/$pp/comm 2>/dev/null); case \"$c\" in systemd|init) kill -INT \"$p\";; esac; done; sh \"$1\" --cleanup; exit 0", "sh", root.recordScript]
     }
     function recTime() {
         var m = Math.floor(recSecs / 60), r = recSecs % 60;
@@ -6818,13 +6812,65 @@ Scope {
             return;
         }
         root.wallpaperVideo = "";
-        root.wpRestorePath = path;
+        // one wallpaper per Space: the picture belongs to the workspace in front; the all-Spaces picture stays as it is
+        if (!root.wallpaperAllSpaces && root.focusedWsId > 0 && root.focusPrevWallpaper === "")
+            root.wallpaperSpaces = root.withSpaceWallpaper(root.wallpaperSpaces, root.focusedWsId, path);
+        else root.wpRestorePath = path;
+        root.wpShow(path);
+    }
+    function wpShow(path) {
         root.wallpaperPath = path;                                            // the glass refracts the new image straight away
         try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = path; } catch (e) {}
         var cmd = (root.wallpaperCmd || "").trim();
         var script = cmd !== "" ? root.stopVideoScript + "\n" + cmd.split("{}").join('"$1"') : root.awwwScript;
         wpApplyProc.command = ["sh", "-c", script, "sh", path];
         wpApplyProc.running = true;
+    }
+
+    // ── Wallpaper per Space (Settings › Wallpaper › "Show on all Spaces" off) ──
+    // A picture picked while a workspace is in front belongs to that workspace; switching workspaces fades (awww, 0.7 s)
+    // to its picture, workspaces without one show the all-Spaces picture (wpRestorePath). Only one picture is decoded at
+    // a time: the glass follows wallpaperPath like any other change, nothing is preloaded per Space. Pictures only:
+    // animated wallpapers, light/dark pairs and a Focus wallpaper stay on every Space.
+    // With several monitors the focused workspace decides (awww sets one picture on every output).
+    property bool wallpaperAllSpaces: true
+    property var wallpaperSpaces: ({})        // workspace id → picture
+    readonly property int focusedWsId: Hyprland.focusedWorkspace ? Hyprland.focusedWorkspace.id : 0
+    readonly property bool spacesActive: !wallpaperAllSpaces && !wpHasPair && wallpaperVideo === "" && focusPrevWallpaper === ""
+    function spaceWallpaper(map, id, fallback) {
+        var p = map ? map[String(id)] : undefined;
+        return (typeof p === "string" && p !== "") ? p : (fallback || "");
+    }
+    function withSpaceWallpaper(map, id, path) {
+        var m = {};
+        for (var k in map) if (k !== String(id)) m[k] = map[k];
+        if (path) m[String(id)] = path;
+        return m;
+    }
+    // the Spaces the Settings row lists: the open workspaces plus every one that has its own picture (Hyprland drops
+    // empty workspaces, their pictures must stay reachable)
+    function spaceIds(ws, map) {
+        var ids = (ws || []).slice();
+        for (var k in map) { var n = parseInt(k); if (n > 0 && ids.indexOf(n) < 0) ids.push(n); }
+        return ids.sort(function (a, b) { return a - b; });
+    }
+    function wpShowSpace() {
+        if (!spacesActive || focusedWsId <= 0) return;
+        if (wpApplyProc.running) { spaceWallT.restart(); return; }       // a fade is still being handed to awww: the newest Space wins
+        var p = spaceWallpaper(wallpaperSpaces, focusedWsId, wpRestorePath);
+        if (p !== "" && p !== wallpaperPath) wpShow(p);
+    }
+    // quick workspace flicks only fade to where they stop
+    Timer { id: spaceWallT; interval: 120; onTriggered: root.wpShowSpace() }
+    onFocusedWsIdChanged: if (spacesActive) spaceWallT.restart()
+    onWallpaperAllSpacesChanged: {
+        if (!settingsReady) return;                                       // loading the settings is no change
+        if (!wallpaperAllSpaces) {
+            if (wpRestorePath === "") wpRestorePath = wallpaperPath;          // Spaces without their own picture keep today's
+            spaceWallT.restart();
+        } else if (!wpHasPair && wallpaperVideo === "" && focusPrevWallpaper === "" && wpRestorePath !== "" && wpRestorePath !== wallpaperPath) {
+            wpShow(wpRestorePath);
+        }
     }
     // Wallpaper that survives a reboot: awww / mpvpaper start empty at login, so the shell puts the last choice back.
     // A picture is skipped when awww already shows it; light/dark pairs are handled by wpApplyAppearance.
@@ -6835,8 +6881,12 @@ Scope {
             setwallProc.running = true;
             return;
         }
-        var p = wpRestorePath;
+        var p = spacesActive ? spaceWallpaper(wallpaperSpaces, focusedWsId, wpRestorePath) : wpRestorePath;
         if (p === "") return;
+        if (spacesActive && p !== wallpaperPath) {                       // the glass shows the Space it starts on
+            wallpaperPath = p;
+            try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = p; } catch (e) {}
+        }
         var cmd = (wallpaperCmd || "").trim();
         var script = cmd !== "" ? '[ -f "$1" ] || exit 0\n' + root.stopVideoScript + "\n" + cmd.split("{}").join('"$1"')
                                 : '[ -f "$1" ] || exit 0\nif command -v awww >/dev/null 2>&1 && awww query 2>/dev/null | grep -qF -- "$1"; then exit 0; fi\n' + root.awwwScript;

@@ -711,5 +711,17 @@ var strings = {
     "Caps Lock On": "Bloq Mayús activado",
     "Caps Lock Off": "Bloq Mayús desactivado",
     "Microphone On": "Micrófono activado",
-    "Microphone Muted": "Micrófono silenciado"
+    "Microphone Muted": "Micrófono silenciado",
+    "None": "Ninguno",
+    "Capture": "Captura",
+    "Options": "Opciones",
+    "Seconds": "segundos",
+    "(not connected)": "(no conectado)",
+    "Include System Audio": "Incluir audio del sistema",
+    "Show large clock": "Mostrar reloj grande",
+    "On Lock Screen": "En la pantalla bloqueada",
+    "On Screen Saver and Lock Screen": "En el salvapantallas y la pantalla bloqueada",
+    "Show on all Spaces": "Mostrar en todos los espacios",
+    "One picture on every workspace. Turn off to give each Space its own (pictures only)": "Una imagen en todos los escritorios. Desactívalo para dar a cada espacio la suya (solo imágenes)",
+    "Off: a picture you pick is for the Space in front. Click a Space to go there and pick its picture.": "Desactivado: la imagen que elijas es para el espacio activo. Haz clic en un espacio para ir a él y elegir su imagen."
 };
