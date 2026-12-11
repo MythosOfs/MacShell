@@ -2571,7 +2571,7 @@
     "property": "source",
     "expr_sha256": "15a7bebffd03719743d0963376ed0de8ef5db74a1e765209ad217d6ac85177a5",
     "rhs_deps_sha256": "646ee088595e772af8520fb5ac51bb9c5e19e9bd99595128ad851ee9407bb0c4",
-    "expected_count": 2,
+    "expected_count": 3,
     "expr_preview": "root.fileUrl(root.wallpaperFor(prefsGlassGeo.mon))",
     "reason": "UI/data Image.source binding in SettingsWindow.qml (bind:source)"
   },
@@ -3246,5 +3246,19 @@
     "expected_count": 1,
     "expr_preview": "root.fileUrl(spTile.pic)",
     "reason": "UI/data Image.source binding in SettingsWindow.qml (bind:source): per-Space wallpaper thumbnail"
+  },
+  {
+    "file": "MacShell/SettingsWindow.qml",
+    "object_type": "MultiEffect",
+    "enclosing_scope": "bind:source",
+    "scope_sha256": "02c90588e784c0577ab2168fe85faa3c04e0b6ea5bc6afaa2af5b25fb5a6c124",
+    "target_type": "MultiEffect",
+    "kind": "BIND",
+    "property": "source",
+    "expr_sha256": "4231886ba90acd391f41ab43f9f4d96174a5989afad264dd2393c056c19499e6",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "wpSrc",
+    "reason": "UI/data MultiEffect.source binding in SettingsWindow.qml (bind:source): sidebar Liquid Glass wallpaper blur"
   }
 ]
