@@ -24,8 +24,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 233
-EXPECTED_ALLOWLIST_SHA256 = "edb2306b5975f27ca01dca1eb4e57f7955191f1c498ad8684d4de3da64901a68"
+EXPECTED_ALLOWLIST_COUNT = 235
+EXPECTED_ALLOWLIST_SHA256 = "e57e26b1b0b1054b43f9f0dc2ed15cbc0fee8db57c6f4a6807de526492571ed7"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -2974,12 +2974,12 @@ class RepoInvariantsTest(unittest.TestCase):
         rule = re.compile(m.group(1))
         self.assertIn("macshell_overlay_rule = macshell_overlay_rule or ", shell, "the start-up registration must be idempotent")
         self.assertRegex(shell, r'"configreloaded"\) overlayRuleReload\.restart\(\)', "the rule must come back after a Hyprland reload")
-        # windows whose `visible` waits for their own fade-out (`... || panel.opacity > 0`), plus the OSD (`shown` does the same)
-        self_fading = {"macosd"}
+        # windows whose `visible` (or `readonly property bool shown` feeding `visible`) waits for their own fade-out (`... || panel.opacity > 0`)
+        self_fading = set()
         for f in sorted((ROOT / "MacShell").glob("*.qml")):
             for chunk in strip_qml_comments(f.read_text(encoding="utf-8")).split("PanelWindow {")[1:]:
                 ns = re.search(r'WlrLayershell\.namespace:\s*"([^"]+)"', chunk)
-                vis = re.search(r"^\s*visible:(.*)$", chunk, re.M)
+                vis = re.search(r"^\s*(?:readonly\s+property\s+bool\s+shown|visible):(.*)$", chunk, re.M)
                 if ns and vis and re.search(r"\.opacity\s*>", vis.group(1)):
                     self_fading.add(ns.group(1))
         self.assertGreaterEqual(self_fading, {"macosd", "macswitch", "macwall", "macshell-clock-alert"})

@@ -2776,8 +2776,13 @@ Scope {
     // The OSD mirrors hardware-key changes as well as changes made from this shell.
     property bool osdReady: false
     property bool osdVisible: false
-    property bool osdEver: false             // the OSD window is only created on first use (it is hidden the rest of the time)
-    onOsdVisibleChanged: if (osdVisible) osdEver = true
+    readonly property int overlayUnloadMs: 30000
+    property bool osdEver: false             // the OSD window is created on use and unloaded after 30 s idle
+    Timer { id: osdHideT; interval: root.overlayUnloadMs; onTriggered: if (!root.osdVisible) root.osdEver = false }
+    onOsdVisibleChanged: {
+        if (osdVisible) { osdHideT.stop(); osdEver = true; }
+        else if (osdEver) osdHideT.restart();
+    }
     property string osdKind: "volume"
     property real osdValue: 0
     property string osdText: ""              // "input": the layout's name (OsdKinds.label)
@@ -4013,8 +4018,11 @@ Scope {
         "greek": "EL", "gr": "EL"
     })
     function refreshKeyboardLayout() { if (!kbdProc.running) kbdProc.running = true; }
+    // Layout switches are already event-driven (Hyprland activelayout/configreloaded -> kbEventRefresh);
+    // keep only a low-frequency 60 s reconciliation fallback for external keyboard hotplug.
     Timer {
-        interval: 5000; repeat: true
+        id: kbReconcileTimer
+        interval: 60000; repeat: true
         running: root.barEnabled && !root.gaming && root.barWidgetEnabled("keyboard") && root.kbLayouts.length > 1
         onTriggered: root.refreshKeyboardLayout()
     }
@@ -6753,8 +6761,12 @@ Scope {
     property string wallpaperCmd: ""          // "" = auto (awww / swww / hyprpaper); or your own command, {} = the image path
     property real wpBlur: 40                  // blur of the picker glass
     property bool wpOpen: false
-    property bool wpEver: false              // the wallpaper picker window is only created on first use
-    onWpOpenChanged: if (wpOpen) wpEver = true
+    property bool wpEver: false              // the wallpaper picker window is created on use and unloaded after 30 s idle
+    Timer { id: wpHideT; interval: root.overlayUnloadMs; onTriggered: if (!root.wpOpen) root.wpEver = false }
+    onWpOpenChanged: {
+        if (wpOpen) { wpHideT.stop(); wpQuery = ""; wpEver = true; }
+        else if (wpEver) wpHideT.restart();
+    }
     property string wpStatus: ""
     property var wpDirList: []                // images found in the folder
     property var wpFavOk: ({})                // favourites that still exist on disk
@@ -6867,7 +6879,6 @@ Scope {
     property string wpPairLight: ""
     property string wpPairDark: ""
     readonly property bool wpHasPair: wpPairLight !== "" && wpPairDark !== ""
-    readonly property string dynwallScript: Quickshell.env("HOME") + "/.config/hypr-macshell/scripts/macshell-dynwall.sh"
     // "<name>-Light.ext" ↔ "<name>-Dark.ext" in the same folder (from the folder scan)
     function wpPairOf(path) {
         var m = /^(.*[-_ ])(light|dark)(\.[a-z0-9]+)$/i.exec(path || "");
@@ -7148,8 +7159,12 @@ Scope {
     property real switcherBlur: 15           // blur of the switcher glass (smooth Gaussian; less than Spotlight / notifications)
     property string switcherStyle: "glass"   // glass (Liquid Glass) | frosted | opaque — Settings → Desktop & Dock
     property bool swOpen: false
-    property bool swEver: false              // the window switcher window is only created on first use
-    onSwOpenChanged: if (swOpen) swEver = true
+    property bool swEver: false              // the window switcher window is created on use and unloaded after 30 s idle
+    Timer { id: swHideT; interval: root.overlayUnloadMs; onTriggered: if (!root.swOpen) root.swEver = false }
+    onSwOpenChanged: {
+        if (swOpen) { swHideT.stop(); swEver = true; }
+        else if (swEver) swHideT.restart();
+    }
     property var swWindows: []               // open windows, most recently focused first
     property int swIndex: 0
     property var swMru: []                   // recently focused toplevels, newest first
@@ -7687,6 +7702,7 @@ Scope {
                     if (pop === "bt") { root.btError = ""; root.scanBt(); }
                     if (pop === "hub") { root.refreshHubAll(); }
                     if (pop === "spot") {
+                        root.spotContent.ensureConfig();
                         spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); clipMenu = false; spScope = "all"; spAppCat = "";
                         if (spotUi.item) spotUi.item.clearSearchInputs();
                         if (spotUi.item) spotUi.item.focusSearch();
@@ -12159,7 +12175,6 @@ Scope {
                                 function dismiss() { if (leaving) return; leaving = true; root.notifClearReply(toast.nid); goneTimer.restart(); }
                                 // Notification Center opened: record this popup's spot and hand over instantly — the card in the
                                 // panel starts exactly here and flies into its slot (one object, no duplicate)
-                                property real mergeDy: 0
                                 Timer { id: handOff; interval: 30; onTriggered: root.notifToastRemove(toast.nid) }
                                 Connections {
                                     target: root
@@ -15268,7 +15283,6 @@ Scope {
                                 width: parent.width
                                 height: Math.max(66, root.ccPlan.total)
                                 readonly property real cw: (width - 3 * root.ccGap) / 4
-                                readonly property real chh: root.ccCellH
 
                                 Text {
                                     visible: root.ccPlan.items.length === 0
@@ -15689,8 +15703,16 @@ Scope {
             sourceComponent: PanelWindow {
             id: swWin
             screen: perScreen.modelData
-            visible: (root.swOpen && ui.toastScreen) || swPanel.opacity > 0
-            onVisibleChanged: root.popCount += (visible ? 1 : -1)     // keeps the window-geometry poller running while it is open
+            readonly property bool shown: (root.swOpen && ui.toastScreen) || swPanel.opacity > 0
+            property bool countedPop: false
+            function syncPopCount() {
+                if (shown && !countedPop) { countedPop = true; root.popCount += 1; }
+                else if (!shown && countedPop) { countedPop = false; root.popCount = Math.max(0, root.popCount - 1); }
+            }
+            visible: shown
+            onShownChanged: syncPopCount()     // keeps the window-geometry poller running while it is open
+            Component.onCompleted: syncPopCount()
+            Component.onDestruction: if (countedPop) { countedPop = false; root.popCount = Math.max(0, root.popCount - 1); }
             anchors { left: true; right: true; top: true; bottom: true }
             color: "transparent"
             exclusionMode: ExclusionMode.Ignore
@@ -15872,8 +15894,16 @@ Scope {
             sourceComponent: PanelWindow {
             id: wpWin
             screen: perScreen.modelData
-            visible: (root.wpOpen && ui.toastScreen) || wpPanel.opacity > 0
-            onVisibleChanged: root.popCount += (visible ? 1 : -1)     // keeps the window-geometry poller running while it is open
+            readonly property bool shown: (root.wpOpen && ui.toastScreen) || wpPanel.opacity > 0
+            property bool countedPop: false
+            function syncPopCount() {
+                if (shown && !countedPop) { countedPop = true; root.popCount += 1; }
+                else if (!shown && countedPop) { countedPop = false; root.popCount = Math.max(0, root.popCount - 1); }
+            }
+            visible: shown
+            onShownChanged: syncPopCount()     // keeps the window-geometry poller running while it is open
+            Component.onCompleted: syncPopCount()
+            Component.onDestruction: if (countedPop) { countedPop = false; root.popCount = Math.max(0, root.popCount - 1); }
             anchors { left: true; right: true; top: true; bottom: true }
             color: "transparent"
             exclusionMode: ExclusionMode.Ignore
@@ -15886,6 +15916,7 @@ Scope {
                 id: wpRoot
                 anchors.fill: parent
                 focus: true
+                Component.onCompleted: if (root.wpOpen) { wpGrid.currentIndex = 0; wpGrid.forceActiveFocus(); }
                 Keys.onEscapePressed: event => { if (root.wpQuery !== "") root.wpQuery = ""; else root.wpOpen = false; event.accepted = true; }
                 Connections {
                     target: root
@@ -16274,8 +16305,15 @@ Scope {
             id: osdWin
             screen: perScreen.modelData
             readonly property bool shown: ui.toastScreen && (root.osdVisible || levelOsd.opacity > 0)
+            property bool countedPop: false
+            function syncPopCount() {
+                if (shown && !countedPop) { countedPop = true; root.popCount += 1; }
+                else if (!shown && countedPop) { countedPop = false; root.popCount = Math.max(0, root.popCount - 1); }
+            }
             visible: shown
-            onShownChanged: root.popCount += (shown ? 1 : -1)     // keeps the window-geometry poller running while it is up
+            onShownChanged: syncPopCount()     // keeps the window-geometry poller running while it is up
+            Component.onCompleted: syncPopCount()
+            Component.onDestruction: if (countedPop) { countedPop = false; root.popCount = Math.max(0, root.popCount - 1); }
             anchors { left: true; right: true; top: true; bottom: true }
             color: "transparent"
             exclusionMode: ExclusionMode.Ignore

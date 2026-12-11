@@ -668,7 +668,6 @@ Window {
         readonly property color sidebarGlass: dark ? Qt.rgba(0.17, 0.17, 0.18, 0.55) : Qt.rgba(0.94, 0.94, 0.96, 0.60)
         readonly property color card: dark ? "#2B2B2D" : "#FFFFFF"
         readonly property color cardBorder: dark ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(0, 0, 0, 0.12)
-        readonly property color windowBorder: dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.22)
         // two-tone macOS window edge: a thin dark line outside, a soft highlight just inside it
         readonly property color edgeOuter: Qt.rgba(1, 1, 1, 0.55)      // = WINLOOK active_border rgba(ffffff8c)
         readonly property real edgeInactiveA: 0.08                       // = WINLOOK inactive_border rgba(ffffff14)
@@ -2072,6 +2071,7 @@ Window {
                 readonly property var sc: root.bar ? root.bar.spotContent : null
                 property bool aiCustom: false      // "Custom path…" picked in the Model pop-up (shows the path field)
                 id: spotCard
+                Component.onCompleted: if (spotCard.sc) spotCard.sc.loadConfig()
                 SRow {
                     t: pal
                     title: I18n.tr("Note folders")

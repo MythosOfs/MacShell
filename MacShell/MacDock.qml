@@ -2303,9 +2303,6 @@ Scope {
                                         else root.glassState = "failed";
                                     }
                                 }
-                                // dockglass.frag only (ignored by liquidglass.frag): rgb = wallpaper colour, a = how strongly the edge light follows it
-                                property vector4d edgeTint: Qt.vector4d(dg.edgeCol.r, dg.edgeCol.g, dg.edgeCol.b, root.dockGlassNew ? 0.5 : 0)
-
                                 property variant src: dg.bn > 1.0 ? bblur2 : bblur
                                 property real padPx: parent.padPx
                                 property vector2d itemSize: Qt.vector2d(width, height)

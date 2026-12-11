@@ -74,11 +74,22 @@ Item {
 
     // ── date ──
     property var now: new Date()
-    Timer {   // roll over at midnight (and pick up clock / time-zone changes)
-        interval: 30000
-        repeat: true
-        running: true
-        onTriggered: { var d = new Date(); if (d.toDateString() !== w.now.toDateString()) w.now = d; }
+    function msUntilMidnight(d) {
+        var next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 1);
+        return Math.max(1000, Math.min(86401000, next.getTime() - d.getTime()));
+    }
+    function syncDate() {
+        var d = new Date();
+        if (d.toDateString() !== w.now.toDateString()) w.now = d;
+        midnightTimer.interval = w.msUntilMidnight(d);
+    }
+    onVisibleChanged: if (visible) { syncDate(); midnightTimer.restart(); }
+    Timer {   // roll over at midnight while visible (resyncs on becoming visible)
+        id: midnightTimer
+        interval: w.msUntilMidnight(w.now)
+        repeat: false
+        running: w.visible
+        onTriggered: { w.syncDate(); if (w.visible) start(); }
     }
     readonly property var monthNames: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
     readonly property var dayNames: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]

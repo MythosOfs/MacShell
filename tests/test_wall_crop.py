@@ -78,6 +78,49 @@ class WallCrop(unittest.TestCase):
             "own 1",
             "done",
         ])
+
+    def test_livewall_pause_unload(self) -> None:
+        harness = """
+import QtQuick
+import "file://%(dir)s"
+Item {
+    id: top
+    property var log: []
+    function say(s) { log.push(s); }
+    LiveWall { id: lw; video: "/nonexistent.mp4"; live: true; paused: false; unloadAfterMs: 60 }
+    Timer {
+        id: t1; interval: 140
+        onTriggered: {
+            say("afterPause " + lw.unloaded);
+            lw.paused = false;
+            say("resumed " + lw.unloaded);
+            console.log("RESULT " + log.join("|"));
+            Qt.quit();
+        }
+    }
+    Component.onCompleted: {
+        say("init " + lw.active + " " + lw.unloaded);
+        lw.paused = true;
+        say("pausedNow " + lw.unloaded);
+        t1.start();
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "p.qml"
+            f.write_text(harness % {"dir": ROOT / "MacShell"}, encoding="utf-8")
+            env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1")
+            out = subprocess.run([QML, str(f)], capture_output=True, text=True, timeout=60, env=env)
+        log = out.stdout + out.stderr
+        lines = [l for l in log.splitlines() if "RESULT " in l]
+        self.assertTrue(lines, log[-2000:])
+        steps = lines[0].split("RESULT ", 1)[1].split("|")
+        self.assertEqual(steps, [
+            "init true false",
+            "pausedNow false",
+            "afterPause true",
+            "resumed false",
+        ])
         self.assertNotIn("TypeError", log)
         self.assertNotIn("ReferenceError", log)
 

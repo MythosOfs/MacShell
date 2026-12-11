@@ -1160,12 +1160,14 @@ Item {
     // ═════════════ LYRICS (Apple Music style) ═════════════
     // estimated playback position: MPRIS is polled twice a second, the lyrics need it smooth
     property real posBase: 0
+    onPosBaseChanged: if (!posPlaying) estPos = posBase
     property real posAt: 0
     property bool posPlaying: false
+    onPosPlayingChanged: if (!posPlaying) estPos = posBase
     property real estPos: 0
     Timer {
         interval: 50; repeat: true
-        running: ls.lyricsMode || ls.lyrT > 0.01
+        running: (ls.lyricsMode || ls.lyrT > 0.01) && ls.posPlaying
         onTriggered: ls.estPos = ls.posBase + (ls.posPlaying ? (Date.now() - ls.posAt) / 1000 : 0)
     }
 

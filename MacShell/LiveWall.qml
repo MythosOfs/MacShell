@@ -14,10 +14,27 @@ Item {
     property bool paused: false      // e.g. the desktop is completely covered by windows
     readonly property bool active: live && video !== ""
     property int users: 0            // MacWidgets' shared wall: number of WallCrops showing it
+    property int unloadAfterMs: 30000
+    property bool unloaded: false
+
+    onActiveChanged: if (!active) unloaded = false
+    onPausedChanged: {
+        if (!paused) {
+            pauseUnloadT.stop();
+            unloaded = false;
+        }
+    }
+    Timer {
+        id: pauseUnloadT
+        interval: lw.unloadAfterMs
+        running: lw.active && lw.paused && !lw.unloaded
+        onTriggered: lw.unloaded = true
+    }
 
     Loader {
+        id: wallLoader
         anchors.fill: parent
-        active: lw.active
+        active: lw.active && !lw.unloaded
         sourceComponent: Item {
             id: box
             readonly property bool run: !lw.paused

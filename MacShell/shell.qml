@@ -313,8 +313,23 @@ ShellRoot {
             for (k in tlState.ready) if (!live[k]) delete tlState.ready[k];
         }
 
+        property int wpAttempts: 0
         Timer { id: wpKick; interval: 250; onTriggered: sharedHub.refreshWallpaper() }
         function refreshWallpaper() { if (!wpProc.running) wpProc.running = true; }
+        FileView {
+            path: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/noctalia/settings.toml"
+            preload: false
+            watchChanges: true
+            printErrors: false
+            onFileChanged: { sharedHub.wpAttempts = 0; wpKick.restart(); }
+        }
+        FileView {
+            path: Quickshell.env("HOME") + "/.config/hypr/hyprpaper.conf"
+            preload: false
+            watchChanges: true
+            printErrors: false
+            onFileChanged: { sharedHub.wpAttempts = 0; wpKick.restart(); }
+        }
 
         // A wallpaper set from outside the shell (another tool, a script) sends no event. With awww/swww installed a
         // tiny query checks just the live path instead of re-running the whole wpProc parse every 30 s. Without those
@@ -612,19 +627,24 @@ ShellRoot {
                         var key = lines[i].substring(0, k).trim(), val = lines[i].substring(k + 1).trim();
                         if (val !== "" && m[key] === undefined) m[key] = val;
                     }
+                    if (Object.keys(m).length > 0) sharedHub.wpAttempts = 0;
                     if (JSON.stringify(m) !== JSON.stringify(sharedHub.wallpaperMap)) sharedHub.wallpaperMap = m;
                 }
             }
         }
 
         Timer {
+            id: wpRetryTimer
             interval: 15000
             repeat: true
             // Desktop and Mission Control also read the Dock's automatic wallpaper map.
+            // Cap retries so a wallpaperless setup does not fork the full probe forever;
+            // FileView watchers and wpKick still re-trigger on real changes.
             running: (sharedHub.barWantsWallpaper || sharedHub.dockWantsWallpaper || sharedHub.widgetsWantWallpaper)
                 && (macBar.wallpaperPath === "" || macDock.wallpaperPath === "")
+                && sharedHub.wpAttempts < 5
             triggeredOnStart: true
-            onTriggered: sharedHub.refreshWallpaper()
+            onTriggered: { sharedHub.wpAttempts++; sharedHub.refreshWallpaper(); }
         }
     }
 

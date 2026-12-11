@@ -46,6 +46,7 @@ Scope {
 
     property real nowMs: Date.now()
     readonly property bool winVisible: win.visible
+    onWinVisibleChanged: if (winVisible) refreshTz()
     readonly property bool timerActive: timer.state !== "idle"
     readonly property bool swActive: sw.running || sw.acc > 0
     readonly property bool hasEnabledAlarms: {
@@ -182,7 +183,7 @@ Scope {
             }
         }
     }
-    Timer { interval: 3600000; repeat: true; running: true; onTriggered: root.refreshTz() }
+    Timer { interval: 3600000; repeat: true; running: root.winVisible; onTriggered: root.refreshTz() }
     function cityDate(tz) {
         var off = tzOff[tz]; if (off === undefined) off = localOff;
         return new Date(nowMs + (off - localOff) * 60000);

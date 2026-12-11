@@ -216,15 +216,18 @@ Scope {
     }
 
     // ── settings (System Settings → Spotlight) ──
+    property bool cfgLoaded: false
     function loadConfig() { if (!cfgProc.running) cfgProc.running = true; }
+    function ensureConfig() { if (!cfgLoaded && !cfgProc.running) loadConfig(); }
     Process {
         id: cfgProc
-        running: true
+        running: false
         command: ["python3", "-I", sc.aiScript, "config"]
         stdout: StdioCollector { onStreamFinished: {
             var c = null;
             try { c = JSON.parse(text); } catch (e) { c = null; }
             if (!c || typeof c !== "object") return;
+            sc.cfgLoaded = true;
             sc.aiEnabled = c.aiEnabled === true;
             sc.aiModel = String(c.aiModel || "");
             sc.aiEndpoint = String(c.aiEndpoint || "");

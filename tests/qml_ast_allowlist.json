@@ -3260,5 +3260,33 @@
     "expected_count": 1,
     "expr_preview": "wpSrc",
     "reason": "UI/data MultiEffect.source binding in SettingsWindow.qml (bind:source): sidebar Liquid Glass wallpaper blur"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "object_type": "FileView",
+    "enclosing_scope": "bind:path",
+    "scope_sha256": "351ca16b12519062a0823c3adf19f6fbf3aa570874dece8ecdeb86a353c6a9aa",
+    "target_type": "FileView",
+    "kind": "BIND",
+    "property": "path",
+    "expr_sha256": "bad10ac317017e9bf54f71759037cbbf17424e55c14c5d16122ca0a805c5e39a",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "(Quickshell.env(\"XDG_STATE_HOME\") || (Quickshell.env(\"HOME\") + \"/.local/state\")) + \"/noctalia/settings.toml\"",
+    "reason": "UI/data FileView.path binding in shell.qml (bind:path): watch Noctalia wallpaper settings.toml"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "object_type": "FileView",
+    "enclosing_scope": "bind:path",
+    "scope_sha256": "157c5c8ef1675a3d9ce902f92262de06b4a969e4f79a3e324b6e6dcf52eefb2b",
+    "target_type": "FileView",
+    "kind": "BIND",
+    "property": "path",
+    "expr_sha256": "ceb6022e9172bd36b4db1688f3242134fba7d868cf7237936db3a02824c9659c",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "Quickshell.env(\"HOME\") + \"/.config/hypr/hyprpaper.conf\"",
+    "reason": "UI/data FileView.path binding in shell.qml (bind:path): watch hyprpaper.conf wallpaper config"
   }
 ]

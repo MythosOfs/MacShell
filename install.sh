@@ -955,6 +955,9 @@ write_env_template() {
 #export QSG_RHI_BACKEND=opengl        # use OpenGL, not Vulkan
 #export QSG_RENDER_LOOP=basic         # simpler render loop
 #export QT_QUICK_BACKEND=software     # last resort: software drawing (no Liquid Glass)
+
+# jemalloc RAM tuning (macshell-start already sets this default to return freed pages and disable THP)
+#export MALLOC_CONF=background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0
 ENVF
     ok "environment file -> $ENV_DIR/env"
 }
@@ -1624,8 +1627,9 @@ export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Hyprland}"
 export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-Hyprland}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
 # Quickshell's allocator (jemalloc) hands freed memory back to the system only while the same arena keeps allocating, so
-# after a reload or an image burst it keeps 40-160 MiB it no longer uses; a background thread returns it within seconds
-export MALLOC_CONF="${MALLOC_CONF:-background_thread:true}"
+# after a reload or an image burst it keeps 40-160 MiB it no longer uses; a background thread returns it within seconds,
+# and disabling THP avoids 2 MiB page-promotion bloat on THP=always kernels
+export MALLOC_CONF="${MALLOC_CONF:-background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0}"
 # graphics settings this script picked by itself after crashes (lowest priority), then your own settings, which win
 if [ -f "$AUTO" ]; then set -a; . "$AUTO"; set +a; fi
 if [ -f "$CONF/macshell/env" ]; then set -a; . "$CONF/macshell/env"; set +a; fi

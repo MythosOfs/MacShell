@@ -67,7 +67,7 @@ ShellRoot {
     // the monitor that has the pointer / focus gets the full layout, the others show the wallpaper and the clock
     property string primary: ""
     function pickPrimary() { if (primary === "" && Hyprland.focusedMonitor) primary = Hyprland.focusedMonitor.name; }
-    Component.onCompleted: pickPrimary()
+    Component.onCompleted: { pickPrimary(); gs.checkCaps(); }
     Timer {
         interval: 500; running: true
         onTriggered: if (root.primary === "" && Quickshell.screens.length > 0) root.primary = Quickshell.screens[0].name
@@ -100,7 +100,7 @@ ShellRoot {
         function sound(name) { }
         function setMediaSlot(v) { }
         function checkCaps() { if (!capsProc.running) capsProc.running = true; }
-        function poke() { engaged = true; idleTimer.restart(); }
+        function poke() { if (!engaged) checkCaps(); engaged = true; idleTimer.restart(); }
         function submit() {
             if (busy || unlocking || pass.length === 0) return;
             message = "";
@@ -124,7 +124,7 @@ ShellRoot {
         onTriggered: { if (root.preview) Qt.quit(); else root.launchSession(); }
     }
     Timer { interval: (parseInt(Quickshell.env("MACGREETER_PREVIEW_SECONDS")) || 90) * 1000; running: root.preview; onTriggered: Qt.quit() }
-    Timer { interval: 700; repeat: true; running: true; triggeredOnStart: true; onTriggered: gs.checkCaps() }
+    Timer { interval: 700; repeat: true; running: gs.engaged; triggeredOnStart: true; onTriggered: gs.checkCaps() }
 
     // ── greetd ──
     Connections {

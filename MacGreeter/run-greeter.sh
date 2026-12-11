@@ -5,6 +5,7 @@ STATE="${MACGREETER_STATE:-/var/lib/macshell-greeter}"
 LOG="$STATE/state/greeter.log"
 export QT_QPA_PLATFORM=wayland
 export MACGREETER_STATE="$STATE"
+export MALLOC_CONF="${MALLOC_CONF:-background_thread:true,thp:never,metadata_thp:disabled}"
 # your own graphics settings for the greeter (for example: export QSG_RHI_BACKEND=opengl) can go in $STATE/env
 [ -r "$STATE/env" ] && . "$STATE/env"
 [ "$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')" -gt 524288 ] 2>/dev/null && mv -f "$LOG" "$LOG.old" 2>/dev/null

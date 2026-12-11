@@ -135,4 +135,72 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     assert.match(lock, /Component\.onCompleted: \{ pickPrimary\(\); lockState\.checkCaps\(\); \}/);
     assert.match(lock, /function poke\(\) \{\s*if \(!engaged\) checkCaps\(\);/);
 }
+
+// ── Item 400 (Opt-Batch B): RAM, startup & idle timer/poll gates + dead properties
+{
+    const rf = p => readFileSync(new URL(p, import.meta.url), "utf8");
+    const installSh = rf("../install.sh");
+    const greeterSh = rf("../MacGreeter/run-greeter.sh");
+    const greeterQml = rf("../MacGreeter/shell.qml");
+    const spotQml = rf("../MacShell/SpotlightContent.qml");
+    const calQml = rf("../MacShell/CalendarWidget.qml");
+    const clockQml = rf("../MacShell/ClockApp.qml");
+    const lockScreenQml = rf("../MacLock/LockScreen.qml");
+    const shellQml = rf("../MacShell/shell.qml");
+    const barQml = rf("../MacShell/MacBar.qml");
+    const dockQml = rf("../MacShell/MacDock.qml");
+    const settingsQml = rf("../MacShell/SettingsWindow.qml");
+
+    // 1a-1 / 1a-2 / 1a-6: MALLOC_CONF THP mitigation on startup paths + env template
+    assert.match(installSh, /^export MALLOC_CONF="\$\{MALLOC_CONF:-background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0\}"$/m);
+    assert.match(installSh, /^#export MALLOC_CONF=background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0$/m);
+    assert.match(greeterSh, /^export MALLOC_CONF="\$\{MALLOC_CONF:-background_thread:true,thp:never,metadata_thp:disabled\}"$/m);
+    assert.ok(greeterSh.indexOf("export MALLOC_CONF=") < greeterSh.indexOf('[ -r "$STATE/env" ]'), "greeter MALLOC_CONF must be set before sourcing $STATE/env");
+
+    // 1b-part2 #19: SpotlightContent cfgProc must not spawn python3 at shell boot
+    assert.match(spotQml, /id: cfgProc\s+running: false/);
+    assert.match(barQml, /if \(pop === "spot"\) \{\s*root\.spotContent\.ensureConfig\(\);/);
+    assert.match(settingsQml, /id: spotCard\s+Component\.onCompleted: if \(spotCard\.sc\) spotCard\.sc\.loadConfig\(\)/);
+
+    // 2a#2: overlay *Ever flags unload after idle grace period, with balanced popCount + wpGrid reload focus
+    assert.match(barQml, /id: osdHideT; interval: root\.overlayUnloadMs; onTriggered: if \(!root\.osdVisible\) root\.osdEver = false/);
+    assert.match(barQml, /id: wpHideT; interval: root\.overlayUnloadMs; onTriggered: if \(!root\.wpOpen\) root\.wpEver = false/);
+    assert.match(barQml, /id: swHideT; interval: root\.overlayUnloadMs; onTriggered: if \(!root\.swOpen\) root\.swEver = false/);
+    assert.match(barQml, /if \(wpOpen\) \{ wpHideT\.stop\(\); wpQuery = ""; wpEver = true; \}/);
+    assert.match(barQml, /id: wpRoot[\s\S]{0,160}Component\.onCompleted: if \(root\.wpOpen\) \{ wpGrid\.currentIndex = 0; wpGrid\.forceActiveFocus\(\); \}/);
+    for (const id of ["swWin", "wpWin", "osdWin"]) {
+        const at = barQml.indexOf(`id: ${id}`);
+        assert.notEqual(at, -1, `${id} missing`);
+        const seg = barQml.slice(at, at + 700);
+        assert.match(seg, /property bool countedPop: false/, `${id} must guard popCount with countedPop`);
+        assert.match(seg, /Component\.onDestruction: if \(countedPop\)/, `${id} must release popCount on destruction`);
+    }
+
+    // 1d#13: MacGreeter caps poll gated on engaged (matching MacLock)
+    assert.match(greeterQml, /interval: 700; repeat: true; running: gs\.engaged; triggeredOnStart: true; onTriggered: gs\.checkCaps\(\)/);
+    assert.match(greeterQml, /Component\.onCompleted: \{ pickPrimary\(\); gs\.checkCaps\(\); \}/);
+    assert.match(greeterQml, /function poke\(\) \{ if \(!engaged\) checkCaps\(\);/);
+
+    // 1d#17: CalendarWidget midnight one-shot gated on visible
+    assert.match(calQml, /id: midnightTimer[\s\S]{0,120}repeat: false[\s\S]{0,60}running: w\.visible/);
+    assert.doesNotMatch(calQml, /interval: 30000/);
+
+    // 1d#18 & 1d#10: ClockApp TZ timer + LockScreen lyrics timer
+    assert.match(clockQml, /interval: 3600000; repeat: true; running: root\.winVisible; onTriggered: root\.refreshTz\(\)/);
+    assert.match(lockScreenQml, /running: \(ls\.lyricsMode \|\| ls\.lyrT > 0\.01\) && ls\.posPlaying/);
+
+    // 1d#6: MacBar keyboard layout reconciliation lowered from 5 s to 60 s
+    assert.match(barQml, /id: kbReconcileTimer\s+interval: 60000; repeat: true/);
+
+    // 1d#4: shell.qml 15 s wallpaper retry capped + FileView watchers
+    assert.match(shellQml, /id: wpRetryTimer[\s\S]{0,600}&& sharedHub\.wpAttempts < 5/);
+    assert.match(shellQml, /noctalia\/settings\.toml[\s\S]{0,200}watchChanges: true/);
+    assert.match(shellQml, /hypr\/hyprpaper\.conf[\s\S]{0,200}watchChanges: true/);
+
+    // Dead properties removed (while inputSig stays alive for onInputSigChanged)
+    assert.match(barQml, /readonly property string inputSig:/, "inputSig is live via onInputSigChanged");
+    assert.doesNotMatch(barQml, /\b(dynwallScript|mergeDy|chh)\b/);
+    assert.doesNotMatch(dockQml, /\bedgeTint\b/);
+    assert.doesNotMatch(settingsQml, /\bwindowBorder\b/);
+}
 console.log("ok");
