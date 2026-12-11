@@ -352,6 +352,7 @@ Scope {
     property bool btAudioAutoSwitch: true     // a Bluetooth output that connects becomes the default output
     property bool iphoneMirroring: false      // iPhone Mirroring (AirPlay receiver via uxplay), opt-in in Settings › Sharing
     property string iphoneMirroringName: ""   // AirPlay name the iPhone shows; "" = hostname
+    property bool iphoneControl: false        // PC -> iPhone control (Bluetooth LE mouse + keyboard), opt-in in Settings › Sharing
     property bool gamingMode: false           // Game Mode switched on by hand
     property bool gamingAuto: true            // Game Mode turns itself on while a game is fullscreen
     property bool gamingAutoActive: false
@@ -512,7 +513,7 @@ Scope {
         "barStyle", "barGlass", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "liveWallGlass", "glassDebug", "wallpaperPath", "use24h", "language", "showDate",
         "showSeconds", "showBatteryPercent", "showCpu", "showRam", "showGpu", "showDisk", "showTemp", "showNet", "showTray", "trayCollapse", "showSearch", "showAudioHub",
         "spotlightEnabled", "reduceMotion", "reduceTransparency", "showBorders", "increaseContrast", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
-        "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "ccUsage", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
+        "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "ccUsage", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "iphoneControl", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "lockClockScope", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
         "wallpaperAllSpaces", "wallpaperSpaces", "recordMicSource", "recordSystemAudio",
         "notifDnd", "dnd", "nightOn", "keepAwake",
@@ -4588,7 +4589,7 @@ Scope {
         if (clipHistory && barEnabled && settingsReady) clipProbe.running = true;
         else { clipWatchText.running = false; clipWatchImg.running = false; }
     }
-    onSettingsReadyChanged: { clipStart(); updateScreenshotRenameSince(); if (iphoneMirroring) mirrorApply(false, false); }
+    onSettingsReadyChanged: { clipStart(); updateScreenshotRenameSince(); if (iphoneMirroring) mirrorApply(false, false); if (iphoneControl) hidApply(false); }
     onClipHistoryChanged: clipStart()
     Process {
         id: clipProbe
@@ -5002,6 +5003,11 @@ Scope {
               sub: root.mirrorState === "missing" ? I18n.tr("uxplay not installed \u2013 open Sharing settings")
                    : root.iphoneMirroring ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
               run: function () { if (root.mirrorState === "missing") openSettings("sharing"); else root.toggleIphoneMirroring(); } },
+            { title: I18n.tr("iPhone Control (Bluetooth)"), glyph: "bluetooth",
+              aliases: ["iphone control", "control iphone", "bluetooth mouse", "bluetooth keyboard", "assistivetouch"],
+              sub: root.hidState === "unavailable" && !root.iphoneControl ? I18n.tr("Not available \u2013 open Sharing settings")
+                   : root.iphoneControl ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
+              run: function () { if (root.hidState === "unavailable" && !root.iphoneControl) openSettings("sharing"); else root.toggleIphoneControl(); } },
             { title: I18n.tr("Capture Toolbar"), aliases: ["capture", "screenshot bar"], glyph: "search",
               run: function () { if (hub && hub.capture) hub.capture.openToolbar(); } },
             { title: I18n.tr("Activity Monitor"), aliases: ["activity", "processes", "task manager"], glyph: "cpu",
@@ -5022,6 +5028,11 @@ Scope {
             { title: I18n.tr("Restart"), glyph: "restart", confirm: true, run: function () { sh("systemctl reboot"); } },
             { title: I18n.tr("Shut Down"), glyph: "power", confirm: true, run: function () { sh("systemctl poweroff"); } }
         ];
+        // a connected iPhone: hand it mouse and keyboard (Ctrl+Alt+Esc gives them back)
+        if (root.iphoneControl && root.hidState === "running")
+            all.push({ title: I18n.tr("Take Control of iPhone"), aliases: ["control iphone", "iphone control"], glyph: "bluetooth",
+                       sub: I18n.tr("Mouse and keyboard go to the iPhone \u2013 Ctrl+Alt+Esc gives them back"),
+                       run: function () { root.hidSignal("capture"); } });
         // Append user-defined custom Spotlight actions/shortcuts from settings.json
         var custom = (typeof spotlightActions !== "undefined" && Array.isArray(spotlightActions)) ? spotlightActions : [];
         for (var ci = 0; ci < custom.length; ci++) {
@@ -5946,6 +5957,92 @@ Scope {
         }
         // later: the output of this run is read first
         onExited: Qt.callLater(function () { if (root.mirrorNext) { var a = root.mirrorNext; root.mirrorNext = null; root.mirrorRun(a); } })
+    }
+
+    // ═════════════ PC -> IPHONE CONTROL (Bluetooth LE HID, opt-in) ═════════════
+    // assets/iphone-hid-ctl.sh owns the bridge process (own session, pid file, lock), like uxplay-ctl.sh. The bridge only
+    // advertises while the switch is on; mouse and keyboard go to the iPhone only after "capture" (Settings button,
+    // Super+Ctrl+I) and come back with Ctrl+Alt+Esc. hidInfo: need (first missing requirement), link, capture, pairing, passkey.
+    readonly property string hidScript: decodeURIComponent(String(Qt.resolvedUrl("assets/iphone-hid-ctl.sh")).replace(/^file:\/\//, ""))
+    property string hidState: ""              // "" not checked yet | unavailable | stopped | running
+    property var hidInfo: ({})
+    property bool hidAnnounce: false
+    property var hidNext: null
+    property string hidOp: ""
+    function hidRun(args) {
+        if (hidProc.running) { hidNext = args; return; }
+        hidOp = args[0];
+        hidProc.command = ["sh", "-c", "\"$0\" \"$@\" 2>&1", hidScript].concat(args);
+        hidProc.running = true;
+    }
+    function hidApply(announce) {
+        hidAnnounce = announce;
+        hidRun(iphoneControl ? ["start", iphoneMirroringName] : ["stop"]);
+    }
+    function hidRefresh() { if (!hidProc.running && !hidNext) hidRun(["status"]); }
+    function toggleIphoneControl() { iphoneControl = !iphoneControl; }
+    // capture / release / pair: a signal to the running bridge (it tells the user what happened); the status follows
+    function hidSignal(cmd) {
+        if (iphoneControl) hidRun([cmd]);
+        else Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("iPhone Control"),
+                I18n.tr("Turn on iPhone Control in System Settings › Sharing first.")]);
+    }
+    // the first missing requirement, as a hint for the user
+    function hidNeedText(code) {
+        return ({
+            "python": I18n.tr("python3 is missing \u2013 install it with: sudo pacman -S python"),
+            "python-dbus": I18n.tr("python-dbus is missing \u2013 install it with: sudo pacman -S python-dbus"),
+            "python-gobject": I18n.tr("python-gobject is missing \u2013 install it with: sudo pacman -S python-gobject"),
+            "python-evdev": I18n.tr("python-evdev is missing \u2013 install it with: sudo pacman -S python-evdev"),
+            "input": I18n.tr("No access to keyboard and mouse \u2013 run once: sudo usermod -aG input $USER, then log in again"),
+            "bluez-old": I18n.tr("BlueZ is too old \u2013 version 5.56 or newer is needed"),
+            "bluetoothd": I18n.tr("The Bluetooth service is not running \u2013 run: sudo systemctl enable --now bluetooth"),
+            "adapter": I18n.tr("No Bluetooth adapter found"),
+            "le": I18n.tr("This Bluetooth adapter has no Bluetooth LE (needed for the iPhone)"),
+            "peripheral": I18n.tr("This Bluetooth adapter can't act as a mouse or keyboard (no peripheral role)"),
+            "powered": I18n.tr("Bluetooth is off \u2013 turn it on first")
+        })[code] || I18n.tr("Not available on this computer");
+    }
+    onIphoneControlChanged: if (settingsReady) hidApply(true)
+    Process {
+        id: hidProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var lines = text.trim().split("\n");
+                var st = lines.pop();
+                var info = {}, rest = [];
+                for (var i = 0; i < lines.length; i++) {
+                    var m = /^(need|link|capture|pairing|passkey)=(.*)$/.exec(lines[i]);
+                    if (!m) rest.push(lines[i]);
+                    else if (!(m[1] in info)) info[m[1]] = m[2];
+                }
+                root.hidInfo = info;
+                root.hidState = st;
+                if (root.hidOp !== "start") {
+                    if (st !== "running" && ["capture", "release", "pair"].indexOf(root.hidOp) >= 0)
+                        Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("iPhone Control"),
+                            I18n.tr("The Bluetooth bridge is not running \u2013 turn iPhone Control off and on in System Settings › Sharing.")]);
+                    return;
+                }
+                if (st === "running") {
+                    if (root.hidAnnounce)
+                        Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("iPhone Control"),
+                            I18n.tr("On your iPhone: Settings › Bluetooth › ") + (root.iphoneMirroringName || I18n.tr("this computer"))
+                            + I18n.tr(", then type the code shown here. Super+Ctrl+I takes control, Ctrl+Alt+Esc gives it back.")]);
+                } else if (root.iphoneControl) {
+                    root.iphoneControl = false;       // the switch shows what really runs
+                    Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("iPhone Control"), info.need
+                        ? root.hidNeedText(info.need) : I18n.tr("Couldn't start the Bluetooth bridge. ") + rest.join(" ")]);
+                }
+            }
+        }
+        onExited: Qt.callLater(function () { if (root.hidNext) { var a = root.hidNext; root.hidNext = null; root.hidRun(a); } })
+    }
+    // qs -c MacShell ipc call iphone control | release   (macshell.lua: Super+Ctrl+I)
+    IpcHandler {
+        target: "iphone"
+        function control(): void { root.hidSignal("capture"); }
+        function release(): void { root.hidSignal("release"); }
     }
 
     // ═════════════ SETTINGS PERSISTENCE ═════════════

@@ -16,7 +16,7 @@ else
     echo "FAILED: git ls-files '*.py'"
     fail=1
 fi
-for f in MacShell/assets/mac-discord-ctl MacShell/assets/mac-earbuds-ctl contrib/genie/macshell-genie; do
+for f in MacShell/assets/mac-discord-ctl MacShell/assets/mac-earbuds-ctl MacShell/assets/mac-iphone-hid contrib/genie/macshell-genie; do
     run python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f"
 done
 

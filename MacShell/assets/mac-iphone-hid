@@ -1,0 +1,899 @@
+#!/usr/bin/env python3
+"""MacShell: this PC as a Bluetooth LE mouse + keyboard for an iPhone or iPad (HID over GATT, for iOS AssistiveTouch).
+
+    mac-iphone-hid preflight          prints need=<code> for every missing requirement (nothing when ready), exit 0
+    mac-iphone-hid run DIR [NAME]     serves HID until SIGTERM; DIR/state holds key=value lines for the shell
+                                      (link=connected|waiting, capture=0|1, pairing=0|1, passkey=NNNNNN, ready=1)
+
+Run it through iphone-hid-ctl.sh (start / stop / capture / release / pair), not by hand.
+
+While running it advertises a HID peripheral (BlueZ D-Bus GATT + LE advertisement, no BlueZ plugin or /etc change,
+no `bluetoothd --experimental`). Pairing is only accepted inside a pairing window (3 minutes after start or `pair`):
+the iPhone asks for the 6-digit code this PC shows. Mouse and keyboard are forwarded only while you took control
+(SIGUSR1); then the PC's keyboards and mice are grabbed (EVIOCGRAB) so the PC does not react too.
+Giving control back, by safety:
+  Ctrl+Alt+Esc on the grabbed keyboard, SIGUSR2 (`iphone-hid-ctl.sh release`), the iPhone disconnecting, SIGTERM,
+  the main loop stalling for 3 s (watchdog thread ungrabs), and the kernel dropping every grab when the process dies.
+Grabs start and end only when no key is held, so the compositor never misses a key release (no stuck keys).
+"""
+import glob
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+try:
+    import dbus
+    import dbus.service
+except ImportError:
+    dbus = None
+try:
+    from gi.repository import GLib
+except ImportError:
+    GLib = None
+try:
+    import evdev
+except ImportError:
+    evdev = None
+
+# ── HID reports (pure) ──────────────────────────────────────────────────────────────────────────────────────────
+MOUSE_ID, KEYBOARD_ID = 1, 2
+REPORT_MAP = bytes([
+    0x05, 0x01, 0x09, 0x02, 0xA1, 0x01,        # Generic Desktop / Mouse / Application
+    0x85, MOUSE_ID, 0x09, 0x01, 0xA1, 0x00,    #   Report ID 1, Pointer, Physical
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x05,        #     Buttons 1..5
+    0x15, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x81, 0x02,
+    0x95, 0x01, 0x75, 0x03, 0x81, 0x03,        #     3 bits padding
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38,          # X, Y, Wheel
+    0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06,
+    0x05, 0x0C, 0x0A, 0x38, 0x02,              #     Consumer / AC Pan (horizontal scroll)
+    0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+    0xC0, 0xC0,
+    0x05, 0x01, 0x09, 0x06, 0xA1, 0x01,        # Generic Desktop / Keyboard / Application
+    0x85, KEYBOARD_ID,                         #   Report ID 2
+    0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7,        #   modifiers
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+    0x95, 0x01, 0x75, 0x08, 0x81, 0x01,        #   reserved byte
+    0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xE7, 0x00,    # 6 key slots
+    0x05, 0x07, 0x19, 0x00, 0x29, 0xE7, 0x81, 0x00,
+    0xC0,
+])
+
+# Linux input event codes (linux/input-event-codes.h), so this part needs no evdev module.
+EV_SYN, EV_KEY, EV_REL = 0, 1, 2
+REL_X, REL_Y, REL_HWHEEL, REL_WHEEL = 0, 1, 6, 8
+KEY_ESC, KEY_A, KEY_LEFTCTRL, KEY_RIGHTCTRL, KEY_LEFTALT, KEY_RIGHTALT = 1, 30, 29, 97, 56, 100
+BTN_LEFT = 0x110
+MOUSE_BUTTONS = {0x110: 0x01, 0x111: 0x02, 0x112: 0x04, 0x113: 0x08, 0x114: 0x10}   # left right middle side extra
+MODIFIERS = {29: 0x01, 42: 0x02, 56: 0x04, 125: 0x08, 97: 0x10, 54: 0x20, 100: 0x40, 126: 0x80}
+
+KEYMAP = {}   # Linux key code -> HID keyboard usage
+for _i, _c in enumerate([30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45,
+                         21, 44]):
+    KEYMAP[_c] = 0x04 + _i                                   # a..z
+for _i, _c in enumerate(range(2, 12)):
+    KEYMAP[_c] = 0x1E + _i                                   # 1..9, 0
+for _i, _c in enumerate([28, 1, 14, 15, 57, 12, 13, 26, 27, 43]):
+    KEYMAP[_c] = 0x28 + _i                                   # enter esc backspace tab space - = [ ] backslash
+for _i, _c in enumerate([39, 40, 41, 51, 52, 53, 58]):
+    KEYMAP[_c] = 0x33 + _i                                   # ; ' ` , . / capslock
+for _i, _c in enumerate(list(range(59, 69)) + [87, 88, 99, 70, 119, 110, 102, 104, 111, 107, 109, 106, 105, 108, 103,
+                                                69, 98, 55, 74, 78, 96, 79, 80, 81, 75, 76, 77, 71, 72, 73, 82, 83, 86, 127]):
+    KEYMAP[_c] = 0x3A + _i                                   # F1..F12, print..up, numpad, 102nd, menu
+KEYMAP.update({117: 0x67, 113: 0x7F, 115: 0x80, 114: 0x81, 89: 0x87, 93: 0x88, 124: 0x89, 92: 0x8A, 94: 0x8B,
+               122: 0x90, 123: 0x91})
+for _i, _c in enumerate(range(183, 195)):
+    KEYMAP[_c] = 0x68 + _i                                   # F13..F24
+
+
+def _i8(v):
+    return max(-127, min(127, int(v))) & 0xFF
+
+
+def mouse_report(buttons=0, dx=0, dy=0, wheel=0, pan=0):
+    return bytes([buttons & 0x1F, _i8(dx), _i8(dy), _i8(wheel), _i8(pan)])
+
+
+def keyboard_report(modifiers=0, keys=()):
+    keys = list(keys)
+    if len(keys) > 6:
+        return bytes([modifiers & 0xFF, 0] + [0x01] * 6)     # ErrorRollOver: too many keys at once
+    return bytes([modifiers & 0xFF, 0] + keys + [0] * (6 - len(keys)))
+
+
+class Forwarder:
+    """Turns Linux input events into HID reports. send_mouse / send_keyboard get the report bytes; on_escape fires once
+    on Ctrl+Alt+Esc (which is not forwarded). Motion is coalesced and sent at most every 8 ms via schedule(ms, fn),
+    so a 1000 Hz mouse cannot queue up seconds of BLE notifications."""
+    STEP = 127
+    MAX_PENDING = 127 * 16
+
+    def __init__(self, send_mouse, send_keyboard, on_escape, schedule):
+        self.send_mouse, self.send_keyboard, self.on_escape, self.schedule = send_mouse, send_keyboard, on_escape, schedule
+        self.held = set()          # every physically held Linux key code (for the escape combo)
+        self.keys = []             # HID usages in press order
+        self.mods = 0
+        self.buttons = 0
+        self.sent_buttons = 0
+        self.dx = self.dy = self.wheel = self.pan = 0
+        self.flush_pending = False
+
+    def feed(self, etype, code, value):
+        if etype == EV_KEY:
+            if code in MOUSE_BUTTONS:
+                self.buttons = (self.buttons | MOUSE_BUTTONS[code]) if value else (self.buttons & ~MOUSE_BUTTONS[code])
+                return
+            if value == 2:
+                return                                       # autorepeat: iOS repeats on its own
+            if value:
+                self.held.add(code)
+                if code == KEY_ESC and self.held & {KEY_LEFTCTRL, KEY_RIGHTCTRL} and self.held & {KEY_LEFTALT, KEY_RIGHTALT}:
+                    self.on_escape()
+                    return
+            else:
+                self.held.discard(code)
+            self._key(code, bool(value))
+        elif etype == EV_REL:
+            if code == REL_X:
+                self.dx += value
+            elif code == REL_Y:
+                self.dy += value
+            elif code == REL_WHEEL:
+                self.wheel += value
+            elif code == REL_HWHEEL:
+                self.pan += value
+            lim = self.MAX_PENDING
+            self.dx, self.dy = max(-lim, min(lim, self.dx)), max(-lim, min(lim, self.dy))
+        elif etype == EV_SYN:
+            if self.buttons != self.sent_buttons:
+                self.flush()
+            elif (self.dx or self.dy or self.wheel or self.pan) and not self.flush_pending:
+                self.flush_pending = True
+                self.schedule(8, self._timed_flush)
+
+    def _key(self, code, down):
+        if code in MODIFIERS:
+            self.mods = (self.mods | MODIFIERS[code]) if down else (self.mods & ~MODIFIERS[code])
+        elif code in KEYMAP:
+            usage = KEYMAP[code]
+            if down and usage not in self.keys:
+                self.keys.append(usage)
+            elif not down and usage in self.keys:
+                self.keys.remove(usage)
+            else:
+                return
+        else:
+            return
+        self.send_keyboard(keyboard_report(self.mods, self.keys))
+
+    def _timed_flush(self):
+        self.flush_pending = False
+        self.flush()
+        return False
+
+    def flush(self):
+        """Sends pending motion in <=127 steps (at most 4 reports per call; the rest waits for the next flush)."""
+        sent = False
+        for _ in range(4):
+            if not (self.dx or self.dy or self.wheel or self.pan) and sent:
+                break
+            step = lambda v: max(-self.STEP, min(self.STEP, v))
+            x, y, w, p = step(self.dx), step(self.dy), step(self.wheel), step(self.pan)
+            self.dx, self.dy, self.wheel, self.pan = self.dx - x, self.dy - y, self.wheel - w, self.pan - p
+            self.send_mouse(mouse_report(self.buttons, x, y, w, p))
+            self.sent_buttons = self.buttons
+            sent = True
+        if (self.dx or self.dy or self.wheel or self.pan) and not self.flush_pending:
+            self.flush_pending = True
+            self.schedule(8, self._timed_flush)
+
+    def release_all(self):
+        """Everything up on the iPhone (used when control goes back to the PC)."""
+        self.keys, self.mods, self.buttons = [], 0, 0
+        self.dx = self.dy = self.wheel = self.pan = 0
+        self.held.clear()
+        self.sent_buttons = 0
+        self.send_keyboard(keyboard_report())
+        self.send_mouse(mouse_report())
+
+
+def is_keyboard(caps):
+    return KEY_A in caps.get(EV_KEY, ()) and KEY_ESC in caps.get(EV_KEY, ())
+
+
+def is_mouse(caps):
+    return REL_X in caps.get(EV_REL, ()) and BTN_LEFT in caps.get(EV_KEY, ())
+
+
+class Capture:
+    """Grabs the PC's keyboards and mice and feeds them to a Forwarder. Devices come from open_devices(); timers from
+    schedule(ms, fn) (fn returns True to repeat); fd watches from watch(fd, fn) -> handle and unwatch(handle)."""
+    WAIT_TRIES = 60        # x 50 ms: hands off the keys before grabbing (3 s)
+    RELEASE_TRIES = 40     # x 50 ms: wait for the release combo to be let go before ungrabbing (2 s, then ungrab anyway)
+
+    def __init__(self, open_devices, forwarder, schedule, watch, unwatch, on_change, notify):
+        self.open_devices, self.fw, self.schedule = open_devices, forwarder, schedule
+        self.watch, self.unwatch, self.on_change, self.notify = watch, unwatch, on_change, notify
+        self.devices = []      # grabbed
+        self.handles = []
+        self.forwarding = False
+        self.busy = False      # waiting to grab or to ungrab
+        self.lock = threading.Lock()
+
+    @property
+    def active(self):
+        return self.forwarding
+
+    def take(self):
+        if self.devices or self.busy:
+            return
+        devs = self.open_devices()
+        if not devs:
+            self.notify("No keyboard or mouse could be opened (is your user in the input group?)")
+            return
+        self.busy = True
+        tries = [0]
+
+        def try_grab():
+            if any(d.active_keys() for d in devs):
+                tries[0] += 1
+                if tries[0] < self.WAIT_TRIES:
+                    return True
+                self.busy = False
+                for d in devs:
+                    d.close()
+                self.notify("Let go of all keys, then try again")
+                return False
+            grabbed = []
+            for d in devs:
+                try:
+                    d.grab()
+                    grabbed.append(d)
+                except OSError:
+                    d.close()                                  # someone else holds it: leave it to the PC
+            self.busy = False
+            if not grabbed:
+                self.notify("Couldn't take the keyboard and mouse (another program holds them)")
+                return False
+            with self.lock:
+                self.devices = grabbed
+            self.handles = [self.watch(d.fd, lambda d=d: self._read(d)) for d in grabbed]
+            self.forwarding = True
+            self.on_change()
+            self.notify("Your mouse and keyboard now control the iPhone. Ctrl+Alt+Esc gives them back.")
+            return False
+
+        if try_grab():
+            self.schedule(50, try_grab)
+
+    def _read(self, dev):
+        try:
+            for ev in dev.read():
+                if self.forwarding:
+                    self.fw.feed(ev.type, ev.code, ev.value)
+        except BlockingIOError:
+            pass
+        except OSError:                                        # unplugged while grabbed
+            self.give_back(now=True)
+            return False
+        return True
+
+    def give_back(self, now=False):
+        """Stop forwarding, release everything on the iPhone, then ungrab once no key is held (or at once)."""
+        if not self.devices:
+            return
+        was = self.forwarding
+        self.forwarding = False
+        if was:
+            self.fw.release_all()
+        if now:
+            self._ungrab()
+            return
+        if self.busy:
+            return
+        self.busy = True
+        tries = [0]
+
+        def try_ungrab():
+            tries[0] += 1
+            try:
+                held = any(d.active_keys() for d in self.devices)
+            except OSError:
+                held = False
+            if held and tries[0] < self.RELEASE_TRIES:
+                return True
+            self._ungrab()
+            return False
+
+        if try_ungrab():
+            self.schedule(50, try_ungrab)
+
+    def _ungrab(self):
+        for h in self.handles:
+            self.unwatch(h)
+        self.handles = []
+        with self.lock:
+            devs, self.devices = self.devices, []
+        for d in devs:
+            try:
+                d.ungrab()
+            except OSError:
+                pass
+            try:
+                d.close()
+            except OSError:
+                pass
+        self.busy = False
+        self.forwarding = False
+        self.on_change()
+        self.notify("Mouse and keyboard are back on this PC.")
+
+    def emergency_ungrab(self):
+        """Watchdog thread: the main loop stalled while grabbed. Only ioctls, no GLib calls."""
+        with self.lock:
+            devs = list(self.devices)
+        for d in devs:
+            try:
+                d.ungrab()
+            except OSError:
+                pass
+        self.forwarding = False
+
+
+class Watchdog(threading.Thread):
+    """Ungrabs the devices if the main loop has not beaten for `limit` seconds while a grab is held."""
+
+    def __init__(self, capture, limit=3.0, clock=time.monotonic):
+        super().__init__(daemon=True)
+        self.capture, self.limit, self.clock = capture, limit, clock
+        self.beat = clock()
+        self.fired = False
+
+    def check(self):
+        if self.capture.devices and not self.fired and self.clock() - self.beat > self.limit:
+            self.fired = True
+            self.capture.emergency_ungrab()
+        return self.fired
+
+    def run(self):
+        while True:
+            time.sleep(0.5)
+            self.check()
+
+
+# ── Preflight ───────────────────────────────────────────────────────────────────────────────────────────────────
+MIN_BLUEZ = (5, 56)    # LEAdvertisement1.Discoverable, Adapter1.Roles
+
+
+def bluez_version():
+    try:
+        out = subprocess.run(["bluetoothctl", "--version"], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"(\d+)\.(\d+)", out)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def can_read_input(paths):
+    for p in paths:
+        try:
+            os.close(os.open(p, os.O_RDONLY | os.O_NONBLOCK))
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def adapter_needs(objects):
+    """BlueZ managed objects -> missing requirement codes of the best adapter."""
+    best = None
+    for path in sorted(objects):
+        ifaces = objects[path]
+        props = ifaces.get("org.bluez.Adapter1")
+        if props is None:
+            continue
+        need = []
+        if "org.bluez.GattManager1" not in ifaces or "org.bluez.LEAdvertisingManager1" not in ifaces:
+            need.append("le")
+        roles = props.get("Roles")
+        if roles is not None and "peripheral" not in [str(r) for r in roles]:
+            need.append("peripheral")
+        if not bool(props.get("Powered", False)):
+            need.append("powered")
+        if best is None or len(need) < len(best):
+            best = need
+    return ["adapter"] if best is None else best
+
+
+def preflight(get_objects=None, version=bluez_version, input_paths=None):
+    need = []
+    if dbus is None:
+        need.append("python-dbus")
+    if GLib is None:
+        need.append("python-gobject")
+    if evdev is None:
+        need.append("python-evdev")
+    if not can_read_input(sorted(glob.glob("/dev/input/event*")) if input_paths is None else input_paths):
+        need.append("input")
+    v = version()
+    if v is not None and v < MIN_BLUEZ:
+        need.append("bluez-old")
+    if get_objects is None and dbus is not None:
+        def get_objects():
+            bus = dbus.SystemBus()
+            om = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
+            return om.GetManagedObjects(timeout=3)
+    if get_objects is not None:
+        try:
+            need += adapter_needs(get_objects())
+        except Exception:                                    # no system bus or no org.bluez on it
+            need.append("bluetoothd")
+    return need
+
+
+# ── BlueZ peripheral (D-Bus) ────────────────────────────────────────────────────────────────────────────────────
+def build_dbus_objects():
+    """The D-Bus classes need dbus.service at import time, so they are made here (preflight works without dbus)."""
+    PROPS = "org.freedesktop.DBus.Properties"
+    CHRC, DESC, SERVICE = "org.bluez.GattCharacteristic1", "org.bluez.GattDescriptor1", "org.bluez.GattService1"
+
+    def uuid16(n):
+        return "0000%04x-0000-1000-8000-00805f9b34fb" % n
+
+    def ay(b):
+        return dbus.Array([dbus.Byte(x) for x in b], signature="y")
+
+    class Rejected(dbus.exceptions.DBusException):
+        _dbus_error_name = "org.bluez.Error.Rejected"
+
+    class NotPermitted(dbus.exceptions.DBusException):
+        _dbus_error_name = "org.bluez.Error.NotPermitted"
+
+    class Obj(dbus.service.Object):
+        def __init__(self, bus, path):
+            self.path = path
+            super().__init__(bus, path)
+
+        def props(self):
+            return {}
+
+        @dbus.service.method(PROPS, in_signature="ss", out_signature="v")
+        def Get(self, iface, name):
+            return self.props()[iface][name]
+
+        @dbus.service.method(PROPS, in_signature="s", out_signature="a{sv}")
+        def GetAll(self, iface):
+            return self.props().get(iface, {})
+
+        @dbus.service.signal(PROPS, signature="sa{sv}as")
+        def PropertiesChanged(self, iface, changed, invalidated):
+            pass
+
+    class Desc(Obj):
+        def __init__(self, bus, path, uuid, value, chrc):
+            super().__init__(bus, path)
+            self.uuid, self.value, self.chrc = uuid, value, chrc
+
+        def props(self):
+            return {DESC: {"UUID": self.uuid, "Characteristic": dbus.ObjectPath(self.chrc.path),
+                           "Flags": dbus.Array(["encrypt-read"], signature="s")}}
+
+        @dbus.service.method(DESC, in_signature="a{sv}", out_signature="ay")
+        def ReadValue(self, options):
+            return ay(self.value[int(options.get("offset", 0)):])
+
+    class Chrc(Obj):
+        def __init__(self, bus, path, uuid, flags, value, service, on_notify=None):
+            super().__init__(bus, path)
+            self.uuid, self.flags, self.value, self.service = uuid, flags, bytes(value), service
+            self.on_notify = on_notify
+            self.notifying = False
+            self.descs = []
+
+        def props(self):
+            return {CHRC: {"UUID": self.uuid, "Service": dbus.ObjectPath(self.service.path),
+                           "Flags": dbus.Array(self.flags, signature="s"),
+                           "Descriptors": dbus.Array([dbus.ObjectPath(d.path) for d in self.descs], signature="o")}}
+
+        @dbus.service.method(CHRC, in_signature="a{sv}", out_signature="ay")
+        def ReadValue(self, options):
+            return ay(self.value[int(options.get("offset", 0)):])
+
+        @dbus.service.method(CHRC, in_signature="aya{sv}")
+        def WriteValue(self, value, options):
+            if not any(f.endswith("write") or f == "write-without-response" for f in self.flags):
+                raise NotPermitted("read-only")
+            if len(value) == 1:
+                self.value = bytes(value)
+
+        @dbus.service.method(CHRC)
+        def StartNotify(self):
+            self.notifying = True
+            if self.on_notify:
+                self.on_notify()
+
+        @dbus.service.method(CHRC)
+        def StopNotify(self):
+            self.notifying = False
+            if self.on_notify:
+                self.on_notify()
+
+        def send(self, value):
+            self.value = bytes(value)
+            if self.notifying:
+                self.PropertiesChanged(CHRC, {"Value": ay(self.value)}, [])
+
+    class Service(Obj):
+        def __init__(self, bus, path, uuid):
+            super().__init__(bus, path)
+            self.bus, self.uuid, self.chrcs = bus, uuid, []
+
+        def props(self):
+            return {SERVICE: {"UUID": self.uuid, "Primary": True,
+                              "Characteristics": dbus.Array([dbus.ObjectPath(c.path) for c in self.chrcs], signature="o")}}
+
+        def add(self, uuid, flags, value, on_notify=None):
+            c = Chrc(self.bus, "%s/c%d" % (self.path, len(self.chrcs)), uuid16(uuid), flags, value, self, on_notify)
+            self.chrcs.append(c)
+            return c
+
+    class App(Obj):
+        ROOT = "/org/macshell/iphonehid"
+
+        def __init__(self, bus, on_link):
+            super().__init__(bus, self.ROOT)
+            self.services = []
+            hid = self._service(bus, 0x1812)
+            hid.add(0x2A4A, ["encrypt-read"], bytes([0x11, 0x01, 0x00, 0x02]))      # HID Information 1.11
+            hid.add(0x2A4B, ["encrypt-read"], REPORT_MAP)
+            hid.add(0x2A4C, ["write-without-response", "encrypt-write"], b"\x00")    # HID Control Point
+            hid.add(0x2A4E, ["encrypt-read", "write-without-response", "encrypt-write"], b"\x01")   # report protocol
+            self.mouse = hid.add(0x2A4D, ["encrypt-read", "encrypt-notify"], mouse_report(), on_link)
+            self.mouse.descs.append(Desc(bus, self.mouse.path + "/d0", uuid16(0x2908), bytes([MOUSE_ID, 1]), self.mouse))
+            self.keyboard = hid.add(0x2A4D, ["encrypt-read", "encrypt-notify"], keyboard_report(), on_link)
+            self.keyboard.descs.append(Desc(bus, self.keyboard.path + "/d0", uuid16(0x2908), bytes([KEYBOARD_ID, 1]),
+                                            self.keyboard))
+            bat = self._service(bus, 0x180F)
+            bat.add(0x2A19, ["read", "notify"], bytes([100]))
+            info = self._service(bus, 0x180A)
+            info.add(0x2A29, ["read"], b"MacShell")
+            info.add(0x2A50, ["read"], bytes([0x02, 0x6B, 0x1D, 0x46, 0x02, 0x01, 0x00]))   # PnP ID (USB-IF, Linux Foundation)
+
+        def _service(self, bus, uuid):
+            s = Service(bus, "%s/s%d" % (self.ROOT, len(self.services)), uuid16(uuid))
+            self.services.append(s)
+            return s
+
+        @property
+        def linked(self):
+            return self.mouse.notifying or self.keyboard.notifying
+
+        def unlink(self):
+            self.mouse.notifying = self.keyboard.notifying = False
+
+        @dbus.service.method("org.freedesktop.DBus.ObjectManager", out_signature="a{oa{sa{sv}}}")
+        def GetManagedObjects(self):
+            out = {}
+            for s in self.services:
+                out[dbus.ObjectPath(s.path)] = s.props()
+                for c in s.chrcs:
+                    out[dbus.ObjectPath(c.path)] = c.props()
+                    for d in c.descs:
+                        out[dbus.ObjectPath(d.path)] = d.props()
+            return out
+
+    class Advert(Obj):
+        PATH = "/org/macshell/iphonehid/adv"
+
+        def __init__(self, bus, name):
+            super().__init__(bus, self.PATH)
+            self.name, self.discoverable = name, True
+
+        def props(self):
+            return {"org.bluez.LEAdvertisement1": {
+                "Type": "peripheral", "ServiceUUIDs": dbus.Array([uuid16(0x1812)], signature="s"),
+                "Appearance": dbus.UInt16(0x03C0), "LocalName": self.name,
+                "Discoverable": dbus.Boolean(self.discoverable)}}
+
+        @dbus.service.method("org.bluez.LEAdvertisement1")
+        def Release(self):
+            pass
+
+    class Agent(dbus.service.Object):
+        """DisplayOnly: the iPhone types the code shown on this PC. Just Works / confirmation only in the window."""
+        PATH = "/org/macshell/iphonehid/agent"
+
+        def __init__(self, bus, bridge):
+            super().__init__(bus, self.PATH)
+            self.bridge = bridge
+
+        @dbus.service.method("org.bluez.Agent1")
+        def Release(self):
+            pass
+
+        @dbus.service.method("org.bluez.Agent1", in_signature="ouq")
+        def DisplayPasskey(self, device, passkey, entered):
+            if not self.bridge.pairing:
+                raise Rejected("not pairing")
+            self.bridge.show_passkey("%06d" % int(passkey))
+
+        @dbus.service.method("org.bluez.Agent1", in_signature="ou")
+        def RequestConfirmation(self, device, passkey):
+            if not self.bridge.pairing:
+                raise Rejected("not pairing")
+            self.bridge.show_passkey("%06d" % int(passkey))
+
+        @dbus.service.method("org.bluez.Agent1", in_signature="o")
+        def RequestAuthorization(self, device):
+            if not self.bridge.pairing:
+                raise Rejected("not pairing")
+
+        @dbus.service.method("org.bluez.Agent1", in_signature="os")
+        def AuthorizeService(self, device, uuid):
+            if not self.bridge.pairing and not self.bridge.is_paired(device):
+                raise Rejected("unknown device")
+
+        @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="s")
+        def RequestPinCode(self, device):
+            raise Rejected("no PIN")
+
+        @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="u")
+        def RequestPasskey(self, device):
+            raise Rejected("no passkey entry")
+
+        @dbus.service.method("org.bluez.Agent1")
+        def Cancel(self):
+            self.bridge.show_passkey("")
+
+    return App, Advert, Agent
+
+
+def notify(text):
+    try:
+        subprocess.Popen(["notify-send", "-a", "macbar", "iPhone Control", text],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def open_input_devices():
+    devs = []
+    for path in evdev.list_devices():
+        try:
+            d = evdev.InputDevice(path)
+        except OSError:
+            continue
+        caps = d.capabilities()
+        if is_keyboard(caps) or is_mouse(caps):
+            devs.append(d)
+        else:
+            d.close()
+    return devs
+
+
+class Bridge:
+    PAIR_SECONDS = 180
+
+    def __init__(self, state_dir, name):
+        self.state_path = os.path.join(state_dir, "state")
+        self.bus = dbus.SystemBus()
+        om = dbus.Interface(self.bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
+        objs = om.GetManagedObjects()
+        self.adapter = next(str(p) for p in sorted(objs) if "org.bluez.LEAdvertisingManager1" in objs[p]
+                            and bool(objs[p].get("org.bluez.Adapter1", {}).get("Powered", False)))
+        App, Advert, Agent = build_dbus_objects()
+        self.app = App(self.bus, self.link_changed)
+        name = name.encode()[:18].decode("utf-8", "ignore") or "MacShell"   # 31-byte legacy advertising data
+        self.adv = Advert(self.bus, name)
+        self.agent = Agent(self.bus, self)
+        adapter = self.bus.get_object("org.bluez", self.adapter)
+        self.gatt = dbus.Interface(adapter, "org.bluez.GattManager1")
+        self.advm = dbus.Interface(adapter, "org.bluez.LEAdvertisingManager1")
+        self.agents = dbus.Interface(self.bus.get_object("org.bluez", "/org/bluez"), "org.bluez.AgentManager1")
+        self.adapter_props = dbus.Interface(adapter, "org.freedesktop.DBus.Properties")
+        self.pairing = False
+        self.passkey = ""
+        self.ready = False
+        self.stopping = False
+        self.pair_timer = None
+        self.restore_pairable = False
+        self.fw = Forwarder(self.app.mouse.send, self.app.keyboard.send, self.release, GLib.timeout_add)
+        self.capture = Capture(open_input_devices, self.fw, GLib.timeout_add,
+                               lambda fd, fn: GLib.io_add_watch(fd, GLib.IO_IN, lambda *a: fn()),
+                               GLib.source_remove, self.write_state, notify)
+        self.watchdog = Watchdog(self.capture)
+        self.bus.add_signal_receiver(self.device_changed, "PropertiesChanged", "org.freedesktop.DBus.Properties",
+                                     "org.bluez", path_keyword="path")
+
+    def write_state(self):
+        lines = ["link=%s" % ("connected" if self.app.linked else "waiting"), "capture=%d" % self.capture.active,
+                 "pairing=%d" % self.pairing, "ready=%d" % self.ready]
+        if self.passkey:
+            lines.append("passkey=" + self.passkey)
+        tmp = self.state_path + ".tmp"
+        with open(tmp, "w") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, self.state_path)
+
+    def link_changed(self):
+        if not self.app.linked:
+            self.capture.give_back()
+        self.write_state()
+
+    def is_paired(self, device):
+        try:
+            props = dbus.Interface(self.bus.get_object("org.bluez", device), "org.freedesktop.DBus.Properties")
+            return bool(props.Get("org.bluez.Device1", "Paired"))
+        except dbus.DBusException:
+            return False
+
+    def device_changed(self, iface, changed, invalidated, path=None):
+        if iface != "org.bluez.Device1" or not str(path).startswith(self.adapter + "/"):
+            return
+        if changed.get("Connected") is False and self.app.linked:
+            # BlueZ does not always call StopNotify on a dropped link: recheck which devices are still there
+            om = dbus.Interface(self.bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
+            om.GetManagedObjects(reply_handler=self._recheck_link, error_handler=lambda e: None)
+        if changed.get("Paired") is True and self.pairing:
+            props = dbus.Interface(self.bus.get_object("org.bluez", path), "org.freedesktop.DBus.Properties")
+            props.Set("org.bluez.Device1", "Trusted", True, reply_handler=lambda: None, error_handler=lambda e: None)
+            self.show_passkey("")
+            notify("iPhone paired. Turn on AssistiveTouch to see the pointer.")
+            self.end_pairing()
+
+    def _recheck_link(self, objs):
+        if not any(bool(i.get("org.bluez.Device1", {}).get("Connected", False)) for p, i in objs.items()
+                   if str(p).startswith(self.adapter + "/")):
+            self.app.unlink()
+            self.link_changed()
+
+    def show_passkey(self, code):
+        self.passkey = code
+        if code:
+            notify("Pairing code: %s – type it on your iPhone" % code)
+        self.write_state()
+
+    def readvertise(self):
+        if self.stopping:
+            return
+
+        def register():
+            self.advm.RegisterAdvertisement(dbus.ObjectPath(self.adv.PATH), {}, reply_handler=self._adv_ok,
+                                            error_handler=self.fail)
+        if self.ready:
+            self.advm.UnregisterAdvertisement(dbus.ObjectPath(self.adv.PATH), reply_handler=register,
+                                              error_handler=lambda e: register())
+        else:
+            register()
+
+    def _adv_ok(self):
+        if not self.ready:
+            self.ready = True
+            self.write_state()
+
+    def start_pairing(self):
+        if self.pair_timer:
+            GLib.source_remove(self.pair_timer)
+        self.pair_timer = GLib.timeout_add_seconds(self.PAIR_SECONDS, self.end_pairing)
+        if self.pairing:
+            return True
+        self.pairing = True
+        try:
+            if not bool(self.adapter_props.Get("org.bluez.Adapter1", "Pairable")):
+                self.adapter_props.Set("org.bluez.Adapter1", "Pairable", True)
+                self.restore_pairable = True
+            self.agents.RegisterAgent(dbus.ObjectPath(self.agent.PATH), "DisplayOnly")
+            self.agents.RequestDefaultAgent(dbus.ObjectPath(self.agent.PATH))
+        except dbus.DBusException as e:
+            print("agent: %s" % e, file=sys.stderr)
+        self.adv.discoverable = True
+        self.readvertise()
+        self.write_state()
+        return True
+
+    def end_pairing(self):
+        if self.pair_timer:
+            GLib.source_remove(self.pair_timer)
+            self.pair_timer = None
+        if not self.pairing:
+            return False
+        self.pairing = False
+        self.passkey = ""
+        try:
+            self.agents.UnregisterAgent(dbus.ObjectPath(self.agent.PATH))
+            if self.restore_pairable:
+                self.adapter_props.Set("org.bluez.Adapter1", "Pairable", False)
+                self.restore_pairable = False
+        except dbus.DBusException:
+            pass
+        self.adv.discoverable = False         # bonded iPhones still reconnect: the advertisement stays connectable
+        self.readvertise()
+        self.write_state()
+        return False
+
+    def take(self):
+        if not self.app.linked:
+            notify("No iPhone is connected. Wake it, or pair it in Settings › Sharing.")
+            return
+        self.capture.take()
+
+    def release(self):
+        self.capture.give_back()
+
+    def fail(self, err):
+        print("BlueZ: %s" % err, file=sys.stderr)
+        self.quit()
+
+    def beat(self):
+        self.watchdog.beat = time.monotonic()
+        if self.watchdog.fired:                # the loop is back after a stall: finish the release properly
+            self.watchdog.fired = False
+            self.capture.give_back(now=True)
+        return True
+
+    def quit(self):
+        self.capture.give_back(now=True)
+        self.loop.quit()
+
+    def run(self):
+        self.loop = GLib.MainLoop()
+        try:
+            from gi.repository import GLibUnix
+            signal_add = GLibUnix.signal_add
+        except ImportError:
+            signal_add = GLib.unix_signal_add
+        for sig, fn in ((signal.SIGTERM, self.quit), (signal.SIGINT, self.quit), (signal.SIGUSR1, self.take),
+                        (signal.SIGUSR2, self.release), (signal.SIGHUP, self.start_pairing)):
+            signal_add(GLib.PRIORITY_HIGH, sig, lambda fn=fn: fn() or True)
+        GLib.timeout_add(250, self.beat)
+        self.watchdog.start()
+        self.write_state()
+        self.gatt.RegisterApplication(dbus.ObjectPath(self.app.ROOT), {}, reply_handler=self.start_pairing,
+                                      error_handler=self.fail)
+        try:
+            self.loop.run()
+        finally:
+            self.capture.give_back(now=True)
+            self.stopping = True
+            for call in (lambda: self.end_pairing(),
+                         lambda: self.advm.UnregisterAdvertisement(dbus.ObjectPath(self.adv.PATH), timeout=2),
+                         lambda: self.gatt.UnregisterApplication(dbus.ObjectPath(self.app.ROOT), timeout=2)):
+                try:
+                    call()
+                except Exception:
+                    pass
+            try:
+                os.unlink(self.state_path)
+            except OSError:
+                pass
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "preflight":
+        for code in preflight():
+            print("need=" + code)
+        return 0
+    if cmd == "run" and len(argv) >= 3:
+        if dbus is not None:
+            from dbus.mainloop.glib import DBusGMainLoop
+            DBusGMainLoop(set_as_default=True)       # before the first SystemBus(): that connection is shared
+        need = preflight()
+        if need:
+            print("not ready: " + " ".join(need), file=sys.stderr)
+            return 3
+        try:
+            Bridge(argv[2], argv[3] if len(argv) > 3 else "").run()
+        except (dbus.DBusException, StopIteration) as e:
+            print("Bluetooth: %s" % (e if str(e) else "no powered LE adapter"), file=sys.stderr)
+            return 1
+        return 0
+    print(__doc__.split("\n\n")[1], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

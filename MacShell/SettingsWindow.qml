@@ -3257,7 +3257,7 @@ Window {
             property bool smbOn: false
             property bool vncOn: false
             property string hostName: ""
-            Component.onCompleted: { shProbe.running = true; if (root.bar) root.bar.mirrorRefresh(); }
+            Component.onCompleted: { shProbe.running = true; if (root.bar) { root.bar.mirrorRefresh(); root.bar.hidRefresh(); } }
             // MAC-019: never expose wayvnc on 0.0.0.0 without authentication. Start only when
             // ${XDG_CONFIG_HOME:-$HOME/.config}/wayvnc/config actively sets enable_auth=true; otherwise point
             // the user at the required config instead of starting an unauthenticated server.
@@ -3368,7 +3368,75 @@ Window {
                     }
                 }
             }
-            SLabel { t: pal; text: I18n.tr("Shows your iPhone or iPad screen and sound in a window. Needs avahi-daemon and the same network; control from the PC is not supported.") }
+            SLabel { t: pal; text: I18n.tr("Shows your iPhone or iPad screen and sound in a window. Needs avahi-daemon and the same network. To control it from the PC, turn on PC \u2192 iPhone Control below.") }
+
+            // PC -> iPhone control: opt-in Bluetooth LE mouse + keyboard (assets/iphone-hid-ctl.sh); the bar owns the process
+            SLabel { t: pal; header: true; text: I18n.tr("PC \u2192 iPhone Control (Bluetooth HID)") }
+            SCard {
+                t: pal
+                SRow {
+                    id: hidRow
+                    readonly property string st: root.bar ? root.bar.hidState : ""
+                    readonly property var info: root.bar ? root.bar.hidInfo : ({})
+                    readonly property bool on: !!root.bar && root.bar.iphoneControl
+                    readonly property bool connected: st === "running" && info.link === "connected"
+                    // badge: [text, color]
+                    readonly property var badge: !on ? (st === "unavailable" ? [I18n.tr("Not Available"), "#ff9f0a"] : [I18n.tr("Off"), pal.text2])
+                        : st !== "running" ? [I18n.tr("Starting\u2026"), pal.text2]
+                        : info.passkey ? [I18n.tr("Pairing"), "#0a84ff"]
+                        : info.capture === "1" ? [I18n.tr("Controlling"), "#0a84ff"]
+                        : connected ? [I18n.tr("Connected"), "#30d158"]
+                        : [I18n.tr("Waiting for iPhone"), "#ff9f0a"]
+                    t: pal; title: I18n.tr("Control iPhone with Mouse and Keyboard")
+                    subtitle: st === "unavailable" && !on && root.bar ? root.bar.hidNeedText(info.need)
+                              : !on ? I18n.tr("The iPhone or iPad uses this computer as a Bluetooth mouse and keyboard")
+                              : info.passkey ? I18n.tr("Pairing code: ") + info.passkey + I18n.tr(" \u2013 type it on your iPhone")
+                              : info.capture === "1" ? I18n.tr("Mouse and keyboard control the iPhone \u2013 Ctrl+Alt+Esc gives them back")
+                              : connected ? I18n.tr("Connected \u2013 press Super+Ctrl+I or Control iPhone to take over")
+                              : info.pairing === "1" ? I18n.tr("Ready to pair \u2013 open Settings \u203a Bluetooth on your iPhone")
+                              : I18n.tr("Waiting for a paired iPhone to connect")
+                    Row {
+                        spacing: 10
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: hidBadge.implicitWidth + 14; height: 18; radius: 9
+                            color: Qt.rgba(0, 0, 0, 0)
+                            border.width: 1
+                            border.color: hidRow.badge[1]
+                            Text {
+                                id: hidBadge
+                                anchors.centerIn: parent
+                                text: hidRow.badge[0]
+                                color: hidRow.badge[1]
+                                font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 10; font.weight: Font.DemiBold
+                            }
+                        }
+                        SSwitch {
+                            t: pal
+                            anchors.verticalCenter: parent.verticalCenter
+                            enabled: hidRow.on || hidRow.st !== "unavailable"
+                            opacity: enabled ? 1 : 0.4
+                            checked: hidRow.on
+                            onToggled: v => { if (root.bar) root.bar.iphoneControl = v; }
+                        }
+                    }
+                }
+                SRow {
+                    visible: hidRow.on
+                    t: pal; title: I18n.tr("Take Control"); subtitle: I18n.tr("Super+Ctrl+I \u2013 Ctrl+Alt+Esc gives mouse and keyboard back")
+                    Row {
+                        spacing: 8
+                        SButton { t: pal; text: I18n.tr("Pair New iPhone"); enabled: hidRow.st === "running"; opacity: enabled ? 1 : 0.4; onClicked: root.bar.hidSignal("pair") }
+                        SButton { t: pal; text: I18n.tr("Control iPhone"); enabled: hidRow.connected; opacity: enabled ? 1 : 0.4; onClicked: root.bar.hidSignal("capture") }
+                    }
+                }
+                Timer {
+                    interval: 2000; repeat: true
+                    running: hidRow.on && prefsWindow.visible
+                    onTriggered: if (root.bar) root.bar.hidRefresh()
+                }
+            }
+            SLabel { t: pal; text: I18n.tr("Once: on the iPhone turn on Settings \u203a Accessibility \u203a Touch \u203a AssistiveTouch, then pair under Settings \u203a Bluetooth and type the code shown here. Super+Ctrl+I hands mouse and keyboard to the iPhone; Ctrl+Alt+Esc always gives them back.") }
         }
     }
 
