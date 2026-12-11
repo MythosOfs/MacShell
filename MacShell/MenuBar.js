@@ -320,3 +320,34 @@ function ipcActiveWindow(toplevels, activeAddr) {
     }
     return null;
 }
+
+// Battery popover, "Apps Using Significant Energy": `text` is two snapshots of /proc/<pid>/stat taken 1 s apart and separated by a
+// line "---". CPU time (utime + stime, in 1/100 s ticks) used in that second, summed per command name; kernel threads (pid 2 and
+// its children) are skipped. Returns at most `max` names using more than `minPct` % of one core, the busiest first.
+function energyHogs(text, minPct, max) {
+    function snap(part) {
+        var m = {}, lines = String(part || "").split("\n");
+        for (var i = 0; i < lines.length; i++) {
+            var l = lines[i], o = l.indexOf(" ("), c = l.lastIndexOf(") ");
+            if (o < 0 || c < o) continue;
+            var f = l.substring(c + 2).trim().split(/\s+/);
+            if (f.length < 13) continue;
+            var pid = l.substring(0, o).trim();
+            if (pid === "2" || f[1] === "2") continue;
+            m[pid] = { name: l.substring(o + 2, c), ticks: (parseInt(f[11], 10) || 0) + (parseInt(f[12], 10) || 0) };
+        }
+        return m;
+    }
+    var parts = String(text || "").split("\n---\n");
+    if (parts.length < 2) return [];
+    var a = snap(parts[0]), b = snap(parts[1]), byName = {};
+    for (var pid in b) {
+        if (!a[pid] || a[pid].name !== b[pid].name) continue;
+        var d = b[pid].ticks - a[pid].ticks;
+        if (d > 0) byName[b[pid].name] = (byName[b[pid].name] || 0) + d;
+    }
+    var out = [];
+    for (var n in byName) if (byName[n] > minPct) out.push({ name: n, cpu: byName[n] });
+    out.sort(function (x, y) { return y.cpu - x.cpu || (x.name < y.name ? -1 : 1); });
+    return out.slice(0, max);
+}

@@ -15,6 +15,7 @@ Item {
     // veils scaled by the Liquid Glass slider (Clear .. Tinted)
     readonly property real veil: gx ? gx.veil * gx.intensity : 0
     readonly property real lightVeil: gx ? gx.lightVeil * gx.intensity : 0
+    readonly property real tint: gx ? Math.min(1, gx.tint + gx.contrastBoost) : 0
 
     // position inside the popover layer; reads every ancestor's x/y so it re-evaluates when anything moves
     function framePos() {
@@ -29,7 +30,7 @@ Item {
         anchors.fill: parent
         radius: gg.cornerR
         // identical to the Dock's "Normal Blur" pane: a translucent tint over the compositor blur
-        color: gg.gx.dark ? Qt.rgba(0.10, 0.10, 0.11, gg.gx.tint) : Qt.rgba(1, 1, 1, gg.gx.tint * 0.55)
+        color: gg.gx.dark ? Qt.rgba(0.10, 0.10, 0.11, gg.tint) : Qt.rgba(1, 1, 1, gg.tint * 0.55)
         border.width: 1
         border.color: gg.gx.dark ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(0, 0, 0, 0.12)
         Rectangle {
@@ -68,7 +69,7 @@ Item {
                 property real rim: gg.gx.rim
                 property real grain: gg.gx.grain * 0.2
                 property real blurPx: 1.5
-                property real tintMix: gg.gx.tint * 0.55 * gg.tintMul
+                property real tintMix: gg.tint * 0.55 * gg.tintMul
                 property real saturation: 1.25
                 property real dark: gg.gx.dark ? 1 : 0
                 property real debug: gg.gx.debug ? 1 : 0
@@ -100,5 +101,15 @@ Item {
             GradientStop { position: 0.0; color: Qt.rgba(56 / 255, 56 / 255, 62 / 255, Math.min(1, 0.50 * gg.veil)) }
             GradientStop { position: 1.0; color: Qt.rgba(30 / 255, 30 / 255, 34 / 255, Math.min(1, 0.58 * gg.veil)) }
         }
+    }
+    // Accessibility "Show borders": white 35 % in dark mode, black 25 % in light mode
+    Rectangle {
+        visible: gg.gx.showBorders
+        anchors.fill: parent
+        radius: gg.cornerR
+        color: "transparent"
+        antialiasing: true
+        border.width: 1
+        border.color: gg.gx.dark ? Qt.rgba(1, 1, 1, 0.35) : Qt.rgba(0, 0, 0, 0.25)
     }
 }

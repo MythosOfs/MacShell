@@ -2277,6 +2277,15 @@ Scope {
                         tint: root.bar ? root.bar.menuBorderColor : "#8A9AB5"
                         outline: false      // no dark hairline / shade around the dock
                     }
+                    // Accessibility > Show borders: a 1 px contour around the Dock glass
+                    Rectangle {
+                        visible: !!root.bar && root.bar.showBorders
+                        anchors.fill: parent
+                        radius: root.cornerRadius
+                        color: "transparent"
+                        border.width: 1
+                        border.color: root.dockDark ? Qt.rgba(1, 1, 1, 0.35) : Qt.rgba(0, 0, 0, 0.25)
+                    }
 
                     // The dark hairline of the real macOS Dock: ~1.5 px wide, centred ON the edge of the glass (half outside, half inside),
                     // about 12% dark along the straight left and right sides, easing out around the corners until it is gone where the

@@ -104,6 +104,12 @@ Scope {
     // every part of the shell can be switched off on its own (the installer's feature picker writes these too)
     property bool spotlightEnabled: true     // Spotlight (the magnifier / its keybind)
     property bool reduceMotion: false        // Spotlight pop / stagger / slide and the popover springs jump instead (settings.json: "reduceMotion": true)
+    // Accessibility > Display (macOS 27): a 1 px contour around glass slabs, bar buttons and the Dock; more opaque glass and
+    // primary-coloured secondary text
+    property bool showBorders: false
+    property bool increaseContrast: false
+    readonly property color a11yBorderDark: Qt.rgba(1, 1, 1, 0.35)
+    readonly property color a11yBorderLight: Qt.rgba(0, 0, 0, 0.25)
     property bool ccEnabled: true            // Control Center
     property string ccStyle: "tiles"         // tiles = every control its own glass | macos = one frosted panel behind them
     property bool notificationsEnabled: true // banners + Notification Center (off = no D-Bus daemon at all, so mako/dunst can take over)
@@ -423,7 +429,7 @@ Scope {
     readonly property var settingKeys: ["barEnabled", "darkMode", "appearanceMode", "accent", "fontFamily", "barHeight", "uiScaleAuto", "uiScaleManual", "glassOpacity",
         "barStyle", "barGlass", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "liveWallGlass", "glassDebug", "wallpaperPath", "use24h", "language", "showDate",
         "showSeconds", "showBatteryPercent", "showCpu", "showRam", "showGpu", "showDisk", "showTemp", "showNet", "showTray", "trayCollapse", "showSearch", "showAudioHub",
-        "spotlightEnabled", "reduceMotion", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
+        "spotlightEnabled", "reduceMotion", "showBorders", "increaseContrast", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
         "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
         "notifDnd", "dnd", "nightOn", "keepAwake",
@@ -745,7 +751,7 @@ Scope {
         readonly property string fam: root.fontFamily
         readonly property color accent: root.accent
         readonly property color fg: root.mixb(Qt.color("#1D1D1F"), Qt.color("#FFFFFF"))
-        readonly property color fg2: root.mixb(Qt.rgba(0, 0, 0, 0.55), Qt.rgba(1, 1, 1, 0.62))
+        readonly property color fg2: root.increaseContrast ? fg : root.mixb(Qt.rgba(0, 0, 0, 0.55), Qt.rgba(1, 1, 1, 0.62))
         readonly property color fg3: root.mixb(Qt.rgba(0, 0, 0, 0.32), Qt.rgba(1, 1, 1, 0.34))
         readonly property color tile: dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(1, 1, 1, 0.42)
         readonly property color tileBorder: dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.70)
@@ -765,7 +771,7 @@ Scope {
         readonly property string fam: root.fontFamily
         readonly property color accent: root.accent
         readonly property color fg: root.mixp(Qt.color("#1D1D1F"), Qt.color("#FFFFFF"))
-        readonly property color fg2: root.mixp(Qt.rgba(0, 0, 0, 0.55), Qt.rgba(1, 1, 1, 0.62))
+        readonly property color fg2: root.increaseContrast ? fg : root.mixp(Qt.rgba(0, 0, 0, 0.55), Qt.rgba(1, 1, 1, 0.62))
         readonly property color fg3: root.mixp(Qt.rgba(0, 0, 0, 0.32), Qt.rgba(1, 1, 1, 0.34))
         readonly property color tile: dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(1, 1, 1, 0.42)
         readonly property color tileBorder: dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.70)
@@ -785,7 +791,7 @@ Scope {
         readonly property string fam: root.fontFamily
         readonly property color accent: root.accent
         readonly property color fg: root.mixp(Qt.color("#1D1D1F"), Qt.color("#FFFFFF"))
-        readonly property color fg2: root.mixp(Qt.rgba(0, 0, 0, 0.55), Qt.rgba(1, 1, 1, 0.62))
+        readonly property color fg2: root.increaseContrast ? fg : root.mixp(Qt.rgba(0, 0, 0, 0.55), Qt.rgba(1, 1, 1, 0.62))
         readonly property color fg3: root.mixp(Qt.rgba(0, 0, 0, 0.32), Qt.rgba(1, 1, 1, 0.34))
         readonly property color tile: root.mixc(Qt.rgba(1, 1, 1, 0.42), Qt.rgba(1, 1, 1, 0.10))
         readonly property color tileBorder: root.mixc(Qt.rgba(1, 1, 1, 0.70), Qt.rgba(1, 1, 1, 0.16))
@@ -808,7 +814,7 @@ Scope {
         readonly property string fam: root.boldFontFamily      // same as the top-bar clock: always the Semibold face
         readonly property color accent: root.accent
         readonly property color fg: root.mixp(Qt.color("#1D1D1F"), Qt.color("#FFFFFF"))
-        readonly property color fg2: root.mixp(Qt.rgba(0, 0, 0, 0.55), Qt.rgba(1, 1, 1, 0.62))
+        readonly property color fg2: root.increaseContrast ? fg : root.mixp(Qt.rgba(0, 0, 0, 0.55), Qt.rgba(1, 1, 1, 0.62))
         readonly property color fg3: root.mixp(Qt.rgba(0, 0, 0, 0.32), Qt.rgba(1, 1, 1, 0.34))
         readonly property color tile: root.ccMix(Qt.rgba(1, 1, 1, 0.42), Qt.rgba(1, 1, 1, 0.10))
         readonly property color tileBorder: root.ccMix(Qt.rgba(1, 1, 1, 0.70), Qt.rgba(1, 1, 1, 0.16))
@@ -1500,6 +1506,8 @@ Scope {
         }
         GlassCtx {
             id: pgc
+            showBorders: root.showBorders
+            contrastBoost: root.increaseContrast ? 0.25 : 0
             src: pgBlur
             srcRect: pg.capLocal
             magnifyMul: 0          // popovers: no vertical lens, the backdrop stays exactly where it really is
@@ -2912,6 +2920,20 @@ Scope {
     }
     readonly property bool charging: hasBattery && (bat.state === UPowerDeviceState.Charging
                                                      || bat.state === UPowerDeviceState.FullyCharged)
+    // Low Power Mode (battery popover and Settings > Battery share it): power-profiles-daemon's power-saver profile, read and
+    // written through the daemon so both stay in sync live. Turning it off goes back to the profile used before.
+    readonly property bool lowPower: PowerProfiles.profile === PowerProfile.PowerSaver
+    property int lowPowerPrev: PowerProfile.Balanced
+    function setLowPower(on) {
+        if (on === lowPower) return;
+        if (on) {
+            lowPowerPrev = PowerProfiles.profile;
+            PowerProfiles.profile = PowerProfile.PowerSaver;
+        } else {
+            PowerProfiles.profile = lowPowerPrev === PowerProfile.Performance && PowerProfiles.hasPerformanceProfile
+                ? PowerProfile.Performance : PowerProfile.Balanced;
+        }
+    }
 
     // media
     readonly property var player: {
@@ -6493,7 +6515,7 @@ Scope {
             Timer { id: popCollapseT; interval: 400; onTriggered: if (!win.popOpen) win.popExpanded = false }
 
             anchors { left: true; right: true; top: true }
-            readonly property int wantH: popExpanded ? (root.barH + root.popRoom) : (barFeather.visible ? (root.barH + 14) : root.barH)
+            readonly property int wantH: popExpanded ? (root.barH + root.popRoom) : (ui.tipShown ? (root.barH + 40) : (barFeather.visible ? (root.barH + 14) : root.barH))
             color: "transparent"
             // Hyprland sizes a layer to a new set_size with the very commit that carries it, and that commit still holds the old
             // buffer, which it stretches over the new box for a frame (the grey bar on the first toast). A commit without layer
@@ -6589,6 +6611,29 @@ Scope {
                 property bool trayKbFirst: false    // a submenu was opened from the keyboard: highlight its first row once it is there
                 onTrayStackChanged: trayKbIdx = -1
                 onTrayItemChanged: trayKbIdx = -1
+                // hover tooltip of a tray icon (macOS 27 pill under the bar): after 600 ms over an icon; once one is shown, the
+                // neighbouring icon's appears at once (tipHideT bridges the gap between icons); a click hides it until the pointer leaves
+                property var tipItem: null          // hovered SystemTrayItem
+                property real tipX: 0               // its centre, in ui coordinates
+                property bool tipShown: false
+                property bool tipBlocked: false
+                readonly property string tipText: tipItem ? String(tipItem.tooltipTitle || tipItem.title || tipItem.id || "") : ""
+                Timer { id: tipShowT; interval: 600; onTriggered: if (ui.tipItem && ui.pop === "") ui.tipShown = true }
+                Timer { id: tipHideT; interval: 120; onTriggered: { ui.tipItem = null; ui.tipShown = false; ui.tipBlocked = false; } }
+                // Qt may deliver the next icon's enter before the previous one's leave: a leave only counts for the current item
+                function tipHover(item, inside, x) {
+                    if (inside) {
+                        tipHideT.stop();
+                        tipItem = item; tipX = x;
+                        if (!tipShown && !tipBlocked && pop === "") tipShowT.restart();
+                    } else if (item === tipItem) {
+                        tipShowT.stop();
+                        tipHideT.restart();
+                    }
+                }
+                // blocks only while the pointer is still on an icon (cleared when it leaves the tray); a popover opened from elsewhere
+                // (keyboard, IPC) must not keep the next hover from showing one
+                function tipDismiss() { tipShowT.stop(); tipShown = false; tipBlocked = tipItem !== null; }
                 property string ccKbId: ""          // Control Center control that Tab moved to ("" = none)
                 property int ccKbFire: 0            // Return / Space on it: the control with ccKbId clicks itself
                 Timer { interval: 1500; repeat: true; running: ui.pop === "vol"; onTriggered: root.audioTick++ }
@@ -6742,7 +6787,7 @@ Scope {
                 }
                 // bounding box of all glass that is on screen right now (popovers, notification popups) + a refraction margin
                 readonly property rect glassRect: {
-                    var items = [menuPop, ccL.item, cal, wifiPopL.item, btPopL.item, trayPop, overflowPop, notifPopL.item, toastArea, volPopL.item, kbPop, hubPopL.item, sysPop], x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
+                    var items = [menuPop, ccL.item, cal, wifiPopL.item, btPopL.item, trayPop, overflowPop, notifPopL.item, toastArea, volPopL.item, batPopL.item, kbPop, hubPopL.item, sysPop], x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
                     for (var i = 0; i < items.length; i++) {
                         var it = items[i];
                         if (!it || (!it.visible && !(it === hubPopL.item && ui.pop === "hub") && !(it === ccL.item && ui.pop === "cc"))) continue;
@@ -6752,10 +6797,11 @@ Scope {
                     return any ? Qt.rect(x0 - 64, y0 - 64, x1 - x0 + 128, y1 - y0 + 128) : Qt.rect(0, 0, 0, 0);
                 }
                 readonly property bool isMenu: root.isMenuPopId(pop)
-                readonly property bool anyVisible: menuPop.visible || !!(ccL.item && ccL.item.visible) || cal.visible || !!(wifiPopL.item && wifiPopL.item.visible) || !!(btPopL.item && btPopL.item.visible) || trayPop.visible || overflowPop.visible || !!(notifPopL.item && notifPopL.item.visible) || toastArea.visible || !!(volPopL.item && volPopL.item.visible) || kbPop.visible || !!(hubPopL.item && hubPopL.item.visible) || sysPop.visible
+                readonly property bool anyVisible: menuPop.visible || !!(ccL.item && ccL.item.visible) || cal.visible || !!(wifiPopL.item && wifiPopL.item.visible) || !!(btPopL.item && btPopL.item.visible) || trayPop.visible || overflowPop.visible || !!(notifPopL.item && notifPopL.item.visible) || toastArea.visible || !!(volPopL.item && volPopL.item.visible) || !!(batPopL.item && batPopL.item.visible) || kbPop.visible || !!(hubPopL.item && hubPopL.item.visible) || sysPop.visible
                 onAnyVisibleChanged: root.popCount = Math.max(0, root.popCount + (anyVisible ? 1 : -1))
                 Component.onDestruction: if (anyVisible) root.popCount = Math.max(0, root.popCount - 1)
                 onPopChanged: {
+                    if (pop !== "") tipDismiss();
                     if (pop !== "" && pop !== "spot") toneT.restart();
                     if (pop === "spot" && ui.toastScreen) spotToneT.restart();      // measured once the open animation is over (see spotToneT)
                     armed = "";
@@ -6769,7 +6815,7 @@ Scope {
                     if (pop !== "cc") ccPage = "";
                     ccKbId = "";
                     // lazy popover trees (R3-K1): build on the first open on this screen, keep afterwards
-                    var lazyPop = { hub: hubPopL, vol: volPopL, notif: notifPopL, wifi: wifiPopL, bt: btPopL, cc: ccL }[pop];
+                    var lazyPop = { hub: hubPopL, vol: volPopL, bat: batPopL, notif: notifPopL, wifi: wifiPopL, bt: btPopL, cc: ccL }[pop];
                     if (lazyPop) lazyPop.active = true;
                     // Notification Center is a per-screen popover, but notifOpen is global: only the owning
                     // screen may open or close it, so a closing popover on screen B cannot clear screen A's state.
@@ -7741,6 +7787,22 @@ Scope {
                             }
                         }
 
+                        // Accessibility "Show borders": a contour around every status item in the bar (tray icons draw their own)
+                        Repeater {
+                            model: root.showBorders ? root.rightBarOrder : []
+                            delegate: Rectangle {
+                                required property string modelData
+                                readonly property real w: Number(rightRow.slotWidths[modelData] || 0)
+                                visible: modelData !== "tray" && w > 0 && !rightRow.over[modelData]
+                                x: (rightRow.slotX[modelData] || 0) + (rightRow.dragId === modelData ? rightRow.dragDx : 0) + 1
+                                y: 3 + (rightRow.dragId === modelData ? rightRow.dragDy : 0)
+                                width: w - 2; height: 22; radius: 6
+                                color: "transparent"
+                                border.width: 1
+                                border.color: bpal.dark ? root.a11yBorderDark : root.a11yBorderLight
+                            }
+                        }
+
                         // overflow chevron: opens the menu with the items that did not fit
                         Item {
                             id: overChev
@@ -7787,6 +7849,8 @@ Scope {
                                         height: parent.height - 6
                                         radius: 6
                                         color: (ui.pop === "tray" && ui.trayItem === tray.modelData) ? bpal.hover : "transparent"
+                                        border.width: root.showBorders ? 1 : 0
+                                        border.color: bpal.dark ? root.a11yBorderDark : root.a11yBorderLight
                                     }
                                     Image {
                                         anchors.centerIn: parent
@@ -7799,6 +7863,9 @@ Scope {
                                     MouseArea {
                                         anchors.fill: parent
                                         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                                        hoverEnabled: true
+                                        onContainsMouseChanged: ui.tipHover(tray.modelData, containsMouse, tray.mapToItem(ui, tray.width / 2, 0).x)
+                                        onPressed: ui.tipDismiss()
                                         onClicked: mouse => {
                                             var p = tray.mapToItem(ui, 0, 0);
                                             if (mouse.button === Qt.RightButton || (mouse.button === Qt.LeftButton && tray.modelData.onlyMenu))
@@ -8205,6 +8272,11 @@ Scope {
                             y: rightRow.dragId === "battery" ? rightRow.dragDy : 0
                             visible: root.hasBattery
                             width: root.hasBattery ? batRow.width + 14 : 0; height: 28
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: parent.width - 2; height: parent.height - 6; radius: 7
+                                color: ui.pop === "bat" ? bpal.hover : "transparent"
+                            }
                             Row {
                                 id: batRow
                                 anchors.centerIn: parent
@@ -8243,7 +8315,7 @@ Scope {
                                     }
                                 }
                             }
-                            MouseArea { anchors.fill: parent; onClicked: ui.openPop("cc", 0) }
+                            MouseArea { anchors.fill: parent; onClicked: ui.openPop("bat", batBtn.mapToItem(ui, 0, 0).x + batBtn.width / 2) }
                         }
                         // notification system (bell)
                         Item {
@@ -8504,6 +8576,8 @@ Scope {
                         }
                         GlassCtx {
                             id: hubg
+                            showBorders: root.showBorders
+                            contrastBoost: root.increaseContrast ? 0.25 : 0
                             src: (blur * blurMul) * hubPop.ds * 1.4 / 64.0 > 1.0 ? hubBlur2 : hubBlur
                             srcRect: hubPop.capLocal
                             frame: ui
@@ -10169,6 +10243,225 @@ Scope {
                     }
                 }
 
+                // tray hover tooltip (see ui.tipHover): a small frosted pill 6 px under the bar, centred under the icon
+                Rectangle {
+                    id: trayTip
+                    z: 30
+                    readonly property bool on: ui.tipShown && ui.tipText !== "" && ui.pop === "" && ui.height >= root.barH + 34
+                    visible: on || opacity > 0
+                    opacity: on ? 1 : 0
+                    Behavior on opacity { enabled: trayTip.on; NumberAnimation { duration: root.reduceMotion ? 0 : 120; easing.type: Easing.OutCubic } }
+                    width: Math.min(320, tipLabel.implicitWidth + 20)
+                    height: 24; radius: 12
+                    x: Math.max(6, Math.min(ui.width - width - 6, ui.tipX - width / 2))
+                    y: root.barH + 6
+                    color: panelPal.dark ? Qt.rgba(0.17, 0.17, 0.19, 0.88) : Qt.rgba(0.98, 0.98, 0.99, 0.88)
+                    border.width: 1
+                    border.color: root.showBorders ? (panelPal.dark ? root.a11yBorderDark : root.a11yBorderLight)
+                                                   : (panelPal.dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12))
+                    Text {
+                        id: tipLabel
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, 300)
+                        elide: Text.ElideRight
+                        text: ui.tipText
+                        color: panelPal.fg
+                        font.family: root.fontForWeight(Font.Medium, panelPal.fam); font.pixelSize: 12; font.weight: Font.Medium
+                    }
+                }
+
+                // ═════════ battery popover (click the battery icon; macOS 27 Battery menu) ═════════
+                Loader {
+                    id: batPopL
+                    z: 10
+                    // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
+                    // through batPopL.item
+                    active: false
+                    sourceComponent: Item {
+                        id: batPop
+                        z: 10
+                        property real mx: 0
+                        readonly property bool latchOn: ui.pop === "bat" && batPopL.status === Loader.Ready
+                        onLatchOnChanged: if (latchOn) mx = ui.menuX
+                        // same morph as the volume popover, growing out of the battery icon
+                        readonly property real ps: root.barPopupScale
+                        readonly property real fullW: 300
+                        readonly property real fullH: batCol.height + 28
+                        readonly property real srcW: 34
+                        readonly property real srcH: 22
+                        readonly property real srcX: batPop.mx - 17
+                        readonly property real srcY: Math.max(0, (root.barH - srcH) / 2)
+                        readonly property real dstX: Math.max(6, Math.min(ui.width - fullW * ps - 8, batPop.mx - fullW * ps / 2))
+                        readonly property real dstY: root.barH + 6
+
+                        readonly property bool opening: ui.pop === "bat" && batPopL.status === Loader.Ready
+                        Spring { id: batPopOpenS; target: batPop.opening ? 1 : 0; response: batPop.opening ? 0.28 : 0.2; animated: !root.reduceMotion }
+                        readonly property real openT: batPopOpenS.value
+                        readonly property real t: Math.max(0, Math.min(1, openT))
+                        readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
+
+                        width: (srcW + (fullW * ps - srcW) * openT) / ps
+                        height: (srcH + (fullH * ps - srcH) * openT) / ps
+                        x: srcX + (dstX - srcX) * openT
+                        y: srcY + (dstY - srcY) * openT
+                        opacity: Math.min(1, t * 4)
+                        visible: openT > 0.002
+                        scale: ps
+                        transformOrigin: Item.TopLeft
+
+                        readonly property real blurAmt: Math.pow(1 - t, 1.3)
+                        readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
+                        layer.enabled: morphing
+                        layer.smooth: true
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blurMax: 48
+                            blur: batPop.blurAmt * 0.9
+                            autoPaddingEnabled: true
+                        }
+
+                        // "Apps Using Significant Energy": CPU use over one second, sampled every 3 s only while the popover is open
+                        property var hogs: []
+                        property bool hogsKnown: false
+                        onOpeningChanged: if (!opening) { hogsKnown = false; hogs = []; }
+                        Process {
+                            id: batHogProc
+                            command: ["sh", "-c", "cat /proc/[0-9]*/stat 2>/dev/null; echo ---; sleep 1; cat /proc/[0-9]*/stat 2>/dev/null"]
+                            stdout: StdioCollector {
+                                onStreamFinished: if (batPop.opening) { batPop.hogs = MenuBar.energyHogs(text, 20, 3); batPop.hogsKnown = true; }
+                            }
+                        }
+                        Timer {
+                            interval: 3000; repeat: true; triggeredOnStart: true
+                            running: batPop.opening
+                            onTriggered: if (!batHogProc.running) batHogProc.running = true
+                        }
+                        function hm(sec) { var m = Math.round(sec / 60); return Math.floor(m / 60) + ":" + ("0" + m % 60).slice(-2); }
+                        readonly property string statusLine: {
+                            var d = root.bat;
+                            if (!root.hasBattery) return "";
+                            if (d.state === UPowerDeviceState.FullyCharged) return I18n.tr("Fully Charged");
+                            if (d.state === UPowerDeviceState.Charging) return d.timeToFull > 0 ? hm(d.timeToFull) + " " + I18n.tr("until full") : I18n.tr("Charging");
+                            return d.timeToEmpty > 0 ? hm(d.timeToEmpty) + " " + I18n.tr("remaining") : "";
+                        }
+
+                        PopGlassCtx { id: batPopGlass; pop: batPop; frame: ui; source: ui.glassSrc; fullW: batPop.fullW; fullH: batPop.fullH }
+                        GGlass { anchors.fill: parent; gx: batPopGlass.ctx; cornerR: Math.min(24, 8 + 16 * batPop.t); thickness: 22; shadowAmt: 0; flatInner: 1 }
+                        MenuBorder { z: 2; anchors.fill: parent; cornerR: Math.min(24, 8 + 16 * batPop.t); dark: batPopGlass.ctx.dark; tint: batPopGlass.ctx.borderTint; amount: 1 }
+                        MouseArea { anchors.fill: parent }      // clicks inside don't close the popover
+
+                        Item {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            clip: true
+                        Item {
+                            x: -1; y: -1 + 10 * (1 - batPop.contentT)
+                            width: batPop.fullW; height: batPop.fullH
+                            opacity: batPop.contentT
+                        Column {
+                            id: batCol
+                            x: 14; y: 14
+                            width: batPop.fullW - 28
+
+                            Item {
+                                width: parent.width; height: 24
+                                Text { x: 2; anchors.verticalCenter: parent.verticalCenter; text: I18n.tr("Battery"); color: pal.fg; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
+                                Text {
+                                    anchors.right: parent.right; anchors.rightMargin: 2; anchors.verticalCenter: parent.verticalCenter
+                                    text: root.batPct + " %"; color: pal.fg2
+                                    font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13; font.features: { "tnum": 1 }
+                                }
+                            }
+                            Text {
+                                x: 2; width: parent.width - 4; elide: Text.ElideRight
+                                text: I18n.tr("Power Source:") + " " + (UPower.onBattery ? I18n.tr("Battery") : I18n.tr("Power Adapter"))
+                                color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
+                                topPadding: 2; bottomPadding: 2
+                            }
+                            Text {
+                                visible: batPop.statusLine !== ""
+                                x: 2; width: parent.width - 4; elide: Text.ElideRight
+                                text: batPop.statusLine
+                                color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12; font.features: { "tnum": 1 }
+                                bottomPadding: 2
+                            }
+                            Item { width: 1; height: 7 }
+                            Rectangle { width: parent.width; height: 1; color: pal.sep }
+                            Item { width: 1; height: 7 }
+
+                            Text { x: 2; text: I18n.tr("Energy Mode"); color: pal.fg2; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 4 }
+                            Item {
+                                width: parent.width; height: 34
+                                Rectangle {
+                                    id: lpChip
+                                    x: 0; anchors.verticalCenter: parent.verticalCenter
+                                    width: 28; height: 28; radius: 8
+                                    color: root.lowPower ? "#FFD60A" : pal.btnOff
+                                    Behavior on color { ColorAnimation { duration: root.reduceMotion ? 0 : 160 } }
+                                    Glyph { anchors.centerIn: parent; width: 15; height: 15; kind: "bolt"; color: root.lowPower ? "#1C1C1E" : pal.fg }
+                                }
+                                Text {
+                                    anchors.left: lpChip.right; anchors.leftMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                                    text: I18n.tr("Low Power"); color: pal.fg
+                                    font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13
+                                }
+                                PSwitch {
+                                    t: pal
+                                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                    checked: root.lowPower
+                                    onToggled: v => root.setLowPower(v)
+                                }
+                            }
+                            Item { width: 1; height: 7 }
+                            Rectangle { width: parent.width; height: 1; color: pal.sep }
+                            Item { width: 1; height: 7 }
+
+                            Text { x: 2; text: I18n.tr("Apps Using Significant Energy"); color: pal.fg2; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 4 }
+                            Repeater {
+                                model: batPop.hogs
+                                delegate: Item {
+                                    required property var modelData
+                                    width: batCol.width; height: 30
+                                    // a letter tile, not an icon: comm is set by the process itself, so it never feeds a URL sink
+                                    Rectangle {
+                                        x: 2; anchors.verticalCenter: parent.verticalCenter
+                                        width: 20; height: 20; radius: 5; color: pal.btnOff
+                                        Text { anchors.centerIn: parent; text: String(modelData.name).charAt(0).toUpperCase(); color: pal.fg; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 11; font.weight: Font.DemiBold }
+                                    }
+                                    Text {
+                                        x: 32; width: parent.width - 34; anchors.verticalCenter: parent.verticalCenter
+                                        elide: Text.ElideRight
+                                        text: modelData.name; color: pal.fg
+                                        font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13
+                                    }
+                                }
+                            }
+                            Text {
+                                visible: batPop.hogs.length === 0
+                                x: 2; height: 30; verticalAlignment: Text.AlignVCenter
+                                text: batPop.hogsKnown ? I18n.tr("No Apps Using Significant Energy") : ""
+                                color: pal.fg2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13
+                            }
+                            Item { width: 1; height: 7 }
+                            Rectangle { width: parent.width; height: 1; color: pal.sep }
+                            Item { width: 1; height: 5 }
+
+                            Item {
+                                width: parent.width; height: 30
+                                Rectangle { anchors.fill: parent; anchors.leftMargin: -6; anchors.rightMargin: -6; radius: 8; color: pal.hover; visible: batSetMa.containsMouse }
+                                Text {
+                                    x: 2; anchors.verticalCenter: parent.verticalCenter
+                                    text: I18n.tr("Battery Settings…"); color: pal.fg
+                                    font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13
+                                }
+                                MouseArea { id: batSetMa; anchors.fill: parent; hoverEnabled: true; onClicked: { ui.pop = ""; root.openSettings("battery"); } }
+                            }
+                        }
+                        }
+                        }
+                    }
+                }
+
                 Loader {
                     id: volPopL
                     z: 10
@@ -10466,7 +10759,7 @@ Scope {
                     // a menu / popover open where the notifications are: they slide down below it, and back up after
                     readonly property real popBottom: {
                         if (ui.pop === "" || ui.pop === "spot") return 0;
-                        var items = [menuPop, ccL.item, cal, wifiPopL.item, trayPop, volPopL.item, kbPop], b = 0;
+                        var items = [menuPop, ccL.item, cal, wifiPopL.item, trayPop, volPopL.item, batPopL.item, kbPop], b = 0;
                         for (var i = 0; i < items.length; i++) {
                             var it = items[i];
                             if (!it || !it.visible) continue;
@@ -12829,6 +13122,8 @@ Scope {
                         }
                         GlassCtx {
                             id: ccg
+                            showBorders: root.showBorders
+                            contrastBoost: root.increaseContrast ? 0.25 : 0
                             src: (blur * blurMul) * cc.ds * 1.4 / 64.0 > 1.0 ? ccBlur2 : ccBlur
                             srcRect: cc.capLocal
                             frame: ui

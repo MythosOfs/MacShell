@@ -46,7 +46,7 @@ for (const fn of ["clearSearchInputs", "focusSearch", "searchTextEmpty"]) {
 }
 
 // ── R3-K1: Hub, Volume, Notification Centre, Wi-Fi, Bluetooth, Control Center ──
-const POPS = { hubPop: "hub", volPop: "vol", notifPop: "notif", wifiPop: "wifi", btPop: "bt", cc: "cc" };
+const POPS = { hubPop: "hub", volPop: "vol", batPop: "bat", notifPop: "notif", wifiPop: "wifi", btPop: "bt", cc: "cc" };
 const onPop = bar.match(/var lazyPop = \{([^}]*)\}\[pop\];\s*\n\s*if \(lazyPop\) lazyPop\.active = true;/);
 assert.ok(onPop, "ui.onPopChanged does not switch the popover Loaders on");
 for (const [pid, name] of Object.entries(POPS)) {

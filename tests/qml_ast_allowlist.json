@@ -1367,7 +1367,7 @@
     "property": "source",
     "expr_sha256": "e4bbeb90bdd37ba5f7443e7dd4020fb6dca0b115514c350ef66ad8ac94b572d5",
     "rhs_deps_sha256": "none",
-    "expected_count": 4,
+    "expected_count": 5,
     "expr_preview": "ui.glassSrc;",
     "reason": "UI/data PopGlassCtx.source binding in MacBar.qml (bind:source)"
   },
