@@ -42,7 +42,7 @@ Item {
         Image {
             id: wall
             anchors.fill: parent
-            source: ls.st.wallpaper !== "" ? "file://" + ls.st.wallpaper : ""
+            source: ls.st.wallpaper ? ls.localFileUrl(ls.st.wallpaper) : ""
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true
@@ -58,15 +58,15 @@ Item {
             id: wallVideo
             anchors.fill: wall
             scale: wall.scale
-            readonly property string videoSrc: ls.st.aerialVideo !== "" ? ls.st.aerialVideo : ls.st.wallpaperVideo
-            readonly property bool isAerial: ls.st.aerialVideo !== ""
+            readonly property string videoSrc: ls.st.aerialVideo ? ls.st.aerialVideo : (ls.st.wallpaperVideo || "")
+            readonly property bool isAerial: Boolean(ls.st.aerialVideo)
             active: videoSrc !== ""
             sourceComponent: Item {
                 MediaPlayer {
                     id: aerialMp
-                    source: "file://" + wallVideo.videoSrc
+                    source: wallVideo.videoSrc ? ls.localFileUrl(wallVideo.videoSrc) : ""
                     loops: MediaPlayer.Infinite
-                    playbackRate: ls.leaving ? 0.12 : (wallVideo.isAerial ? ls.st.aerialRate : 1.0)
+                    playbackRate: ls.leaving ? 0.12 : (wallVideo.isAerial ? (ls.st.aerialRate || 1.0) : 1.0)
                     Behavior on playbackRate { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
                     videoOutput: vo
                     Component.onCompleted: play()
@@ -1169,6 +1169,8 @@ Item {
     readonly property string canvasKey: JSON.stringify([trackKey, trackArtUrl, spotifyTrackId, canvasMode])
     readonly property string canvasScript: decodeURIComponent(Qt.resolvedUrl("canvas_fetcher.py").toString().replace(/^file:\/\//, ""))
     function localFileUrl(path) {
+        if (!path) return "";
+        if (path.indexOf("file://") === 0) return path;
         return "file://" + encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F");
     }
     function clearCanvas() {
@@ -1591,7 +1593,7 @@ Item {
             Image {
                 id: avatarImg
                 anchors.fill: parent
-                source: ls.st.avatar !== "" ? "file://" + ls.st.avatar : ""
+                source: ls.st.avatar ? ls.localFileUrl(ls.st.avatar) : ""
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true; smooth: true; mipmap: true
                 sourceSize: Qt.size(256, 256)

@@ -612,19 +612,19 @@ Scope {
             if (!d || seen[d.id]) continue;
             seen[d.id] = true;
             var ps = posOf[d.id];
-            if (ps && !isNaN(ps.col) && !isNaN(ps.row) && ps.col >= 0 && ps.row >= 0 && ps.col + d.w <= cols && isFree(ps.row, ps.col, d.w, d.h)) put(d, ps.row, ps.col);
+            if (ps && !isNaN(ps.col) && !isNaN(ps.row) && ps.col >= 0 && ps.row >= 0 && ps.col + d.w <= cols && ps.row + d.h <= ccMaxRows && isFree(ps.row, ps.col, d.w, d.h)) put(d, ps.row, ps.col);
             else rest.push(d);
         }
-        // 2nd pass: the others (new, or never placed) go to the first free spot
+        // 2nd pass: the others (new, or never placed) go to the first free spot within ccMaxRows
         for (var j = 0; j < rest.length; j++) {
             var placed = false;
-            for (var r = 0; !placed; r++) {
+            for (var r = 0; !placed && r + rest[j].h <= ccMaxRows; r++) {
                 for (var c = 0; c + rest[j].w <= cols; c++) {
                     if (isFree(r, c, rest[j].w, rest[j].h)) { put(rest[j], r, c); placed = true; break; }
                 }
             }
         }
-        var gridRows = Math.max(rows, Math.min(ccMaxRows, rows + (extra || 0)));   // never more than ccMaxRows tall
+        var gridRows = Math.min(ccMaxRows, rows + Math.max(0, extra || 0));   // never more than ccMaxRows tall
         // pixel layout: tiles sit ccGap apart; the two slider tiles (Display, Sound) keep the wider ccSliderGap around them
         var sliderRow = [], ys = [];
         for (var k = 0; k < out.length; k++) {

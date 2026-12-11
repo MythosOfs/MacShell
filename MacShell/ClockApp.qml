@@ -126,7 +126,7 @@ Scope {
         alarms = a; save();
     }
     function updateAlarm(id, h, m, label, days) {
-        var a = alarms.map(function (x) { return x.id === id ? { id: id, h: h, m: m, label: label || "", on: true, days: days || [] } : x; });
+        var a = alarms.map(function (x) { return x.id === id ? { id: id, h: h, m: m, label: label || "", on: x.on !== false, days: days || [] } : x; });
         a.sort(function (x, y) { return x.h * 60 + x.m - (y.h * 60 + y.m); });
         alarms = a; save();
     }

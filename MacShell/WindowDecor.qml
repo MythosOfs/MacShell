@@ -118,7 +118,7 @@ Scope {
     onRadiusChanged: { restoreProps(); recompute(); }
     Component.onCompleted: recompute()
 
-    function fullscreenOf(c) { return c.fullscreen === true || c.fullscreen === 2; }
+    function fullscreenOf(c) { return !!c && (c.fullscreen === true || (typeof c.fullscreen === "number" && (c.fullscreen & 2) !== 0)); }
     function addrOf(c) { return "0x" + String(c.address).replace(/^0x/, ""); }
     function sel(addr) { return 'window = "address:' + addr + '"'; }
 
