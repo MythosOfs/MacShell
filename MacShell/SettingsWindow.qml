@@ -11,6 +11,7 @@ import "I18n.js" as I18n
 import "Fonts.js" as Fonts
 import "FocusModes.js" as FocusModes
 import "SystemSettingsPanes.js" as SysPanes
+import "SettingsNav.js" as Nav
 
 Window {
     id: prefsWindow
@@ -31,7 +32,7 @@ Window {
         default property alias content: col.data
         width: parent ? parent.width : 0
         height: col.implicitHeight
-        radius: 22
+        radius: 12                      // macOS 27 grouped inset card
         color: t.card
         border.width: 1
         border.color: t.cardBorder
@@ -47,12 +48,22 @@ Window {
         property url iconSource: ""
         default property alias control: slot.data
         width: parent ? parent.width : 0
-        height: Math.max(44, textCol.height + 22, slot.height + 20)
+        height: Math.max(40, textCol.height + 20, slot.height + 16)
 
+        // a settings-search hit just jumped here: a soft accent wash that fades out
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 4              // inset so it stays inside the card's rounded corners
+            radius: 8
+            color: r.t.accent
+            opacity: prefsWindow.flashTitle !== "" && r.title === prefsWindow.flashTitle ? 0.16 : 0
+            Behavior on opacity { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
+        }
+        // 1-px hairline between rows, inset from the text like System Settings
         Rectangle {
             visible: r.y > 0.5
-            x: 14
-            width: parent.width - 14
+            x: textCol.x
+            width: parent.width - x - 14
             height: 1
             color: r.t.sep
         }
@@ -107,12 +118,13 @@ Window {
         required property var t
         property bool header: false
         width: parent ? parent.width : 0
-        leftPadding: 4
-        topPadding: header ? 8 : 0
+        leftPadding: header ? 6 : 4
+        topPadding: header ? 12 : 0
+        bottomPadding: header ? 2 : 0
         wrapMode: Text.WordWrap
-        color: t.text2
+        color: header ? t.text : t.text2
         font.family: prefsWindow.dock.fontForWeight((header ? Font.DemiBold : Font.Normal), t.fam)
-        font.pixelSize: header ? 12 : 12
+        font.pixelSize: header ? 13 : 12
         font.weight: header ? Font.DemiBold : Font.Normal
     }
 
@@ -311,7 +323,7 @@ Window {
         property string wg: ""          // a menu-bar glyph (WGlyph.qml) instead of the hand-drawn kinds below
         property color c1: "#4FA8FF"
         property color c2: "#0A6CFF"
-        width: 24; height: 24; radius: 6
+        width: 22; height: 22; radius: 5.5      // Apple squircle proportion (~25 %)
         gradient: Gradient {
             GradientStop { position: 0.0; color: gl.c1 }
             GradientStop { position: 1.0; color: gl.c2 }
@@ -319,10 +331,11 @@ Window {
         border.width: 1
         border.color: Qt.rgba(0, 0, 0, 0.14)
 
-        WGlyph { visible: gl.wg !== ""; anchors.centerIn: parent; width: 16; height: 16; kind: gl.wg; color: "white" }
+        WGlyph { visible: gl.wg !== ""; anchors.centerIn: parent; width: 14; height: 14; kind: gl.wg; color: "white" }
         Item {
             anchors.centerIn: parent
             width: 16; height: 16
+            scale: 0.875                // drawn on a 16-px grid, shown at 14 px inside the 22-px tile
             visible: gl.wg === ""
 
             // dock
@@ -459,42 +472,63 @@ Window {
     property var fwdStack: []
     property string query: ""
 
-    // grouped like macOS System Settings (sec = sidebar section; a gap is drawn between sections)
+    // grouped like macOS System Settings (sidebar groups and history: SettingsNav.js)
     readonly property var panes: root.settingsPanes
 
-    readonly property var filtered: {
-        var q = query.trim().toLowerCase();
-        var out = [];
-        for (var i = 0; i < panes.length; i++) {
-            var hay = (panes[i].name + " " + panes[i].keys).toLowerCase();
-            if (q === "" || hay.indexOf(q) >= 0) out.push(i);
-        }
-        return out;
-    }
+    // the sidebar: panes in group order; while searching only matching panes, each followed by its matching settings rows
+    readonly property var navModel: Nav.sidebarModel(panes, Nav.INDEX, query, I18n.tr, 4)
 
-    function go(i) {
-        if (i === cur) return;
-        backStack = backStack.concat([cur]);
-        fwdStack = [];
-        cur = i;
-    }
-    function back() {
-        if (backStack.length === 0) return;
-        var b = backStack.slice();
-        var p = b.pop();
-        fwdStack = fwdStack.concat([cur]);
-        backStack = b;
-        cur = p;
-    }
-    function forward() {
-        if (fwdStack.length === 0) return;
-        var f = fwdStack.slice();
-        var p = f.pop();
-        backStack = backStack.concat([cur]);
-        fwdStack = f;
-        cur = p;
-    }
+    function setNav(s) { backStack = s.back; fwdStack = s.fwd; cur = s.cur; }
+    function go(i) { setNav(Nav.go({ cur: cur, back: backStack, fwd: fwdStack }, i)); }
+    function back() { setNav(Nav.back({ cur: cur, back: backStack, fwd: fwdStack })); }
+    function forward() { setNav(Nav.forward({ cur: cur, back: backStack, fwd: fwdStack })); }
     onCurChanged: flick.contentY = 0
+
+    // ── jump to a single setting (search hit) ──
+    property string jumpTitle: ""        // translated row title to scroll to once the pane is laid out
+    property string flashTitle: ""       // the row that briefly lights up (SRow / SLabel)
+    function openHit(e) {
+        if (e.k === "pane") { go(e.i); return; }
+        go(e.i);
+        jumpTitle = I18n.tr(e.t);
+        jumpTimer.tries = 0;
+        jumpTimer.restart();
+    }
+    // the first entry of the search results: Return in the search field opens it
+    function openFirstHit() {
+        var m = navModel;
+        for (var n = 0; n < m.length; n++) if (m[n].k === "row") { openHit(m[n]); return; }
+        if (m.length > 0) openHit(m[0]);
+    }
+    function findRow(it, want) {
+        if (!it || !it.visible) return null;
+        if (it.title === want || (it.header === true && it.text === want)) return it;
+        var ch = it.children || [];
+        for (var i = 0; i < ch.length; i++) { var f = findRow(ch[i], want); if (f) return f; }
+        return null;
+    }
+    Timer {
+        id: jumpTimer
+        property int tries: 0
+        interval: 40
+        repeat: true
+        onTriggered: {
+            var row = prefsWindow.findRow(paneLoader.item, prefsWindow.jumpTitle);
+            if (!row) { if (++tries >= 12) { stop(); prefsWindow.jumpTitle = ""; } return; }
+            stop();
+            var y = row.mapToItem(paneLoader, 0, 0).y + paneLoader.y;
+            flick.contentY = Math.max(0, Math.min(y - 96, flick.contentHeight - flick.height));
+            prefsWindow.flashTitle = prefsWindow.jumpTitle;
+            prefsWindow.jumpTitle = "";
+            flashTimer.restart();
+        }
+    }
+    Timer { id: flashTimer; interval: 1400; onTriggered: prefsWindow.flashTitle = "" }
+
+    // System Settings keys: Cmd+F search, Cmd+[ / Cmd+] (and Alt+arrows) back / forward
+    Shortcut { sequences: ["Ctrl+F"]; onActivated: { searchInput.forceActiveFocus(); searchInput.selectAll(); } }
+    Shortcut { sequences: ["Ctrl+[", "Alt+Left"]; onActivated: prefsWindow.back() }
+    Shortcut { sequences: ["Ctrl+]", "Alt+Right"]; onActivated: prefsWindow.forward() }
 
     Shortcut { sequences: ["Escape", "Ctrl+W"]; onActivated: prefsWindow.visible = false }
 
@@ -923,6 +957,11 @@ Window {
                     font.family: root.fontForWeight(Font.Normal, pal.fam)
                     font.pixelSize: 13
                     onTextChanged: prefsWindow.query = text
+                    // Return opens the first hit; Esc clears the search first (and only then closes the window)
+                    Keys.onReturnPressed: prefsWindow.openFirstHit()
+                    Keys.onEnterPressed: prefsWindow.openFirstHit()
+                    Keys.onShortcutOverride: e => { e.accepted = e.key === Qt.Key_Escape && text !== ""; }
+                    Keys.onEscapePressed: text = ""
                 }
                 Text {
                     x: 30
@@ -955,7 +994,7 @@ Window {
             // account card (macOS: your name + picture at the top of the sidebar) → Users & Groups
             Rectangle {
                 id: acct
-                x: 10; y: 90; width: parent.width - 20; height: 52; radius: 10
+                x: 10; y: 90; width: parent.width - 20; height: 52; radius: 14
                 visible: prefsWindow.query === ""
                 readonly property int idx: { for (var i = 0; i < prefsWindow.panes.length; i++) if (prefsWindow.panes[i].id === "users") return i; return 0; }
                 color: prefsWindow.cur === idx ? (prefsWindow.active ? pal.accent : pal.selInactive) : (acctMa.containsMouse ? pal.hover : "transparent")
@@ -1001,7 +1040,7 @@ Window {
                 id: navFlick
                 layer.enabled: true
                 layer.effect: MultiEffect { maskEnabled: true; maskSource: navFeather }
-                x: 10; y: acct.visible ? 150 : 92
+                x: 10; y: acct.visible ? 144 : 92
                 width: parent.width - 20
                 height: parent.height - y - 8
                 contentHeight: navCol.height
@@ -1013,30 +1052,39 @@ Window {
                 spacing: 2
 
                 Repeater {
-                    model: prefsWindow.filtered
+                    model: prefsWindow.navModel
                     delegate: Item {
                         id: navItem
-                        required property int modelData
+                        required property var modelData
                         required property int index
-                        readonly property bool gap: index > 0 && prefsWindow.panes[prefsWindow.filtered[index - 1]].sec !== prefsWindow.panes[modelData].sec
+                        readonly property bool isRow: modelData.k === "row"
+                        // a hairline between sidebar groups (macOS 27: account card, connectivity, system, desktop, …)
+                        // the first group sits under the account card, so it gets a hairline too
+                        readonly property bool gap: modelData.sep === true || (index === 0 && acct.visible)
                         width: parent.width
-                        height: 34 + (gap ? 12 : 0)
+                        height: (isRow ? 26 : 32) + (gap ? 13 : 0)
+                        Rectangle {
+                            visible: navItem.gap
+                            x: 10; y: 6
+                            width: parent.width - 20; height: 1
+                            color: pal.sep
+                        }
                     Rectangle {
                         id: navRow
-                        readonly property int modelData: navItem.modelData
-                        readonly property var p: prefsWindow.panes[modelData]
-                        readonly property bool sel: prefsWindow.cur === modelData
-                        y: navItem.gap ? 12 : 0
+                        readonly property var p: prefsWindow.panes[navItem.modelData.i]
+                        readonly property bool sel: !navItem.isRow && prefsWindow.cur === navItem.modelData.i
+                        y: navItem.gap ? 13 : 0
                         width: parent.width
-                        height: 34
-                        radius: 8
+                        height: navItem.isRow ? 26 : 32
+                        radius: height / 2.6           // soft pill
                         color: sel ? (prefsWindow.active ? pal.accent : pal.selInactive)
                                    : (sideNavMa.containsMouse ? pal.hover : "transparent")
+                        Behavior on color { ColorAnimation { duration: 120 } }
 
                         SGlyph {
-
+                            visible: !navItem.isRow
                             fam: pal.fam
-                            x: 8
+                            x: 6
                             anchors.verticalCenter: parent.verticalCenter
                             kind: navRow.p.glyph || ""
                             wg: navRow.p.wg || ""
@@ -1044,25 +1092,27 @@ Window {
                             c2: navRow.p.c2
                         }
                         Text {
-                            x: 42
+                            x: navItem.isRow ? 38 : 36
+                            width: parent.width - x - 8
                             anchors.verticalCenter: parent.verticalCenter
-                            text: I18n.tr(navRow.p.name)
-                            color: (navRow.sel && prefsWindow.active) ? "white" : pal.text
+                            text: navItem.isRow ? I18n.tr(navItem.modelData.t) : I18n.tr(navRow.p.name)
+                            elide: Text.ElideRight
+                            color: (navRow.sel && prefsWindow.active) ? "white" : (navItem.isRow ? pal.text2 : pal.text)
                             font.family: root.fontForWeight(Font.Normal, pal.fam)
-                            font.pixelSize: 14
+                            font.pixelSize: navItem.isRow ? 12 : 13
                         }
                         MouseArea {
                             id: sideNavMa
                             anchors.fill: parent
                             hoverEnabled: true
-                            onClicked: prefsWindow.go(navRow.modelData)
+                            onClicked: prefsWindow.openHit(navItem.modelData)
                         }
                     }
                     }
                 }
 
                 Text {
-                    visible: prefsWindow.filtered.length === 0
+                    visible: prefsWindow.navModel.length === 0
                     width: parent.width
                     topPadding: 14
                     horizontalAlignment: Text.AlignHCenter
@@ -1104,12 +1154,23 @@ Window {
             x: sidebar.edge + 1
             width: parent.width - sidebar.edge - 2
             height: 52
+            // scroll edge: the page fades out under the toolbar instead of running into the title
+            Rectangle {
+                width: parent.width; height: parent.height + 10
+                opacity: flick.contentY > 2 ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 160 } }
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: pal.contentSolid }
+                    GradientStop { position: 0.8; color: pal.contentSolid }
+                    GradientStop { position: 1.0; color: Qt.rgba(pal.contentSolid.r, pal.contentSolid.g, pal.contentSolid.b, 0) }
+                }
+            }
             GlassSlab {                         // Liquid Glass pill behind the back / forward buttons
                 id: navPill
                 x: 8
                 anchors.verticalCenter: parent.verticalCenter
-                width: 66; height: 36
-                cornerR: 18
+                width: 76; height: 34
+                cornerR: 17
                 glass: root.settingsGlass
                 shaderUrl: root.glassShaderUrl
                 dark: pal.dark
@@ -1129,33 +1190,52 @@ Window {
                 // Control Center border: thin, brighter shade of the wallpaper colour, fading at top-right / bottom-left
                 CornerBorder {
                     z: 2; anchors.fill: parent
-                    cornerR: 18; dark: pal.dark
+                    cornerR: 17; dark: pal.dark
                     tint: root.bar ? root.bar.menuBorderColor : "#8A9AB5"
                     amount: 1; lineW: 0.8
                 }
             }
 
-            Row {
-                x: 14
+            // < | > : two drawn chevrons split by a hairline, inside the glass capsule
+            Rectangle {
+                x: navPill.x + navPill.width / 2
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 2
+                width: 1; height: 18
+                color: pal.sep
+                z: 1
+            }
+            Row {
+                x: navPill.x
+                anchors.verticalCenter: parent.verticalCenter
+                z: 1
                 Repeater {
-                    model: [ { g: "\u2039", dir: -1 }, { g: "\u203A", dir: 1 } ]
+                    model: [ -1, 1 ]
                     delegate: Item {
                         id: navBtn
-                        required property var modelData
-                        readonly property bool ok: modelData.dir < 0 ? prefsWindow.backStack.length > 0
-                                                                       : prefsWindow.fwdStack.length > 0
-                        width: 26; height: 28
-                        Text {
+                        required property int modelData
+                        readonly property bool ok: modelData < 0 ? prefsWindow.backStack.length > 0
+                                                                 : prefsWindow.fwdStack.length > 0
+                        width: navPill.width / 2; height: navPill.height
+                        Canvas {
+                            id: chev
                             anchors.centerIn: parent
-                            anchors.verticalCenterOffset: -2
-                            text: navBtn.modelData.g
-                            font.family: Fonts.forWeight(Font.Normal, pal.fam); font.pixelSize: 28
-                            color: navBtn.ok ? pal.text : pal.text3
-                            opacity: navBtn.ok ? 1 : 0.5
+                            width: 10; height: 16
+                            readonly property color ink: navBtn.ok ? pal.text : pal.text3
+                            onInkChanged: requestPaint()
+                            opacity: navBtn.ok ? 1 : 0.6
                             scale: (navBtn.ok && navMa.pressed) ? 0.86 : 1
                             Behavior on scale { NumberAnimation { duration: 230; easing.type: Easing.OutBack; easing.overshoot: 3.2 } }
+                            onPaint: {
+                                var c = getContext("2d");
+                                c.reset();
+                                c.strokeStyle = ink;
+                                c.lineWidth = 2;
+                                c.lineCap = "round"; c.lineJoin = "round";
+                                c.beginPath();
+                                if (navBtn.modelData < 0) { c.moveTo(7.5, 2); c.lineTo(2.5, 8); c.lineTo(7.5, 14); }
+                                else { c.moveTo(2.5, 2); c.lineTo(7.5, 8); c.lineTo(2.5, 14); }
+                                c.stroke();
+                            }
                         }
                         MouseArea {
                             id: navMa
@@ -1163,7 +1243,7 @@ Window {
                             hoverEnabled: true
                             enabled: navBtn.ok
                             onClicked: {
-                                if (navBtn.modelData.dir < 0) prefsWindow.back();
+                                if (navBtn.modelData < 0) prefsWindow.back();
                                 else prefsWindow.forward();
                             }
                         }
@@ -1171,13 +1251,23 @@ Window {
                 }
             }
             Text {
-                x: 90
+                x: navPill.x + navPill.width + 14
+                width: parent.width - x - 16
+                elide: Text.ElideRight
                 anchors.verticalCenter: parent.verticalCenter
                 text: I18n.tr(prefsWindow.panes[prefsWindow.cur].name)
                 color: pal.text
                 font.family: root.fontForWeight(Font.DemiBold, pal.fam)
                 font.pixelSize: 15
                 font.weight: Font.DemiBold
+            }
+            // hairline under the toolbar once the page scrolls under it
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width; height: 1
+                color: pal.sep
+                opacity: flick.contentY > 2 ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 160 } }
             }
         }
 
