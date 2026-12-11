@@ -37,6 +37,35 @@ assert.equal(empty.length, 1);
 assert.equal(empty[0].hint, true, "empty scope keeps a hint row so panel and chips stay up");
 assert.equal(scopedItems("zz", "actions")[0].title, "No Results");
 
+// Hot words (Item 370, Leon e6187): "<word> " at the start of the home field switches mode, the rest stays as filter
+const spHotWord = new Function(`return (${qmlFunction("spHotWord")});`)();
+for (const [text, mode, rest] of [
+    ["apps ", "apps", ""], ["app ", "apps", ""], ["apps fire", "apps", "fire"], ["APPS Fire", "apps", "Fire"], ["App  x", "apps", "x"],
+    ["files ", "files", ""], ["file notes", "files", "notes"], ["FILE ", "files", ""],
+    ["actions ", "actions", ""], ["action lock", "actions", "lock"], ["Actions ", "actions", ""],
+    ["clip ", "clip", ""], ["clipboard ", "clip", ""], ["Clip pass", "clip", "pass"], ["CLIPBOARD url", "clip", "url"],
+    ["emoji ", "emoji", ""], ["emojis ", "emoji", ""], ["Emoji heart", "emoji", "heart"],
+]) assert.deepEqual(spHotWord(text), { mode, rest }, `hot word ${JSON.stringify(text)}`);
+// no trigger without the space, inside longer words, or mid-query
+for (const text of ["", "apps", "app", "apple", "apple ", "application", "application ", "applications ", "appstore ", "filesystem ",
+    "filet ", "actionable ", "clipb ", "clips ", "clipper ", "emojii ", "find notes", "my apps ", " apps "])
+    assert.equal(spHotWord(text), null, `no hot word in ${JSON.stringify(text)}`);
+
+// hot-word wiring: switch on the home field only, filter moves into the mode's field, Backspace on empty / Esc go back
+for (const [needle, what] of [
+    ['var hw = ui.spMode === "home" ? root.spHotWord(text) : null;', "hot word only from the home search"],
+    ["ui.spSetMode(hw.mode);\n                                                spot.curInput.text = hw.rest;", "rest of the text stays as filter"],
+    ['k === Qt.Key_Backspace && spMode !== "home" && spQuery === "") { spSetMode("home");', "Backspace on an empty mode field goes home"],
+    ['else if (spMode !== "home") spSetMode("home");', "Esc leaves a mode"],
+    ['spMode === "files" ? root.homeItems("file " + spQuery)', "Files mode = the file search"],
+    ["id: spTag", "mode tag in the pill for Files / Actions"],
+    ['I18n.tr(spTag.visible ? "Search" : "Search or Ask")', "plain placeholder"],
+]) assert.ok(bar.includes(needle), `${what} missing (${needle})`);
+// the five round quick-mode buttons are gone, the pill spans the centred 640 px box (no hidden right-hand width)
+assert.ok(!bar.includes('{ k: "appstore", id: "apps"'), "round quick-mode buttons are back");
+assert.ok(!bar.includes("5 * (spot.pillH"), "pill still leaves room for the round buttons");
+assert.ok(bar.includes("width: spot.width; height: spot.pillH"), "pill row is not the full centred width");
+
 // UI wiring (Item 370 P1-1 / P2-1)
 for (const [needle, what] of [
     ["spScopeEff", "effective scope state"],

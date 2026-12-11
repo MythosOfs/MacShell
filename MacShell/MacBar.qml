@@ -4765,6 +4765,15 @@ Scope {
         else message = I18n.tr("No matching screenshots");
         return [{title: message, sub: I18n.tr("Screenshots"), glyph: "search"}];
     }
+    // Spotlight hot words: "apps " / "app ", "files " / "file ", "actions " / "action ", "clip " / "clipboard ", "emoji " / "emojis "
+    // at the start of the home field switch to that mode (any case); returns { mode, rest } with the typed filter after the word, or null
+    function spHotWord(text) {
+        var m = /^(apps?|files?|actions?|clip(?:board)?|emojis?)\s+/i.exec(text || "");
+        if (!m) return null;
+        var w = m[1].toLowerCase();
+        return { mode: w.indexOf("app") === 0 ? "apps" : w.indexOf("file") === 0 ? "files" : w.indexOf("action") === 0 ? "actions"
+                     : w.indexOf("clip") === 0 ? "clip" : "emoji", rest: text.slice(m[0].length) };
+    }
     // Spotlight results for one scope chip. "all" (or a typed "file " prefix) is the mixed home list; the other chips list only
     // their kind, with a "No Results" row so the panel and its chips stay on screen when a scope has nothing.
     function scopedItems(q, scope) {
@@ -6709,9 +6718,8 @@ Scope {
                 }
 
                 // Spotlight state
-                property string spMode: "home"          // home | actions | apps
+                property string spMode: "home"          // home | apps | files | actions | clip | emoji (hot words: "apps ", "clip ", …)
                 property string spQuery: ""
-                property string spHoverLabel: ""
                 property int spSel: 0
                 property var spExpanded: ({})
                 property bool clipMenu: false           // the round "..." menu of the Clipboard panel
@@ -6728,6 +6736,7 @@ Scope {
                 // category chips of the Applications panel: "" = every section
                 property string spAppCat: ""
                 property var spResults: spMode === "actions" ? root.actionItems(spQuery)
+                                        : spMode === "files" ? root.homeItems("file " + spQuery)
                                         : (spMode === "clip" ? root.clipFiltered(spQuery)
                                         : (spMode === "emoji" ? root.emojiItems(spQuery, emCat)
                                         : (spQuery.trim() === "" ? [] : root.scopedItems(spQuery, spScope))))
@@ -6735,17 +6744,18 @@ Scope {
                 onSpModeChanged: if (spMode !== "home") screenshotSearch.request = ""
 
                 function spSetMode(m) {
-                    spMode = m; spQuery = ""; spHoverLabel = ""; spSel = 0; armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
+                    spMode = m; spQuery = ""; spSel = 0; armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
                     if (spotUi.item) spotUi.item.clearSearchInputs();
                     if (m === "clip") root.clipRefresh();
+                    if (m === "files") root.loadRecents();
                     if (m === "emoji") emCat = root.emojiRecent.length > 0 ? 0 : 1;
                     if (spotUi.item) spotUi.item.focusSearch();
                 }
                 // Back to the plain search pill with nothing typed, without grabbing focus (used once Spotlight has finished closing,
                 // so the next open starts from the home layout instead of collapsing the Apps / Clipboard / Emoji panel while it fades in)
                 function spResetClosed() {
-                    if (spMode === "home" && spQuery === "" && (spotUi.item ? spotUi.item.searchTextEmpty() : true) && !clipMenu && armed === "" && spHoverLabel === "" && spScope === "all" && spAppCat === "") return;
-                    spMode = "home"; spQuery = ""; spHoverLabel = ""; spSel = 0; spExpanded = ({}); armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
+                    if (spMode === "home" && spQuery === "" && (spotUi.item ? spotUi.item.searchTextEmpty() : true) && !clipMenu && armed === "" && spScope === "all" && spAppCat === "") return;
+                    spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
                     if (spotUi.item) spotUi.item.clearSearchInputs();
                 }
                 function spEscape() {
@@ -6777,6 +6787,8 @@ Scope {
                 function spKey(ev) {
                     var k = ev.key, n = spResults.length;
                     if (k === Qt.Key_Escape) { spEscape(); ev.accepted = true; }
+                    // Backspace in an empty hot-word mode goes back to the plain search
+                    else if (k === Qt.Key_Backspace && spMode !== "home" && spQuery === "") { spSetMode("home"); ev.accepted = true; }
                     else if ((ev.modifiers & Qt.ControlModifier) && (k === Qt.Key_Left || k === Qt.Key_Right) && spChipStep(k === Qt.Key_Right ? 1 : -1)) ev.accepted = true;
                     else if (spMode === "emoji" && (k === Qt.Key_Left || k === Qt.Key_Right || k === Qt.Key_Up || k === Qt.Key_Down)) {
                         var d = k === Qt.Key_Left ? -1 : (k === Qt.Key_Right ? 1 : (k === Qt.Key_Up ? -emCols : emCols));
@@ -6853,7 +6865,6 @@ Scope {
                     if (pop === "spot" && ui.toastScreen) spotToneT.restart();      // measured once the open animation is over (see spotToneT)
                     armed = "";
                     wifiPrompt = "";
-                    spHoverLabel = "";
                     menuSubStack = [];
                     if (pop !== "help") helpQuery = "";
                     else helpFocusT.restart();
@@ -15129,6 +15140,7 @@ Scope {
                             z: 10
                             width: 640
                             readonly property var curPanel: ui.spMode === "apps" ? appsPanel : (ui.spMode === "clip" ? clipPanel : emojiPanel)
+                            readonly property Item curInput: ui.spMode === "apps" ? appsInput : (ui.spMode === "clip" ? clipInput : (ui.spMode === "emoji" ? emojiInput : spInput))
                             height: ui.spFull ? curPanel.height : (resPanel.visible ? resPanel.y + resPanel.height : spRow.height)
                             x: Math.round((spotRoot.width - width) / 2)
                             // the search pill sits a little above the vertical centre of the screen (0.4 of the height; 0.5 = dead centre); the Applications panel centres itself instead
@@ -15170,33 +15182,27 @@ Scope {
                                 }
                             ]
 
-                            // results are showing: the pill takes the full width and the round buttons step aside (the results sit in
-                            // their own panel below it, macOS 27)
-                            readonly property bool wide: !ui.spFull && resPanel.items.length > 0
                             // the pill is always smoked dark glass (also in light mode); its translucent lower part never gets lighter
                             // than the glass opacity the user chose (a near-opaque glass tint makes the pill near-opaque too)
                             readonly property real smokeLow: Math.max(0.55, Math.min(0.92, spg.tint * (root.panelDarkMode ? 1 : 0.55)))
-                            Timer { id: spHoverClear; interval: 350; onTriggered: ui.spHoverLabel = "" }
                             Timer {
                                 id: spFocusTimer
                                 interval: 60
-                                onTriggered: (ui.spMode === "apps" ? appsInput : (ui.spMode === "clip" ? clipInput : (ui.spMode === "emoji" ? emojiInput : spInput))).forceActiveFocus()
+                                onTriggered: spot.curInput.forceActiveFocus()
                             }
 
-                            // ── search pill + the five round buttons ──
-                            Row {
+                            // ── search pill (full width, centred; the modes are reached by hot words, see root.spHotWord) ──
+                            Item {
                                 id: spRow
                                 z: 2                                    // above the results card that wraps it
-                                spacing: 12
+                                width: spot.width; height: spot.pillH
                                 opacity: !ui.spFull ? 1 : 0
                                 visible: opacity > 0
                                 Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 120 } }
 
                                 Item {
                                     id: spPill
-                                    width: spot.wide ? spot.width : spot.width - 5 * (spot.pillH + spRow.spacing)
-                                    Behavior on width { NumberAnimation { duration: root.reduceMotion ? 0 : 200; easing.type: Easing.OutCubic } }
-                                    height: spot.pillH
+                                    anchors.fill: parent
                                     // the selected result (the top hit until arrows move): Return opens it, Tab / Right takes its name
                                     readonly property var hit: {
                                         var it = resPanel.selectedItem;
@@ -15223,7 +15229,28 @@ Scope {
                                         width: 18; height: 18
                                         kind: "search"; color: Qt.rgba(1, 1, 1, 0.6)
                                     }
-                                    // placeholder: blur-morphs between "Search or Ask" and the hovered button's name
+                                    // Files / Actions hot-word mode: a small tag in front of the field (Backspace on an empty field or Esc leaves it)
+                                    Rectangle {
+                                        id: spTag
+                                        readonly property bool files: ui.spMode === "files"
+                                        visible: files || ui.spMode === "actions"
+                                        x: 44; anchors.verticalCenter: parent.verticalCenter
+                                        width: tagRow.implicitWidth + 18; height: 28; radius: 14
+                                        color: Qt.rgba(1, 1, 1, 0.14)
+                                        Row {
+                                            id: tagRow
+                                            anchors.centerIn: parent
+                                            spacing: 6
+                                            Glyph { anchors.verticalCenter: parent.verticalCenter; width: 14; height: 14; kind: spTag.files ? "folder" : "layers"; color: "white" }
+                                            Text {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: I18n.tr(spTag.files ? "Files" : "Actions")
+                                                color: Qt.rgba(1, 1, 1, 0.85)
+                                                font.family: root.fontForWeight(Font.Medium, panelPal.fam); font.pixelSize: 14
+                                            }
+                                        }
+                                    }
+                                    // placeholder: blur-morphs between "Search or Ask" and "Search" (in a hot-word mode)
                                     MorphText {
                                         x: spInput.x + 3
                                         width: spInput.width
@@ -15232,15 +15259,15 @@ Scope {
                                         animateWidth: false
                                         duration: 460
                                         blurMax: 48
-                                        text: ui.spHoverLabel !== "" ? ui.spHoverLabel : I18n.tr("Search or Ask")
+                                        text: I18n.tr(spTag.visible ? "Search" : "Search or Ask")
                                         color: Qt.rgba(1, 1, 1, 0.55)
                                         font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 17
                                         elide: Text.ElideRight
                                     }
                                     TextInput {
                                         id: spInput
-                                        x: 46
-                                        width: parent.width - 46 - 84          // constant width: the field never changes size while typing (right: hit icon + clear)
+                                        x: spTag.visible ? spTag.x + spTag.width + 8 : 46
+                                        width: parent.width - x - 84          // constant width while typing (right: hit icon + clear)
                                         anchors.verticalCenter: parent.verticalCenter
                                         clip: true
                                         color: "white"
@@ -15248,7 +15275,17 @@ Scope {
                                         selectedTextColor: "white"
                                         font.family: root.fontForWeight(Font.Normal, panelPal.fam); font.pixelSize: 17
                                         horizontalAlignment: /[\u0590-\u08ff]/.test(text) ? Text.AlignRight : Text.AlignLeft
-                                        onTextChanged: { if (!ui.spFull) { ui.spQuery = text; ui.spSel = 0; ui.armed = ""; if (/^(file|find)\s+/i.test(text)) { var fq0 = text.replace(/^(file|find)\s+/i, "").trim(); if (fq0 === "") root.loadRecents(); else root.updateFileSearch(fq0); } } }
+                                        onTextChanged: {
+                                            // a hot word ("apps ", "clip ", …) switches the mode; what follows it becomes the filter there
+                                            var hw = ui.spMode === "home" ? root.spHotWord(text) : null;
+                                            if (hw) {
+                                                ui.spSetMode(hw.mode);
+                                                spot.curInput.text = hw.rest;
+                                                return;
+                                            }
+                                            // keys typed while an Apps / Clipboard / Emoji panel takes over (before its field has focus) move along
+                                            if (ui.spFull && text !== "") { var mv = text; text = ""; spot.curInput.text += mv; return; }
+                                            if (!ui.spFull) { ui.spQuery = text; ui.spSel = 0; ui.armed = ""; if (/^(file|find)\s+/i.test(text)) { var fq0 = text.replace(/^(file|find)\s+/i, "").trim(); if (fq0 === "") root.loadRecents(); else root.updateFileSearch(fq0); } } }
                                         Keys.onPressed: event => {
                                             // Tab, or Right with the caret at the end, takes the inline completion's name into the field
                                             var plain = !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier));
@@ -15332,65 +15369,6 @@ Scope {
                                             anchors.fill: parent
                                             hoverEnabled: true
                                             onClicked: { spInput.text = ""; spInput.forceActiveFocus(); }
-                                        }
-                                    }
-                                }
-                                Repeater {
-                                    model: [
-                                        { k: "appstore", id: "apps", label: I18n.tr("Apps") }, { k: "folder", id: "files", label: I18n.tr("Files") },
-                                        { k: "layers", id: "actions", label: I18n.tr("Actions") }, { k: "clipboard", id: "clip", label: I18n.tr("Clipboard") }, { k: "smile", id: "emoji", label: I18n.tr("Emoji") }
-                                    ]
-                                    delegate: CCBtn {
-                                        id: navBtn
-                                        required property var modelData
-                                        required property int index
-                                        t: pal; gx: spg
-                                        d: spot.pillH
-                                        matchMenuBorder: true
-                                        // entrance when Spotlight opens: fade + scale 0.88 -> 1 + rise 4 px, 24 ms stagger (never blocks clicks / keys)
-                                        property real inT: 1
-                                        opacity: inT * (spot.wide ? 0 : 1)
-                                        enabled: !spot.wide
-                                        Behavior on opacity { NumberAnimation { duration: root.reduceMotion ? 0 : 140; easing.type: Easing.OutCubic } }
-                                        transform: [
-                                            Translate { y: (1 - navBtn.inT) * 4 },
-                                            Scale { origin.x: navBtn.d / 2; origin.y: navBtn.d / 2; xScale: 0.88 + 0.12 * navBtn.inT; yScale: 0.88 + 0.12 * navBtn.inT }
-                                        ]
-                                        SequentialAnimation {
-                                            id: navEnter
-                                            PropertyAction { target: navBtn; property: "inT"; value: 0 }
-                                            PauseAnimation { duration: navBtn.index * 24 }
-                                            NumberAnimation { target: navBtn; property: "inT"; to: 1; duration: 200; easing.type: Easing.OutCubic }
-                                        }
-                                        Connections {
-                                            target: ui
-                                            function onPopChanged() { if (ui.pop === "spot" && !root.reduceMotion && !ui.spCalm) navEnter.restart(); }
-                                        }
-                                        bounce: true
-                                        shadow: 0.18
-                                        kind: modelData.k
-                                        on: modelData.id === "files" ? (ui.spMode === "home" && /^(file|find)\s/i.test(ui.spQuery)) : ui.spMode === modelData.id
-                                        HoverHandler {
-                                            id: btnHover
-                                            // crossing the gap to the next button must not flash "Search or Ask": only go back
-                                            // to it once the pointer has been off every button for 0.35 s
-                                            onHoveredChanged: {
-                                                if (hovered) { spHoverClear.stop(); ui.spHoverLabel = modelData.label; }
-                                                else if (ui.spHoverLabel === modelData.label) spHoverClear.restart();
-                                            }
-                                        }
-                                        onClicked: {
-                                            if (modelData.id === "apps") ui.spSetMode(ui.spMode === "apps" ? "home" : "apps");
-                                            else if (modelData.id === "actions") ui.spSetMode(ui.spMode === "actions" ? "home" : "actions");
-                                            else if (modelData.id === "files") {
-                                                // Files = file search: prefill the "file " prefix in the Spotlight field (click again to clear)
-                                                if (ui.spMode !== "home") ui.spSetMode("home");
-                                                if (/^(file|find)\s/i.test(spInput.text)) { spInput.text = ""; }
-                                                else { spInput.text = "file "; spInput.cursorPosition = spInput.text.length; }
-                                                spInput.forceActiveFocus();
-                                            }
-                                            else if (modelData.id === "clip") ui.spSetMode(ui.spMode === "clip" ? "home" : "clip");
-                                            else ui.spSetMode(ui.spMode === "emoji" ? "home" : "emoji");
                                         }
                                     }
                                 }
