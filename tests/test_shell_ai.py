@@ -189,5 +189,270 @@ class Daemon(unittest.TestCase):
         self.assertFalse(self.pidfile.exists())
 
 
+FAKE_STREAM_LLAMA = r'''
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port = int(sys.argv[sys.argv.index("--port") + 1])
+key = open(sys.argv[sys.argv.index("--api-key-file") + 1]).read().strip()
+open(os.environ["FAKE_LLAMA_PID"], "w").write(str(os.getpid()))
+if os.environ.get("FAKE_LLAMA_ARGS"):
+    open(os.environ["FAKE_LLAMA_ARGS"], "w").write(json.dumps(sys.argv))
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def reply(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        self.reply(200, {"status": "ok"})
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers.get("Authorization") != "Bearer " + key:
+            return self.reply(401, {})
+        q = body["messages"][-1]["content"]
+        if not body.get("stream"):
+            return self.reply(200, {"choices": [{"message": {"content": "ok"}}]})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        if "volume" in q.lower():
+            chunks = [
+                {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "set_volume", "arguments": '{"per'}}]}}]},
+                {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": 'cent": 30}'}}]}}]},
+            ]
+        else:
+            chunks = [
+                {"choices": [{"delta": {"content": "Ein "}}]},
+                {"choices": [{"delta": {"content": "Thread "}}]},
+                {"choices": [{"delta": {"content": "teilt Speicher."}}]},
+            ]
+        for c in chunks:
+            self.wfile.write(("data: " + json.dumps(c) + "\n\n").encode())
+            self.wfile.flush()
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+'''
+
+
+class ModelDiscoveryAndMtp(unittest.TestCase):
+    def test_mtp_and_draft_ggufs_are_hidden_from_dropdown_and_auto_paired(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            gdir = root / "gemma-4-E2B-it"
+            qdir = root / "qwen35-2b"
+            gdir.mkdir()
+            qdir.mkdir()
+            gemma = gdir / "gemma-4-E2B-it-Q4_0.gguf"
+            mtp = gdir / "mtp-gemma-4-E2B-it-Q4_0.gguf"
+            qwen = qdir / "Qwen3.5-2B-Q4_K_M.gguf"
+            mmproj = qdir / "mmproj-F16.gguf"
+            draft_misc = qdir / "draft-helper.gguf"
+            gemma.write_bytes(b"G" * 200)
+            mtp.write_bytes(b"M" * 20)
+            qwen.write_bytes(b"Q" * 100)
+            mmproj.write_bytes(b"P" * 30)
+            draft_misc.write_bytes(b"D" * 10)
+
+            old = os.environ.get("MACSHELL_MODELS_DIR")
+            os.environ["MACSHELL_MODELS_DIR"] = str(root)
+            try:
+                found = mod.find_models()
+                names = [m["name"] for m in found]
+                self.assertEqual(names, ["Qwen3.5-2B-Q4_K_M", "gemma-4-E2B-it-Q4_0"])
+                self.assertNotIn("mtp-gemma-4-E2B-it-Q4_0", names)
+                self.assertNotIn("draft-helper", names)
+                self.assertNotIn("mmproj-F16", names)
+                # Auto prefers the MTP-paired Gemma 4 E2B over the smaller Qwen
+                self.assertEqual(mod.select_auto_model(found), str(gemma))
+                self.assertEqual(mod.find_mtp_draft(str(gemma)), str(mtp))
+                self.assertEqual(mod.find_mtp_draft(str(qwen)), "")
+            finally:
+                if old is None:
+                    os.environ.pop("MACSHELL_MODELS_DIR", None)
+                else:
+                    os.environ["MACSHELL_MODELS_DIR"] = old
+
+    def test_mtp_family_match_without_quant_suffix_and_no_cross_model_pairing(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            gemma_qat = d / "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"
+            mtp_generic = d / "mtp-gemma-4-E2B-it.gguf"
+            other = d / "Qwen3.5-2B-Q4_K_M.gguf"
+            gemma_qat.write_bytes(b"G" * 100)
+            mtp_generic.write_bytes(b"M" * 10)
+            other.write_bytes(b"Q" * 100)
+            self.assertEqual(mod.find_mtp_draft(str(gemma_qat)), str(mtp_generic))
+            self.assertEqual(mod.find_mtp_draft(str(other)), "")
+
+
+class LlamaArgBuilder(unittest.TestCase):
+    def test_optimized_flags_and_mtp_pairing(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            gemma = d / "gemma-4-E2B-it-Q4_0.gguf"
+            mtp = d / "mtp-gemma-4-E2B-it-Q4_0.gguf"
+            gemma.write_bytes(b"G" * 100)
+            mtp.write_bytes(b"M" * 10)
+            cmd = mod.build_llama_cmd(str(gemma), 12345, d / "k", server="/fake/llama")
+            self.assertEqual(cmd[0], "/fake/llama")
+            for pair in (("-c", "1536"), ("-np", "1"), ("-fa", "on"), ("-ngl", "99"),
+                         ("--spec-type", "draft-mtp"), ("-md", str(mtp))):
+                i = cmd.index(pair[0])
+                self.assertEqual(cmd[i + 1], pair[1])
+            self.assertIn("--no-warmup", cmd)
+            self.assertIn("--jinja", cmd)
+            self.assertIn("--no-webui", cmd)
+
+    def test_no_mtp_flags_when_no_draft_present(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            m = d / "Qwen3.5-2B-Q4_K_M.gguf"
+            m.write_bytes(b"Q" * 100)
+            cmd = mod.build_llama_cmd(str(m), 12345, d / "k", server="/fake/llama")
+            self.assertNotIn("--spec-type", cmd)
+            self.assertNotIn("-md", cmd)
+
+    def test_gpu_job_shared_prefix(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_sys = pathlib.Path(td) / "llama-server"
+            fake_sys.write_text("#!/bin/sh\n", encoding="utf-8")
+            fake_sys.chmod(0o755)
+            prefix = mod.resolve_llama_prefix(server_override="", gpu_job_path="/bin/gpu-job",
+                                              system_llama=str(fake_sys))
+            self.assertEqual(prefix, ["/bin/gpu-job", "--shared", str(fake_sys)])
+            self.assertLessEqual(mod.HEALTH_POLL_SEC, 0.05)
+
+
+class StreamingParser(unittest.TestCase):
+    def test_streams_plain_text_and_strips_split_think_tags(self):
+        acc = mod.SSEAccumulator()
+        deltas = []
+        for piece in ("<thi", "nk>secret</th", "ink>Hallo ", "Welt!"):
+            d = acc.feed({"choices": [{"delta": {"content": piece}}]})
+            if d:
+                deltas.append(d)
+        self.assertEqual("".join(deltas), "Hallo Welt!")
+        parsed = mod.parse_reply(acc.to_message_data())
+        self.assertEqual(parsed["answer"], "Hallo Welt!")
+        self.assertIsNone(parsed["action"])
+
+    def test_streaming_tool_call_emits_no_text_and_parses_action(self):
+        acc = mod.SSEAccumulator()
+        d1 = acc.feed({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "set_volume", "arguments": '{"per'}}]}}]})
+        d2 = acc.feed({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": 'cent": 42}'}}]}}]})
+        self.assertEqual(d1, "")
+        self.assertEqual(d2, "")
+        parsed = mod.parse_reply(acc.to_message_data())
+        self.assertEqual(parsed["action"], {"tool": "set_volume", "args": {"percent": 42}})
+
+    def test_streaming_json_in_text_is_held_back_until_done(self):
+        acc = mod.SSEAccumulator()
+        deltas = []
+        for piece in ('{"name": ', '"set_appearance", ', '"arguments": {"mode": "dark"}}'):
+            d = acc.feed({"choices": [{"delta": {"content": piece}}]})
+            if d:
+                deltas.append(d)
+        self.assertEqual(deltas, [])
+        parsed = mod.parse_reply(acc.to_message_data())
+        self.assertEqual(parsed["action"], {"tool": "set_appearance", "args": {"mode": "dark"}})
+
+    def test_parse_sse_line(self):
+        self.assertEqual(mod.parse_sse_line(""), ("skip", None))
+        self.assertEqual(mod.parse_sse_line(": keepalive"), ("skip", None))
+        self.assertEqual(mod.parse_sse_line("data: [DONE]"), ("done", None))
+        self.assertEqual(mod.parse_sse_line('data: {"a": 1}'), ("data", {"a": 1}))
+
+
+class PersistentClientStreaming(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = pathlib.Path(self.tmp.name)
+        self.run_dir, self.cfg = t / "run", t / "cfg"
+        self.pidfile, self.argsfile = t / "llama.pid", t / "llama.args"
+        self.run_dir.mkdir(mode=0o700)
+        (self.cfg / "macbar").mkdir(parents=True)
+        mdir = t / "models" / "gemma-4-E2B-it"
+        mdir.mkdir(parents=True)
+        self.model = mdir / "gemma-4-E2B-it-Q4_0.gguf"
+        self.mtp = mdir / "mtp-gemma-4-E2B-it-Q4_0.gguf"
+        self.model.write_bytes(b"GGUF" * 32)
+        self.mtp.write_bytes(b"MTP!" * 4)
+        llama = t / "llama-server"
+        llama.write_text("#!" + sys.executable + " -I\n" + FAKE_STREAM_LLAMA, encoding="utf-8")
+        llama.chmod(0o755)
+        self.env = {
+            "PATH": "/usr/bin:/bin", "HOME": str(t), "XDG_RUNTIME_DIR": str(self.run_dir),
+            "XDG_CONFIG_HOME": str(self.cfg), "XDG_CACHE_HOME": str(t / "cache"),
+            "MACSHELL_MODELS_DIR": str(t / "models"), "MACSHELL_LLAMA_SERVER": str(llama),
+            "MACSHELL_SHELL_AI_IDLE": "10", "FAKE_LLAMA_PID": str(self.pidfile),
+            "FAKE_LLAMA_ARGS": str(self.argsfile),
+        }
+        (self.cfg / "macbar" / "spotlight-content.json").write_text(json.dumps({"aiEnabled": True}), encoding="utf-8")
+
+    def tearDown(self):
+        subprocess.run([sys.executable, "-I", str(SCRIPT), "stop"], env=self.env, capture_output=True, timeout=20)
+        self.tmp.cleanup()
+
+    def test_persistent_client_prewarm_streaming_and_tool_call(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-I", str(SCRIPT), "client"],
+            env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        try:
+            ready = json.loads(proc.stdout.readline())
+            self.assertEqual(ready["type"], "ready")
+
+            # 1. Prewarm starts llama-server with optimized flags + auto-paired MTP draft
+            proc.stdin.write(json.dumps({"op": "prewarm", "id": 0}) + "\n")
+            proc.stdin.flush()
+            pw = json.loads(proc.stdout.readline())
+            self.assertEqual(pw["type"], "prewarm")
+            self.assertTrue(pw["ok"])
+            self.assertTrue(pw["warmed"])
+            argv = json.loads(self.argsfile.read_text(encoding="utf-8"))
+            self.assertIn("-c", argv)
+            self.assertEqual(argv[argv.index("-c") + 1], "1536")
+            self.assertIn("--spec-type", argv)
+            self.assertEqual(argv[argv.index("-md") + 1], str(self.mtp))
+
+            # 2. Knowledge question streams deltas before done
+            proc.stdin.write(json.dumps({"op": "ask", "id": 1, "q": "Was ist ein Thread?", "stream": True}) + "\n")
+            proc.stdin.flush()
+            deltas, done = [], None
+            while True:
+                ev = json.loads(proc.stdout.readline())
+                self.assertEqual(ev["id"], 1)
+                if ev["type"] == "delta":
+                    deltas.append(ev["delta"])
+                elif ev["type"] == "done":
+                    done = ev
+                    break
+            self.assertGreaterEqual(len(deltas), 2)
+            self.assertEqual("".join(deltas), "Ein Thread teilt Speicher.")
+            self.assertTrue(done["ok"])
+            self.assertEqual(done["answer"], "Ein Thread teilt Speicher.")
+
+            # 3. Tool call on the same persistent client emits no stray deltas and validates action
+            proc.stdin.write(json.dumps({"op": "ask", "id": 2, "q": "Set volume", "stream": True}) + "\n")
+            proc.stdin.flush()
+            deltas2, done2 = [], None
+            while True:
+                ev = json.loads(proc.stdout.readline())
+                self.assertEqual(ev["id"], 2)
+                if ev["type"] == "delta":
+                    deltas2.append(ev["delta"])
+                elif ev["type"] == "done":
+                    done2 = ev
+                    break
+            self.assertEqual(deltas2, [])
+            self.assertTrue(done2["ok"])
+            self.assertEqual(done2["action"], {"tool": "set_volume", "args": {"percent": 30}})
+        finally:
+            proc.stdin.close()
+            proc.stdout.close()
+            proc.wait(timeout=10)
+
+
 if __name__ == "__main__":
     unittest.main()

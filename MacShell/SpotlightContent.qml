@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
 import "I18n.js" as I18n
+import "ShellAiFastPath.js" as FastPath
 
 // Spotlight app content (Helium bookmarks/history/tabs, windows, media, note contents) and the opt-in Shell AI.
 // MacBar only calls items(q), isAsk(q) and askItems(q) from homeItems; everything else lives here.
@@ -99,7 +100,7 @@ Scope {
         return out;
     }
 
-    // ── Shell AI: assets/shell-ai.py; nothing runs until the user presses Return on an Ask row ──
+    // ── Shell AI: assets/shell-ai.py; deterministic fast-path in QML, persistent client + streaming for LLM ──
     readonly property string aiScript: decodeURIComponent(String(Qt.resolvedUrl("assets/shell-ai.py")).replace(/^file:\/\//, ""))
     property bool aiEnabled: false
     property string aiModel: ""
@@ -109,23 +110,112 @@ Scope {
     property string askQ: ""          // question sent
     property string askFor: ""        // question the answer belongs to
     property bool asking: false
+    property string streamText: ""    // incremental tokens while asking
     property var reply: null
     property string feedback: ""
+    property int reqSeq: 0
+    property int activeReqId: 0
+    property bool clientReady: false
+    property var pendingClientMsgs: []
+    property double lastPrewarmMs: 0
 
     // "?" always opens the Ask card; "ask …" only while Shell AI is on, so app searches like "ask" stay normal
     function isAsk(q) { return (sc.aiEnabled ? /^(\?\s*|ask\s+)\S/i : /^\?\s*\S/).test(String(q || "").trim()); }
+    function isPrewarmTrigger(q) { return sc.aiEnabled && /^(?:\?\s+|ask\s+)/i.test(String(q || "").replace(/^\s+/, "")); }
+    function maybePrewarm(q) { if (isPrewarmTrigger(q)) prewarm(); }
     function question(q) {
         return String(q || "").trim().replace(/^(\?\s*|ask\s+)/i, "").replace(/^["“„](.*)["”“]$/, "$1").trim();
+    }
+
+    function prewarm() {
+        if (!sc.aiEnabled || sc.asking) return;
+        var now = Date.now();
+        if (now - lastPrewarmMs < 15000) return;
+        lastPrewarmMs = now;
+        sendClient({ op: "prewarm", id: 0 });
+    }
+
+    function sendClient(obj) {
+        if (!aiClient.running) {
+            clientReady = false;
+            queueClientMsg(obj);
+            aiClient.running = true;
+            return;
+        }
+        if (!clientReady) {
+            queueClientMsg(obj);
+            return;
+        }
+        try {
+            aiClient.write(JSON.stringify(obj) + "\n");
+        } catch (e) {
+            if (obj.op === "ask" && sc.asking && Number(obj.id) === sc.activeReqId) {
+                askTimeout.stop();
+                sc.reply = { ok: false, answer: I18n.tr("Shell AI did not answer.") };
+                sc.askFor = sc.askQ;
+                sc.streamText = "";
+                sc.asking = false;
+            }
+        }
+    }
+
+    function queueClientMsg(obj) {
+        var q = pendingClientMsgs.slice();
+        if (obj.op === "prewarm") {
+            for (var i = 0; i < q.length; i++) if (q[i].op === "prewarm") return;
+        }
+        if (q.length >= 4) q = q.slice(q.length - 3);
+        q.push(obj);
+        pendingClientMsgs = q;
+    }
+
+    function flushClientMsgs() {
+        var q = pendingClientMsgs;
+        pendingClientMsgs = [];
+        for (var i = 0; i < q.length; i++) sendClient(q[i]);
+    }
+
+    function handleClientLine(line) {
+        var s = String(line || "").trim();
+        if (!s) return;
+        var msg = null;
+        try { msg = JSON.parse(s); } catch (e) { return; }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "ready") {
+            clientReady = true;
+            flushClientMsgs();
+        } else if (msg.type === "delta") {
+            if (asking && Number(msg.id) === activeReqId && typeof msg.delta === "string") {
+                streamText += msg.delta;
+            }
+        } else if (msg.type === "done") {
+            if (asking && Number(msg.id) === activeReqId) {
+                askTimeout.stop();
+                feedback = msg.action ? runAction(msg.action) : "";
+                reply = msg;
+                askFor = askQ;
+                streamText = "";
+                asking = false;
+            }
+        }
     }
 
     function askItems(q) {
         var qq = question(q);
         var answered = reply !== null && askFor === qq && !asking;
+        var streaming = asking && askQ === qq && streamText !== "";
+        if (aiEnabled && !asking && !answered && (Date.now() - lastPrewarmMs >= 15000)) {
+            Qt.callLater(sc.prewarm);
+        }
         var body, title, sub;
         if (!aiEnabled) {
             title = I18n.tr("Shell AI is off");
             sub = I18n.tr("Turn it on in System Settings → Spotlight");
             body = sub;
+        } else if (streaming) {
+            title = streamText.split("\n")[0];
+            sub = "Shell AI";
+            body = streamText;
         } else if (asking && askQ === qq) {
             title = qq; sub = I18n.tr("Shell AI · Thinking…");
             body = I18n.tr("Thinking…");
@@ -140,29 +230,54 @@ Scope {
         }
         return [{
             title: title, sub: sub, glyph: "bolt", keepOpen: true,
-            card: { kind: "ai", title: answered ? "Shell AI" : qq, subtitle: answered ? qq : sub, body: body },
+            card: { kind: "ai", title: (answered || streaming) ? "Shell AI" : qq, subtitle: (answered || streaming) ? qq : sub, body: body },
             run: function () { if (sc.aiEnabled) sc.ask(qq); }
         }];
     }
 
     function ask(qq) {
         if (!qq || asking) return;
-        askQ = qq; asking = true; reply = null; feedback = "";
-        aiProc.running = true;
+        var fast = FastPath.parse(qq);
+        if (fast) {
+            askQ = qq; asking = false; streamText = "";
+            feedback = runAction(fast);
+            reply = { ok: true, answer: "", action: fast, fastPath: true };
+            askFor = qq;
+            return;
+        }
+        askQ = qq; asking = true; reply = null; feedback = ""; streamText = "";
+        activeReqId = ++reqSeq;
+        askTimeout.restart();
+        sendClient({ op: "ask", id: activeReqId, q: qq, stream: true });
+    }
+    Timer {
+        id: askTimeout
+        interval: 160000
+        onTriggered: {
+            if (!sc.asking) return;
+            sc.reply = { ok: false, answer: I18n.tr("Shell AI did not answer.") };
+            sc.askFor = sc.askQ;
+            sc.streamText = "";
+            sc.asking = false;
+            if (aiClient.running) aiClient.running = false;
+        }
     }
     Process {
-        id: aiProc
-        command: ["python3", "-I", sc.aiScript, "ask", sc.askQ]
-        stdout: StdioCollector { onStreamFinished: {
-            var r = null;
-            try { r = JSON.parse(text); } catch (e) { r = null; }
-            if (!r || typeof r !== "object") r = { ok: false, answer: I18n.tr("Shell AI did not answer.") };
-            sc.feedback = r.action ? sc.runAction(r.action) : "";
-            sc.reply = r;
-            sc.askFor = sc.askQ;
-            sc.asking = false;
-        } }
-        onExited: (code) => { if (sc.asking) { sc.reply = { ok: false, answer: I18n.tr("Shell AI did not answer.") }; sc.askFor = sc.askQ; sc.asking = false; } }
+        id: aiClient
+        command: ["python3", "-I", sc.aiScript, "client"]
+        stdinEnabled: true
+        stdout: SplitParser { onRead: line => sc.handleClientLine(line) }
+        onExited: (code) => {
+            sc.clientReady = false;
+            sc.pendingClientMsgs = [];
+            if (sc.asking) {
+                askTimeout.stop();
+                sc.reply = { ok: false, answer: I18n.tr("Shell AI did not answer.") };
+                sc.askFor = sc.askQ;
+                sc.streamText = "";
+                sc.asking = false;
+            }
+        }
     }
 
     function clampNum(v, lo, hi) {
@@ -178,9 +293,33 @@ Scope {
         case "set_volume":
             v = clampNum(g.percent, 0, 100); if (v === null) return "";
             bar.setVolume(v / 100); return "✓ " + I18n.tr("Volume") + " " + Math.round(v) + " %";
+        case "adjust_volume": {
+            v = clampNum(g.delta, -100, 100); if (v === null) return "";
+            var curV = Number(bar.volume); if (!isFinite(curV)) curV = 0.5;
+            var nextV = Math.max(0, Math.min(1, curV + v / 100));
+            bar.setVolume(nextV); return "✓ " + I18n.tr("Volume") + " " + Math.round(nextV * 100) + " %";
+        }
+        case "set_mute":
+            if (typeof g.muted !== "boolean") return "";
+            if (bar.muted !== g.muted) bar.toggleMute();
+            return "✓ " + I18n.tr("Volume") + " " + (g.muted ? I18n.tr("Off") : Math.round((Number(bar.volume) || 0) * 100) + " %");
         case "set_brightness":
             v = clampNum(g.percent, 1, 100); if (v === null) return "";
             bar.setBrightness(v / 100); return "✓ " + I18n.tr("Brightness") + " " + Math.round(v) + " %";
+        case "adjust_brightness": {
+            v = clampNum(g.delta, -100, 100); if (v === null) return "";
+            var curB = Number(bar.brightness); if (!isFinite(curB)) curB = 0.5;
+            var nextB = Math.max(0.01, Math.min(1, curB + v / 100));
+            bar.setBrightness(nextB); return "✓ " + I18n.tr("Brightness") + " " + Math.round(nextB * 100) + " %";
+        }
+        case "set_bluetooth":
+            if (typeof g.on !== "boolean") return "";
+            if (bar.btOn !== g.on) bar.toggleBt();
+            return "✓ " + I18n.tr("Bluetooth") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off"));
+        case "set_wifi":
+            if (typeof g.on !== "boolean") return "";
+            if (bar.wifiOn !== g.on) bar.toggleWifi();
+            return "✓ " + I18n.tr("Wi-Fi") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off"));
         case "set_dnd":
             if (typeof g.on !== "boolean") return "";
             bar.setFocusMode(g.on ? "dnd" : "", false);
@@ -244,7 +383,14 @@ Scope {
         else return;
         cfgQueue = cfgQueue.concat([[key, key === "aiEnabled" ? String(value === true) : String(value)]]);
         if (!cfgSet.running) cfgNext();
-        if (key === "aiEnabled" && value !== true) Quickshell.execDetached(["python3", "-I", aiScript, "stop"]);
+        if (key === "aiEnabled" && value !== true) {
+            askTimeout.stop();
+            asking = false;
+            streamText = "";
+            pendingClientMsgs = [];
+            if (aiClient.running) aiClient.running = false;
+            Quickshell.execDetached(["python3", "-I", aiScript, "stop"]);
+        }
     }
     function cfgNext() {
         if (cfgQueue.length === 0) return;

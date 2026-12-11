@@ -2,13 +2,16 @@
 """Shell AI for MacShell Spotlight: an on-demand small local model instead of Siri.
 
   shell-ai.py ask QUESTION      answer one question (starts the daemon when needed), prints one JSON object
+  shell-ai.py prewarm           start the daemon / model and warm the prompt prefix cache
+  shell-ai.py client            persistent stdin/stdout NDJSON client for Spotlight (0 idle CPU, streaming)
   shell-ai.py config            print the settings plus the small GGUF models found under ~/models
   shell-ai.py config-set KEY V  aiEnabled | aiModel | aiEndpoint | aiIdleSec | contentDirs
   shell-ai.py serve | stop | status
 
-Nothing runs until the first question. The daemon (`serve`) then starts llama-server (through PATH, so a GPU guard
-wrapper such as gpu-job applies) or talks to a local OpenAI-compatible endpoint, and exits after aiIdleSec seconds
-without a question, taking llama-server with it: idle costs 0 MB VRAM.
+Nothing runs until the first question (or Spotlight pre-warm when Shell AI is enabled). The daemon (`serve`)
+then starts llama-server (via `gpu-job --shared` when available, else through PATH) or talks to a local
+OpenAI-compatible endpoint, and exits after aiIdleSec seconds without a question, taking llama-server with it:
+idle costs 0 MB VRAM.
 
 The model can only pick tools from TOOLS. Its arguments are checked here (types, ranges, lengths) and again by the
 shell, which runs desktop actions through its own functions. Nothing the model writes reaches a shell command line;
@@ -25,6 +28,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import struct
@@ -37,11 +41,13 @@ from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 CONFIG_KEYS = {"aiEnabled": bool, "aiModel": str, "aiEndpoint": str, "aiIdleSec": int, "contentDirs": list}
-DEFAULTS = {"aiEnabled": False, "aiModel": "", "aiEndpoint": "", "aiIdleSec": 180, "contentDirs": []}
+DEFAULTS = {"aiEnabled": False, "aiModel": "", "aiEndpoint": "", "aiIdleSec": 300, "contentDirs": []}
 MAX_QUESTION = 500
 START_TIMEOUT = 90.0            # model load (gpu-job may also wait for the GPU lock)
 ASK_TIMEOUT = 60.0
+HEALTH_POLL_SEC = 0.02          # 20 ms health poll saves ~110 ms per cold start vs 250 ms
 SMALL_MODEL_MAX = 5 * 1024 ** 3
+MTP_DRAFT_MAX = 512 * 1024 ** 2
 
 DISABLED_REPLY = {"ok": False, "error": "disabled",
                   "answer": "Shell AI is off. Turn it on in System Settings → Spotlight."}
@@ -70,6 +76,8 @@ TOOLS = {
                     "params": {"minutes": ("num", 0.1, 1440), "label": ("str?", 60)}},
     "list_reminders": {"description": "Show the most recent saved reminders.", "params": {}},
 }
+
+_PROVIDERS_MOD = None
 
 
 def openai_tools() -> list[dict]:
@@ -145,7 +153,7 @@ def validate_action(name, args) -> dict | None:
     return {"tool": name, "args": out}
 
 
-# ── settings ─────────────────────────────────────────────────────────────────
+# ── settings & model discovery ───────────────────────────────────────────────
 
 def config_path() -> Path:
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -195,14 +203,71 @@ def save_config_key(key: str, value: str) -> dict:
     return load_config()
 
 
+def is_aux_gguf(filename: str) -> bool:
+    """True for auxiliary GGUFs (mmproj, MTP/draft models, split shards) that must not be listed as main models."""
+    n = filename.lower()
+    if n.startswith("mmproj") or "-mmproj" in n:
+        return True
+    if n.startswith(("mtp-", "mtp_", "draft-", "draft_")):
+        return True
+    if re.search(r"(?:^|[-_.])(?:mtp|draft)(?:[-_.]|\.gguf$)", n):
+        return True
+    if re.search(r"-\d{5}-of-\d{5}\.gguf$", n):
+        return True
+    return False
+
+
+def _model_family_base(stem: str) -> str:
+    """Strip common quant/QAT suffixes so mtp-<family>.gguf can pair with <family>-<quant>.gguf."""
+    s = stem.lower()
+    s = re.sub(r"^(?:mtp)[-_]+", "", s)
+    s = re.sub(r"[-_](?:ud[-_])?(?:i?q\d[a-z0-9_]*|bf16|f16|f32)$", "", s)
+    s = re.sub(r"[-_]qat$", "", s)
+    return s
+
+
+def find_mtp_draft(model_path: str) -> str:
+    """Locate a matching MTP draft GGUF beside `model_path` (e.g. mtp-gemma-4-E2B-it-Q4_0.gguf), or ''."""
+    if not model_path:
+        return ""
+    mp = Path(os.path.expanduser(model_path))
+    if not mp.parent.is_dir():
+        return ""
+    exact_names = {f"mtp-{mp.stem}.gguf".lower(), f"mtp_{mp.stem}.gguf".lower()}
+    target_base = _model_family_base(mp.stem)
+    candidates: list[tuple[int, int, str]] = []
+    try:
+        for p in mp.parent.glob("*.gguf"):
+            if p == mp:
+                continue
+            nl = p.name.lower()
+            if not (nl.startswith(("mtp-", "mtp_")) or re.search(r"(?:^|[-_.])mtp(?:[-_.]|\.gguf$)", nl)):
+                continue
+            try:
+                size = p.stat().st_size
+            except OSError:
+                continue
+            if not (0 < size <= MTP_DRAFT_MAX):
+                continue
+            if nl in exact_names:
+                candidates.append((0, size, str(p)))
+            elif target_base and _model_family_base(p.stem) == target_base:
+                candidates.append((1, size, str(p)))
+    except OSError:
+        return ""
+    if not candidates:
+        return ""
+    candidates.sort()
+    return candidates[0][2]
+
+
 def find_models() -> list[dict]:
-    """Small chat GGUFs under ~/models (no projectors, no split shards, at most 5 GB), smallest first."""
+    """Small chat GGUFs under ~/models (no projectors, MTP/drafts, or split shards; <= 5 GB), smallest first."""
     root = Path(os.environ.get("MACSHELL_MODELS_DIR") or Path.home() / "models")
     out = []
     try:
         for p in [*root.glob("*/*.gguf"), *root.glob("*/*/*.gguf")]:
-            n = p.name.lower()
-            if n.startswith("mmproj") or re.search(r"-\d{5}-of-\d{5}\.gguf$", n):
+            if is_aux_gguf(p.name):
                 continue
             try:
                 size = p.stat().st_size
@@ -216,6 +281,60 @@ def find_models() -> list[dict]:
     return out[:12]
 
 
+def select_auto_model(models: list[dict] | None = None) -> str:
+    """Pick Auto model: smallest MTP-paired model (e.g. Gemma 4 E2B + MTP) if present, else smallest model."""
+    items = find_models() if models is None else models
+    if not items:
+        return ""
+    for m in items:
+        if find_mtp_draft(m["path"]):
+            return m["path"]
+    return items[0]["path"]
+
+
+def resolve_llama_prefix(server_override: str | None = None,
+                         gpu_job_path: str | None = None,
+                         system_llama: str = "/usr/bin/llama-server") -> list[str]:
+    """Build the executable prefix for llama-server, using `gpu-job --shared` when available."""
+    override = server_override if server_override is not None else os.environ.get("MACSHELL_LLAMA_SERVER", "")
+    if override:
+        return [override]
+    gj = gpu_job_path
+    if gj is None:
+        gj = shutil.which("gpu-job")
+        if not gj:
+            cand = Path.home() / ".local" / "bin" / "gpu-job"
+            if cand.is_file() and os.access(cand, os.X_OK):
+                gj = str(cand)
+    if gj and os.path.isfile(system_llama) and os.access(system_llama, os.X_OK):
+        return [gj, "--shared", system_llama]
+    return ["llama-server"]
+
+
+def build_llama_cmd(model: str, port: int, keyfile: Path,
+                    server: str | None = None, draft: str | None = None) -> list[str]:
+    """Build the optimized llama-server command line (including MTP draft pairing when available)."""
+    cmd = [
+        *resolve_llama_prefix(server),
+        "-m", model,
+        "--host", "127.0.0.1",
+        "--port", str(port),
+        "-c", "1536",
+        "-np", "1",
+        "--no-warmup",
+        "-fa", "on",
+        "-ngl", "99",
+        "--jinja",
+        "--no-webui",
+        "--alias", "macshell-shell-ai",
+        "--api-key-file", str(keyfile),
+    ]
+    mtp = find_mtp_draft(model) if draft is None else draft
+    if mtp:
+        cmd.extend(["--spec-type", "draft-mtp", "-md", mtp])
+    return cmd
+
+
 def endpoint_ok(url: str) -> tuple[str, int] | None:
     """Only loopback endpoints: Shell AI stays local."""
     try:
@@ -226,6 +345,135 @@ def endpoint_ok(url: str) -> tuple[str, int] | None:
     if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost", "::1"):
         return None
     return ("127.0.0.1" if parts.hostname == "localhost" else parts.hostname, port)
+
+
+# ── SSE streaming accumulator ────────────────────────────────────────────────
+
+class SSEAccumulator:
+    """Reassemble OpenAI SSE chunks while streaming safe text deltas and preserving tool calls."""
+
+    def __init__(self) -> None:
+        self.content_parts: list[str] = []
+        self.tool_calls: dict[int, dict] = {}
+        self.saw_tool_call = False
+        self._buf = ""
+        self._in_think = False
+        self._hold_json = False
+        self._emitted = False
+
+    def feed(self, chunk: dict) -> str:
+        """Process one parsed SSE JSON object; return safe text delta to display immediately (or '')."""
+        try:
+            delta = chunk["choices"][0]["delta"]
+        except (KeyError, IndexError, TypeError):
+            return ""
+        if not isinstance(delta, dict):
+            return ""
+
+        tcs = delta.get("tool_calls")
+        if isinstance(tcs, list) and tcs:
+            self.saw_tool_call = True
+            for tc in tcs:
+                if not isinstance(tc, dict):
+                    continue
+                idx = tc.get("index", 0)
+                if not isinstance(idx, int):
+                    idx = 0
+                slot = self.tool_calls.setdefault(idx, {"function": {"name": "", "arguments": ""}})
+                fn = tc.get("function")
+                if isinstance(fn, dict):
+                    if isinstance(fn.get("name"), str):
+                        slot["function"]["name"] += fn["name"]
+                    if isinstance(fn.get("arguments"), str):
+                        slot["function"]["arguments"] += fn["arguments"]
+
+        piece = delta.get("content")
+        if not isinstance(piece, str) or not piece:
+            return ""
+        self.content_parts.append(piece)
+
+        if self.saw_tool_call or self._hold_json:
+            return ""
+
+        self._buf += piece
+        return self._drain_safe()
+
+    def _drain_safe(self) -> str:
+        out: list[str] = []
+        while self._buf:
+            if self._in_think:
+                end = self._buf.find("</think>")
+                if end < 0:
+                    # keep tail in case "</think>" is split across chunks
+                    if len(self._buf) > 8:
+                        self._buf = self._buf[-8:]
+                    break
+                self._buf = self._buf[end + len("</think>"):]
+                self._in_think = False
+                continue
+
+            if not self._emitted:
+                stripped = self._buf.lstrip()
+                if not stripped:
+                    break
+                if stripped.startswith("{"):
+                    # could be a fallback JSON tool call in text -> hold until [DONE]
+                    self._hold_json = True
+                    self._buf = ""
+                    break
+                if "<think>".startswith(stripped):
+                    # partial prefix of "<think>" -> wait for more chars
+                    break
+                if stripped.startswith("<think>"):
+                    self._in_think = True
+                    self._buf = stripped[len("<think>"):]
+                    continue
+                self._buf = stripped
+
+            # Guard against a mid-stream "<think>" tag
+            tpos = self._buf.find("<think>")
+            if tpos >= 0:
+                if tpos > 0:
+                    out.append(self._buf[:tpos])
+                    self._emitted = True
+                self._buf = self._buf[tpos + len("<think>"):]
+                self._in_think = True
+                continue
+
+            # Keep a trailing partial "<think" prefix buffered
+            hold = 0
+            for k in range(min(6, len(self._buf)), 0, -1):
+                if "<think>".startswith(self._buf[-k:]):
+                    hold = k
+                    break
+            emit_part = self._buf[:-hold] if hold else self._buf
+            self._buf = self._buf[-hold:] if hold else ""
+            if emit_part:
+                out.append(emit_part)
+                self._emitted = True
+            break
+        return "".join(out)
+
+    def to_message_data(self) -> dict:
+        msg: dict = {"content": "".join(self.content_parts)}
+        if self.tool_calls:
+            msg["tool_calls"] = [self.tool_calls[i] for i in sorted(self.tool_calls)]
+        return {"choices": [{"message": msg}]}
+
+
+def parse_sse_line(line: str) -> tuple[str, dict | None]:
+    """Parse one SSE line -> ('done', None) | ('data', obj) | ('skip', None)."""
+    s = line.strip()
+    if not s or not s.startswith("data:"):
+        return ("skip", None)
+    payload = s[5:].strip()
+    if payload == "[DONE]":
+        return ("done", None)
+    try:
+        obj = json.loads(payload)
+    except ValueError:
+        return ("skip", None)
+    return ("data", obj) if isinstance(obj, dict) else ("skip", None)
 
 
 # ── daemon ───────────────────────────────────────────────────────────────────
@@ -269,12 +517,52 @@ def http_json(host: str, port: int, method: str, path: str, body: dict | None, k
             return r.status, {}
 
 
+def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
+                     on_delta) -> tuple[int, dict]:
+    """POST /v1/chat/completions with stream=True; emits safe text deltas via on_delta and returns final message data."""
+    req_body = {**body, "stream": True}
+    with closing(http.client.HTTPConnection(host, port, timeout=timeout)) as conn:
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        conn.request("POST", "/v1/chat/completions", json.dumps(req_body), headers)
+        r = conn.getresponse()
+        if r.status != 200:
+            r.read(64 * 1024)
+            return r.status, {}
+        ctype = (r.getheader("Content-Type") or "").lower()
+        if "text/event-stream" not in ctype:
+            # Server ignored stream=True and returned plain JSON (e.g. non-streaming local endpoint / test mock)
+            data = r.read(256 * 1024)
+            try:
+                return r.status, json.loads(data or b"{}")
+            except ValueError:
+                return r.status, {}
+        acc = SSEAccumulator()
+        total_bytes = 0
+        while total_bytes < 512 * 1024:
+            raw = r.readline(65536)
+            if not raw:
+                break
+            total_bytes += len(raw)
+            kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
+            if kind == "done":
+                break
+            if kind == "data" and obj is not None:
+                delta = acc.feed(obj)
+                if delta and on_delta is not None:
+                    on_delta(delta)
+        return 200, acc.to_message_data()
+
+
 class Daemon:
     def __init__(self) -> None:
         self.proc: subprocess.Popen | None = None
         self.model = ""
+        self.draft = ""
         self.port = 0
         self.key = ""
+        self.warmed = False
         self.last = time.monotonic()
         self.idle = load_config()["aiIdleSec"]
         if os.environ.get("MACSHELL_SHELL_AI_IDLE"):          # tests only
@@ -296,12 +584,14 @@ class Daemon:
                     p.kill()
                 p.wait(5)
         self.model = ""
+        self.draft = ""
+        self.warmed = False
 
     def ensure_llama(self, model: str) -> str:
-        if self.proc and self.proc.poll() is None and self.model == model:
+        draft = find_mtp_draft(model)
+        if self.proc and self.proc.poll() is None and self.model == model and self.draft == draft:
             return ""
         self.stop_llama()
-        server = os.environ.get("MACSHELL_LLAMA_SERVER") or "llama-server"
         self.port, self.key = free_port(), secrets.token_hex(16)
         keyfile = runtime_dir() / "macshell-shell-ai.key"
         fd = os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -309,8 +599,7 @@ class Daemon:
             f.write(self.key + "\n")
         log = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "macshell" / "shell-ai-llama.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        cmd = [server, "-m", model, "--host", "127.0.0.1", "--port", str(self.port), "-c", "4096", "-ngl", "99",
-               "--jinja", "--no-webui", "--alias", "macshell-shell-ai", "--api-key-file", str(keyfile)]
+        cmd = build_llama_cmd(model, self.port, keyfile, draft=draft)
         try:
             with open(log, "wb") as lf:
                 self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT,
@@ -318,51 +607,85 @@ class Daemon:
         except OSError as e:
             return f"could not start llama-server: {e.strerror}"
         self.model = model
+        self.draft = draft
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
             if self.proc.poll() is not None:
                 self.proc = None
+                self.model = ""
+                self.draft = ""
                 return "llama-server exited (see ~/.cache/macshell/shell-ai-llama.log)"
             try:
-                status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 2.0)
+                status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                 if status == 200:
                     return ""
             except OSError:
                 pass
-            time.sleep(0.25)
+            time.sleep(HEALTH_POLL_SEC)
         self.stop_llama()
         return "the model did not start in time (GPU busy?)"
 
-    def answer(self, question: str) -> dict:
+    def _prepare_backend(self) -> tuple[dict | None, tuple[str, int, str] | None]:
         cfg = load_config()
         if not cfg["aiEnabled"]:
-            return DISABLED_REPLY
+            return DISABLED_REPLY, None
         endpoint = endpoint_ok(cfg["aiEndpoint"]) if cfg["aiEndpoint"] else None
         if cfg["aiEndpoint"] and not endpoint:
-            return {"ok": False, "error": "endpoint", "answer": "Shell AI only talks to a local endpoint (http://127.0.0.1:PORT)."}
+            return {"ok": False, "error": "endpoint",
+                    "answer": "Shell AI only talks to a local endpoint (http://127.0.0.1:PORT)."}, None
         if endpoint:
             self.stop_llama()
-            host, port, key = endpoint[0], endpoint[1], ""
-        else:
-            # aiModel "" = Auto (System Settings): the smallest model found under ~/models
-            model = os.path.expanduser(cfg["aiModel"]) or next((m["path"] for m in find_models()), "")
-            if not model or not model.endswith(".gguf") or not os.path.isfile(model):
-                return {"ok": False, "error": "no-model",
-                        "answer": "No small model is set. Choose a GGUF (1.5–4B) in System Settings → Spotlight."}
-            err = self.ensure_llama(model)
-            if err:
-                return {"ok": False, "error": "server", "answer": "Shell AI could not start: " + err}
-            host, port, key = "127.0.0.1", self.port, self.key
+            return None, (endpoint[0], endpoint[1], "")
+        # aiModel "" = Auto (System Settings): MTP-paired model (e.g. Gemma 4 E2B + MTP) if present, else smallest
+        model = os.path.expanduser(cfg["aiModel"]) or select_auto_model()
+        if not model or not model.endswith(".gguf") or not os.path.isfile(model):
+            return {"ok": False, "error": "no-model",
+                    "answer": "No small model is set. Choose a GGUF (1.5–4B) in System Settings → Spotlight."}, None
+        err = self.ensure_llama(model)
+        if err:
+            return {"ok": False, "error": "server", "answer": "Shell AI could not start: " + err}, None
+        return None, ("127.0.0.1", self.port, self.key)
+
+    def prewarm(self) -> dict:
+        err_reply, backend = self._prepare_backend()
+        if err_reply or not backend:
+            return err_reply or {"ok": False, "error": "server"}
+        host, port, key = backend
+        if not self.warmed:
+            # 1-token prefix-cache warmup so SYSTEM_PROMPT + 9 tools stay hot in KV slot 0
+            warm_body = {
+                "model": "macshell-shell-ai", "temperature": 0.0, "max_tokens": 1,
+                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": "."}],
+                "tools": openai_tools(), "tool_choice": "auto",
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+            try:
+                status, _ = http_json(host, port, "POST", "/v1/chat/completions", warm_body, key, 15.0)
+                if status == 200:
+                    self.warmed = True
+            except (OSError, http.client.HTTPException):
+                pass
+        return {"ok": True, "warmed": self.warmed, "model": self.model, "draft": self.draft}
+
+    def answer(self, question: str, on_delta=None) -> dict:
+        err_reply, backend = self._prepare_backend()
+        if err_reply or not backend:
+            return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
+        host, port, key = backend
         body = {"model": "macshell-shell-ai", "temperature": 0.2, "max_tokens": 400,
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": question}],
                 "tools": openai_tools(), "tool_choice": "auto",
                 "chat_template_kwargs": {"enable_thinking": False}}
         try:
-            status, data = http_json(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
+            if on_delta is not None:
+                status, data = http_chat_stream(host, port, body, key, ASK_TIMEOUT, on_delta)
+            else:
+                status, data = http_json(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
         except (OSError, http.client.HTTPException) as e:
             return {"ok": False, "error": "request", "answer": f"The model did not answer ({e.__class__.__name__})."}
         if status != 200:
             return {"ok": False, "error": "request", "answer": f"The model returned HTTP {status}."}
+        self.warmed = True
         return self.finish(parse_reply(data))
 
     def finish(self, reply: dict) -> dict:
@@ -410,7 +733,7 @@ class Daemon:
                     conn, _ = srv.accept()
                 except socket.timeout:
                     if self.proc and self.proc.poll() is not None:
-                        self.proc, self.model = None, ""
+                        self.proc, self.model, self.draft, self.warmed = None, "", "", False
                     continue
                 with conn:
                     if not self.handle(conn):
@@ -448,14 +771,28 @@ class Daemon:
         if op == "stop":
             reply, keep = {"ok": True}, False
         elif op == "status":
-            reply, keep = {"ok": True, "llama": bool(self.proc and self.proc.poll() is None), "model": self.model}, True
+            reply, keep = {"ok": True, "llama": bool(self.proc and self.proc.poll() is None),
+                           "model": self.model, "draft": self.draft, "warmed": self.warmed}, True
+        elif op == "prewarm":
+            reply, keep = self.prewarm(), True
         elif op == "ask" and isinstance(req.get("q"), str) and req["q"].strip():
-            reply, keep = self.answer(clean_text(req["q"], MAX_QUESTION)), True
+            q = clean_text(req["q"], MAX_QUESTION)
+            if req.get("stream"):
+                def emit_delta(delta: str) -> None:
+                    try:
+                        conn.settimeout(5)
+                        conn.sendall(json.dumps({"type": "delta", "delta": delta}, separators=(",", ":")).encode() + b"\n")
+                    except OSError:
+                        pass
+                res = self.answer(q, on_delta=emit_delta)
+                reply, keep = {"type": "done", **res}, True
+            else:
+                reply, keep = self.answer(q), True
         else:
             reply, keep = {"ok": False, "error": "bad request"}, True
         try:
             conn.settimeout(5)
-            conn.sendall(json.dumps(reply).encode() + b"\n")
+            conn.sendall(json.dumps(reply, separators=(",", ":")).encode() + b"\n")
         except OSError:
             pass
         return keep
@@ -497,14 +834,17 @@ def clean_answer(s: str) -> str:
 
 
 def content_search(query: str) -> list[dict]:
-    sys.dont_write_bytecode = True       # no __pycache__ next to the installed assets
-    spec = importlib.util.spec_from_file_location("spotlight_providers", HERE / "spotlight-providers.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    global _PROVIDERS_MOD
+    if _PROVIDERS_MOD is None:
+        sys.dont_write_bytecode = True       # no __pycache__ next to the installed assets
+        spec = importlib.util.spec_from_file_location("spotlight_providers", HERE / "spotlight-providers.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _PROVIDERS_MOD = mod
     try:
-        return mod.search(query, ["content"], budget=1.0)
+        return _PROVIDERS_MOD.search(query, ["content"], budget=1.0)
     finally:
-        mod.kill_children()
+        _PROVIDERS_MOD.kill_children()
 
 
 def recent_reminders() -> str:
@@ -518,11 +858,16 @@ def recent_reminders() -> str:
 
 # ── client ───────────────────────────────────────────────────────────────────
 
+def _spawn_daemon() -> None:
+    subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "serve"], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def request(req: dict, timeout: float) -> dict | None:
     with closing(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as s:
         s.settimeout(timeout)
         s.connect(str(sock_path()))
-        s.sendall(json.dumps(req).encode() + b"\n")
+        s.sendall(json.dumps(req, separators=(",", ":")).encode() + b"\n")
         buf = b""
         while b"\n" not in buf:
             chunk = s.recv(65536)
@@ -530,6 +875,62 @@ def request(req: dict, timeout: float) -> dict | None:
                 break
             buf += chunk
     return json.loads(buf.split(b"\n", 1)[0] or b"null")
+
+
+def request_stream(req: dict, timeout: float, on_event) -> dict | None:
+    """Send a streaming request to the daemon socket and invoke on_event(obj) for each NDJSON line."""
+    with closing(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as s:
+        s.settimeout(timeout)
+        s.connect(str(sock_path()))
+        s.sendall(json.dumps(req, separators=(",", ":")).encode() + b"\n")
+        buf = b""
+        last = None
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                if not line:
+                    continue
+                obj = json.loads(line)
+                last = obj
+                if on_event is not None:
+                    on_event(obj)
+                if isinstance(obj, dict) and obj.get("type") == "done":
+                    return obj
+        if buf.strip():
+            obj = json.loads(buf)
+            last = obj
+            if on_event is not None:
+                on_event(obj)
+    return last
+
+
+def _with_daemon(call_fn):
+    try:
+        return call_fn()
+    except (ConnectionRefusedError, FileNotFoundError):
+        pass
+    _spawn_daemon()
+    end = time.monotonic() + 3.0
+    while time.monotonic() < end:
+        try:
+            return call_fn()
+        except (ConnectionRefusedError, FileNotFoundError):
+            time.sleep(0.02)
+    raise ConnectionRefusedError("daemon did not start")
+
+
+def prewarm() -> dict:
+    if not load_config()["aiEnabled"]:
+        return DISABLED_REPLY
+    timeout = START_TIMEOUT + 20.0
+    try:
+        return _with_daemon(lambda: request({"op": "prewarm"}, timeout)) or {"ok": False, "error": "request"}
+    except (OSError, ValueError):
+        return {"ok": False, "error": "request"}
 
 
 def ask(question: str) -> dict:
@@ -540,28 +941,88 @@ def ask(question: str) -> dict:
         return DISABLED_REPLY
     timeout = START_TIMEOUT + ASK_TIMEOUT + 10
     try:
-        return request({"op": "ask", "q": question}, timeout) or {"ok": False, "answer": "No reply."}
-    except (ConnectionRefusedError, FileNotFoundError):
-        pass
+        return _with_daemon(lambda: request({"op": "ask", "q": question}, timeout)) or {"ok": False, "answer": "No reply."}
     except (OSError, ValueError):
         return {"ok": False, "error": "request", "answer": "Shell AI did not answer in time."}
-    subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "serve"], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    end = time.monotonic() + 3
-    while time.monotonic() < end:
+
+
+def _write_ndjson(obj: dict) -> None:
+    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def client_loop() -> int:
+    """Persistent stdin/stdout NDJSON client for SpotlightContent.qml (0 idle CPU, streaming, no per-ask spawn)."""
+    _write_ndjson({"type": "ready"})
+    timeout = START_TIMEOUT + ASK_TIMEOUT + 10
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
         try:
-            return request({"op": "ask", "q": question}, timeout) or {"ok": False, "answer": "No reply."}
-        except (ConnectionRefusedError, FileNotFoundError):
-            time.sleep(0.05)
-        except (OSError, ValueError):
-            break
-    return {"ok": False, "error": "request", "answer": "Shell AI did not answer in time."}
+            req = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(req, dict):
+            continue
+        op = req.get("op")
+        req_id = req.get("id", 0)
+        if op == "prewarm":
+            res = prewarm()
+            _write_ndjson({"type": "prewarm", "id": req_id, **res})
+        elif op == "stop":
+            try:
+                request({"op": "stop"}, 15)
+            except (OSError, ValueError):
+                pass
+            _write_ndjson({"type": "stop", "id": req_id, "ok": True})
+        elif op == "ask":
+            q = clean_text(str(req.get("q") or ""), MAX_QUESTION)
+            if not q:
+                _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "empty", "answer": ""})
+                continue
+            if not load_config()["aiEnabled"]:
+                _write_ndjson({"type": "done", "id": req_id, **DISABLED_REPLY})
+                continue
+            stream = bool(req.get("stream", True))
+            done_sent = False
+            try:
+                if stream:
+                    def forward(ev: dict) -> None:
+                        nonlocal done_sent
+                        if isinstance(ev, dict):
+                            if ev.get("type") == "done":
+                                done_sent = True
+                            _write_ndjson({"id": req_id, **ev})
+                    res = _with_daemon(lambda: request_stream({"op": "ask", "q": q, "stream": True}, timeout, forward))
+                    if not done_sent:
+                        if isinstance(res, dict):
+                            _write_ndjson({"type": "done", "id": req_id, **res})
+                        else:
+                            _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "request",
+                                           "answer": "Shell AI did not answer in time."})
+                else:
+                    res = _with_daemon(lambda: request({"op": "ask", "q": q}, timeout))
+                    if isinstance(res, dict):
+                        _write_ndjson({"type": "done", "id": req_id, **res})
+                    else:
+                        _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "request",
+                                       "answer": "No reply."})
+            except (OSError, ValueError):
+                if not done_sent:
+                    _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "request",
+                                   "answer": "Shell AI did not answer in time."})
+    return 0
 
 
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "ask" and len(argv) >= 3:
         out = ask(argv[2])
+    elif cmd == "prewarm":
+        out = prewarm()
+    elif cmd == "client":
+        return client_loop()
     elif cmd == "serve":
         return Daemon().serve()
     elif cmd in ("stop", "status"):

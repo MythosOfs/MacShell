@@ -7554,7 +7554,12 @@ Scope {
                                         : (spMode === "clip" ? root.clipFiltered(spQuery)
                                         : (spMode === "emoji" ? root.emojiItems(spQuery, emCat)
                                         : (spQuery.trim() === "" ? [] : root.scopedItems(spQuery, spScope))))
-                onSpQueryChanged: if (spMode === "home") screenshotSearch.request = root.isScreenshotQuery(spQuery) ? spQuery : ""
+                onSpQueryChanged: {
+                    if (spMode === "home") {
+                        screenshotSearch.request = root.isScreenshotQuery(spQuery) ? spQuery : "";
+                        if (typeof spotContent !== "undefined" && spotContent) spotContent.maybePrewarm(spQuery);
+                    }
+                }
                 onSpModeChanged: if (spMode !== "home") screenshotSearch.request = ""
 
                 function spSetMode(m) {
