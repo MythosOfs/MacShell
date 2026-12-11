@@ -349,6 +349,8 @@ var strings = {
     "Shared with the menu bar clock": "Compartido con el reloj de la barra",
     "Top Bar Widgets": "Widgets de la barra superior",
     "Battery percentage": "Porcentaje de batería",
+    "Show battery in menu bar": "Mostrar batería en la barra de menús",
+    "Battery level and the energy mode badge": "Nivel de batería y el indicador del modo de energía",
     "System tray": "Bandeja del sistema",
     "Workspace switcher": "Conmutador de escritorios",
     "Spotlight search": "Búsqueda Spotlight",

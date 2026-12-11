@@ -34,7 +34,8 @@ assert.equal(moved.length, MB.DEFAULT_RIGHT_ORDER.length);
 assert.deepEqual(MB.hideableBarItem("wifi"), { kind: "barWidget", id: "wifi" });
 assert.deepEqual(MB.hideableBarItem("tray"), { kind: "prop", prop: "showTray" });
 assert.deepEqual(MB.hideableBarItem("liveActivity"), { kind: "prop", prop: "liveActivities" });
-assert.equal(MB.hideableBarItem("battery"), null);
+assert.deepEqual(MB.hideableBarItem("battery"), { kind: "prop", prop: "showBattery" });
+assert.equal(MB.hideableBarItem("bogus"), null);
 
 // ── Auto-hide logic ──
 assert.equal(MB.shouldAutoHideBar("never", true), false);

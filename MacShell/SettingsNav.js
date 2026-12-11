@@ -220,6 +220,7 @@ var INDEX = [
     {"p":"menubar","t":"Flash the time separators"},
     {"p":"menubar","t":"Announce the time","s":"Speaks the time on the hour, half hour or quarter hour with spd-say (speech-dispatcher), if installed"},
     {"p":"menubar","t":"Week starts on Monday"},
+    {"p":"menubar","t":"Show battery in menu bar","s":"Battery level and the energy mode badge"},
     {"p":"menubar","t":"Battery percentage"},
     {"p":"menubar","t":"Show Energy Mode","s":"A badge for the power-profiles-daemon mode. When Active: only in Low Power or High Performance"},
     {"p":"menubar","t":"Real-time glass","s":"Keep window captures live so popovers, Spotlight and the Dock open on current pixels. Turn off to save GPU."},

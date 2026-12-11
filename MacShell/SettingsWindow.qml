@@ -1694,6 +1694,16 @@ Window {
                 t: pal
                 SRow {
                     t: pal
+                    title: I18n.tr("Show battery in menu bar")
+                    subtitle: I18n.tr("Battery level and the energy mode badge")
+                    SSwitch {
+                        t: pal
+                        checked: root.bar ? root.bar.showBattery : true
+                        onToggled: v => { if (root.bar) root.bar.showBattery = v; }
+                    }
+                }
+                SRow {
+                    t: pal
                     title: I18n.tr("Battery percentage")
                     SSwitch {
                         t: pal

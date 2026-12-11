@@ -122,6 +122,11 @@ function energyBadge(show, profile) {
     return profile === "power-saver" ? "leaf" : "gauge";
 }
 
+// the battery status item: off in Settings › Menu Bar hides it; otherwise it needs a battery or the energy mode badge
+function batteryItemShown(show, hasBattery, badge) {
+    return !!show && (!!hasBattery || String(badge || "") !== "");
+}
+
 function reorderRightItems(order, dragId, targetId) {
     var list = normalizeRightOrder(order);
     var from = list.indexOf(dragId);
@@ -142,6 +147,7 @@ function hideableBarItem(id) {
         volume: { kind: "barWidget", id: "volume" },
         keyboard: { kind: "barWidget", id: "keyboard" },
         cpuRam: { kind: "barWidget", id: "cpuRam" },
+        battery: { kind: "prop", prop: "showBattery" },
         notifications: { kind: "barWidget", id: "notifications" },
         wifi: { kind: "barWidget", id: "wifi" },
         search: { kind: "prop", prop: "showSearch" },

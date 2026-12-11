@@ -374,6 +374,7 @@ Scope {
     property bool showDate: true
     property bool showSeconds: false
     property bool showBatteryPercent: true
+    property bool showBattery: true          // Settings › Menu Bar: the battery status item (level and energy mode badge)
     property bool showCpu: true
     property bool showRam: true
     property bool showGpu: true
@@ -511,7 +512,7 @@ Scope {
 
     readonly property var settingKeys: ["barEnabled", "darkMode", "appearanceMode", "accent", "fontFamily", "barHeight", "uiScaleAuto", "uiScaleManual", "glassOpacity",
         "barStyle", "barGlass", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "liveWallGlass", "glassDebug", "wallpaperPath", "use24h", "language", "showDate",
-        "showSeconds", "showBatteryPercent", "showCpu", "showRam", "showGpu", "showDisk", "showTemp", "showNet", "showTray", "trayCollapse", "showSearch", "showAudioHub",
+        "showSeconds", "showBattery", "showBatteryPercent", "showCpu", "showRam", "showGpu", "showDisk", "showTemp", "showNet", "showTray", "trayCollapse", "showSearch", "showAudioHub",
         "spotlightEnabled", "reduceMotion", "reduceTransparency", "showBorders", "increaseContrast", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
         "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "ccUsage", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "iphoneControl", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "lockClockScope", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
@@ -6070,7 +6071,7 @@ Scope {
     function resetSettings() {
         barEnabled = true;
         darkMode = true; appearanceMode = "dark"; accent = "#0a84ff"; fontFamily = "Open Runde"; glassOpacity = 0.42; glassBlur = 5; barBgOpacity = 0.10; glassRealtime = false; liveWallGlass = false;
-        barStyle = "liquid"; use24h = true; showDate = true; showSeconds = false; showBatteryPercent = true;
+        barStyle = "liquid"; use24h = true; showDate = true; showSeconds = false; showBattery = true; showBatteryPercent = true;
         showTray = true; trayCollapse = false; showSearch = true; showAudioHub = true;
         spotlightEnabled = true; ccEnabled = true; notificationsEnabled = true; clockAppEnabled = true; ccStyle = "tiles";
         barLogoMode = "arch"; barCustomLogoPath = "";
@@ -9207,9 +9208,12 @@ Scope {
                             x: (rightRow.slotX.battery || 0) + (rightRow.dragId === "battery" ? rightRow.dragDx : 0)
                             parent: rightRow.over.battery ? overflowShelf : rightRow
                             y: rightRow.dragId === "battery" ? rightRow.dragDy : 0
+                            opacity: rightRow.dragId === "battery" && rightRow.dragHideArmed ? 0.45 : 1
                             // Battery Options → "Show Energy Mode": the badge also shows on machines without a battery
-                            visible: root.hasBattery || root.energyBadge !== ""
-                            width: (root.hasBattery || root.energyBadge !== "") ? batRow.width + 14 : 0; height: 28
+                            readonly property bool on: MenuBar.batteryItemShown(root.showBattery, root.hasBattery, root.energyBadge)
+                            onOnChanged: if (!on && ui.pop === "bat") ui.pop = ""
+                            visible: on
+                            width: on ? batRow.width + 14 : 0; height: 28
                             Rectangle {
                                 anchors.centerIn: parent
                                 width: parent.width - 2; height: parent.height - 6; radius: 7

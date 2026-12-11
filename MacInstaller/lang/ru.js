@@ -350,6 +350,8 @@ var strings = {
     "Shared with the menu bar clock": "Общая настройка с часами в строке меню",
     "Top Bar Widgets": "Элементы верхней панели",
     "Battery percentage": "Заряд в процентах",
+    "Show battery in menu bar": "Показывать аккумулятор в строке меню",
+    "Battery level and the energy mode badge": "Уровень заряда и значок режима энергопотребления",
     "System tray": "Системный трей",
     "Workspace switcher": "Переключатель рабочих столов",
     "Spotlight search": "Поиск Spotlight",
