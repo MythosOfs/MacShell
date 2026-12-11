@@ -1,0 +1,90 @@
+// System Settings navigation (SettingsNav.js): sidebar groups, live search over panes and single settings, history, and the
+// generated settings index staying in sync with SettingsWindow.qml.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { regenerate } from "../scripts/gen-settings-index.mjs";
+
+const read = p => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
+const navSrc = read("MacShell/SettingsNav.js");
+const qml = read("MacShell/SettingsWindow.qml");
+const Nav = new Function(`${navSrc.replace(/^\s*\.pragma\s+library\s*/m, "")}\nreturn { GROUPS, INDEX, sidebarOrder, sidebarModel, go, back, forward };`)();
+
+// the panes as the shell defines them (MacDock.qml settingsPanes)
+const dock = read("MacShell/MacDock.qml");
+const lit = /readonly property var settingsPanes: (\[[\s\S]*?\n    \])/.exec(dock);
+assert.ok(lit, "settingsPanes not found in MacDock.qml");
+const panes = new Function(`return ${lit[1]};`)();
+const ids = panes.map(p => p.id);
+const idx = id => ids.indexOf(id);
+
+// 1. index is generated from the current SettingsWindow.qml
+assert.equal(regenerate(navSrc, qml), navSrc, "SettingsNav.js index is stale: run node scripts/gen-settings-index.mjs");
+
+// 2. every pane reachable: once in the sidebar, has a page component, and has searchable rows
+const order = Nav.sidebarOrder(panes);
+assert.deepEqual(order.map(e => e.i).sort((a, b) => a - b), panes.map((_, i) => i), "each pane exactly once in the sidebar");
+const map = /sourceComponent: \(\{([\s\S]*?)\}\)\[prefsWindow\.panes/.exec(qml)[1];
+for (const id of ids) {
+    const m = new RegExp(`\\b${id}: (pane\\w+)`).exec(map);
+    assert.ok(m, `pane ${id} has no page in the content Loader`);
+    assert.ok(qml.includes(`id: ${m[1]}\n`), `page component ${m[1]} missing`);
+}
+// pages whose rows are all dynamic (network list, Control Center modules) are found by their name and keywords only
+const noRows = ids.filter(id => !Nav.INDEX.some(e => e.p === id));
+assert.deepEqual(noRows, ["network", "controlcenter"], "every other pane has searchable settings");
+for (const g of Nav.GROUPS) for (const id of g) assert.ok(ids.includes(id), `GROUPS names unknown pane ${id}`);
+// a pane the groups don't know still shows, in a trailing group
+const extra = panes.concat([{ id: "zzz", name: "New Pane", keys: "" }]);
+assert.equal(Nav.sidebarOrder(extra).at(-1).i, panes.length);
+
+// 3. sidebar: groups in macOS order, a hairline flag where a group starts
+const all = Nav.sidebarModel(panes, Nav.INDEX, "", s => s);
+assert.equal(all.length, panes.length);
+assert.deepEqual(all.slice(0, 3).map(e => ids[e.i]), ["wifi", "bluetooth", "network"]);
+assert.equal(all[0].sep, false);
+assert.equal(all.filter(e => e.sep).length, Nav.GROUPS.length - 1, "one separator per group boundary");
+assert.ok(all.every(e => e.k === "pane"));
+
+// 4. live search: pages and single settings, with the row's pane right before it
+const rowsFor = q => Nav.sidebarModel(panes, Nav.INDEX, q, s => s).filter(e => e.k === "row");
+const panesFor = q => Nav.sidebarModel(panes, Nav.INDEX, q, s => s).filter(e => e.k === "pane").map(e => ids[e.i]);
+assert.deepEqual(rowsFor("night shift").map(e => [ids[e.i], e.t])[0], ["displays", "Night Shift"]);
+assert.ok(panesFor("night").includes("displays"), "a row hit brings its pane");
+assert.deepEqual(rowsFor("Menu Bar size")[0], { k: "row", i: idx("menubar"), t: "Menu Bar size" }, "exact title ranks first");
+assert.ok(panesFor("bluetooth").includes("bluetooth"), "page title hit");
+assert.ok(panesFor("ssid").includes("wifi"), "page keyword hit");
+assert.ok(rowsFor("blue light").some(e => e.t === "Night Shift"), "subtitle words find a row");
+assert.ok(rowsFor("NIGHT").length > 0, "case-insensitive");
+assert.deepEqual(Nav.sidebarModel(panes, Nav.INDEX, "qqxxzz", s => s), [], "no hits");
+assert.equal(Nav.sidebarModel(panes, Nav.INDEX, "   ", s => s).length, panes.length, "blank query = all panes");
+{
+    const m = Nav.sidebarModel(panes, Nav.INDEX, "dock", s => s, 4);
+    for (let n = 0; n < m.length; n++) if (m[n].k === "row") {
+        let k = n; while (m[k].k === "row") k--;
+        assert.equal(m[k].i, m[n].i, "row listed under its own pane");
+    }
+    const perPane = {};
+    for (const e of m) if (e.k === "row") perPane[e.i] = (perPane[e.i] || 0) + 1;
+    assert.ok(Object.values(perPane).every(c => c <= 4), "at most 4 rows per pane");
+}
+// translated UI: the translated title is searchable too
+const de = { "Night Shift": "Nachtmodus" };
+assert.ok(Nav.sidebarModel(panes, Nav.INDEX, "nachtmodus", s => de[s] || s).some(e => e.k === "row" && e.t === "Night Shift"));
+
+// 5. history: go clears forward, back / forward walk it, no-ops at the ends
+let s = { cur: 0, back: [], fwd: [] };
+s = Nav.go(s, 3); s = Nav.go(s, 5);
+assert.deepEqual(s, { cur: 5, back: [0, 3], fwd: [] });
+assert.equal(Nav.go(s, 5), s, "same pane: no history entry");
+s = Nav.back(s); assert.deepEqual(s, { cur: 3, back: [0], fwd: [5] });
+s = Nav.back(s); s = Nav.back(s); assert.deepEqual(s, { cur: 0, back: [], fwd: [5, 3] });
+s = Nav.forward(s); assert.deepEqual(s, { cur: 3, back: [0], fwd: [5] });
+s = Nav.go(s, 7); assert.deepEqual(s, { cur: 7, back: [0, 3], fwd: [] });
+assert.equal(Nav.forward(s), s);
+
+// 6. the window wires it up: search field, jump, shortcuts, < > buttons
+for (const needle of ["Nav.sidebarModel(panes, Nav.INDEX, query, I18n.tr", "prefsWindow.openHit(navItem.modelData)",
+    "Keys.onReturnPressed: prefsWindow.openFirstHit()", '"Ctrl+F"', '"Alt+Left"', '"Alt+Right"', "prefsWindow.back()", "prefsWindow.forward()"])
+    assert.ok(qml.includes(needle), `SettingsWindow.qml lost: ${needle}`);
+
+console.log(`ok: settings nav (${panes.length} panes, ${Nav.INDEX.length} searchable settings)`);
