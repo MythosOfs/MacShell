@@ -30,7 +30,7 @@ assert.match(widgets, /tinted: "Tinted"/, "placed-widget list names the style");
 assert.match(widgets, /tintAccent: hub && hub\.bar \? hub\.bar\.accent/, "the tint follows the accent colour");
 
 const visual = read("MacShell/WidgetVisual.qml");
-assert.match(visual, /Qt\.alpha\(host\.tintAccent, host\.reduceTransparency \? 0\.9 : 0\.55\)/, "accent wash ~0.55, near solid with Reduce Transparency");
+assert.match(visual, /Qt\.rgba\(host\.tintAccent\.r, host\.tintAccent\.g, host\.tintAccent\.b, host\.reduceTransparency \? 0\.9 : 0\.55\)/, "accent wash ~0.55, near solid with Reduce Transparency");
 assert.match(visual, /baseStyle: tinted \? host\.effectiveStyle\(wtype, "liquid", host\.reduceTransparency\)/, "tinted glass follows Reduce Transparency");
 assert.equal((visual.match(/tintColor: v\.tintColor/g) || []).length, 6, "every glass widget gets the wash");
 assert.equal((visual.match(/darkGlass: v\.darkText/g) || []).length, 6, "white text on tinted glass");

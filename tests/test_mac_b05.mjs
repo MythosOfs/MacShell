@@ -76,7 +76,7 @@ function widgets(screens) {
     }
     for (const fn of ["dims", "spans", "screenSize", "gridInfo", "recount", "overlaps", "validSlot", "firstFreeSlot",
                       "nearestFreeSlot", "gridSlots", "normalizePositions", "addWidget", "setScreen", "moveWidget",
-                      "fitsAt", "sizeForDrag", "setSizeInPlace", "isInteractive", "interactiveRects"])
+                      "fitsAt", "sizeForDrag", "setSizeInPlace", "isInteractive", "interactiveRects", "isGlassStyle"])
         bind(ctx, widgetsQml, fn);
     return ctx;
 }

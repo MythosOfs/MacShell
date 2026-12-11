@@ -19,9 +19,12 @@ const typeNamesMatch = widgetsQml.match(/readonly property var typeNames:\s*\(\{
 assert.ok(typeNamesMatch, "MacWidgets.typeNames must exist");
 const typeNames = new Set([...typeNamesMatch[1].matchAll(/(\w+)\s*:/g)].map((m) => m[1]));
 
-const addBlockStart = settingsQml.indexOf('I18n.tr("Add a Widget")');
-assert.ok(addBlockStart > 0, "Add a Widget section must exist in SettingsWindow.qml");
-const addBlock = settingsQml.slice(addBlockStart, settingsQml.indexOf("delegate: Item", addBlockStart));
+// the Add a Widget list reads its rows from the widgets pane's widgetTypes table
+assert.ok(settingsQml.indexOf('I18n.tr("Add a Widget")') > 0, "Add a Widget section must exist in SettingsWindow.qml");
+assert.match(settingsQml, /I18n\.tr\("Add a Widget"\)[\s\S]*?model: wgPane\.widgetTypes/, "Add a Widget lists wgPane.widgetTypes");
+const addBlockStart = settingsQml.indexOf("readonly property var widgetTypes: [");
+assert.ok(addBlockStart > 0, "wgPane.widgetTypes must exist in SettingsWindow.qml");
+const addBlock = settingsQml.slice(addBlockStart, settingsQml.indexOf("function stylesOf(", addBlockStart));
 const dockTypes = new Set([...addBlock.matchAll(/type:\s*"(\w+)"/g)].map((m) => m[1]));
 
 for (const t of extraTypes) {
