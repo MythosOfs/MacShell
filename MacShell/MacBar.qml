@@ -2842,17 +2842,40 @@ Scope {
         return out;
     }
     // Group playback streams by application: one control per app, even if it owns multiple output streams.
+    // Exclude internal PipeWire graph plumbing (filter-chain, loopback, combine-stream, echo-cancel, monitor,
+    // capture, and virtual/passive nodes without app identity) so only real playback apps appear in the mixer.
     property int audioTick: 0
-    function audioApps() {
-        var tick = audioTick, ns = Pipewire.nodes.values, groups = {}, out = [];
+    function isAppAudioStream(n) {
+        if (!n || !n.audio || !n.isStream) return false;
+        var p = n.properties || {};
+        var mc = String(p["media.class"] || "");
+        if (mc) {
+            if (mc !== "Stream/Output/Audio") return false;
+        } else {
+            var playback = n.type !== undefined
+                ? ((n.type & PwNodeType.AudioOutStream) === PwNodeType.AudioOutStream)
+                : !n.isSink;
+            if (!playback) return false;
+        }
+        if (p["node.link-group"]) return false;
+        var grp = String(p["node.group"] || "").toLowerCase();
+        if (/^(filter-chain|loopback|combine-stream|echo-cancel|raop|rtp)-/.test(grp)) return false;
+        var isTrue = function (v) { return v === true || v === 1 || String(v || "").toLowerCase() === "true" || String(v || "") === "1"; };
+        if (isTrue(p["stream.monitor"])) return false;
+        var hasApp = !!(p["application.name"] || p["application.process.binary"] || p["application.process.id"] || p["application.id"]);
+        if (!hasApp && (isTrue(p["node.virtual"]) || isTrue(p["node.passive"]))) return false;
+        if (String(p["media.role"] || "").toLowerCase() === "test") return false;
+        var name = String(p["application.name"] || p["node.description"] || n.description || p["application.process.binary"] || p["node.name"] || n.name || "App");
+        if (name.toLowerCase() === "peak detect") return false;
+        return true;
+    }
+    function audioAppsFromNodes(ns) {
+        var groups = {}, out = [];
         for (var i = 0; i < ns.length; i++) {
             var n = ns[i];
-            if (!n || !n.audio || !n.isStream) continue;
-            var playback = n.type !== undefined ? ((n.type & PwNodeType.AudioOutStream) !== 0) : !n.isSink;
-            if (!playback) continue;
+            if (!isAppAudioStream(n)) continue;
             var p = n.properties || {};
             var name = String(p["application.name"] || p["node.description"] || n.description || p["application.process.binary"] || p["node.name"] || n.name || "App");
-            if (name.toLowerCase() === "peak detect") continue;
             var key = String(p["application.id"] || p["application.process.binary"] || name).toLowerCase();
             if (!groups[key]) groups[key] = { key: key, name: name, nodes: [], volume: 0, muted: true };
             var g = groups[key];
@@ -2867,6 +2890,10 @@ Scope {
         }
         out.sort(function (a, b) { return a.name.localeCompare(b.name); });
         return out;
+    }
+    function audioApps() {
+        var tick = audioTick;
+        return audioAppsFromNodes(Pipewire.nodes.values);
     }
     readonly property var appAudioStreams: audioApps()
     // The list of apps the sliders are built from only changes when an app appears or goes away. appAudioStreams is rebuilt on
