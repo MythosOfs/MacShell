@@ -39,8 +39,36 @@ layout(std140, binding = 0) uniform buf {
 
 layout(binding = 1) uniform sampler2D src;
 
-const int   TAPS   = 24;
-const float GOLDEN = 2.39996323;
+const int   TAPS  = 24;
+const float GAP_K = 0.36180063; // sqrt(PI / TAPS)
+// Precomputed Vogel-disk tap offsets (cos(fi*GOLDEN)*r, sin(fi*GOLDEN)*r) and normalized Gaussian weights (exp(-2.2*r^2) / wsum),
+// where fi = i + 0.5, r = sqrt(fi / 24), GOLDEN = 2.39996323. Avoids 96 transcendentals per fragment with identical optics.
+const vec3 TAP_LUT[TAPS] = vec3[TAPS](
+    vec3(+0.05230431, +0.13452729, 0.09850548),
+    vec3(-0.22419571, -0.11061775, 0.08987731),
+    vec3(+0.30988534, -0.09020945, 0.08200489),
+    vec3(-0.19826463, +0.32638087, 0.07482202),
+    vec3(-0.08421760, -0.42474392, 0.06826830),
+    vec3(+0.38584489, +0.28335559, 0.06228863),
+    vec3(-0.51737302, +0.05620043, 0.05683272),
+    vec3(+0.36901247, -0.41991641, 0.05185470),
+    vec3(+0.01229714, +0.59499197, 0.04731271),
+    vec3(-0.43448200, -0.45503706, 0.04316855),
+    vec3(+0.65995942, +0.04419916, 0.03938738),
+    vec3(-0.54052513, +0.43243410, 0.03593741),
+    vec3(+0.11099365, -0.71310150, 0.03278963),
+    vec3(+0.41553618, +0.62436342, 0.02991756),
+    vec3(-0.75464184, -0.18623200, 0.02729706),
+    vec3(+0.70538088, -0.38505992, 0.02490609),
+    vec3(-0.26827837, +0.78455511, 0.02272454),
+    vec3(-0.34205602, -0.78240932, 0.02073408),
+    vec3(+0.80272810, +0.35561345, 0.01891797),
+    vec3(-0.85431392, +0.28748517, 0.01726093),
+    vec3(+0.44678447, -0.80904283, 0.01574903),
+    vec3(+0.22228662, +0.92001195, 0.01436956),
+    vec3(-0.80342314, -0.54038066, 0.01311092),
+    vec3(+0.97848629, -0.14741524, 0.01196253)
+);
 
 // Natural blur, no "duplicated background" ghosts:
 //  * every tap reads a pre-blurred mip level sized to the gap between taps, so the taps overlap into one
@@ -64,32 +92,32 @@ float ign(vec2 p)
 vec3 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
 {
     float R   = max(rad, 0.5) * 1.5;                       // Gaussian reaches further than a flat disk
-    float gap = R * sqrt(3.14159265 / float(TAPS));        // spacing between neighbouring taps, px
+    float gap = R * GAP_K;                                 // spacing between neighbouring taps, px
     float lod = clamp(log2(max(gap, 1.0)) + 0.35, 0.0, 6.0);
     float rot = ign(gl_FragCoord.xy) * 6.2831853;
+    float cr  = cos(rot);
+    float sr  = sin(rot);
+    mat2  rotR = mat2(cr, sr, -sr, cr) * R;
     vec3  acc = vec3(0.0);
-    float wsum = 0.0;
-    // no refraction here (the flat inside of the slab: slope 0 -> disp exactly 0): all three channels sample the same spot,
-    // so one fetch per tap gives the same pixels as three
-    bool  mono = disp == vec2(0.0);
+    vec2  baseG = pItem + disp;
+    vec2  baseR = pItem + disp * (1.0 + disperse);
+    vec2  baseB = pItem + disp * (1.0 - disperse);
+    // no refraction or no dispersion: all three channels sample the same spot, so one fetch per tap gives the same pixels as three
+    bool  mono = (disp == vec2(0.0)) || (abs(disperse) < 1e-4);
     for (int i = 0; i < TAPS; ++i) {
-        float fi = float(i) + 0.5;
-        float r  = sqrt(fi / float(TAPS));
-        float a  = fi * GOLDEN + rot;
-        float w  = exp(-2.2 * r * r);
-        vec2  o  = vec2(cos(a), sin(a)) * r * R;
-        vec3  c;
+        vec3 tap = TAP_LUT[i];
+        vec2 o   = rotR * tap.xy;
+        vec3 c;
         if (mono) {
-            c = backdropLod(pItem + o + disp, lod);
+            c = backdropLod(baseG + o, lod);
         } else {
-            c.r = backdropLod(pItem + o + disp * (1.0 + disperse), lod).r;
-            c.g = backdropLod(pItem + o + disp,                    lod).g;
-            c.b = backdropLod(pItem + o + disp * (1.0 - disperse), lod).b;
+            c.r = backdropLod(baseR + o, lod).r;
+            c.g = backdropLod(baseG + o, lod).g;
+            c.b = backdropLod(baseB + o, lod).b;
         }
-        acc  += c * w;
-        wsum += w;
+        acc += c * tap.z;
     }
-    return acc / wsum;
+    return acc;
 }
 
 float hash12(vec2 p)

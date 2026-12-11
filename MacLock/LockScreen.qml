@@ -163,21 +163,50 @@ Item {
         }
     }
 
-    // shared, pre-blurred copy of the scene that every glass slab (and the clock) refracts
-    onShownChanged: if (shown && !leaving && (wallVideo.active || canvasBgLoader.active)) sceneTex.scheduleUpdate()
+    // shared, pre-blurred copy of the scene that every glass slab (and the clock) refracts.
+    // Only allocated on the primary monitor once shown; stays frozen (live: false) while idle to avoid per-frame FBO churn.
+    readonly property bool glassChainActive: ls.isPrimary && ls.shown
+    property bool sceneBurst: false
+    function refreshGlassChain() {
+        if (!ls.glassChainActive || ls.leaving) return;
+        ls.sceneBurst = true;
+        sceneBurstT.restart();
+        sceneTex.scheduleUpdate();
+        glassTex.scheduleUpdate();
+    }
+    Timer {
+        id: sceneBurstT
+        interval: 750
+        repeat: false
+        onTriggered: ls.sceneBurst = false
+    }
+    onGlassChainActiveChanged: if (glassChainActive) refreshGlassChain(); else { sceneBurst = false; sceneBurstT.stop(); }
+    onWidthChanged: refreshGlassChain()
+    onHeightChanged: refreshGlassChain()
+    onArtTChanged: if (glassChainActive && !leaving) { sceneTex.scheduleUpdate(); glassTex.scheduleUpdate(); }
+    onBgProgChanged: if (glassChainActive && !leaving) { sceneTex.scheduleUpdate(); glassTex.scheduleUpdate(); }
+    Connections {
+        target: wall
+        function onStatusChanged() { if (wall.status === Image.Ready) ls.refreshGlassChain(); }
+    }
+    Connections {
+        target: ls.st
+        function onEngagedChanged() { ls.refreshGlassChain(); }
+        function onArtBgChanged() { ls.refreshGlassChain(); }
+    }
     ShaderEffectSource {
         id: sceneTex
-        sourceItem: scene
+        sourceItem: ls.glassChainActive ? scene : null
         // with a video wallpaper the scene changes every frame: the glass copy refreshes at 12 fps instead
         // (blur + every glass shader re-running 30-60x a second was the main GPU cost on the lock screen)
-        live: !wallVideo.active && !canvasBgLoader.active && ls.shown && !ls.leaving
+        live: ls.glassChainActive && !ls.leaving && !wallVideo.active && !canvasBgLoader.active && ls.sceneBurst
         visible: false
         textureSize: Qt.size(Math.max(1, Math.round(ls.width / 2)), Math.max(1, Math.round(ls.height / 2)))
     }
     Timer {
         interval: 83; repeat: true
-        running: (wallVideo.active || canvasBgLoader.active) && ls.shown && !ls.leaving
-        onTriggered: sceneTex.scheduleUpdate()
+        running: ls.glassChainActive && !ls.leaving && (wallVideo.active || canvasBgLoader.active)
+        onTriggered: { sceneTex.scheduleUpdate(); glassTex.scheduleUpdate(); }
     }
     MultiEffect {
         id: sceneBlurFx
@@ -191,8 +220,9 @@ Item {
     }
     ShaderEffectSource {
         id: glassTex
-        sourceItem: sceneBlurFx
-        live: ls.shown && !ls.leaving
+        sourceItem: ls.glassChainActive ? sceneBlurFx : null
+        live: ls.glassChainActive && !ls.leaving && !wallVideo.active && !canvasBgLoader.active && ls.sceneBurst
+        textureSize: sceneTex.textureSize
         mipmap: true
         visible: false
     }
@@ -563,82 +593,83 @@ Item {
                 stretch: false
                 scaleIn: 1.03; scaleOut: 0.97
                 text: ls.timeStr
-                color: "white"
+                color: Qt.rgba(1, 1, 1, ls.isPrimary ? 1.0 : 0.88)
                 font.family: ls.ckFamily; font.pixelSize: ls.clockPx; font.weight: Font.Bold
                 font.variableAxes: ({ "wght": ls.clockWght })
                 font.letterSpacing: (ls.ckWeight < 330 ? 0 : -1.5) * ls.u
                 renderType: Text.QtRendering
-                visible: false
+                // Primary uses the glass FBO pipeline below (hidden via hideSource); secondary monitors render MorphText directly with 0 FBOs.
+                visible: !ls.isPrimary || !timeGlassLoader.active || (timeGlassLoader.item !== null && timeGlassLoader.item.shaderError)
             }
-            ShaderEffectSource {
-                id: timeMaskRaw
-                sourceItem: timeTxt; hideSource: true; visible: false; smooth: true
-                sourceRect: Qt.rect(-timeItem.mp, -timeItem.mp, timeTxt.width + 2 * timeItem.mp, timeTxt.height + 2 * timeItem.mp)
-            }
-            // … and the glass digits go soft and come back into focus while that happens (blur + morph)
-            MultiEffect {
-                id: timeMaskFx
-                width: timeMaskRaw.sourceRect.width; height: timeMaskRaw.sourceRect.height
-                source: timeMaskRaw
-                blurEnabled: true; blurMax: 48; blur: timeTxt.morphBlur
-                autoPaddingEnabled: false
-                visible: false
-            }
-            ShaderEffectSource { id: timeMask; sourceItem: timeMaskFx; visible: false; smooth: true }
-            // a LIGHTLY blurred copy of the digits: only used to find the thin glass rim along the edges
-            MultiEffect {
-                id: timeHeightFx
-                width: timeMaskFx.width; height: timeMaskFx.height
-                source: timeMask
-                // the rim is a fixed share of the digit size (thin weights get a finer one)
-                blurEnabled: true; blurMax: 16
-                blur: Math.max(0.12, Math.min(0.6, ls.clockPx * (ls.ckWeight < 330 ? 0.02 : 0.04) / 16))
-                autoPaddingEnabled: false
-                visible: false
-            }
-            ShaderEffectSource { id: timeHeight; sourceItem: timeHeightFx; visible: false; smooth: true }
-            // soft shadow under the glass digits so they lift off light wallpapers too
-            MultiEffect {
-                x: timeTxt.x - timeItem.mp; y: timeTxt.y - timeItem.mp + 8 * ls.u
-                width: timeMaskFx.width; height: timeMaskFx.height
-                source: timeMask
-                blurEnabled: true; blurMax: 64; blur: 1.0
-                colorization: 1.0; colorizationColor: "black"; brightness: -1.0
-                opacity: ls.ckGlass ? 0.22 : 0.12
-                Behavior on opacity { NumberAnimation { duration: 500 } }
-            }
-            ShaderEffect {
-                id: timeGlass
-                x: timeTxt.x - timeItem.mp; y: timeTxt.y - timeItem.mp
-                width: timeMaskFx.width; height: timeMaskFx.height
-                fragmentShader: Qt.resolvedUrl("glasstext.frag.qsb")
-                // where the glass really is on screen (follows the clock's animations)
-                readonly property point fp: { ls.clockPx; clock.y; clock.x; timeItem.x; timeTxt.x; timeTxt.width; return timeGlass.mapToItem(ls, 0, 0); }
-                property variant src: glassTex
-                property variant mask: timeMask
-                property variant hmap: timeHeight
-                property vector2d itemSize: Qt.vector2d(width, height)
-                property vector2d srcSize: Qt.vector2d(ls.width, ls.height)
-                property vector2d srcOffset: Qt.vector2d(fp.x, fp.y)
-                // Apple's two clock materials (Settings → Lock Screen → Clock): Solid = vibrancy, Glass = Liquid Glass
-                property real mode: ls.ckGlass ? 1 : 0
-                property real intensity: ls.ckGlass ? ls.ckIntensity : 0.55 + 0.4 * ls.ckIntensity
-                property real refract: (6 + 4 * (1 - ls.ckIntensity)) * ls.u
-                property real bevel: 4.5
-                property color tint: ls.ckTint
-                property vector2d lightDir: Qt.vector2d(ls.lightX, ls.lightY)
-                Behavior on mode { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
-                Behavior on intensity { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
-                Behavior on tint { ColorAnimation { duration: 500 } }
-                onStatusChanged: if (status === ShaderEffect.Error) console.log("[maclock] clock shader:", log)
-            }
-            // fallback when the shader is missing
-            Text {
-                visible: timeGlass.status === ShaderEffect.Error
-                anchors.fill: timeTxt
-                text: timeTxt.text; font: timeTxt.font
-                horizontalAlignment: Text.AlignHCenter
-                color: Qt.rgba(1, 1, 1, 0.85)
+            Loader {
+                id: timeGlassLoader
+                anchors.fill: parent
+                active: ls.isPrimary && ls.bigT > 0
+                sourceComponent: Item {
+                    readonly property bool shaderError: timeGlass.status === ShaderEffect.Error
+                    ShaderEffectSource {
+                        id: timeMaskRaw
+                        sourceItem: timeTxt; hideSource: !shaderError; visible: false; smooth: true
+                        sourceRect: Qt.rect(-timeItem.mp, -timeItem.mp, timeTxt.width + 2 * timeItem.mp, timeTxt.height + 2 * timeItem.mp)
+                    }
+                    // … and the glass digits go soft and come back into focus while that happens (blur + morph)
+                    MultiEffect {
+                        id: timeMaskFx
+                        width: timeMaskRaw.sourceRect.width; height: timeMaskRaw.sourceRect.height
+                        source: timeMaskRaw
+                        blurEnabled: true; blurMax: 48; blur: timeTxt.morphBlur
+                        autoPaddingEnabled: false
+                        visible: false
+                    }
+                    ShaderEffectSource { id: timeMask; sourceItem: timeMaskFx; visible: false; smooth: true }
+                    // a LIGHTLY blurred copy of the digits: only used to find the thin glass rim along the edges
+                    MultiEffect {
+                        id: timeHeightFx
+                        width: timeMaskFx.width; height: timeMaskFx.height
+                        source: timeMask
+                        // the rim is a fixed share of the digit size (thin weights get a finer one)
+                        blurEnabled: true; blurMax: 16
+                        blur: Math.max(0.12, Math.min(0.6, ls.clockPx * (ls.ckWeight < 330 ? 0.02 : 0.04) / 16))
+                        autoPaddingEnabled: false
+                        visible: false
+                    }
+                    ShaderEffectSource { id: timeHeight; sourceItem: timeHeightFx; visible: false; smooth: true }
+                    // soft shadow under the glass digits so they lift off light wallpapers too
+                    MultiEffect {
+                        x: timeTxt.x - timeItem.mp; y: timeTxt.y - timeItem.mp + 8 * ls.u
+                        width: timeMaskFx.width; height: timeMaskFx.height
+                        source: timeMask
+                        blurEnabled: true; blurMax: 64; blur: 1.0
+                        colorization: 1.0; colorizationColor: "black"; brightness: -1.0
+                        opacity: ls.ckGlass ? 0.22 : 0.12
+                        Behavior on opacity { NumberAnimation { duration: 500 } }
+                    }
+                    ShaderEffect {
+                        id: timeGlass
+                        x: timeTxt.x - timeItem.mp; y: timeTxt.y - timeItem.mp
+                        width: timeMaskFx.width; height: timeMaskFx.height
+                        fragmentShader: Qt.resolvedUrl("glasstext.frag.qsb")
+                        // where the glass really is on screen (follows the clock's animations)
+                        readonly property point fp: { ls.clockPx; clock.y; clock.x; timeItem.x; timeTxt.x; timeTxt.width; return timeGlass.mapToItem(ls, 0, 0); }
+                        property variant src: glassTex
+                        property variant mask: timeMask
+                        property variant hmap: timeHeight
+                        property vector2d itemSize: Qt.vector2d(width, height)
+                        property vector2d srcSize: Qt.vector2d(ls.width, ls.height)
+                        property vector2d srcOffset: Qt.vector2d(fp.x, fp.y)
+                        // Apple's two clock materials (Settings → Lock Screen → Clock): Solid = vibrancy, Glass = Liquid Glass
+                        property real mode: ls.ckGlass ? 1 : 0
+                        property real intensity: ls.ckGlass ? ls.ckIntensity : 0.55 + 0.4 * ls.ckIntensity
+                        property real refract: (6 + 4 * (1 - ls.ckIntensity)) * ls.u
+                        property real bevel: 4.5
+                        property color tint: ls.ckTint
+                        property vector2d lightDir: Qt.vector2d(ls.lightX, ls.lightY)
+                        Behavior on mode { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
+                        Behavior on intensity { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
+                        Behavior on tint { ColorAnimation { duration: 500 } }
+                        onStatusChanged: if (status === ShaderEffect.Error) console.log("[maclock] clock shader:", log)
+                    }
+                }
             }
         }
     }
@@ -904,8 +935,26 @@ Item {
                 anchors.centerIn: parent; width: 24 * ls.u; height: 24 * ls.u
                 kind: "note"; color: Qt.rgba(1, 1, 1, 0.6)
             }
-            ShaderEffectSource { id: covOldSrc; sourceItem: ls.coverOld; visible: false; smooth: true; mipmap: true }
-            ShaderEffectSource { id: covNewSrc; sourceItem: ls.coverNew; visible: false; smooth: true; mipmap: true }
+            ShaderEffectSource {
+                id: covOldSrc
+                sourceItem: (ls.isPrimary && ls.coverProg < 1) ? ls.coverOld : null
+                live: ls.isPrimary && ls.coverProg < 1
+                visible: false; smooth: true; mipmap: true
+            }
+            ShaderEffectSource {
+                id: covNewSrc
+                sourceItem: (ls.isPrimary && ls.coverUrl !== "") ? ls.coverNew : null
+                live: ls.isPrimary && ls.coverUrl !== "" && ls.coverProg < 1
+                visible: false; smooth: true; mipmap: true
+            }
+            Connections {
+                target: ls.coverNew
+                function onStatusChanged() { if (ls.isPrimary && ls.coverNew.status === Image.Ready) covNewSrc.scheduleUpdate(); }
+            }
+            Connections {
+                target: ls
+                function onCoverIdxChanged() { if (ls.isPrimary) { covOldSrc.scheduleUpdate(); covNewSrc.scheduleUpdate(); } }
+            }
             ShaderEffect {
                 id: artImg
                 anchors.fill: parent

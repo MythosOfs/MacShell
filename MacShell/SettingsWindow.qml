@@ -1004,8 +1004,10 @@ Window {
                             x: sbg.m - prefsGlassGeo.x
                             y: sbg.m - prefsGlassGeo.y
                             width: prefsGlassGeo.mw; height: prefsGlassGeo.mh
+                            role: "settings"
                             video: root.bar ? root.bar.glassVideo : ""
                             live: root.glassLive && prefsWindow.visible
+                            priority: 40
                             paused: !!root.bar && root.bar.gaming
                         }
                     }

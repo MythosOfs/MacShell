@@ -17,7 +17,7 @@ ShaderEffectSource {
     Component.onCompleted: track()
     Component.onDestruction: { if (counted) counted.users--; }
     sourceItem: wall
-    hideSource: true                    // the wall is drawn only through its crops (a hidden VideoOutput would get no frames)
-    visible: wall !== null && wall.active
+    hideSource: wall !== null && !wall.keepVisible // hide standalone widget wall; keep shared backdrop walls visible
+    visible: wall !== null && wall.active && wall.ownsDecoder && !wall.unloaded
     live: visible
 }

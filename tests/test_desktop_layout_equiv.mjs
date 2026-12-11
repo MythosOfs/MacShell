@@ -5,6 +5,13 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const qml = readFileSync(new URL("../MacShell/Desktop.qml", import.meta.url), "utf8");
+const desktopWidgetsSrc = readFileSync(new URL("../MacShell/DesktopWidgets.js", import.meta.url), "utf8")
+    .replace(/^\s*\.pragma\s+library\s*$/m, "");
+const DesktopWidgets = (() => {
+    const c = vm.createContext({});
+    vm.runInContext(desktopWidgetsSrc, c);
+    return c;
+})();
 
 function extract(src, name) {
     const start = src.indexOf(`    function ${name}(`);
@@ -87,7 +94,7 @@ const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296);
 const ri = (a, b) => a + Math.floor(rnd() * (b - a + 1));
 
 function makeCtx(src, env) {
-    const ctx = vm.createContext({ Math, Number, String, Infinity, ...env, gridMemo: {} });
+    const ctx = vm.createContext({ Math, Number, String, Infinity, DesktopWidgets, ...env, gridMemo: {} });
     vm.runInContext(src, ctx);
     return ctx;
 }
@@ -95,7 +102,7 @@ function makeCtx(src, env) {
 function scenario(full) {
     const iconSize = [48, 64, 80][ri(0, 2)];
     const widgets = [];
-    for (let i = 0, n = full ? 4 : ri(0, 6); i < n; i++) widgets.push({ wx: ri(0, 2400), wy: ri(0, 1300), wsize: ["s", "m", "l"][ri(0, 2)] });
+    for (let i = 0, n = full ? 4 : ri(0, 6); i < n; i++) widgets.push({ wx: ri(0, 2400), wy: ri(0, 1300), wsize: ["s", "m", "l"][ri(0, 2)], wscreen: ["", "DP-1", "HDMI-A-1"][ri(0, 2)] });
     const items = [];
     for (let i = 0, n = full ? 200 : ri(1, 200); i < n; i++) items.push({ name: `file${i}.txt` });
     const places = {};

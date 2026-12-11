@@ -8208,24 +8208,18 @@ Scope {
                             smooth: true
                         }
                         // animated wallpaper: plays behind the glass (menus, bar, Spotlight, switcher) only while "Animated wallpaper in glass" is on
-                        // (root.glassVideo is "" otherwise, and then no decoder exists at all)
+                        // (root.glassVideo is "" otherwise, and then no decoder exists at all). Shared with mirrored widgets below via keepVisible.
                         LiveWall {
+                            id: barLiveWall
                             z: -2
                             anchors.fill: parent
+                            role: bd.regionOnly ? "bar-overlay" : "bar"
                             video: root.glassVideo
                             live: true
-                            paused: root.gaming || root.screenCovered[win.modelData.name] === true
-                        }
-
-                        // the mirrored widgets' animated wallpaper: one per screen, shown through their WallCrops (as in MacWidgets)
-                        LiveWall {
-                            id: proxyWall
-                            visible: users > 0
-                            width: win.modelData.width
-                            height: win.modelData.height
-                            video: root.hub && root.hub.widgets ? root.hub.widgets.liveWallVideo : ""
-                            live: video !== "" && users > 0
-                            paused: root.hub && root.hub.widgets ? root.hub.widgets.liveWallPaused : false
+                            keepVisible: true
+                            priority: 10
+                            preferred: Quickshell.screens.length > 0 && win.modelData.name === Quickshell.screens[0].name
+                            paused: !bd.hostShown || root.gaming || root.screenCovered[win.modelData.name] === true
                         }
 
                         // the desktop widgets (they sit on the desktop layer, below every window), drawn from the same
@@ -8250,7 +8244,7 @@ Scope {
                                 WidgetVisual {
                                     anchors.fill: parent
                                     host: root.hub.widgets
-                                    sharedWall: proxyWall
+                                    sharedWall: barLiveWall
                                     wtype: mw.wtype; wstyle: mw.wstyle; wsize: mw.wsize; wmode: mw.wmode; wsrc: mw.wsrc
                                     sx: mw.x; sy: mw.y
                                     sname: win.modelData.name; sw: win.modelData.width; sh: win.modelData.height

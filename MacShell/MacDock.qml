@@ -2031,9 +2031,12 @@ Scope {
                         // animated wallpaper: plays behind the Dock glass only while Real-time glass is on
                         LiveWall {
                             anchors.fill: parent
+                            role: "dock"
                             video: root.bar ? root.bar.glassVideo : ""
                             live: root.glassLive
-                            paused: !!root.bar && (root.bar.gaming || root.bar.screenCovered[win.modelData.name] === true)
+                            priority: 30
+                            preferred: Quickshell.screens.length > 0 && win.modelData.name === Quickshell.screens[0].name
+                            paused: ui.tucked || (!!root.bar && (root.bar.gaming || root.bar.screenCovered[win.modelData.name] === true))
                         }
 
                         ListModel { id: wm }

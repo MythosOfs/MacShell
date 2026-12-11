@@ -882,9 +882,14 @@ Scope {
                     visible: users > 0
                     width: win.modelData.width
                     height: win.modelData.height
+                    role: "widgets"
                     video: root.liveWallVideo
                     live: root.liveWallVideo !== "" && users > 0
-                    paused: root.liveWallPaused
+                    priority: 20
+                    preferred: win.modelData.name === root.primaryScreenName
+                    paused: (root.hub && root.hub.bar)
+                        ? (root.hub.bar.gaming || root.hub.bar.screenCovered[win.modelData.name] === true)
+                        : root.liveWallPaused
                 }
 
                 Rectangle {   // slight dim while editing

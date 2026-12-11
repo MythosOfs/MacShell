@@ -124,6 +124,52 @@ Item {
         self.assertNotIn("TypeError", log)
         self.assertNotIn("ReferenceError", log)
 
+    def test_livewall_decoder_dedup_across_monitors(self) -> None:
+        harness = """
+import QtQuick
+import "file://%(dir)s"
+import "file://%(dir)s/LiveWallRegistry.js" as Reg
+Item {
+    id: top
+    property var log: []
+    function say(s) { log.push(s); }
+    LiveWall { id: bar0; role: "bar"; video: "/same.mp4"; live: true; priority: 10; preferred: true }
+    LiveWall { id: bar1; role: "bar"; video: "/same.mp4"; live: true; priority: 10; preferred: false }
+    LiveWall { id: dock0; role: "dock"; video: "/same.mp4"; live: true; priority: 30; preferred: true }
+    LiveWall { id: dock1; role: "dock"; video: "/same.mp4"; live: true; priority: 30; preferred: false }
+    WallCrop { id: crop0; wall: bar0; width: 10; height: 10 }
+    WallCrop { id: crop1; wall: bar1; width: 10; height: 10 }
+    Component.onCompleted: {
+        say("init " + Reg.activeDecoderCount("bar", "/same.mp4") + " " + Reg.activeDecoderCount("dock", "/same.mp4") + " " + bar0.ownsDecoder + " " + bar1.ownsDecoder + " " + dock0.ownsDecoder + " " + dock1.ownsDecoder + " " + crop0.visible + " " + crop1.visible);
+        bar0.paused = true;
+        say("bar0Paused " + Reg.activeDecoderCount("bar", "/same.mp4") + " " + bar0.ownsDecoder + " " + bar1.ownsDecoder + " " + crop0.visible + " " + crop1.visible);
+        bar1.live = false;
+        say("bar1Off " + Reg.activeDecoderCount("bar", "/same.mp4") + " " + bar1.ownsDecoder);
+        bar0.paused = false;
+        say("bar0Resumed " + Reg.activeDecoderCount("bar", "/same.mp4") + " " + bar0.ownsDecoder);
+        console.log("RESULT " + log.join("|"));
+        Qt.quit();
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "d.qml"
+            f.write_text(harness % {"dir": ROOT / "MacShell"}, encoding="utf-8")
+            env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1")
+            out = subprocess.run([QML, str(f)], capture_output=True, text=True, timeout=60, env=env)
+        log = out.stdout + out.stderr
+        lines = [l for l in log.splitlines() if "RESULT " in l]
+        self.assertTrue(lines, log[-2000:])
+        steps = lines[0].split("RESULT ", 1)[1].split("|")
+        self.assertEqual(steps, [
+            "init 1 1 true false true false true false",
+            "bar0Paused 1 false true false true",
+            "bar1Off 0 false",
+            "bar0Resumed 1 true",
+        ])
+        self.assertNotIn("TypeError", log)
+        self.assertNotIn("ReferenceError", log)
+
 
 if __name__ == "__main__":
     unittest.main()
