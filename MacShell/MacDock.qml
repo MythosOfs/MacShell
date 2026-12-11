@@ -1331,18 +1331,31 @@ Scope {
     Timer { id: pruneTimer; interval: 8200; onTriggered: root.rebuild() }
 
     // ───────────── UI ─────────────
+    // Effective monitor for a pinned Dock: keeps root.monitor intact so hotplug reconnection restores the pin,
+    // while falling back to the focused / first available screen if the pinned output is disconnected.
+    readonly property string effectiveMonitor: {
+        if (root.monitor === "") return "";
+        var scs = Quickshell.screens;
+        if (!scs || scs.length === 0) return "";
+        for (var i = 0; i < scs.length; i++) {
+            if (scs[i] && scs[i].name === root.monitor) return root.monitor;
+        }
+        var fm = Hyprland.focusedMonitor;
+        return DockLogic.resolveDockMonitor(scs, root.monitor, fm ? fm.name : "");
+    }
+
     Variants {
         // Only build a PanelWindow (glass backdrop + window captures) for the screens the Dock belongs on, so a
         // pool of them does not run on every monitor when root.monitor pins the Dock to one.
         model: (root.settingsReady && root.dockEnabled)
-            ? Quickshell.screens.filter(s => root.monitor === "" || s.name === root.monitor)
+            ? DockLogic.dockScreens(Quickshell.screens, root.effectiveMonitor, "")
             : []
 
         PanelWindow {
             id: win
             required property var modelData
             screen: modelData
-            visible: root.monitor === "" || modelData.name === root.monitor
+            visible: root.effectiveMonitor === "" || modelData.name === root.effectiveMonitor
 
             anchors {
                 left: root.dockPosition === "bottom" || root.dockPosition === "left"

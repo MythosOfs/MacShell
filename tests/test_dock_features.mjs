@@ -107,8 +107,9 @@ assert.ok(dockQml.includes("recentApps") && dockQml.includes("sep:recent"), "Rec
 assert.ok(dockQml.includes("DropArea") && dockQml.includes("dropFilesOnApp"), "Dock Drag & Drop missing");
 assert.ok(dockQml.includes("live: menu.visible && root.liquidActive"), "Dock menu glass must be gated on menu.visible");
 // MAC-005: the Dock's PanelWindow pool (glass + captures) must only build for screens the Dock is pinned to
-assert.ok(dockQml.includes("Quickshell.screens.filter(s => root.monitor === \"\" || s.name === root.monitor)"),
-    "Dock Variants must filter screens by root.monitor");
+// (resolved via effectiveMonitor so a disconnected pinned monitor falls back instead of hiding the Dock everywhere)
+assert.ok(dockQml.includes('DockLogic.dockScreens(Quickshell.screens, root.effectiveMonitor, "")'),
+    "Dock Variants must filter screens by root.effectiveMonitor");
 
 // M27-B2b: the Dock follows the menu bar's reduceTransparency
 assert.ok(dockQml.includes('glassState === "ready" && !(bar && bar.gaming) && !(bar && bar.reduceTransparency)'),

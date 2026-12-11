@@ -149,12 +149,7 @@ Scope {
     }
 
     function monitorFor(idOrName) {
-        var ms = liveMonitors();
-        for (var i = 0; i < ms.length; i++) {
-            if (ms[i].id === idOrName || ms[i].name === idOrName) return ms[i];
-        }
-        for (var j = 0; j < ms.length; j++) if (ms[j].focused) return ms[j];
-        return ms.length > 0 ? ms[0] : null;
+        return WM.findMonitor(liveMonitors(), idOrName);
     }
 
     function focusedClient(explicitAddr) {
@@ -206,7 +201,7 @@ Scope {
             barEnabled: !!(bar && bar.barEnabled), barH: bar ? bar.barH : 28,
             dockEnabled: !!(dock && dock.dockEnabled), hideMode: dock ? dock.hideMode : "",
             margin: dock ? dock.margin : 6, bgHeight: dock ? dock.bgHeight : 72,
-            dockPosition: dock ? dock.dockPosition : "bottom", dockMonitor: dock ? dock.monitor : "",
+            dockPosition: dock ? dock.dockPosition : "bottom", dockMonitor: dock ? (dock.effectiveMonitor !== undefined ? dock.effectiveMonitor : dock.monitor) : "",
             stageManager: stageManager, stageAutoHide: stageAutoHide,
             decorEnabled: !!(hub && hub.decor && hub.decor.enabled), titleBarH: (hub && hub.decor) ? hub.decor.barH : 28,
             tileGap: tileGap
@@ -348,11 +343,11 @@ Scope {
     Loader {
         active: root.snapPreviewActive
         sourceComponent: Variants {
-            model: Quickshell.screens
+            model: WM.filterScreensByName(Quickshell.screens, root.snapPreviewScreen)
             PanelWindow {
                 required property var modelData
                 screen: modelData
-                visible: modelData.name === root.snapPreviewScreen
+                visible: true
                 anchors { top: true; bottom: true; left: true; right: true }
                 exclusionMode: ExclusionMode.Ignore
                 color: "transparent"
@@ -400,16 +395,20 @@ Scope {
 
     // ═════════════ 2. REVEAL DESKTOP (SHOW DESKTOP + CLICK WALLPAPER) ═════════════
     property bool desktopRevealed: false
+    property string revealedScreen: ""
     property var revealedRecords: []
     property real revealedAt: 0
 
     function revealDesktop(screenName) {
         try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
         var mon = monitorFor(screenName);
+        if (screenName && !mon) return false;
         var cs = liveClients();
         var targets = [];
+        var targetScreen = "";
         if (mon && mon.activeWorkspace) {
             targets = WM.collectRevealTargets(cs, mon.id, mon.activeWorkspace.id);
+            targetScreen = mon.name || "";
         } else {
             var ms = liveMonitors();
             for (var i = 0; i < ms.length; i++) {
@@ -419,6 +418,7 @@ Scope {
         }
         if (targets.length === 0) return false;
         revealedAt = Date.now();
+        revealedScreen = targetScreen;
         revealedRecords = targets;
         desktopRevealed = true;
         for (var j = 0; j < targets.length; j++) {
@@ -430,6 +430,7 @@ Scope {
 
     function restoreDesktop() {
         var recs = revealedRecords.slice();
+        revealedScreen = "";
         revealedRecords = [];
         desktopRevealed = false;
         if (recs.length === 0) return false;
@@ -458,7 +459,9 @@ Scope {
     Loader {
         active: root.desktopRevealed
         sourceComponent: Variants {
-            model: Quickshell.screens
+            model: root.revealedScreen !== ""
+                ? WM.filterScreensByName(Quickshell.screens, root.revealedScreen)
+                : Quickshell.screens
             PanelWindow {
                 id: revWin
                 required property var modelData

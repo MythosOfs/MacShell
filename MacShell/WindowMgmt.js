@@ -494,3 +494,32 @@ function usableOpts(mon, cfg) {
         titleBarOffset: titleBarOffset
     };
 }
+
+// Resolve a Hyprland monitor by explicit id/name, or fall back to focused / first when omitted.
+// When an explicit id or name is given and not found (e.g. hot-unplugged monitor), returns null
+// instead of silently redirecting to a different monitor.
+function findMonitor(monitors, idOrName) {
+    var ms = Array.isArray(monitors) ? monitors : [];
+    var explicit = idOrName !== undefined && idOrName !== null && idOrName !== "";
+    if (explicit) {
+        for (var i = 0; i < ms.length; i++) {
+            var m = ms[i];
+            if (m && (m.id === idOrName || m.name === idOrName)) return m;
+        }
+        return null;
+    }
+    for (var j = 0; j < ms.length; j++) {
+        if (ms[j] && ms[j].focused) return ms[j];
+    }
+    return ms.length > 0 ? (ms[0] || null) : null;
+}
+
+// Filter a Quickshell.screens list to the single target screen name (for per-screen overlay Variants).
+function filterScreensByName(screens, targetName) {
+    if (!screens || !targetName) return [];
+    var out = [];
+    for (var i = 0; i < screens.length; i++) {
+        if (screens[i] && screens[i].name === targetName) out.push(screens[i]);
+    }
+    return out;
+}

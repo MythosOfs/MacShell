@@ -7820,8 +7820,22 @@ Scope {
                 function popKey(ev) {
                     var k = ev.key;
                     if (k === Qt.Key_Escape) {
-                        if (isMenu && menuSubStack.length > 0) menuSubStack = menuSubStack.slice(0, menuSubStack.length - 1);
-                        else if (pop === "tray" && trayStack.length > 0) trayStack = trayStack.slice(0, trayStack.length - 1);
+                        var esc = MenuBar.popEscapeAction({
+                            pop: pop,
+                            ccEdit: ccEdit,
+                            ccQuery: ccQuery,
+                            ccPage: ccPage,
+                            wifiPrompt: wifiPrompt,
+                            isMenu: isMenu,
+                            menuSubDepth: menuSubStack.length,
+                            trayDepth: trayStack.length
+                        });
+                        if (esc === "closeWifiPrompt") wifiPrompt = "";
+                        else if (esc === "clearCcQuery") ccQuery = "";
+                        else if (esc === "exitCcEdit") { ccEdit = false; forceActiveFocus(); }
+                        else if (esc === "exitCcPage") { ccPage = ""; forceActiveFocus(); }
+                        else if (esc === "popMenuSub") menuSubStack = menuSubStack.slice(0, menuSubStack.length - 1);
+                        else if (esc === "popTraySub") trayStack = trayStack.slice(0, trayStack.length - 1);
                         else pop = "";
                     } else if (pop === "tray") {            // status-item menu: same keys as the app menus
                         if (k === Qt.Key_Down) trayStep(1);
@@ -15520,7 +15534,11 @@ Scope {
                                     onTextEdited: ui.ccQuery = text
                                     color: ccPal.fg; selectionColor: root.accent; selectByMouse: true; clip: true
                                     font.family: Fonts.forWeight(Font.Normal, root.boldFontFamily); font.pixelSize: 13
-                                    Keys.onEscapePressed: ev => { if (text !== "") { ui.ccQuery = ""; ev.accepted = true; } else ev.accepted = false; }
+                                    Keys.onEscapePressed: ev => {
+                                        if (text !== "") ui.ccQuery = "";
+                                        else { ui.ccEdit = false; ui.forceActiveFocus(); }
+                                        ev.accepted = true;
+                                    }
                                     Text {
                                         visible: ccQueryIn.text === ""
                                         anchors.verticalCenter: parent.verticalCenter

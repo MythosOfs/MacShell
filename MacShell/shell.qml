@@ -427,13 +427,15 @@ ShellRoot {
                 }
                 // our own window previews / screen captures announce themselves as "screencast": not a change
                 if (en === "screencast" || en === "screencastv2") return;
-                // workspace switch, window moved to another workspace / monitor, fullscreen, float toggle, special workspace:
-                // refresh monitors + windows NOW so the glass (and smart hide) follow within a frame, not on the next poll
+                // workspace switch, window moved to another workspace / monitor, fullscreen, float toggle, special workspace,
+                // or monitor hotplug: refresh monitors + windows NOW so the glass (and smart hide) follow within a frame
                 if (en === "workspace" || en === "workspacev2" || en === "focusedmon" || en === "focusedmonv2" || en === "activespecial" || en === "activespecialv2"
                     || en === "moveworkspace" || en === "moveworkspacev2" || en === "movewindow" || en === "movewindowv2" || en === "fullscreen"
-                    || en === "changefloatingmode" || en === "openwindow" || en === "closewindow") {
+                    || en === "changefloatingmode" || en === "openwindow" || en === "closewindow"
+                    || en === "monitoradded" || en === "monitoraddedv2" || en === "monitorremoved" || en === "monitorremovedv2") {
                     try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
-                    if (en.indexOf("workspace") >= 0 || en.indexOf("focusedmon") === 0) wpKick.restart();   // per-workspace wallpapers
+                    if (en.indexOf("workspace") >= 0 || en.indexOf("focusedmon") === 0 || en.indexOf("monitor") === 0) wpKick.restart();   // per-workspace / per-monitor wallpapers
+                    if (en === "monitoradded" || en === "monitoraddedv2" || en === "monitorremoved" || en === "monitorremovedv2") sharedHub.kickGeo();
                 }
                 // focus only matters when it moves to ANOTHER window (titles changing re-send the same one)
                 if (en === "activewindowv2") {

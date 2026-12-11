@@ -95,6 +95,15 @@ function forward(s) {
     return { cur: s.fwd[s.fwd.length - 1], back: s.back.concat([s.cur]), fwd: s.fwd.slice(0, -1) };
 }
 
+// Context-sensitive Escape resolution for System Settings (open popups are closed first by Qt Popup.CloseOnEscape).
+function escapeAction(st) {
+    var s = st || {};
+    if (s.updateDialogOpen) return "closeUpdateDialog";
+    if (s.searchQuery) return "clearSearch";
+    if (s.inlineEditing) return "blurInput";
+    return "closeWindow";
+}
+
 // Searchable settings rows: { p: pane id, t: row title or section header, s: subtitle } (English, as in SettingsWindow.qml).
 // BEGIN GENERATED INDEX (node scripts/gen-settings-index.mjs; do not edit by hand)
 var INDEX = [

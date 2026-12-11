@@ -458,3 +458,18 @@ function energyHogs(text, minPct, max) {
     out.sort(function (x, y) { return y.cpu - x.cpu || (x.name < y.name ? -1 : 1); });
     return out.slice(0, max);
 }
+
+// Hierarchical Escape resolution for Menu Bar popovers (Control Center search/edit/subpage,
+// Wi-Fi password prompt, app menu sub-stacks, tray sub-stacks, and finally closing the popover).
+function popEscapeAction(st) {
+    var s = st || {};
+    if ((s.pop === "wifi" || (s.pop === "cc" && s.ccPage === "wifi")) && s.wifiPrompt) return "closeWifiPrompt";
+    if (s.pop === "cc") {
+        if (s.ccEdit && s.ccQuery) return "clearCcQuery";
+        if (s.ccEdit) return "exitCcEdit";
+        if (s.ccPage) return "exitCcPage";
+    }
+    if (s.isMenu && (s.menuSubDepth || 0) > 0) return "popMenuSub";
+    if (s.pop === "tray" && (s.trayDepth || 0) > 0) return "popTraySub";
+    return "closePop";
+}

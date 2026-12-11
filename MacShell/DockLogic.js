@@ -219,3 +219,43 @@ function windowCellWanted(o) {
     if (!o.showThumbs) return false;
     return !!o.windowCapture || !o.pinned;
 }
+
+// Resolve which monitor name a pinned Dock should render on.
+// Returns "" when unpinned (show on every monitor) or when no screens exist.
+// If the pinned monitor is connected, returns it; if disconnected (hotplug / input switch),
+// falls back to the focused monitor (if connected) or the first available screen without
+// mutating the saved pin so the Dock returns automatically when the monitor comes back.
+function resolveDockMonitor(screens, pinnedMonitor, focusedName) {
+    var pin = String(pinnedMonitor || "");
+    if (pin === "") return "";
+    if (!screens || screens.length === 0) return "";
+    for (var i = 0; i < screens.length; i++) {
+        if (screens[i] && screens[i].name === pin) return pin;
+    }
+    var fm = String(focusedName || "");
+    if (fm !== "") {
+        for (var j = 0; j < screens.length; j++) {
+            if (screens[j] && screens[j].name === fm) return fm;
+        }
+    }
+    for (var k = 0; k < screens.length; k++) {
+        if (screens[k] && screens[k].name) return screens[k].name;
+    }
+    return "";
+}
+
+function dockScreens(screens, pinnedMonitor, focusedName) {
+    if (!screens || screens.length === 0) return [];
+    var pin = String(pinnedMonitor || "");
+    if (pin === "") {
+        var all = [];
+        for (var a = 0; a < screens.length; a++) if (screens[a]) all.push(screens[a]);
+        return all;
+    }
+    var target = resolveDockMonitor(screens, pin, focusedName);
+    if (target === "") return [];
+    for (var i = 0; i < screens.length; i++) {
+        if (screens[i] && screens[i].name === target) return [screens[i]];
+    }
+    return [];
+}

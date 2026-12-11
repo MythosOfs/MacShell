@@ -571,11 +571,11 @@ Window {
     Shortcut { sequences: ["Ctrl+[", "Alt+Left"]; onActivated: prefsWindow.back() }
     Shortcut { sequences: ["Ctrl+]", "Alt+Right"]; onActivated: prefsWindow.forward() }
 
-    Shortcut { sequences: ["Escape", "Ctrl+W"]; onActivated: prefsWindow.visible = false }
+    Shortcut { sequences: ["Ctrl+W"]; onActivated: prefsWindow.visible = false }
 
     // Settings always opens as a floating, centred window: the shell registers its own window rule (root.registerSettingsRule),
     // so no windowrule is needed in the Hyprland config. The dispatches below are only the fallback / re-apply.
-    onVisibleChanged: if (visible) { root.registerSettingsRule(false); if (root.bar) { root.bar.updateDialogOpen = root.bar.updateState === "available"; root.bar.checkForUpdates(true); } showNormal(); applyScaledSize(); floatTries = 0; floatTimer.restart(); if (root.glassState === "idle") root.startGlass(); }
+    onVisibleChanged: if (visible) { root.registerSettingsRule(false); if (root.bar) { root.bar.updateDialogOpen = root.bar.updateState === "available"; root.bar.checkForUpdates(true); } showNormal(); applyScaledSize(); floatTries = 0; floatTimer.restart(); if (root.glassState === "idle") root.startGlass(); frame.forceActiveFocus(); }
     property int floatTries: 0
     readonly property int maxScreenW: {
         var fm = Hyprland.focusedMonitor;
@@ -696,6 +696,28 @@ Window {
     // ── frame ──
     Rectangle {
         id: frame
+        focus: true
+        // Context-sensitive Escape: open SPopUp menus close via Popup.CloseOnEscape first;
+        // then modal update dialog -> search query -> inline TextInput blur -> close window.
+        Keys.onEscapePressed: ev => {
+            var af = prefsWindow.activeFocusItem;
+            var inlineEditing = !!(af && af !== frame && af !== searchInput && af.cursorVisible !== undefined);
+            var act = Nav.escapeAction({
+                updateDialogOpen: !!(root.bar && root.bar.updateDialogOpen),
+                searchQuery: searchInput.text !== "",
+                inlineEditing: inlineEditing
+            });
+            if (act === "closeUpdateDialog") {
+                if (root.bar) root.bar.updateDialogOpen = false;
+            } else if (act === "clearSearch") {
+                searchInput.text = "";
+            } else if (act === "blurInput") {
+                frame.forceActiveFocus();
+            } else {
+                prefsWindow.visible = false;
+            }
+            ev.accepted = true;
+        }
         // drawn at a scaled size: the whole window content shrinks with the UI scale, the window itself shrinks to match
         width: parent.width / root.uiS; height: parent.height / root.uiS
         scale: root.uiS; transformOrigin: Item.TopLeft
@@ -1108,8 +1130,10 @@ Window {
                     // Return opens the first hit; Esc clears the search first (and only then closes the window)
                     Keys.onReturnPressed: prefsWindow.openFirstHit()
                     Keys.onEnterPressed: prefsWindow.openFirstHit()
-                    Keys.onShortcutOverride: e => { e.accepted = e.key === Qt.Key_Escape && text !== ""; }
-                    Keys.onEscapePressed: text = ""
+                    Keys.onEscapePressed: ev => {
+                        if (text !== "") { text = ""; ev.accepted = true; }
+                        else ev.accepted = false;
+                    }
                 }
                 Text {
                     x: 30
