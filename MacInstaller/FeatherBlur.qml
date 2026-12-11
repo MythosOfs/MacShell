@@ -33,88 +33,96 @@ Item {
     readonly property real hp1: Math.min(0.95, Math.max(hp0 + 0.01, (topHold + topDepth) / Math.max(1, height)))
     readonly property bool active: fb.visible && fb.target !== null && fb.topAmount > 0.01
 
-    ShaderEffectSource {
-        id: raw
-        sourceItem: fb.active ? fb.target : null
-        hideSource: fb.active
-        live: fb.active
-        visible: false
-        width: fb.width; height: fb.height
-    }
-
-    // sharp copy: fades out under the toolbar, back to full over the ramp
-    Item {
-        id: sharpMask
-        visible: false; layer.enabled: fb.active
-        width: fb.width; height: fb.height
-        Rectangle {
-            anchors.fill: parent
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount) }
-                    GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.0; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 1.00000) }
-                    GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.125; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.95703) }
-                    GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.25; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.84375) }
-                    GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.375; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.68359) }
-                    GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.5; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.50000) }
-                    GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.625; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.31641) }
-                    GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.75; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.15625) }
-                    GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.875; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.04297) }
-                    GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 1.0; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.00000) }
-                GradientStop { position: 1.0; color: "black" }
-            }
-        }
-    }
-    MultiEffect {
+    // Lazily instantiate the ShaderEffectSource + MultiEffect pipeline only while scrolled (fb.active).
+    // Toggling sharpMask.layer.enabled / raw.sourceItem in-place breaks QtQuick MultiEffect's maskSource
+    // binding (mask stays empty while raw.hideSource hides the Flickable, making all scrolled options invisible).
+    Loader {
+        id: fx
         anchors.fill: parent
-        visible: fb.active
-        source: raw
-        autoPaddingEnabled: false
-        maskEnabled: true
-        maskSource: sharpMask
-    }
+        active: fb.active
+        sourceComponent: Item {
+            ShaderEffectSource {
+                id: raw
+                sourceItem: fb.target
+                hideSource: true
+                live: true
+                visible: false
+                width: fb.width; height: fb.height
+            }
 
-    // blurred copy: strongest under the toolbar, melting away down the ramp
-    Item {
-        id: part
-        visible: fb.active
-        width: fb.width; height: fb.stripH
-        ShaderEffectSource {
-            id: src
-            sourceItem: fb.active ? fb.target : null
-            sourceRect: Qt.rect(0, 0, part.width, part.height)
-            width: part.width; height: part.height
-            live: fb.active; visible: false
-        }
-        Item {
-            id: blurMask
-            visible: false; layer.enabled: fb.active
-            width: part.width; height: part.height
-            Rectangle {
-                anchors.fill: parent
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, fb.topAmount) }
-                    GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.0; color: Qt.rgba(0, 0, 0, fb.topAmount * 1.00000) }
-                    GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.125; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.95703) }
-                    GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.25; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.84375) }
-                    GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.375; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.68359) }
-                    GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.5; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.50000) }
-                    GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.625; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.31641) }
-                    GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.75; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.15625) }
-                    GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.875; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.04297) }
-                    GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 1.0; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.00000) }
-                    GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0) }
+            // sharp copy: fades out under the toolbar, back to full over the ramp
+            Item {
+                id: sharpMask
+                visible: false; layer.enabled: true
+                width: fb.width; height: fb.height
+                Rectangle {
+                    anchors.fill: parent
+                    gradient: Gradient {
+                        GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount) }
+                        GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.0; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 1.00000) }
+                        GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.125; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.95703) }
+                        GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.25; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.84375) }
+                        GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.375; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.68359) }
+                        GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.5; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.50000) }
+                        GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.625; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.31641) }
+                        GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.75; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.15625) }
+                        GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 0.875; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.04297) }
+                        GradientStop { position: fb.hp0 + (fb.hp1 - fb.hp0) * 1.0; color: Qt.rgba(0, 0, 0, 1 - fb.topAmount * 0.00000) }
+                        GradientStop { position: 1.0; color: "black" }
+                    }
                 }
             }
-        }
-        MultiEffect {
-            anchors.fill: parent
-            source: src
-            autoPaddingEnabled: false
-            blurEnabled: true
-            blurMax: fb.blurMax
-            blur: Math.min(1, fb.radius * fb.radiusScale / fb.blurMax)
-            maskEnabled: true
-            maskSource: blurMask
+            MultiEffect {
+                anchors.fill: parent
+                source: raw
+                autoPaddingEnabled: false
+                maskEnabled: true
+                maskSource: sharpMask
+            }
+
+            // blurred copy: strongest under the toolbar, melting away down the ramp
+            Item {
+                id: part
+                width: fb.width; height: fb.stripH
+                ShaderEffectSource {
+                    id: src
+                    sourceItem: fb.target
+                    sourceRect: Qt.rect(0, 0, part.width, part.height)
+                    width: part.width; height: part.height
+                    live: true; visible: false
+                }
+                Item {
+                    id: blurMask
+                    visible: false; layer.enabled: true
+                    width: part.width; height: part.height
+                    Rectangle {
+                        anchors.fill: parent
+                        gradient: Gradient {
+                            GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, fb.topAmount) }
+                            GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.0; color: Qt.rgba(0, 0, 0, fb.topAmount * 1.00000) }
+                            GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.125; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.95703) }
+                            GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.25; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.84375) }
+                            GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.375; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.68359) }
+                            GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.5; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.50000) }
+                            GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.625; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.31641) }
+                            GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.75; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.15625) }
+                            GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 0.875; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.04297) }
+                            GradientStop { position: fb.sp0 + (fb.sp1 - fb.sp0) * 1.0; color: Qt.rgba(0, 0, 0, fb.topAmount * 0.00000) }
+                            GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0) }
+                        }
+                    }
+                }
+                MultiEffect {
+                    anchors.fill: parent
+                    source: src
+                    autoPaddingEnabled: false
+                    blurEnabled: true
+                    blurMax: fb.blurMax
+                    blur: Math.min(1, fb.radius * fb.radiusScale / fb.blurMax)
+                    maskEnabled: true
+                    maskSource: blurMask
+                }
+            }
         }
     }
 }
