@@ -5478,7 +5478,7 @@ Scope {
         mirrorAnnounce = announce;
         mirrorRun(iphoneMirroring ? [restart ? "restart" : "start", iphoneMirroringName] : ["stop"]);
     }
-    function mirrorRefresh() { mirrorRun(["status"]); }
+    function mirrorRefresh() { if (!mirrorProc.running && !mirrorNext) mirrorRun(["status"]); }     // a busy helper reports the state anyway
     function toggleIphoneMirroring() { iphoneMirroring = !iphoneMirroring; }
     onIphoneMirroringChanged: if (settingsReady) mirrorApply(false, true)
     onIphoneMirroringNameChanged: if (settingsReady && iphoneMirroring) mirrorApply(true, true)

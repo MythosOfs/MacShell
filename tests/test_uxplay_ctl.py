@@ -123,6 +123,20 @@ class UxplayCtl(unittest.TestCase):
             other.send_signal(signal.SIGKILL)
             other.wait()
 
+    def test_busy_lock_still_reports_the_state(self):
+        self.install_mock()
+        lock_dir = self.run_dir / "macshell-uxplay"
+        lock_dir.mkdir()
+        holder = subprocess.Popen([shutil.which("flock"), str(lock_dir / "lock"), "sleep", "30"], start_new_session=True)
+        try:
+            time.sleep(0.3)
+            rc, out, err = self.ctl("stop")
+            self.assertEqual((rc, out), (1, "stopped"))
+            self.assertIn("busy", err)
+        finally:
+            os.killpg(holder.pid, signal.SIGKILL)   # flock and its sleep, which holds the lock fd
+            holder.wait()
+
     def test_waylandsink_chosen_under_wayland(self):
         self.install_mock()
         gst = self.bin / "gst-inspect-1.0"

@@ -68,6 +68,15 @@ function backend(state) {
     assert.deepEqual(proc.command.slice(4), ["stop"]);
 }
 {
+    // the Sharing pane's refresh must not replace a queued stop (switch off, receiver still running)
+    const { scope, proc } = backend({ iphoneMirroring: false, iphoneMirroringName: "" });
+    scope.mirrorRefresh = fn(bar, "mirrorRefresh", scope);
+    proc.running = true;
+    scope.mirrorApply(false, true);
+    scope.mirrorRefresh();
+    assert.deepEqual(scope.mirrorNext, ["stop"]);
+}
+{
     const { scope, proc } = backend({ iphoneMirroring: true, iphoneMirroringName: "" });
     scope.mirrorApply(true, true);
     assert.deepEqual(proc.command.slice(4), ["restart", ""]);

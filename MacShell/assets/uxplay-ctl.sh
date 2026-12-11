@@ -80,7 +80,7 @@ case $cmd in
 esac
 mkdir -p -m 700 "$dir" || exit 1
 exec 9>"$dir/lock"
-flock -w 10 9 || { echo "busy" >&2; exit 1; }
+flock -w 10 9 || { echo "busy" >&2; status; exit 1; }
 rc=0
 case $cmd in
     start) start "${2:-}" || rc=1 ;;
