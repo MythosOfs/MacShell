@@ -53,6 +53,8 @@ Window {
         // a settings-search hit just jumped here: a soft accent wash that fades out
         Rectangle {
             anchors.fill: parent
+            anchors.margins: 4              // inset so it stays inside the card's rounded corners
+            radius: 8
             color: r.t.accent
             opacity: prefsWindow.flashTitle !== "" && r.title === prefsWindow.flashTitle ? 0.16 : 0
             Behavior on opacity { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
@@ -523,7 +525,7 @@ Window {
     }
     Timer { id: flashTimer; interval: 1400; onTriggered: prefsWindow.flashTitle = "" }
 
-    // System Settings keys: Cmd+F search, Cmd+[ / Cmd+] (and Alt+arrows, mouse side buttons) back / forward
+    // System Settings keys: Cmd+F search, Cmd+[ / Cmd+] (and Alt+arrows) back / forward
     Shortcut { sequences: ["Ctrl+F"]; onActivated: { searchInput.forceActiveFocus(); searchInput.selectAll(); } }
     Shortcut { sequences: ["Ctrl+[", "Alt+Left"]; onActivated: prefsWindow.back() }
     Shortcut { sequences: ["Ctrl+]", "Alt+Right"]; onActivated: prefsWindow.forward() }
