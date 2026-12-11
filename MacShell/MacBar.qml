@@ -3019,11 +3019,39 @@ Scope {
         var m = /^(.*?)\s+((?:Analog|Digital|Pro|Stereo|Mono|Speaker|Headphones|Headset|Microphone|Line|HDMI|DisplayPort|S\/PDIF|Surround)\b.*)$/i.exec(d);
         return (m && m[1].length > 2) ? [m[1], m[2]] : [d, ""];
     }
+    property int pendingSinkId: -1
+    property int pendingSourceId: -1
+    property int audioOptSeq: 0
+    Timer { id: audioOptTimer; interval: 3000; onTriggered: { root.pendingSinkId = -1; root.pendingSourceId = -1; } }
+    onSinkChanged: if (pendingSinkId >= 0 && sink && sink.id === pendingSinkId) pendingSinkId = -1
+    onMicSourceChanged: if (pendingSourceId >= 0 && micSource && micSource.id === pendingSourceId) pendingSourceId = -1
+    Process {
+        id: audioChooseProc
+        property int seq: 0
+        property bool isSink: true
+        onExited: (code) => {
+            if (code !== 0 && seq === root.audioOptSeq) {
+                if (isSink) root.pendingSinkId = -1; else root.pendingSourceId = -1;
+            }
+        }
+    }
     function chooseAudio(n) {      // make this device the default; wpctl ships with WirePlumber, pactl is the fallback
         if (!n) return;
         osdQuiet("volume", 1500);
-        Quickshell.execDetached(["sh", "-c", "wpctl set-default \"$1\" 2>/dev/null || pactl \"$3\" \"$2\"", "sh", String(n.id), String(n.name),
-                                 (n.type !== undefined ? ((n.type & PwNodeType.Sink) !== 0) : n.isSink) ? "set-default-sink" : "set-default-source"]);
+        var isSink = n.type !== undefined ? ((n.type & PwNodeType.Sink) !== 0) : !!n.isSink;
+        var s = ++root.audioOptSeq;
+        if (isSink) pendingSinkId = n.id; else pendingSourceId = n.id;
+        audioOptTimer.restart();
+        var cmd = ["sh", "-c", "wpctl set-default \"$1\" 2>/dev/null || pactl \"$3\" \"$2\"", "sh", String(n.id), String(n.name),
+                   isSink ? "set-default-sink" : "set-default-source"];
+        if (!audioChooseProc.running) {
+            audioChooseProc.seq = s;
+            audioChooseProc.isSink = isSink;
+            audioChooseProc.command = cmd;
+            audioChooseProc.running = true;
+        } else {
+            Quickshell.execDetached(cmd);
+        }
     }
 
     // Bluetooth outputs by address: -1 while connected, else the time it went away. Outputs already there when the shell
@@ -3297,10 +3325,16 @@ Scope {
                                                      || bat.state === UPowerDeviceState.FullyCharged)
     // Low Power Mode (battery popover and Settings > Battery share it): power-profiles-daemon's power-saver profile, read and
     // written through the daemon so both stay in sync live. Turning it off goes back to the profile used before.
-    readonly property bool lowPower: PowerProfiles.profile === PowerProfile.PowerSaver
+    readonly property bool lowPowerActual: PowerProfiles.profile === PowerProfile.PowerSaver
+    property int lowPowerOpt: -1               // optimistic state: -1 = follow daemon, 0 = off, 1 = on
+    readonly property bool lowPower: lowPowerOpt >= 0 ? (lowPowerOpt === 1) : lowPowerActual
     property int lowPowerPrev: PowerProfile.Balanced
+    Timer { id: lowPowerOptTimer; interval: 3000; onTriggered: root.lowPowerOpt = -1 }
+    onLowPowerActualChanged: if (lowPowerOpt >= 0 && lowPowerActual === (lowPowerOpt === 1)) { lowPowerOpt = -1; lowPowerOptTimer.stop(); }
     function setLowPower(on) {
         if (on === lowPower) return;
+        lowPowerOpt = on ? 1 : 0;
+        lowPowerOptTimer.restart();
         if (on) {
             lowPowerPrev = PowerProfiles.profile;
             PowerProfiles.profile = PowerProfile.PowerSaver;
@@ -3551,7 +3585,17 @@ Scope {
         for (var i = 0; i < ns.length; i++) if (ns[i].connected) return ns[i];
         return null;
     }
-    property bool wifiOn: Networking.wifiEnabled
+    readonly property bool wifiActual: Networking.wifiEnabled
+    property int wifiOpt: -1                   // optimistic state: -1 = follow NM, 0 = off, 1 = on
+    property int wifiOptSeq: 0
+    readonly property bool wifiOn: wifiOpt >= 0 ? (wifiOpt === 1) : wifiActual
+    Timer { id: wifiOptTimer; interval: 4000; onTriggered: root.wifiOpt = -1 }
+    onWifiActualChanged: if (wifiOpt >= 0 && wifiActual === (wifiOpt === 1)) { wifiOpt = -1; wifiOptTimer.stop(); }
+    Process {
+        id: wifiToggleProc
+        property int seq: 0
+        onExited: (code) => { if (code !== 0 && seq === root.wifiOptSeq) { root.wifiOpt = -1; wifiOptTimer.stop(); } }
+    }
     property string wifiSsid: wifiNetwork ? String(wifiNetwork.name || "") : ""
     property int wifiSignal: wifiNetwork && wifiNetwork.signalStrength !== undefined ? Math.round(wifiNetwork.signalStrength) : 0
     property string wifiIp: wifiDevice ? String(wifiDevice.address || "") : ""
@@ -3564,8 +3608,22 @@ Scope {
     readonly property int wifiLevel: !wifiOn ? 0 : (wifiSsid === "" ? 0 : (wifiSignal > 66 ? 3 : (wifiSignal > 33 ? 2 : 1)))
     function toggleWifi() {
         var want = !root.wifiOn;
-        if (Networking.backend !== NetworkBackendType.None) Networking.wifiEnabled = want;
-        else Quickshell.execDetached(["nmcli", "radio", "wifi", want ? "on" : "off"]);
+        var s = ++root.wifiOptSeq;
+        ++root.airplaneOptSeq;
+        root.wifiOpt = want ? 1 : 0;
+        wifiOptTimer.restart();
+        if (Networking.backend !== NetworkBackendType.None) {
+            Networking.wifiEnabled = want;
+        } else {
+            var cmd = ["nmcli", "radio", "wifi", want ? "on" : "off"];
+            if (!wifiToggleProc.running) {
+                wifiToggleProc.seq = s;
+                wifiToggleProc.command = cmd;
+                wifiToggleProc.running = true;
+            } else {
+                Quickshell.execDetached(cmd);
+            }
+        }
     }
 
     // wifi network list (feeds the Wi-Fi popover)
@@ -3672,19 +3730,63 @@ Scope {
                 }
                 rows.sort(function (a,b) { return (b.active?1:0)-(a.active?1:0); });
                 root.otherConnections = rows;
+                if (!connToggleProc.running && root.connPending.length > 0) {
+                    root.connPending = [];
+                    connPendingTimer.stop();
+                }
             }
         }
     }
+    property var connPending: []               // [{ name, target }] optimistic active bool while nmcli runs
+    function connPendingEntry(name) {
+        for (var i = 0; i < connPending.length; i++) if (connPending[i].name === name) return connPending[i];
+        return null;
+    }
+    Timer { id: connPendingTimer; interval: 10000; onTriggered: { root.connPending = []; root.refreshConnections(); } }
+    Process {
+        id: connToggleProc
+        property string connName: ""
+        onExited: (code) => {
+            var nm = connName;
+            connName = "";
+            if (code !== 0 && nm !== "") {
+                root.connPending = root.connPending.filter(function (x) { return x.name !== nm; });
+            }
+            root.refreshConnections();
+        }
+    }
     function toggleConnection(c) {
-        if (!c) return;
-        var args = c.active ? ["nmcli", "connection", "down", "id", c.name] : ["nmcli", "connection", "up", "id", c.name];
-        Quickshell.execDetached(args); connectionRefresh.restart();
+        if (!c || !c.name) return;
+        var ent = connPendingEntry(c.name);
+        var curActive = ent !== null ? ent.target : !!c.active;
+        var want = !curActive;
+        connPending = connPending.filter(function (x) { return x.name !== c.name; }).concat([{ name: c.name, target: want }]);
+        connPendingTimer.restart();
+        var args = curActive ? ["nmcli", "connection", "down", "id", c.name] : ["nmcli", "connection", "up", "id", c.name];
+        if (!connToggleProc.running) {
+            connToggleProc.connName = c.name;
+            connToggleProc.command = args;
+            connToggleProc.running = true;
+        } else {
+            Quickshell.execDetached(args);
+            connectionRefresh.restart();
+        }
     }
     Timer { id: connectionRefresh; interval: 1200; onTriggered: root.refreshConnections() }
 
     // ═════════════ BLUETOOTH ═════════════
     // Bluetooth status comes from Quickshell's BlueZ binding (D-Bus signals), no busctl poll.
-    property bool btOn: Bluetooth.defaultAdapter ? Bluetooth.defaultAdapter.enabled : false
+    readonly property bool btActual: Bluetooth.defaultAdapter ? Bluetooth.defaultAdapter.enabled : false
+    property int btOpt: -1                     // optimistic state: -1 = follow BlueZ, 0 = off, 1 = on
+    property int btOptSeq: 0
+    readonly property bool btOn: btOpt >= 0 ? (btOpt === 1) : btActual
+    Timer { id: btOptTimer; interval: 5000; onTriggered: root.btOpt = -1 }
+    onBtActualChanged: if (btOpt >= 0 && btActual === (btOpt === 1)) { btOpt = -1; btOptTimer.stop(); }
+    Process {
+        id: btToggleProc
+        property int seq: 0
+        onExited: (code) => { if (code !== 0 && seq === root.btOptSeq) { root.btOpt = -1; btOptTimer.stop(); } }
+    }
     readonly property int btConnected: BluetoothModel.connectedCount(Bluetooth.devices.values || [])
     readonly property int btConnectedAudio: BluetoothModel.connectedAudioCount(Bluetooth.devices.values || [])
     readonly property string btConnectedName: BluetoothModel.connectedName(Bluetooth.devices.values || [])
@@ -3751,13 +3853,51 @@ Scope {
 
     // power: a soft-blocked adapter (rfkill, e.g. after Airplane Mode) refuses "power on", so unblock it first
     function toggleBt() {
-        Quickshell.execDetached(["sh", "-c",
-            root.btOn ? "bluetoothctl power off"
-                      : "rfkill unblock bluetooth 2>/dev/null; sleep 0.3; bluetoothctl power on"]);
+        var want = !root.btOn;
+        var s = ++root.btOptSeq;
+        ++root.airplaneOptSeq;
+        root.btOpt = want ? 1 : 0;
+        btOptTimer.restart();
+        var cmd = ["sh", "-c",
+            want ? "rfkill unblock bluetooth 2>/dev/null; sleep 0.3; bluetoothctl power on"
+                 : "bluetoothctl power off"];
+        if (!btToggleProc.running) {
+            btToggleProc.seq = s;
+            btToggleProc.command = cmd;
+            btToggleProc.running = true;
+        } else {
+            Quickshell.execDetached(cmd);
+        }
     }
     readonly property bool airplane: !wifiOn && !btOn
+    property int airplaneOptSeq: 0
+    Process {
+        id: airplaneToggleProc
+        property int seq: 0
+        onExited: (code) => {
+            if (code !== 0 && seq === root.airplaneOptSeq) {
+                root.wifiOpt = -1; root.btOpt = -1;
+                wifiOptTimer.stop(); btOptTimer.stop();
+            }
+        }
+    }
     function toggleAirplane() {
-        sh(airplane ? "rfkill unblock all; sleep 0.5; bluetoothctl power on" : "rfkill block all");
+        var turningOff = root.airplane;
+        var s = ++root.airplaneOptSeq;
+        ++root.wifiOptSeq;
+        ++root.btOptSeq;
+        root.wifiOpt = turningOff ? 1 : 0;
+        root.btOpt = turningOff ? 1 : 0;
+        wifiOptTimer.restart();
+        btOptTimer.restart();
+        var cmd = ["sh", "-c", turningOff ? "rfkill unblock all; sleep 0.5; bluetoothctl power on" : "rfkill block all"];
+        if (!airplaneToggleProc.running) {
+            airplaneToggleProc.seq = s;
+            airplaneToggleProc.command = cmd;
+            airplaneToggleProc.running = true;
+        } else {
+            Quickshell.execDetached(cmd);
+        }
     }
 
     property real brightness: 0.5
@@ -4213,18 +4353,33 @@ Scope {
     readonly property string spotlightSearchScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-search.py")).replace(/^file:\/\//, ""))
     Process {
         id: fileSearchProc
-        command: ["python3", "-B", root.spotlightSearchScript, "search", root.fileQuery]
+        command: ["python3", "-B", root.spotlightSearchScript, "search", root.fileSearchFor]
         stdout: StdioCollector { onStreamFinished: {
             var a = Spotlight.parseSearchJson(text);
+            if (root.fileQuery.length === 0) { root.fileHits = []; root.fileSearchPending = false; return; }
             if (root.fileSearchFor === root.fileQuery) { root.fileHits = a; root.fileSearchPending = false; }
-            else fileDebounce.restart();
+            else {
+                if (root.fileSearchFor.length > 0 && root.fileQuery.toLowerCase().indexOf(root.fileSearchFor.toLowerCase()) === 0 && a.length > 0) root.fileHits = a;
+                fileDebounce.restart();
+            }
         } }
-        onExited: if (root.fileSearchFor !== root.fileQuery) fileDebounce.restart()
+        onExited: if (root.fileQuery.length > 0 && root.fileSearchFor !== root.fileQuery) fileDebounce.restart()
     }
-    Timer { id: fileDebounce; interval: 220; onTriggered: {
+    Timer { id: fileDebounce; interval: 90; onTriggered: {
         if (root.fileQuery.length > 0 && !fileSearchProc.running) { root.fileSearchFor=root.fileQuery; root.fileSearchPending=true; fileSearchProc.running=true; }
     } }
-    function updateFileSearch(q) { fileQuery=q; fileHits=[]; fileSearchPending=true; fileDebounce.restart(); }
+    function updateFileSearch(q) {
+        q = String(q || "");
+        if (q === fileQuery) return;
+        var prev = fileQuery;
+        fileQuery = q;
+        if (q.length === 0) { fileHits = []; fileSearchPending = false; fileDebounce.stop(); return; }
+        // Stale-while-revalidate: keep previous hits visible while refining/backspacing instead of flashing empty
+        var ql = q.toLowerCase(), pl = prev.toLowerCase();
+        if (pl === "" || (ql.indexOf(pl) !== 0 && pl.indexOf(ql) !== 0)) fileHits = [];
+        fileSearchPending = true;
+        fileDebounce.restart();
+    }
 
     // On-demand Quick Look preview snippet reader for Spotlight split-view preview pane
     property string spPreviewPath: ""
@@ -4796,10 +4951,8 @@ Scope {
         emojiTried = true;
         emojiLoadProc.running = true;
     }
-    // the catalog is loaded off the startup burst: on the first Spotlight open / Emoji panel, or 15 s after settings are ready.
-    // Not purely on demand: the system list differs from EmojiData.js after a few entries, so loading it only when the
-    // Emoji panel first opens would swap the grid visibly during the pop-in.
-    Timer { interval: 15000; running: root.settingsReady && !root.emojiTried; onTriggered: root.emojiEnsure() }
+    // Strictly lazy: system emoji catalog is only scanned when the user actually opens the Emoji panel (spSetMode("emoji")),
+    // saving both idle RAM and Spotlight first-open CPU; EmojiData.js provides instant initial entries meanwhile.
     readonly property string emojiLoadCmd: [
         "t=''; for f in /usr/share/unicode/emoji/emoji-test.txt /usr/share/unicode/ucd/emoji/emoji-test.txt /usr/share/unicode-emoji/emoji-test.txt /usr/local/share/unicode/emoji/emoji-test.txt \"$HOME/.local/share/unicode/emoji-test.txt\"; do [ -r \"$f\" ] && { t=\"$f\"; break; }; done",
         "[ -z \"$t\" ] && t=$(find /usr/share /usr/local/share -maxdepth 6 -name emoji-test.txt 2>/dev/null | head -n1)",
@@ -4945,11 +5098,14 @@ Scope {
         return r.length > 0 ? [{ name: "Top Hits", apps: r }] : [];
     }
     function launchApp(e) {
+        if (!e) return;
         var u = {};
         for (var k in appUsage) u[k] = appUsage[k];
         u[e.id] = (u[e.id] || 0) + 1;
         appUsage = u;
         saveTimer.restart();
+        if (hub && hub.dock && typeof hub.dock.notifyLaunching === "function")
+            hub.dock.notifyLaunching(e.id || e.name);
         runEntry(e);
     }
     // Quickshell's DesktopEntry.execute() ignores Terminal=true, so TUI apps (htop, btop, ncdu, ...) started and died at once.
@@ -11804,7 +11960,7 @@ Scope {
                                         title: parts[0]
                                         sub: parts[1]
                                         kind: root.audioKind(modelData, true)
-                                        selected: root.sink !== null && root.sink !== undefined && root.sink.id === modelData.id
+                                        selected: root.pendingSinkId >= 0 ? (root.pendingSinkId === modelData.id) : (root.sink !== null && root.sink !== undefined && root.sink.id === modelData.id)
                                         onClicked: root.chooseAudio(modelData)
                                     }
                                 }
@@ -12017,7 +12173,7 @@ Scope {
                                         title: parts[0]
                                         sub: parts[1]
                                         kind: "mic"
-                                        selected: root.micSource !== null && root.micSource !== undefined && root.micSource.id === modelData.id
+                                        selected: root.pendingSourceId >= 0 ? (root.pendingSourceId === modelData.id) : (root.micSource !== null && root.micSource !== undefined && root.micSource.id === modelData.id)
                                         onClicked: root.chooseAudio(modelData)
                                     }
                                 }
@@ -13312,10 +13468,18 @@ Scope {
                                 model: root.otherConnections.slice(0,5)
                                 delegate: Item {
                                     required property var modelData
+                                    readonly property var pendingEntry: root.connPendingEntry(modelData.name)
+                                    readonly property bool pending: pendingEntry !== null
+                                    readonly property bool effectiveActive: pending ? pendingEntry.target : modelData.active
                                     width: parent.width; height: 30
                                     Rectangle { anchors.fill:parent; radius:8; color:connMa.containsMouse?pp.hover:"transparent" }
-                                    Glyph { x:8; anchors.verticalCenter:parent.verticalCenter; width:14; height:14; kind:(modelData.type==="vpn"||modelData.type==="wireguard")?"lock":"wifi"; color:pp.fg }
-                                    Text { x:30; anchors.verticalCenter:parent.verticalCenter; width:parent.width-42; elide:Text.ElideRight; text:modelData.name+(modelData.active?I18n.tr(" · Connected"):""); color:pp.fg; font.family: root.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize:12 }
+                                    Glyph { x:8; anchors.verticalCenter:parent.verticalCenter; width:14; height:14; kind:(modelData.type==="vpn"||modelData.type==="wireguard")?"lock":"wifi"; color: effectiveActive ? root.accent : pp.fg }
+                                    Text {
+                                        x:30; anchors.verticalCenter:parent.verticalCenter; width:parent.width-42; elide:Text.ElideRight
+                                        text: modelData.name + (pending ? (effectiveActive ? I18n.tr(" · Connecting…") : I18n.tr(" · Disconnecting…")) : (effectiveActive ? I18n.tr(" · Connected") : ""))
+                                        color: pp.fg; opacity: pending ? 0.72 : 1
+                                        font.family: root.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize:12
+                                    }
                                     MouseArea { id:connMa; anchors.fill:parent; hoverEnabled:true; onClicked:root.toggleConnection(modelData) }
                                 }
                             }
@@ -14379,6 +14543,7 @@ Scope {
                 Loader {
                     id: ccL
                     z: 10
+                    asynchronous: true
                     // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
                     // through ccL.item
                     active: false
@@ -14419,7 +14584,7 @@ Scope {
                         // the panel itself never moves above the bar (the menu bar is transparent, so anything that did would
                         // show straight through it). The motion lives in the controls: they slide up into place inside it.
                         onOpeningChanged: if (opening) openSeq++
-                        onVisibleChanged: if (visible) { root.refreshBrightness(); root.refreshKbBrightness(); root.refreshAirDrop(); }
+                        onVisibleChanged: if (visible) Qt.callLater(function () { if (cc.visible) { root.refreshBrightness(); root.refreshKbBrightness(); root.refreshAirDrop(); } })
 
                         // Resize refresh: when the menu bar is made smaller / bigger (or the panel itself changes size or position) the
                         // Control Center's backdrop capture used to stay stuck on the old rectangle. Every such change now drops and
@@ -16485,7 +16650,6 @@ Scope {
             readonly property bool openish: ui.pop === "spot" || (spotUi.item !== null && spotUi.item.spotItem.vis > 0)
             // set on the first open: the Spotlight UI (spotUi below) is built then and kept from that point on
             property bool spotEver: false
-            onSpotEverChanged: root.emojiEnsure()     // emoji catalog loads on the first Spotlight open (MAC-044)
             onOpenishChanged: { root.popCount += (openish ? 1 : -1); if (!openish) glassGo = false; else spotEver = true; }     // keeps the window-geometry poller running while Spotlight is open
             // The windows behind Spotlight only start STREAMING once its open animation is over: starting every window capture
             // (a compositor round trip each) in the middle of the 220 ms pop was what made toggling Spotlight stutter. Until then the

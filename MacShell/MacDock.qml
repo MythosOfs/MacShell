@@ -854,6 +854,17 @@ Scope {
         }
     }
 
+    // Trigger Dock launch-bounce for apps started outside the Dock (e.g. Spotlight / menu)
+    function notifyLaunching(appId) {
+        var key = String(appId || "").replace(/\.desktop$/i, "").toLowerCase().trim();
+        if (!key) return;
+        var L = {};
+        for (var k in launching) L[k] = launching[k];
+        L[key] = Date.now();
+        launching = L;
+        pruneTimer.restart();
+    }
+
     function togglePin(item) {
         var out = [], found = false;
         for (var i = 0; i < pinned.length; i++) {

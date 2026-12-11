@@ -112,9 +112,9 @@ Scope {
         anim.duration = effect === "fade" ? fadeMs : genieMs;
         anim.restart();
     }
-    // The real window only moves once its picture is in hand (a first capture of a window is paced by the shell
-    // and can take a few hundred ms). If it never arrives, the effect is skipped rather than played on nothing.
-    Timer { id: captureWait; interval: 900; onTriggered: if (!fx.captured) fx.giveUp() }
+    // The real window only moves once its picture is in hand, with a tight 240 ms budget so a slow cold
+    // capture never feels stuck; if it does not arrive in time, fall back cleanly without animating an empty frame.
+    Timer { id: captureWait; interval: 240; onTriggered: if (!fx.captured) fx.giveUp() }
     NumberAnimation {
         id: anim
         target: fx; property: "progress"
@@ -175,6 +175,23 @@ Scope {
                 }
             }
             ShaderEffectSource { id: capTex; sourceItem: (ow.mine && fx.effect === "genie") ? cap : null; hideSource: true; visible: false; live: false; smooth: true }
+
+            // Immediate zero-FBO visual feedback while waiting for the window capture to land (<240 ms)
+            Rectangle {
+                id: pendingFeedback
+                readonly property bool waiting: ow.mine && !fx.captured && fx.job !== null && !fx.job.reverse
+                visible: waiting
+                x: ow.w.x - ow.ox
+                y: ow.w.y - ow.oy
+                width: Math.max(0, ow.w.width)
+                height: Math.max(0, ow.w.height)
+                radius: 12
+                color: Qt.rgba(0, 0, 0, 0.08)
+                opacity: waiting ? 1 : 0
+                scale: waiting ? 0.985 : 1.0
+                Behavior on opacity { NumberAnimation { duration: 100; easing.type: Easing.OutQuad } }
+                Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
+            }
 
             // Genie
             ShaderEffect {

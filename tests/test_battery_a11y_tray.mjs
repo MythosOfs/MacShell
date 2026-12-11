@@ -43,8 +43,9 @@ const batBtn = bar.slice(bar.indexOf("id: batBtn"), bar.indexOf("// notification
 assert.ok(/ui\.openPop\("bat", /.test(batBtn), "missing: " + /ui\.openPop\("bat", /);
 assert.ok(!/openPop\("cc"/.test(batBtn), "unexpected: " + /openPop\("cc"/);
 assert.ok(/visible: root\.hasBattery/.test(batBtn), "missing: " + /visible: root\.hasBattery/);
-// Low Power: one shared state through power-profiles-daemon, no powerprofilesctl polling in the Settings pane
-assert.ok(/readonly property bool lowPower: PowerProfiles\.profile === PowerProfile\.PowerSaver/.test(bar), "missing: " + /readonly property bool lowPower: PowerProfiles\.profile === PowerProfile\.PowerSaver/);
+// Low Power: one shared state through power-profiles-daemon (with optimistic UI overlay), no powerprofilesctl polling in the Settings pane
+assert.ok(/readonly property bool lowPowerActual: PowerProfiles\.profile === PowerProfile\.PowerSaver/.test(bar), "missing: lowPowerActual");
+assert.ok(/readonly property bool lowPower: lowPowerOpt >= 0 \? \(lowPowerOpt === 1\) : lowPowerActual/.test(bar), "missing: optimistic lowPower");
 assert.ok(/onToggled: v => root\.setLowPower\(v\)/.test(bar), "missing: " + /onToggled: v => root\.setLowPower\(v\)/);
 assert.ok(!/powerprofilesctl/.test(settings), "unexpected: " + /powerprofilesctl/);
 assert.ok(/root\.bar\.showBorders = v/.test(settings), "missing: " + /root\.bar\.showBorders = v/);

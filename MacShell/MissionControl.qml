@@ -638,6 +638,18 @@ Scope {
                     return -1;
                 }
 
+                // Immediate zero-FBO visual feedback while window snapshots are being collected before `armed` flips true:
+                // a subtle translucent scrim acknowledges the hotkey on frame 1 and hands off cleanly to `mcRoot` once armed.
+                Rectangle {
+                    id: preArmScrim
+                    anchors.fill: parent
+                    readonly property bool want: root.open && !root.armed && !root.captureDrain
+                    color: root.darkMode ? Qt.rgba(0.04, 0.05, 0.08, 0.22) : Qt.rgba(0.08, 0.09, 0.12, 0.18)
+                    opacity: want ? 1 : 0
+                    visible: opacity > 0 && !root.armed && !root.captureDrain
+                    Behavior on opacity { NumberAnimation { duration: 110; easing.type: Easing.OutQuad } }
+                }
+
                 Item {
                     id: mcRoot
                     anchors.fill: parent

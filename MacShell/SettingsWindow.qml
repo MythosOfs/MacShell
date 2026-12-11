@@ -575,7 +575,23 @@ Window {
 
     // Settings always opens as a floating, centred window: the shell registers its own window rule (root.registerSettingsRule),
     // so no windowrule is needed in the Hyprland config. The dispatches below are only the fallback / re-apply.
-    onVisibleChanged: if (visible) { root.registerSettingsRule(false); if (root.bar) { root.bar.updateDialogOpen = root.bar.updateState === "available"; root.bar.checkForUpdates(true); } showNormal(); applyScaledSize(); floatTries = 0; floatTimer.restart(); if (root.glassState === "idle") root.startGlass(); frame.forceActiveFocus(); }
+    // Defer the network update check past the first paint so opening Settings feels instant
+    Timer {
+        id: updateCheckDelay
+        interval: 750
+        onTriggered: if (prefsWindow.visible && root.bar) root.bar.checkForUpdates(true)
+    }
+    onVisibleChanged: {
+        if (visible) {
+            root.registerSettingsRule(false);
+            if (root.bar) { root.bar.updateDialogOpen = root.bar.updateState === "available"; updateCheckDelay.restart(); }
+            showNormal(); applyScaledSize(); floatTries = 0; floatTimer.restart();
+            if (root.glassState === "idle") root.startGlass();
+            frame.forceActiveFocus();
+        } else {
+            updateCheckDelay.stop();
+        }
+    }
     property int floatTries: 0
     readonly property int maxScreenW: {
         var fm = Hyprland.focusedMonitor;
@@ -1458,8 +1474,9 @@ Window {
 
             Loader {
                 id: paneLoader
-                // nothing of Settings stays built while the window is closed
+                // nothing of Settings stays built while the window is closed; asynchronous avoids freezing the open frame / pane switch
                 active: prefsWindow.visible
+                asynchronous: true
                 x: 22
                 y: 58
                 width: flick.width - 44

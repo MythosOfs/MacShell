@@ -66,7 +66,7 @@ assert.ok(dockApply >= 0 && barApply > dockApply, "bar settings must be applied 
 // ── R4-3: no start-up probes; Control Center and Hub refresh on visibility ──
 assert.doesNotMatch(bar, /interval: 1800; running: true/);
 assert.doesNotMatch(bar, /interval: 2200; running: true/);
-assert.match(bar, /onVisibleChanged: if \(visible\) \{ root\.refreshBrightness\(\); root\.refreshKbBrightness\(\); root\.refreshAirDrop\(\); \}/);
+assert.match(bar, /onVisibleChanged: if \(visible\) Qt\.callLater\(function \(\) \{ if \(cc\.visible\) \{ root\.refreshBrightness\(\); root\.refreshKbBrightness\(\); root\.refreshAirDrop\(\); \} \}\)/);
 assert.match(bar, /onVisibleChanged: if \(visible\) \{ root\.refreshKbBrightness\(\); root\.refreshAirDrop\(\); \}/);
 for (const fn of ["refreshKbBrightness", "refreshAirDrop"]) assert.match(bar, new RegExp(`function ${fn}\\(`));
 

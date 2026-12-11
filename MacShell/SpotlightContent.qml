@@ -28,7 +28,7 @@ Scope {
     }
     Timer {
         id: debounce
-        interval: 120
+        interval: 60
         onTriggered: if (sc.query.length >= 2 && !providerProc.running) { sc.runFor = sc.query; providerProc.running = true; }
     }
     Process {
@@ -40,7 +40,7 @@ Scope {
             sc.hits = Array.isArray(a) ? a : [];
             sc.resultsFor = sc.runFor;
         } }
-        onExited: if (sc.runFor !== sc.query) debounce.restart()      // the user typed on: latest query wins
+        onExited: if (sc.query.length >= 2 && sc.runFor !== sc.query) debounce.restart()      // the user typed on: latest query wins
     }
 
     readonly property var kindLabel: ({ bookmark: "Bookmark", history: "History", tab: "Tab", window: "Window", media: "Media", content: "File Content" })
@@ -76,12 +76,16 @@ Scope {
         return function () {};
     }
 
-    // Rows for the query; [] until the provider answered this exact query. `taken` holds rows already shown,
-    // so an open window the shell lists itself does not appear twice.
+    // Rows for the query; stale-while-revalidate keeps prior prefix hits visible while the new query runs.
+    // `taken` holds rows already shown, so an open window the shell lists itself does not appear twice.
     function items(q, taken) {
         Qt.callLater(sc.request, String(q || ""));      // not inside the caller's binding: it would loop on `query`
         var s = String(q || "").trim();
-        if (s.length < 2 || resultsFor !== s) return [];
+        if (s.length < 2) return [];
+        if (resultsFor !== s) {
+            var sl = s.toLowerCase(), rl = resultsFor.toLowerCase();
+            if (rl === "" || (sl.indexOf(rl) !== 0 && rl.indexOf(sl) !== 0)) return [];
+        }
         var seen = {};
         for (var i = 0; taken && i < taken.length; i++) seen[String(taken[i].title)] = true;
         var out = [];

@@ -115,11 +115,11 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     assert.match(bar, /calDay: Qt\.formatDate\(clock\.date, "yyyyMMdd"\)/);
     assert.match(bar, /calData: \{ calDay; return calCells\(\); \}/);
     assert.doesNotMatch(bar, /calData: \{ clock\.date;/);
-    // MAC-044: emoji catalog not loaded in the startup burst; on Spotlight open, Emoji panel, or 15 s later
+    // MAC-044 + Item 408: emoji catalog strictly lazy — only loaded when the Emoji panel is opened (saves RAM & Spotlight first-open CPU)
     assert.doesNotMatch(bar, /onSettingsReadyChanged: \{[^}]*emojiEnsure/, "emoji catalog must not load at settingsReady");
-    assert.match(bar, /onSpotEverChanged: root\.emojiEnsure\(\)/, "first Spotlight open must load the catalog");
+    assert.doesNotMatch(bar, /onSpotEverChanged: root\.emojiEnsure\(\)/, "Spotlight first-open must not eagerly scan emoji catalog");
+    assert.doesNotMatch(bar, /interval: 15000; running: root\.settingsReady && !root\.emojiTried; onTriggered: root\.emojiEnsure\(\)/, "background 15s emoji scan timer must stay removed");
     assert.match(bar, /if \(m === "emoji"\) \{ root\.emojiEnsure\(\);/, "Emoji panel must load the catalog");
-    assert.match(bar, /interval: 15000; running: root\.settingsReady && !root\.emojiTried; onTriggered: root\.emojiEnsure\(\)/);
     // MAC-045: backlight percent rounded exactly like brightnessctl -m (float math + roundf); goldens from its C formula
     const pct = fn("MacBar.qml", "backlightPct");
     for (const [c, m, r] of [[0, 255, 0], [255, 255, 100], [128, 255, 50], [1, 7, 14], [25440, 96000, 26], [50400, 96000, 52],
