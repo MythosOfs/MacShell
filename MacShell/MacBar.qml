@@ -4365,6 +4365,7 @@ Scope {
             var restore = focusPrevWallpaper;
             focusPrevWallpaper = "";
             applyFocusWallpaper(restore);
+            if (spacesActive) spaceWallT.restart();      // per-Space wallpapers: the Space now in front may have changed meanwhile
         }
     }
     function toggleDnd() {
