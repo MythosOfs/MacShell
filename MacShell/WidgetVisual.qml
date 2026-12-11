@@ -21,7 +21,7 @@ Item {
     // (or its Reduce-Transparency fallback) as usual and lays the accent over it, more opaque when transparency is reduced.
     readonly property bool tinted: wstyle === "tinted"
     readonly property string baseStyle: tinted ? host.effectiveStyle(wtype, "liquid", host.reduceTransparency) : wstyle
-    readonly property color tintColor: tinted ? Qt.alpha(host.tintAccent, host.reduceTransparency ? 0.9 : 0.55) : "transparent"
+    readonly property color tintColor: tinted ? Qt.rgba(host.tintAccent.r, host.tintAccent.g, host.tintAccent.b, host.reduceTransparency ? 0.9 : 0.55) : "transparent"
     readonly property bool darkText: tinted || host.darkGlass
         Component {
             id: weatherVisual
