@@ -113,6 +113,8 @@ Item {
     }
     GlassCtx {
         id: gctx
+        showBorders: sg.bar ? sg.bar.showBorders : false
+        contrastBoost: sg.bar && sg.bar.increaseContrast ? 0.25 : 0
         src: blurSrc
         srcRect: Qt.rect(-sg.m, -sg.m, sg.width + 2 * sg.m, sg.height + 2 * sg.m)
         frame: sg

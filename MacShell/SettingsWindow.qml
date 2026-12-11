@@ -2792,6 +2792,16 @@ Window {
                     SSwitch { t: pal; checked: root.bar ? root.bar.reduceTransparency : false; onToggled: v => { if (root.bar) root.bar.reduceTransparency = v; } }
                 }
                 SRow {
+                    t: pal; title: I18n.tr("Show borders")
+                    subtitle: I18n.tr("Outline glass buttons, popovers, Control Center tiles and the Dock")
+                    SSwitch { t: pal; checked: root.bar ? root.bar.showBorders : false; onToggled: v => { if (root.bar) root.bar.showBorders = v; } }
+                }
+                SRow {
+                    t: pal; title: I18n.tr("Increase contrast")
+                    subtitle: I18n.tr("Make glass less transparent and secondary text easier to read")
+                    SSwitch { t: pal; checked: root.bar ? root.bar.increaseContrast : false; onToggled: v => { if (root.bar) root.bar.increaseContrast = v; } }
+                }
+                SRow {
                     t: pal; title: I18n.tr("Screen zoom")
                     subtitle: Math.round(accPaneCol.zoomLevel * 100) + "%"
                     SSlider {
@@ -3246,9 +3256,9 @@ Window {
             readonly property var dev: UPower.displayDevice
             readonly property real pct: dev ? Math.round(dev.percentage <= 1 ? dev.percentage * 100 : dev.percentage) : 0
             readonly property bool charging: dev && (dev.state === UPowerDeviceState.Charging || dev.state === UPowerDeviceState.FullyCharged)
-            property string profile: ""
-            Component.onCompleted: ppGet.running = true
-            Process { id: ppGet; command: ["powerprofilesctl", "get"]; stdout: StdioCollector { onStreamFinished: batPane.profile = text.trim() } }
+            // read and set through power-profiles-daemon (Quickshell PowerProfiles), so the battery popover's Low Power switch and
+            // this control always show the same profile
+            readonly property var profiles: [PowerProfile.PowerSaver, PowerProfile.Balanced, PowerProfile.Performance]
             SCard {
                 t: pal
                 SRow {
@@ -3268,8 +3278,8 @@ Window {
                     subtitle: I18n.tr("Power profile used by the system")
                     SSegmented {
                         t: pal; model: ["Low Power", "Automatic", "High Power"]; segWidth: 84
-                        current: ["power-saver", "balanced", "performance"].indexOf(batPane.profile)
-                        onPicked: i => { var p = ["power-saver", "balanced", "performance"][i]; Quickshell.execDetached(["powerprofilesctl", "set", p]); batPane.profile = p; }
+                        current: batPane.profiles.indexOf(PowerProfiles.profile)
+                        onPicked: i => { if (i === 0 && root.bar) root.bar.setLowPower(true); else PowerProfiles.profile = batPane.profiles[i]; }
                     }
                 }
             }
