@@ -346,6 +346,8 @@ Scope {
     }
     property bool uiSounds: true              // Apple-style UI sounds (volume pop, notification, screenshot, charger, lock)
     property bool btAudioAutoSwitch: true     // a Bluetooth output that connects becomes the default output
+    property bool iphoneMirroring: false      // iPhone Mirroring (AirPlay receiver via uxplay), opt-in in Settings › Sharing
+    property string iphoneMirroringName: ""   // AirPlay name the iPhone shows; "" = hostname
     property bool gamingMode: false           // Game Mode switched on by hand
     property bool gamingAuto: true            // Game Mode turns itself on while a game is fullscreen
     property bool gamingAutoActive: false
@@ -436,7 +438,7 @@ Scope {
         "barStyle", "barGlass", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "liveWallGlass", "glassDebug", "wallpaperPath", "use24h", "language", "showDate",
         "showSeconds", "showBatteryPercent", "showCpu", "showRam", "showGpu", "showDisk", "showTemp", "showNet", "showTray", "trayCollapse", "showSearch", "showAudioHub",
         "spotlightEnabled", "reduceMotion", "reduceTransparency", "showBorders", "increaseContrast", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
-        "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
+        "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
         "notifDnd", "dnd", "nightOn", "keepAwake",
         "barAutoHide", "globalMenuEnabled", "liveActivities", "barRightOrder", "focusActiveId", "focusProfiles", "spotlightActions",
@@ -4406,7 +4408,7 @@ Scope {
         if (clipHistory && barEnabled && settingsReady) clipProbe.running = true;
         else { clipWatchText.running = false; clipWatchImg.running = false; }
     }
-    onSettingsReadyChanged: { clipStart(); updateScreenshotRenameSince(); }
+    onSettingsReadyChanged: { clipStart(); updateScreenshotRenameSince(); if (iphoneMirroring) mirrorApply(false, false); }
     onClipHistoryChanged: clipStart()
     Process {
         id: clipProbe
@@ -4815,6 +4817,11 @@ Scope {
               run: function () { if (hub && hub.eco) hub.eco.openFinder(""); } },
             { title: I18n.tr("AirDrop & Continuity"), aliases: ["airdrop", "continuity", "phone", "scrcpy"], glyph: "airdrop",
               run: function () { if (hub && hub.eco) hub.eco.openContinuity(); } },
+            { title: I18n.tr("iPhone Mirroring"), glyph: "airplay",
+              aliases: ["iphone", "ipad", "airplay", "airplay mirroring", "screen mirroring", "mirroring", "uxplay"],
+              sub: root.mirrorState === "missing" ? I18n.tr("uxplay not installed \u2013 open Sharing settings")
+                   : root.iphoneMirroring ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
+              run: function () { if (root.mirrorState === "missing") openSettings("sharing"); else root.toggleIphoneMirroring(); } },
             { title: I18n.tr("Capture Toolbar"), aliases: ["capture", "screenshot bar"], glyph: "search",
               run: function () { if (hub && hub.capture) hub.capture.openToolbar(); } },
             { title: I18n.tr("Activity Monitor"), aliases: ["activity", "processes", "task manager"], glyph: "cpu",
@@ -4853,7 +4860,7 @@ Scope {
             var preferred = !!action.aliases && action.aliases.indexOf(s) >= 0;
             var match = action.title.toLowerCase().indexOf(s);
             if (!preferred && (match < 0 || (prefixOnly && match !== 0))) continue;
-            var item = { title: action.title, sub: I18n.tr("Action"), icon: "", glyph: action.glyph,
+            var item = { title: action.title, sub: action.sub || I18n.tr("Action"), icon: "", glyph: action.glyph,
                          confirm: action.confirm === true, run: action.run, preferred: preferred };
             if (preferred) out.unshift(item);
             else out.push(item);
@@ -5711,6 +5718,53 @@ Scope {
         }
     }
     onGamingAutoChanged: { if (!gamingAuto) gamingAutoActive = false; else gameProbeDelay.restart(); }
+
+    // ═════════════ IPHONE MIRRORING (AirPlay receiver, opt-in) ═════════════
+    // assets/uxplay-ctl.sh owns the uxplay process (own session, pid file, lock), so it outlives a shell restart without a
+    // zombie and a second start is a no-op. Nothing runs while the switch is off; the state is read once per action.
+    readonly property string mirrorScript: decodeURIComponent(String(Qt.resolvedUrl("assets/uxplay-ctl.sh")).replace(/^file:\/\//, ""))
+    property string mirrorState: ""           // "" not checked yet | missing (no uxplay) | stopped | running
+    property bool mirrorAnnounce: false       // say how to connect once a user-started receiver is up
+    property var mirrorNext: null             // the latest request made while the helper was busy
+    property string mirrorOp: ""
+    function mirrorRun(args) {
+        if (mirrorProc.running) { mirrorNext = args; return; }
+        mirrorOp = args[0];
+        mirrorProc.command = ["sh", "-c", "\"$0\" \"$@\" 2>&1", mirrorScript].concat(args);
+        mirrorProc.running = true;
+    }
+    function mirrorApply(restart, announce) {
+        mirrorAnnounce = announce;
+        mirrorRun(iphoneMirroring ? [restart ? "restart" : "start", iphoneMirroringName] : ["stop"]);
+    }
+    function mirrorRefresh() { if (!mirrorProc.running && !mirrorNext) mirrorRun(["status"]); }     // a busy helper reports the state anyway
+    function toggleIphoneMirroring() { iphoneMirroring = !iphoneMirroring; }
+    onIphoneMirroringChanged: if (settingsReady) mirrorApply(false, true)
+    onIphoneMirroringNameChanged: if (settingsReady && iphoneMirroring) mirrorApply(true, true)
+    Process {
+        id: mirrorProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var lines = text.trim().split("\n");
+                var st = lines.pop();
+                var op = root.mirrorOp;
+                root.mirrorState = st;
+                if (op !== "start" && op !== "restart") return;
+                if (st === "running") {
+                    if (root.mirrorAnnounce)
+                        Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("iPhone Mirroring"),
+                            I18n.tr("On your iPhone or iPad: Control Center › Screen Mirroring › ") + (root.iphoneMirroringName || I18n.tr("this computer"))]);
+                } else if (root.iphoneMirroring) {
+                    root.iphoneMirroring = false;     // the switch shows what really runs
+                    Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("iPhone Mirroring"), st === "missing"
+                        ? I18n.tr("uxplay is not installed. Install it with: sudo pacman -S uxplay (avahi-daemon must be running)")
+                        : I18n.tr("Couldn't start the AirPlay receiver. ") + lines.join(" ")]);
+                }
+            }
+        }
+        // later: the output of this run is read first
+        onExited: Qt.callLater(function () { if (root.mirrorNext) { var a = root.mirrorNext; root.mirrorNext = null; root.mirrorRun(a); } })
+    }
 
     // ═════════════ SETTINGS PERSISTENCE ═════════════
     readonly property string settingsSig: settingKeys.map(function (k) { return String(root[k]); }).join("|")

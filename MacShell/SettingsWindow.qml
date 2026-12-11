@@ -3050,7 +3050,7 @@ Window {
             property bool smbOn: false
             property bool vncOn: false
             property string hostName: ""
-            Component.onCompleted: shProbe.running = true
+            Component.onCompleted: { shProbe.running = true; if (root.bar) root.bar.mirrorRefresh(); }
             // MAC-019: never expose wayvnc on 0.0.0.0 without authentication. Start only when
             // ${XDG_CONFIG_HOME:-$HOME/.config}/wayvnc/config actively sets enable_auth=true; otherwise point
             // the user at the required config instead of starting an unauthenticated server.
@@ -3106,6 +3106,62 @@ Window {
                     }
                 }
             }
+            // iPhone Mirroring: opt-in AirPlay receiver (uxplay); the bar owns the process, this only flips its setting
+            SLabel { t: pal; header: true; text: I18n.tr("iPhone Mirroring") }
+            SCard {
+                t: pal
+                SRow {
+                    id: mirrorRow
+                    readonly property string st: root.bar ? root.bar.mirrorState : ""
+                    readonly property bool on: !!root.bar && root.bar.iphoneMirroring
+                    t: pal; title: I18n.tr("iPhone Mirroring (AirPlay / UxPlay)")
+                    subtitle: st === "missing" ? I18n.tr("uxplay is not installed \u2013 install it with: sudo pacman -S uxplay")
+                              : st === "running" ? I18n.tr("Active \u2013 your iPhone or iPad can mirror to this computer")
+                              : on ? I18n.tr("Starting\u2026")
+                              : st === "" ? I18n.tr("Off") : I18n.tr("Available \u2013 off")
+                    SSwitch {
+                        t: pal
+                        enabled: mirrorRow.st !== "missing"
+                        opacity: enabled ? 1 : 0.4
+                        checked: !!root.bar && root.bar.iphoneMirroring
+                        onToggled: v => { if (root.bar) root.bar.iphoneMirroring = v; }
+                    }
+                }
+                SRow {
+                    t: pal; title: I18n.tr("Device Name"); subtitle: I18n.tr("Shown on the iPhone under Screen Mirroring")
+                    Rectangle {
+                        width: 210; height: 26; radius: 6
+                        color: pal.ctrl
+                        border.width: 1
+                        border.color: pal.cardBorder
+                        TextInput {
+                            id: mirrorName
+                            anchors.fill: parent
+                            anchors.leftMargin: 8; anchors.rightMargin: 8
+                            verticalAlignment: TextInput.AlignVCenter
+                            clip: true
+                            selectByMouse: true
+                            maximumLength: 63
+                            color: pal.text
+                            selectionColor: pal.accent
+                            font.family: root.fontForWeight(Font.Normal, pal.fam)
+                            font.pixelSize: 12
+                            text: root.bar ? root.bar.iphoneMirroringName : ""
+                            onEditingFinished: { if (root.bar && root.bar.iphoneMirroringName !== text.trim()) root.bar.iphoneMirroringName = text.trim(); }
+                        }
+                        Text {
+                            visible: mirrorName.text === "" && !mirrorName.activeFocus
+                            anchors.fill: mirrorName
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            color: pal.text2
+                            font: mirrorName.font
+                            text: shPaneCol.hostName || "MacShell"
+                        }
+                    }
+                }
+            }
+            SLabel { t: pal; text: I18n.tr("Shows your iPhone or iPad screen and sound in a window. Needs avahi-daemon and the same network; control from the PC is not supported.") }
         }
     }
 
