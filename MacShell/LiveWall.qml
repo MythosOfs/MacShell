@@ -18,10 +18,12 @@ Item {
     property int priority: 0         // higher wins the per-(role, video) decoder lease across monitors
     property bool preferred: false   // tie-breaker (e.g. primary/focused monitor)
     property bool ownsDecoder: false // managed by LiveWallRegistry: at most one MediaPlayer per (role, video)
-    readonly property bool active: live && video !== ""
+    readonly property bool active: live && video !== "" && (!userGated || users > 0)
+    property bool userGated: false   // when true, the decoder only exists while a WallCrop still uses the wall
     property int users: 0            // MacWidgets' shared wall: number of WallCrops showing it
     property int unloadAfterMs: 5000
     property bool unloaded: false
+    property real resumePos: 0       // last playback position, so a resume after the pause-unload does not jump to frame 0
     property string _regKey: ""
 
     function _syncLease() {
@@ -35,6 +37,7 @@ Item {
     onActiveChanged: { if (!active) unloaded = false; _syncLease(); }
     onVideoChanged: _syncLease()
     onRoleChanged: _syncLease()
+    onUsersChanged: _syncLease()
     onPausedChanged: {
         if (!paused) {
             pauseUnloadT.stop();
@@ -59,13 +62,18 @@ Item {
         sourceComponent: Item {
             id: box
             readonly property bool run: !lw.paused
-            onRunChanged: { if (run) mp.play(); else mp.pause(); }
+            function resumeFrom() { if (lw.resumePos > 0) mp.position = lw.resumePos; }
+            onRunChanged: {
+                if (run) { resumeFrom(); mp.play(); }
+                else { lw.resumePos = mp.position; mp.pause(); }
+            }
             MediaPlayer {
                 id: mp
                 source: "file://" + lw.video
                 loops: MediaPlayer.Infinite
                 videoOutput: vo
-                Component.onCompleted: { if (box.run) play(); }
+                onErrorOccurred: function (error, errorString) { console.warn("[livewall] cannot play", lw.video, error, errorString); }
+                Component.onCompleted: { if (box.run) { box.resumeFrom(); play(); } }
             }
             VideoOutput {
                 id: vo

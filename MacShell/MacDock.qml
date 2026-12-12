@@ -203,7 +203,7 @@ Scope {
     // the dock keeps one fixed look (dark): switching the system between Light and Dark does not change its colours
     readonly property bool dockDark: true
     property string appearanceMode: "dark"      // light | dark | auto (kept in step with the Menu Bar, see setAppearance)
-    property string dockStyle: "blur"   // "blur" = Normal Blur, "liquid" = Apple Liquid Glass
+    property string dockStyle: "liquid"   // "blur" = Normal Blur, "liquid" = Apple Liquid Glass (the Tahoe default)
     // Liquid Glass tuning (settings.json): rim = edge highlight, grain = noise, liquid = refraction depth
     property real glassRim: 0.45
     property real glassGrain: 0.03
@@ -369,19 +369,24 @@ Scope {
     property var stackItems: []
     property bool stackLoading: false
     property string stackScreen: ""
+    property string stackRequestPath: ""     // the folder the current listing belongs to; stale runs are dropped
     property real stackAnchorX: 0
     property real stackAnchorY: 0
     Process {
         id: stackListProc
         property string targetPath: ""
-        command: ["sh", "-c", "cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -printf '%T@\\t%y\\t%f\\n' 2>/dev/null | sort -rn | head -n 36", "sh", targetPath]
+        command: ["sh", "-c", "printf 'P:%s\\n' \"$1\"; cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -printf '%T@\\t%y\\t%f\\n' 2>/dev/null | sort -rn | head -n 36", "sh", targetPath]
         stdout: StdioCollector {
             onStreamFinished: {
-                root.stackItems = DockLogic.parseFolderListing(text, stackListProc.targetPath);
+                // the listing carries its own folder path, so a displaced run's late output can never be parsed
+                // against the folder that was opened after it
+                var nl = text.indexOf("\n"), p = stackListProc.targetPath, body = text;
+                if (nl >= 0 && text.substring(0, 2) === "P:") { p = text.substring(2, nl); body = text.substring(nl + 1); }
+                if (p !== root.stackRequestPath) return;
+                root.stackItems = DockLogic.parseFolderListing(body, p);
                 root.stackLoading = false;
             }
         }
-        onExited: root.stackLoading = false
     }
     function openFolderStack(folder, screenName, ax, ay) {
         if (!folder || !folder.path) return;
@@ -395,6 +400,7 @@ Scope {
         stackAnchorY = ay || 0;
         stackItems = [];
         stackLoading = true;
+        stackRequestPath = folder.path;
         stackListProc.running = false;
         stackListProc.targetPath = folder.path;
         stackListProc.running = true;
@@ -514,7 +520,8 @@ Scope {
         desktopIcons = true; desktopIconSize = 48;
         iconSize = 52; magnification = 1.7; magnificationEnabled = true;
         spacing = 6; margin = 6; cornerRadius = 18;
-        darkMode = true; appearanceMode = "dark"; glassOpacity = 0.42; glassBlur = 5; glassLiquid = 1.0; dockStyle = "blur"; accent = "#0a84ff"; fontFamily = "Open Runde";
+        darkMode = true; appearanceMode = "dark"; glassOpacity = 0.42; glassBlur = 5; glassLiquid = 1.0; dockStyle = "liquid"; accent = "#0a84ff"; fontFamily = "Open Runde";
+        glassRim = 0.45; glassGrain = 0.03; glassDebug = false; wallpaperPath = "";
         iconTint = false; iconTintColor = "#0a84ff"; iconTintStrength = 1.0;
         hideMode = "smart"; hideDelay = 450; monitor = "";
         showTrash = true; showLabels = true; showIndicators = true; showRunningApps = true; iconTile = true; bounceOnLaunch = true; showThumbs = true; windowCapture = true; glassLive = true;
@@ -1563,7 +1570,10 @@ Scope {
                         var c = rep.itemAt(i);
                         if (!c || !c.modelData || c.modelData.special !== "trash") continue;
                         var p = c.mapToItem(ui, c.width / 2, c.height / 2);
-                        return Qt.point(p.x, p.y + (win.modelData.height - win.height));
+                        // undo screenToUi: a right-anchored dock offsets x by the panel width, vertical docks never offset y
+                        var sx = root.dockPosition === "right" ? p.x + (win.modelData.width - win.width) : p.x;
+                        var sy = root.isVertical ? p.y : p.y + (win.modelData.height - win.height);
+                        return Qt.point(sx, sy);
                     }
                     return null;
                 }
