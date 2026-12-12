@@ -49,20 +49,23 @@ CU_PER_HOUR = {
     "L4": 4.82,
     "A100-40GB": 11.77,
     "A100-80GB": 15.0,
+    "H100-80GB": 21.0,
 }
 
 
 def estimate_compute_units(gpu: str, rows: int, seeds: int, epochs: int,
-                           gen_hours: float = 0.5, dpo: bool = False) -> dict:
+                           gen_hours: float = 3.0, dpo: bool = False) -> dict:
     """Transparent CU budget for Phase 2.
 
-    Training time scales with rows * epochs. The figures below are conservative for a
-    ~270M full fine-tune on short (<=256 token) rows with loss on the answer tokens only;
-    the teacher model that writes the data runs locally on Leon's 5090 and costs no Colab
-    CU, so only Colab-side data prep (tokenising + verification) is counted as gen_hours.
-    Actual wall time depends on Colab's shared-GPU contention.
+    Per Leon's requirement, *both* the teacher data generation and the fine-tune run on
+    Colab (0 % local GPU): the teacher (an 80 GB-class Qwen4-35B-A3B FP8 / Gemma-4-31B via
+    vLLM on an A100-80GB or H100-80GB) generates the dataset, then the tiny model is trained.
+    Training time scales with rows * epochs; the ~270M full fine-tune on short (<=256 token)
+    rows with loss on the answer tokens only. Colab CU-per-hour figures are estimates; the
+    shared-GPU contention makes wall time variable.
     """
-    rows_per_hour = {"T4": 45_000, "L4": 110_000, "A100-40GB": 200_000, "A100-80GB": 240_000}
+    rows_per_hour = {"T4": 45_000, "L4": 110_000, "A100-40GB": 200_000,
+                     "A100-80GB": 240_000, "H100-80GB": 300_000}
     rph = rows_per_hour.get(gpu, 100_000)
     train_hours_per_seed = (rows / rph) * epochs
     train_hours = train_hours_per_seed * seeds
@@ -73,8 +76,8 @@ def estimate_compute_units(gpu: str, rows: int, seeds: int, epochs: int,
     return {
         "gpu": gpu,
         "cu_per_hour": rate,
-        "colab_data_prep_hours": gen_hours,
-        "note": "teacher data generation runs locally, not on Colab CU",
+        "colab_teacher_generation_hours": gen_hours,
+        "note": "teacher (vLLM, 80GB) and fine-tune both run on Colab; local GPU unused",
         "train_hours_per_seed": round(train_hours_per_seed, 3),
         "train_hours_total": round(train_hours, 3),
         "dpo_hours": round(dpo_hours, 3),

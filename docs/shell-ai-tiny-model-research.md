@@ -184,7 +184,8 @@ Alles unter `tools/shell-ai-tiny/` und bereits getestet (`unittest`, `py_compile
 - **`wire.py`** — Parser/Serializer + semantische Validierung (Range-Clamping, Enum, String-Clean, Längen), die `validate_action` aus `shell-ai.py` spiegelt.
 - **`eval.py` — Harness** mit Metriken (grammar-valid, route-correct, semantic-match, exact-sequence; pro Kategorie/Sprache), Modi `--oracle`, `--predictions`, `--endpoint` (echter llama-server mit Grammatik).
 - **`test_tiny.py`** (20 Tests) + `tests/test_shell_ai_tiny.py` (Repo-Gate-Wrapper): u. a. **Schema-Drift-Check gegen `shell-ai.py`**, alle 217 Targets gegen Grammatik, Roundtrip, Oracle = 100 %.
-- **`generate_data.py`** — Seed-Datengenerator (reverse generation, grammar-verifiziert; erzeugt ~1.016 Seed-Zeilen + 120 Lehrer-Prompts) und Prompt-Dump für den lokalen Qwen4-35B-Lehrer.
+- **`generate_data.py`** — Seed-Datengenerator (reverse generation, grammar-verifiziert; erzeugt ~1.016 Seed-Zeilen + ~1.057 Lehrer-Prompts) und Prompt-Dump für den Colab-Lehrer.
+- **`generate_data_colab.py`** — Teacher-Datengenerierung **auf Colab** per vLLM (Qwen4-35B-A3B FP8 / Gemma-4-31B auf A100/H100 80 GB), 0 % lokale GPU; samplert die Prompts, bereinigt/dedupliziert und verifiziert jeden `output` gegen die Grammatik.
 - **`prune_vocab.py`** — Vocab-Pruning (BPE **und** Unigram), Token-Frequenzen aus Korpus, `token_map.json` für Embedding-Remap.
 - **`train_colab.py`** — Full-FT-Pipeline: pruned Modell laden, Embeddings remappen, 5 Seeds, Soup, optional ORPO, GGUF-Konvertierung (Q8_0 + Q4_K_M), CU-Kalkulation.
 
@@ -224,7 +225,7 @@ Eigenschaften: ~5–8 Tokens pro Aktion (statt ~13 für JSON-`tool_calls`), per 
 
 **Base:** `google/functiongemma-270m-it` (Gemma-3-270M, function-calling-tuned, `gemma3_text`, 268.1 M, 262,144 vocab, hidden 640, 18 layers, Gemma-Lizenz).
 
-1. **Korpus:** ~1.000 Seed-Zeilen (Generator) + Lehrer-Expansion auf ~40–80k (Qwen4-35B-A3B lokal, reverse generation über `teacher-prompts.jsonl`, 8 Stile × DE/EN/Denglisch), dann Line-up-Verifikation (`wire.parse` + Grammatik) → behalten. Dazu ~8–15k Chat/Edge/Injection-Kandidaten.
+1. **Korpus (alles auf Colab):** ~1.000 Seed-Zeilen (Generator) + Lehrer-Expansion auf ~40–80k via vLLM auf einer A100/H100-80GB (Qwen4-35B-A3B FP8 oder Gemma-4-31B; reverse generation über `teacher-prompts.jsonl`, 8 Stile × DE/EN/Denglisch), dann Line-up-Verifikation (`wire.parse` + Grammatik) → behalten. Dazu ~8–15k Chat/Edge/Injection-Kandidaten. **0 % lokale GPU.**
 2. **Vocab-Pruning:** 262,144 → **12.288** (Band 8k–16k). Frequenzkorpus = der Train-Datensatz; **Fertilitäts-Check** auf gehaltenem Deutsch-Set (Tokens/Wort vor/nach darf nicht stark steigen), sonst 16k.
 3. **Full-FT:** 5 Seeds, 1 Epoche, bf16, Batch 32 + Grad-Accum, LR 2e-4, 5 % Warmup, **Loss nur auf Antwort-Tokens** (Prompt maskiert), `max_len` 256.
 4. **Soup** der 5 state_dicts; **optional ORPO** auf echten Fehlerfällen (nach Soup).
@@ -239,22 +240,32 @@ Eigenschaften: ~5–8 Tokens pro Aktion (statt ~13 für JSON-`tool_calls`), per 
 
 ## 8. Colab-Compute-Unit-Kalkulation (Phase 2)
 
-**Wichtig:** Der **Lehrer (Qwen4-35B-A3B) läuft lokal auf Leons 5090**, nicht auf Colab (passt dort nicht in die freie Quote) → kostet **0 Colab-CU**. Auf Colab laufen nur Daten-Vorbereitung/Verifikation, 5-Seed-Training, optional ORPO und die GGUF-Konvertierung.
+**Wichtig (Leons Vorgabe):** **Sowohl die Teacher-Datengenerierung als auch das Fine-Tuning laufen strikt auf Google Colab, 0 % lokale PC-GPU.** Der Lehrer ist ein 80-GB-Klasse-Modell (Qwen4-35B-A3B **FP8** oder Gemma-4-31B), per **vLLM** auf einer **A100-80GB / H100-80GB** serviert (`generate_data_colab.py`); danach Training + Soup ebenfalls auf Colab. Auf dem Desktop passiert nur CPU-Vorarbeit (Seed-Generierung, Grammatik-/Eval-Checks).
 
-Formel (aus `train_colab.py --estimate-cu`, Raten = grobe Colab-Φ, an den aktuellen Plan anpassen):
+Der Lehrer braucht die 80-GB-Karte (35B FP8 ≈ 35 GB Gewichte + KV-Cache); das Tiny-Training selbst läuft sparsam auch auf L4. Zwei realistische Colab-Fahrpläne:
 
-| Dataset | GPU | Train h/Seed | +Prep+Convert | Total h | CU |
-|---|---|---|---|---|---|
-| 60k rows | L4 | 0.55 | +0.75 | ~3.5 | **~17 CU** |
-| 60k rows | A100-40 | 0.30 | +0.75 | ~2.3 | **~26 CU** |
-| 150k rows | L4 | 1.36 | +0.75 | ~7.6 | **~37 CU** |
-| 150k rows | A100-40 | 0.75 | +0.75 | ~4.5 | **~53 CU** |
-| 300k rows | L4 | 2.73 | +0.75 | ~14.4 | **~69 CU** |
-| 300k rows | A100-40 | 1.50 | +0.75 | ~8.3 | **~97 CU** |
+**Plan A — alles auf einer A100-80GB (einfachste Abrechnung, empfohlen):**
 
-CU-Raten (Schätzung, öffentlich nicht fix): T4 ≈ 1.76, L4 ≈ 4.82, A100-40 ≈ 11.77 CU/h. Selbst die größte Variante (300k rows, L4) liegt bei **< 70 CU** — Colab-Pro-Budget reicht locker. ORPO-Runde addiert ~0.5 × eine Seed-Zeit.
+| Phase | Dauer | CU/h | CU |
+|---|---|---|---|
+| vLLM-Start + Teacher-Generierung (~60k–80k Zeilen) | ~2–4 h | 15.0 | 30–60 |
+| 5-Seed-Full-FT (~60k rows) | ~1.3 h | 15.0 | ~19 |
+| GGUF-Konvertierung + Q8_0/Q4_K_M | 0.25 h | 15.0 | ~4 |
+| **Summe** | **~3.5–5.5 h** | | **~53–83 CU** |
 
-**Empfehlung:** 5 Seeds × ~60k rows auf **L4** ⇒ **~17 CU / ~3.5 h**. A100 nur, wenn schnelleres Iterieren gewünscht.
+**Plan B — Datengenerierung auf A100-80, Training auf L4 (günstiger):**
+
+| Dataset | Teacher-Gen (A100-80) | 5-Seed-Training (L4) | Convert | Total CU (gemischt) |
+|---|---|---|---|---|
+| ~40k rows | ~2 h ⇒ 30 CU | ~1.8 h ⇒ 9 CU | ~1 CU | **~40 CU** |
+| ~60k rows | ~3 h ⇒ 45 CU | ~2.7 h ⇒ 13 CU | ~1 CU | **~59 CU** |
+| ~120k rows | ~5 h ⇒ 75 CU | ~5.5 h ⇒ 27 CU | ~1 CU | **~103 CU** |
+
+`train_colab.py --estimate-cu --gpu A100-80GB` rechnet die Trainings-/Convert-Seite mit `gen_hours` (Default 3.0 für die Teacher-Generierung) transparent vor; die Generierungszeit selbst dominiert das Budget, weil ein 35B-Lehrer auf einer 80-GB-Karte läuft und das 270M-Training vergleichsweise Sekunden pro Schritt braucht.
+
+CU-Raten (Schätzung, öffentlich nicht fix, an den eigenen Plan anpassen): T4 ≈ 1.76, L4 ≈ 4.82, A100-40 ≈ 11.77, A100-80 ≈ 15.0, H100-80 ≈ 21.0 CU/h. ORPO-Runde addiert ~0.5 × eine Seed-Zeit.
+
+**Empfehlung:** Plan A auf **einer A100-80GB** ⇒ **~55–85 CU incl. Teacher-Generierung und 5 Seeds**; wer CU sparen will, generiert auf A100-80 und trainiert auf L4 (Plan B, ~40–60 CU).
 
 ---
 
@@ -279,19 +290,27 @@ git fetch origin && git checkout -B MythosOfs/shell-ai-tiny-model origin/main
 curl -s https://huggingface.co/api/models/google/functiongemma-270m-it
 curl -sL https://huggingface.co/unsloth/functiongemma-270m-it/resolve/main/config.json
 
-# Pipeline (CPU-only, keine GPU, kein Training lokal)
+# Lokal (CPU-only): Seed, Eval, Tests — keine GPU, kein Training
 python3 -I tools/shell-ai-tiny/eval.py --oracle --strict
 python3 -I tools/shell-ai-tiny/test_tiny.py
-python3 -I tools/shell-ai-tiny/generate_data.py --out /tmp/train_seed.jsonl --teacher-prompts /tmp/prompts.jsonl
-python3 -I tools/shell-ai-tiny/train_colab.py --estimate-cu --gpu L4
+python3 -I tools/shell-ai-tiny/generate_data.py --out train_seed.jsonl --teacher-prompts prompts.jsonl
+python3 -I tools/shell-ai-tiny/train_colab.py --estimate-cu --gpu A100-80GB
 bash scripts/check.sh
 
-# Phase 2 (Colab): pruning -> training -> GGUF
-python3 tools/shell-ai-tiny/prune_vocab.py --base google/functiongemma-270m-it \
-    --corpus /tmp/train_seed.jsonl --vocab-size 12288 --out pruned/
-python3 tools/shell-ai-tiny/train_colab.py --base google/functiongemma-270m-it \
-    --pruned pruned/ --data /tmp/train_seed.jsonl --out out/ --seeds 5 --llama-cpp /content/llama.cpp
+# Phase 2 (Google Colab, 0 % lokale GPU): Teacher-Gen -> Pruning -> Training -> GGUF
+!pip install vllm transformers trl datasets
+# 1) Teacher-Datengenerierung auf A100-80/H100-80 via vLLM (80-GB-Lehrer)
+!python tools/shell-ai-tiny/generate_data_colab.py --teacher <qwen4-35b-a3b-fp8-oder-gemma4-31b> \
+    --prompts prompts.jsonl --merge-seed train_seed.jsonl --out train.jsonl --samples 8
+# 2) Vocab-Pruning auf dem erzeugten Korpus
+!python tools/shell-ai-tiny/prune_vocab.py --base google/functiongemma-270m-it \
+    --corpus train.jsonl --vocab-size 12288 --out pruned/
+# 3) 5-Seed-Full-FT + Soup + GGUF (Q8_0 / Q4_K_M)
+!python tools/shell-ai-tiny/train_colab.py --base google/functiongemma-270m-it \
+    --pruned pruned/ --data train.jsonl --out out/ --seeds 5 --llama-cpp /content/llama.cpp
 ```
+
+> Der `<...>`-Lehrer-Platzhalter wird von Leon gesetzt (z. B. sein Qwen4-35B-A3B-FP8-Checkpoint oder Gemma-4-31B); das Skript nimmt jeden vLLM-Modellpfad/-id an und verifiziert die Targets gegen die Grammatik. Die Teacher-Generierung läuft auf der 80-GB-Karte, das Tiny-Training auf derselben oder einer günstigeren L4 (siehe §8).
 
 ---
 

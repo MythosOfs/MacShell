@@ -169,33 +169,76 @@ def build_seed(grammar: gbnf.Grammar, rng: random.Random) -> tuple[list[dict], l
     for p in EDGE_PROMPTS:
         add(p, {"chat": True})
 
-    # teacher prompts: ask for paraphrases per canonical action
-    prompts = []
-    canon = [
-        ("set_volume", {"percent": 30}), ("set_volume", {"percent": 100}),
-        ("set_brightness", {"percent": 20}), ("set_brightness", {"percent": 100}),
-        ("set_dnd", {"on": True}), ("set_dnd", {"on": False}),
-        ("set_appearance", {"mode": "dark"}), ("set_appearance", {"mode": "light"}),
-        ("open_app", {"name": "Visual Studio Code"}), ("open_app", {"name": "Spotify"}),
-        ("focus_window", {"query": "terminal"}), ("search_files", {"query": "projektplan"}),
-        ("start_timer", {"minutes": 5}), ("start_timer", {"minutes": 25, "label": "Fokus"}),
-        ("list_reminders", {}),
+    # teacher prompts are built separately so the Colab teacher pipeline can reuse them
+    prompts = build_prompt_set()
+    return rows, prompts
+
+
+def build_prompt_set() -> list[dict]:
+    """Comprehensive set of teacher prompts: every canonical action x every style, plus
+    multi-action, chat and edge/escalation prompts. The Colab vLLM generator samples each
+    prompt N times to produce the full dataset."""
+    prompts: list[dict] = []
+    canon: list[tuple[str, dict]] = []
+    for v in [0, 10, 20, 30, 40, 50, 60, 70, 80, 100]:
+        canon.append(("set_volume", {"percent": v}))
+    for v in [1, 10, 20, 30, 50, 70, 90, 100]:
+        canon.append(("set_brightness", {"percent": v}))
+    canon += [("set_dnd", {"on": True}), ("set_dnd", {"on": False}),
+              ("set_appearance", {"mode": "dark"}), ("set_appearance", {"mode": "light"})]
+    for app in APPS:
+        canon.append(("open_app", {"name": app}))
+        canon.append(("focus_window", {"query": app.lower()}))
+    for q in SEARCH_QUERIES:
+        canon.append(("search_files", {"query": q}))
+    for m in [0.5, 1, 2, 5, 10, 15, 25, 30, 45, 60]:
+        canon.append(("start_timer", {"minutes": m}))
+    for label in TIMER_LABELS:
+        canon.append(("start_timer", {"minutes": 25, "label": label}))
+    canon.append(("list_reminders", {}))
+    # a few multi-action targets
+    multi = [
+        [{"tool": "set_volume", "args": {"percent": 30}}, {"tool": "open_app", "args": {"name": "Spotify"}}],
+        [{"tool": "set_appearance", "args": {"mode": "dark"}}, {"tool": "set_brightness", "args": {"percent": 20}}],
+        [{"tool": "set_dnd", "args": {"on": True}}, {"tool": "focus_window", "args": {"query": "terminal"}}],
+        [{"tool": "start_timer", "args": {"minutes": 25}}, {"tool": "open_app", "args": {"name": "Visual Studio Code"}}],
     ]
+    for actions in multi:
+        for style in ("knapp", "umgangssprachlich", "Denglisch"):
+            prompts.append({
+                "target": wire.serialize({"actions": actions}),
+                "style": style,
+                "prompt": _action_prompt(wire.serialize({"actions": actions}), style),
+            })
+
     for tool, args in canon:
         target = wire.serialize({"actions": [{"tool": tool, "args": args}]})
         for style in STYLES:
-            prompts.append({
-                "target": target,
-                "style": style,
-                "prompt": (
-                    "You expand a desktop-command dataset. The single correct machine target is:\n"
-                    f"    {target}\n"
-                    f"Write 8 different natural user requests a German or English speaker would type "
-                    f"to trigger exactly this action, in this style: {style}. Mix German, English and "
-                    "Denglisch. One request per line, no numbering, no explanation, no quotes."
-                ),
-            })
-    return rows, prompts
+            prompts.append({"target": target, "style": style,
+                            "prompt": _action_prompt(target, style)})
+
+    for text in CHAT_PROMPTS + EDGE_PROMPTS:
+        prompts.append({
+            "target": "chat",
+            "style": "frei",
+            "prompt": (
+                "The correct machine output for the requests below is the single token 'chat' "
+                "(a free question or an unsupported action, not a desktop tool call). Write 8 "
+                f"different natural German/English/Denglisch requests of this kind: {text}. "
+                "One request per line, no numbering, no explanation, no quotes."
+            ),
+        })
+    return prompts
+
+
+def _action_prompt(target: str, style: str) -> str:
+    return (
+        "You expand a desktop-command dataset. The single correct machine target is:\n"
+        f"    {target}\n"
+        f"Write 8 different natural user requests a German or English speaker would type "
+        f"to trigger exactly this target, in this style: {style}. Mix German, English and "
+        "Denglisch. One request per line, no numbering, no explanation, no quotes."
+    )
 
 
 def _example_input(tool: str, args: dict, rng: random.Random) -> str:

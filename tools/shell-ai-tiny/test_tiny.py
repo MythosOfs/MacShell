@@ -23,6 +23,7 @@ if HERE not in sys.path:
 
 import eval as eval_mod  # noqa: E402
 import gbnf  # noqa: E402
+import generate_data  # noqa: E402
 import schema  # noqa: E402
 import wire  # noqa: E402
 
@@ -170,6 +171,16 @@ class TestEvalHarness(unittest.TestCase):
         r = eval_mod.score_item(item, swapped, grammar)
         self.assertTrue(r["semantic_ok"])       # order-insensitive match
         self.assertFalse(r["exact_seq_ok"])     # but not the exact sequence
+
+
+class TestTeacherPrompts(unittest.TestCase):
+    def test_all_prompt_targets_are_grammar_valid(self):
+        grammar = gbnf.load(GRAMMAR_PATH)
+        prompts = generate_data.build_prompt_set()
+        self.assertGreater(len(prompts), 500)
+        for p in prompts:
+            self.assertTrue(grammar.accepts(p["target"]), p["target"])
+            self.assertTrue(p["prompt"].strip())
 
 
 class TestEvalSet(unittest.TestCase):
