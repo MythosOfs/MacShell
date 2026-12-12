@@ -1,6 +1,9 @@
+import hashlib
+import io
 import os
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -112,6 +115,136 @@ class MacShellUpdateTest(unittest.TestCase):
     def test_installer_gui_rollback_passes_yes(self):
         qml = (SCRIPT.parents[1] / "MacInstaller" / "shell.qml").read_text()
         self.assertIn('"/macshell-update", "rollback", "--yes"]', qml)
+
+
+UPDATE_CURL_STUB = """#!/bin/sh
+out=""; prev=""; url=""
+for a in "$@"; do
+    if [ "$prev" = "-o" ]; then out="$a"; fi
+    prev="$a"; url="$a"
+done
+case "$url" in
+    *.tar.gz)
+        if [ -n "$out" ]; then cp "$STUB_TARBALL" "$out"; else cat "$STUB_TARBALL"; fi ;;
+    *) exit 22 ;;
+esac
+"""
+
+REF = "0123456789abcdef0123456789abcdef01234567"
+
+
+class MacShellUpdateArchiveTest(unittest.TestCase):
+    """R3-Batch 1 update integrity: pin when possible, warn + safely validate otherwise."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.marker = self.tmp / "install-ran"
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        curl = self.bin / "curl"
+        curl.write_text(UPDATE_CURL_STUB)
+        curl.chmod(0o755)
+        self.script = self.tmp / "macshell-update"
+        shutil.copy(SCRIPT, self.script)
+        self.dest = self.tmp / "config" / "quickshell" / "MacShell"
+        self.dest.mkdir(parents=True)
+        self.env = {
+            **os.environ,
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "XDG_CONFIG_HOME": str(self.tmp / "config"),
+            "XDG_DATA_HOME": str(self.tmp / "data"),
+            "HOME": str(self.tmp / "home"),
+            "MACSHELL_DEST": str(self.dest),
+            "STUB_TARBALL": str(self.tmp / "archive.tar.gz"),
+        }
+        for key in ("MACSHELL_SHA256", "MACSHELL_TARBALL_SHA256", "MACSHELL_REQUIRE_SHA256", "MACSHELL_ALLOW_UNVERIFIED"):
+            self.env.pop(key, None)
+
+    def _write_archive(self, extra=None):
+        install = f"#!/bin/sh\necho ran > '{self.marker}'\nexit 0\n".encode()
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, data in ((f"MacShell-{REF}/install.sh", install), (f"MacShell-{REF}/VERSION", b"9.9.9\n")):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+            for member, fileobj in extra or []:
+                tf.addfile(member, fileobj)
+        raw = buf.getvalue()
+        Path(self.env["STUB_TARBALL"]).write_bytes(raw)
+        return hashlib.sha256(raw).hexdigest()
+
+    def _run(self, *args, extra_env=None):
+        env = {**self.env, **(extra_env or {})}
+        return subprocess.run(["bash", str(self.script), "update", "--ref", REF, "--yes", *args],
+                              env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+    def test_unpublished_checksum_warns_but_extracts_safely(self):
+        self._write_archive()
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("warning: no SHA-256 checksum", r.stderr)
+        self.assertTrue(self.marker.is_file(), "install.sh from a validated archive must run")
+
+    def test_path_traversal_is_rejected_before_extraction(self):
+        payload = b"owned\n"
+        evil = tarfile.TarInfo("../evil.txt")
+        evil.size = len(payload)
+        evil_payload = io.BytesIO(payload)
+        self._write_archive(extra=[(evil, evil_payload)])
+        r = self._run()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unsafe path", r.stderr.lower())
+        self.assertFalse(self.marker.exists())
+        self.assertFalse((self.tmp / "evil.txt").exists())
+
+    def test_absolute_path_is_rejected_before_extraction(self):
+        payload = b"owned\n"
+        evil = tarfile.TarInfo("/tmp/macshell-evil.txt")
+        evil.size = len(payload)
+        self._write_archive(extra=[(evil, io.BytesIO(payload))])
+        r = self._run()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(self.marker.exists())
+
+    def test_escaping_symlink_is_rejected_before_extraction(self):
+        link = tarfile.TarInfo(f"MacShell-{REF}/link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "../../etc/passwd"
+        self._write_archive(extra=[(link, None)])
+        r = self._run()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("link escapes", r.stderr.lower())
+        self.assertFalse(self.marker.exists())
+
+    def test_checksum_mismatch_aborts_before_extraction(self):
+        self._write_archive()
+        r = self._run("--sha256", "0" * 64)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Checksum mismatch", r.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_matching_checksum_verifies_and_extracts(self):
+        digest = self._write_archive()
+        r = self._run("--sha256", digest)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Verified SHA-256", r.stdout + r.stderr)
+        self.assertTrue(self.marker.is_file())
+
+    def test_require_sha256_without_upstream_checksum_fails_closed(self):
+        self._write_archive()
+        r = self._run("--require-sha256")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no SHA-256 checksum", r.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_env_require_sha256_also_fails_closed(self):
+        self._write_archive()
+        r = self._run(extra_env={"MACSHELL_REQUIRE_SHA256": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(self.marker.exists())
 
 
 if __name__ == "__main__":

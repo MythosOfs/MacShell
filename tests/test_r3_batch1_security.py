@@ -14,6 +14,7 @@ import socket
 import stat
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
@@ -97,6 +98,75 @@ class ShellAiSecureConfigTest(unittest.TestCase):
                     os.environ.pop("XDG_CONFIG_HOME", None)
                 else:
                     os.environ["XDG_CONFIG_HOME"] = old
+
+
+class ShellAiBearerOrderTest(unittest.TestCase):
+    """The Bearer key must never reach a port before its owner is proven ours (port-racer protection)."""
+
+    class _Proc:
+        def __init__(self):
+            self.pid = os.getpid()
+
+        def poll(self):
+            return None
+
+    def _daemon(self):
+        d = object.__new__(shell_ai.Daemon)
+        d.proc = self._Proc()
+        d.model = "model.gguf"
+        d.draft = ""
+        d.port = 45999
+        d.key = "SECRET-BEARER"
+        return d
+
+    def test_owner_checked_before_health_request(self):
+        d = self._daemon()
+        events = []
+
+        def fake_http(*args, **kwargs):
+            events.append("http")
+            return 200, {}
+
+        def fake_owner(port, pid):
+            # At this point no Bearer-carrying request may have happened yet.
+            self.assertEqual(events, [], "health request sent before port ownership was verified")
+            events.append("owner")
+            return True
+
+        shell_ai.Daemon.stop_llama = lambda self: None
+        with unittest.mock.patch.object(shell_ai, "find_mtp_draft", lambda m: ""), \
+                unittest.mock.patch.object(shell_ai, "http_json", fake_http), \
+                unittest.mock.patch.object(shell_ai, "_port_owned_by_process_group", fake_owner):
+            self.assertEqual(d.ensure_llama("model.gguf"), "")
+        self.assertEqual(events, ["owner", "http"])
+
+    def test_foreign_listener_never_receives_bearer(self):
+        d = self._daemon()
+        events = []
+
+        def fake_http(*args, **kwargs):
+            events.append("http")
+            return 200, {}
+
+        def fake_owner(port, pid):
+            events.append("owner")
+            return False
+
+        class Abort(Exception):
+            pass
+
+        def fake_free_port():
+            raise Abort
+
+        shell_ai.Daemon.stop_llama = lambda self: None
+        with unittest.mock.patch.object(shell_ai, "find_mtp_draft", lambda m: ""), \
+                unittest.mock.patch.object(shell_ai, "http_json", fake_http), \
+                unittest.mock.patch.object(shell_ai, "_port_owned_by_process_group", fake_owner), \
+                unittest.mock.patch.object(shell_ai, "free_port", fake_free_port):
+            with self.assertRaises(Abort):
+                d.ensure_llama("model.gguf")
+        self.assertEqual(events, ["owner"])
+        self.assertNotIn("http", events)
 
 
 class VisionPortOwnershipTest(unittest.TestCase):

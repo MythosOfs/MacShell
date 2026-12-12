@@ -720,14 +720,15 @@ class Daemon:
     def ensure_llama(self, model: str) -> str:
         draft = find_mtp_draft(model)
         if self.proc and self.proc.poll() is None and self.model == model and self.draft == draft:
-            # A live PID is not enough: a hung llama-server would deadlock every later request. Probe
-            # /health and restart when it is not answering, and re-check that we still own the port.
-            try:
-                status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
-                if status == 200 and _port_owned_by_process_group(self.port, self.proc.pid):
-                    return ""
-            except OSError:
-                pass
+            # Ownership MUST be proven before any request carries the Bearer key: a port racer would
+            # otherwise capture it from the Authorization header. Only probe when the listener is ours.
+            if _port_owned_by_process_group(self.port, self.proc.pid):
+                try:
+                    status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
+                    if status == 200:
+                        return ""
+                except OSError:
+                    pass
             self.stop_llama()
         self.stop_llama()
         self.port, self.key = free_port(), secrets.token_hex(16)
@@ -757,17 +758,18 @@ class Daemon:
                 self.model = ""
                 self.draft = ""
                 return "llama-server exited (see ~/.cache/macshell/shell-ai-llama.log)"
-            try:
-                status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
-                if status == 200:
-                    # Only accept a healthy listener that is actually our child: a racer that grabbed
-                    # the port before llama-server bound it must never receive prompts or the API key.
-                    if _port_owned_by_process_group(self.port, self.proc.pid):
-                        return ""
+            # Check ownership strictly BEFORE the health request that carries the Bearer key. When no
+            # listener exists yet the model is still loading; when one exists but is not ours, fail closed.
+            if _listening_inodes(self.port):
+                if not _port_owned_by_process_group(self.port, self.proc.pid):
                     self.stop_llama()
                     return "the local model port was taken by another process"
-            except OSError:
-                pass
+                try:
+                    status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
+                    if status == 200:
+                        return ""
+                except OSError:
+                    pass
             time.sleep(HEALTH_POLL_SEC)
         self.stop_llama()
         return "the model did not start in time (GPU busy?)"
