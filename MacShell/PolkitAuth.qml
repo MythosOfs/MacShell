@@ -26,6 +26,27 @@ Scope {
     property var pendingArgv: []
     property int authSeq: 0
 
+    // Fixed privileged actions the IPC surface may request. The IPC target never accepts a free-form
+    // command line, only one of these IDs, so a same-process client cannot turn a prompt into root.
+    readonly property var allowedActions: ({
+        "restart-greetd": { message: "Restart the login manager?", argv: ["systemctl", "restart", "greetd"] },
+        "restart-shell": { message: "Restart the desktop shell service?", argv: ["systemctl", "--user", "restart", "quickshell"] },
+        "update-packages": { message: "Install available system updates?", argv: ["pacman", "-Syu", "--noconfirm"] }
+    })
+    // Binaries a privileged prompt may execute. Sudo uses its secure_path, so only the basename matters.
+    readonly property var allowedCommands: ({
+        "systemctl": true, "pacman": true, "dnf": true, "apt": true, "apt-get": true,
+        "flatpak": true, "fwupdmgr": true, "hyprctl": true, "loginctl": true, "hostnamectl": true,
+        "timedatectl": true, "nmcli": true, "mount": true, "umount": true, "swapon": true, "swapoff": true
+    })
+    function commandBase(argv) {
+        if (!Array.isArray(argv) || argv.length === 0) return "";
+        return String(argv[0]).split("/").pop();
+    }
+    function commandAllowed(argv) {
+        return allowedCommands[commandBase(argv)] === true;
+    }
+
     function parseCommandArgv(cmd) {
         var argv = [];
         if (Array.isArray(cmd)) {
@@ -68,11 +89,12 @@ Scope {
         if (argv.length === 0) return [];
         if (argv[0] === "" || argv[0].charAt(0) === "-") return null;
         var base = argv[0].split("/").pop();
-        if (base === "sh" || base === "bash" || base === "zsh" || base === "dash" || base === "ash" || base === "ksh") {
-            for (var k = 1; k < argv.length; k++) {
-                if (/^-[A-Za-z]*c[A-Za-z]*$/.test(argv[k]) || argv[k] === "--command") return null;
-            }
-        }
+        // Interpreter/wrapper argv0 (env, find -exec, xargs, python -c, …) bypasses every later check.
+        var blocked = { sh: 1, bash: 1, zsh: 1, dash: 1, ash: 1, ksh: 1, env: 1, xargs: 1, find: 1,
+            nohup: 1, setsid: 1, timeout: 1, nice: 1, ionice: 1, stdbuf: 1, chroot: 1, unshare: 1,
+            nsenter: 1, su: 1, doas: 1, pkexec: 1, sudo: 1, script: 1, expect: 1, busybox: 1, toybox: 1,
+            python: 1, python3: 1, perl: 1, ruby: 1, node: 1, nodejs: 1, php: 1, lua: 1, awk: 1, gawk: 1, mawk: 1 };
+        if (blocked[base] === 1) return null;
         return argv;
     }
 
@@ -83,7 +105,10 @@ Scope {
         var joined = lines.join(" ").toLowerCase();
         if (joined.indexOf("not in the sudoers") >= 0 || joined.indexOf("not allowed to execute") >= 0)
             return I18n.tr("Your account is not authorized to use sudo.");
-        if (joined.indexOf("account is locked") >= 0 || joined.indexOf("account has expired") >= 0 || joined.indexOf("pam") >= 0)
+        // A wrong password must never be reported as "locked": match only concrete lock/expiry messages,
+        // never the bare substring "pam" (every PAM line contains it).
+        if (joined.indexOf("account is locked") >= 0 || joined.indexOf("account has expired") >= 0
+                || joined.indexOf("authentication token is locked") >= 0 || joined.indexOf("authentication token expired") >= 0)
             return I18n.tr("Account is locked or authentication is unavailable.");
         if (joined.indexOf("no tty") >= 0 || joined.indexOf("askpass") >= 0)
             return I18n.tr("Authentication backend error.");
@@ -101,6 +126,7 @@ Scope {
         authProc.failedSeq = -1;
         authProc.hasCommand = false;
         if (authProc.running) authProc.running = false;
+        if (execProc.running) execProc.running = false;
     }
 
     function prompt(msg, cmd, action) {
@@ -140,6 +166,7 @@ Scope {
         interval: 30000
         onTriggered: {
             if (!authProc.running || authProc.runSeq !== root.authSeq) return;
+            authProc.runSeq = -1;              // a late onExited must not be mistaken for a new attempt
             authProc.pw = "";
             authProc.running = false;
             root.busy = false;
@@ -154,7 +181,8 @@ Scope {
         property int failedCode: 0
         property bool hasCommand: false
         stdinEnabled: true
-        command: ["sudo", "-k", "-S", "-v"]
+        // Absolute path: sudo must never be resolved through PATH.
+        command: ["/usr/bin/sudo", "-k", "-S", "-v"]
         stderr: StdioCollector {
             id: authErr
             onStreamFinished: {
@@ -182,8 +210,10 @@ Scope {
             pw = "";
             if (runSeq !== root.authSeq) return;
             if (code === 0) {
-                root.busy = false;
-                root.close();
+                // Auth succeeded. The execution phase is separate so the 30 s auth timeout can never
+                // abort a long but legitimate privileged command.
+                if (root.pendingArgv.length > 0) root.runExec();
+                else { root.busy = false; root.close(); }
             } else {
                 root.busy = false;
                 failedSeq = runSeq;
@@ -192,20 +222,60 @@ Scope {
             }
         }
     }
+    // Execution phase: sudo timestamp was just refreshed by authProc, so -n never blocks on a password
+    // and never inherits the auth timeout. A wrong/expired timestamp fails closed instead of hanging.
+    Process {
+        id: execProc
+        property int runSeq: 0
+        command: []
+        stderr: StdioCollector { id: execErr }
+        onExited: (code, status) => {
+            if (runSeq !== root.authSeq) return;
+            root.busy = false;
+            if (code === 0) root.close();
+            else root.errorText = root.classifySudoError(execErr.text, code, true);
+        }
+    }
+    function runExec() {
+        var argv = root.pendingArgv.slice();
+        execProc.runSeq = root.authSeq;
+        execProc.command = ["/usr/bin/sudo", "-n", "--"].concat(argv);
+        execProc.running = true;
+    }
     function submitPassword(pw) {
-        if (!pw || busy || commandBlocked || authProc.running) return;
+        if (!pw || busy || commandBlocked || authProc.running || execProc.running) return;
+        // Only allowlisted binaries may be executed as root; a parse-valid but unknown argv0 is blocked.
+        if (pendingArgv.length > 0 && !commandAllowed(pendingArgv)) {
+            commandBlocked = true;
+            errorText = I18n.tr("This action is not allowed.");
+            return;
+        }
         busy = true;
         errorText = "";
         authProc.runSeq = root.authSeq;
         authProc.failedSeq = -1;
-        var argv = root.pendingArgv.slice();
-        authProc.hasCommand = argv.length > 0;
-        authProc.command = argv.length > 0
-            ? ["sudo", "-k", "-S", "--"].concat(argv)
-            : ["sudo", "-k", "-S", "-v"];
+        authProc.hasCommand = pendingArgv.length > 0;
+        authProc.command = ["/usr/bin/sudo", "-k", "-S", "-v"];
         authProc.pw = pw;
         authProc.running = true;
         authTimeout.restart();
+    }
+    // IPC entry point: only fixed action IDs, never a caller-supplied command line.
+    function promptAction(action, msg) {
+        var act = allowedActions[String(action || "")];
+        if (!act) {
+            authSeq++;
+            abortAuth();
+            pendingArgv = [];
+            commandBlocked = true;
+            message = String(msg || I18n.tr("Authentication is required to perform this action."));
+            actionId = String(action || "");
+            errorText = I18n.tr("This action is not allowed.");
+            busy = false;
+            open = true;
+            return;
+        }
+        prompt(String(msg || act.message), act.argv, String(action));
     }
 
     Loader {
@@ -228,6 +298,13 @@ Scope {
             WlrLayershell.namespace: "macpolkit"
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+
+            // Escape must close the prompt even when the password field cannot take focus (e.g. a blocked
+            // command), so the dialog can never become an unclosable keyboard grab.
+            Shortcut {
+                sequence: "Escape"
+                onActivated: root.close()
+            }
 
             contentItem.opacity: pkGlass.ready ? 1 : 0
 

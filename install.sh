@@ -1345,8 +1345,18 @@ maybe_menu() {
 
 # ───────────────────────── GitHub helpers ─────────────────────────
 CURL=(curl -fsSL --retry 3 --retry-delay 2 --retry-connrefused)
-gh_api() { # gh_api <accept> <url>
-    "${CURL[@]}" --max-time 20 ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} -H "Accept: $1" "$2"
+gh_api() { # gh_api <accept> <url>; the token stays out of argv via a 0600 header file
+    local accept="$1" url="$2" hdr rc
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        hdr=$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/macshell-gh.XXXXXX") || return 1
+        chmod 600 "$hdr" 2>/dev/null || true
+        printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" > "$hdr"
+        "${CURL[@]}" --max-time 20 -H "@$hdr" -H "Accept: $accept" "$url"
+        rc=$?
+        rm -f -- "$hdr"
+        return "$rc"
+    fi
+    "${CURL[@]}" --max-time 20 -H "Accept: $accept" "$url"
 }
 # The version number also lives in AboutApp.qml ("MacShell 0.3.8") and the VERSION file is easy to forget: take the highest.
 qml_ver() { # qml_ver <AboutApp.qml>

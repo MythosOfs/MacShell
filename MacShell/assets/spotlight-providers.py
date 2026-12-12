@@ -14,8 +14,11 @@ import math
 import os
 import re
 import shutil
+import signal
 import socket
 import sqlite3
+import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -34,10 +37,28 @@ _children: set[subprocess.Popen] = set()
 _children_lock = threading.Lock()
 
 
+def _kill_tree(proc: subprocess.Popen) -> bytes:
+    """Kill the whole process group (a shell wrapper may have spawned the real tool), reap it, return output."""
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        out, _ = proc.communicate(timeout=1)
+        return out or b""
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return b""
+
+
 def run_child(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> str:
     """Run cmd, return stdout (partial output on timeout). Never raises."""
     try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        # Own session: killing the child also stops anything it forked (`exec sleep 30`, wrappers).
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
     except OSError:
         return ""
     with _children_lock:
@@ -45,8 +66,7 @@ def run_child(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> str:
     try:
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        proc.kill()
-        out, _ = proc.communicate()
+        out = _kill_tree(proc)
     finally:
         with _children_lock:
             _children.discard(proc)
@@ -55,11 +75,9 @@ def run_child(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> str:
 
 def kill_children() -> None:
     with _children_lock:
-        for proc in list(_children):
-            try:
-                proc.kill()
-            except OSError:
-                pass
+        procs = list(_children)
+    for proc in procs:
+        _kill_tree(proc)
 
 
 def match_score(query: str, *fields: str) -> int:
@@ -175,19 +193,36 @@ def provide_history(query: str, deadline: float) -> list[dict]:
     return hits
 
 
+def _unix_peer_ok(sock: socket.socket) -> bool:
+    """Only talk to a same-uid peer (SO_PEERCRED), so a foreign socket cannot feed us fake tabs/actions."""
+    if not hasattr(socket, "SO_PEERCRED"):
+        return True
+    try:
+        pid, uid, _gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    except (OSError, struct.error):
+        return False
+    return uid == os.getuid()
+
+
 def provide_tabs(query: str, deadline: float) -> list[dict]:
     """Audible Helium tabs from the tab-mixer bridge (contrib/helium-tab-mixer), when it runs."""
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if not runtime:
         return []
     sock_path = os.path.join(runtime, "macshell-helium-audio.sock")
-    if not os.path.exists(sock_path):
+    try:
+        info = os.lstat(sock_path)           # never follow a planted symlink to an attacker socket
+    except OSError:
+        return []
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
         return []
     buf = b""
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(max(0.01, deadline - time.monotonic()))
             s.connect(sock_path)
+            if not _unix_peer_ok(s):
+                return []
             while b"\n" not in buf and len(buf) < 1024 * 1024:
                 chunk = s.recv(65536)
                 if not chunk:

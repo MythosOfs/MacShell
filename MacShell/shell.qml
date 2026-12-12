@@ -887,10 +887,11 @@ ShellRoot {
         function open(): void { systemDialogsObj.openActivity(); }
         function close(): void { systemDialogsObj.closeActivity(); }
     }
-    // qs -c MacShell ipc call polkit prompt <msg> <cmd> | close
+    // qs -c MacShell ipc call polkit prompt <action-id> [msg] | close
+    // Only the fixed action IDs in PolkitAuth.allowedActions are accepted; the IPC surface never takes a command line.
     IpcHandler {
         target: "polkit"
-        function prompt(msg: string, cmd: string): void { polkitAuthObj.prompt(msg, cmd, ""); }
+        function prompt(action: string, msg: string): void { polkitAuthObj.promptAction(action, msg); }
         function close(): void { polkitAuthObj.close(); }
     }
     // qs -c MacShell ipc call continuity toggle | open | close | share <path>

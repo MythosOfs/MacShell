@@ -198,9 +198,23 @@ def save_config_key(key: str, value: str) -> dict:
     raw[key] = v
     p = config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(json.dumps(raw, indent=2), encoding="utf-8")
-    os.replace(tmp, p)
+    # mkstemp is unpredictable and O_EXCL|O_NOFOLLOW, so a planted symlink in the config dir can never
+    # redirect this write into another file. fchmod keeps the config private (it can hold endpoints/paths).
+    import tempfile
+    fd, tmp_name = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(raw, indent=2))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, p)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return load_config()
 
 
@@ -540,7 +554,66 @@ def _open_secure_file(path: Path, flags: int, mode: int = 0o600) -> int:
 
 
 def sock_path() -> Path:
-    return runtime_dir() / "macshell-shell-ai.sock"
+    # Use the validated runtime dir so both client and daemon agree on a 0700, uid-owned directory
+    # (runtime_dir() alone can point at an unvalidated XDG_RUNTIME_DIR).
+    return ensure_runtime_dir() / "macshell-shell-ai.sock"
+
+
+def _listening_inodes(port: int) -> set[str]:
+    """Socket inodes of TCP listeners on `port` (IPv4+IPv6), read from /proc/net/tcp{,6}."""
+    inodes: set[str] = set()
+    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(name, "r", encoding="ascii", errors="replace") as f:
+                next(f, None)
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 10 or parts[3] != "0A":      # 0A = LISTEN
+                        continue
+                    try:
+                        if int(parts[1].rsplit(":", 1)[1], 16) == port:
+                            inodes.add(parts[9])
+                    except (ValueError, IndexError):
+                        continue
+        except OSError:
+            continue
+    return inodes
+
+
+def _port_owned_by_process_group(port: int, pid: int) -> bool:
+    """True when every listener on `port` belongs to the process group of `pid`.
+
+    Closes the free_port()/bind race: a foreign listener that grabbed the port is detected before any
+    prompt or bearer key is sent to it. Returns False when ownership cannot be established (fail closed).
+    """
+    inodes = _listening_inodes(port)
+    if not inodes:
+        return False
+    try:
+        want_pgid = os.getpgid(pid)
+    except OSError:
+        return False
+    # gpu-job may exec llama-server, so the listener can be the child itself or a sibling in its group.
+    found: set[str] = set()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "r", encoding="ascii", errors="replace") as f:
+                stat_fields = f.read().rsplit(")", 1)[1].split()
+            if int(stat_fields[2]) != want_pgid:      # field 5 (1-based) = pgrp; after comm/state it is index 2
+                continue
+            fd_dir = f"/proc/{entry}/fd"
+            for fd in os.listdir(fd_dir):
+                try:
+                    target = os.readlink(f"{fd_dir}/{fd}")
+                except OSError:
+                    continue
+                if target.startswith("socket:[") and target[8:-1] in inodes:
+                    found.add(target[8:-1])
+        except (OSError, IndexError, ValueError):
+            continue
+    return bool(found) and found == inodes
 
 
 def set_pdeathsig() -> None:
@@ -647,7 +720,15 @@ class Daemon:
     def ensure_llama(self, model: str) -> str:
         draft = find_mtp_draft(model)
         if self.proc and self.proc.poll() is None and self.model == model and self.draft == draft:
-            return ""
+            # A live PID is not enough: a hung llama-server would deadlock every later request. Probe
+            # /health and restart when it is not answering, and re-check that we still own the port.
+            try:
+                status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
+                if status == 200 and _port_owned_by_process_group(self.port, self.proc.pid):
+                    return ""
+            except OSError:
+                pass
+            self.stop_llama()
         self.stop_llama()
         self.port, self.key = free_port(), secrets.token_hex(16)
         rd = ensure_runtime_dir()
@@ -659,7 +740,10 @@ class Daemon:
         log.parent.mkdir(parents=True, exist_ok=True)
         cmd = build_llama_cmd(model, self.port, keyfile, draft=draft)
         try:
-            with open(log, "wb") as lf:
+            # 0600 + O_NOFOLLOW: the log can contain prompt fragments and must not be written through
+            # a symlink planted in ~/.cache.
+            log_fd = _open_secure_file(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(log_fd, "wb") as lf:
                 self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT,
                                              start_new_session=True, preexec_fn=set_pdeathsig)
         except OSError as e:
@@ -676,7 +760,12 @@ class Daemon:
             try:
                 status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                 if status == 200:
-                    return ""
+                    # Only accept a healthy listener that is actually our child: a racer that grabbed
+                    # the port before llama-server bound it must never receive prompts or the API key.
+                    if _port_owned_by_process_group(self.port, self.proc.pid):
+                        return ""
+                    self.stop_llama()
+                    return "the local model port was taken by another process"
             except OSError:
                 pass
             time.sleep(HEALTH_POLL_SEC)

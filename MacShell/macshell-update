@@ -86,7 +86,19 @@ atomic_restore_dir() { # atomic_restore_dir <backup-src> <dest> <var-name>
     fi
 }
 
-gh_api() { curl -fsSL --max-time 15 ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} -H "Accept: $1" "$2"; }
+gh_api() { # keep GITHUB_TOKEN out of argv: curl reads the header from a 0600 file
+    local accept="$1" url="$2" hdr rc
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        hdr=$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/macshell-gh.XXXXXX") || return 1
+        chmod 600 "$hdr" 2>/dev/null || true
+        printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" > "$hdr"
+        curl -fsSL --max-time 15 -H "@$hdr" -H "Accept: $accept" "$url"
+        rc=$?
+        rm -f -- "$hdr"
+        return "$rc"
+    fi
+    curl -fsSL --max-time 15 -H "Accept: $accept" "$url"
+}
 latest_release() {
     gh_api application/vnd.github+json "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
         | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1
@@ -189,8 +201,34 @@ cmd_update() {
     trap "rm -rf -- '$tmp'" EXIT INT TERM
     mkdir -p "$tmp/src"
     echo "Downloading $REPO ($(short "$id"))..."
-    curl -fsSL --max-time 180 "https://github.com/$REPO/archive/$id.tar.gz" | tar -xz --strip-components=1 -C "$tmp/src" \
+    local archive="$tmp/archive.tar.gz" expected="${MACSHELL_TARBALL_SHA256:-}" actual
+    curl -fsSL --max-time 180 -o "$archive" "https://github.com/$REPO/archive/$id.tar.gz" \
         || { echo "Download failed." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1; }
+    # Integrity: pin the archive to a SHA-256 from the caller or the release's SHA256SUMS asset.
+    # Missing checksum is fail-closed unless the user explicitly opts into an unverified install.
+    if [ -z "$expected" ] && [ "$type" = release ]; then
+        expected=$(curl -fsSL --max-time 15 "https://github.com/$REPO/releases/download/$id/SHA256SUMS" 2>/dev/null \
+            | awk -v n="MacShell-$id.tar.gz" '($2 == n || $2 == "*" n) && $1 ~ /^[0-9a-fA-F]{64}$/ { print tolower($1); exit }') || true
+    fi
+    if [ -z "$expected" ]; then
+        if [ "${MACSHELL_ALLOW_UNVERIFIED:-0}" != 1 ]; then
+            echo "Refusing unverified update (no SHA256SUMS / MACSHELL_TARBALL_SHA256)." >&2
+            rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+        fi
+        echo "warning: installing an unverified archive (MACSHELL_ALLOW_UNVERIFIED=1)" >&2
+    else
+        if ! command -v sha256sum >/dev/null 2>&1; then
+            echo "sha256sum is required to verify the update." >&2
+            rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+        fi
+        actual=$(sha256sum -- "$archive" | awk '{ print tolower($1) }')
+        if [ "$actual" != "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" ]; then
+            echo "Checksum mismatch for the downloaded archive; refusing to install." >&2
+            rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+        fi
+    fi
+    tar -xzf "$archive" --strip-components=1 -C "$tmp/src" \
+        || { echo "Extract failed." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1; }
     if [ ! -f "$tmp/src/install.sh" ]; then echo "install.sh is missing in that version." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1; fi
     local rc=0
     MACSHELL_REPO="$REPO" MACSHELL_BRANCH="$BRANCH" MACSHELL_DEST="$DEST" \
@@ -225,7 +263,15 @@ cmd_rollback() {
         touch "$lock_dest/shell.qml"
     fi
     if [ -f "$STATE_FILE" ]; then
-        sed -i -e 's/^installed=.*/installed=unknown/' -e 's/^installed_version=.*/installed_version=unknown/' "$STATE_FILE" 2>/dev/null || true
+        # Rewrite atomically so a crash mid-write cannot leave a truncated state.env.
+        local state_tmp="$STATE_FILE.tmp.$$"
+        if sed -e 's/^installed=.*/installed=unknown/' -e 's/^installed_version=.*/installed_version=unknown/' \
+                "$STATE_FILE" > "$state_tmp" 2>/dev/null; then
+            chmod 600 "$state_tmp" 2>/dev/null || true
+            mv -f -- "$state_tmp" "$STATE_FILE" 2>/dev/null || rm -f -- "$state_tmp"
+        else
+            rm -f -- "$state_tmp"
+        fi
     fi
     touch "$DEST/shell.qml"
     echo "Restored. MacShell reloads by itself."

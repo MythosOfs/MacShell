@@ -404,6 +404,64 @@ class ImageRejected(Exception):
     pass
 
 
+def vision_token() -> str:
+    """Optional bearer token for the local vision endpoint, read from a 0600 file owned by the user."""
+    path = os.environ.get("MACSHELL_SCREENSHOT_VISION_TOKEN_FILE")
+    if not path:
+        return ""
+    try:
+        info = os.lstat(path)
+    except OSError as error:
+        raise OSError(f"vision token file is unreadable: {error}") from error
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or (stat.S_IMODE(info.st_mode) & 0o077):
+        raise PermissionError("vision token file must be a regular 0600 file owned by the current user")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        return os.read(fd, 4096).decode("ascii", errors="replace").strip()
+    finally:
+        os.close(fd)
+
+
+def _port_owned_by_current_uid(port: int) -> bool:
+    """Every TCP listener on `port` must belong to this uid before a screenshot is uploaded to it."""
+    inodes: set[str] = set()
+    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(name, "r", encoding="ascii", errors="replace") as f:
+                next(f, None)
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 10 or parts[3] != "0A":
+                        continue
+                    try:
+                        if int(parts[1].rsplit(":", 1)[1], 16) == port:
+                            inodes.add(parts[9])
+                    except (ValueError, IndexError):
+                        continue
+        except OSError:
+            continue
+    if not inodes:
+        return False
+    found: set[str] = set()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        fd_dir = f"/proc/{entry}/fd"
+        try:
+            if os.stat(f"/proc/{entry}").st_uid != os.getuid():
+                continue
+            for fd in os.listdir(fd_dir):
+                try:
+                    target = os.readlink(f"{fd_dir}/{fd}")
+                except OSError:
+                    continue
+                if target.startswith("socket:[") and target[8:-1] in inodes:
+                    found.add(target[8:-1])
+        except OSError:
+            continue
+    return found == inodes
+
+
 def read_image(path, stamp):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as image:
         info = os.fstat(image.fileno())
@@ -833,11 +891,17 @@ def describe(data, mime_type, port, window_app=""):
             {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{encoded}"}},
         ]}],
     }
-    # Direct loopback connection: no proxy or redirected uploads.
+    # Direct loopback connection: no proxy or redirected uploads, and only to a listener that belongs to
+    # this user (a foreign process that grabbed the port must never receive the screenshot).
+    if not _port_owned_by_current_uid(port):
+        raise OSError("vision port is not owned by the current user")
+    headers = {"Content-Type": "application/json"}
+    token = vision_token()
+    if token:
+        headers["Authorization"] = "Bearer " + token
     try:
         with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=60)) as conn:
-            conn.request("POST", "/v1/chat/completions", json.dumps(request),
-                         {"Content-Type": "application/json"})
+            conn.request("POST", "/v1/chat/completions", json.dumps(request), headers)
             response = conn.getresponse()
             if response.status in (400, 413, 422):
                 raise ImageRejected
@@ -886,6 +950,8 @@ def index(db, folder, port, rename_since_ms):
                 text = recognize(read_image(path, stamp), languages)
             except (OSError, ImageChanged):
                 continue  # The file may have disappeared or changed during this pass.
+            except subprocess.TimeoutExpired:
+                continue  # A one-off timeout must not mark the image as permanently OCR'd: retry next pass.
             except (subprocess.SubprocessError, ValueError):
                 text = ""  # A broken image must not block the rest of the queue.
             with db:

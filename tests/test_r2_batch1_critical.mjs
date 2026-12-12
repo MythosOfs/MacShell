@@ -48,14 +48,15 @@ function extractQmlFunction(src, fnName) {
 // 3. PolkitAuth hardening
 {
     const pk = read("MacShell/PolkitAuth.qml");
-    assert.ok(pk.includes('["sudo", "-k", "-S", "-v"]'), "PolkitAuth must use sudo -k -S -v");
-    assert.ok(pk.includes('["sudo", "-k", "-S", "--"].concat(argv)'), "PolkitAuth must execute argv directly with sudo -k -S --");
+    assert.ok(pk.includes('["/usr/bin/sudo", "-k", "-S", "-v"]'), "PolkitAuth must use the absolute sudo path for auth");
+    assert.ok(pk.includes('["/usr/bin/sudo", "-n", "--"].concat(argv)'), "PolkitAuth must execute argv directly with sudo -n --");
+    assert.ok(!pk.includes('command: ["sudo"'), "PolkitAuth must never resolve sudo through PATH");
     assert.ok(!pk.includes('"sh", "-c"'), "PolkitAuth must never invoke sh -c under sudo");
     assert.ok(!pk.includes("fprintd-list") && !pk.includes("Fingerprint available"),
         "PolkitAuth must not promise fingerprint auth without a real verify path");
     assert.ok(pk.includes("authSeq++") && pk.includes("runSeq !== root.authSeq"),
         "PolkitAuth must guard against prompt-race via authSeq/runSeq");
-    assert.ok(pk.includes("if (!pw || busy || commandBlocked || authProc.running) return;"),
+    assert.ok(pk.includes("if (!pw || busy || commandBlocked || authProc.running || execProc.running) return;"),
         "PolkitAuth submitPassword must reject concurrent or blocked runs");
 
     // Behavioral tests on extracted parseCommandArgv
@@ -74,6 +75,45 @@ function extractQmlFunction(src, fnName) {
     assert.equal(parseCommandArgv("-evil"), null);
     assert.equal(parseCommandArgv("echo 'unterminated"), null);
     assert.equal(parseCommandArgv(["echo", "bad\x00arg"]), null);
+    // Interpreter/wrapper argv0 would bypass the sudo cmd check entirely, including via absolute paths
+    for (const bad of [
+        ["env", "sh", "-c", "id"],
+        ["/usr/bin/env", "python3", "-c", "print(1)"],
+        ["find", "/", "-exec", "id", ";"],
+        ["xargs", "sh", "-c", "id"],
+        ["python3", "-c", "import os"],
+        ["/usr/bin/python3", "-c", "x"],
+        ["nohup", "sh"],
+        ["timeout", "1", "id"],
+    ]) {
+        assert.equal(parseCommandArgv(bad), null, `wrapper must be rejected: ${bad.join(" ")}`);
+    }
+
+    // Free-form argv is additionally gated by the allowlist before sudo runs it as root
+    const aFn = extractQmlFunction(pk, "commandAllowed");
+    const baseFn = extractQmlFunction(pk, "commandBase");
+    const allowed = /readonly property var allowedCommands:\s*\(\{[\s\S]*?\}\)/.exec(pk);
+    assert.ok(allowed, "PolkitAuth missing allowedCommands table");
+    const allowedCommands = new Function(`return ${allowed[0].replace("readonly property var allowedCommands:", "")};`)();
+    const commandBase = new Function(`return function commandBase(${baseFn.args.join(",")}) { ${baseFn.body} }`)();
+    const commandAllowed = new Function("allowedCommands", "commandBase",
+        `return function commandAllowed(${aFn.args.join(",")}) { ${aFn.body} }`)(allowedCommands, commandBase);
+    assert.equal(commandAllowed(["systemctl", "restart", "greetd"]), true);
+    assert.equal(commandAllowed(["/usr/bin/pacman", "-Syu"]), true);
+    assert.equal(commandAllowed(["curl", "http://evil"]), false);
+    assert.equal(commandAllowed(["/tmp/evil"]), false);
+    assert.equal(commandAllowed([]), false);
+
+    // IPC must only accept fixed action IDs, never a caller-supplied command line
+    assert.ok(pk.includes("function promptAction(action, msg)"), "PolkitAuth must expose promptAction for IPC");
+    assert.match(read("MacShell/shell.qml"), /target: "polkit"[\s\S]*?promptAction\(action, msg\)/,
+        "polkit IPC must route through promptAction, not prompt(msg, cmd)");
+
+    // classifySudoError must not treat any PAM line as a locked account
+    const cFn2 = extractQmlFunction(pk, "classifySudoError");
+    const classify2 = new Function("I18n", ...cFn2.args, cFn2.body).bind(null, { tr: (s) => s });
+    assert.match(classify2("pam_unix(sudo:auth): authentication failure; logname= alice", 1, false), /Incorrect password/i);
+    assert.doesNotMatch(classify2("pam_unix(sudo:auth): authentication failure; logname= alice", 1, false), /locked/i);
 
     // Behavioral tests on extracted classifySudoError
     const cFn = extractQmlFunction(pk, "classifySudoError");

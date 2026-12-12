@@ -8,8 +8,12 @@ queries on stdin without any idle polling.
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import time
 from typing import Any
@@ -185,6 +189,22 @@ def match_registration(
     return None
 
 
+def window_owner_pid(xid: int) -> int:
+    """Best-effort _NET_WM_PID of an X11 window, so a client cannot register a menu for someone else's window."""
+    xprop = shutil.which("xprop")
+    if not xprop or xid <= 0:
+        return 0
+    try:
+        out = subprocess.run(
+            [xprop, "-id", hex(int(xid)), "_NET_WM_PID"],
+            capture_output=True, text=True, timeout=0.3, check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    m = re.search(r"=\s*(\d+)", out)
+    return int(m.group(1)) if m else 0
+
+
 def emit(obj: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
     sys.stdout.flush()
@@ -245,6 +265,16 @@ def run_watch() -> int:
         if method_name == "RegisterWindow":
             win_id, menu_path = parameters.unpack()
             pid = sender_pid(sender)
+            wid = int(win_id)
+            # A same-session client must not register a menu for another app's XID (session-bus hijack).
+            owner = window_owner_pid(wid)
+            if owner and pid and owner != pid:
+                invocation.return_value(None)
+                return
+            existing = by_win.get(wid)
+            if existing and existing.get("pid") and pid and existing["pid"] != pid:
+                invocation.return_value(None)
+                return
             by_win[int(win_id)] = {
                 "xid": int(win_id),
                 "service": sender,
@@ -341,8 +371,11 @@ def run_watch() -> int:
             return
         cmd = msg.get("cmd")
         if cmd == "query":
-            pid = int(msg.get("pid") or 0)
-            xid = int(msg.get("xid") or 0)
+            try:
+                pid = int(msg.get("pid") or 0)
+                xid = int(msg.get("xid") or 0)
+            except (TypeError, ValueError):
+                return
             entry = match_registration(by_win, pid=pid, xid=xid)
             if not entry:
                 emit({"type": "menu", "pid": pid, "menus": [], "service": "", "path": ""})
@@ -362,8 +395,15 @@ def run_watch() -> int:
         elif cmd == "activate":
             service = str(msg.get("service") or "")
             path = str(msg.get("path") or "")
-            item_id = int(msg.get("id") or 0)
-            if not service or not path:
+            try:
+                item_id = int(msg.get("id") or 0)
+            except (TypeError, ValueError):
+                return
+            # Only the service that actually registered a window may be driven, with a sane object path
+            # and item id. This keeps a foreign/rogue service from being activated through the bridge.
+            if not service or service not in name_owners or not path.startswith("/") or ".." in path.split("/"):
+                return
+            if item_id < 0 or item_id > 0x7FFFFFFF:
                 return
             try:
                 bus.call_sync(
@@ -382,8 +422,13 @@ def run_watch() -> int:
         elif cmd == "aboutToShow":
             service = str(msg.get("service") or "")
             path = str(msg.get("path") or "")
-            item_id = int(msg.get("id") or 0)
-            if not service or not path:
+            try:
+                item_id = int(msg.get("id") or 0)
+            except (TypeError, ValueError):
+                return
+            if not service or service not in name_owners or not path.startswith("/") or ".." in path.split("/"):
+                return
+            if item_id < 0 or item_id > 0x7FFFFFFF:
                 return
             try:
                 bus.call_sync(
@@ -401,7 +446,7 @@ def run_watch() -> int:
                 pass
 
     loop = GLib.MainLoop()
-    stdin_buf = {"text": ""}
+    stdin_buf = {"text": "", "decoder": codecs.getincrementaldecoder("utf-8")(errors="replace")}
 
     def on_stdin(_channel: Any, cond: Any) -> bool:
         # Read raw bytes from the fd into our own buffer instead of sys.stdin.readline(): Python's buffered
@@ -415,7 +460,9 @@ def run_watch() -> int:
         if not chunk:
             loop.quit()
             return False
-        lines, stdin_buf["text"] = split_command_lines(stdin_buf["text"], chunk.decode("utf-8", errors="replace"))
+        # Incremental decoder: a multi-byte UTF-8 character split across two reads (common with umlauts
+        # in menu labels) must not turn into replacement characters.
+        lines, stdin_buf["text"] = split_command_lines(stdin_buf["text"], stdin_buf["decoder"].decode(chunk))
         for line in lines:
             if line.strip():
                 handle_cmd(line)
