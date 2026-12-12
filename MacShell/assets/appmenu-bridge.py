@@ -48,6 +48,7 @@ REGISTRAR_XML = """
 """
 
 DBUSMENU_IFACE = "com.canonical.dbusmenu"
+MENU_DEPTH = 5          # ask for the same depth the parser walks, so deep submenus are not truncated
 MENU_PROPS = [
     "label",
     "enabled",
@@ -114,7 +115,11 @@ def parse_dbusmenu_node(node: Any, depth: int = 0) -> dict[str, Any] | None:
     label = clean_mnemonic(props.get("label", ""))
     enabled = bool(props.get("enabled", True))
     toggle_type = str(props.get("toggle-type", "") or "")
-    toggle_state = int(props.get("toggle-state", -1) or -1)
+    raw_toggle = props.get("toggle-state", -1)
+    try:
+        toggle_state = int(raw_toggle) if raw_toggle is not None else -1
+    except (TypeError, ValueError):
+        toggle_state = -1
     shortcut = format_shortcut(props.get("shortcut"))
 
     children: list[dict[str, Any]] = []
@@ -327,7 +332,11 @@ def run_watch() -> int:
         if not new_owner and name in name_owners:
             wids = name_owners.pop(name, set())
             for wid in wids:
-                by_win.pop(wid, None)
+                # Only drop windows that still belong to this vanished owner: a re-registration by a new owner
+                # that happened in the same turn must not be thrown away.
+                entry = by_win.get(wid)
+                if entry is not None and entry.get("service") == name:
+                    by_win.pop(wid, None)
             if wids:
                 notify_changed()
 
@@ -350,7 +359,7 @@ def run_watch() -> int:
         None,
     )
 
-    def fetch_layout(service: str, path: str, parent_id: int = 0, depth: int = 3) -> Any:
+    def fetch_layout(service: str, path: str, parent_id: int = 0, depth: int = MENU_DEPTH) -> Any:
         res = bus.call_sync(
             service,
             path,
@@ -363,6 +372,24 @@ def run_watch() -> int:
             None,
         )
         return res.unpack()[1]
+
+    def fetch_layout_async(service: str, path: str, on_done, on_error,
+                           parent_id: int = 0, depth: int = MENU_DEPTH) -> None:
+        """Non-blocking GetLayout: the stdin watch keeps draining commands instead of stalling up to 1500 ms."""
+        def finished(connection: Any, res: Any) -> None:
+            try:
+                on_done(connection.call_finish(res).unpack()[1])
+            except Exception as exc:
+                on_error(exc)
+        try:
+            bus.call(
+                service, path, DBUSMENU_IFACE, "GetLayout",
+                GLib.Variant("(iias)", (parent_id, depth, MENU_PROPS)),
+                GLib.VariantType("(u(ia{sv}av))"),
+                Gio.DBusCallFlags.NONE, 1500, None, finished,
+            )
+        except Exception as exc:
+            on_error(exc)
 
     def handle_cmd(line: str) -> None:
         try:
@@ -380,18 +407,20 @@ def run_watch() -> int:
             if not entry:
                 emit({"type": "menu", "pid": pid, "menus": [], "service": "", "path": ""})
                 return
-            try:
-                root = fetch_layout(entry["service"], entry["path"], 0, 3)
-                menus = extract_top_menus(root)
+
+            def on_layout(root: Any) -> None:
                 emit({
                     "type": "menu",
                     "pid": pid,
                     "service": entry["service"],
                     "path": entry["path"],
-                    "menus": menus,
+                    "menus": extract_top_menus(root),
                 })
-            except Exception as exc:
+
+            def on_layout_error(exc: Exception) -> None:
                 emit({"type": "menu", "pid": pid, "menus": [], "service": "", "path": "", "error": str(exc)})
+
+            fetch_layout_async(entry["service"], entry["path"], on_layout, on_layout_error)
         elif cmd == "activate":
             service = str(msg.get("service") or "")
             path = str(msg.get("path") or "")

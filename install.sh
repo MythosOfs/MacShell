@@ -977,7 +977,7 @@ find_qsb() {
 build_shaders() { # build_shaders <installed-dir>
     local d="$1" q f n=0
     q=$(find_qsb) || { return 0; }
-    for f in "$d"/*.frag; do
+    for f in "$d"/*.frag "$d"/*.vert; do
         [ -f "$f" ] || continue
         [ -f "$f.qsb" ] && continue
         if "$q" --qt6 -o "$f.qsb" "$f" >/dev/null 2>&1; then n=$((n+1)); else warn "could not compile $(basename "$f")"; rm -f "$f.qsb"; fi
@@ -1213,10 +1213,16 @@ run_doctor() {
     # graphics
     if ls /dev/dri/renderD* >/dev/null 2>&1; then d_ok "GPU render node found"; else d_bad "no /dev/dri/renderD*: Quickshell needs OpenGL (install mesa and your GPU driver)"; fi
     if have lspci; then lspci 2>/dev/null | grep -iE 'vga|3d|display' | head -n2 | sed 's/^/    GPU: /' || true; fi
-    if [ -f "$DEST/liquidglass.frag.qsb" ]; then d_ok "Liquid Glass shader is built"; else d_bad "liquidglass.frag.qsb is missing: install qt6-shadertools and run bash install.sh"; fi
-    if [ -f "$LOCK_DEST/shell.qml" ]; then
-        if [ -f "$LOCK_DEST/liquidglass.frag.qsb" ]; then d_ok "MacLock shaders are built"; else d_bad "MacLock's liquidglass.frag.qsb is missing: install qt6-shadertools and run bash install.sh"; fi
-    fi
+    for dir in "$DEST" ${LOCK_DEST:+"$LOCK_DEST"}; do
+        [ -d "$dir" ] || continue
+        missing_sh=""
+        for f in "$dir"/*.frag "$dir"/*.vert; do
+            [ -f "$f" ] || continue
+            [ -f "$f.qsb" ] || missing_sh="$missing_sh $(basename "$f")"
+        done
+        if [ -z "$missing_sh" ]; then d_ok "shaders are built ($(basename "$dir"))"
+        else d_bad "compiled shaders missing in $(basename "$dir"):$missing_sh — install qt6-shadertools and run bash install.sh"; fi
+    done
     miss=$(missing_qml_modules)
     if [ -z "$miss" ]; then
         d_ok "QML modules (QtMultimedia, Quickshell services, ...) found"
@@ -1493,6 +1499,7 @@ find_component_root() { # find_component_root <source-root> <name> [allow-root-f
 TMP=""
 cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; return 0; }
 trap cleanup EXIT
+make_login_tmp() { TMP=$(mktemp -d "${TMPDIR:-/tmp}/macshell-login.XXXXXX") || die "cannot create a temporary folder"; }
 
 fetch_source() {
     if [ -n "$FROM_DIR" ]; then
@@ -1546,6 +1553,19 @@ backup_current() { # backup_current <dest> <name>
     ok "previous $name saved to $BACKUP_DIR/$BACKUP_TS/"
     # keep the three newest
     ls -1dt "$BACKUP_DIR"/*/ 2>/dev/null | tail -n +4 | while read -r old; do rm -rf "$old"; done
+}
+
+restore_component() { # restore_component <dest> <name> — revert one component to this run's backup
+    local dest="$1" name="$2" src="$BACKUP_DIR/$BACKUP_TS/$name"
+    [ -n "$BACKUP_TS" ] && [ -d "$src" ] || return 1
+    mkdir -p "$dest"
+    if have rsync; then
+        rsync -a --delete "$src"/ "$dest"/ || return 1
+    else
+        find "$dest" -mindepth 1 -delete 2>/dev/null || true
+        cp -a "$src"/. "$dest"/ || return 1
+    fi
+    ok "previous $name restored"
 }
 
 # repository files that are not part of a Quickshell config (MacLock is excluded so it never ends up inside MacShell)
@@ -2346,7 +2366,7 @@ login_setup() {
     have qs || die "quickshell (qs) is not installed"
     have Hyprland || die "Hyprland is not installed"
     have jq || warn "jq is not installed: it will be installed with greetd"
-    TMP=$(mktemp -d "${TMPDIR:-/tmp}/macshell-login.XXXXXX") || die "cannot create a temporary folder"   # removed by cleanup (EXIT)
+    make_login_tmp   # removed by cleanup (EXIT)
     stage="$TMP"
     mkdir -p "$stage/sys"
     # the login screen = your MacLock (the same LockScreen.qml, shaders, fonts) + the greeter's own files
@@ -2376,7 +2396,7 @@ login_remove() {
     [ -n "$SUDO" ] || die "sudo is needed to remove the login screen"
     [ -f "$GREETER_SYS/shell.qml" ] || [ -f "$GREETER_VAR/previous-dm" ] || { say "  the login screen is not installed"; return 0; }
     local src tmp
-    TMP=$(mktemp -d "${TMPDIR:-/tmp}/macshell-login.XXXXXX") || die "cannot create a temporary folder"
+    make_login_tmp
     tmp="$TMP/apply.sh"
     if src=$(greeter_source) && [ -f "$src/macshell-greeter-apply" ]; then cp "$src/macshell-greeter-apply" "$tmp"
     elif [ -f /usr/local/bin/macshell-greeter-apply ]; then cp /usr/local/bin/macshell-greeter-apply "$tmp"
@@ -2473,6 +2493,18 @@ touch "$DEST/shell.qml"
 if [ "$UPDATE_MODE" = 1 ]; then
     # the autostart block may need a newer start command: refresh it only if we wrote it
     if [ -f "$HYPR_DIR/hyprland.lua" ] && grep -qF -- "$MARK_BEGIN" "$HYPR_DIR/hyprland.lua"; then SKIP_AUTOSTART=0; add_autostart >/dev/null 2>&1 || true; fi
+    # An update must prove it still starts. If it does not, roll all touched components back to this run's backup
+    # instead of leaving a half-updated MacShell/MacLock/Greeter mix behind.
+    if have qs && [ "$NO_START" != 1 ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        if ! start_and_verify; then
+            warn "the updated shell did not start: rolling back to the previous version"
+            restore_component "$DEST" "$NAME" || true
+            [ -n "$LOCK_ROOT" ] && { restore_component "$LOCK_DEST" "$LOCK_NAME" || true; }
+            [ -n "${GREETER_ROOT:-}" ] && { restore_component "$GREETER_DEST" "$GREETER_NAME" || true; }
+            touch "$DEST/shell.qml"
+            die "update rolled back (backup: $BACKUP_DIR/$BACKUP_TS)"
+        fi
+    fi
     ok "updated to $RESOLVED_ID"
     exit 0
 fi

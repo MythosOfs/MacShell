@@ -371,7 +371,9 @@ def desktop_folder():
 
 
 def file_stamp(info):
-    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+    # No st_ctime_ns: setting our own window xattrs bumps ctime and would make every tagged capture look "changed"
+    # and re-index/re-OCR it. Device, inode, size and mtime are enough to detect a real replacement.
+    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
 
 
 def screenshot_files(folder):
@@ -495,8 +497,11 @@ def ocr_languages():
             installed = langs
             break
     if installed is None:
-        output = subprocess.check_output(["tesseract", "--list-langs"], text=True, timeout=5)
-        installed = output.splitlines()[1:]
+        try:
+            output = subprocess.check_output(["tesseract", "--list-langs"], text=True, timeout=5)
+            installed = output.splitlines()[1:]
+        except (OSError, subprocess.SubprocessError):
+            installed = []
     preferred = [lang for lang in ("eng", "deu") if lang in installed]
     return "+".join(preferred or [lang for lang in installed if lang != "osd"][:1])
 
@@ -953,7 +958,7 @@ def index(db, folder, port, rename_since_ms):
             except subprocess.TimeoutExpired:
                 continue  # A one-off timeout must not mark the image as permanently OCR'd: retry next pass.
             except (subprocess.SubprocessError, ValueError):
-                text = ""  # A broken image must not block the rest of the queue.
+                continue  # leave ocr_lang NULL so a broken/partial read is retried next pass, not frozen as empty
             with db:
                 db.execute("UPDATE shots SET ocr=?, ocr_lang=? WHERE rowid=?", (text, languages, rowid))
 
@@ -971,14 +976,14 @@ def index(db, folder, port, rename_since_ms):
             window_app = app_prefix_from_window(window_class, window_title)
             try:
                 metadata = describe(data, IMAGE_TYPES[Path(path).suffix.lower()], port, window_app=window_app)
-            except (ImageRejected, KeyError, IndexError, TypeError, ValueError, subprocess.SubprocessError):
+            except ImageRejected:
                 with db:
                     db.execute("UPDATE shots SET vision_done=-1 WHERE rowid=?", (rowid,))
-                continue  # A rejected image must not block the queue. OCR remains searchable.
+                continue  # A permanently rejected image must not block the queue. OCR remains searchable.
+            except (KeyError, IndexError, TypeError, ValueError, subprocess.SubprocessError):
+                continue  # Bad/incomplete vision result: leave vision_done NULL so it is retried next pass.
             except TimeoutError:
-                with db:
-                    db.execute("UPDATE shots SET vision_done=-1 WHERE rowid=?", (rowid,))
-                break  # Give the local model time to finish before requesting the next image.
+                break  # Give the local model time to finish before requesting the next image; retry next pass.
             except (OSError, http.client.HTTPException):
                 vision = "unavailable"
                 break  # Retry next pass. OCR runs independently of the server.
@@ -1015,7 +1020,8 @@ def search(query):
         args = (match,)
     else:
         sql += "ORDER BY modified DESC"
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+    # immutable=1: never try to recover/rewrite a WAL after a reboot on a read-only snapshot; just read it.
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=2)) as db:
         rows = db.execute(sql + " LIMIT 60", args).fetchall()
     return [{"path": path, "title": title or "", "description": desc or "",
              "tags": tags.splitlines() if tags else []}

@@ -26,6 +26,7 @@ import http.client
 import importlib.util
 import json
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -35,6 +36,7 @@ import stat
 import struct
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -52,6 +54,10 @@ MTP_DRAFT_MAX = 512 * 1024 ** 2
 
 DISABLED_REPLY = {"ok": False, "error": "disabled",
                   "answer": "Shell AI is off. Turn it on in System Settings → Spotlight."}
+
+
+class _AskCancelled(Exception):
+    pass
 
 SYSTEM_PROMPT = (
     "You are Shell AI, a small assistant inside a Linux desktop's Spotlight search. Answer in the user's language, "
@@ -184,37 +190,51 @@ def save_config_key(key: str, value: str) -> dict:
     if typ is bool:
         v = value.strip().lower() in ("1", "true", "yes", "on")
     elif typ is int:
-        v = int(value)
+        try:
+            v = int(value)
+        except (TypeError, ValueError):
+            raise SystemExit("value must be an integer")
     elif typ is list:
         v = [d.strip() for d in re.split(r"[,:\n]", value) if d.strip()][:8]
     else:
         v = value.strip()[:1024]
-    try:
-        raw = json.loads(config_path().read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raw = {}
-    except (OSError, ValueError):
-        raw = {}
-    raw[key] = v
     p = config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    # mkstemp is unpredictable and O_EXCL|O_NOFOLLOW, so a planted symlink in the config dir can never
-    # redirect this write into another file. fchmod keeps the config private (it can hold endpoints/paths).
-    import tempfile
-    fd, tmp_name = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))
+    # flock serialises concurrent read-modify-write so two config-set calls cannot lose one update.
+    lock_fd = _open_secure_file(p.with_name(p.name + ".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    lock = os.fdopen(lock_fd, "w")
     try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(raw, indent=2))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_name, p)
-    except Exception:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            os.unlink(tmp_name)
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raw = {}
+        except (OSError, ValueError):
+            raw = {}
+        raw[key] = v
+        # mkstemp is unpredictable and O_EXCL|O_NOFOLLOW, so a planted symlink in the config dir can never
+        # redirect this write into another file. fchmod keeps the config private (it can hold endpoints/paths).
+        import tempfile
+        fd, tmp_name = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(raw, indent=2))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_name, p)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    finally:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_UN)
         except OSError:
             pass
-        raise
+        lock.close()
     return load_config()
 
 
@@ -648,9 +668,14 @@ def http_json(host: str, port: int, method: str, path: str, body: dict | None, k
 
 
 def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
-                     on_delta) -> tuple[int, dict]:
-    """POST /v1/chat/completions with stream=True; emits safe text deltas via on_delta and returns final message data."""
+                     on_delta, cancel=None) -> tuple[int, dict]:
+    """POST /v1/chat/completions with stream=True; emits safe text deltas via on_delta and returns final message data.
+
+    `timeout` is an overall deadline (monotonic), not a per-recv timeout: a slow-dripping server cannot stretch the
+    wait arbitrarily. When `cancel` is set the stream stops between reads. Status 499 means cancelled, 408 timed out.
+    """
     req_body = {**body, "stream": True}
+    deadline = time.monotonic() + timeout
     with closing(http.client.HTTPConnection(host, port, timeout=timeout)) as conn:
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if key:
@@ -668,10 +693,19 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                 return r.status, json.loads(data or b"{}")
             except ValueError:
                 return r.status, {}
+        if conn.sock is not None:
+            conn.sock.settimeout(1.0)      # short slices so cancel/deadline are checked regularly
         acc = SSEAccumulator()
         total_bytes = 0
         while total_bytes < 512 * 1024:
-            raw = r.readline(65536)
+            if cancel is not None and cancel.is_set():
+                return 499, acc.to_message_data()
+            if time.monotonic() > deadline:
+                return 408, acc.to_message_data()
+            try:
+                raw = r.readline(65536)
+            except socket.timeout:
+                continue
             if not raw:
                 break
             total_bytes += len(raw)
@@ -694,9 +728,17 @@ class Daemon:
         self.key = ""
         self.warmed = False
         self.last = time.monotonic()
+        self._stop = False
+        self._cancel = threading.Event()
+        self._gen_lock = threading.Lock()
+        self._jobs: queue.Queue = queue.Queue()
         self.idle = load_config()["aiIdleSec"]
         if os.environ.get("MACSHELL_SHELL_AI_IDLE"):          # tests only
             self.idle = float(os.environ["MACSHELL_SHELL_AI_IDLE"])
+        # Generation runs on one long-lived worker thread. llama-server is spawned from this thread, and Linux
+        # PR_SET_PDEATHSIG is tied to the spawning thread: a short-lived per-connection thread would kill the
+        # model as soon as the ask finished. A persistent thread keeps the parent-death link valid.
+        threading.Thread(target=self._gen_worker, daemon=True).start()
 
     def stop_llama(self) -> None:
         p, self.proc = self.proc, None
@@ -712,7 +754,10 @@ class Daemon:
                     os.killpg(p.pid, signal.SIGKILL)
                 except OSError:
                     p.kill()
-                p.wait(5)
+                try:
+                    p.wait(5)
+                except subprocess.TimeoutExpired:
+                    pass
         self.model = ""
         self.draft = ""
         self.warmed = False
@@ -727,7 +772,7 @@ class Daemon:
                     status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                     if status == 200:
                         return ""
-                except OSError:
+                except (OSError, http.client.HTTPException):
                     pass
             self.stop_llama()
         self.stop_llama()
@@ -753,6 +798,9 @@ class Daemon:
         self.draft = draft
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
+            if self._cancel.is_set():
+                self.stop_llama()
+                return "cancelled"
             if self.proc.poll() is not None:
                 self.proc = None
                 self.model = ""
@@ -768,7 +816,7 @@ class Daemon:
                     status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                     if status == 200:
                         return ""
-                except OSError:
+                except (OSError, http.client.HTTPException):
                     pass
             time.sleep(HEALTH_POLL_SEC)
         self.stop_llama()
@@ -816,7 +864,7 @@ class Daemon:
                 pass
         return {"ok": True, "warmed": self.warmed, "model": self.model, "draft": self.draft}
 
-    def answer(self, question: str, on_delta=None) -> dict:
+    def answer(self, question: str, on_delta=None, cancel=None) -> dict:
         err_reply, backend = self._prepare_backend()
         if err_reply or not backend:
             return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
@@ -827,11 +875,17 @@ class Daemon:
                 "chat_template_kwargs": {"enable_thinking": False}}
         try:
             if on_delta is not None:
-                status, data = http_chat_stream(host, port, body, key, ASK_TIMEOUT, on_delta)
+                status, data = http_chat_stream(host, port, body, key, ASK_TIMEOUT, on_delta, cancel=cancel)
             else:
                 status, data = http_json(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
         except (OSError, http.client.HTTPException) as e:
+            self.stop_llama()               # a hung/broken llama-server is dropped instead of poisoning the next ask
             return {"ok": False, "error": "request", "answer": f"The model did not answer ({e.__class__.__name__})."}
+        if status == 499:
+            return {"ok": False, "error": "cancelled", "answer": ""}
+        if status == 408:
+            self.stop_llama()
+            return {"ok": False, "error": "timeout", "answer": "The model did not answer in time."}
         if status != 200:
             return {"ok": False, "error": "request", "answer": f"The model returned HTTP {status}."}
         self.warmed = True
@@ -843,7 +897,10 @@ class Daemon:
         if not action:
             return result
         if action["tool"] == "search_files":
-            hits = content_search(action["args"]["query"])
+            try:
+                hits = content_search(action["args"]["query"])
+            except Exception:
+                hits = []
             lines = [f"• {h['title']} — {h['sub']}" for h in hits[:5]]
             result["answer"] = (result["answer"] + "\n" if result["answer"] else "") + (
                 "\n".join(lines) if lines else "No notes or documents contain “" + action["args"]["query"] + "”.")
@@ -878,17 +935,17 @@ class Daemon:
         srv.settimeout(0.5)
         signal.signal(signal.SIGTERM, exit_on_signal)
         try:
-            while time.monotonic() - self.last < self.idle:
+            while not self._stop:
+                # Do not exit for idle time while a generation is in flight; stop/prewarm/status arrive in parallel threads.
+                if not self._gen_lock.locked() and time.monotonic() - self.last >= self.idle:
+                    break
                 try:
                     conn, _ = srv.accept()
                 except socket.timeout:
                     if self.proc and self.proc.poll() is not None:
                         self.proc, self.model, self.draft, self.warmed = None, "", "", False
                     continue
-                with conn:
-                    if not self.handle(conn):
-                        break
-                self.last = time.monotonic()
+                threading.Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
         finally:
             self.stop_llama()
             srv.close()
@@ -901,6 +958,65 @@ class Daemon:
             except FileNotFoundError:
                 pass
         return 0
+
+    def _gen_worker(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            conn, req, q = job
+            try:
+                self._run_generation(conn, req, q)
+            except Exception:
+                pass
+            finally:
+                self.last = time.monotonic()          # idle timeout counts from the end of the last generation
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    def _send(self, conn: socket.socket, reply: dict) -> None:
+        try:
+            conn.settimeout(5)
+            conn.sendall(json.dumps(reply, separators=(",", ":")).encode() + b"\n")
+        except OSError:
+            pass
+
+    def _run_generation(self, conn: socket.socket, req: dict, q: str | None) -> None:
+        with self._gen_lock:
+            self._cancel.clear()
+            if q is None:
+                reply = self.prewarm()
+            elif req.get("stream"):
+                def emit_delta(delta: str) -> None:
+                    if self._cancel.is_set():
+                        raise _AskCancelled
+                    try:
+                        conn.settimeout(5)
+                        conn.sendall(json.dumps({"type": "delta", "delta": delta}, separators=(",", ":")).encode() + b"\n")
+                    except OSError:
+                        self._cancel.set()
+                        raise _AskCancelled
+                try:
+                    res = self.answer(q, on_delta=emit_delta, cancel=self._cancel)
+                except _AskCancelled:
+                    res = {"ok": False, "error": "cancelled", "answer": ""}
+                reply = {"type": "done", **res}
+            else:
+                reply = self.answer(q, cancel=self._cancel)
+        self._send(conn, reply)
+
+    def _serve_conn(self, conn: socket.socket) -> None:
+        try:
+            close_conn = self.handle(conn)
+        except OSError:
+            close_conn = True
+        if close_conn:
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     def handle(self, conn: socket.socket) -> bool:
         conn.settimeout(5)
@@ -919,32 +1035,26 @@ class Daemon:
             return True
         op = req.get("op") if isinstance(req, dict) else None
         if op == "stop":
-            reply, keep = {"ok": True}, False
+            # Abort a running generation first (the ask thread holds _gen_lock and returns on the cancel flag), then
+            # take the lock to stop llama-server without racing the request. stop is never queued behind the model.
+            self._cancel.set()
+            with self._gen_lock:
+                self.stop_llama()
+            self._stop = True
+            reply, keep = {"ok": True}, True
         elif op == "status":
             reply, keep = {"ok": True, "llama": bool(self.proc and self.proc.poll() is None),
                            "model": self.model, "draft": self.draft, "warmed": self.warmed}, True
         elif op == "prewarm":
-            reply, keep = self.prewarm(), True
+            self._jobs.put((conn, req, None))     # generation worker owns and closes the connection
+            return False
         elif op == "ask" and isinstance(req.get("q"), str) and req["q"].strip():
             q = clean_text(req["q"], MAX_QUESTION)
-            if req.get("stream"):
-                def emit_delta(delta: str) -> None:
-                    try:
-                        conn.settimeout(5)
-                        conn.sendall(json.dumps({"type": "delta", "delta": delta}, separators=(",", ":")).encode() + b"\n")
-                    except OSError:
-                        pass
-                res = self.answer(q, on_delta=emit_delta)
-                reply, keep = {"type": "done", **res}, True
-            else:
-                reply, keep = self.answer(q), True
+            self._jobs.put((conn, req, q))
+            return False
         else:
             reply, keep = {"ok": False, "error": "bad request"}, True
-        try:
-            conn.settimeout(5)
-            conn.sendall(json.dumps(reply, separators=(",", ":")).encode() + b"\n")
-        except OSError:
-            pass
+        self._send(conn, reply)
         return keep
 
 
@@ -955,23 +1065,27 @@ def parse_reply(data: dict) -> dict:
     except (KeyError, IndexError, TypeError):
         return {"answer": "The model sent an unreadable reply.", "action": None}
     content = msg.get("content") if isinstance(msg, dict) else ""
-    content = re.sub(r"<think>.*?</think>", "", content if isinstance(content, str) else "", flags=re.S).strip()
+    content = content if isinstance(content, str) else ""
+    content = re.sub(r"<think>.*?</think>", "", content, flags=re.S)
+    content = re.sub(r"<think>.*$", "", content, flags=re.S).strip()   # unterminated think block: drop it
     name, args = None, None
     calls = msg.get("tool_calls") if isinstance(msg, dict) else None
     if isinstance(calls, list) and calls and isinstance(calls[0], dict):
         fn = calls[0].get("function") or {}
         name, args = fn.get("name"), fn.get("arguments")
     else:
-        # small models without native tool calls sometimes answer with the JSON call as text
-        m = re.search(r"\{.*\}", content, re.S)
-        if m:
+        # small models without native tool calls sometimes answer with the JSON call as text.
+        # raw_decode takes exactly one JSON object from the first '{' instead of a greedy \{.*\} that
+        # would swallow trailing prose or a second brace.
+        start = content.find("{")
+        if start >= 0:
             try:
-                obj = json.loads(m.group(0))
+                obj, end = json.JSONDecoder().raw_decode(content[start:])
             except ValueError:
                 obj = None
             if isinstance(obj, dict) and isinstance(obj.get("name") or obj.get("tool"), str):
                 name, args = obj.get("name") or obj.get("tool"), obj.get("arguments", obj.get("args"))
-                content = (content[:m.start()] + content[m.end():]).strip()
+                content = (content[:start] + content[start + end:]).strip()
     action = validate_action(name, args) if name else None
     refused = str(name)[:60] if name and not action else ""
     if refused and not content:
@@ -1008,9 +1122,22 @@ def recent_reminders() -> str:
 
 # ── client ───────────────────────────────────────────────────────────────────
 
+_DAEMON_PROCS: list[subprocess.Popen] = []
+
+
+def _reap_daemons() -> None:
+    for proc in list(_DAEMON_PROCS):
+        if proc.poll() is not None:      # exited daemon: poll() reaps it, so no zombie accumulates
+            _DAEMON_PROCS.remove(proc)
+
+
 def _spawn_daemon() -> None:
-    subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "serve"], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    # Reap exited daemons before starting a new one. This avoids zombies without SIGCHLD=SIG_IGN, which would be
+    # inherited across exec by the daemon itself and break its own waitpid/poll bookkeeping for llama-server.
+    _reap_daemons()
+    proc = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "serve"], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    _DAEMON_PROCS.append(proc)
 
 
 def request(req: dict, timeout: float) -> dict | None:

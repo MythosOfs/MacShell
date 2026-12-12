@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -77,7 +78,7 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict[str, A
     seen: set[str] = set()
 
     def add_hit(path_str: str, is_dir: bool, snippet: str, score: int) -> None:
-        if path_str in seen:
+        if path_str in seen or len(results) >= limit * 2:   # hard global cap: a deep walk cannot grow unbounded
             return
         seen.add(path_str)
         p = Path(path_str)
@@ -98,8 +99,14 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict[str, A
     ]
     scan_roots = priority_roots if priority_roots else [root]
 
+    deadline = time.monotonic() + 1.5      # watchdog: a huge/remote tree must not stall Spotlight
     for base in scan_roots:
+        if time.monotonic() > deadline:
+            break
         for dirpath, dirnames, filenames in os.walk(base):
+            if time.monotonic() > deadline:      # stop walking new directories, keep what we have
+                dirnames[:] = []
+                break
             dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in SKIP_DIRS]
             rel_depth = len(Path(dirpath).relative_to(base).parts)
             for d in dirnames:
