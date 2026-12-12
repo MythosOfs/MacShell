@@ -383,6 +383,10 @@ function buildLiveActivities(opts) {
     return out;
 }
 
+// Hyprland encodes a client's fullscreen state as a bitmask: 1 = maximized, 2 = fullscreen, 3 = both. Only bit 2 is a
+// real fullscreen; `> 0` would also count a maximized window (the same bug fixed in WindowMgmt/WindowDecor).
+function isFullscreenState(v) { return v === true || ((Number(v) || 0) & 2) !== 0; }
+
 function computeScreenCoverage(monitors, clients) {
     var covered = {}, fullscreen = {};
     if (!Array.isArray(monitors) || !Array.isArray(clients)) return { covered: covered, fullscreen: fullscreen };
@@ -397,7 +401,7 @@ function computeScreenCoverage(monitors, clients) {
         for (var j = 0; j < clients.length; j++) {
             var c = clients[j];
             if (!c || !c.mapped || c.hidden || c.monitor !== m.id || !c.workspace || c.workspace.id !== ws) continue;
-            if (c.fullscreen > 0 || c.fullscreen === true) { full = true; break; }
+            if (isFullscreenState(c.fullscreen)) { full = true; break; }
             if (!c.floating && c.size) area += Math.min(c.size[0], mw) * Math.min(c.size[1], mh);
         }
         covered[m.name] = full || (mw > 0 && mh > 0 && area >= mw * mh * 0.86);
@@ -411,7 +415,7 @@ function computeScreenCoverage(monitors, clients) {
 function isFullscreenGame(w, classRe) {
     w = w || {};
     var cls = (w["class"] || w.initialClass || "");
-    return (w.fullscreen > 0 || w.fullscreen === true) && classRe.test(cls);
+    return isFullscreenState(w.fullscreen) && classRe.test(cls);
 }
 
 // The focused window's JSON from Quickshell's Hyprland IPC. activeAddr is the data of the last activewindowv2 event

@@ -521,7 +521,7 @@ Item {
             width: parent.width; height: 26 * ls.u
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter; anchors.verticalCenter: parent.verticalCenter
-                text: (ls.lockNotifs.length - 4) + I18n.tr(" more notification") + (ls.lockNotifs.length - 4 === 1 ? "" : "s")
+                text: (ls.lockNotifs.length - 4) + I18n.tr(ls.lockNotifs.length - 4 === 1 ? " more notification" : " more notifications")
                 color: Qt.rgba(1, 1, 1, 0.75); font.family: ls.fam; font.pixelSize: 12 * ls.u; font.weight: Font.Medium
             }
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ls.askPassword() }

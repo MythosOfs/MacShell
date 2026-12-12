@@ -106,7 +106,7 @@ term.hidden = true; check("terminal hidden (group)");
 term.hidden = false; term.mapped = false; check("terminal unmapped");
 term.mapped = true; check("terminal mapped again");
 const legacy = open("", 2, 1, { initialClass: "factorio", fullscreen: true }); check("game known only by initialClass, fullscreen true");
-const exe = open("Setup.exe", 3, 2, { fullscreen: 1 }); check("fullscreen .exe on DP-3");
+const exe = open("Setup.exe", 3, 2, { fullscreen: 2 }); check("fullscreen .exe on DP-3");
 st.clients = st.clients.filter((c) => c !== exe && c !== legacy && c !== game); focus(term); check("games closed");
 st.clients = st.clients.filter((c) => c !== scratch); check("scratch closed");
 assert.equal(log.length, 23);
@@ -130,5 +130,9 @@ assert.equal(MB.isFullscreenGame({}, gameClassRe), false);
 assert.equal(MB.isFullscreenGame(null, gameClassRe), false);
 assert.equal(MB.isFullscreenGame({ class: "firefox", fullscreen: 2 }, gameClassRe), false);
 assert.equal(MB.isFullscreenGame({ class: "cs2", fullscreen: 0 }, gameClassRe), false);
+// Hyprland `fullscreen` is a bitmask (1=maximized, 2=fullscreen, 3=both): a maximized game is not fullscreen.
+assert.equal(MB.isFullscreenGame({ class: "cs2", fullscreen: 1 }, gameClassRe), false, "maximized is not fullscreen");
+assert.equal(MB.isFullscreenGame({ class: "cs2", fullscreen: 3 }, gameClassRe), true, "maximized+fullscreen is fullscreen");
+assert.equal(MB.isFullscreenGame({ class: "cs2", fullscreen: true }, gameClassRe), true, "boolean fullscreen still counts");
 
 console.log(`hypr IPC dedup: ${log.length} event steps identical, fallbacks ok`);

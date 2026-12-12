@@ -105,24 +105,22 @@ function extractFn(src, name) {
     const itemsSpec = extractFn(spot, "items");
     const state = {
         resultsFor: "fir",
-        hits: [{ kind: "bookmark", title: "Firefox Docs", sub: "mozilla.org", action: { type: "url", url: "https://mozilla.org" } }],
+        rows: [{ kind: "bookmark", title: "Firefox Docs", sub: "Bookmark · mozilla.org", glyph: "link", run: () => {} }],
         requested: [],
     };
     const itemsFn = new Function(
         ...itemsSpec.params,
-        "Qt", "sc", "I18n", "kindLabel", "kindGlyph", "actionRun", "state",
+        "Qt", "sc", "I18n", "rows", "state",
         itemsSpec.body
             .replace(/\bresultsFor\b/g, "state.resultsFor")
-            .replace(/\bhits\b/g, "state.hits"),
+            .replace(/\brows\b/g, "state.rows"),
     );
     const callItems = (q) => itemsFn(
         q, [],
         { callLater: (fn, arg) => fn(arg) },
         { request: (arg) => state.requested.push(arg) },
         { tr: (s) => s },
-        { bookmark: "Bookmark" },
-        { bookmark: "link" },
-        () => () => {},
+        state.rows,
         state,
     );
     assert.equal(callItems("fir").length, 1, "exact match returns hits");

@@ -31,6 +31,38 @@ Scope {
     Timer { id: fqKeep; interval: 400 }
     function closeForceQuit() { forceQuitOpen = false; clearFqArm(); }
     function toggleForceQuit() { if (forceQuitOpen) closeForceQuit(); else openForceQuit(); }
+    // keyboard: Up/Down move the selection, Tab does the same (the list has no other focus targets), Return arms then kills
+    function fqMove(delta, apps) {
+        apps = apps || [];
+        if (apps.length === 0) return;
+        fqSelected = (Math.max(0, Math.min(fqSelected, apps.length - 1)) + delta + apps.length) % apps.length;
+        clearFqArm();
+    }
+    function fqForceQuit(apps) {
+        apps = apps || [];
+        if (apps.length === 0) return;
+        if (!fqConfirmArmed) {
+            var idx = Math.max(0, Math.min(fqSelected, apps.length - 1));
+            var t0 = apps[idx];
+            if (!t0) return;
+            fqArmedKey = t0.key;
+            fqArmedPid = t0.pid;
+            fqArmedName = t0.name;
+            fqConfirmArmed = true;
+            return;
+        }
+        // Verify the exact armed app is still present before sending SIGKILL
+        var match = null;
+        for (var ri = 0; ri < apps.length; ri++) {
+            if (apps[ri].key === fqArmedKey && apps[ri].pid === fqArmedPid) {
+                match = apps[ri]; break;
+            }
+        }
+        if (!match) { clearFqArm(); return; }
+        if (match.pid > 0) Quickshell.execDetached(["kill", "-9", String(match.pid)]);
+        else Quickshell.execDetached(["pkill", "-9", "-x", match.name]);
+        closeForceQuit();
+    }
 
     // ── Native Activity Monitor state ──
     property bool activityOpen: false
@@ -48,6 +80,33 @@ Scope {
     Timer { id: actKeep; interval: 400 }
     function closeActivity() { activityOpen = false; }
     function toggleActivity() { if (activityOpen) closeActivity(); else openActivity(); }
+    readonly property var actTabs: ["cpu", "memory", "disk", "network"]
+    // the same filter the Activity Monitor list uses, shared by mouse and keyboard selection
+    function actVisible() {
+        var q = actFilter.trim().toLowerCase();
+        if (!q) return procList;
+        return procList.filter(function (p) {
+            return String(p.name).toLowerCase().indexOf(q) >= 0 || String(p.pid).indexOf(q) >= 0;
+        });
+    }
+    function actMove(delta) {
+        var l = actVisible();
+        if (l.length === 0) return;
+        var idx = -1;
+        for (var i = 0; i < l.length; i++) if (l[i].pid === actSelectedPid) { idx = i; break; }
+        idx = idx < 0 ? (delta > 0 ? 0 : l.length - 1) : (idx + delta + l.length) % l.length;
+        actSelectedPid = l[idx].pid;
+    }
+    function actKill(sig) {
+        if (actSelectedPid <= 0) return;
+        Quickshell.execDetached(["kill", sig, String(actSelectedPid)]);
+        actSelectedPid = -1;
+        refreshProcs();
+    }
+    function actCycleTab(dir) {
+        var i = actTabs.indexOf(actTab);
+        actTab = actTabs[(i + dir + actTabs.length) % actTabs.length];
+    }
 
     // One long-lived sampler while the Activity Monitor is open: --stream prints a snapshot line
     // every 2 s, so no new python3 process is spawned per update.
@@ -155,6 +214,12 @@ Scope {
                 focus: true
                 opacity: fqGlass.ready ? 1 : 0
                 Keys.onEscapePressed: root.closeForceQuit()
+                Keys.onUpPressed: root.fqMove(-1, runningApps)
+                Keys.onDownPressed: root.fqMove(1, runningApps)
+                Keys.onTabPressed: root.fqMove(1, runningApps)
+                Keys.onBacktabPressed: root.fqMove(-1, runningApps)
+                Keys.onReturnPressed: root.fqForceQuit(runningApps)
+                Keys.onEnterPressed: root.fqForceQuit(runningApps)
 
                 Rectangle {
                     anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.28)
@@ -225,29 +290,7 @@ Scope {
                                     color: runningApps.length > 0 || root.darkMode ? "#FFFFFF" : Qt.rgba(0, 0, 0, 0.35); font.pixelSize: 12; font.weight: Font.DemiBold }
                                 MouseArea {
                                     anchors.fill: parent; enabled: runningApps.length > 0; cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (!root.fqConfirmArmed) {
-                                            var idx = Math.max(0, Math.min(root.fqSelected, runningApps.length - 1));
-                                            var t0 = runningApps[idx];
-                                            if (!t0) return;
-                                            root.fqArmedKey = t0.key;
-                                            root.fqArmedPid = t0.pid;
-                                            root.fqArmedName = t0.name;
-                                            root.fqConfirmArmed = true;
-                                            return;
-                                        }
-                                        // Verify the exact armed app is still present before sending SIGKILL
-                                        var match = null;
-                                        for (var ri = 0; ri < runningApps.length; ri++) {
-                                            if (runningApps[ri].key === root.fqArmedKey && runningApps[ri].pid === root.fqArmedPid) {
-                                                match = runningApps[ri]; break;
-                                            }
-                                        }
-                                        if (!match) { root.clearFqArm(); return; }
-                                        if (match.pid > 0) Quickshell.execDetached(["kill", "-9", String(match.pid)]);
-                                        else Quickshell.execDetached(["pkill", "-9", "-x", match.name]);
-                                        root.closeForceQuit();
-                                    }
+                                    onClicked: root.fqForceQuit(runningApps)
                                 }
                             }
                         }
@@ -272,19 +315,19 @@ Scope {
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
-            readonly property var filteredProcs: {
-                var q = root.actFilter.trim().toLowerCase();
-                if (!q) return root.procList;
-                return root.procList.filter(function (p) {
-                    return String(p.name).toLowerCase().indexOf(q) >= 0 || String(p.pid).indexOf(q) >= 0;
-                });
-            }
+            readonly property var filteredProcs: root.actVisible()
 
             Item {
                 anchors.fill: parent
                 focus: true
                 opacity: actGlass.ready ? 1 : 0
                 Keys.onEscapePressed: root.closeActivity()
+                Keys.onUpPressed: root.actMove(-1)
+                Keys.onDownPressed: root.actMove(1)
+                Keys.onTabPressed: root.actCycleTab(1)
+                Keys.onBacktabPressed: root.actCycleTab(-1)
+                Keys.onReturnPressed: root.actKill("-TERM")
+                Keys.onEnterPressed: root.actKill("-TERM")
 
                 Rectangle {
                     anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.30)
@@ -326,6 +369,14 @@ Scope {
                                     verticalAlignment: TextInput.AlignVCenter; clip: true
                                     color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12
                                     text: root.actFilter; onTextEdited: root.actFilter = text
+                                    focus: root.activityOpen
+                                    Keys.onEscapePressed: root.closeActivity()
+                                    Keys.onUpPressed: { root.actMove(-1); event.accepted = true; }
+                                    Keys.onDownPressed: { root.actMove(1); event.accepted = true; }
+                                    Keys.onTabPressed: { root.actCycleTab(1); event.accepted = true; }
+                                    Keys.onBacktabPressed: { root.actCycleTab(-1); event.accepted = true; }
+                                    Keys.onReturnPressed: { root.actKill("-TERM"); event.accepted = true; }
+                                    Keys.onEnterPressed: { root.actKill("-TERM"); event.accepted = true; }
                                 }
                                 Text {
                                     visible: root.actFilter === ""

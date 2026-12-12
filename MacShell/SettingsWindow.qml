@@ -267,6 +267,8 @@ Window {
             font.pixelSize: 12
             text: f.value
             onEditingFinished: if (text !== f.value) f.committed(text.trim())
+            // Escape cancels the edit: restore the saved value before the focus loss can commit it
+            Keys.onEscapePressed: ev => { text = f.value; frame.forceActiveFocus(); ev.accepted = true; }
         }
         Text {
             visible: fin.text === ""
