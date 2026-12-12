@@ -11,7 +11,7 @@ lock_script="$cfg_home/quickshell/MacLock/lock-via-ipc.sh"
 lock_cmd="sh \"$lock_script\""
 mkdir -p "$hypr_dir"
 
-python3 - "$config" "$lock_cmd" <<'PY'
+change_state=$(python3 - "$config" "$lock_cmd" <<'PY'
 import os
 import re
 import sys
@@ -105,12 +105,39 @@ if changed != original:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-PY
 
-# MacShell starts Hypridle itself. Start it if nothing is running; never kill a running instance
-# (that would drop the user's other idle listeners just to pick up our line).
-if command -v hypridle >/dev/null 2>&1; then
-    if ! command -v pgrep >/dev/null 2>&1 || ! pgrep -x hypridle >/dev/null 2>&1; then
-        (hypridle >/dev/null 2>&1 &)
+print("changed" if changed != original else "unchanged")
+PY
+)
+
+# The newly written hook only takes effect after Hypridle re-reads its config.
+is_hypridle_running() {
+    command -v pgrep >/dev/null 2>&1 && pgrep -x -u "$(id -u)" hypridle >/dev/null 2>&1
+}
+start_hypridle() {
+    command -v hypridle >/dev/null 2>&1 || return 0
+    (hypridle >/dev/null 2>&1 &)
+}
+if [ "$change_state" = "changed" ]; then
+    restarted=0
+    # Prefer the user service so systemd tracks the new process.
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet hypridle.service 2>/dev/null; then
+        if systemctl --user try-restart hypridle.service 2>/dev/null; then restarted=1; fi
     fi
+    if [ "$restarted" = 0 ]; then
+        # No user unit: restart only this user's hypridle processes (never a blind `pkill -f`
+        # that could hit unrelated processes), then start a fresh one.
+        if is_hypridle_running; then
+            pids=$(pgrep -x -u "$(id -u)" hypridle 2>/dev/null || true)
+            if [ -n "$pids" ]; then
+                # shellcheck disable=SC2086  # pids is a whitespace-separated pid list
+                kill $pids 2>/dev/null || true
+                sleep 0.2
+            fi
+        fi
+        start_hypridle
+    fi
+else
+    # Config unchanged: only start Hypridle if MacShell has not started it yet.
+    if ! is_hypridle_running; then start_hypridle; fi
 fi

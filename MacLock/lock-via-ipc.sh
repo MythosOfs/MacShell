@@ -51,7 +51,10 @@ done
 
 # No live IPC endpoint: create a new instance, wait for it, then request the lock.
 start_daemon() {
-    MACLOCK_DAEMON=1 qs -c MacLock >/dev/null 2>&1 &
+    # Close the flock fd in the long-lived daemon: if it inherits fd 9 it would keep the lock
+    # forever after this script exits, so every later lock attempt (and the relock path) would
+    # silently do nothing and leave the session unlocked.
+    MACLOCK_DAEMON=1 qs -c MacLock 9>&- >/dev/null 2>&1 &
     daemon_pid=$!
 }
 start_daemon
