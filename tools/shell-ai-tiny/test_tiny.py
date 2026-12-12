@@ -1,0 +1,208 @@
+"""Unit tests for the shell-ai tiny-model pipeline artifacts.
+
+Run standalone:      python3 tools/shell-ai-tiny/test_tiny.py
+Run via repo gate:   python3 -m unittest discover -s tests   (via tests/test_shell_ai_tiny.py)
+
+These tests are the ground-truth contract for Phase 1:
+  * the mirrored schema never drifts from MacShell/assets/shell-ai.py,
+  * the GBNF grammar accepts every eval target and rejects malformed output,
+  * the wire parser round-trips and validates exactly like shell-ai.py,
+  * the eval harness scores the oracle at 100% and catches wrong predictions.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import eval as eval_mod  # noqa: E402
+import gbnf  # noqa: E402
+import schema  # noqa: E402
+import wire  # noqa: E402
+
+GRAMMAR_PATH = os.path.join(HERE, "shell_ai.gbnf")
+EVAL_SET = os.path.join(HERE, "eval_set.jsonl")
+
+
+class TestSchemaDrift(unittest.TestCase):
+    def test_tool_names_match_shell_ai(self):
+        ref = schema.load_reference_tools()
+        self.assertEqual(set(schema.TOOLS), set(ref))
+
+    def test_params_match_shell_ai(self):
+        ref = schema.load_reference_tools()
+        for name, spec in schema.TOOLS.items():
+            self.assertEqual(spec["params"], ref[name]["params"], f"params drift for {name}")
+
+
+class TestGrammar(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.grammar = gbnf.load(GRAMMAR_PATH)
+
+    def test_grammar_mentions_every_tool_and_arg(self):
+        with open(GRAMMAR_PATH, encoding="utf-8") as f:
+            text = f.read()
+        for name, spec in schema.TOOLS.items():
+            self.assertIn(f'"{name}"', text, f"grammar missing tool {name}")
+            for param in spec["params"]:
+                self.assertIn(f'"{param}="', text, f"grammar missing arg {name}.{param}")
+
+    def test_accepts_all_eval_targets(self):
+        items = eval_mod.load_eval(EVAL_SET)
+        self.assertGreaterEqual(len(items), 200)
+        for it in items:
+            target = wire.serialize(it["expect"])
+            self.assertTrue(self.grammar.accepts(target),
+                            f"{it['id']}: grammar rejected {target!r}")
+
+    def test_accepts_canonical_examples(self):
+        for good in [
+            "chat",
+            "set_volume percent=50",
+            "set_brightness percent=100",
+            'open_app name="Visual Studio Code"',
+            'start_timer minutes=5, label="Nudeln"',
+            "start_timer minutes=0.5",
+            "list_reminders",
+            "set_volume percent=30\nopen_app name=\"Spotify\"",
+            "set_brightness percent=100\nset_volume percent=0\nlist_reminders\n",
+            'search_files query="a, b"',
+        ]:
+            self.assertTrue(self.grammar.accepts(good), repr(good))
+
+    def test_rejects_malformed(self):
+        for bad in [
+            "rm -rf",
+            "set_volume percent=101",
+            "set_appearance mode=blue",
+            "open_app name=terminal",          # string arg must be quoted
+            "set_volume",                       # missing required arg
+            "chat now",
+            "set_volume percent=30 ",           # trailing space
+            "",
+            "\n",
+            "foo",
+            "set_volume percent=30\nopen_app name=\"a\"\nset_dnd on=true\nlist_reminders",
+        ]:
+            self.assertFalse(self.grammar.accepts(bad), repr(bad))
+
+
+class TestWire(unittest.TestCase):
+    def test_roundtrip_all_items(self):
+        for it in eval_mod.load_eval(EVAL_SET):
+            target = wire.serialize(it["expect"])
+            parsed = wire.parse(target)
+            if it["expect"].get("chat"):
+                self.assertEqual(parsed["kind"], "chat", it["id"])
+            else:
+                self.assertEqual(parsed["kind"], "actions", it["id"])
+                self.assertEqual(len(parsed["actions"]), len(it["expect"]["actions"]), it["id"])
+
+    def test_parse_clamps_and_normalizes(self):
+        parsed = wire.parse("set_volume percent=250")   # grammar rejects, but parser clamps
+        self.assertEqual(parsed["actions"][0]["args"]["percent"], 100)
+
+    def test_optional_label(self):
+        with_label = wire.parse('start_timer minutes=5, label="Fokus"')
+        self.assertEqual(with_label["actions"][0]["args"], {"minutes": 5, "label": "Fokus"})
+        without = wire.parse("start_timer minutes=5")
+        self.assertEqual(without["actions"][0]["args"], {"minutes": 5})
+
+    def test_parse_escaped_quotes(self):
+        parsed = wire.parse('open_app name="a \\"b\\" c"')
+        self.assertEqual(parsed["actions"][0]["args"]["name"], 'a "b" c')
+
+    def test_rejects_bad(self):
+        for bad in [
+            "set_volume percent=50 ",            # trailing whitespace
+            "open_app name=terminal",           # unquoted string
+        ]:
+            with self.assertRaises(wire.WireError):
+                wire.parse(bad)
+        with self.assertRaises(wire.WireError):
+            wire.parse("list_reminders extra=1")
+        with self.assertRaises(wire.WireError):
+            wire.parse("a\nb\nc\nd")
+
+    def test_trailing_newline_ok(self):
+        self.assertEqual(wire.parse("chat\n")["kind"], "chat")
+        self.assertEqual(wire.parse("list_reminders\n")["actions"][0]["tool"], "list_reminders")
+
+
+class TestEvalHarness(unittest.TestCase):
+    def test_oracle_scores_perfect(self):
+        items = eval_mod.load_eval(EVAL_SET)
+        grammar = gbnf.load(GRAMMAR_PATH)
+        preds = eval_mod.predict_oracle(items)
+        results = [eval_mod.score_item(it, preds[it["id"]], grammar) for it in items]
+        summary = eval_mod.summarize(results)
+        self.assertEqual(summary["semantic_ok"], 1.0)
+        self.assertEqual(summary["grammar_ok"], 1.0)
+        self.assertEqual(summary["route_ok"], 1.0)
+
+    def test_wrong_prediction_is_caught(self):
+        grammar = gbnf.load(GRAMMAR_PATH)
+        item = {"id": "x", "lang": "de", "category": "set_volume", "input": "x",
+                "expect": {"actions": [{"tool": "set_volume", "args": {"percent": 30}}]}}
+        self.assertFalse(eval_mod.score_item(item, "set_volume percent=99", grammar)["semantic_ok"])
+        self.assertFalse(eval_mod.score_item(item, "chat", grammar)["semantic_ok"])
+        self.assertTrue(eval_mod.score_item(item, "set_volume percent=30", grammar)["semantic_ok"])
+
+    def test_string_args_compared_loosely(self):
+        grammar = gbnf.load(GRAMMAR_PATH)
+        item = {"id": "x", "lang": "en", "category": "open_app", "input": "x",
+                "expect": {"actions": [{"tool": "open_app", "args": {"name": "Visual Studio Code"}}]}}
+        self.assertTrue(eval_mod.score_item(item, 'open_app name="visual studio code"', grammar)["semantic_ok"])
+
+    def test_multi_order_strict_vs_loose(self):
+        grammar = gbnf.load(GRAMMAR_PATH)
+        item = {"id": "x", "lang": "de", "category": "multi", "input": "x",
+                "expect": {"actions": [{"tool": "set_volume", "args": {"percent": 30}},
+                                       {"tool": "open_app", "args": {"name": "Spotify"}}]}}
+        swapped = 'open_app name="Spotify"\nset_volume percent=30'
+        r = eval_mod.score_item(item, swapped, grammar)
+        self.assertTrue(r["semantic_ok"])       # order-insensitive match
+        self.assertFalse(r["exact_seq_ok"])     # but not the exact sequence
+
+
+class TestEvalSet(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.items = eval_mod.load_eval(EVAL_SET)
+
+    def test_size_and_unique_ids(self):
+        self.assertGreaterEqual(len(self.items), 200)
+        ids = [it["id"] for it in self.items]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_covers_all_tools_multi_chat_edge(self):
+        cats = {it["category"] for it in self.items}
+        for tool in schema.TOOLS:
+            self.assertIn(tool, cats, f"no eval items for {tool}")
+        for extra in ("multi", "chat", "edge"):
+            self.assertIn(extra, cats)
+
+    def test_languages(self):
+        langs = {it["lang"] for it in self.items}
+        self.assertTrue(langs <= {"de", "en", "mix"})
+        self.assertEqual(langs, {"de", "en", "mix"})
+
+    def test_expect_shape(self):
+        for it in self.items:
+            exp = it["expect"]
+            self.assertTrue(exp.get("chat") or exp.get("actions"), it["id"])
+            if exp.get("chat"):
+                self.assertNotIn("actions", exp, it["id"])
+            else:
+                self.assertLessEqual(len(exp["actions"]), 3, it["id"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
