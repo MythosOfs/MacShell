@@ -77,10 +77,10 @@ anim_for() {
         (
             flock 9
             [ -s "$out" ] && exit 0
-            tmp="$out.part.$$"
+            tmp="$out.part.$$.mp4"
             if nice -n 15 ionice -c3 ffmpeg -loglevel error -y -i "$1" -an \
                 -vf "scale='min($tw,iw)':-2:flags=lanczos,fps=30" \
-                -c:v libx264 -preset faster -crf 21 -pix_fmt yuv420p -g 60 -movflags +faststart "$tmp" </dev/null \
+                -c:v libx264 -preset faster -crf 21 -pix_fmt yuv420p -g 60 -movflags +faststart -f mp4 "$tmp" </dev/null \
                 && ffprobe -v error -select_streams v:0 -show_entries stream=codec_type -of csv=p=0 "$tmp" 2>/dev/null | grep -q video; then
                 mv -f "$tmp" "$out"
             else
@@ -110,7 +110,8 @@ stop_video() {
         case "$g" in
             ''|*[!0-9]*) : ;;
             *)
-                if [ "$(cat "/proc/$g/comm" 2>/dev/null)" = sh ] || pgrep -g "$g" -x mpvpaper >/dev/null 2>&1; then
+                if { cat "/proc/$g/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'macshell-wallsupervisor\.sh'; } \
+                    || pgrep -g "$g" -x mpvpaper >/dev/null 2>&1; then
                     kill -TERM -- "-$g" 2>/dev/null
                 fi
                 ;;
@@ -142,8 +143,8 @@ start_video() {
         mkdir -p "$run" && chmod 700 "$run" || return 1
     fi
     log="$cache/wallsup.log"
-    # a new wallpaper starts unpaused; the per-monitor pause state is only meant to survive a player crash/restart
-    rm -f "$run"/macshell-mpv-*.paused
+    # a new wallpaper starts unpaused and retries every monitor: clear crash-session state from the previous one
+    rm -f "$run"/macshell-mpv-*.paused "$run"/macshell-mpv-*.gaveup
     # shellcheck disable=SC2086 # $outs is an intentional list of monitor names
     setsid sh "$here/macshell-wallsupervisor.sh" "$src" "$play" "$state" "$MPV_OPTS" "$supfile" "$run" "$log" $outs \
         >/dev/null 2>&1 </dev/null &

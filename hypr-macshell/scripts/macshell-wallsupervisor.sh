@@ -36,6 +36,8 @@ spawn_out() {
             fi
             if [ "$fails" -ge 5 ]; then
                 printf '%s give-up %s after %s rapid restarts\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$out" "$fails" >> "$log"
+                # a marker keeps the reconciler from respawning this output forever; a new wallpaper clears it
+                : > "$run/macshell-mpv-$out.gaveup"
                 exit 1
             fi
             sleep "$delay"
@@ -63,6 +65,10 @@ while [ "$(cat "$state" 2>/dev/null)" = "$src" ]; do
                 *) kill -0 "$p" 2>/dev/null || rm -f "$pf" ;;
             esac
         fi
+        if [ -f "$run/macshell-mpv-$o.gaveup" ]; then
+            rm -f "$pf"          # do not resurrect an output that already gave up for this wallpaper
+            continue
+        fi
         [ -f "$pf" ] || spawn_out "$o"
     done
     for pf in "$run"/macshell-mpv-*.sup.pid; do
@@ -76,7 +82,7 @@ while [ "$(cat "$state" 2>/dev/null)" = "$src" ]; do
                     ''|*[!0-9]*) : ;;
                     *) pkill -TERM -P "$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null ;;
                 esac
-                rm -f "$pf" "$run/macshell-mpv-$o.sock"
+                rm -f "$pf" "$run/macshell-mpv-$o.sock" "$run/macshell-mpv-$o.gaveup"
                 ;;
         esac
     done
