@@ -86,22 +86,19 @@ function extractQmlFunction(src, fnName) {
     assert.match(classifySudoError("", 127, true), /exit 127/);
 }
 
-// 4. MacDock settingsSig includes glassRim, glassGrain, glassDebug and matches saveSettings
+// 4. MacDock settingKeys includes glassRim, glassGrain, glassDebug and drives settingsSig + saveSettings + applySettings
 {
     const dock = read("MacShell/MacDock.qml");
-    const sigMatch = dock.match(/readonly property string settingsSig:\s*\[([\s\S]*?)\]\.join\("\|"\)/);
-    assert.ok(sigMatch, "settingsSig not found in MacDock.qml");
-    const sigBody = sigMatch[1];
+    const keysMatch = dock.match(/readonly property var settingKeys:\s*(\[[\s\S]*?\])\n/);
+    assert.ok(keysMatch, "settingKeys not found in MacDock.qml");
+    const dockKeys = new Function(`return ${keysMatch[1]};`)();
+    assert.ok(dockKeys.length >= 40, "expected >= 40 persisted settings keys");
     for (const k of ["glassRim", "glassGrain", "glassDebug"]) {
-        assert.ok(sigBody.includes(k), `settingsSig missing ${k}`);
+        assert.ok(dockKeys.includes(k), `MacDock settingKeys missing ${k}`);
     }
-    const saveMatch = dock.match(/function saveSettings\(\)\s*\{\s*var o = \{([\s\S]*?)\};/);
-    assert.ok(saveMatch, "saveSettings not found in MacDock.qml");
-    const saveKeys = [...saveMatch[1].matchAll(/([A-Za-z0-9_]+)\s*:/g)].map(m => m[1]);
-    assert.ok(saveKeys.length >= 40, "expected >= 40 saved settings keys");
-    for (const k of saveKeys) {
-        assert.ok(new RegExp(`\\b${k}\\b`).test(sigBody), `settingsSig missing saved key '${k}'`);
-    }
+    assert.match(dock, /readonly property string settingsSig:\s*settingKeys\.map\(/, "MacDock settingsSig must derive from settingKeys");
+    assert.match(dock, /function saveSettings\(\)[\s\S]*?settingKeys\.length/, "MacDock saveSettings must iterate settingKeys");
+    assert.match(dock, /function applySettings\(o\)[\s\S]*?settingKeys\.length/, "MacDock applySettings must iterate settingKeys");
 }
 
 // 5. SettingsWindow SysUpdate reports errors instead of false "up to date"

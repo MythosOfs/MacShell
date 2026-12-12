@@ -62,7 +62,7 @@ const dock = read("MacShell/MacDock.qml");
 assert.match(dock, /property bool minimizeToAppIcon: true/, "default keeps today's behaviour");
 assert.equal((dock.match(/minimizeToAppIcon/g) || []).length >= 8, true);
 assert.match(dock, /"minimizeSpeed", "minimizeToAppIcon"/, "setting is loaded");
-assert.match(dock, /minimizeToAppIcon: minimizeToAppIcon/, "setting is saved");
+assert.match(dock, /"minimizeToAppIcon"/, "setting is persisted via settingKeys");
 assert.match(dock, /if \(!minimizeToAppIcon && addr\) return p\.winRect\(addr\) \|\| p\.slotRect\(\)/, "genie aims at the window's tile");
 assert.match(read("MacShell/shell.qml"), /dockTargetRect\(m, appId, norm\)[\s\S]*dockTargetRect\(m, appId, norm\)/, "minimize and restore pass the window");
 assert.match(settings, /Minimize windows into application icon"[\s\S]{0,400}root\.minimizeToAppIcon = v/, "settings toggle");
@@ -82,5 +82,5 @@ assert.match(bar, /readonly property var ccSuggested: ccSuggest\(ccCatalog, ccCo
 assert.match(bar, /root\.ccControls\.indexOf\(d\.id\) < 0 && root\.ccSuggested\.indexOf\(d\.id\) < 0/, "Add Controls does not repeat the suggestions");
 assert.match(bar, /onClicked: root\.ccAdd\(modelData\)/, "one click adds a suggestion");
 assert.match(bar, /function onClicked\(\) \{ if \(!ui\.ccEdit\) root\.ccNoteUse\(ct\.modelData\.id\); \}/, "using a placed control counts");
-assert.match(bar, /ccUsage = u;[^\n]*\n\s*saveTimer\.restart\(\);/, "a new count is saved (the signature misses object changes)");
+assert.match(bar, /SettingsSig\.value\(root\[k\]\)/, "ccUsage changes propagate through settingsSig");
 console.log("test_m27_p3: ok");

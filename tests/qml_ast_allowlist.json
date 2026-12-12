@@ -2103,15 +2103,15 @@
     "file": "MacShell/MacDock.qml",
     "object_type": "Scope",
     "enclosing_scope": "fn:applySettings(o)",
-    "scope_sha256": "be8e66855dc877eacfb713477cf6c85ef4807519d361d40f09641a99857ed409",
+    "scope_sha256": "10338add53c5f5831b5efb12dcd7032a61ce91a437d39ce8b4d54bf161a028f5",
     "target_type": "Scope",
     "kind": "COMP_ASSIGN",
-    "property": "root[keys[i]]",
-    "expr_sha256": "8f7cafd29fee6d15fb815e5fa28ba643f721146c436008a09201d09c71347714",
+    "property": "root[k]",
+    "expr_sha256": "4b58df2f818e580997c01e3103f4a8aa51404c0c301f3141a31b884406ef830b",
     "rhs_deps_sha256": "none",
     "expected_count": 1,
-    "expr_preview": "o[keys[i]]",
-    "reason": "non-plain-map computed write root[keys[i]] (Scope) in Scope (fn:applySettings(o))"
+    "expr_preview": "o[k]",
+    "reason": "non-plain-map computed write root[k] (Scope) in Scope (fn:applySettings(o))"
   },
   {
     "file": "MacShell/MacDock.qml",

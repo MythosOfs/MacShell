@@ -89,6 +89,7 @@ import "FocusModes.js" as FocusModes
 import "Spotlight.js" as Spotlight
 import "DesktopWidgets.js" as DesktopWidgets
 import "OsdKinds.js" as OsdKinds
+import "SettingsSig.js" as SettingsSig
 
 Scope {
     id: root
@@ -679,8 +680,7 @@ Scope {
         var u = {};
         for (var k in ccUsage) u[k] = ccUsage[k];
         u[id] = (u[id] || 0) + 1;
-        ccUsage = u;                                     // String(object) never changes, so the settings signature misses it
-        saveTimer.restart();
+        ccUsage = u;
     }
     // a feature switched on from somewhere else (menu, shortcut, auto mode) counts for its control while that control is not placed
     Connections {
@@ -5103,7 +5103,6 @@ Scope {
         for (var k in appUsage) u[k] = appUsage[k];
         u[e.id] = (u[e.id] || 0) + 1;
         appUsage = u;
-        saveTimer.restart();
         if (hub && hub.dock && typeof hub.dock.notifyLaunching === "function")
             hub.dock.notifyLaunching(e.id || e.name);
         runEntry(e);
@@ -6259,7 +6258,7 @@ Scope {
     }
 
     // ═════════════ SETTINGS PERSISTENCE ═════════════
-    readonly property string settingsSig: settingKeys.map(function (k) { return String(root[k]); }).join("|")
+    readonly property string settingsSig: settingKeys.map(function (k) { return SettingsSig.value(root[k]); }).join("|")
     property bool settingsReady: false
     onSettingsSigChanged: if (settingsReady) saveTimer.restart()
     Timer { id: saveTimer; interval: 400; onTriggered: root.saveSettings() }

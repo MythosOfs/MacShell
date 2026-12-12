@@ -31,6 +31,7 @@ import Quickshell.Services.UPower
 import "I18n.js" as I18n
 import "Fonts.js" as Fonts
 import "DockLogic.js" as DockLogic
+import "SettingsSig.js" as SettingsSig
 
 Scope {
     id: root
@@ -524,10 +525,15 @@ Scope {
     }
 
     // ── settings persistence (~/.config/macdock/settings.json) ──
-    readonly property string settingsSig: [dockEnabled, settingsEnabled, desktopIcons, desktopIconSize, iconSize, magnification, magnificationEnabled, spacing, margin,
-        cornerRadius, darkMode, appearanceMode, glassOpacity, glassBlur, glassLiquid, glassRim, glassGrain, glassDebug, dockStyle, wallpaperPath, String(accent), fontFamily, hideMode, hideDelay, monitor,
-        showTrash, showLabels, showIndicators, bounceOnLaunch, showThumbs, windowCapture, glassLive, iconTint, iconTintColor, iconTintStrength, showRunningApps, iconTile,
-        minimizeEffect, minimizeSpeed, minimizeToAppIcon, dockPosition, showBadges, showRecentApps, maxRecentApps, JSON.stringify(recentApps), JSON.stringify(dockFolders)].join("|")
+    readonly property var settingKeys: [
+        "dockEnabled", "settingsEnabled", "desktopIcons", "desktopIconSize", "iconSize", "magnification", "magnificationEnabled",
+        "spacing", "margin", "cornerRadius", "darkMode", "appearanceMode", "glassOpacity", "dockStyle", "wallpaperPath",
+        "glassDebug", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "accent", "fontFamily", "hideMode", "hideDelay", "monitor",
+        "showTrash", "showLabels", "showIndicators", "showRunningApps", "iconTile", "bounceOnLaunch", "showThumbs", "windowCapture", "glassLive",
+        "iconTint", "iconTintColor", "iconTintStrength", "minimizeEffect", "minimizeSpeed", "minimizeToAppIcon",
+        "dockPosition", "showBadges", "showRecentApps", "maxRecentApps", "recentApps", "dockFolders"
+    ]
+    readonly property string settingsSig: settingKeys.map(function (k) { return SettingsSig.value(root[k]); }).join("|")
     property bool settingsReady: false
     onSettingsSigChanged: if (settingsReady) saveTimer.restart()
     onShowTrashChanged: { rebuild(); if (showTrash) trashCheck(); }
@@ -537,32 +543,20 @@ Scope {
     onShowRecentAppsChanged: rebuild()
 
     function saveSettings() {
-        var o = {
-            dockEnabled: dockEnabled, settingsEnabled: settingsEnabled, desktopIcons: desktopIcons, desktopIconSize: desktopIconSize, iconSize: iconSize, magnification: magnification, magnificationEnabled: magnificationEnabled,
-            spacing: spacing, margin: margin, cornerRadius: cornerRadius,
-            darkMode: darkMode, appearanceMode: appearanceMode, glassOpacity: glassOpacity, dockStyle: dockStyle, wallpaperPath: wallpaperPath, glassDebug: glassDebug,
-            glassRim: glassRim, glassGrain: glassGrain, glassLiquid: glassLiquid, glassBlur: glassBlur,
-            accent: String(accent), fontFamily: fontFamily,
-            hideMode: hideMode, hideDelay: hideDelay, monitor: monitor,
-            showTrash: showTrash, showLabels: showLabels, showIndicators: showIndicators, showRunningApps: showRunningApps, iconTile: iconTile,
-            bounceOnLaunch: bounceOnLaunch, showThumbs: showThumbs, windowCapture: windowCapture, glassLive: glassLive,
-            iconTint: iconTint, iconTintColor: iconTintColor, iconTintStrength: iconTintStrength,
-            minimizeEffect: minimizeEffect, minimizeSpeed: minimizeSpeed, minimizeToAppIcon: minimizeToAppIcon,
-            dockPosition: dockPosition, showBadges: showBadges, showRecentApps: showRecentApps, maxRecentApps: maxRecentApps,
-            recentApps: recentApps, dockFolders: dockFolders
-        };
+        var o = {};
+        for (var i = 0; i < settingKeys.length; i++) {
+            var k = settingKeys[i];
+            o[k] = (k === "accent") ? String(root[k]) : root[k];
+        }
         settingsStore.setText(JSON.stringify(o, null, 2));
     }
 
     function applySettings(o) {
         if (!o || typeof o !== "object") return;
-        var keys = ["dockEnabled", "settingsEnabled", "desktopIcons", "desktopIconSize", "iconSize", "magnification", "magnificationEnabled", "spacing", "margin", "cornerRadius",
-                    "darkMode", "appearanceMode", "glassOpacity", "dockStyle", "wallpaperPath", "glassDebug", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "accent", "fontFamily", "hideMode", "hideDelay", "monitor",
-                    "showTrash", "showLabels", "showIndicators", "showRunningApps", "iconTile", "bounceOnLaunch", "showThumbs", "windowCapture", "glassLive", "iconTint", "iconTintColor", "iconTintStrength",
-                    "minimizeEffect", "minimizeSpeed", "minimizeToAppIcon", "dockPosition", "showBadges", "showRecentApps", "maxRecentApps", "recentApps", "dockFolders"];
-        for (var i = 0; i < keys.length; i++) {
-            if (o[keys[i]] === undefined) continue;
-            try { root[keys[i]] = o[keys[i]]; } catch (err) { }
+        for (var i = 0; i < settingKeys.length; i++) {
+            var k = settingKeys[i];
+            if (o[k] === undefined) continue;
+            try { root[k] = o[k]; } catch (err) { }
         }
         dockPosition = DockLogic.normalizePosition(dockPosition);
         dockFolders = DockLogic.normalizeFolders(dockFolders, Quickshell.env("HOME") || "");
