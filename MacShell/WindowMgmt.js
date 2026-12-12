@@ -431,10 +431,13 @@ function stagesFingerprint(byScreen) {
         for (var i = 0; i < st.windows.length; i++) ws.push([st.windows[i].addr, st.windows[i].parked, st.windows[i].title]);
         return [st.id, st.appClass, st.title, st.isActive, ws];
     };
-    for (var name in byScreen) {
-        var r = byScreen[name], ina = [];
+    var names = [];
+    for (var name in byScreen) names.push(name);
+    names.sort();
+    for (var n = 0; n < names.length; n++) {
+        var nm = names[n], r = byScreen[nm], ina = [];
         for (var j = 0; j < r.inactive.length; j++) ina.push(stageKey(r.inactive[j]));
-        out.push([name, stageKey(r.active), ina]);
+        out.push([nm, stageKey(r.active), ina]);
     }
     return JSON.stringify(out);
 }

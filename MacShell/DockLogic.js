@@ -67,7 +67,7 @@ function badgeCountFor(item, notifCounts, overrides) {
     if (item.key) candidates.push(String(item.key).toLowerCase());
     if (item.appId) candidates.push(String(item.appId).toLowerCase());
     if (item.name) candidates.push(String(item.name).toLowerCase());
-    var maxVal = 0;
+    var maxExact = 0, maxPartial = 0;
     function checkMap(map) {
         if (!map || typeof map !== "object") return;
         for (var k in map) {
@@ -78,16 +78,19 @@ function badgeCountFor(item, notifCounts, overrides) {
             for (var i = 0; i < candidates.length; i++) {
                 var c = candidates[i];
                 if (!c) continue;
-                if (c === lk || c.indexOf(lk) >= 0 || lk.indexOf(c) >= 0) {
-                    if (val > maxVal) maxVal = val;
+                if (c === lk) {
+                    if (val > maxExact) maxExact = val;
                     break;
+                }
+                if (c.indexOf(lk) >= 0 || lk.indexOf(c) >= 0) {
+                    if (val > maxPartial) maxPartial = val;
                 }
             }
         }
     }
     checkMap(overrides);
     checkMap(notifCounts);
-    return maxVal;
+    return maxExact > 0 ? maxExact : maxPartial;
 }
 
 function formatBadgeText(count) {
@@ -146,7 +149,8 @@ function buildOpenFilesArgs(command, paths) {
 }
 
 function parseFolderListing(stdoutText, folderPath) {
-    var out = [], lines = String(stdoutText || "").split("\n");
+    var raw = String(stdoutText || "");
+    var out = [], lines = raw.indexOf("\u0000") >= 0 ? raw.split("\u0000") : raw.split("\n");
     var base = String(folderPath || "").replace(/\/+$/, "");
     for (var i = 0; i < lines.length; i++) {
         var line = lines[i];

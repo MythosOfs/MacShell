@@ -515,7 +515,7 @@ Scope {
                                 onClicked: {
                                     var outPath = root.markupOutPath(root.markupPath);
                                     mkShot.grabToImage(function (res) {
-                                        if (!res.saveToFile(outPath)) {   // keep the editor (and the drawing) open
+                                        if (!res || !res.saveToFile(outPath)) {   // keep the editor (and the drawing) open
                                             Quickshell.execDetached(["notify-send", "-a", "macbar", "-u", "critical", "Markup Not Saved", "Could not write " + outPath]);
                                             return;
                                         }
@@ -588,10 +588,10 @@ Scope {
                                             for (var j = 1; j < s.pts.length; j++) ctx.lineTo(s.pts[j][0], s.pts[j][1]);
                                             ctx.stroke();
                                         } else if (s.tool === "rect") {
-                                            ctx.strokeRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
+                                            ctx.strokeRect(Math.min(s.x0, s.x1), Math.min(s.y0, s.y1), Math.abs(s.x1 - s.x0), Math.abs(s.y1 - s.y0));
                                         } else if (s.tool === "redact") {
                                             ctx.fillStyle = "#000000";
-                                            ctx.fillRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
+                                            ctx.fillRect(Math.min(s.x0, s.x1), Math.min(s.y0, s.y1), Math.abs(s.x1 - s.x0), Math.abs(s.y1 - s.y0));
                                         } else if (s.tool === "arrow") {
                                             ctx.beginPath();
                                             ctx.moveTo(s.x0, s.y0);

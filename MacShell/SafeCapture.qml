@@ -133,7 +133,11 @@ ScreencopyView {
         if (held !== null && want !== null && !hold && !Gate.isStorm()) recover(true);
     }
     onHeldChanged: { hadContent = false; ended = false; missTicks = 0; heldAt = Date.now(); if (held !== null) log("attached"); }     // attached: its first frame is in flight
-    onHoldChanged: { if (!hold && want !== null && held === null && !reviving && !attachT.running && !dead) attach(); }
+    onHoldChanged: {
+        if (hold) { wakeT.stop(); attachT.stop(); return; }
+        if (dead && !wakeT.running) wakeT.restart();
+        else if (want !== null && held === null && !reviving && !attachT.running && !dead) attach();
+    }
 
     // a capture that stays without a picture is rebuilt (0.5 s)
     property int missTicks: 0
@@ -157,7 +161,7 @@ ScreencopyView {
         attachT.interval = d;
         attachT.restart();
     }
-    Timer { id: attachT; onTriggered: { if (sc.want !== null) sc.held = sc.want; } }
+    Timer { id: attachT; onTriggered: { if (sc.want !== null && !sc.hold) sc.held = sc.want; } }
 
     onWantChanged: {
         tries = 0; missTicks = 0; dead = false;

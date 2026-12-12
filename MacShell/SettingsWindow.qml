@@ -266,9 +266,12 @@ Window {
             font.family: prefsWindow.dock.fontForWeight(Font.Normal, f.t.fam)
             font.pixelSize: 12
             text: f.value
-            onEditingFinished: if (text !== f.value) f.committed(text.trim())
+            onEditingFinished: {
+                if (prefsWindow.escapeCancel) { prefsWindow.escapeCancel = false; text = f.value; return; }
+                if (text !== f.value) f.committed(text.trim());
+            }
             // Escape cancels the edit: restore the saved value before the focus loss can commit it
-            Keys.onEscapePressed: ev => { text = f.value; frame.forceActiveFocus(); ev.accepted = true; }
+            Keys.onEscapePressed: ev => { prefsWindow.escapeCancel = true; text = f.value; frame.forceActiveFocus(); ev.accepted = true; }
         }
         Text {
             visible: fin.text === ""
@@ -530,6 +533,7 @@ Window {
     // ── jump to a single setting (search hit) ──
     property string jumpTitle: ""        // translated row title to scroll to once the pane is laid out
     property string flashTitle: ""       // the row that briefly lights up (SRow / SLabel)
+    property bool escapeCancel: false    // Escape aborts an inline edit instead of committing it on focus loss
     function openHit(e) {
         if (e.k === "pane") { go(e.i); return; }
         go(e.i);
@@ -537,11 +541,22 @@ Window {
         jumpTimer.tries = 0;
         jumpTimer.restart();
     }
-    // the first entry of the search results: Return in the search field opens it
+    // the best overall match of the search results: Return in the search field opens it
     function openFirstHit() {
         var m = navModel;
-        for (var n = 0; n < m.length; n++) if (m[n].k === "row") { openHit(m[n]); return; }
-        if (m.length > 0) openHit(m[0]);
+        if (!m || m.length === 0) return false;
+        var best = null, bestScore = -1;
+        for (var n = 0; n < m.length; n++) {
+            var e = m[n];
+            if (e.k !== "row") continue;
+            var sc = Nav.score ? Nav.score(query, [e.t, I18n.tr(e.t)]) : 0;
+            if (sc > bestScore) { bestScore = sc; best = e; }
+        }
+        if (!best) for (var p = 0; p < m.length; p++) if (m[p].k === "pane") { best = m[p]; break; }
+        if (!best) return false;
+        openHit(best);
+        searchInput.text = "";
+        return true;
     }
     function findRow(it, want) {
         if (!it || !it.visible) return null;
@@ -568,12 +583,14 @@ Window {
     }
     Timer { id: flashTimer; interval: 1400; onTriggered: prefsWindow.flashTitle = "" }
 
-    // System Settings keys: Cmd+F search, Cmd+[ / Cmd+] (and Alt+arrows) back / forward
-    Shortcut { sequences: ["Ctrl+F"]; onActivated: { searchInput.forceActiveFocus(); searchInput.selectAll(); } }
-    Shortcut { sequences: ["Ctrl+[", "Alt+Left"]; onActivated: prefsWindow.back() }
-    Shortcut { sequences: ["Ctrl+]", "Alt+Right"]; onActivated: prefsWindow.forward() }
+    // System Settings keys: Cmd+F search, Cmd+[ / Cmd+] (and Alt+arrows) back / forward.
+    // Suppressed while a text field is focused so typing (Ctrl+W word delete, Alt+arrow word jumps) is not stolen.
+    readonly property bool textInputFocused: { var af = activeFocusItem; return !!(af && af.cursorVisible !== undefined); }
+    Shortcut { sequences: ["Ctrl+F"]; enabled: !prefsWindow.textInputFocused; onActivated: { searchInput.forceActiveFocus(); searchInput.selectAll(); } }
+    Shortcut { sequences: ["Ctrl+[", "Alt+Left"]; enabled: !prefsWindow.textInputFocused; onActivated: prefsWindow.back() }
+    Shortcut { sequences: ["Ctrl+]", "Alt+Right"]; enabled: !prefsWindow.textInputFocused; onActivated: prefsWindow.forward() }
 
-    Shortcut { sequences: ["Ctrl+W"]; onActivated: prefsWindow.visible = false }
+    Shortcut { sequences: ["Ctrl+W"]; enabled: !prefsWindow.textInputFocused; onActivated: prefsWindow.visible = false }
 
     // Settings always opens as a floating, centred window: the shell registers its own window rule (root.registerSettingsRule),
     // so no windowrule is needed in the Hyprland config. The dispatches below are only the fallback / re-apply.
@@ -730,7 +747,9 @@ Window {
             } else if (act === "clearSearch") {
                 searchInput.text = "";
             } else if (act === "blurInput") {
+                prefsWindow.escapeCancel = true;
                 frame.forceActiveFocus();
+                Qt.callLater(function () { prefsWindow.escapeCancel = false; });
             } else {
                 prefsWindow.visible = false;
             }

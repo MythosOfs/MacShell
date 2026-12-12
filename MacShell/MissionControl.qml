@@ -109,6 +109,8 @@ Scope {
     // MACSHELL_CAPLOG=1: "[mc] ..." lines the E2E reads (t = epoch ms)
     readonly property bool capLog: Quickshell.env("MACSHELL_CAPLOG") === "1"
     property int closeSeq: 0
+    property int dragResetSeq: 0
+    onOpenChanged: if (!open) dragResetSeq++
     property int pendingCaps: 0                // E2E only: card captures attached without a picture yet (a frame in flight)
     onArmedChanged: if (armed && capLog) console.log("[mc] armed")     // the E2E syncs its mid-flight toggles on this
     // E2E preview latency: "[mc] pics" once every screen's cards all show their window's picture, "[mc] landed" when the open morph ends
@@ -356,7 +358,7 @@ Scope {
             var m = hms[i].lastIpcObject;
             if (m && screenName && m.name === screenName) return m;
         }
-        return hms.length > 0 ? hms[0].lastIpcObject : null;
+        return null;
     }
 
     function wsNameOf(addr) {
@@ -642,6 +644,10 @@ Scope {
                 Component.onCompleted: root.screenReady(modelData.name, ready)
 
                 // Drag-and-drop window -> workspace state
+                Connections {
+                    target: root
+                    function onDragResetSeqChanged() { mcWin.draggingCard = null; mcWin.hoverDropWs = -1; }
+                }
                 property var draggingCard: null
                 property real dragX: 0
                 property real dragY: 0
