@@ -431,6 +431,7 @@ Item {
                 required property int nid
                 required property string app
                 required property string icon
+                onIconChanged: ncIcon.iconFailed = false
                 required property real time
                 required property int index
                 width: rightCol.width
@@ -458,12 +459,17 @@ Item {
                 Glass { anchors.fill: parent; src: glassTex; frame: ls; cornerR: 20 * ls.u; thickness: 20; tint: 0.40; shadowAmt: 0.3 }
                 Rectangle { anchors.fill: parent; radius: 20 * ls.u; color: "white"; opacity: ncMa.pressed ? 0.12 : (ncMa.containsMouse ? 0.06 : 0); Behavior on opacity { NumberAnimation { duration: 140 } } }
                 Image {
+                    id: ncIcon
+                    property bool iconFailed: false
                     x: 14 * ls.u; anchors.verticalCenter: parent.verticalCenter
                     width: 34 * ls.u; height: width
                     // apps without an icon (MacShell's own, notify-send…) get the system notifications icon
-                    source: nc.icon && status !== Image.Error ? nc.icon : "image://icon/preferences-system-notifications"
+                    source: nc.icon && !iconFailed ? nc.icon : "image://icon/preferences-system-notifications"
                     sourceSize: Qt.size(96, 96)
                     smooth: true; mipmap: true
+                    // remember a broken icon instead of re-evaluating `status` in our own source binding
+                    // (that oscillated Loading -> Error -> Loading forever)
+                    onStatusChanged: if (status === Image.Error) iconFailed = true
                 }
                 Column {
                     x: 60 * ls.u; anchors.verticalCenter: parent.verticalCenter
@@ -564,7 +570,8 @@ Item {
             color: Qt.rgba(1, 1, 1, 0.92)
             font.family: ls.ckFont === "serif" && ls.ckFontOk ? "Noto Serif Display" : ls.fam
             font.pixelSize: (ls.ckShortDate ? 23 : 25) * ls.u; font.weight: Font.DemiBold
-            layer.enabled: true
+            // the shadow layer is only useful while the screen is actually visible
+            layer.enabled: ls.shown
             layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.6; shadowOpacity: 0.25; shadowVerticalOffset: 1 }
         }
 
@@ -684,10 +691,18 @@ Item {
     property real coverProg: 1
     property real coverSeed: 0
     property bool coverPending: false
+    // Compare covers through one canonical form: the same artwork can arrive percent-encoded differently
+    // from MPRIS and from canvas_fetcher, and must not restart the hand-over.
+    function coverKey(u) {
+        var s = String(u || "").trim();
+        if (s === "") return "";
+        try { s = decodeURI(s); } catch (e) { }
+        return s;
+    }
     onCoverUrlChanged: {
         if (coverUrl === "" || !ls.isPrimary) return;
         var cur = coverIdx === 0 ? coverA : coverB;
-        if (cur.source.toString() === coverUrl) return;
+        if (coverKey(cur.source.toString()) === coverKey(coverUrl)) return;
         if (cur.source.toString() === "") { cur.source = coverUrl; return; }     // first cover: just show it
         (coverIdx === 0 ? coverB : coverA).source = coverUrl;
         coverPending = true;
@@ -937,14 +952,14 @@ Item {
             }
             ShaderEffectSource {
                 id: covOldSrc
-                sourceItem: (ls.isPrimary && ls.coverProg < 1) ? ls.coverOld : null
-                live: ls.isPrimary && ls.coverProg < 1
+                sourceItem: (ls.isPrimary && ls.shown && ls.coverProg < 1) ? ls.coverOld : null
+                live: ls.isPrimary && ls.shown && ls.coverProg < 1
                 visible: false; smooth: true; mipmap: true
             }
             ShaderEffectSource {
                 id: covNewSrc
-                sourceItem: (ls.isPrimary && ls.coverUrl !== "") ? ls.coverNew : null
-                live: ls.isPrimary && ls.coverUrl !== "" && ls.coverProg < 1
+                sourceItem: (ls.isPrimary && ls.shown && ls.coverUrl !== "") ? ls.coverNew : null
+                live: ls.isPrimary && ls.shown && ls.coverUrl !== "" && ls.coverProg < 1
                 visible: false; smooth: true; mipmap: true
             }
             Connections {
@@ -1177,10 +1192,20 @@ Item {
         canvasVideo = "";
         canvasSource = "";
     }
-    onCanvasKeyChanged: canvasFetchDelay.restart()
+    onCanvasKeyChanged: { ls.clearCanvas(); canvasFetchDelay.restart() }
     onTrackArtUrlChanged: { localCoverUrl = ""; clearCanvas(); }
     onCanvasModeChanged: clearCanvas()
     Timer { id: canvasFetchDelay; interval: 350; onTriggered: ls.fetchCanvas() }
+    // A hung canvas download must not pin the old video forever: give the fetcher a hard budget.
+    Timer {
+        id: canvasTimeout
+        interval: 15000
+        onTriggered: {
+            if (!canvasProc.running) return;
+            canvasProc.running = false;
+            if (ls.canvasRequestKey === ls.canvasKey) ls.clearCanvas();
+        }
+    }
     function fetchCanvas() {
         if (!isPrimary || leaving || !media.pl || !media.pl.trackTitle || canvasProc.running) return;
         if (["both", "applemusic", "spotify"].indexOf(canvasMode) < 0) return;
@@ -1189,11 +1214,16 @@ Item {
         canvasProc.command = ["python3", canvasScript, "--mode", canvasMode, "--",
             media.pl.trackTitle, media.pl.trackArtist || "", media.pl.trackAlbum || "", trackArtUrl,
             spotifyTrackId, spotify ? "yes" : "no"];
+        canvasTimeout.restart();
         canvasProc.running = true;
     }
     Process {
         id: canvasProc
-        onExited: if (ls.canvasRequestKey !== ls.canvasKey) canvasFetchDelay.restart()
+        onExited: (code, status) => {
+            canvasTimeout.stop();
+            if (ls.canvasRequestKey !== ls.canvasKey) { canvasFetchDelay.restart(); return; }
+            if (code !== 0) ls.clearCanvas();
+        }
         stdout: SplitParser {
             onRead: line => {
                 if (ls.canvasRequestKey !== ls.canvasKey) return;
@@ -1290,16 +1320,18 @@ Item {
         'fi',
         // ── 3. Genius: token-free, rich lyrics source
         'if [ -z "$r" ] || [ "$(printf "%s" "$r" | jq -r ".syncedLyrics // empty" 2>/dev/null)" = "" ]; then',
-        '  g=$(python3 "$6" "$a" "$bare" "$c" 2>/dev/null || true)',
+        '  g=$(timeout 12s python3 "$6" "$a" "$bare" "$c" 2>/dev/null || true)',
         '  if [ -n "$g" ] && [ "$g" != "{}" ]; then',
         '    gp=$(printf "%s" "$g" | jq -r ".plain // empty" 2>/dev/null)',
         '    if [ -n "$gp" ]; then r=$(jq -nc --arg p "$gp" "{plainLyrics: \\$p}"); answered=1; fi',
         '  fi',
         'fi',
-        'if [ -n "$r" ]; then printf "%s" "$r" | jq -c "{synced: .syncedLyrics, plain: .plainLyrics, instrumental: .instrumental}" | tee "$f"',
+        // write the cache atomically (tmp + mv) and only after jq has validated the payload
+        'if [ -n "$r" ]; then j=$(printf "%s" "$r" | jq -c "{synced: .syncedLyrics, plain: .plainLyrics, instrumental: .instrumental}" 2>/dev/null); ',
+        '  if [ -n "$j" ] && printf "%s" "$j" | jq -e . >/dev/null 2>&1; then printf "%s\\n" "$j" > "$tmp" && mv "$tmp" "$f"; printf "%s" "$j"; fi',
         // a source really answered and nobody has it: remember; otherwise (offline / still limited) let the UI retry
-        'elif [ "$answered" = 1 ]; then echo "{}" | tee "$f"',
-        'else echo "{\\"retry\\":true}"; fi'
+        'elif [ "$answered" = 1 ]; then j="{}"; printf "%s\\n" "$j" > "$tmp" && mv "$tmp" "$f"; printf "%s" "$j"',
+        'else printf "%s" "{\\"retry\\":true}"; fi'
     ].join("\n")
     Process {
         id: lyrProc
@@ -1618,6 +1650,10 @@ Item {
         Item {
             id: pwBox
             anchors.horizontalCenter: parent.horizontalCenter
+            Accessible.role: Accessible.EditableText
+            Accessible.name: I18n.tr("Password")
+            Accessible.description: ls.st.capsLock ? I18n.tr("Caps Lock is on")
+                                  : (ls.st.busy ? I18n.tr("Authenticating…") : I18n.tr("Enter your password to unlock"))
             width: (ls.st.pass.length > 0 || ls.st.engaged ? 236 : 210) * ls.u
             height: 36 * ls.u
             Behavior on width { NumberAnimation { duration: 450; easing.type: Easing.OutQuint } }
@@ -1824,13 +1860,30 @@ Item {
 
         // hint / error line (blur-morphs between "Enter your password…" and "Incorrect password")
         MorphText {
+            id: hintTxt
             horizontalAlignment: Text.AlignHCenter
             anchors.horizontalCenter: parent.horizontalCenter
-            text: ls.st.message !== "" ? ls.st.message : I18n.tr("Enter your password to unlock")
-            color: ls.st.message !== "" ? Qt.rgba(1, 0.78, 0.76, 0.95) : Qt.rgba(1, 1, 1, 0.55)
+            text: ls.st.message !== "" ? ls.st.message
+                  : (ls.st.busy ? I18n.tr("Authenticating…")
+                     : (ls.st.capsLock ? I18n.tr("Caps Lock is on")
+                        : I18n.tr("Enter your password to unlock")))
+            color: ls.st.message !== "" ? Qt.rgba(1, 0.82, 0.80, 0.98) : Qt.rgba(1, 1, 1, 0.62)
             font.family: ls.fam; font.pixelSize: 12 * ls.u
-            opacity: ls.st.engaged || ls.st.message !== "" ? 1 : 0
+            opacity: ls.st.engaged || ls.st.message !== "" || ls.st.capsLock ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 300 } }
+
+            // contrast scrim drawn behind this text (child + z:-1 keeps it out of the Column layout)
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.implicitWidth + 24 * ls.u
+                height: parent.implicitHeight + 8 * ls.u
+                radius: height / 2
+                color: "black"
+                z: -1
+                opacity: ls.st.message !== "" ? 0.7 : 0
+                visible: opacity > 0.01
+                Behavior on opacity { NumberAnimation { duration: 240 } }
+            }
         }
     }
 
@@ -1842,23 +1895,38 @@ Item {
     Keys.onPressed: event => {
         ls.st.poke();
         if (event.key === Qt.Key_CapsLock) capsSoon.restart();
-        if (ls.st.busy || ls.st.unlocking) { event.accepted = true; return; }
+        if (ls.st.busy) {
+            // Escape cancels the in-flight attempt instead of being swallowed silently
+            if (event.key === Qt.Key_Escape) {
+                if (typeof ls.st.cancelAuth === "function") ls.st.cancelAuth();
+                event.accepted = true;
+            }
+            return;
+        }
+        if (ls.st.unlocking) return;
+        var handled = false;
         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             ls.enterHeld = true;
             if (event.isAutoRepeat) { event.accepted = true; return; }   // holding Enter keeps the squish, submits once
             ls.st.submit();
+            handled = true;
         } else if (event.key === Qt.Key_Escape) {
             ls.st.pass = "";
+            handled = true;
         } else if (event.key === Qt.Key_Backspace) {
             if (event.modifiers & Qt.ControlModifier) ls.st.pass = "";
             else ls.st.pass = ls.st.pass.slice(0, -1);
+            handled = true;
         } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_U) {
             ls.st.pass = "";
+            handled = true;
         } else if (event.text !== "" && event.text.charCodeAt(0) >= 32 && !(event.modifiers & Qt.ControlModifier)) {
             ls.st.pass += event.text;
             ls.st.message = "";
+            handled = true;
         }
-        event.accepted = true;
+        // unhandled keys (Tab, shortcuts, media keys, …) fall through instead of being swallowed here
+        event.accepted = handled;
     }
 
     MouseArea {

@@ -353,7 +353,15 @@ Scope {
                             focus: true
                             color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 13
                             Keys.onEscapePressed: root.close()
-                            Keys.onReturnPressed: { var p = text; text = ""; root.submitPassword(p); }
+                            Keys.onReturnPressed: {
+                                // never clear the field for an attempt that will not be sent
+                                if (root.busy || root.commandBlocked) return;
+                                var p = text; text = ""; root.submitPassword(p);
+                            }
+                            Connections {
+                                target: root
+                                function onErrorTextChanged() { if (root.errorText !== "") pkPw.forceActiveFocus(); }
+                            }
                         }
                         Text {
                             visible: pkPw.text === ""
@@ -365,7 +373,9 @@ Scope {
                     Text {
                         visible: root.errorText !== ""
                         width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
-                        text: root.errorText; color: "#FF453A"; font.pixelSize: 12
+                        text: root.errorText
+                        // darker red on light glass, lighter red on dark glass, both >= 4.5:1 over the scrim
+                        color: root.darkMode ? "#FF7A70" : "#B3140B"; font.pixelSize: 12; font.weight: Font.DemiBold
                     }
                     Row {
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -382,7 +392,10 @@ Scope {
                             Text { anchors.centerIn: parent; text: root.busy ? I18n.tr("Checking\u2026") : I18n.tr("Unlock"); color: "#FFFFFF"; font.pixelSize: 12; font.weight: Font.DemiBold }
                             MouseArea {
                                 anchors.fill: parent; enabled: !root.busy && !root.commandBlocked; cursorShape: Qt.PointingHandCursor
-                                onClicked: { var p = pkPw.text; pkPw.text = ""; root.submitPassword(p); }
+                                onClicked: {
+                                    if (root.busy || root.commandBlocked) return;
+                                    var p = pkPw.text; pkPw.text = ""; root.submitPassword(p);
+                                }
                             }
                         }
                     }
