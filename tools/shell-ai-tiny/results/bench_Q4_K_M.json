@@ -1,0 +1,110 @@
+{
+  "n": 217,
+  "grammar_ok": 0.17511520737327188,
+  "route_ok": 0.17050691244239632,
+  "semantic_ok": 0.16589861751152074,
+  "exact_seq_ok": 0.16589861751152074,
+  "by_category": {
+    "set_volume": {
+      "n": 18,
+      "grammar_ok": 0,
+      "semantic_ok": 0,
+      "route_ok": 0
+    },
+    "set_brightness": {
+      "n": 15,
+      "grammar_ok": 0,
+      "semantic_ok": 0,
+      "route_ok": 0
+    },
+    "set_dnd": {
+      "n": 14,
+      "grammar_ok": 0,
+      "semantic_ok": 0,
+      "route_ok": 0
+    },
+    "set_appearance": {
+      "n": 14,
+      "grammar_ok": 0,
+      "semantic_ok": 0,
+      "route_ok": 0
+    },
+    "focus_window": {
+      "n": 18,
+      "grammar_ok": 0,
+      "semantic_ok": 0,
+      "route_ok": 0
+    },
+    "open_app": {
+      "n": 22,
+      "grammar_ok": 0,
+      "semantic_ok": 0,
+      "route_ok": 0
+    },
+    "search_files": {
+      "n": 16,
+      "grammar_ok": 0,
+      "semantic_ok": 0,
+      "route_ok": 0
+    },
+    "start_timer": {
+      "n": 20,
+      "grammar_ok": 0,
+      "semantic_ok": 0,
+      "route_ok": 0
+    },
+    "list_reminders": {
+      "n": 10,
+      "grammar_ok": 10,
+      "semantic_ok": 9,
+      "route_ok": 9
+    },
+    "multi": {
+      "n": 24,
+      "grammar_ok": 1,
+      "semantic_ok": 0,
+      "route_ok": 1
+    },
+    "chat": {
+      "n": 26,
+      "grammar_ok": 20,
+      "semantic_ok": 20,
+      "route_ok": 20
+    },
+    "edge": {
+      "n": 20,
+      "grammar_ok": 7,
+      "semantic_ok": 7,
+      "route_ok": 7
+    }
+  },
+  "by_language": {
+    "de": {
+      "n": 130,
+      "grammar_ok": 19,
+      "semantic_ok": 17,
+      "route_ok": 18
+    },
+    "en": {
+      "n": 63,
+      "grammar_ok": 17,
+      "semantic_ok": 17,
+      "route_ok": 17
+    },
+    "mix": {
+      "n": 24,
+      "grammar_ok": 2,
+      "semantic_ok": 2,
+      "route_ok": 2
+    }
+  },
+  "latency_ms": {
+    "mean": 22.8,
+    "p50": 22.4,
+    "p95": 31.7,
+    "max": 84.2
+  },
+  "rss_mb": 17.4,
+  "model": "/home/leon/models/shell-ai-tiny/shell-ai-tiny-Q4_K_M.gguf",
+  "name": "Q4_K_M"
+}

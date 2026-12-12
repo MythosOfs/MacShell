@@ -152,9 +152,51 @@ def prune_tokenizer(base: str, keep: list[int], out_dir: str) -> dict[int, int]:
 
     # reload to confirm the pruned tokenizer is coherent
     AutoTokenizer.from_pretrained(out_dir)
+
+    # Gemma's llama.cpp converter only uses the correct SentencePiece vocab path when a
+    # pruned tokenizer.model is present (otherwise it falls back to BPE and mangles the
+    # U+2581 space marker into UNK bytes). Rebuild a matching SentencePiece model.
+    _prune_sentencepiece_model(base, old2new, out_dir)
+
     with open(os.path.join(out_dir, "token_map.json"), "w", encoding="utf-8") as f:
         json.dump({str(k): v for k, v in sorted(old2new.items())}, f)
     return old2new
+
+
+def _prune_sentencepiece_model(base: str, old2new: dict[int, int], out_dir: str) -> None:
+    """Write out_dir/tokenizer.model filtered+reindexed to the kept ids (NEW id order).
+
+    Ids must line up with the fast tokenizer (tokenizer.json) and token_map: piece at new
+    id n is the original piece whose old id mapped to n.
+    """
+    try:
+        from huggingface_hub import hf_hub_download
+        from sentencepiece import sentencepiece_model_pb2 as sp_pb2
+    except ImportError:
+        return
+    try:
+        src = hf_hub_download(base, "tokenizer.model")
+    except Exception:
+        return
+    proto = sp_pb2.ModelProto()
+    with open(src, "rb") as f:
+        proto.ParseFromString(f.read())
+    pieces = list(proto.pieces)
+    ordered_old = [old for old, _new in sorted(old2new.items(), key=lambda kv: kv[1])]
+    new_pieces = [pieces[old] for old in ordered_old if 0 <= old < len(pieces)]
+    if not new_pieces:
+        return
+    del proto.pieces[:]
+    for p in new_pieces:
+        proto.pieces.add().CopyFrom(p)
+    try:
+        proto.trainer_spec.vocab_size = len(new_pieces)
+        if proto.trainer_spec.unk_id >= len(new_pieces):
+            proto.trainer_spec.unk_id = 0
+    except Exception:
+        pass
+    with open(os.path.join(out_dir, "tokenizer.model"), "wb") as f:
+        f.write(proto.SerializeToString())
 
 
 def main(argv: list[str]) -> int:

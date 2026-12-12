@@ -1,0 +1,50 @@
+{
+  "n": 24,
+  "grammar_ok": 0.5833333333333334,
+  "route_ok": 0.5833333333333334,
+  "semantic_ok": 0.5416666666666666,
+  "exact_seq_ok": 0.5416666666666666,
+  "by_category": {
+    "set_volume": {
+      "n": 18,
+      "grammar_ok": 11,
+      "semantic_ok": 11,
+      "route_ok": 11
+    },
+    "set_brightness": {
+      "n": 6,
+      "grammar_ok": 3,
+      "semantic_ok": 2,
+      "route_ok": 3
+    }
+  },
+  "by_language": {
+    "de": {
+      "n": 17,
+      "grammar_ok": 9,
+      "semantic_ok": 8,
+      "route_ok": 9
+    },
+    "en": {
+      "n": 5,
+      "grammar_ok": 3,
+      "semantic_ok": 3,
+      "route_ok": 3
+    },
+    "mix": {
+      "n": 2,
+      "grammar_ok": 2,
+      "semantic_ok": 2,
+      "route_ok": 2
+    }
+  },
+  "latency_ms": {
+    "mean": 379.6,
+    "p50": 400.2,
+    "p95": 417.8,
+    "max": 426.5
+  },
+  "rss_mb": 17.4,
+  "model": "/home/leon/models/gemma-4-E2B-it/gemma-4-E2B-it-Q4_0.gguf",
+  "name": "Gemma4-E2B-Q4_0"
+}
