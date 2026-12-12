@@ -431,6 +431,7 @@ Item {
                 required property int nid
                 required property string app
                 required property string icon
+                onIconChanged: ncIcon.iconFailed = false
                 required property real time
                 required property int index
                 width: rightCol.width
@@ -1857,18 +1858,6 @@ Item {
             }
         }
 
-        // contrast scrim behind the hint/error line so it stays readable over a bright wallpaper
-        Rectangle {
-            id: hintScrim
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: Math.min(parent.width, hintTxt.implicitWidth + 24 * ls.u)
-            height: hintTxt.height + 8 * ls.u
-            radius: height / 2
-            color: "black"
-            opacity: ls.st.message !== "" ? 0.7 : 0
-            visible: opacity > 0.01
-            Behavior on opacity { NumberAnimation { duration: 240 } }
-        }
         // hint / error line (blur-morphs between "Enter your password…" and "Incorrect password")
         MorphText {
             id: hintTxt
@@ -1882,6 +1871,19 @@ Item {
             font.family: ls.fam; font.pixelSize: 12 * ls.u
             opacity: ls.st.engaged || ls.st.message !== "" || ls.st.capsLock ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 300 } }
+
+            // contrast scrim drawn behind this text (child + z:-1 keeps it out of the Column layout)
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.implicitWidth + 24 * ls.u
+                height: parent.implicitHeight + 8 * ls.u
+                radius: height / 2
+                color: "black"
+                z: -1
+                opacity: ls.st.message !== "" ? 0.7 : 0
+                visible: opacity > 0.01
+                Behavior on opacity { NumberAnimation { duration: 240 } }
+            }
         }
     }
 

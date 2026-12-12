@@ -13,6 +13,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import Quickshell.Services.Pam
+import "I18n.js" as I18n
 
 ShellRoot {
     // the UI font ("Open Runde") ships with MacLock: registered first, so every Text below can use it
@@ -146,7 +147,7 @@ ShellRoot {
         }
         function submit() {
             if (busy || unlocking || pass.length === 0) return;
-            if (cooldown) { message = "Try again shortly"; msgTimer.restart(); return; }
+            if (cooldown) { message = I18n.tr("Try again shortly"); msgTimer.restart(); return; }
             if (pam.active) pam.abort();
             authSeq++;
             activeSeq = authSeq;
@@ -180,7 +181,7 @@ ShellRoot {
             busy = false;
             if (pam.active) pam.abort();
             pamTimeout.stop();
-            message = "Authentication cancelled";
+            message = I18n.tr("Authentication cancelled");
             msgTimer.restart();
         }
         function unlock() {

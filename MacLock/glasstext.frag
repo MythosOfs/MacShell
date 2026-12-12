@@ -47,10 +47,11 @@ vec3 solidColor(vec2 p, float intensity, vec3 tintC)
 
 vec3 glassColor(vec2 uv, vec2 p, float intensity, vec3 tintC)
 {
-    // surface slope from the softened glyphs (forward differences: 2 fetches instead of 4).
+    // surface slope from the softened glyphs (forward differences: 3 height fetches instead of 4).
+    // The 2 px step preserves the old central-difference magnitude (2 px * dH per axis).
     // 0 on the flat top of a stroke, steepest on the curved flanks.
     float h0 = H(uv);
-    vec2 d = 1.0 / itemSize;
+    vec2 d = 2.0 / itemSize;
     vec2 g = vec2(H(uv + vec2(d.x, 0.0)) - h0,
                   H(uv + vec2(0.0, d.y)) - h0);
     float slope = length(g) * bevel;
