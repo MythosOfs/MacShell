@@ -58,6 +58,48 @@ Scope {
     property bool anyLiquid: false
     property int rev: 0                    // bumped on every change to the list, so Settings bindings can re-evaluate count()
 
+    // ───────────── System Monitor: one shared reader for every widget ─────────────
+    // Each System Monitor widget used to spawn its own `python3 sysmon_reader.py --stream 3` (plus the mirrored copy
+    // in the Liquid Glass backdrop). One stream now feeds them all through these properties; each widget registers
+    // in `sysmonDemand` only while it is visible and not occluded, so the reader still pauses in the background.
+    property int sysmonDemand: 0
+    readonly property string sysmonReaderScript: decodeURIComponent(Qt.resolvedUrl("sysmon_reader.py").toString().replace(/^file:\/\//, ""))
+    property int sysmonCpu: 0
+    property int sysmonGpu: 0
+    property int sysmonRam: 0
+    property string sysmonRamUsed: "—"
+    property string sysmonRamTotal: "—"
+    property int sysmonDisk: 0
+    property string sysmonDiskFree: "—"
+    property string sysmonDiskTotal: "—"
+    property int sysmonTemp: 0
+    property string sysmonNet: "—"
+    Process {
+        id: sysmonSharedProc
+        command: ["python3", "-I", "-B", root.sysmonReaderScript, "--stream", "3"]
+        running: root.sysmonDemand > 0
+        stdout: SplitParser {
+            onRead: data => {
+                var s = String(data || "").trim();
+                if (s.indexOf("{") >= 0) {
+                    try {
+                        var o = JSON.parse(s);
+                        root.sysmonCpu = o.cpu !== undefined ? o.cpu : root.sysmonCpu;
+                        root.sysmonGpu = o.gpu !== undefined ? o.gpu : root.sysmonGpu;
+                        root.sysmonRam = o.ram !== undefined ? o.ram : (o.ram_pct !== undefined ? o.ram_pct : root.sysmonRam);
+                        root.sysmonRamUsed = o.ram_used !== undefined ? (o.ram_used + "G") : (o.ram_used || root.sysmonRamUsed);
+                        root.sysmonRamTotal = o.ram_total !== undefined ? (o.ram_total + "G") : (o.ram_total || root.sysmonRamTotal);
+                        root.sysmonDisk = o.disk !== undefined ? o.disk : (o.disk_pct !== undefined ? o.disk_pct : root.sysmonDisk);
+                        root.sysmonDiskFree = o.disk_free !== undefined ? (o.disk_free + " GB") : (root.sysmonDiskFree);
+                        root.sysmonDiskTotal = o.disk_total !== undefined ? (o.disk_total + " GB") : (o.disk_total || root.sysmonDiskTotal);
+                        root.sysmonTemp = o.temp !== undefined ? o.temp : root.sysmonTemp;
+                        root.sysmonNet = o.net || o.net_speed || root.sysmonNet;
+                    } catch (e) {}
+                }
+            }
+        }
+    }
+
     ExtraWidgets {
         id: extraWidgets
         host: root

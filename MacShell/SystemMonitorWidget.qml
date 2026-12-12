@@ -53,39 +53,69 @@ Item {
     height: (isLarge ? 354 : 168) * scaleF
 
     // System metrics data
-    property int cpuPct: 0
-    property int gpuPct: 0
-    property int ramPct: 0
-    property string ramUsed: "—"
-    property string ramTotal: "—"
-    property int diskPct: 0
-    property string diskFree: "—"
-    property string diskTotal: "—"
-    property int tempVal: 0
-    property string netSpeed: "—"
+    // One sysmon_reader stream feeds every System Monitor widget through the shared `stats` object (the MacWidgets
+    // owner), so two widgets no longer run two python interpreters. Standalone use (stats === null) keeps a local
+    // stream as a fallback.
+    property var stats: null
+
+    property int _cpuPct: 0
+    property int _gpuPct: 0
+    property int _ramPct: 0
+    property string _ramUsed: "—"
+    property string _ramTotal: "—"
+    property int _diskPct: 0
+    property string _diskFree: "—"
+    property string _diskTotal: "—"
+    property int _tempVal: 0
+    property string _netSpeed: "—"
+
+    readonly property int cpuPct: stats ? stats.sysmonCpu : _cpuPct
+    readonly property int gpuPct: stats ? stats.sysmonGpu : _gpuPct
+    readonly property int ramPct: stats ? stats.sysmonRam : _ramPct
+    readonly property string ramUsed: stats ? stats.sysmonRamUsed : _ramUsed
+    readonly property string ramTotal: stats ? stats.sysmonRamTotal : _ramTotal
+    readonly property int diskPct: stats ? stats.sysmonDisk : _diskPct
+    readonly property string diskFree: stats ? stats.sysmonDiskFree : _diskFree
+    readonly property string diskTotal: stats ? stats.sysmonDiskTotal : _diskTotal
+    readonly property int tempVal: stats ? stats.sysmonTemp : _tempVal
+    readonly property string netSpeed: stats ? stats.sysmonNet : _netSpeed
+
+    // Register this widget with the shared reader only while it is visible and not occluded, so the one
+    // sysmon process still pauses in the background exactly like the old per-widget gate.
+    readonly property bool readerOn: visible && !occluded
+    property bool _demandRegistered: false
+    function _syncReaderDemand() {
+        if (!stats) return;
+        if (readerOn && !_demandRegistered) { stats.sysmonDemand++; _demandRegistered = true; }
+        else if (!readerOn && _demandRegistered) { stats.sysmonDemand--; _demandRegistered = false; }
+    }
+    onReaderOnChanged: _syncReaderDemand()
+    onStatsChanged: _syncReaderDemand()
+    Component.onCompleted: _syncReaderDemand()
+    Component.onDestruction: { if (_demandRegistered && stats) stats.sysmonDemand--; _demandRegistered = false; }
 
     readonly property string readerScript: decodeURIComponent(Qt.resolvedUrl("sysmon_reader.py").toString().replace(/^file:\/\//, ""))
 
     Process {
         id: sysProc
         command: ["python3", "-I", "-B", w.readerScript, "--stream", "3"]
-        running: w.visible && !w.occluded
+        running: w.stats === null && w.visible && !w.occluded
         stdout: SplitParser {
             onRead: data => {
                 var s = String(data || "").trim();
                 if (s.indexOf("{") >= 0) {
                     try {
                         var o = JSON.parse(s);
-                        w.cpuPct = o.cpu !== undefined ? o.cpu : w.cpuPct;
-                        w.gpuPct = o.gpu !== undefined ? o.gpu : w.gpuPct;
-                        w.ramPct = o.ram !== undefined ? o.ram : (o.ram_pct !== undefined ? o.ram_pct : w.ramPct);
-                        w.ramUsed = o.ram_used !== undefined ? (o.ram_used + "G") : (o.ram_used || w.ramUsed);
-                        w.ramTotal = o.ram_total !== undefined ? (o.ram_total + "G") : (o.ram_total || w.ramTotal);
-                        w.diskPct = o.disk !== undefined ? o.disk : (o.disk_pct !== undefined ? o.disk_pct : w.diskPct);
-                        w.diskFree = o.disk_free !== undefined ? (o.disk_free + " GB") : (w.diskFree);
-                        w.diskTotal = o.disk_total !== undefined ? (o.disk_total + " GB") : (o.disk_total || w.diskTotal);
-                        w.tempVal = o.temp !== undefined ? o.temp : w.tempVal;
-                        w.netSpeed = o.net || o.net_speed || w.netSpeed;
+                        w._cpuPct = o.cpu !== undefined ? o.cpu : w._cpuPct;
+                        w._gpuPct = o.gpu !== undefined ? o.gpu : w._gpuPct;
+                        w._ramPct = o.ram !== undefined ? o.ram : (o.ram_pct !== undefined ? o.ram_pct : w._ramPct);
+                        w._ramUsed = o.ram_used !== undefined ? (o.ram_used + "G") : (o.ram_used || w._ramUsed);
+                        w._ramTotal = o.ram_total !== undefined ? (o.ram_total + "G") : (o.ram_total || w._ramTotal);
+                        w._diskPct = o.disk !== undefined ? o.disk : (o.disk_pct !== undefined ? o.disk_pct : w._diskPct);
+                        w._diskFree = o.disk_free !== undefined ? (o.disk_free + " GB") : (w._diskFree);
+                        w._diskTotal = o.disk_total !== undefined ? (o.disk_total + " GB") : (o.disk_total || w._diskTotal);
+                        w._tempVal = o.temp !== undefined ? o.temp : w._tempVal;
+                        w._netSpeed = o.net || o.net_speed || w._netSpeed;
                     } catch (e) {}
                 }
             }
@@ -152,7 +182,11 @@ Item {
                     source: w.wallUrl
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
-                    sourceSize.width: w.screenW
+                    // the glass only ever shows the widget-sized crop around the panel, so decoding the whole
+                    // wallpaper at screen resolution wastes VRAM/RAM: decode into a box of twice the backdrop (both
+                    // dimensions cap tall/portrait wallpapers; Qt fits inside the box keeping the aspect).
+                    sourceSize: Qt.size(Math.max(1, Math.round(Math.min(w.screenW, backdrop.width * 2))),
+                                        Math.max(1, Math.round(Math.min(w.screenH, backdrop.height * 2))))
                     smooth: true
                     onStatusChanged: if (status === Image.Ready) gl.triggerUpdate()
                 }

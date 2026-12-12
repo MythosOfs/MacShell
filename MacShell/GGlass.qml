@@ -17,7 +17,8 @@ Item {
     readonly property real lightVeil: gx ? gx.lightVeil * gx.intensity : 0
     readonly property real tint: gx ? Math.min(1, gx.tint + gx.contrastBoost) : 0
 
-    // position inside the popover layer; reads every ancestor's x/y so it re-evaluates when anything moves
+    // position inside the popover layer, in the frame's own UNSCALED coordinates: srcOffset is consumed there, so
+    // summing the raw ancestor x/y is correct. mapToItem would fold ancestor scale (barPopupScale / uiS) in.
     function framePos() {
         var px = 0, py = 0, it = gg;
         while (it && it !== gx.frame) { px += it.x; py += it.y; it = it.parent; }
