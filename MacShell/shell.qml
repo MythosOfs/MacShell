@@ -32,6 +32,16 @@ import Quickshell.Hyprland
 import "CaptureGate.js" as CaptureGate
 
 ShellRoot {
+    id: shellRoot
+    // Deferred subsystems: everything that is only reachable through a menu action, IPC call or global shortcut
+    // does not need to be part of the first frame. They instantiate right after the shell is up (or on first use
+    // through the helpers below), so cold start stays short without losing any behaviour.
+    property bool subsystemsReady: false
+    Timer { interval: 300; running: true; onTriggered: shellRoot.subsystemsReady = true }
+    function clockItem() { clockLoader.active = true; return clockLoader.item; }
+    function missionItem() { missionLoader.active = true; return missionLoader.item; }
+    function captureItem() { captureLoader.active = true; return captureLoader.item; }
+    function ecoItem() { ecoLoader.active = true; return ecoLoader.item; }
     // The UI font ("Open Runde") ships with MacShell: registered here, first, so every Text below can use it
     // without installing anything. (The installer also copies it to ~/.local/share/fonts.)
     FontLoader { id: uiFontLoader; source: Qt.resolvedUrl("assets/fonts/OpenRunde-Regular.otf") }
@@ -50,17 +60,17 @@ ShellRoot {
         property var dock: macDock
         property var widgets: macWidgets
         property var desktop: desktopIcons
-        property var clock: clockApp
+        property var clock: clockLoader.item
         property var about: aboutApp
         property var decor: windowDecor
         property var minimizeFx: minimizeFxObj
         property var wm: windowMgmt
-        property var mc: missionControl
+        property var mc: missionLoader.item
         property var quickLook: quickLookObj
-        property var capture: captureSuiteObj
+        property var capture: captureLoader.item
         property var dialogs: systemDialogsObj
         property var polkit: polkitAuthObj
-        property var eco: ecosystemAppsObj
+        property var eco: ecoLoader.item
         function openSettings(pane) { macDock.openPrefs(pane); }
 
         // set by MacBar / MacDock / WindowDecor / WindowMgmt (Binding elements) when they need live window geometry
@@ -698,17 +708,35 @@ ShellRoot {
     Desktop { id: desktopIcons; hub: sharedHub }
     MacWidgets { id: macWidgets; hub: sharedHub }
     // The Settings toggle governs the app; a manual components.json override wins when present.
-    ClockApp { id: clockApp; hub: sharedHub; appEnabled: clockApp.manualOverride ? clockApp.manualVal : macBar.clockAppEnabled }
+    Loader {
+        id: clockLoader
+        active: shellRoot.subsystemsReady
+        sourceComponent: Component {
+            ClockApp { hub: sharedHub; appEnabled: manualOverride ? manualVal : macBar.clockAppEnabled }
+        }
+    }
     AboutApp { id: aboutApp; hub: sharedHub }
     WindowDecor { id: windowDecor; hub: sharedHub }
     MinimizeFx { id: minimizeFxObj; hub: sharedHub; effect: macDock.minimizeEffect; speed: macDock.minimizeSpeed }
     WindowMgmt { id: windowMgmt; hub: sharedHub }
-    MissionControl { id: missionControl; hub: sharedHub }
+    Loader {
+        id: missionLoader
+        active: shellRoot.subsystemsReady
+        sourceComponent: Component { MissionControl { hub: sharedHub } }
+    }
     QuickLook { id: quickLookObj; hub: sharedHub }
-    CaptureSuite { id: captureSuiteObj; hub: sharedHub }
+    Loader {
+        id: captureLoader
+        active: shellRoot.subsystemsReady
+        sourceComponent: Component { CaptureSuite { hub: sharedHub } }
+    }
     SystemDialogs { id: systemDialogsObj; hub: sharedHub }
     PolkitAuth { id: polkitAuthObj; hub: sharedHub }
-    EcosystemApps { id: ecosystemAppsObj; hub: sharedHub }
+    Loader {
+        id: ecoLoader
+        active: shellRoot.subsystemsReady
+        sourceComponent: Component { EcosystemApps { hub: sharedHub } }
+    }
 
     Component.onCompleted: {
         sharedHub.bar = macBar;
@@ -729,10 +757,10 @@ ShellRoot {
     // qs -c MacShell ipc call clock open | tab alarms | stop | snooze
     IpcHandler {
         target: "clock"
-        function open(): void { clockApp.open(); }
-        function tab(name: string): void { clockApp.open(name); }
-        function stop(): void { clockApp.stopRing(); }
-        function snooze(): void { clockApp.snooze(); }
+        function open(): void { var c = shellRoot.clockItem(); if (c) c.open(); }
+        function tab(name: string): void { var c = shellRoot.clockItem(); if (c) c.open(name); }
+        function stop(): void { var c = shellRoot.clockItem(); if (c) c.stopRing(); }
+        function snooze(): void { var c = shellRoot.clockItem(); if (c) c.snooze(); }
     }
     // qs -c MacShell ipc call about open | close | toggle      (the Apple menu's "About This Linux")
     IpcHandler {
@@ -785,17 +813,17 @@ ShellRoot {
     // qs -c MacShell ipc call missioncontrol toggle | open | close
     IpcHandler {
         target: "missioncontrol"
-        function toggle(): void { missionControl.toggleMission(""); }
-        function open(): void { missionControl.openMission(""); }
-        function close(): void { missionControl.close(); }
+        function toggle(): void { var m = shellRoot.missionItem(); if (m) m.toggleMission(""); }
+        function open(): void { var m = shellRoot.missionItem(); if (m) m.openMission(""); }
+        function close(): void { var m = shellRoot.missionItem(); if (m) m.close(); }
     }
     // qs -c MacShell ipc call expose toggle | open | close | app <class>
     IpcHandler {
         target: "expose"
-        function toggle(): void { missionControl.toggleExpose("", ""); }
-        function open(): void { missionControl.openExpose("", ""); }
-        function close(): void { missionControl.close(); }
-        function app(name: string): void { missionControl.openExpose(name, ""); }
+        function toggle(): void { var m = shellRoot.missionItem(); if (m) m.toggleExpose("", ""); }
+        function open(): void { var m = shellRoot.missionItem(); if (m) m.openExpose("", ""); }
+        function close(): void { var m = shellRoot.missionItem(); if (m) m.close(); }
+        function app(name: string): void { var m = shellRoot.missionItem(); if (m) m.openExpose(name, ""); }
     }
     // qs -c MacShell ipc call stagemanager toggle | on | off
     IpcHandler {
@@ -871,11 +899,11 @@ ShellRoot {
     // qs -c MacShell ipc call capture toolbar | markup <path> | closeMarkup | thumb <path> | dismissThumb
     IpcHandler {
         target: "capture"
-        function toolbar(): void { captureSuiteObj.toggleToolbar(); }
-        function markup(path: string): void { captureSuiteObj.openMarkup(path); }
-        function closeMarkup(): void { captureSuiteObj.closeMarkup(); }
-        function thumb(path: string): void { captureSuiteObj.showThumbnail(path); }
-        function dismissThumb(): void { captureSuiteObj.dismissThumbnail(); }
+        function toolbar(): void { var c = shellRoot.captureItem(); if (c) c.toggleToolbar(); }
+        function markup(path: string): void { var c = shellRoot.captureItem(); if (c) c.openMarkup(path); }
+        function closeMarkup(): void { var c = shellRoot.captureItem(); if (c) c.closeMarkup(); }
+        function thumb(path: string): void { var c = shellRoot.captureItem(); if (c) c.showThumbnail(path); }
+        function dismissThumb(): void { var c = shellRoot.captureItem(); if (c) c.dismissThumbnail(); }
     }
     // qs -c MacShell ipc call forcequit toggle | open | close
     IpcHandler {
@@ -901,23 +929,23 @@ ShellRoot {
     // qs -c MacShell ipc call continuity toggle | open | close | share <path>
     IpcHandler {
         target: "continuity"
-        function toggle(): void { ecosystemAppsObj.toggleContinuity(); }
-        function open(): void { ecosystemAppsObj.openContinuity(); }
-        function close(): void { ecosystemAppsObj.closeContinuity(); }
-        function share(path: string): void { ecosystemAppsObj.shareFile(path); }
+        function toggle(): void { var e = shellRoot.ecoItem(); if (e) e.toggleContinuity(); }
+        function open(): void { var e = shellRoot.ecoItem(); if (e) e.openContinuity(); }
+        function close(): void { var e = shellRoot.ecoItem(); if (e) e.closeContinuity(); }
+        function share(path: string): void { var e = shellRoot.ecoItem(); if (e) e.shareFile(path); }
     }
     // qs -c MacShell ipc call timemachine toggle | open | close
     IpcHandler {
         target: "timemachine"
-        function toggle(): void { ecosystemAppsObj.toggleTimeMachine(); }
-        function open(): void { ecosystemAppsObj.openTimeMachine(); }
-        function close(): void { ecosystemAppsObj.closeTimeMachine(); }
+        function toggle(): void { var e = shellRoot.ecoItem(); if (e) e.toggleTimeMachine(); }
+        function open(): void { var e = shellRoot.ecoItem(); if (e) e.openTimeMachine(); }
+        function close(): void { var e = shellRoot.ecoItem(); if (e) e.closeTimeMachine(); }
     }
     // qs -c MacShell ipc call finder toggle | open <dir> | close
     IpcHandler {
         target: "finder"
-        function toggle(): void { ecosystemAppsObj.toggleFinder(""); }
-        function open(dir: string): void { ecosystemAppsObj.openFinder(dir); }
-        function close(): void { ecosystemAppsObj.closeFinder(); }
+        function toggle(): void { var e = shellRoot.ecoItem(); if (e) e.toggleFinder(""); }
+        function open(dir: string): void { var e = shellRoot.ecoItem(); if (e) e.openFinder(dir); }
+        function close(): void { var e = shellRoot.ecoItem(); if (e) e.closeFinder(); }
     }
 }

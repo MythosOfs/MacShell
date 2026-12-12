@@ -25,11 +25,25 @@ ShellRoot {
     readonly property bool daemonMode: Quickshell.env("MACLOCK_DAEMON") === "1"
     // Default launch keeps the original behavior and locks immediately. In daemon mode, wait for IPC.
     property bool lockRequested: !daemonMode
+    // A lock that the compositor never granted must not report "busy" forever: this flips once `lockRequested`
+    // has been pending long without the session ever becoming secure, so the IPC state reflects the unlocked session.
+    property bool lockTimedOut: false
+    // Generation of the current unlock animation: a lock() arriving while the 430 ms unlock timer is armed bumps
+    // this so the stale timer no longer drops the new lock request (the old code cleared lockRequested unconditionally).
+    property int unlockGen: 0
     function requestLock() {
         if (preview) return;
         // Re-read the user's settings on every lock: in daemon mode this process can live for
         // hours, so wallpaper/avatar/language/clock must not stay frozen at its start-up values.
         lockState.refreshSettings();
+        // lock() during the unlock animation: cancel the in-flight unlock instead of letting unlockTimer drop it.
+        if (unlockTimer.running) {
+            unlockGen++;
+            unlockTimer.stop();
+            lockState.unlocking = false;
+        }
+        quitTimer.stop();
+        lockTimedOut = false;
         lockRequested = true;
     }
     // A lost session lock (another locker took over, the compositor ended it, …) must not leave the
@@ -44,7 +58,8 @@ ShellRoot {
         target: "lockscreen"
         function state(): string {
             if (sessionLock.wasSecure) return sessionLock.secure ? "busy" : "stopping";
-            return root.lockRequested ? "busy" : "ready";
+            if (root.lockRequested && !root.lockTimedOut) return "busy";
+            return "ready";
         }
         function lock(): void { root.requestLock(); }
     }
@@ -165,6 +180,8 @@ ShellRoot {
         function unlock() {
             authSeq++;
             unlocking = true;
+            unlockGen++;
+            unlockTimer.unlockFor = unlockGen;
             sound("unlock");
             unlockTimer.start();
         }
@@ -220,7 +237,11 @@ ShellRoot {
     Timer {
         id: unlockTimer
         interval: 430
+        // which unlock animation this timer belongs to; a lock() during the animation bumps root.unlockGen and
+        // stops this timer, and even a timer that already fired must not clear a newer lock request.
+        property int unlockFor: -1
         onTriggered: {
+            if (unlockFor !== root.unlockGen) return;
             if (root.preview) Qt.quit();
             else {
                 root.lockRequested = false;
@@ -231,6 +252,15 @@ ShellRoot {
         }
     }
     Timer { id: quitTimer; interval: 150; onTriggered: Qt.quit() }
+    // A lock request that never secures (compositor refused / another locker took over) must not leave the IPC
+    // state at "busy" forever. Purely a reporting timeout; it never unlocks anything.
+    Timer {
+        id: lockConfirmT
+        interval: 3000
+        running: root.lockRequested && !root.preview && !sessionLock.wasSecure
+        onTriggered: root.lockTimedOut = true
+    }
+    onLockRequestedChanged: if (!lockRequested) lockTimedOut = false
 
     Timer {
         id: pamTimeout
@@ -345,7 +375,7 @@ ShellRoot {
         // otherwise the session is left unlocked with no locker watching it.
         property bool wasSecure: false
         onSecureChanged: {
-            if (secure) { wasSecure = true; return; }
+            if (secure) { wasSecure = true; root.lockTimedOut = false; return; }
             if (wasSecure && !root.preview && root.lockRequested) { console.log("[maclock] lost the session lock: re-locking"); root.relock(); }
         }
 

@@ -31,7 +31,7 @@ Item {
     property real tintMul: 1.0
     property real shadowAmt: 0
     property real flatInner: 1
-    property real blurPx: 5
+    property real blurPx: 1.5
     signal failed()
 
     readonly property real pad: 10
@@ -51,7 +51,7 @@ Item {
         id: ownSes
         sourceItem: (gs.own && gs.glass) ? ownLayer : null
         hideSource: true
-        live: true
+        live: gs.own && gs.glass && gs.visible
         mipmap: true
         visible: false
     }
@@ -78,7 +78,7 @@ Item {
             width: gs.width + 2 * gs.pad
             height: gs.height + 2 * gs.pad
             fragmentShader: gs.shaderUrl
-            onStatusChanged: { if (status === ShaderEffect.Error) { console.log("[macinstaller] glass shader error:", log); gs.failed(); } else if (status === ShaderEffect.Compiled) console.log("[macinstaller] glass shader compiled:", gs.shaderUrl) }
+            onStatusChanged: if (status === ShaderEffect.Error) gs.failed()
             property variant src: gs.own ? ownSes : gs.src
             property vector2d itemSize: Qt.vector2d(width, height)
             property vector2d glassSize: Qt.vector2d(gs.width, gs.height)

@@ -35,6 +35,9 @@ layout(std140, binding = 0) uniform buf {
     float grain;        // fine noise amplitude over the whole glass
     float magnify;      // vertical lens magnification of the whole slab
     float shadowAmt;    // drop-shadow strength (1 = original, 0 = none) - appended last so older layouts stay compatible
+    float rimTint;      // 0 = white rim (Dock / Menu Bar), 1 = rim + border take a brighter shade of the glass's own colour (widgets)
+    float ringW;        // width in px of a thin border line along the very edge (0 = none)
+    float flatInner;    // 1 = no inner edge shading (the darker inner rim); 0 = original. Appended last, unset = 0
 };
 
 layout(binding = 1) uniform sampler2D src;
@@ -78,10 +81,24 @@ const vec3 TAP_LUT[TAPS] = vec3[TAPS](
 //    fine grain instead of repeating ghost lines
 //  * one shared pattern for all three colour channels (dispersion only shifts the centre)
 // Needs `mipmap: true` on the ShaderEffectSource (set in MacBar.qml / MacDock.qml).
-vec3 backdropLod(vec2 pItem, float lod)
+// The backdrop's alpha is carried through: a semi-transparent backdrop (a flat colour with alpha,
+// like the Settings back / forward pill) makes the glass itself semi-transparent; opaque backdrops
+// are unchanged.
+// Mirror-address the backdrop at its edges instead of clamping (which smeared the edge row/column outward).
+// This replaces the four per-edge ShaderEffectSource mirror FBOs that used to pad the backdrop around every
+// screen edge, so a bar/dock backdrop costs one texture instead of five.
+vec2 mirrorUV(vec2 uv)
+{
+    uv = abs(uv);
+    uv = mod(uv, 2.0);
+    uv = 1.0 - abs(uv - 1.0);
+    return clamp(uv, vec2(0.001), vec2(0.999));
+}
+
+vec4 backdropLod(vec2 pItem, float lod)
 {
     vec2 uv = (pItem + srcOffset) / srcSize;
-    return textureLod(src, clamp(uv, vec2(0.001), vec2(0.999)), lod).rgb;
+    return textureLod(src, mirrorUV(uv), lod);
 }
 
 float ign(vec2 p)
@@ -89,7 +106,7 @@ float ign(vec2 p)
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
-vec3 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
+vec4 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
 {
     float R   = max(rad, 0.5) * 1.5;                       // Gaussian reaches further than a flat disk
     float gap = R * GAP_K;                                 // spacing between neighbouring taps, px
@@ -109,7 +126,7 @@ vec3 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
         vec2 o   = rotR * tap.xy;
         vec3 c;
         if (mono) {
-            c = backdropLod(baseG + o, lod);
+            c = backdropLod(baseG + o, lod).rgb;
         } else {
             c.r = backdropLod(baseR + o, lod).r;
             c.g = backdropLod(baseG + o, lod).g;
@@ -117,7 +134,9 @@ vec3 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
         }
         acc += c * tap.z;
     }
-    return acc;
+    // alpha from one extra tap at the centre (backdrops are smooth, so sampling it per tap would not change anything)
+    float alpha = backdropLod(pItem, lod).a;
+    return vec4(acc, alpha);
 }
 
 float hash12(vec2 p)
@@ -144,7 +163,7 @@ void main()
     float cov = clamp(0.5 - sd, 0.0, 1.0);        // anti-aliased coverage
 
     if (debug > 0.5) {
-        vec4 s = texture(src, clamp((p + srcOffset) / srcSize, vec2(0.001), vec2(0.999)));
+        vec4 s = texture(src, mirrorUV((p + srcOffset) / srcSize));
         fragColor = (s.a < 0.01 ? vec4(1.0, 0.0, 1.0, 1.0) : vec4(s.rgb / max(s.a, 1e-3), 1.0)) * cov * qt_Opacity;
         return;
     }
@@ -182,7 +201,11 @@ void main()
     vec2 ps = vec2(p.x, (p.y - pad - hs.y) * (1.0 - magnify * 1.5) + pad + hs.y);
     float rad = blurPx * mix(0.45, 1.0, smoothstep(0.0, bz, t));
 
-    vec3 col = blurredDisp(ps, disp, dispersion * 0.6, rad);
+    // alpha of the backdrop decides how see-through the glass is; rgb comes back straight
+    // (divided through by alpha), so opaque backdrops (alpha 1) behave exactly as before
+    vec4 b4    = blurredDisp(ps, disp, dispersion * 0.6, rad);
+    float aBase = clamp(b4.a, 0.0, 1.0);
+    vec3 col = b4.rgb / max(aBase, 1e-3);
 
     // ── colour grading: vibrancy, tint, milky lift ──
     float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -194,8 +217,12 @@ void main()
     // ── depth: soft top sheen, darker lower inner edge ──
     float ty = clamp((q.y + hs.y) / glassSize.y, 0.0, 1.0);
     col += (1.0 - ty) * mix(0.040, 0.030, dark);
-    col *= 1.0 - 0.12 * exp(-t / 6.0) * clamp(g.y, 0.0, 1.0);
-    col *= 1.0 - 0.10 * exp(-t / (bz * 0.45));          // thick glass absorbs light toward the edge (heavier feel)
+    float innerK = 1.0 - clamp(flatInner, 0.0, 1.0);
+    col *= 1.0 - 0.12 * exp(-t / 6.0) * clamp(g.y, 0.0, 1.0) * innerK;
+    col *= 1.0 - 0.10 * exp(-t / (bz * 0.45)) * innerK;          // thick glass absorbs light toward the edge (heavier feel)
+
+    // colour of the rim / border: white, or (rimTint) a brighter shade of what the glass looks like at this spot
+    vec3 rimCol = mix(vec3(0.96, 0.98, 1.0), clamp(col * 1.5 + 0.12, 0.0, 1.0), rimTint);
 
     // ── specular rim, light from the top-left ──
     vec2  L      = normalize(vec2(-0.55, -0.83));
@@ -205,12 +232,33 @@ void main()
     float wide   = exp(-t / 5.0);
     float edgeHi = hair * (0.18 + 0.78 * spec) + wide * 0.10 * (0.30 + spec);
     edgeHi *= rim * mix(0.85, 1.0, dark);
-    col += edgeHi * vec3(0.96, 0.98, 1.0);
+    col += edgeHi * rimCol;
 
     // meniscus: a soft second highlight inside the rim, like surface tension pulling the liquid together
     float mx  = (t - bz * 0.5) / (bz * 0.2 + 1.0);
     float men = exp(-mx * mx);
-    col += men * 0.07 * (0.35 + spec) * rim * vec3(0.96, 0.98, 1.0);
+    col += men * 0.07 * (0.35 + spec) * rim * rimCol;
+
+    // thin border line right at the edge (anti-aliased), brighter on the lit side
+    if (ringW > 0.0) {
+        float ring = 1.0 - smoothstep(ringW * 0.5, ringW * 0.5 + 1.0, t);
+        col = mix(col, rimCol, ring * (0.55 + 0.35 * clamp(facing * 0.5 + 0.5, 0.0, 1.0)));
+    }
+
+    // ringW < 0: "corner light" border. A line (|ringW| px) that runs all the way round the glass and fades out only at the
+    // top-right and bottom-left corners, and takes a bright shade of the backdrop colour at that spot (dynamic: it follows what
+    // is behind the glass). Used by the Control Center; everything else keeps ringW >= 0 and is unchanged.
+    if (ringW < 0.0) {
+        float rw   = -ringW;
+        float ring = 1.0 - smoothstep(rw * 0.5, rw * 0.5 + 1.0, t);
+        float glow = exp(-t / (rw * 2.2)) * 0.30;
+        float fall = max(r * 3.0, 26.0);
+        float wTR  = pow(clamp(1.0 - length(q - vec2( hs.x, -hs.y)) / fall, 0.0, 1.0), 1.2);
+        float wBL  = pow(clamp(1.0 - length(q - vec2(-hs.x,  hs.y)) / fall, 0.0, 1.0), 1.2);
+        float cw   = 1.0 - max(wTR, wBL);
+        vec3  ringCol = clamp(col * 2.0 + 0.18, 0.0, 1.0);
+        col = mix(col, ringCol, clamp((ring + glow) * cw, 0.0, 1.0) * 0.95);
+    }
 
     // fine triangular-distribution grain, same on every channel so it reads as texture, not colour noise
     float gn = hash12(gl_FragCoord.xy) + hash12(gl_FragCoord.xy * 1.7 + 17.0) - 1.0;
@@ -218,6 +266,7 @@ void main()
 
     col = clamp(col, 0.0, 1.0);
 
-    float a = cov + shadow * (1.0 - cov);
-    fragColor = vec4(col * cov, a) * qt_Opacity;   // premultiplied alpha
+    float aGlass = cov * aBase;                    // the backdrop's transparency becomes the glass's
+    float a = aGlass + shadow * (1.0 - aGlass);
+    fragColor = vec4(col * aGlass, a) * qt_Opacity;   // premultiplied alpha
 }
