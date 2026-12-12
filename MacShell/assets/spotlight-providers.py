@@ -335,7 +335,7 @@ def provide_content(query: str, deadline: float) -> list[dict]:
     dirs = content_dirs()
     if not rg or not dirs or len(q) < 3:
         return []
-    cmd = [rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case", "--fixed-strings",
+    cmd = [rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case", "--fixed-strings", "--null",
            "--max-count", "1", "--max-filesize", "1M", "--max-depth", "6", "--max-columns", "300", "--max-columns-preview",
            "--threads", "2", "--no-messages"]
     for ext in CONTENT_EXTS:
@@ -345,10 +345,18 @@ def provide_content(query: str, deadline: float) -> list[dict]:
     home = os.path.expanduser("~")
     hits = []
     for line in run_child(cmd, timeout).splitlines()[:40]:
-        parts = line.split(":", 2)
-        if len(parts) < 3 or not parts[1].isdigit():
-            continue
-        path, text = parts[0], parts[2].strip()
+        # --null puts a NUL between the file name and "line:text", so a path containing a colon still parses.
+        if "\0" in line:
+            path, rest = line.split("\0", 1)
+            lineno, _, text = rest.partition(":")
+            if not lineno.isdigit():
+                continue
+        else:
+            parts = line.split(":", 2)
+            if len(parts) < 3 or not parts[1].isdigit():
+                continue
+            path, text = parts[0], parts[2].strip()
+        text = text.strip()
         name = os.path.basename(path)
         shown = "~" + path[len(home):] if path.startswith(home + "/") else path
         sc = 50 + (10 if match_score(q, name) else 0)

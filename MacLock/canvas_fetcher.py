@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
@@ -17,12 +18,26 @@ ART_CACHE = CACHE / "art"
 MOTION_CACHE = CACHE / "motion"
 MAX_MOTION_BYTES = 20 * 1024 * 1024
 USER_AGENT = "Mozilla/5.0"
+NEGATIVE_TTL = 6 * 60 * 60          # remember a track without Canvas for a while instead of re-asking every lock
+ALLOWED_HOST_SUFFIXES = ("apple.com", "mzstatic.com", "scdn.co", "spotifycdn.com")
+
+
+def _host_allowed(host):
+    host = (host or "").lower().rstrip(".")
+    return bool(host) and any(host == suffix or host.endswith("." + suffix) for suffix in ALLOWED_HOST_SUFFIXES)
 
 
 def read_url(url, limit, timeout=5):
-    if urlsplit(url).scheme not in {"http", "https"}:
-        raise ValueError("Expected an HTTP URL")
+    parts = urlsplit(url)
+    # https only, and only Apple/Spotify CDN hosts: never fetch http, localhost or an arbitrary redirect target.
+    if parts.scheme != "https":
+        raise ValueError("Expected an HTTPS URL")
+    if not _host_allowed(parts.hostname):
+        raise ValueError("host is not allowed")
     with urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=timeout) as response:
+        final = urlsplit(response.geturl())
+        if final.scheme != "https" or not _host_allowed(final.hostname):
+            raise ValueError("redirect left the allowed hosts")
         data = response.read(limit + 1)
     if len(data) > limit:
         raise ValueError("Response exceeded the size limit")
@@ -33,16 +48,27 @@ def cache_key(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def prune(folder, count, limit):
-    files = sorted(
-        (p for p in folder.iterdir() if p.is_file() and not p.name.startswith(".")),
-        key=lambda p: p.stat().st_mtime_ns, reverse=True,
-    )
+def prune(folder, count, limit, min_age=0):
+    now = time.time()
+    entries = []
+    for p in folder.iterdir():
+        try:
+            if not p.is_file() or p.name.startswith("."):
+                continue
+            st = p.stat()
+        except OSError:
+            continue              # a concurrent fetch removed/renamed it between listing and stat
+        entries.append((st.st_mtime_ns, st.st_size, p))
+    entries.sort(key=lambda e: e[0], reverse=True)
     total = 0
-    for i, file in enumerate(files):
-        total += file.stat().st_size
-        if i >= count or total > limit:
-            file.unlink(missing_ok=True)
+    for i, (mtime_ns, size, file) in enumerate(entries):
+        total += size
+        # Never prune a file that was written in the last minute (it may be the one we just handed out).
+        if (i >= count or total > limit) and (min_age <= 0 or now - mtime_ns / 1_000_000_000 >= min_age):
+            try:
+                file.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def local_art(url):
@@ -60,7 +86,7 @@ def local_art(url):
         finally:
             tmp.unlink(missing_ok=True)
     path.touch()
-    prune(ART_CACHE, 16, 16 * 1024 * 1024)
+    prune(ART_CACHE, 16, 16 * 1024 * 1024, min_age=60)
     return str(path) if path.is_file() else ""
 
 
@@ -119,16 +145,37 @@ def select_variant(playlist_url):
 
 def apple_motion(title, artist, album, art_url):
     MOTION_CACHE.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + 40          # whole lookup/download budget across all HTTP steps
     album_key = f"{artist}\0{album or title}\0{art_url}"
-    target = MOTION_CACHE / f"{cache_key(album_key)}.mp4"
+    key = cache_key(album_key)
+    target = MOTION_CACHE / f"{key}.mp4"
     if target.is_file():
         target.touch()
         return str(target)
-    album_url = apple_album_url(title, artist, album)
-    playlist_url = apple_playlist(album_url) if album_url else ""
-    if not playlist_url:
+    negative = MOTION_CACHE / f"{key}.none"
+    if negative.is_file():
+        try:
+            if time.time() - negative.stat().st_mtime < NEGATIVE_TTL:
+                return ""
+        except OSError:
+            pass
+
+    def miss():
+        try:
+            negative.write_text("", encoding="utf-8")
+        except OSError:
+            pass
         return ""
+
+    album_url = apple_album_url(title, artist, album)
+    if time.monotonic() > deadline or not album_url:
+        return miss()
+    playlist_url = apple_playlist(album_url)
+    if time.monotonic() > deadline or not playlist_url:
+        return miss()
     variant = select_variant(playlist_url)
+    if time.monotonic() > deadline:
+        return miss()
     with tempfile.TemporaryDirectory(dir=MOTION_CACHE, prefix=".download-") as work:
         output = Path(work) / "motion.mp4"
         result = subprocess.run(
@@ -138,9 +185,13 @@ def apple_motion(title, artist, album, art_url):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=False,
         )
         if result.returncode or not output.is_file() or output.stat().st_size <= 1000:
-            return ""
+            return miss()
         output.replace(target)
-    prune(MOTION_CACHE, 4, MAX_MOTION_BYTES)
+    try:
+        negative.unlink(missing_ok=True)
+    except OSError:
+        pass
+    prune(MOTION_CACHE, 4, MAX_MOTION_BYTES, min_age=60)
     return str(target) if target.is_file() else ""
 
 
@@ -150,7 +201,14 @@ def spotify_canvas(track_id, title):
         [sys.executable, str(from_path), track_id or title], capture_output=True, text=True, timeout=34, check=False,
     )
     path = result.stdout.strip()
-    return path if result.returncode == 0 and path and Path(path).is_file() else ""
+    if result.returncode != 0 or not path or not Path(path).is_file():
+        return ""
+    resolved = Path(path).resolve()
+    # Only accept a Canvas the helper actually cached under our own cache roots (never an arbitrary path).
+    allowed_roots = (MOTION_CACHE.resolve(), ART_CACHE.resolve(), (CACHE / "canvas").resolve())
+    if not any(resolved == root or root in resolved.parents for root in allowed_roots):
+        return ""
+    return str(resolved)
 
 
 def main():

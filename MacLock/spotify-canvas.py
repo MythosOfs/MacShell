@@ -9,10 +9,19 @@ import sys
 import os
 import re
 import json
+import stat
 import urllib.parse
 import urllib.request
 import subprocess
 import time
+
+MAX_CANVAS_BYTES = 20 * 1024 * 1024
+ALLOWED_HOST_SUFFIXES = ("scdn.co", "spotifycdn.com", "spotify.com")
+
+
+def _host_allowed(host):
+    host = (host or "").lower().rstrip(".")
+    return bool(host) and any(host == s or host.endswith("." + s) for s in ALLOWED_HOST_SUFFIXES)
 
 def get_track_id(raw):
     raw = raw.strip()
@@ -61,9 +70,21 @@ def read_sp_dc():
     v = os.environ.get("SP_DC", "").strip()
     if v:
         return v
+    path = os.path.expanduser("~/.config/maclock/sp_dc")
     try:
-        with open(os.path.expanduser("~/.config/maclock/sp_dc"), "r", encoding="utf-8") as f:
-            return f.read().strip()
+        info = os.lstat(path)
+    except OSError:
+        return ""
+    # A cookie file must be a private, user-owned regular file: never read through a symlink or a world-readable file.
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or (stat.S_IMODE(info.st_mode) & 0o077)):
+        return ""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            return os.read(fd, 4096).decode("utf-8", errors="replace").strip()
+        finally:
+            os.close(fd)
     except OSError:
         return ""
 
@@ -138,10 +159,19 @@ def fetch_canvas(track_id, cache_dir):
         log_err(cache_dir, "canvaz request failed: %r" % (e,))
         return None
 
+    if not canvas_url or urllib.parse.urlsplit(canvas_url).scheme != "https" or not _host_allowed(urllib.parse.urlsplit(canvas_url).hostname):
+        return None
     try:
         req_dl = urllib.request.Request(canvas_url, headers={"User-Agent": ua})
         with urllib.request.urlopen(req_dl, timeout=15) as resp:
-            content = resp.read()
+            final = urllib.parse.urlsplit(resp.geturl())
+            if final.scheme != "https" or not _host_allowed(final.hostname):
+                log_err(cache_dir, "canvas redirect left the allowed hosts")
+                return None
+            content = resp.read(MAX_CANVAS_BYTES + 1)
+        if len(content) > MAX_CANVAS_BYTES:
+            log_err(cache_dir, "canvas exceeded the size limit")
+            return None
         if len(content) > 1000:
             tmp_path = video_path + ".tmp"
             with open(tmp_path, "wb") as f:
@@ -160,7 +190,8 @@ def main():
     track_id = get_track_id(raw)
     if not track_id:
         track_id = discover_spotify_track_id()
-    cache_dir = sys.argv[2].strip() if len(sys.argv) > 2 else os.path.expanduser("~/.cache/maclock/canvas")
+    default_cache = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "maclock", "canvas")
+    cache_dir = sys.argv[2].strip() if len(sys.argv) > 2 else default_cache
 
     if not track_id:
         return

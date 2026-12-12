@@ -20,6 +20,8 @@ Scope {
     readonly property string fam: dock ? dock.fontFamily : "Open Runde"
     readonly property color accent: dock ? dock.accent : "#0A84FF"
     function hideWin(w) { if (root.hub && root.hub.hideWindow) root.hub.hideWindow(w); else w.visible = false; }
+    // Closing/hiding must not pull the window out from under a running pkexec: keep it visible until it finishes.
+    function requestClose(w) { if (!root.running) root.hideWin(w); }
     // the copy the installer keeps of itself (install.sh → ~/.local/share/macshell/bin/macshell-install)
     readonly property string installer: Quickshell.env("HOME") + "/.local/share/macshell/bin/macshell-install"
 
@@ -77,6 +79,8 @@ Scope {
             onStreamFinished: {
                 root.planning = false;
                 try { root.plan = JSON.parse(text.trim().split("\n").pop()); } catch (e) { root.plan = null; }
+                // Decide "done vs. still updating" only now that the refreshed plan is known (needsUpdate).
+                if (root.result === "ok" && !root.needsUpdate) root.step = 3;
             }
         }
     }
@@ -86,7 +90,16 @@ Scope {
         installProc.command = ["sh", "-c", "pkexec pacman \"$@\" 2>&1; echo \"[exit $?]\"", "sh"].concat(args);
         installProc.running = true;
     }
-    function install() { if (plan && toInstall > 0) runPacman(["-S", "--needed", "--noconfirm"].concat(plan.repo)); }
+    readonly property var pkgName: /^[A-Za-z0-9@._+-]+$/
+    function install() {
+        if (!plan || toInstall <= 0) return;
+        var pkgs = plan.repo.filter(function (p) { return root.pkgName.test(p); });
+        if (pkgs.length !== plan.repo.length) {   // never hand an unexpected option/path to pkexec pacman
+            result = "failed"; log = "Refusing an install plan with an unexpected package name.\n";
+            return;
+        }
+        runPacman(["-S", "--needed", "--noconfirm", "--"].concat(pkgs));
+    }
     function updateSystem() { runPacman(["-Syu", "--noconfirm"]); }
     Process {
         id: installProc
@@ -96,8 +109,7 @@ Scope {
                 if (m) {
                     root.running = false;
                     root.result = m[1] === "0" ? "ok" : (m[1] === "126" || m[1] === "127" ? "cancelled" : "failed");
-                    root.refresh();
-                    if (root.result === "ok" && !root.needsUpdate) root.step = 3;
+                    root.refresh();   // the refreshed plan (onStreamFinished) decides whether we can move to the summary
                     return;
                 }
                 root.log += line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "") + "\n";
@@ -108,7 +120,7 @@ Scope {
 
     Window {
         id: win
-        onClosing: close => { close.accepted = false; root.hideWin(win); }
+        onClosing: close => { close.accepted = false; root.requestClose(win); }
         title: "Install Dependencies"
         width: 720; height: 480
         minimumWidth: 640; minimumHeight: 440
@@ -168,8 +180,8 @@ Scope {
                     MouseArea {
                         id: tlMa; anchors.fill: parent; hoverEnabled: true
                         onClicked: mouse => {
-                            if (mouse.x < 22) root.hideWin(win);
-                            else if (mouse.x < 44) { if (root.hub && root.hub.minimizeWindow) root.hub.minimizeWindow(win.title); }
+                            if (mouse.x < 22) root.requestClose(win);
+                            else if (mouse.x < 44) { if (!root.running && root.hub && root.hub.minimizeWindow) root.hub.minimizeWindow(win.title); }
                         }
                     }
                 }
@@ -379,7 +391,7 @@ Scope {
                         : (root.needsUpdate ? "Update System" : (root.toInstall > 0 ? "Install" : "Done"))
                     onClicked: {
                         if (root.step < 2) { root.step++; return; }
-                        if (root.step === 3) { root.hideWin(win); return; }
+                        if (root.step === 3) { root.requestClose(win); return; }
                         if (root.needsUpdate) root.updateSystem();
                         else if (root.toInstall > 0) root.install();
                         else root.step = 3;
