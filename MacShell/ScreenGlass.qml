@@ -52,7 +52,7 @@ Item {
     Component.onCompleted: { syncPos(); refreshGlass(); }
     Connections {
         target: sg.Window.window
-        function onAfterAnimating() { sg.syncPos(); sg.refreshGlass(); }
+        function onAfterAnimating() { sg.syncPos(); }
     }
 
     Timer {

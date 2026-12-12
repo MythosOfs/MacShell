@@ -181,8 +181,10 @@ Scope {
                             anchors.fill: parent
                             source: root.fileKind === "image" ? ("file://" + root.filePath.split("/").map(function (part) { return encodeURIComponent(part); }).join("/")) : ""
                             // decode into the on-screen body box instead of a fixed 1600² texture (both dimensions,
-                            // so tall/portrait images are capped too; Qt fits inside the box keeping the aspect)
-                            sourceSize: Qt.size(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)))
+                            // so tall/portrait images are capped too; Qt fits inside the box keeping the aspect).
+                            // scale by the device pixel ratio so the preview stays sharp on HiDPI outputs.
+                            readonly property real dpr: Window.window ? Math.max(1, Window.window.devicePixelRatio) : 1
+                            sourceSize: Qt.size(Math.max(1, Math.round(width * dpr)), Math.max(1, Math.round(height * dpr)))
                             fillMode: Image.PreserveAspectFit
                             asynchronous: true; smooth: true
                         }

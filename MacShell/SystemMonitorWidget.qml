@@ -92,7 +92,7 @@ Item {
     onReaderOnChanged: _syncReaderDemand()
     onStatsChanged: _syncReaderDemand()
     Component.onCompleted: _syncReaderDemand()
-    Component.onDestruction: if (_demandRegistered && stats) stats.sysmonDemand--;
+    Component.onDestruction: { if (_demandRegistered && stats) stats.sysmonDemand--; _demandRegistered = false; }
 
     readonly property string readerScript: decodeURIComponent(Qt.resolvedUrl("sysmon_reader.py").toString().replace(/^file:\/\//, ""))
 
