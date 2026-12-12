@@ -180,8 +180,9 @@ Scope {
                             visible: root.fileKind === "image"
                             anchors.fill: parent
                             source: root.fileKind === "image" ? ("file://" + root.filePath.split("/").map(function (part) { return encodeURIComponent(part); }).join("/")) : ""
-                            // decode at the on-screen body width instead of a fixed 1600² texture
-                            sourceSize.width: Math.max(1, Math.round(width))
+                            // decode into the on-screen body box instead of a fixed 1600² texture (both dimensions,
+                            // so tall/portrait images are capped too; Qt fits inside the box keeping the aspect)
+                            sourceSize: Qt.size(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)))
                             fillMode: Image.PreserveAspectFit
                             asynchronous: true; smooth: true
                         }

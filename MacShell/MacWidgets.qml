@@ -60,8 +60,9 @@ Scope {
 
     // ───────────── System Monitor: one shared reader for every widget ─────────────
     // Each System Monitor widget used to spawn its own `python3 sysmon_reader.py --stream 3` (plus the mirrored copy
-    // in the Liquid Glass backdrop). One stream now feeds them all through these properties.
-    readonly property bool sysmonPresent: { var r = rev; return count("sysmon") > 0 }
+    // in the Liquid Glass backdrop). One stream now feeds them all through these properties; each widget registers
+    // in `sysmonDemand` only while it is visible and not occluded, so the reader still pauses in the background.
+    property int sysmonDemand: 0
     readonly property string sysmonReaderScript: decodeURIComponent(Qt.resolvedUrl("sysmon_reader.py").toString().replace(/^file:\/\//, ""))
     property int sysmonCpu: 0
     property int sysmonGpu: 0
@@ -76,7 +77,7 @@ Scope {
     Process {
         id: sysmonSharedProc
         command: ["python3", "-I", "-B", root.sysmonReaderScript, "--stream", "3"]
-        running: root.sysmonPresent
+        running: root.sysmonDemand > 0
         stdout: SplitParser {
             onRead: data => {
                 var s = String(data || "").trim();

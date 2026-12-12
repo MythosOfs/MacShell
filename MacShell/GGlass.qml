@@ -17,13 +17,12 @@ Item {
     readonly property real lightVeil: gx ? gx.lightVeil * gx.intensity : 0
     readonly property real tint: gx ? Math.min(1, gx.tint + gx.contrastBoost) : 0
 
-    // position inside the popover layer: Qt maps the whole ancestor transform in one call instead of summing
-    // every x/y by hand; the light reads keep the binding live when the pane re-lays out.
+    // position inside the popover layer, in the frame's own UNSCALED coordinates: srcOffset is consumed there, so
+    // summing the raw ancestor x/y is correct. mapToItem would fold ancestor scale (barPopupScale / uiS) in.
     function framePos() {
-        var dep = 0, it = gg;
-        while (it && it !== gx.frame) { dep += it.x + it.y; it = it.parent; }
-        if (dep < 0) return Qt.point(0, 0);
-        return gg.mapToItem(gx.frame, 0, 0);
+        var px = 0, py = 0, it = gg;
+        while (it && it !== gx.frame) { px += it.x; py += it.y; it = it.parent; }
+        return Qt.point(px, py);
     }
     readonly property point fp: framePos()
 

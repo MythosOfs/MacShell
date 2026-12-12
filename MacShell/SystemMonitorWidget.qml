@@ -80,6 +80,20 @@ Item {
     readonly property int tempVal: stats ? stats.sysmonTemp : _tempVal
     readonly property string netSpeed: stats ? stats.sysmonNet : _netSpeed
 
+    // Register this widget with the shared reader only while it is visible and not occluded, so the one
+    // sysmon process still pauses in the background exactly like the old per-widget gate.
+    readonly property bool readerOn: visible && !occluded
+    property bool _demandRegistered: false
+    function _syncReaderDemand() {
+        if (!stats) return;
+        if (readerOn && !_demandRegistered) { stats.sysmonDemand++; _demandRegistered = true; }
+        else if (!readerOn && _demandRegistered) { stats.sysmonDemand--; _demandRegistered = false; }
+    }
+    onReaderOnChanged: _syncReaderDemand()
+    onStatsChanged: _syncReaderDemand()
+    Component.onCompleted: _syncReaderDemand()
+    Component.onDestruction: if (_demandRegistered && stats) stats.sysmonDemand--;
+
     readonly property string readerScript: decodeURIComponent(Qt.resolvedUrl("sysmon_reader.py").toString().replace(/^file:\/\//, ""))
 
     Process {
@@ -169,8 +183,10 @@ Item {
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     // the glass only ever shows the widget-sized crop around the panel, so decoding the whole
-                    // wallpaper at screen resolution wastes VRAM/RAM: decode at twice the backdrop width instead.
-                    sourceSize.width: Math.max(1, Math.round(Math.min(w.screenW, backdrop.width * 2)))
+                    // wallpaper at screen resolution wastes VRAM/RAM: decode into a box of twice the backdrop (both
+                    // dimensions cap tall/portrait wallpapers; Qt fits inside the box keeping the aspect).
+                    sourceSize: Qt.size(Math.max(1, Math.round(Math.min(w.screenW, backdrop.width * 2))),
+                                        Math.max(1, Math.round(Math.min(w.screenH, backdrop.height * 2))))
                     smooth: true
                     onStatusChanged: if (status === Image.Ready) gl.triggerUpdate()
                 }

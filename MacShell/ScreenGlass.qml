@@ -52,7 +52,7 @@ Item {
     Component.onCompleted: { syncPos(); refreshGlass(); }
     Connections {
         target: sg.Window.window
-        function onAfterAnimating() { sg.syncPos(); }
+        function onAfterAnimating() { sg.syncPos(); sg.refreshGlass(); }
     }
 
     Timer {
@@ -64,7 +64,7 @@ Item {
     }
     // The dialog follows the focused monitor (the owner binds `screen` to it): the new screen needs its own picture, and until
     // that is in, the window hides again, or the capture would show the dialog itself instead of what is behind it.
-    onScreenChanged: { waitT.triggeredOnce = false; waitT.restart(); }
+    onScreenChanged: { waitT.triggeredOnce = false; waitT.restart(); refreshGlass(); }
 
     // ── backdrop: the screen picture + the owner's scrim, in screen coordinates (never drawn: a ShaderEffectSource ignores
     // its source's own opacity, the same idiom the menu bar's backdrop uses) ──
@@ -101,7 +101,7 @@ Item {
     onBackdropChanged: refreshGlass()
     Connections {
         target: cap
-        function onHasContentChanged() { if (cap.hasContent === true) sg.refreshGlass(); }
+        function onHasContentChanged() { sg.refreshGlass(); }
     }
     ShaderEffectSource {
         id: shotSrc

@@ -831,8 +831,10 @@ Window {
                         y: sgl.m - 1 - prefsGlassGeo.y
                         width: prefsGlassGeo.mw; height: prefsGlassGeo.mh
                         source: root.fileUrl(root.wallpaperFor(prefsGlassGeo.mon))
-                        // the sidebar only samples the left strip: decode at twice the backdrop width, not the whole monitor
-                        sourceSize.width: Math.max(1, Math.round(Math.min(prefsGlassGeo.mw, wp.width * 2)))
+                        // the sidebar only samples the left strip: decode into a box of twice the backdrop (both
+                        // dimensions cap tall/portrait wallpapers), not the whole monitor
+                        sourceSize: Qt.size(Math.max(1, Math.round(Math.min(prefsGlassGeo.mw, wp.width * 2))),
+                                            Math.max(1, Math.round(Math.min(prefsGlassGeo.mh, wp.height * 2))))
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true; smooth: true
                     }
