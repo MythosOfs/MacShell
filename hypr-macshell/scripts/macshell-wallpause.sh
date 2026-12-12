@@ -1,7 +1,7 @@
 #!/bin/sh
 # Pause / resume the animated wallpaper on one monitor (or all) through mpv's IPC socket.
 #   macshell-wallpause.sh <output|all> <pause|resume>
-run="${XDG_RUNTIME_DIR:-/tmp}"; v=$([ "$2" = pause ] && echo true || echo false)
+run="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}"; v=$([ "$2" = pause ] && echo true || echo false)
 for s in "$run"/macshell-mpv-*.sock; do
     [ -S "$s" ] || continue
     case "$1" in all) ;; *) [ "$s" = "$run/macshell-mpv-$1.sock" ] || continue ;; esac

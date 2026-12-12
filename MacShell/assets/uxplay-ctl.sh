@@ -9,7 +9,8 @@
 # start idempotent and stop never hit an unrelated process that reused the pid. Start and stop serialise on a lock.
 set -u
 
-dir="${XDG_RUNTIME_DIR:-/tmp/macshell-$(id -u)}/macshell-uxplay"
+run="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}"
+dir="$run/macshell-uxplay"
 pidf="$dir/uxplay.pid"
 log="$dir/uxplay.log"
 
@@ -78,6 +79,7 @@ case $cmd in
     start | restart | stop) ;;
     *) echo "usage: $0 status | start [NAME] | restart [NAME] | stop" >&2; exit 2 ;;
 esac
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then mkdir -p "$run" && chmod 700 "$run" || exit 1; fi
 mkdir -p -m 700 "$dir" || exit 1
 exec 9>"$dir/lock"
 flock -w 10 9 || { echo "busy" >&2; status; exit 1; }

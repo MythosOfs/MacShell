@@ -101,7 +101,12 @@ start_video() {
     # one supervised mpvpaper per monitor, each with an IPC socket: MacShell pauses a monitor's video while windows
     # cover it (or the screen is locked) and resumes it when the desktop shows again — no decoding nobody can see
     outs=$(hyprctl -j monitors 2>/dev/null | jq -r '.[].name' 2>/dev/null); [ -n "$outs" ] || outs=ALL
-    run="${XDG_RUNTIME_DIR:-/tmp}"
+    if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
+        run="$XDG_RUNTIME_DIR"
+    else
+        run="${XDG_STATE_HOME:-$HOME/.local/state}/macshell"
+        mkdir -p "$run" && chmod 700 "$run" || return 1
+    fi
     setsid sh -c '
         echo $$ > "$5"
         src="$1"; play="$2"; state="$3"; opts="$4"; run="$6"; shift 6

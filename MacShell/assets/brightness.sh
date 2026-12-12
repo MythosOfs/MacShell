@@ -6,7 +6,8 @@
 # monitors) it falls back to ddcutil (DDC/CI, VCP feature 0x10) and sets every display ddcutil can see.
 # ddcutil needs the i2c-dev kernel module and access to /dev/i2c-* (user in the "i2c" group, or a udev rule).
 
-cache="${XDG_RUNTIME_DIR:-/tmp}/macshell-ddc-displays"
+run="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}"
+cache="$run/macshell-ddc-displays"
 
 bl_line() { command -v brightnessctl >/dev/null 2>&1 && brightnessctl -m -c backlight 2>/dev/null | head -n1; }
 has_bl() { [ -n "$(bl_line)" ]; }
@@ -15,7 +16,10 @@ has_ddc() { command -v ddcutil >/dev/null 2>&1; }
 ddc_displays() {
     if [ -s "$cache" ]; then cat "$cache"; return; fi
     d=$(ddcutil detect --brief 2>/dev/null | sed -n 's/^Display \([0-9][0-9]*\).*/\1/p')
-    [ -n "$d" ] && printf '%s\n' "$d" | tee "$cache"
+    if [ -n "$d" ]; then
+        if [ -z "${XDG_RUNTIME_DIR:-}" ]; then mkdir -p "$run" && chmod 700 "$run"; fi
+        printf '%s\n' "$d" | tee "$cache"
+    fi
 }
 
 case "$1" in

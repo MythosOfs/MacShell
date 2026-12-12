@@ -69,9 +69,74 @@ class GamingScriptTest(unittest.TestCase):
 
 
 class NoTmpFallbackTest(unittest.TestCase):
+    """Shipped files must never fall back to world-writable /tmp when XDG_RUNTIME_DIR is unset.
+
+    Previously scoped to only 2 scripts (macshell-greeter, macshell-gaming.sh), which let shell-ai.py (fixed in
+    Item 416) and 6 other shipped files re-introduce predictable /tmp fallbacks.
+    """
+
+    SHIPPED_DIRS = ("MacShell", "MacLock", "MacGreeter", "MacInstaller", "hypr-macshell", "contrib")
+    SKIP_SUFFIXES = (".png", ".jpg", ".otf", ".ttf", ".qsb", ".svg", ".md", ".json", ".conf", ".css")
+    PATTERNS = (
+        ("shell XDG_RUNTIME_DIR:-/tmp fallback", r"XDG_RUNTIME_DIR:-[\"']?/tmp\b"),
+        ("QML/JS XDG_RUNTIME_DIR || /tmp fallback", r'XDG_RUNTIME_DIR"\)\s*\|\|\s*["\']/tmp\b'),
+        ("Python XDG_RUNTIME_DIR or /tmp fallback", r'XDG_RUNTIME_DIR["\']\)\s*or\s*f?["\']/tmp\b'),
+    )
+
     def test_no_tmp_default(self):
-        for script in (GREETER, GAMING):
-            self.assertNotIn(":-/tmp", script.read_text(), script.name)
+        import re
+
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "--", *self.SHIPPED_DIRS],
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
+        ).stdout.decode("utf-8").split("\0")
+
+        offenders = []
+        for rel in listed:
+            if not rel or rel.endswith(self.SKIP_SUFFIXES) or "/test/" in rel:
+                continue
+            path = ROOT / rel
+            if not path.is_file() or path.is_symlink():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            for lineno, line in enumerate(text.splitlines(), 1):
+                for label, pat in self.PATTERNS:
+                    if re.search(pat, line):
+                        offenders.append(f"{rel}:{lineno} ({label}): {line.strip()}")
+
+        self.assertEqual(
+            offenders,
+            [],
+            "Predictable /tmp fallback when XDG_RUNTIME_DIR is unset; use a user-private 0700 dir such as "
+            '${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell} instead:\n'
+            + "\n".join(offenders),
+        )
+
+    def test_ctl_scripts_use_state_home_not_tmp_when_runtime_dir_unset(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_home = Path(td) / "state"
+            home = Path(td) / "home"
+            home.mkdir()
+            env = {
+                "PATH": os.environ["PATH"],
+                "HOME": str(home),
+                "XDG_STATE_HOME": str(state_home),
+            }
+            # Both ctl scripts create their private dir under $XDG_STATE_HOME/macshell when XDG_RUNTIME_DIR is unset.
+            for script, subdir in (
+                (ROOT / "MacShell" / "assets" / "uxplay-ctl.sh", "macshell-uxplay"),
+                (ROOT / "MacShell" / "assets" / "iphone-hid-ctl.sh", "macshell-iphone-hid"),
+            ):
+                r = subprocess.run(["bash", str(script), "stop"], env=env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(r.returncode, 0, f"{script.name} stop failed: {r.stderr}")
+                expected_dir = state_home / "macshell" / subdir
+                self.assertTrue(expected_dir.is_dir(), f"{script.name} did not create {expected_dir}")
+                self.assertEqual(oct(expected_dir.stat().st_mode & 0o777), "0o700", script.name)
 
 
 class StartGuardTest(unittest.TestCase):

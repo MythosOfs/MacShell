@@ -15,7 +15,8 @@
 # Same process model as uxplay-ctl.sh: own session (setsid), pid file + /proc check (no kill after pid reuse), flock.
 set -u
 
-dir="${XDG_RUNTIME_DIR:-/tmp/macshell-$(id -u)}/macshell-iphone-hid"
+run="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}"
+dir="$run/macshell-iphone-hid"
 pidf="$dir/bridge.pid"
 log="$dir/bridge.log"
 bridge="$(cd "$(dirname "$0")" && pwd)/mac-iphone-hid"
@@ -108,6 +109,7 @@ case $cmd in
     start | stop) ;;
     *) echo "usage: $0 status | start [NAME] | stop | capture | release | pair" >&2; exit 2 ;;
 esac
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then mkdir -p "$run" && chmod 700 "$run" || exit 1; fi
 mkdir -p -m 700 "$dir" || exit 1
 exec 9>"$dir/lock"
 flock -w 10 9 || { echo "busy" >&2; status; exit 1; }

@@ -13,7 +13,13 @@ cleanup() {
 if [ "$1" = --cleanup ]; then cleanup; exit 0; fi
 
 f="$1"; out="$2"; mic="$3"; sys="$4"
-pf="${XDG_RUNTIME_DIR:-/tmp}/macbar-recorder.pid"; log="${XDG_RUNTIME_DIR:-/tmp}/macbar-recorder.log"
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
+    run="$XDG_RUNTIME_DIR"
+else
+    run="${XDG_STATE_HOME:-$HOME/.local/state}/macshell"
+    mkdir -p "$run" && chmod 700 "$run" || exit 1
+fi
+pf="$run/macbar-recorder.pid"; log="$run/macbar-recorder.log"
 mkdir -p "$(dirname "$f")"
 # a recorder left behind by an earlier crash would record forever: finish it first
 if [ -f "$pf" ]; then op=$(cat "$pf" 2>/dev/null); if [ -n "$op" ] && [ "$(cat "/proc/$op/comm" 2>/dev/null)" = wf-recorder ]; then kill -INT "$op" 2>/dev/null; sleep 0.6; fi; fi
