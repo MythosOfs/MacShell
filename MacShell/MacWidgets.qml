@@ -419,7 +419,7 @@ Scope {
     // ───────────── persistence ─────────────
     function scheduleSave() { if (ready) saveTimer.restart(); }
     onTempUnitChanged: { scheduleSave(); refreshSoon(); }
-    onLocModeChanged: { scheduleSave(); refreshSoon(); }
+    onLocModeChanged: { if (locMode !== "city") wxHavePos = false; scheduleSave(); refreshSoon(); }
     onCityNameChanged: { scheduleSave(); refreshSoon(); }
     onWidgetScaleChanged: { scheduleSave(); if (ready) rescaleTimer.restart(); }
     onWidgetDimChanged: scheduleSave()
@@ -628,6 +628,7 @@ Scope {
     property string wxError: ""
     property real wxLat: 0
     property real wxLon: 0
+    property bool wxHavePos: false
     property string wxPlace: ""
     property var wxHourly: []
     property var wxDaily: []
@@ -674,6 +675,8 @@ Scope {
         if (!ready || !wxNeeded) return;
         if (locProc.running || geoProc.running || wxProc.running) return;
         if (locMode === "city" && cityName.trim() !== "") { geoProc.running = true; }
+        // a known position (from this run or the cache) fetches the forecast straight away instead of another IP lookup
+        else if (wxHavePos) { wxProc.running = true; }
         else { locProc.running = true; }
     }
     function refreshSoon() { if (ready) refreshDebounce.restart(); }
@@ -700,7 +703,9 @@ Scope {
     // last good forecast, kept on disk so the widget shows it straight away after a restart (and while offline)
     function wxSaveCache() {
         wxCache.setText(JSON.stringify({ city: wxCity, temp: wxTemp, hi: wxHi, lo: wxLo, code: wxCode, day: wxDay,
-                                         unit: tempUnit, hourly: wxHourly, daily: wxDaily, at: Date.now() }));
+                                         unit: tempUnit, hourly: wxHourly, daily: wxDaily,
+                                         lat: wxLat, lon: wxLon, place: wxPlace, located: wxLocated, havePos: wxHavePos,
+                                         at: Date.now() }));
     }
     FileView {
         id: wxCache
@@ -712,6 +717,11 @@ Scope {
                 if (root.wxReady || o.unit !== root.tempUnit || !Array.isArray(o.hourly) || !Array.isArray(o.daily)) return;
                 root.wxCity = String(o.city); root.wxTemp = o.temp; root.wxHi = o.hi; root.wxLo = o.lo;
                 root.wxCode = o.code; root.wxDay = o.day === true; root.wxHourly = o.hourly; root.wxDaily = o.daily;
+                if (o.havePos === true && isFinite(o.lat) && isFinite(o.lon)) {
+                    root.wxLat = Number(o.lat); root.wxLon = Number(o.lon); root.wxHavePos = true;
+                    root.wxPlace = String(o.place || root.wxPlace);
+                    root.wxLocated = o.located !== false;
+                }
                 root.wxReady = true;
             } catch (err) { }
         }
@@ -731,6 +741,7 @@ Scope {
                     root.wxLat = Number(o.latitude); root.wxLon = Number(o.longitude);
                     root.wxPlace = o.city || o.region || o.country || "Current Location";
                     root.wxLocated = true;
+                    root.wxHavePos = true;
                     wxProc.running = true;
                 } catch (err) { root.wxFail("location lookup failed"); console.log("[macwidgets] location:", err, text.substring(0, 120)); }
             }
@@ -748,6 +759,7 @@ Scope {
                     root.wxLat = Number(r.latitude); root.wxLon = Number(r.longitude);
                     root.wxPlace = r.name;
                     root.wxLocated = false;
+                    root.wxHavePos = true;
                     wxProc.running = true;
                 } catch (err) { root.wxFail("city not found"); console.log("[macwidgets] geocoding:", err); }
             }
@@ -855,6 +867,7 @@ Scope {
         id: qsbProc
         command: ["sh", "-c",
             "mkdir -p \"$(dirname \"$2\")\"; "
+            + "if [ -f \"$2\" ] && [ ! \"$1\" -nt \"$2\" ]; then exit 0; fi; "     // only rebuild when the .qsb is missing or older than its .frag
             + "for q in qsb qsb6 qsb-qt6 /usr/lib/qt6/bin/qsb /usr/lib64/qt6/bin/qsb /usr/lib/qt/bin/qsb; do "
             + "  if command -v \"$q\" >/dev/null 2>&1; then \"$q\" --qt6 -o \"$2\" \"$1\" && exit 0; fi; "
             + "done; "

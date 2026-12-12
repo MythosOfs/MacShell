@@ -177,25 +177,26 @@ function splitNm(line) {
 }
 
 function parseWifiStatus(text) {
-    var lines = text.split("\n");
+    var lines = String(text || "").split("\n");
     var ethernet = false, ssid = "", strength = 0, ip = "";
     var type = "", firstWifi = false, seenWifi = false, networks = false;
-    for (var line of lines) {
+    for (var raw of lines) {
+        var line = raw.trim();                 // nmcli output can carry stray whitespace / CR
         if (line === "NETWORKS") networks = true;
         else if (networks && line.indexOf("*:") === 0) {
             var fields = splitNm(line);
             ssid = fields[1];
             strength = parseInt(fields[2]) || 0;
             break;
-        } else if (line.indexOf("GENERAL.TYPE:") === 0) {
+        } else if (line.startsWith("GENERAL.TYPE:")) {
             type = line.slice(13);
             firstWifi = type === "wifi" && !seenWifi;
             if (firstWifi) seenWifi = true;
-        } else if (type === "ethernet" && line === "GENERAL.STATE:100 (connected)") ethernet = true;
-        else if (firstWifi && line.indexOf("IP4.ADDRESS[1]:") === 0) ip = line.slice(15).split("/")[0];
+        } else if (type === "ethernet" && line.startsWith("GENERAL.STATE:100")) ethernet = true;
+        else if (firstWifi && line.startsWith("IP4.ADDRESS[1]:")) ip = line.slice(15).split("/")[0];
     }
     return {
-        wifiOn: lines[0] === "enabled",
+        wifiOn: String(lines[0] || "").trim() === "enabled",
         ethernetUp: ethernet,
         wifiSsid: ssid,
         wifiSignal: strength,

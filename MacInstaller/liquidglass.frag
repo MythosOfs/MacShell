@@ -97,6 +97,23 @@ float ign(vec2 p)
 
 vec4 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
 {
+    vec2  baseG = pItem + disp;
+    vec2  baseR = pItem + disp * (1.0 + disperse);
+    vec2  baseB = pItem + disp * (1.0 - disperse);
+    // no refraction or no dispersion: all three channels sample the same spot, so one fetch per tap gives the same pixels as three
+    bool  mono = (disp == vec2(0.0)) || (abs(disperse) < 1e-4);
+    float lod0 = clamp(log2(max(max(rad, 0.5) * 1.5 * GAP_K, 1.0)) + 0.35, 0.0, 6.0);
+    if (rad <= 0.01) {                                     // no blur: one fetch (per channel) instead of the 24-tap disk
+        vec3 c;
+        if (mono) {
+            c = backdropLod(baseG, lod0).rgb;
+        } else {
+            c.r = backdropLod(baseR, lod0).r;
+            c.g = backdropLod(baseG, lod0).g;
+            c.b = backdropLod(baseB, lod0).b;
+        }
+        return vec4(c, backdropLod(pItem, lod0).a);
+    }
     float R   = max(rad, 0.5) * 1.5;                       // Gaussian reaches further than a flat disk
     float gap = R * GAP_K;                                 // spacing between neighbouring taps, px
     float lod = clamp(log2(max(gap, 1.0)) + 0.35, 0.0, 6.0);
@@ -105,11 +122,6 @@ vec4 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
     float sr  = sin(rot);
     mat2  rotR = mat2(cr, sr, -sr, cr) * R;
     vec3  acc = vec3(0.0);
-    vec2  baseG = pItem + disp;
-    vec2  baseR = pItem + disp * (1.0 + disperse);
-    vec2  baseB = pItem + disp * (1.0 - disperse);
-    // no refraction or no dispersion: all three channels sample the same spot, so one fetch per tap gives the same pixels as three
-    bool  mono = (disp == vec2(0.0)) || (abs(disperse) < 1e-4);
     for (int i = 0; i < TAPS; ++i) {
         vec3 tap = TAP_LUT[i];
         vec2 o   = rotR * tap.xy;
@@ -158,8 +170,11 @@ void main()
     }
 
     // ── soft drop shadow (only visible outside the glass) ──
-    float sds    = roundBox(q - vec2(0.0, 3.0), hs, r);
-    float shadow = 0.30 * shadowAmt * (1.0 - smoothstep(-2.0, 9.0, sds));
+    float shadow = 0.0;
+    if (shadowAmt > 0.001) {
+        float sds = roundBox(q - vec2(0.0, 3.0), hs, r);
+        shadow = 0.30 * shadowAmt * (1.0 - smoothstep(-2.0, 9.0, sds));
+    }
     if (sd > 1.0) {
         fragColor = vec4(0.0, 0.0, 0.0, shadow) * qt_Opacity;
         return;
@@ -241,9 +256,11 @@ void main()
         float rw   = -ringW;
         float ring = 1.0 - smoothstep(rw * 0.5, rw * 0.5 + 1.0, t);
         float glow = exp(-t / (rw * 2.2)) * 0.30;
-        float fall = max(r * 3.0, 26.0);
-        float wTR  = pow(clamp(1.0 - length(q - vec2( hs.x, -hs.y)) / fall, 0.0, 1.0), 1.2);
-        float wBL  = pow(clamp(1.0 - length(q - vec2(-hs.x,  hs.y)) / fall, 0.0, 1.0), 1.2);
+        float fall = max(r * 3.0, 26.0), fsq = fall * fall;
+        vec2  dTR = q - vec2( hs.x, -hs.y), dBL = q - vec2(-hs.x, hs.y);
+        float nTR = dot(dTR, dTR), nBL = dot(dBL, dBL);
+        float wTR = nTR >= fsq ? 0.0 : pow(clamp(1.0 - sqrt(nTR) / fall, 0.0, 1.0), 1.2);
+        float wBL = nBL >= fsq ? 0.0 : pow(clamp(1.0 - sqrt(nBL) / fall, 0.0, 1.0), 1.2);
         float cw   = 1.0 - max(wTR, wBL);
         vec3  ringCol = clamp(col * 2.0 + 0.18, 0.0, 1.0);
         col = mix(col, ringCol, clamp((ring + glow) * cw, 0.0, 1.0) * 0.95);
