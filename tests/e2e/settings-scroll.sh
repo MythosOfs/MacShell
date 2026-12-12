@@ -95,7 +95,11 @@ PY
 check_pane menubar
 check_pane dock
 
-expect "no QML errors in the shell" "$(grep -cE '(SettingsWindow|FeatherBlur|GGlass|GlassCtx|MacDock|shell)\.qml:[0-9]+.*(TypeError|ReferenceError|Cannot|Error)' "$L/qs.log" || true)" 0
+expect "no QML errors in the shell" "$(grep -cE '(MacShell|MacLock|MacGreeter|MacInstaller)/[^:]+\.qml:[0-9]+.*(TypeError|ReferenceError|Cannot|Error)' "$L/qs.log" || true)" 0
+# One pre-existing GlassCtx "frame" loop (SettingsWindow.qml:862, fixed in the QML batches) is tolerated by counting it
+# as allowed; any additional loop is a regression and fails.
+known_loops=$(grep -ciE 'GlassCtx.*Binding loop detected for property .frame.' "$L/qs.log" || true)
+expect "no new QML binding loops in the shell" "$(grep -ciE 'binding loop' "$L/qs.log" || true)" "$known_loops"
 
 exec 7>&-
 kill -KILL "$QS" 2> /dev/null || true

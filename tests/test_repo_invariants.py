@@ -2518,6 +2518,8 @@ def check_qmldir_file(qmldir_path: Path, cfg_resolved: Path) -> list[str]:
 class RepoInvariantsTest(unittest.TestCase):
     def test_qml_sinks_inventory_up_to_date(self):
         """Machine-derived URL/nested/component sink inventory from /usr/lib/qt6/qml/**/*.qmltypes must match checked-in file."""
+        if not QMLTYPES_ROOT.is_dir():
+            self.skipTest(f"Qt6 QML types tree not installed at {QMLTYPES_ROOT}; cannot derive sink inventory")
         self.assertTrue(SINKS_INVENTORY_PATH.is_file(), f"missing {SINKS_INVENTORY_PATH}")
         checked_in = json.loads(SINKS_INVENTORY_PATH.read_text(encoding="utf-8"))
         live = derive_qml_sinks_inventory()
@@ -3030,7 +3032,7 @@ class RepoInvariantsTest(unittest.TestCase):
         """
         stale = re.compile(r"(?:qs\s+-c\s+mac(?:bar|dock)\b)|(?:quickshell/mac(?:bar|dock)/)")
         offenders: list[str] = []
-        for rel in git_paths("ls-files", "-z", "--", "MacShell", "MacLock", "MacGreeter", "MacInstaller", "compat"):
+        for rel in git_paths("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "MacShell", "MacLock", "MacGreeter", "MacInstaller", "compat"):
             if not rel.endswith(".qml"):
                 continue
             path = ROOT / rel
@@ -3100,7 +3102,7 @@ class RepoInvariantsTest(unittest.TestCase):
         """
         offenders: list[str] = []
         pattern = re.compile(r"read\s+(?:-[A-Za-z]+\s+)*-p\b")
-        for rel in git_paths("ls-files", "-z", "--", "*.qml"):
+        for rel in git_paths("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.qml"):
             path = ROOT / rel
             if path.is_symlink():
                 continue
@@ -3120,7 +3122,7 @@ class RepoInvariantsTest(unittest.TestCase):
             r"fullscreen[\"'][^\n]*\)\s*[!=]=\s*[12]\b)"
         )
         offenders: list[str] = []
-        for rel in git_paths("ls-files", "-z", "--", "MacShell", "MacLock", "MacGreeter", "MacInstaller", "contrib"):
+        for rel in git_paths("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "MacShell", "MacLock", "MacGreeter", "MacInstaller", "contrib"):
             if not rel.endswith((".qml", ".js", ".py")):
                 continue
             path = ROOT / rel

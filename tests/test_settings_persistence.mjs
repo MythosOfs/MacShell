@@ -10,9 +10,27 @@ import vm from "node:vm";
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 
 function extractSettingKeys(src, file) {
-    const m = src.match(/readonly property var settingKeys:\s*(\[[\s\S]*?\])\n/);
-    assert.ok(m, `${file}: must define single-source-of-truth 'readonly property var settingKeys: [...]'`);
-    const keys = new Function(`return ${m[1]};`)();
+    const marker = "readonly property var settingKeys:";
+    const at = src.indexOf(marker);
+    assert.notEqual(at, -1, `${file}: must define single-source-of-truth 'readonly property var settingKeys: [...]'`);
+    const start = src.indexOf("[", at);
+    assert.notEqual(start, -1, `${file}: settingKeys must be an array literal`);
+    // Bracket-balanced scan (string-aware) instead of a lazy regex that stops at the first `]\n`.
+    let depth = 0, quote = null, esc = false, end = -1;
+    for (let i = start; i < src.length; i++) {
+        const c = src[i];
+        if (quote) {
+            if (esc) esc = false;
+            else if (c === "\\") esc = true;
+            else if (c === quote) quote = null;
+            continue;
+        }
+        if (c === '"' || c === "'" || c === "`") { quote = c; continue; }
+        if (c === "[") depth++;
+        else if (c === "]" && --depth === 0) { end = i; break; }
+    }
+    assert.ok(end > start, `${file}: unbalanced settingKeys array literal`);
+    const keys = new Function(`return ${src.slice(start, end + 1)};`)();
     assert.ok(Array.isArray(keys) && keys.length > 0, `${file}: settingKeys must be a non-empty array`);
     return keys;
 }
