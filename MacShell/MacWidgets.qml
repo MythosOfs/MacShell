@@ -434,6 +434,7 @@ Scope {
         }
         store.setText(JSON.stringify({ tempUnit: tempUnit, locMode: locMode, cityName: cityName, widgetScale: widgetScale, widgetDim: widgetDim, widgets: list }, null, 2));
     }
+    property bool legacyScreenMigrated: false
     function applySettings(o) {
         if (!o || typeof o !== "object") return;
         if (o.tempUnit === "C" || o.tempUnit === "F") tempUnit = o.tempUnit;
@@ -447,12 +448,16 @@ Scope {
                 var w = o.widgets[i];
                 var t = w ? (w.type || w.wtype) : "";
                 if (!t || !Object.prototype.hasOwnProperty.call(root.typeNames, t)) continue;
+                // a legacy empty screen follows whatever Quickshell.screens[0] is at runtime; pin it to the concrete
+                // monitor once so removing the primary does not silently migrate the widget with stale coordinates (#26)
+                var scr = typeof w.screen === "string" ? w.screen : "";
+                if (scr === "" && primaryScreenName !== "") { scr = primaryScreenName; legacyScreenMigrated = true; }
                 wmodel.append({ wid: String(w.id || ("w" + i)), wtype: t,
                                 wstyle: root.loadStyle(t, w.style),
                                 wsize: (w.size === "medium" || w.size === "large") ? w.size : "small",
                                 wmode: (w.mode === "light" || w.mode === "dark") ? w.mode : "auto",
                                 wsrc: typeof w.src === "string" ? w.src : "",
-                                wscreen: typeof w.screen === "string" ? w.screen : "",
+                                wscreen: scr,
                                 wx: Number(w.x) || 0, wy: Number(w.y) || 0 });
             }
         }
@@ -471,6 +476,7 @@ Scope {
                 Quickshell.execDetached(["cp", "-f", "--", store.path, store.path + ".bak"]);
             }
             root.ready = true;
+            if (root.legacyScreenMigrated) { root.legacyScreenMigrated = false; root.saveSettings(); }
             root.refresh();
         }
         onLoadFailed: { root.ready = true; root.refresh(); }

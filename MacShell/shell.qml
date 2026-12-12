@@ -647,8 +647,12 @@ ShellRoot {
                         var key = lines[i].substring(0, k).trim(), val = lines[i].substring(k + 1).trim();
                         if (val !== "" && m[key] === undefined) m[key] = val;
                     }
-                    if (Object.keys(m).length > 0) sharedHub.wpAttempts = 0;
-                    if (JSON.stringify(m) !== JSON.stringify(sharedHub.wallpaperMap)) sharedHub.wallpaperMap = m;
+                    // Only a real map change resets the retry budget: a steady non-empty map whose keys still leave
+                    // wallpaperPath empty must not keep the 15 s full probe alive forever (#47).
+                    if (JSON.stringify(m) !== JSON.stringify(sharedHub.wallpaperMap)) {
+                        sharedHub.wpAttempts = 0;
+                        sharedHub.wallpaperMap = m;
+                    }
                 }
             }
         }

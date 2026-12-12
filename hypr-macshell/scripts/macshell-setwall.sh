@@ -22,7 +22,10 @@ done
 MPV_OPTS="no-audio loop-file=inf profile=fast panscan=1.0 hwdec=vaapi${igpu:+ vaapi-device=$igpu} vd-lavc-threads=2 framedrop=vo"
 
 is_video() { case "$(printf %s "$1" | tr 'A-Z' 'a-z')" in *.mp4|*.webm|*.mkv|*.mov|*.m4v) return 0 ;; esac; return 1; }
-key_of() { printf '%s:%s' "$1" "$(stat -c %Y "$1" 2>/dev/null)" | md5sum | cut -c1-16; }
+# cache key: path + mtime + size + inode, so a replaced file with the same mtime is not served from the old cache
+key_of() { printf '%s:%s:%s:%s' "$1" "$(stat -c %Y "$1" 2>/dev/null)" "$(stat -c %s "$1" 2>/dev/null)" "$(stat -c %i "$1" 2>/dev/null)" | md5sum | cut -c1-16; }
+# absolute, canonical path: relative paths and a leading '-' must not reach ffmpeg as an option
+abs_path() { readlink -f -- "$1" 2>/dev/null || printf '%s' "$1"; }
 
 frame_for() {
     out="$cache/frames/$(key_of "$1").png"
@@ -44,30 +47,49 @@ preview_for() {
 # so 480 px at 15 fps is plenty, and an image needs no video player inside the shell
 glass_for() {
     k=$(key_of "$1"); g="$cache/anim/$k-glass.webp"
-    [ -s "$g" ] || nice -n 15 ionice -c3 ffmpeg -loglevel error -y -i "$1" -an -vf "fps=15,scale=480:-2:flags=bilinear" \
-        -c:v libwebp_anim -lossless 0 -q:v 45 -compression_level 3 -loop 0 "$g.part.webp" </dev/null && mv -f "$g.part.webp" "$g"
+    if [ ! -s "$g" ]; then
+        # only build (and replace) when it is missing: an existing valid WebP must never be clobbered by a stale .part
+        nice -n 15 ionice -c3 ffmpeg -loglevel error -y -i "$1" -an -vf "fps=15,scale=480:-2:flags=bilinear" \
+            -c:v libwebp_anim -lossless 0 -q:v 45 -compression_level 3 -loop 0 "$g.part.webp" </dev/null \
+            && mv -f "$g.part.webp" "$g" || rm -f "$g.part.webp"
+    fi
     printf '%s' "$g"
 }
 
-# width of the widest monitor (logical px), at least 1280
+# width of the widest monitor in physical pixels (#27: no /scale — a fractional scale must not shrink the copy),
+# accounting for a rotated output where the visible width is the mode height
 target_width() {
-    w=$(hyprctl -j monitors 2>/dev/null | jq '[.[] | (.width / .scale)] | max | floor' 2>/dev/null)
+    w=$(hyprctl -j monitors 2>/dev/null | jq '[.[] | (if (.transform % 2) == 1 then .height else .width end)] | max | floor' 2>/dev/null)
     case "$w" in ''|null|*[!0-9]*) w=1920 ;; esac
     [ "$w" -lt 1280 ] && w=1280
     printf '%s' "$w"
 }
 
-# optimized copy: largest-monitor width, 30 fps, H.264, keyframe every 2 s
+# optimized copy: largest-monitor width, 30 fps, H.264, keyframe every 2 s.
+# Concurrent callers (--prepare, the picker, the background build) serialize on a per-file flock and only publish a
+# copy that ffprobe confirms is complete, so a half-written .mp4 can never become the wallpaper.
 anim_for() {
     tw=$(target_width)
-    out="$cache/anim/$(key_of "$1")-$tw.mp4"
+    k=$(key_of "$1")
+    out="$cache/anim/$k-$tw.mp4"
     if [ ! -s "$out" ]; then
-        tmp="$out.part.mp4"
-        nice -n 15 ionice -c3 ffmpeg -loglevel error -y -i "$1" -an \
-            -vf "scale='min($tw,iw)':-2:flags=lanczos,fps=30" \
-            -c:v libx264 -preset faster -crf 21 -pix_fmt yuv420p -g 60 -movflags +faststart "$tmp" </dev/null \
-            && mv -f "$tmp" "$out" || { rm -f "$tmp"; printf '%s' "$1"; return; }
+        lock="$cache/anim/$k-$tw.lock"
+        (
+            flock 9
+            [ -s "$out" ] && exit 0
+            tmp="$out.part.$$.mp4"
+            if nice -n 15 ionice -c3 ffmpeg -loglevel error -y -i "$1" -an \
+                -vf "scale='min($tw,iw)':-2:flags=lanczos,fps=30" \
+                -c:v libx264 -preset faster -crf 21 -pix_fmt yuv420p -g 60 -movflags +faststart -f mp4 "$tmp" </dev/null \
+                && ffprobe -v error -select_streams v:0 -show_entries stream=codec_type -of csv=p=0 "$tmp" 2>/dev/null | grep -q video; then
+                mv -f "$tmp" "$out"
+            else
+                rm -f "$tmp"
+            fi
+        ) 9>"$lock"
+        rm -f "$lock"
     fi
+    [ -s "$out" ] || { printf '%s' "$1"; return; }
     printf '%s' "$out"
 }
 
@@ -80,10 +102,20 @@ awww_ready() {
 
 supfile="$cache/wallsup.pid"
 stop_video() {
-    # the supervisor runs in its own process group (setsid): stop the whole group, nothing else
+    # the supervisor runs in its own process group (setsid): stop the whole group, nothing else.
+    # The pidfile can be stale after a crash + PID reuse, so only kill it when it is a number and really our
+    # supervisor (comm "sh") or still owns an mpvpaper; otherwise leave the unrelated group alone.
     if [ -f "$supfile" ]; then
         g=$(cat "$supfile" 2>/dev/null)
-        [ -n "$g" ] && kill -TERM -- "-$g" 2>/dev/null
+        case "$g" in
+            ''|*[!0-9]*) : ;;
+            *)
+                if { cat "/proc/$g/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'macshell-wallsupervisor\.sh'; } \
+                    || pgrep -g "$g" -x mpvpaper >/dev/null 2>&1; then
+                    kill -TERM -- "-$g" 2>/dev/null
+                fi
+                ;;
+        esac
         rm -f "$supfile"
     fi
     # mpvpaper can ignore SIGTERM (and a Game Mode SIGSTOP blocks it): wake it, ask, then force it
@@ -93,7 +125,10 @@ stop_video() {
     pkill -KILL -x mpvpaper 2>/dev/null
 }
 
-# keeps mpvpaper running for as long as this video is the chosen wallpaper (restarts it if it crashes)
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+# keeps mpvpaper running for as long as this video is the chosen wallpaper (restarts it if it crashes) and follows
+# monitor hotplug, so a newly attached monitor gets its own player and a removed one leaves no corpse behind
 start_video() {
     src="$1"; play="$2"
     stop_video
@@ -107,33 +142,23 @@ start_video() {
         run="${XDG_STATE_HOME:-$HOME/.local/state}/macshell"
         mkdir -p "$run" && chmod 700 "$run" || return 1
     fi
-    setsid sh -c '
-        echo $$ > "$5"
-        src="$1"; play="$2"; state="$3"; opts="$4"; run="$6"; shift 6
-        for out in "$@"; do
-            (
-                fails=0
-                while [ "$(cat "$state" 2>/dev/null)" = "$src" ] && [ "$fails" -lt 5 ]; do
-                    t=$(date +%s)
-                    mpvpaper -o "$opts input-ipc-server=$run/macshell-mpv-$out.sock" "$out" "$play" >/dev/null 2>&1 </dev/null
-                    [ "$(cat "$state" 2>/dev/null)" = "$src" ] || exit 0
-                    [ $(( $(date +%s) - t )) -lt 10 ] && fails=$((fails + 1)) || fails=0
-                    sleep 1
-                done
-            ) &
-        done
-        wait
-    ' wallsup "$src" "$play" "$state" "$MPV_OPTS" "$supfile" "$run" $outs >/dev/null 2>&1 </dev/null &
+    log="$cache/wallsup.log"
+    # a new wallpaper starts unpaused and retries every monitor: clear crash-session state from the previous one
+    rm -f "$run"/macshell-mpv-*.paused "$run"/macshell-mpv-*.gaveup
+    # shellcheck disable=SC2086 # $outs is an intentional list of monitor names
+    setsid sh "$here/macshell-wallsupervisor.sh" "$src" "$play" "$state" "$MPV_OPTS" "$supfile" "$run" "$log" $outs \
+        >/dev/null 2>&1 </dev/null &
 }
 
 case "$1" in
-    --prepare) [ -f "$2" ] && is_video "$2" && { preview_for "$2"; frame_for "$2" >/dev/null; a=$(anim_for "$2"); glass_for "$a" >/dev/null; }; exit 0 ;;
+    --prepare) f="$2"; [ -f "$f" ] && is_video "$f" && { f=$(abs_path "$f"); preview_for "$f"; frame_for "$f" >/dev/null; a=$(anim_for "$f"); glass_for "$a" >/dev/null; }; exit 0 ;;
     --restore)
         [ -f "$state" ] || exit 0
         f=$(cat "$state")
         [ -f "$f" ] || { rm -f "$state"; exit 0; } ;;
     *) f="$1" ;;
 esac
+f=$(abs_path "$f")
 [ -f "$f" ] || { echo "no such file: $f" >&2; exit 1; }
 
 if is_video "$f"; then

@@ -6031,8 +6031,10 @@ Scope {
     readonly property string glassVideo: {
         if (!liveWallGlass || wallpaperVideo === "") return "";
         var p = glassProxy[wallpaperVideo];
-        if (p) return p;
-        return glassProxyFailed[wallpaperVideo] === true ? wallpaperVideo : "";
+        if (!p && glassProxyFailed[wallpaperVideo] === true) p = wallpaperVideo;
+        if (!p) return "";
+        // LiveWall builds `"file://" + video`, so encode the characters a raw path would otherwise break on (#, %, space, ?)
+        return String(p).replace(/%/g, "%25").replace(/ /g, "%20").replace(/#/g, "%23").replace(/\?/g, "%3F");
     }
     function glassProxyEnsure() {
         if (!liveWallGlass || wallpaperVideo === "" || glassProxy[wallpaperVideo] || glassProxyFailed[wallpaperVideo] === true) return;
@@ -6282,6 +6284,9 @@ Scope {
     }
     function resetSettings() {
         barEnabled = true;
+        // stop a running animated wallpaper before clearing its keys, so mpvpaper does not survive the reset
+        if (wallpaperVideo !== "")
+            Quickshell.execDetached(["sh", "-c", root.stopVideoScript]);
         darkMode = true; appearanceMode = "dark"; accent = "#0a84ff"; fontFamily = "Open Runde"; glassOpacity = 0.42; glassBlur = 5; barBgOpacity = 0.10; glassRealtime = false; liveWallGlass = false;
         barStyle = "liquid"; use24h = true; showDate = true; showSeconds = false; showBattery = true; showBatteryPercent = true;
         showTray = true; trayCollapse = false; showSearch = true; showAudioHub = true;
@@ -6294,6 +6299,27 @@ Scope {
         barItemModes = []; clockStyle = "digital"; clockFlashSep = false; clockAnnounce = "off"; trayBlocked = []; energyModeShow = "active";
         uiScaleAuto = true; uiScaleManual = 1.0;
         btAudioAutoSwitch = true;
+        // every remaining persisted key (item 24: reset must not leave old values behind)
+        barHeight = 28; barGlass = true; glassRim = 0.45; glassGrain = 0.015; glassLiquid = 1.0; glassDebug = false;
+        language = "auto";
+        showCpu = true; showRam = true; showGpu = true; showDisk = false; showTemp = false; showNet = false;
+        reduceMotion = false; reduceTransparency = false; showBorders = false; increaseContrast = false; weekStartsMonday = false;
+        terminal = "kitty"; launcher = ""; filesCmd = "xdg-open \"$HOME\"";
+        clipboardCmd = "cliphist list | (fuzzel --dmenu || wofi --dmenu || rofi -dmenu) | cliphist decode | wl-copy";
+        appUsage = ({}); clipHistory = true; clipAutoPaste = true; emojiRecent = [];
+        screenshotDir = ""; screenshotDesktop = true; screenshotSave = true; screenshotClipboard = true; screenshotNotify = true; screenshotSearchEnabled = false; screenshotAutoRename = true; screenshotRenameSince = 0;
+        nightTemp = 4000; ccUsage = ({});
+        wallpaperPath = ""; wallpaperDir = ""; wallpaperFavs = []; wallpaperCmd = ""; wallpaperVideo = ""; wpRestorePath = "";
+        wallpaperAppearance = "auto"; wpPairLight = ""; wpPairDark = ""; wallpaperAllSpaces = true; wallpaperSpaces = ({});
+        uiSounds = true; btAudioAutoSwitch = true;
+        iphoneMirroring = false; iphoneMirroringName = ""; iphoneControl = false;
+        gamingMode = false; gamingAuto = true; lockArtBackground = true;
+        lockClockStyle = "glass"; switcherStyle = "glass"; lockClockFont = "rounded"; lockClockWeight = 680;
+        lockClockMaterial = "glass"; lockClockIntensity = 0.6; lockClockTint = "#FFFFFF"; lockClockDate = "long"; lockClockScope = "both";
+        autoContrast = true; recordMicSource = ""; recordSystemAudio = false;
+        notifDnd = false; dnd = false; nightOn = false; keepAwake = false;
+        focusActiveId = ""; focusProfiles = FocusModes.defaultProfiles(); spotlightActions = [];
+        kbRepeatRate = 35; kbRepeatDelay = 250; mouseSens = 0; mouseNatural = false; tpNatural = true; tpTap = true; tpDwt = true; tpScroll = 0.7;
     }
 
     // inherit look from macdock first, then macbar's own file wins. Both files load in parallel; the merge waits for

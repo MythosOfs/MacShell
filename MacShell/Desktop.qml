@@ -591,7 +591,22 @@ Scope {
         var th = {}; for (var hk in trashHidden) th[hk] = true;
         for (var hi = 0; hi < paths.length; hi++) th[paths[hi]] = true;
         trashHidden = th; trashHiddenClear.restart();
-        Quickshell.execDetached(["sh", "-c", "for f in \"$@\"; do gio trash \"$f\" 2>/dev/null || { mkdir -p \"$HOME/.local/share/Trash/files\" && mv -- \"$f\" \"$HOME/.local/share/Trash/files/\"; }; done", "sh"].concat(paths));
+        // gio can "succeed" without moving anything (no gvfs); trust the source disappearing, and make the manual
+        // fallback collide-safe and visible to file managers by writing a matching .trashinfo (#175).
+        var script = [
+            'files="$HOME/.local/share/Trash/files"; info="$HOME/.local/share/Trash/info"',
+            'mkdir -p "$files" "$info"',
+            'for f in "$@"; do',
+            '  [ -e "$f" ] || continue',
+            '  if gio trash "$f" 2>/dev/null && [ ! -e "$f" ]; then continue; fi',
+            '  b=$(basename -- "$f"); stem="$b"; ext=""; case "$b" in *.*) stem="${b%.*}"; ext=".${b##*.}";; esac',
+            '  n="$b"; i=2; while [ -e "$files/$n" ] || [ -e "$info/$n.trashinfo" ]; do n="$stem $i$ext"; i=$((i+1)); done',
+            '  if mv -- "$f" "$files/$n" 2>/dev/null; then',
+            '    printf "[Trash Info]\\nPath=%s\\nDeletionDate=%s\\n" "$(printf %s "$f" | sed "s/ /%20/g")" "$(date +%Y-%m-%dT%H:%M:%S)" > "$info/$n.trashinfo"',
+            '  fi',
+            'done'
+        ].join("\n");
+        Quickshell.execDetached(["sh", "-c", script, "sh"].concat(paths));
         clearSelection();
         rescan.restart();
     }

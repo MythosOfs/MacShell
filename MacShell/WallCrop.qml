@@ -16,7 +16,7 @@ ShaderEffectSource {
     onWallChanged: track()
     Component.onCompleted: track()
     Component.onDestruction: { if (counted) counted.users--; }
-    sourceItem: wall
+    sourceItem: visible ? wall : null
     hideSource: wall !== null && !wall.keepVisible // hide standalone widget wall; keep shared backdrop walls visible
     visible: wall !== null && wall.active && wall.ownsDecoder && !wall.unloaded
     live: visible
