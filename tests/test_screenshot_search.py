@@ -614,5 +614,27 @@ class IndexGateDesktopTest(unittest.TestCase):
         self.assertIn(str(shot), self.signature())
 
 
+class PickWindowFullscreenBitmaskTest(unittest.TestCase):
+    def test_fullscreen_and_maximized_bitmask_3_beats_floating_window(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("screenshot_search", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        monitors = [{"name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0,
+                     "transform": 0, "activeWorkspace": {"id": 1}}]
+        clients = [
+            {"class": "floating-app", "title": "Float", "mapped": True, "hidden": False,
+             "workspace": {"id": 1}, "at": [0, 0], "size": [1920, 1080],
+             "pinned": False, "fullscreen": 0, "floating": True, "focusHistoryID": 0},
+            {"class": "fs-max-app", "title": "FullscreenAndMaximized", "mapped": True, "hidden": False,
+             "workspace": {"id": 1}, "at": [0, 0], "size": [1920, 1080],
+             "pinned": False, "fullscreen": 3, "floating": False, "focusHistoryID": 1},
+        ]
+        cls, title = mod.pick_window_at(500, 500, monitors, clients, monitor_name="DP-1")
+        self.assertEqual((cls, title), ("fs-max-app", "FullscreenAndMaximized"))
+
+
 if __name__ == "__main__":
     unittest.main()

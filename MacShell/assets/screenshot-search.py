@@ -716,7 +716,7 @@ def pick_window_at(cx, cy, monitors, clients, monitor_name="", active_ws_id=None
         return (
             0 if (special_ws and ws_id == special_ws) else 1,
             0 if client.get("pinned") else 1,
-            0 if int(client.get("fullscreen") or 0) == 2 else 1,
+            0 if (int(client.get("fullscreen") or 0) & 2) != 0 else 1,
             0 if client.get("floating") else 1,
             fh if isinstance(fh, int) and fh >= 0 else 10**9,
         )

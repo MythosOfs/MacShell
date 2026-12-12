@@ -3109,6 +3109,37 @@ class RepoInvariantsTest(unittest.TestCase):
                     offenders.append(f"{rel}:{no}: {line.strip()}")
         self.assertEqual(offenders, [], "`read -p` is Bash-only and fails under `sh` (dash):\n" + "\n".join(offenders))
 
+    def test_hyprland_fullscreen_uses_bitmask(self):
+        """Hyprland client `fullscreen` is a bitmask (1=maximized, 2=fullscreen, 3=both), never exact == 1 or == 2.
+
+        Item 418 fixed WindowDecor.qml and WindowMgmt.qml from `fullscreen === 2` to `(fullscreen & 2) !== 0`,
+        while MacBar.qml (`fsMode === 2` / `fsMode === 1`) and screenshot-search.py (`== 2`) kept exact checks.
+        """
+        pat = re.compile(
+            r"(?:(?:\.fullscreen|\bfsMode)\s*[!=]==?\s*[12]\b|"
+            r"fullscreen[\"'][^\n]*\)\s*[!=]=\s*[12]\b)"
+        )
+        offenders: list[str] = []
+        for rel in git_paths("ls-files", "-z", "--", "MacShell", "MacLock", "MacGreeter", "MacInstaller", "contrib"):
+            if not rel.endswith((".qml", ".js", ".py")):
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8")
+            if rel.endswith((".qml", ".js")):
+                text = strip_qml_comments(text)
+            for no, line in enumerate(text.splitlines(), 1):
+                if pat.search(line):
+                    offenders.append(f"{rel}:{no}: {line.strip()}")
+        self.assertEqual(
+            offenders,
+            [],
+            "Hyprland `fullscreen` is a bitmask (1=maximized, 2=fullscreen, 3=both); "
+            "use `(v & 2) !== 0` / `(v & 1) !== 0` (Python: `(v & 2) != 0`) instead of exact == 1 or == 2:\n"
+            + "\n".join(offenders),
+        )
+
     def test_no_bytecode_or_archives(self):
         tracked = git_paths("ls-files", "-z")
         untracked = git_paths("ls-files", "--others", "--exclude-standard", "-z")

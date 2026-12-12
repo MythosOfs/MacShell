@@ -5591,7 +5591,7 @@ Scope {
                 m.push(mi("Emoji & Symbols", "", function () { root.spotOpen("emoji"); }));
             } else if (name === "view") {
                 if (has) {
-                    m.push(mi(fsMode === 2 ? "Exit Full Screen" : "Enter Full Screen", "", disp('hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })')));
+                    m.push(mi((fsMode & 2) !== 0 ? "Exit Full Screen" : "Enter Full Screen", "", disp('hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })')));
                     m.push(msep());
                     m.push(mchk("Floating", "", floating, disp('hl.dsp.window.float({ action = "toggle" })')));
                     m.push(dis(mchk("Pin to All Workspaces", "", aw && aw.pinned === true, disp('hl.dsp.window.pin({ action = "toggle" })')), !floating));
@@ -5623,7 +5623,7 @@ Scope {
                         if (hub && hub.minimizeWindow) hub.minimizeWindow(aw ? aw.address : "");
                         else disp('hl.dsp.window.move({ workspace = "special:minimized", follow = false })')();
                     }));
-                    m.push(mchk("Zoom", "", fsMode === 1, disp('hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })')));
+                    m.push(mchk("Zoom", "", (fsMode & 1) !== 0, disp('hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })')));
                     m.push(mi(floating ? "Tile Window" : "Float Window", "", disp('hl.dsp.window.float({ action = "toggle" })')));
                     m.push(msep());
                     m.push(mi("Fill", "", tileAct("fill")));
