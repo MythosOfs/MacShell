@@ -28,6 +28,30 @@ Scope {
     property int selectedIdx: 0
     property int snapshotTick: 0               // forces refresh when windows move between spaces
 
+    // Arrow keys move spatially to the nearest card in that direction (macOS behaviour), not just in list order.
+    // dx/dy is the direction; cards carry their laid-out x/y/width/height.
+    function spatialNext(cards, cur, dx, dy) {
+        if (!cards || cards.length === 0) return 0;
+        cur = Math.max(0, Math.min(cur, cards.length - 1));
+        var c0 = cards[cur] || {};
+        var cx = Number(c0.x || 0) + Number(c0.width || 0) / 2;
+        var cy = Number(c0.y || 0) + Number(c0.height || 0) / 2;
+        var best = -1, bestScore = Infinity;
+        for (var i = 0; i < cards.length; i++) {
+            if (i === cur) continue;
+            var c = cards[i] || {};
+            var x = Number(c.x || 0) + Number(c.width || 0) / 2;
+            var y = Number(c.y || 0) + Number(c.height || 0) / 2;
+            var vx = x - cx, vy = y - cy;
+            var primary = dx ? vx * dx : vy * dy;
+            if (primary <= 1) continue;               // not in that direction
+            var cross = dx ? Math.abs(vy) : Math.abs(vx);
+            var score = primary + cross * 2;          // stay on the same row/column where possible
+            if (score < bestScore) { bestScore = score; best = i; }
+        }
+        return best < 0 ? cur : best;
+    }
+
     // Open/close morph: 0 = every snapshot sits on its real window, 1 = Mission Control layout. Driven by a spring (WM.springStep) so
     // SUPER+Up mid-way reverses from where it is. The overlay stays loaded while progress > 0, i.e. through the close animation.
     property real progress: 0
@@ -661,10 +685,22 @@ Scope {
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true; return; }
                         var count = mcWin.cards.length;
-                        if (event.key === Qt.Key_Right || event.key === Qt.Key_Tab || event.key === Qt.Key_Down) {
+                        if (event.key === Qt.Key_Right) {
+                            if (count > 0) root.selectedIdx = root.spatialNext(mcWin.cards, root.selectedIdx, 1, 0);
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Left) {
+                            if (count > 0) root.selectedIdx = root.spatialNext(mcWin.cards, root.selectedIdx, -1, 0);
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Down) {
+                            if (count > 0) root.selectedIdx = root.spatialNext(mcWin.cards, root.selectedIdx, 0, 1);
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Up) {
+                            if (count > 0) root.selectedIdx = root.spatialNext(mcWin.cards, root.selectedIdx, 0, -1);
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Tab) {
                             if (count > 0) root.selectedIdx = (root.selectedIdx + 1) % count;
                             event.accepted = true;
-                        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Backtab || event.key === Qt.Key_Up) {
+                        } else if (event.key === Qt.Key_Backtab) {
                             if (count > 0) root.selectedIdx = (root.selectedIdx - 1 + count) % count;
                             event.accepted = true;
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {

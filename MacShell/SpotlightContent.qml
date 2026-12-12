@@ -18,12 +18,13 @@ Scope {
     property string runFor: ""        // query of the running process
     property string resultsFor: ""    // query the hits belong to
     property var hits: []
+    property var rows: []             // hits formatted once when the result stream finishes, not per items() binding evaluation
 
     function request(q) {
         q = String(q || "").trim();
         if (q === query) return;
         query = q;
-        if (q.length < 2) { hits = []; resultsFor = q; debounce.stop(); return; }
+        if (q.length < 2) { hits = []; rows = []; resultsFor = q; debounce.stop(); return; }
         debounce.restart();
     }
     Timer {
@@ -38,6 +39,20 @@ Scope {
             var a = [];
             try { a = JSON.parse(text); } catch (e) { a = []; }
             sc.hits = Array.isArray(a) ? a : [];
+            var rows = [];
+            for (var i = 0; i < sc.hits.length; i++) {
+                var h = sc.hits[i];
+                if (!h || typeof h.title !== "string" || !sc.kindLabel[h.kind]) continue;
+                rows.push({
+                    title: h.title,
+                    sub: I18n.tr(sc.kindLabel[h.kind]) + (h.sub ? " · " + h.sub : ""),
+                    glyph: sc.kindGlyph[h.kind],
+                    filePath: h.kind === "content" && h.action ? String(h.action.path || "") : undefined,
+                    kind: h.kind,
+                    run: sc.actionRun(h.action)
+                });
+            }
+            sc.rows = rows;
             sc.resultsFor = sc.runFor;
         } }
         onExited: if (sc.query.length >= 2 && sc.runFor !== sc.query) debounce.restart()      // the user typed on: latest query wins
@@ -89,17 +104,10 @@ Scope {
         var seen = {};
         for (var i = 0; taken && i < taken.length; i++) seen[String(taken[i].title)] = true;
         var out = [];
-        for (var j = 0; j < hits.length; j++) {
-            var h = hits[j];
-            if (!h || typeof h.title !== "string" || !kindLabel[h.kind]) continue;
+        for (var j = 0; j < rows.length; j++) {
+            var h = rows[j];
             if (h.kind === "window" && seen[h.title]) continue;
-            out.push({
-                title: h.title,
-                sub: I18n.tr(kindLabel[h.kind]) + (h.sub ? " · " + h.sub : ""),
-                glyph: kindGlyph[h.kind],
-                filePath: h.kind === "content" && h.action ? String(h.action.path || "") : undefined,
-                run: actionRun(h.action)
-            });
+            out.push(h);
         }
         return out;
     }

@@ -41,6 +41,7 @@ Scope {
 
     function openToolbar() { toolbarOpen = true; }
     function closeToolbar() { toolbarOpen = false; optionsOpen = false; countdown = 0; delayTimer.stop(); }
+    function cancelCountdown() { countdown = 0; pendingMode = ""; delayTimer.stop(); }
     function toggleOptions() {
         optionsOpen = !optionsOpen;
         if (optionsOpen && !micProc.running) micProc.running = true;
@@ -172,12 +173,16 @@ Scope {
             color: "transparent"
             WlrLayershell.namespace: "maccapturebar"
             WlrLayershell.layer: WlrLayer.Overlay
-            WlrLayershell.keyboardFocus: root.toolbarOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+            WlrLayershell.keyboardFocus: (root.toolbarOpen || root.countdown > 0) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
             Item {
                 anchors.fill: parent
-                focus: root.toolbarOpen
-                Keys.onEscapePressed: { if (root.optionsOpen) root.optionsOpen = false; else root.closeToolbar(); }
+                focus: root.toolbarOpen || root.countdown > 0
+                Keys.onEscapePressed: {
+                    if (root.countdown > 0) root.cancelCountdown();
+                    else if (root.optionsOpen) root.optionsOpen = false;
+                    else root.closeToolbar();
+                }
                 // a click beside the menu closes it (macOS menus do the same)
                 MouseArea { anchors.fill: parent; enabled: root.optionsOpen; onClicked: root.optionsOpen = false }
 

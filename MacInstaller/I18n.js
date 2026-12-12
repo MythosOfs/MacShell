@@ -11,7 +11,9 @@
 var dicts = { ru: Ru.strings, es: Es.strings };
 
 function code() {
-    return Qt.uiLanguage !== "" ? Qt.uiLanguage : String(Qt.locale().name || "en").split("_")[0];
+    // Qt.uiLanguage can carry a region ("es_ES"); the dictionaries are keyed by language only.
+    var l = Qt.uiLanguage !== "" ? Qt.uiLanguage : String(Qt.locale().name || "en");
+    return String(l || "en").split(/[_-]/)[0];
 }
 
 function tr(text) {

@@ -6,6 +6,7 @@
 var dicts = {
     ru: {
         " more notification": " ещё уведомл.",
+        " more notifications": " ещё уведомл.",
         " · Paused": " · Пауза",
         "Enter Password": "Введите пароль",
         "Enter your password to unlock": "Введите пароль для разблокировки",
@@ -19,6 +20,7 @@ var dicts = {
     },
     es: {
         " more notification": " notificación más",
+        " more notifications": " notificaciones más",
         " · Paused": " · En pausa",
         "Enter Password": "Introduce la contraseña",
         "Enter your password to unlock": "Introduce tu contraseña para desbloquear",
@@ -33,7 +35,9 @@ var dicts = {
 };
 // the language chosen in System Settings (shell.qml sets Qt.uiLanguage), or the system locale
 function code() {
-    return Qt.uiLanguage !== "" ? Qt.uiLanguage : String(Qt.locale().name || "en").split("_")[0];
+    // Qt.uiLanguage can carry a region ("es_ES"); the dictionaries are keyed by language only.
+    var l = Qt.uiLanguage !== "" ? Qt.uiLanguage : String(Qt.locale().name || "en");
+    return String(l || "en").split(/[_-]/)[0];
 }
 
 function tr(text) {

@@ -62,6 +62,12 @@ Scope {
         loading = false;
         qlProc.running = false;
     }
+    // Return opens the file in its default app. Also wired to the preview TextArea, whose focus otherwise swallows the keys.
+    function activate() {
+        var p = filePath;
+        close();
+        if (p) Quickshell.execDetached(["xdg-open", p]);
+    }
 
     Process {
         id: qlProc
@@ -110,11 +116,8 @@ Scope {
                 opacity: qlGlass.ready ? 1 : 0
                 Keys.onEscapePressed: root.close()
                 Keys.onSpacePressed: root.close()
-                Keys.onReturnPressed: {
-                    var p = root.filePath;
-                    root.close();
-                    Quickshell.execDetached(["xdg-open", p]);
-                }
+                Keys.onReturnPressed: root.activate()
+                Keys.onEnterPressed: root.activate()
 
                 Rectangle {
                     anchors.fill: parent
@@ -198,6 +201,10 @@ Scope {
                                 font.family: root.fileKind === "text" ? "monospace" : root.fam
                                 font.pixelSize: 12
                                 background: Rectangle { color: "transparent" }
+                                Keys.onEscapePressed: root.close()
+                                Keys.onSpacePressed: root.close()
+                                Keys.onReturnPressed: root.activate()
+                                Keys.onEnterPressed: root.activate()
                             }
                         }
 

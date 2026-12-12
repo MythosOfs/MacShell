@@ -889,11 +889,14 @@ Scope {
     function screenHasFullscreen(screenName) {
         var mon = monitorFor(screenName);
         if (!mon || !mon.activeWorkspace) return false;
-        var wsId = mon.activeWorkspace.id;
+        // a fullscreen window can live on the special workspace above the active one (same rule as DockLogic)
+        var ids = [mon.activeWorkspace.id];
+        if (mon.specialWorkspace && mon.specialWorkspace.id !== undefined && mon.specialWorkspace.id !== 0)
+            ids.push(mon.specialWorkspace.id);
         var cs = liveClients();
         for (var i = 0; i < cs.length; i++) {
             var c = cs[i];
-            if (c.mapped && !c.hidden && c.monitor === mon.id && c.workspace && c.workspace.id === wsId && (c.fullscreen === true || (typeof c.fullscreen === "number" && (c.fullscreen & 2) !== 0)))
+            if (c.mapped && !c.hidden && c.monitor === mon.id && c.workspace && ids.indexOf(c.workspace.id) >= 0 && (c.fullscreen === true || (typeof c.fullscreen === "number" && (c.fullscreen & 2) !== 0)))
                 return true;
         }
         return false;
