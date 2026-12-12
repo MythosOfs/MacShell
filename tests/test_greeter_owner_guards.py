@@ -114,6 +114,16 @@ class SyncOwnerGuardTest(unittest.TestCase):
         data = json.loads(profile.read_text())
         self.assertEqual(data.get("name"), "fakeuser")
 
+    def test_sync_locks_down_user_dir(self) -> None:
+        # no other user may list or write inside someone's greeter folder; the greeter account only
+        # needs to traverse (0711) and read the individual 0644 files.
+        self.stub("id", 'echo fakeuser')
+        self.stub("stat", 'echo fakeuser')
+        r = subprocess.run(["sh", str(SYNC)], env=self.env(), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        mode = (self.groot / "users" / "fakeuser").stat().st_mode & 0o777
+        self.assertEqual(mode, 0o711, oct(mode))
+
 
 if __name__ == "__main__":
     unittest.main()

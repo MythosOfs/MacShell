@@ -26,7 +26,19 @@ ShellRoot {
     // Default launch keeps the original behavior and locks immediately. In daemon mode, wait for IPC.
     property bool lockRequested: !daemonMode
     function requestLock() {
-        if (!preview) lockRequested = true;
+        if (preview) return;
+        // Re-read the user's settings on every lock: in daemon mode this process can live for
+        // hours, so wallpaper/avatar/language/clock must not stay frozen at its start-up values.
+        lockState.refreshSettings();
+        lockRequested = true;
+    }
+    // A lost session lock (another locker took over, the compositor ended it, …) must not leave the
+    // session unlocked. Retire this single-use WlSessionLock object and have lock-via-ipc.sh start a
+    // fresh instance that requests the lock again.
+    function relock() {
+        if (preview || relockTimer.running) return;
+        lockRequested = false;
+        relockTimer.start();
     }
     IpcHandler {
         target: "lockscreen"
@@ -39,25 +51,35 @@ ShellRoot {
 
     // the monitor that was focused when the lock started gets the full layout
     property string primary: ""
+    // true while `primary` only came from the start-up timeout rather than the focused monitor, so a
+    // late-arriving focused monitor can still take it over instead of leaving the password on screen 0
+    property bool primaryFallback: false
     function hasScreen(name) {
         const s = Quickshell.screens;
         for (let i = 0; i < s.length; i++) if (s[i].name === name) return true;
         return false;
     }
     function pickPrimary() {
-        // the primary output went away (dock unplugged, output disabled): pick a new one, or no screen shows the login
-        if (primary !== "" && !hasScreen(primary)) {
-            const f = Hyprland.focusedMonitor;
-            primary = f && hasScreen(f.name) ? f.name : (Quickshell.screens.length > 0 ? Quickshell.screens[0].name : "");
+        const f = Hyprland.focusedMonitor;
+        // the fallback pick from the start-up timeout yields to the real focused monitor once it arrives
+        if (primaryFallback && f && hasScreen(f.name)) {
+            primary = f.name;
+            primaryFallback = false;
             return;
         }
-        if (primary === "" && Hyprland.focusedMonitor) primary = Hyprland.focusedMonitor.name;
+        // the primary output went away (dock unplugged, output disabled): pick a new one, or no screen shows the login
+        if (primary !== "" && !hasScreen(primary)) {
+            primary = f && hasScreen(f.name) ? f.name : (Quickshell.screens.length > 0 ? Quickshell.screens[0].name : "");
+            primaryFallback = false;
+            return;
+        }
+        if (primary === "" && f) { primary = f.name; primaryFallback = false; }
     }
     Component.onCompleted: { pickPrimary(); lockState.checkCaps(); }
     // Hyprland's state arrives a moment after startup; only fall back to the first screen if it never does
     Timer {
         interval: 400; running: true
-        onTriggered: if (root.primary === "" && Quickshell.screens.length > 0) root.primary = Quickshell.screens[0].name
+        onTriggered: if (root.primary === "" && Quickshell.screens.length > 0) { root.primary = Quickshell.screens[0].name; root.primaryFallback = true; }
     }
     Connections { target: Hyprland; function onFocusedMonitorChanged() { root.pickPrimary(); } }
     Connections { target: Quickshell; function onScreensChanged() { root.pickPrimary(); } }
@@ -83,6 +105,11 @@ ShellRoot {
         property bool capsLock: false
         property bool use24h: true          // MacShell → Menu Bar → "24-hour clock"
         property string canvasMode: "off"
+        // Authentication generation. Every attempt gets a sequence number; fail()/unlock() advance it
+        // so a late PAM callback from an aborted round can never resolve the next one.
+        property int authSeq: 0
+        property int activeSeq: 0
+        property bool responded: false      // the password for the current attempt was already sent
         // Settings → Lock Screen → Clock (MACLOCK_CLOCK='{"f":"serif",...}' overrides it, for previews)
         property var clockCfg: { try { return JSON.parse(Quickshell.env("MACLOCK_CLOCK") || "{}"); } catch (e) { return {}; } }
         property bool artBg: true           // blurred album art behind everything while the cover is enlarged (MacShell setting)
@@ -101,6 +128,10 @@ ShellRoot {
             lockSettings.setText(JSON.stringify(data, null, 2));
         }
         function checkCaps() { if (!capsProc.running) capsProc.running = true; }
+        function refreshSettings() {
+            if (!wallProbe.running) wallProbe.running = true;
+            if (!userProbe.running) userProbe.running = true;
+        }
 
         function poke() {
             if (!engaged) checkCaps();     // only on the edge: poke() also runs on every mouse move
@@ -110,6 +141,9 @@ ShellRoot {
         function submit() {
             if (busy || unlocking || pass.length === 0) return;
             if (pam.active) pam.abort();
+            authSeq++;
+            activeSeq = authSeq;
+            responded = false;
             busy = true;
             message = "";
             if (!pam.start()) {
@@ -121,12 +155,15 @@ ShellRoot {
             pamTimeout.restart();
         }
         function fail(msg) {
+            // invalidate any callback still in flight for the failed round
+            authSeq++;
             pass = "";
             message = msg;
             fails++;
             msgTimer.restart();
         }
         function unlock() {
+            authSeq++;
             unlocking = true;
             sound("unlock");
             unlockTimer.start();
@@ -153,12 +190,12 @@ ShellRoot {
         onLoaded: {
             var data = readSettings();
             lockState.mediaSlot = data.mediaSlot === "bottom" ? "bottom" : "top";
-            lockState.canvasMode = typeof data.canvasMode === "string" ? data.canvasMode : "both";
+            lockState.canvasMode = typeof data.canvasMode === "string" ? data.canvasMode : "off";
             lockState.aerialVideo = typeof data.aerialVideo === "string" ? data.aerialVideo.trim() : "";
             lockState.aerialRate = (typeof data.aerialRate === "number" && isFinite(data.aerialRate))
                 ? Math.max(0.25, Math.min(1.0, data.aerialRate)) : 0.75;
         }
-        onLoadFailed: lockState.canvasMode = "both"
+        onLoadFailed: lockState.canvasMode = "off"
     }
     // Caps Lock indicator
     Process {
@@ -199,7 +236,7 @@ ShellRoot {
         id: pamTimeout
         interval: 15000
         onTriggered: {
-            if (!lockState.busy) return;
+            if (!lockState.busy || lockState.activeSeq !== lockState.authSeq) return;
             lockState.busy = false;
             if (pam.active) pam.abort();
             lockState.fail("Authentication timed out");
@@ -211,12 +248,24 @@ ShellRoot {
         configDirectory: "/etc/pam.d"
         config: "hyprlock"
         onPamMessage: {
-            if (!lockState.busy) return;
-            if (this.responseRequired) this.respond(lockState.pass);
+            if (!lockState.busy || lockState.activeSeq !== lockState.authSeq) return;
+            if (!this.responseRequired) return;
+            // Answer each prompt at most once. A stack that asks again after we answered with the
+            // same password (typo, second factor) must fail the attempt instead of auto-retrying
+            // until PAM locks the account or leaking the password into a second factor.
+            if (lockState.responded) {
+                pamTimeout.stop();
+                lockState.busy = false;
+                if (pam.active) pam.abort();
+                lockState.fail("Incorrect password");
+                return;
+            }
+            lockState.responded = true;
+            this.respond(lockState.pass);
         }
         onCompleted: result => {
             pamTimeout.stop();
-            if (!lockState.busy) return;
+            if (!lockState.busy || lockState.activeSeq !== lockState.authSeq) return;
             lockState.busy = false;
             if (result === PamResult.Success) {
                 lockState.pass = "";
@@ -227,7 +276,7 @@ ShellRoot {
         }
         onError: err => {
             pamTimeout.stop();
-            if (!lockState.busy) return;
+            if (!lockState.busy || lockState.activeSeq !== lockState.authSeq) return;
             lockState.busy = false;
             lockState.fail("Authentication error");
         }
@@ -235,6 +284,7 @@ ShellRoot {
 
     // Resolve wallpaper paths independently of slower network/profile probes so the lock scene can decode them immediately.
     Process {
+        id: wallProbe
         running: true
         command: ["sh", "-c",
             "p=$(jq -r '.wallpaperPath // empty' \"$HOME/.config/macbar/settings.json\" 2>/dev/null); "
@@ -254,6 +304,7 @@ ShellRoot {
 
     // ── one-shot lookups: real name, avatar, wifi, and other settings
     Process {
+        id: userProbe
         running: true
         command: ["sh", "-c",
             "n=$(getent passwd \"$USER\" | cut -d: -f5 | cut -d, -f1); printf '%s\\n' \"${n:-$USER}\"; "
@@ -290,12 +341,12 @@ ShellRoot {
         id: sessionLock
         locked: root.lockRequested && !root.preview
         // If this instance ever stops holding the lock without unlocking itself (another locker took over, the
-        // compositor ended it, …), quit: a leftover instance keeps maclock.sh's one-locker guard and every later
-        // lock attempt would silently do nothing.
+        // compositor ended it, …), do not just vanish: start a fresh instance that re-locks (root.relock()),
+        // otherwise the session is left unlocked with no locker watching it.
         property bool wasSecure: false
         onSecureChanged: {
             if (secure) { wasSecure = true; return; }
-            if (wasSecure && !root.preview && root.lockRequested) { console.log("[maclock] lost the session lock: quitting"); quitTimer.start(); }
+            if (wasSecure && !root.preview && root.lockRequested) { console.log("[maclock] lost the session lock: re-locking"); root.relock(); }
         }
 
         WlSessionLockSurface {
@@ -305,8 +356,20 @@ ShellRoot {
             LockScreen {
                 anchors.fill: parent
                 st: lockState
-                isPrimary: root.primary === "" || surf.screen === null || surf.screen.name === root.primary
+                isPrimary: root.primary === "" || (surf.screen !== null && surf.screen.name === root.primary)
             }
+        }
+    }
+
+    // spawned after a lost lock: a new MacLock process (via lock-via-ipc.sh) requests the lock, then this
+    // single-use instance retires. Session lock objects cannot be re-armed in place.
+    Timer {
+        id: relockTimer
+        interval: 300
+        onTriggered: {
+            if (root.preview) return;
+            Quickshell.execDetached(["sh", Quickshell.shellDir + "/lock-via-ipc.sh"]);
+            quitTimer.start();
         }
     }
 

@@ -6,7 +6,9 @@ set -eu
 cfg_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 hypr_dir="$cfg_home/hypr"
 config="$hypr_dir/hypridle.conf"
-lock_cmd="sh $cfg_home/quickshell/MacLock/lock-via-ipc.sh"
+lock_script="$cfg_home/quickshell/MacLock/lock-via-ipc.sh"
+# Quote the path so a config/home directory with spaces still yields a valid shell command.
+lock_cmd="sh \"$lock_script\""
 mkdir -p "$hypr_dir"
 
 python3 - "$config" "$lock_cmd" <<'PY'
@@ -71,8 +73,9 @@ else:
         elif not m:
             lines[inh_idx] = "    inhibit_sleep = 3"
 
-    # before_sleep_cmd: add the lock command, or append it to the existing hook.
-    if lock_cmd in original:
+    # before_sleep_cmd: add the lock command, or append it to the existing hook. Match on the script
+    # name so a hook that already locks (quoted or not) is recognised and never duplicated.
+    if "lock-via-ipc.sh" in original:
         pass
     else:
         hook_idx = find_key("before_sleep_cmd")
@@ -104,8 +107,10 @@ if changed != original:
             os.unlink(tmp)
 PY
 
-# MacShell starts Hypridle itself; restart it so the newly written hook takes effect.
+# MacShell starts Hypridle itself. Start it if nothing is running; never kill a running instance
+# (that would drop the user's other idle listeners just to pick up our line).
 if command -v hypridle >/dev/null 2>&1; then
-    pkill -x hypridle 2>/dev/null || true
-    (hypridle >/dev/null 2>&1 &) 
+    if ! command -v pgrep >/dev/null 2>&1 || ! pgrep -x hypridle >/dev/null 2>&1; then
+        (hypridle >/dev/null 2>&1 &)
+    fi
 fi

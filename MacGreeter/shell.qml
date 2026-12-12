@@ -36,10 +36,11 @@ ShellRoot {
     readonly property string loginUser: cu ? cu.user : ""
 
     function selectUser(i) {
-        if (i === userIdx || gs.busy || gs.unlocking) return;
+        if (i === userIdx || i < 0 || i >= users.length || gs.busy || gs.unlocking) return;
         if (root.underGreetd && !root.preview) Greetd.cancelSession();
+        gs.authSeq++;               // invalidate any callback still in flight for the previous user
         userIdx = i;
-        gs.pass = ""; gs.message = ""; gs.engaged = false;
+        gs.pass = ""; gs.message = ""; gs.engaged = false; gs.responded = false;
         applyLanguage();
     }
     function applyLanguage() {
@@ -48,8 +49,7 @@ ShellRoot {
     }
     function cycleSession() {
         if (sessions.length > 1) sessionIdx = (sessionIdx + 1) % sessions.length;
-    }
-    function launchSession() {
+    }    function launchSession() {
         var s = sessions.length > 0 ? sessions[Math.min(sessionIdx, sessions.length - 1)] : { name: "Hyprland", exec: "Hyprland" };
         var cmd = String(s.exec).replace(/%[a-zA-Z%]/g, "").trim();
         // remember the choices for the next boot (detached: this process quits as the session starts)
@@ -102,6 +102,11 @@ ShellRoot {
         property bool artBg: false
         property bool sounds: false
         property string npMode: ""
+        // Authentication generation: a late greetd callback from a cancelled/previous round must not
+        // resolve (or kill) the current one.
+        property int authSeq: 0
+        property int activeSeq: 0
+        property bool responded: false
         function sound(name) { }
         function setMediaSlot(v) { }
         function checkCaps() { if (!capsProc.running) capsProc.running = true; }
@@ -112,12 +117,15 @@ ShellRoot {
             if (root.preview) { busy = true; previewTimer.start(); return; }
             if (!root.underGreetd) { fail("Not started by greetd"); return; }
             if (root.loginUser === "") { fail("No user to log in"); return; }
+            authSeq++;
+            activeSeq = authSeq;
+            responded = false;
             busy = true;
             authTimeout.restart();
             Greetd.createSession(root.loginUser);
         }
-        function fail(msg) { pass = ""; message = msg; fails++; msgTimer.restart(); }
-        function unlock() { unlocking = true; unlockTimer.start(); }
+        function fail(msg) { authSeq++; pass = ""; message = msg; fails++; msgTimer.restart(); }
+        function unlock() { authSeq++; unlocking = true; unlockTimer.start(); }
     }
     Timer { interval: 1000; running: true; repeat: true; triggeredOnStart: true; onTriggered: gs.now = new Date() }
     Timer { id: idleTimer; interval: 9000; onTriggered: if (gs.pass.length === 0 && !gs.busy) gs.engaged = false }
@@ -136,7 +144,7 @@ ShellRoot {
         id: authTimeout
         interval: 15000
         onTriggered: {
-            if (!gs.busy) return;
+            if (!gs.busy || gs.activeSeq !== gs.authSeq) return;
             gs.busy = false;
             if (root.underGreetd && !root.preview) Greetd.cancelSession();
             gs.fail("Authentication timed out");
@@ -147,26 +155,37 @@ ShellRoot {
     Connections {
         target: Greetd
         function onAuthMessage(message, error, responseRequired, echoResponse) {
-            if (!gs.busy) return;
-            if (responseRequired) Greetd.respond(gs.pass);
+            if (!gs.busy || gs.activeSeq !== gs.authSeq) return;
+            if (!responseRequired) return;
+            // Answer at most one prompt per attempt; a second prompt must fail instead of
+            // resubmitting the same password (typo retries / second factor).
+            if (gs.responded) {
+                authTimeout.stop();
+                gs.busy = false;
+                Greetd.cancelSession();
+                gs.fail("Incorrect password");
+                return;
+            }
+            gs.responded = true;
+            Greetd.respond(gs.pass);
         }
         function onAuthFailure(message) {
             authTimeout.stop();
-            if (!gs.busy) return;
+            if (!gs.busy || gs.activeSeq !== gs.authSeq) return;
             gs.busy = false;
             gs.fail("Incorrect password");
             Greetd.cancelSession();
         }
         function onError(err) {
             authTimeout.stop();
-            if (!gs.busy) return;
+            if (!gs.busy || gs.activeSeq !== gs.authSeq) return;
             gs.busy = false;
             gs.fail("Authentication error");
             Greetd.cancelSession();
         }
         function onReadyToLaunch() {
             authTimeout.stop();
-            if (!gs.busy) return;
+            if (!gs.busy || gs.activeSeq !== gs.authSeq) return;
             gs.busy = false;
             gs.pass = "";
             gs.unlock();
@@ -179,6 +198,8 @@ ShellRoot {
         command: ["sh", Quickshell.shellDir + "/list.sh", root.stateRoot]
         stdout: StdioCollector {
             onStreamFinished: {
+                // don't swap users/sessions under an in-progress login
+                if (gs.busy || gs.unlocking) return;
                 var o = {};
                 try { o = JSON.parse(text.trim().split("\n").pop()); } catch (e) { o = {}; }
                 var us = o.users || [], i;
@@ -218,22 +239,35 @@ ShellRoot {
     component Chip: Rectangle {
         id: chip
         property string label: ""
+        property string avatar: ""
         property bool active: false
         property real u: 1
         signal clicked()
-        implicitWidth: lbl.implicitWidth + 30 * u
+        implicitWidth: row.implicitWidth + 30 * u
         implicitHeight: 38 * u
         radius: height / 2
         color: cma.containsMouse ? Qt.rgba(1, 1, 1, 0.30) : Qt.rgba(1, 1, 1, active ? 0.24 : 0.14)
         border.width: 1
         border.color: Qt.rgba(1, 1, 1, active ? 0.55 : 0.2)
         Behavior on color { ColorAnimation { duration: 120 } }
-        Text {
-            id: lbl
+        Row {
+            id: row
             anchors.centerIn: parent
-            text: chip.label
-            color: "white"; opacity: 0.94
-            font.family: "Open Runde"; font.pixelSize: 15 * chip.u
+            spacing: chip.avatar !== "" ? 7 * chip.u : 0
+            Image {
+                visible: chip.avatar !== ""
+                width: 24 * chip.u; height: width; anchors.verticalCenter: parent.verticalCenter
+                source: chip.avatar ? ("file://" + chip.avatar) : ""
+                fillMode: Image.PreserveAspectCrop
+                asynchronous: true
+            }
+            Text {
+                id: lbl
+                anchors.verticalCenter: parent.verticalCenter
+                text: chip.label
+                color: "white"; opacity: 0.94
+                font.family: "Open Runde"; font.pixelSize: 15 * chip.u
+            }
         }
         MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: chip.clicked() }
     }
@@ -287,6 +321,7 @@ ShellRoot {
                             required property int index
                             u: win.u
                             label: modelData.name || modelData.user
+                            avatar: modelData.avatar || ""
                             active: index === root.userIdx
                             onClicked: { root.selectUser(index); ls.forceActiveFocus(); }
                         }

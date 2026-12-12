@@ -53,4 +53,8 @@ sed -e "s|@SYS@|$SYS|g" -e "s|@KB_LAYOUT@|$layout|g" -e "s|@KB_VARIANT@|$variant
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=Hyprland
 export MACGREETER_STATE="$STATE"
+# Make sure the log directory exists and the log is not world-readable (it may quote session
+# details); umask 077 above keeps a freshly created log at 0600.
+mkdir -p "$STATE/state" 2>/dev/null || true
+[ -f "$STATE/state/hyprland.log" ] && chmod 640 "$STATE/state/hyprland.log" 2>/dev/null || true
 exec Hyprland -c "$CONF" >>"$STATE/state/hyprland.log" 2>&1

@@ -56,6 +56,19 @@ class SleepLockInhibitTest(unittest.TestCase):
         self.assertRegex(block, r"inhibit_sleep\s*=\s*3\b")
         self.assertEqual(text.count(LOCK_CMD_SUFFIX), 1, text)
         self.assertIn("before_sleep_cmd", block)
+        self.assertIn('sh "', block, "the hook path must be quoted")
+
+    def test_an_unquoted_lock_hook_is_recognised_and_not_duplicated(self) -> None:
+        self.conf.write_text(
+            "general {\n"
+            "    inhibit_sleep = 3\n"
+            f"    before_sleep_cmd = sh {self.xdg}/quickshell/{LOCK_CMD_SUFFIX}\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        first = self.run_script()
+        self.assertEqual(first.count(LOCK_CMD_SUFFIX), 1, first)
+        self.assertEqual(first, self.run_script())
 
     def test_idempotent_and_preserves_existing_settings(self) -> None:
         self.conf.write_text(

@@ -62,10 +62,12 @@ clock=$(jq -c '{f: .lockClockFont, w: .lockClockWeight, m: .lockClockMaterial, d
 # ── keyboard layout of the running Hyprland (the greeter uses it, so the password is typed on the same layout) ──
 kb=$(hyprctl getoption input:kb_layout -j 2>/dev/null | jq -r '.str // empty' 2>/dev/null)
 kv=$(hyprctl getoption input:kb_variant -j 2>/dev/null | jq -r '.str // empty' 2>/dev/null)
-[ -n "$kb" ] && printf '%s\n%s\n' "$kb" "$kv" > "$D/kb"
+[ -n "$kb" ] && { printf '%s\n%s\n' "$kb" "$kv" > "$D/kb.new" && mv -f "$D/kb.new" "$D/kb"; }
 
 jq -n --arg name "$name" --arg avatar "$avatar" --arg wallpaper "$wall" --argjson use24h "$h" --arg lang "$lang" --argjson clock "$clock" \
     '{name: $name, avatar: $avatar, wallpaper: $wallpaper, use24h: $use24h, language: $lang, clock: $clock}' > "$D/profile.json.new" \
     && mv -f "$D/profile.json.new" "$D/profile.json"
-chmod 755 "$D" 2>/dev/null; chmod 644 "$D"/* 2>/dev/null
+# Owner-only write/read of the directory listing; the greeter account only needs to traverse (x)
+# and read the individual 0644 files by name. Other users can neither list nor write inside it.
+chmod 711 "$D" 2>/dev/null; chmod 644 "$D"/* 2>/dev/null
 say "Login screen data updated for $U ($D)"
