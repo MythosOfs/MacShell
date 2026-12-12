@@ -831,7 +831,8 @@ Window {
                         y: sgl.m - 1 - prefsGlassGeo.y
                         width: prefsGlassGeo.mw; height: prefsGlassGeo.mh
                         source: root.fileUrl(root.wallpaperFor(prefsGlassGeo.mon))
-                        sourceSize.width: prefsGlassGeo.mw
+                        // the sidebar only samples the left strip: decode at twice the backdrop width, not the whole monitor
+                        sourceSize.width: Math.max(1, Math.round(Math.min(prefsGlassGeo.mw, wp.width * 2)))
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true; smooth: true
                     }

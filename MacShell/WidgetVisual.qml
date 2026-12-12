@@ -210,6 +210,7 @@ Item {
         Component {
             id: sysmonVisual
             SystemMonitorWidget {
+                stats: host
                 scaleF: host.widgetScale
                 style: v.baseStyle
                 size: wsize

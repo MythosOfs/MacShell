@@ -180,7 +180,8 @@ Scope {
                             visible: root.fileKind === "image"
                             anchors.fill: parent
                             source: root.fileKind === "image" ? ("file://" + root.filePath.split("/").map(function (part) { return encodeURIComponent(part); }).join("/")) : ""
-                            sourceSize: Qt.size(1600, 1600)
+                            // decode at the on-screen body width instead of a fixed 1600² texture
+                            sourceSize.width: Math.max(1, Math.round(width))
                             fillMode: Image.PreserveAspectFit
                             asynchronous: true; smooth: true
                         }

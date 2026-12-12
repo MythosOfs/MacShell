@@ -17,11 +17,13 @@ Item {
     readonly property real lightVeil: gx ? gx.lightVeil * gx.intensity : 0
     readonly property real tint: gx ? Math.min(1, gx.tint + gx.contrastBoost) : 0
 
-    // position inside the popover layer; reads every ancestor's x/y so it re-evaluates when anything moves
+    // position inside the popover layer: Qt maps the whole ancestor transform in one call instead of summing
+    // every x/y by hand; the light reads keep the binding live when the pane re-lays out.
     function framePos() {
-        var px = 0, py = 0, it = gg;
-        while (it && it !== gx.frame) { px += it.x; py += it.y; it = it.parent; }
-        return Qt.point(px, py);
+        var dep = 0, it = gg;
+        while (it && it !== gx.frame) { dep += it.x + it.y; it = it.parent; }
+        if (dep < 0) return Qt.point(0, 0);
+        return gg.mapToItem(gx.frame, 0, 0);
     }
     readonly property point fp: framePos()
 

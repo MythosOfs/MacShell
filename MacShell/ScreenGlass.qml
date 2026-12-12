@@ -46,10 +46,10 @@ Item {
         if (!sg.backdrop) p = Qt.point(p.x + sg.origin.x, p.y + sg.origin.y);
         if (Math.abs(p.x - sp.x) > 0.01 || Math.abs(p.y - sp.y) > 0.01) sp = p;
     }
-    onWidthChanged: syncPos()
+    onWidthChanged: { syncPos(); refreshGlass(); }
     onOriginChanged: syncPos()
-    onHeightChanged: syncPos()
-    Component.onCompleted: syncPos()
+    onHeightChanged: { syncPos(); refreshGlass(); }
+    Component.onCompleted: { syncPos(); refreshGlass(); }
     Connections {
         target: sg.Window.window
         function onAfterAnimating() { sg.syncPos(); }
@@ -88,11 +88,27 @@ Item {
         Rectangle { anchors.fill: parent; color: "black"; opacity: sg.scrim }
     }
     readonly property rect capRect: Qt.rect(sg.sp.x - m, sg.sp.y - m, width + 2 * m, height + 2 * m)
+    // The picture is still (SafeCapture grabs one frame, the dialog does not move while open), so the two texture
+    // sources render once on demand instead of every frame. refreshGlass() schedules that one update whenever the
+    // content, the panel position or the backdrop changes.
+    function refreshGlass() {
+        if (shotSrc) shotSrc.scheduleUpdate();
+        if (refreshT) refreshT.restart();
+    }
+    Timer { id: refreshT; interval: 24; onTriggered: if (blurSrc) blurSrc.scheduleUpdate() }
+    onLiquidChanged: refreshGlass()
+    onSpChanged: refreshGlass()
+    onBackdropChanged: refreshGlass()
+    Connections {
+        target: cap
+        function onHasContentChanged() { if (cap.hasContent === true) sg.refreshGlass(); }
+    }
     ShaderEffectSource {
         id: shotSrc
         sourceItem: sg.liquid ? (sg.backdrop ? sg.backdrop : shot) : null
         sourceRect: sg.capRect
         textureSize: Qt.size(Math.max(1, Math.round(sg.capRect.width * 0.5)), Math.max(1, Math.round(sg.capRect.height * 0.5)))
+        live: false
         visible: false
     }
     MultiEffect {
@@ -109,6 +125,7 @@ Item {
         id: blurSrc
         sourceItem: sg.liquid ? blurFx : null
         mipmap: true                    // liquidglass.frag samples with textureLod(): it needs mip levels
+        live: false
         visible: false
     }
     GlassCtx {
