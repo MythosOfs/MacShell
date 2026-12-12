@@ -19,7 +19,7 @@ const between = (text, start, end) => {
 {
     const src = between(read("MacLock/shell.qml"), "function hasScreen(name)", "Component.onCompleted: { pickPrimary();");
     const make = new Function("Quickshell", "Hyprland", "initial",
-        `var primary = initial;\n${src}\nreturn { pickPrimary, get: () => primary };`);
+        `var primary = initial;\nvar primaryFallback = false;\n${src}\nreturn { pickPrimary, get: () => primary, setFallback: v => { primaryFallback = v; }, fallback: () => primaryFallback };`);
     const scr = (...names) => ({ screens: names.map(name => ({ name })) });
     // dock unplugged: DP-1 is gone, Hyprland still reports it as focused for a moment
     let lock = make(scr("eDP-1"), { focusedMonitor: { name: "DP-1" } }, "DP-1");
@@ -37,6 +37,12 @@ const between = (text, start, end) => {
     lock = make(scr("eDP-1", "DP-1"), { focusedMonitor: { name: "DP-1" } }, "");
     lock.pickPrimary();
     assert.equal(lock.get(), "DP-1");
+    // a screen-0 fallback (Hyprland had not reported focus yet) yields to the real focused monitor
+    lock = make(scr("eDP-1", "DP-1"), { focusedMonitor: { name: "DP-1" } }, "eDP-1");
+    lock.setFallback(true);
+    lock.pickPrimary();
+    assert.equal(lock.get(), "DP-1");
+    assert.equal(lock.fallback(), false);
     assert.match(read("MacLock/shell.qml"), /target: Quickshell; function onScreensChanged\(\) \{ root\.pickPrimary\(\); \}/);
 }
 

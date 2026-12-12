@@ -32,19 +32,44 @@ install)
     find "$SYS.new" -type d -exec chmod 755 {} +
     find "$SYS.new" -type f -exec chmod 644 {} +
     chmod 755 "$SYS.new"/*.sh
-    rm -rf "$SYS"; mv "$SYS.new" "$SYS"
-    install -m 755 -o root -g root "$stage/macshell-greeter" "$BIN"
-    install -m 755 -o root -g root "$0" "$APPLY"       # kept, so the login screen can be removed even after MacShell itself is gone
+    # Atomic swap: stage -> new, move the live tree aside, then rename. Any failure restores the
+    # previous tree instead of leaving a half-installed (or missing) login screen.
+    old="$SYS.macshell-old"
+    rm -rf "$old"
+    if [ -e "$SYS" ] && ! mv "$SYS" "$old"; then
+        rm -rf "$SYS.new"
+        die "could not move the old $SYS aside"
+    fi
+    if ! mv "$SYS.new" "$SYS"; then
+        rm -rf "$SYS.new"
+        if [ -d "$old" ]; then mv "$old" "$SYS"; fi
+        die "could not activate the new login screen"
+    fi
+    if ! install -m 755 -o root -g root "$stage/macshell-greeter" "$BIN"; then
+        rm -rf "$SYS"
+        if [ -d "$old" ]; then mv "$old" "$SYS"; fi
+        die "could not install $BIN"
+    fi
+    # kept, so the login screen can be removed even after MacShell itself is gone
+    if ! install -m 755 -o root -g root "$0" "$APPLY"; then
+        rm -rf "$SYS"
+        if [ -d "$old" ]; then mv "$old" "$SYS"; fi
+        die "could not install $APPLY"
+    fi
+    rm -rf "$old"
 
     # the account greetd runs the login screen as (the greetd package normally creates it)
     id greeter >/dev/null 2>&1 || useradd -M -s /usr/bin/nologin -d /var/lib/greeter greeter
     install -d -m 755 -o root -g root "$VAR"
-    install -d -m 1777 "$VAR/users"               # every user may put their own folder here (macshell-greeter-sync)
+    # Sticky so a user can only remove their own entry; macshell-greeter-sync additionally makes each
+    # per-user folder owner-0711 (no other user can list or write inside it).
+    install -d -m 1777 "$VAR/users"
     install -d -m 755 -o greeter -g greeter "$VAR/state"
 
     say "  writing $CFG"
     mkdir -p /etc/greetd
-    if [ -f "$CFG" ] && [ ! -f "$CFG.macshell-backup" ] && ! grep -q macshell-greeter "$CFG"; then cp -p "$CFG" "$CFG.macshell-backup"; fi
+    # Rotate the backup: keep the most recent real (non-MacShell) config, never a stale first one.
+    if [ -f "$CFG" ] && ! grep -q macshell-greeter "$CFG"; then cp -p "$CFG" "$CFG.macshell-backup"; fi
     cat > "$CFG" <<TOML
 # written by macshell-install --login-screen  (the previous file is saved as config.toml.macshell-backup)
 [terminal]
@@ -66,18 +91,26 @@ TOML
     say "  greetd is enabled: it starts the login screen at the next boot"
     ;;
 remove)
-    systemctl disable greetd.service 2>/dev/null || true
+    # Restore a working display manager BEFORE deleting the restore data. If that fails, keep the
+    # backup and previous-dm so a second `remove` can finish instead of leaving the machine with
+    # no login manager.
     if [ -f "$VAR/previous-dm" ]; then
         prev=$(head -n1 "$VAR/previous-dm")
-        [ -n "$prev" ] && { systemctl enable --force "$prev" && say "  $prev is enabled again" || warn "could not enable $prev again"; }
+        if [ -n "$prev" ]; then
+            systemctl enable --force "$prev" || die "could not enable $prev again; leaving the login screen files and backup in place"
+            say "  $prev is enabled again"
+        fi
     fi
     if [ -f "$CFG.macshell-backup" ]; then
-        mv -f "$CFG.macshell-backup" "$CFG"; say "  restored $CFG"
+        cp -p "$CFG.macshell-backup" "$CFG" || die "could not restore $CFG; leaving the backup and files in place"
+        rm -f "$CFG.macshell-backup"
+        say "  restored $CFG"
     elif [ -f "$CFG" ] && grep -q macshell-greeter "$CFG"; then
         printf '[terminal]\nvt = 1\n\n[default_session]\ncommand = "agreety --cmd /bin/sh"\nuser = "greeter"\n' > "$CFG"
         say "  $CFG set back to greetd's text login"
     fi
-    rm -rf "$SYS" "$SYS.new" "$BIN" "$VAR"
+    systemctl disable greetd.service 2>/dev/null || true
+    rm -rf "$SYS" "$SYS.new" "$SYS.macshell-old" "$BIN" "$VAR"
     rm -f "$APPLY"
     say "  the login screen files were removed"
     ;;

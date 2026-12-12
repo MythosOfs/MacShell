@@ -39,6 +39,13 @@ class SleepLockInhibitTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return self.conf.read_text(encoding="utf-8")
 
+    def stub_systemctl(self) -> Path:
+        log = self.base / "systemctl.log"
+        p = self.bin / "systemctl"
+        p.write_text("#!/bin/sh\n" f'echo "$*" >> "{log}"\n' "exit 0\n", encoding="utf-8")
+        p.chmod(0o755)
+        return log
+
     def general_block(self, text: str) -> str:
         lines = text.splitlines()
         start = next(i for i, l in enumerate(lines) if l.strip().startswith("general"))
@@ -56,6 +63,19 @@ class SleepLockInhibitTest(unittest.TestCase):
         self.assertRegex(block, r"inhibit_sleep\s*=\s*3\b")
         self.assertEqual(text.count(LOCK_CMD_SUFFIX), 1, text)
         self.assertIn("before_sleep_cmd", block)
+        self.assertIn('sh "', block, "the hook path must be quoted")
+
+    def test_an_unquoted_lock_hook_is_recognised_and_not_duplicated(self) -> None:
+        self.conf.write_text(
+            "general {\n"
+            "    inhibit_sleep = 3\n"
+            f"    before_sleep_cmd = sh {self.xdg}/quickshell/{LOCK_CMD_SUFFIX}\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        first = self.run_script()
+        self.assertEqual(first.count(LOCK_CMD_SUFFIX), 1, first)
+        self.assertEqual(first, self.run_script())
 
     def test_idempotent_and_preserves_existing_settings(self) -> None:
         self.conf.write_text(
@@ -106,6 +126,25 @@ class SleepLockInhibitTest(unittest.TestCase):
         before = self.conf.read_text(encoding="utf-8")
         text = self.run_script()
         self.assertEqual(text, before)
+
+    def test_changed_config_restarts_a_managed_hypridle(self) -> None:
+        # a running hypridle only uses the new hook after it re-reads its config
+        log = self.stub_systemctl()
+        self.run_script()  # writes a fresh config (changed)
+        self.assertIn("--user try-restart hypridle.service", log.read_text(encoding="utf-8"))
+
+    def test_unchanged_config_does_not_restart_hypridle(self) -> None:
+        log = self.stub_systemctl()
+        lock = f'sh "{self.xdg}/quickshell/{LOCK_CMD_SUFFIX}"'
+        self.conf.write_text(
+            "general {\n"
+            "    inhibit_sleep = 3\n"
+            f"    before_sleep_cmd = {lock}\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        self.run_script()
+        self.assertFalse(log.exists() and "try-restart" in log.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
