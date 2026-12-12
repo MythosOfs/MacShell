@@ -141,6 +141,47 @@ done
 step "python tests"
 run python3 -B -m unittest discover -s tests -v
 
+step "rendered scroll/visibility check"
+scroll_mode="${MACSHELL_RENDERED_SCROLL:-auto}"
+[ "${MACSHELL_E2E:-0}" = 1 ] && [ "$scroll_mode" = auto ] && scroll_mode=1
+scroll_reason=""
+if [ "$scroll_mode" = 0 ]; then
+    echo "skipped: disabled via MACSHELL_RENDERED_SCROLL=0"
+elif [ "$scroll_mode" = 1 ]; then
+    scroll_reason="forced via env"
+else
+    scroll_reason=$(python3 -B scripts/rendered-scroll-trigger.py)
+    trig_rc=$?
+    if [ "$trig_rc" -eq 1 ]; then
+        scroll_reason=""
+    elif [ "$trig_rc" -ne 0 ]; then
+        echo "FAILED: scripts/rendered-scroll-trigger.py exited with $trig_rc"
+        fail=1
+        scroll_reason=""
+    fi
+fi
+if [ -n "$scroll_reason" ]; then
+    echo "triggered: $scroll_reason"
+    if [ -n "${GPU_JOB_SUPERVISOR:-}" ]; then
+        bash tests/e2e/settings-scroll.sh
+        rc=$?
+    elif command -v gpu-job >/dev/null; then
+        gpu-job --shared tests/e2e/settings-scroll.sh
+        rc=$?
+    else
+        echo "skipped: gpu-job not installed"
+        rc=0
+    fi
+    if [ "$rc" -eq 77 ]; then
+        echo "skipped: rendered scroll check prerequisites missing (exit 77)"
+    elif [ "$rc" -ne 0 ]; then
+        echo "FAILED: rendered scroll/visibility check (exit $rc)"
+        fail=1
+    fi
+elif [ "$scroll_mode" != 0 ]; then
+    echo "skipped: no FeatherBlur/ShaderEffectSource/layer.enabled changes (set MACSHELL_RENDERED_SCROLL=1 to force)"
+fi
+
 echo
 [ "$fail" = 0 ] && echo "ALL CHECKS PASSED" || echo "CHECKS FAILED"
 exit "$fail"
