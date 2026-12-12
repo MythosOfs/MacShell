@@ -16,6 +16,27 @@ open_default() {
     return 1
 }
 
+# Executables from Downloads/Desktop/tmp are not trusted: only auto-run AppImages/.desktop launchers
+# from known application folders, otherwise ask first. Falls back to refusing when no prompt is available.
+trusted_path() {
+    case "$1" in
+        "${XDG_DATA_HOME:-$HOME/.local/share}/appimages/"*|"$HOME/Applications/"*|"$HOME/.local/bin/"*|"$HOME/bin/"*|/opt/*|/usr/local/*) return 0 ;;
+    esac
+    return 1
+}
+confirm_run() {
+    if command -v zenity >/dev/null 2>&1; then
+        zenity --question --title="Run untrusted file?" \
+            --text="This file is outside your application folders:\n$1\n\nRun it anyway?" 2>/dev/null
+        return $?
+    fi
+    if command -v kdialog >/dev/null 2>&1; then
+        kdialog --warningyesno "This file is outside your application folders:\n$1\n\nRun it anyway?" 2>/dev/null
+        return $?
+    fi
+    return 1
+}
+
 if [ -d "$p" ]; then
     bash "$(dirname "$0")/open-folder.sh" "$p" || note "Can't open folder" "$p"
     exit 0
@@ -23,6 +44,9 @@ fi
 
 case "$lower" in
     *.appimage)
+        if ! trusted_path "$p" && ! confirm_run "$p"; then
+            note "AppImage blocked" "$p is outside the trusted application folders"; exit 1
+        fi
         if [ ! -x "$p" ] && ! chmod u+x "$p" 2>/dev/null; then note "Can't run AppImage" "$p is not executable and its permissions could not be changed"; exit 1; fi
         if ! command -v fusermount3 >/dev/null 2>&1 && ! command -v fusermount >/dev/null 2>&1; then export APPIMAGE_EXTRACT_AND_RUN=1; fi
         cd "$(dirname "$p")" 2>/dev/null
@@ -30,6 +54,9 @@ case "$lower" in
         exit 0
         ;;
     *.desktop)
+        if ! trusted_path "$p" && ! confirm_run "$p"; then
+            note "Launcher blocked" "$p is outside the trusted application folders"; exit 1
+        fi
         if command -v gio >/dev/null 2>&1 && gio launch "$p" >/dev/null 2>&1; then exit 0; fi
         ;;
 esac

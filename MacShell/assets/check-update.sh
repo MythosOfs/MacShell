@@ -4,6 +4,14 @@
 # Used by Settings (MacBar.qml: checkForUpdates). Repository: MACSHELL_REPO (default 0-ss/MacShell), branch: MACSHELL_BRANCH (main).
 REPO="${MACSHELL_REPO:-0-ss/MacShell}"
 BRANCH="${MACSHELL_BRANCH:-main}"
+# Env-provided repo/branch are interpolated into URLs: accept only owner/name and a plain ref.
+case "$REPO" in
+    *[!A-Za-z0-9._/-]*|*..*|/*|*/|*/*/*) REPO="0-ss/MacShell" ;;
+esac
+case "$REPO" in */*) : ;; *) REPO="0-ss/MacShell" ;; esac
+case "$BRANCH" in
+    *[!A-Za-z0-9._/-]*|*..*|/*|*/|*/*) BRANCH="main" ;;
+esac
 HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 ROOT=$(dirname "$HERE")
 STATE="${XDG_DATA_HOME:-$HOME/.local/share}/macshell/state.env"

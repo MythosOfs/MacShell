@@ -6,10 +6,32 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+# Preview must never expose credential stores or system files, and must not follow symlinks.
+SENSITIVE_DIR_PARTS = {".ssh", ".gnupg", ".pki", ".aws", ".password-store", ".kube"}
+SENSITIVE_PREFIXES = ("/etc", "/proc", "/sys", "/dev", "/root", "/boot")
+SENSITIVE_SUBSTRINGS = ("/.local/share/keyrings", "/.mozilla/", "/.config/chromium/", "/.config/google-chrome/")
+
+
+def _safe_preview_path(p: Path) -> Path | None:
+    try:
+        st = p.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        return None
+    real = Path(os.path.realpath(p))
+    if real.parts and set(real.parts) & SENSITIVE_DIR_PARTS:
+        return None
+    s = str(real)
+    if s.startswith(SENSITIVE_PREFIXES) or any(part in s for part in SENSITIVE_SUBSTRINGS):
+        return None
+    return real
 
 SKIP_DIRS = {
     ".git",
@@ -126,6 +148,10 @@ def read_preview(path_str: str, max_chars: int = 2400) -> dict[str, Any]:
     p = Path(path_str).expanduser()
     if not p.exists():
         return {"ok": False, "error": "missing"}
+    safe = _safe_preview_path(p)
+    if safe is None:
+        return {"ok": False, "error": "forbidden"}
+    p = safe
     sz, mt = safe_stat(p)
     if p.is_dir():
         try:
@@ -147,9 +173,12 @@ def read_preview(path_str: str, max_chars: int = 2400) -> dict[str, Any]:
 
     if ext in TEXT_EXTS or sz <= 65536:
         try:
-            # read only the head we can show, never the whole file (a multi-GB .log must not land in RAM)
-            with p.open("rb") as fh:
-                raw = fh.read(max_chars * 2)
+            # O_NOFOLLOW: even if the path is swapped to a symlink after the check, the open fails.
+            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                raw = os.read(fd, max_chars * 2)
+            finally:
+                os.close(fd)
             if b"\x00" not in raw:
                 return {"ok": True, "kind": "text", "size": sz, "mtime": mt, "text": raw.decode("utf-8", errors="replace")[:max_chars]}
         except OSError:

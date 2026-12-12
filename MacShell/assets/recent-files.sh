@@ -29,6 +29,8 @@ PRUNE=( \( -name '.*' -o -name node_modules -o -name __pycache__ \) -prune -o )
             p=${href#file://}
             p=$(printf '%b' "${p//%/\\x}")
             [ -e "$p" ] || continue
+            # A crafted xbel entry must not inject extra TSV rows / newlines into the recents stream.
+            case "$p" in *$'\n'*|*$'\r'*|*$'\t'*) continue ;; esac
             ts=""
             for key in visited modified added; do
                 if [[ $line == *" $key=\""* ]]; then ts=${line#* $key=\"}; ts=${ts%%\"*}; break; fi

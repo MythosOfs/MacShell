@@ -2,11 +2,12 @@
 # macshell-update: checks GitHub for a newer MacShell and installs it.
 #
 #   macshell-update check [--json]     is there a newer version?   (exit 0 = up to date, 10 = update available)
-#   macshell-update update [--yes] [--force] [--notify] [--ref REF]
+#   macshell-update update [--yes] [--force] [--notify] [--ref REF] [--sha256 HEX] [--require-sha256]
 #   macshell-update rollback           go back to the previous install
 #   macshell-update status             what is installed
 #
-# The shell calls this itself (UpdateChecker.qml). Environment: MACSHELL_REPO, MACSHELL_BRANCH, GITHUB_TOKEN
+# The shell calls this itself (UpdateChecker.qml). Environment: MACSHELL_REPO, MACSHELL_BRANCH, GITHUB_TOKEN,
+# MACSHELL_SHA256 (pin) / MACSHELL_REQUIRE_SHA256=1 (fail closed when upstream publishes no checksum).
 
 set -uo pipefail
 
@@ -23,6 +24,8 @@ BRANCH="${MACSHELL_BRANCH:-$(state_get branch)}"; BRANCH="${BRANCH:-main}"
 DEST="${MACSHELL_DEST:-$(state_get dest)}"; DEST="${DEST:-$CONFIG_HOME/quickshell/MacShell}"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JSON=0 YES=0 FORCE=0 NOTIFY=0 REF=""
+SHA256_EXPECTED="${MACSHELL_SHA256:-${MACSHELL_TARBALL_SHA256:-}}"
+REQUIRE_SHA256="${MACSHELL_REQUIRE_SHA256:-0}"
 
 safe_dest() { # safe_dest <path> <variable name>
     local raw="$1" name="$2" p norm_home norm_cfg norm_data
@@ -86,7 +89,19 @@ atomic_restore_dir() { # atomic_restore_dir <backup-src> <dest> <var-name>
     fi
 }
 
-gh_api() { curl -fsSL --max-time 15 ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} -H "Accept: $1" "$2"; }
+gh_api() { # keep GITHUB_TOKEN out of argv: curl reads the header from a 0600 file
+    local accept="$1" url="$2" hdr rc
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        hdr=$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/macshell-gh.XXXXXX") || return 1
+        chmod 600 "$hdr" 2>/dev/null || true
+        printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" > "$hdr"
+        curl -fsSL --max-time 15 -H "@$hdr" -H "Accept: $accept" "$url"
+        rc=$?
+        rm -f -- "$hdr"
+        return "$rc"
+    fi
+    curl -fsSL --max-time 15 -H "Accept: $accept" "$url"
+}
 latest_release() {
     gh_api application/vnd.github+json "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
         | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1
@@ -167,7 +182,7 @@ cmd_check() {
 }
 
 cmd_update() {
-    command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1 || { echo "curl and tar are required" >&2; return 1; }
+    command -v curl >/dev/null 2>&1 || { echo "curl is required" >&2; return 1; }
     local id type tmp
     if [ -n "$REF" ]; then
         id="$REF"; type="release"; [[ "$REF" =~ ^[0-9a-f]{7,40}$ ]] && type="commit"
@@ -189,8 +204,104 @@ cmd_update() {
     trap "rm -rf -- '$tmp'" EXIT INT TERM
     mkdir -p "$tmp/src"
     echo "Downloading $REPO ($(short "$id"))..."
-    curl -fsSL --max-time 180 "https://github.com/$REPO/archive/$id.tar.gz" | tar -xz --strip-components=1 -C "$tmp/src" \
+    local archive="$tmp/archive.tar.gz" expected="${SHA256_EXPECTED:-}" actual
+    curl -fsSL --max-time 180 -o "$archive" "https://github.com/$REPO/archive/$id.tar.gz" \
         || { echo "Download failed." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1; }
+    # Checksum discovery (only when the caller did not pin one): SHA256SUMS / SHA256SUMS.txt /
+    # <archive>.sha256 release assets. A found checksum is always enforced; a mismatch is fatal.
+    if [ -z "$expected" ] && [ "$type" = release ]; then
+        for sum_asset in SHA256SUMS SHA256SUMS.txt; do
+            expected=$(curl -fsSL --max-time 15 "https://github.com/$REPO/releases/download/$id/$sum_asset" 2>/dev/null \
+                | awk -v n="MacShell-$id.tar.gz" '($2 == n || $2 == "*" n) && $1 ~ /^[0-9a-fA-F]{64}$/ { print tolower($1); exit }') || true
+            [ -n "$expected" ] && break
+        done
+        if [ -z "$expected" ]; then
+            expected=$(curl -fsSL --max-time 15 "https://github.com/$REPO/releases/download/$id/MacShell-$id.tar.gz.sha256" 2>/dev/null \
+                | awk 'NF && $1 ~ /^[0-9a-fA-F]{64}$/ { print tolower($1); exit }') || true
+        fi
+    fi
+    if [ -n "$expected" ]; then
+        case "$expected" in
+            *[!0-9a-fA-F]*|"") echo "Invalid SHA-256 checksum value." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1 ;;
+        esac
+        [ "${#expected}" -eq 64 ] || { echo "Invalid SHA-256 checksum length." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1; }
+        if ! command -v sha256sum >/dev/null 2>&1; then
+            echo "sha256sum is required to verify the update." >&2
+            rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+        fi
+        actual=$(sha256sum -- "$archive" | awk '{ print tolower($1) }')
+        if [ "$actual" != "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" ]; then
+            echo "Checksum mismatch for the downloaded archive; refusing to install." >&2
+            rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+        fi
+        echo "Verified SHA-256 of the downloaded archive."
+    elif [ "$REQUIRE_SHA256" = 1 ]; then
+        echo "Refusing update: no SHA-256 checksum available and --require-sha256/MACSHELL_REQUIRE_SHA256=1 is set." >&2
+        rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+    else
+        # Upstream (commit refs, releases without a checksum asset) gives us nothing to pin against.
+        # Never pipe into tar: keep the HTTPS download in a temp file and validate the archive layout
+        # (path traversal, absolute paths, escaping symlinks) before extracting it.
+        echo "warning: no SHA-256 checksum is published for $id; downloaded over HTTPS and validating the archive layout before extraction (pin with --sha256=… or MACSHELL_SHA256=…, or enforce with --require-sha256)." >&2
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "python3 is required for safe archive extraction." >&2
+        rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+    fi
+    if ! python3 -I - "$archive" "$tmp/src" <<'PY'
+import os
+import sys
+import tarfile
+
+archive, dest = sys.argv[1], sys.argv[2]
+dest = os.path.realpath(dest)
+
+
+def die(message):
+    sys.stderr.write(message + "\n")
+    raise SystemExit(2)
+
+
+try:
+    tf = tarfile.open(archive, "r:gz")
+except (OSError, tarfile.TarError) as error:
+    die(f"cannot open archive: {error}")
+
+with tf:
+    members = tf.getmembers()
+    if not members:
+        die("archive is empty")
+    for member in members:
+        name = member.name
+        normalized = os.path.normpath(name)
+        if os.path.isabs(name) or normalized == ".." or normalized.startswith("../") or "/../" in "/" + normalized + "/":
+            die(f"unsafe path in archive: {name}")
+        if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+            die(f"unsupported archive member (device/fifo): {name}")
+        if member.issym() or member.islnk():
+            target = member.linkname
+            if not target or os.path.isabs(target):
+                die(f"unsafe link target: {name} -> {target}")
+            resolved = os.path.normpath(os.path.join(os.path.dirname(normalized), target))
+            if resolved == ".." or resolved.startswith("../") or os.path.isabs(resolved):
+                die(f"link escapes archive root: {name} -> {target}")
+    # GitHub archives wrap everything in one top-level directory: strip that component.
+    kept = []
+    for member in members:
+        parts = member.name.split("/", 1)
+        member.name = parts[1] if len(parts) == 2 else ""
+        if member.name:
+            kept.append(member)
+    os.makedirs(dest, exist_ok=True)
+    try:
+        tf.extractall(dest, members=kept, filter="data")
+    except TypeError:                       # Python < 3.12 has no extraction filters
+        tf.extractall(dest, members=kept)
+PY
+    then
+        echo "Unsafe or corrupt archive; refusing to extract." >&2
+        rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+    fi
     if [ ! -f "$tmp/src/install.sh" ]; then echo "install.sh is missing in that version." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1; fi
     local rc=0
     MACSHELL_REPO="$REPO" MACSHELL_BRANCH="$BRANCH" MACSHELL_DEST="$DEST" \
@@ -225,7 +336,15 @@ cmd_rollback() {
         touch "$lock_dest/shell.qml"
     fi
     if [ -f "$STATE_FILE" ]; then
-        sed -i -e 's/^installed=.*/installed=unknown/' -e 's/^installed_version=.*/installed_version=unknown/' "$STATE_FILE" 2>/dev/null || true
+        # Rewrite atomically so a crash mid-write cannot leave a truncated state.env.
+        local state_tmp="$STATE_FILE.tmp.$$"
+        if sed -e 's/^installed=.*/installed=unknown/' -e 's/^installed_version=.*/installed_version=unknown/' \
+                "$STATE_FILE" > "$state_tmp" 2>/dev/null; then
+            chmod 600 "$state_tmp" 2>/dev/null || true
+            mv -f -- "$state_tmp" "$STATE_FILE" 2>/dev/null || rm -f -- "$state_tmp"
+        else
+            rm -f -- "$state_tmp"
+        fi
     fi
     touch "$DEST/shell.qml"
     echo "Restored. MacShell reloads by itself."
@@ -249,6 +368,8 @@ while [ $# -gt 0 ]; do
         --force) FORCE=1 ;;
         --notify) NOTIFY=1 ;;
         --ref) REF="${2:-}"; shift ;;
+        --sha256) SHA256_EXPECTED="${2:-}"; shift ;;
+        --require-sha256) REQUIRE_SHA256=1 ;;
         -h|--help) cmd=help ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
