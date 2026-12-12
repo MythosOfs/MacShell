@@ -33,15 +33,17 @@ float shapeSd(vec2 p, vec2 hs)
 
 void main()
 {
-    vec4 c = texture(source, qt_TexCoord0);
-    if (fillCorner > 0.5 && c.a < 0.999) {
-        vec4 f = texture(source, qt_TexCoord0 + (vec2(0.5) - qt_TexCoord0) * 0.2);
-        if (f.a > 0.9) c = c + (1.0 - c.a) * vec4(f.rgb / f.a, 1.0);
-    }
+    // the shape mask first: pixels fully outside the icon never fetch the texture
     vec2 halfSize = itemSize * 0.5;
     float d = shapeSd(qt_TexCoord0 * itemSize - halfSize, halfSize * box);
     float px = max(fwidth(d), 1e-4);
     float w = 1.2 * max(soft, 0.1);
     float m = 1.0 - smoothstep(-(w + 0.4) * px, -0.4 * px, d);
+    if (m <= 0.0) { fragColor = vec4(0.0); return; }
+    vec4 c = texture(source, qt_TexCoord0);
+    if (fillCorner > 0.5 && c.a < 0.999) {
+        vec4 f = texture(source, qt_TexCoord0 + (vec2(0.5) - qt_TexCoord0) * 0.2);
+        if (f.a > 0.9) c = c + (1.0 - c.a) * vec4(f.rgb / f.a, 1.0);
+    }
     fragColor = c * m * qt_Opacity;
 }

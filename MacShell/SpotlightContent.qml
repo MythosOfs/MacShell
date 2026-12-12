@@ -122,7 +122,8 @@ Scope {
     property string askQ: ""          // question sent
     property string askFor: ""        // question the answer belongs to
     property bool asking: false
-    property string streamText: ""    // incremental tokens while asking
+    property var streamChunks: []     // incremental tokens while asking, joined only when rendered (no O(n²) string concat)
+    property int streamTick: 0        // bumps on every chunk so the ask card binding re-evaluates
     property var reply: null
     property string feedback: ""
     property int reqSeq: 0
@@ -137,6 +138,18 @@ Scope {
     function maybePrewarm(q) { if (isPrewarmTrigger(q)) prewarm(); }
     function question(q) {
         return String(q || "").trim().replace(/^(\?\s*|ask\s+)/i, "").replace(/^["“„](.*)["”“]$/, "$1").trim();
+    }
+    function streamBody() { return streamChunks.join(""); }
+    function appendStream(d) { streamChunks.push(d); streamTick++; }
+    function clearStream() { streamChunks = []; streamTick++; }
+    // Escape in Spotlight: drop the running answer instead of waiting out the 160 s deadline.
+    function cancelAsk() {
+        if (!asking) return;
+        askTimeout.stop();
+        asking = false;
+        clearStream();
+        feedback = I18n.tr("Cancelled");
+        reply = null;
     }
 
     function prewarm() {
@@ -165,7 +178,7 @@ Scope {
                 askTimeout.stop();
                 sc.reply = { ok: false, answer: I18n.tr("Shell AI did not answer.") };
                 sc.askFor = sc.askQ;
-                sc.streamText = "";
+                sc.clearStream();
                 sc.asking = false;
             }
         }
@@ -198,24 +211,26 @@ Scope {
             flushClientMsgs();
         } else if (msg.type === "delta") {
             if (asking && Number(msg.id) === activeReqId && typeof msg.delta === "string") {
-                streamText += msg.delta;
+                appendStream(msg.delta);
             }
         } else if (msg.type === "done") {
             if (asking && Number(msg.id) === activeReqId) {
                 askTimeout.stop();
                 feedback = msg.action ? runAction(msg.action) : "";
+                if (msg.action && feedback === "") feedback = I18n.tr("Could not run that action.");   // unknown tool / bad arguments
                 reply = msg;
                 askFor = askQ;
-                streamText = "";
+                clearStream();
                 asking = false;
             }
         }
     }
 
     function askItems(q) {
-        var qq = question(q);
+        var qq = question(q), tick = streamTick;      // read streamTick so token updates re-evaluate the card
         var answered = reply !== null && askFor === qq && !asking;
-        var streaming = asking && askQ === qq && streamText !== "";
+        var streaming = asking && askQ === qq && streamChunks.length > 0;
+        var streamVal = streaming ? streamBody() : "";
         if (aiEnabled && !asking && !answered && (Date.now() - lastPrewarmMs >= 15000)) {
             Qt.callLater(sc.prewarm);
         }
@@ -225,15 +240,15 @@ Scope {
             sub = I18n.tr("Turn it on in System Settings → Spotlight");
             body = sub;
         } else if (streaming) {
-            title = streamText.split("\n")[0];
-            sub = "Shell AI";
-            body = streamText;
+            title = streamVal.split("\n")[0];
+            sub = I18n.tr("Shell AI");
+            body = streamVal;
         } else if (asking && askQ === qq) {
             title = qq; sub = I18n.tr("Shell AI · Thinking…");
             body = I18n.tr("Thinking…");
         } else if (answered) {
             title = String(reply.answer || feedback || I18n.tr("Done")).split("\n")[0];
-            sub = "Shell AI" + (feedback ? " · " + feedback : "");
+            sub = I18n.tr("Shell AI") + (feedback ? " · " + feedback : "");
             body = String(reply.answer || "") + (feedback ? (reply.answer ? "\n\n" : "") + feedback : "");
         } else {
             title = I18n.tr("Ask Shell AI") + ": " + qq;
@@ -242,22 +257,28 @@ Scope {
         }
         return [{
             title: title, sub: sub, glyph: "bolt", keepOpen: true,
-            card: { kind: "ai", title: (answered || streaming) ? "Shell AI" : qq, subtitle: (answered || streaming) ? qq : sub, body: body },
-            run: function () { if (sc.aiEnabled) sc.ask(qq); }
+            card: { kind: "ai", title: (answered || streaming) ? I18n.tr("Shell AI") : qq, subtitle: (answered || streaming) ? qq : sub, body: body },
+            run: function () {
+                if (sc.aiEnabled) sc.ask(qq);
+                else if (sc.bar && sc.bar.openSettings) sc.bar.openSettings("spotlight");
+            }
         }];
     }
 
     function ask(qq) {
-        if (!qq || asking) return;
+        if (!qq) return;
+        if (asking && askQ === qq) return;             // same question already running
         var fast = FastPath.parse(qq);
         if (fast) {
-            askQ = qq; asking = false; streamText = "";
+            if (asking) { askTimeout.stop(); asking = false; }   // a fast path answer supersedes a running request
+            askQ = qq; clearStream();
             feedback = runAction(fast);
             reply = { ok: true, answer: "", action: fast, fastPath: true };
             askFor = qq;
             return;
         }
-        askQ = qq; asking = true; reply = null; feedback = ""; streamText = "";
+        // A new question supersedes the running one: bump the id so its late deltas/done are ignored (no 160 s block).
+        askQ = qq; asking = true; reply = null; feedback = ""; clearStream();
         activeReqId = ++reqSeq;
         askTimeout.restart();
         sendClient({ op: "ask", id: activeReqId, q: qq, stream: true });
@@ -269,7 +290,7 @@ Scope {
             if (!sc.asking) return;
             sc.reply = { ok: false, answer: I18n.tr("Shell AI did not answer.") };
             sc.askFor = sc.askQ;
-            sc.streamText = "";
+            sc.clearStream();
             sc.asking = false;
             if (aiClient.running) aiClient.running = false;
         }
@@ -286,7 +307,7 @@ Scope {
                 askTimeout.stop();
                 sc.reply = { ok: false, answer: I18n.tr("Shell AI did not answer.") };
                 sc.askFor = sc.askQ;
-                sc.streamText = "";
+                sc.clearStream();
                 sc.asking = false;
             }
         }
@@ -398,7 +419,7 @@ Scope {
         if (key === "aiEnabled" && value !== true) {
             askTimeout.stop();
             asking = false;
-            streamText = "";
+            clearStream();
             pendingClientMsgs = [];
             if (aiClient.running) aiClient.running = false;
             Quickshell.execDetached(["python3", "-I", aiScript, "stop"]);

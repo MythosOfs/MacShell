@@ -296,7 +296,7 @@ Item {
                             ctx.strokeStyle = "#007AFF"; ctx.lineWidth = 4.5 * w.s; ctx.lineCap = "round"; ctx.stroke();
                         }
                     }
-                    Connections { target: w; function onCpuPctChanged() { cpuRing.requestPaint(); } }
+                    Connections { target: w; function onCpuPctChanged() { if (w.visible && w.isSmall) cpuRing.requestPaint(); } }
                 }
                 Column {
                     anchors.centerIn: cpuRing
@@ -335,7 +335,7 @@ Item {
                             ctx.strokeStyle = "#30B0C7"; ctx.lineWidth = 4.5 * w.s; ctx.lineCap = "round"; ctx.stroke();
                         }
                     }
-                    Connections { target: w; function onGpuPctChanged() { gpuRing.requestPaint(); } }
+                    Connections { target: w; function onGpuPctChanged() { if (w.visible && w.isSmall) gpuRing.requestPaint(); } }
                 }
                 Column {
                     anchors.centerIn: gpuRing
@@ -374,7 +374,7 @@ Item {
                             ctx.strokeStyle = "#BF5AF2"; ctx.lineWidth = 4.5 * w.s; ctx.lineCap = "round"; ctx.stroke();
                         }
                     }
-                    Connections { target: w; function onRamPctChanged() { ramRing.requestPaint(); } }
+                    Connections { target: w; function onRamPctChanged() { if (w.visible && w.isSmall) ramRing.requestPaint(); } }
                 }
                 Column {
                     anchors.centerIn: ramRing
@@ -413,7 +413,7 @@ Item {
                             ctx.strokeStyle = "#FF9500"; ctx.lineWidth = 4.5 * w.s; ctx.lineCap = "round"; ctx.stroke();
                         }
                     }
-                    Connections { target: w; function onDiskPctChanged() { diskRing.requestPaint(); } }
+                    Connections { target: w; function onDiskPctChanged() { if (w.visible && w.isSmall) diskRing.requestPaint(); } }
                 }
                 Column {
                     anchors.centerIn: diskRing
@@ -472,7 +472,7 @@ Item {
                                 ctx.strokeStyle = "#007AFF"; ctx.lineWidth = 5 * w.s; ctx.lineCap = "round"; ctx.stroke();
                             }
                         }
-                        Connections { target: w; function onCpuPctChanged() { medCpuRing.requestPaint(); } }
+                        Connections { target: w; function onCpuPctChanged() { if (w.visible && w.isMedium) medCpuRing.requestPaint(); } }
                         Column {
                             anchors.centerIn: parent
                             spacing: 0
@@ -516,7 +516,7 @@ Item {
                                 ctx.strokeStyle = "#BF5AF2"; ctx.lineWidth = 5 * w.s; ctx.lineCap = "round"; ctx.stroke();
                             }
                         }
-                        Connections { target: w; function onRamPctChanged() { medRamRing.requestPaint(); } }
+                        Connections { target: w; function onRamPctChanged() { if (w.visible && w.isMedium) medRamRing.requestPaint(); } }
                         Column {
                             anchors.centerIn: parent
                             spacing: 0
@@ -738,7 +738,7 @@ Item {
                                 ctx.strokeStyle = "#007AFF"; ctx.lineWidth = 5 * w.s; ctx.lineCap = "round"; ctx.stroke();
                             }
                         }
-                        Connections { target: w; function onCpuPctChanged() { lCpuRing.requestPaint(); } }
+                        Connections { target: w; function onCpuPctChanged() { if (w.visible && w.isLarge) lCpuRing.requestPaint(); } }
                         Column {
                             anchors.centerIn: parent
                             spacing: 0
@@ -784,7 +784,7 @@ Item {
                                 ctx.strokeStyle = "#30B0C7"; ctx.lineWidth = 5 * w.s; ctx.lineCap = "round"; ctx.stroke();
                             }
                         }
-                        Connections { target: w; function onGpuPctChanged() { lGpuRing.requestPaint(); } }
+                        Connections { target: w; function onGpuPctChanged() { if (w.visible && w.isLarge) lGpuRing.requestPaint(); } }
                         Column {
                             anchors.centerIn: parent
                             spacing: 0
@@ -830,7 +830,7 @@ Item {
                                 ctx.strokeStyle = "#BF5AF2"; ctx.lineWidth = 5 * w.s; ctx.lineCap = "round"; ctx.stroke();
                             }
                         }
-                        Connections { target: w; function onRamPctChanged() { lRamRing.requestPaint(); } }
+                        Connections { target: w; function onRamPctChanged() { if (w.visible && w.isLarge) lRamRing.requestPaint(); } }
                         Column {
                             anchors.centerIn: parent
                             spacing: 0
@@ -876,7 +876,7 @@ Item {
                                 ctx.strokeStyle = "#FF9500"; ctx.lineWidth = 5 * w.s; ctx.lineCap = "round"; ctx.stroke();
                             }
                         }
-                        Connections { target: w; function onDiskPctChanged() { lDiskRing.requestPaint(); } }
+                        Connections { target: w; function onDiskPctChanged() { if (w.visible && w.isLarge) lDiskRing.requestPaint(); } }
                         Column {
                             anchors.centerIn: parent
                             spacing: 0

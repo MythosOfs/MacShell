@@ -42,12 +42,15 @@ function connectedAudioCount(devices) {
     return n;
 }
 
-function connectedName(devices) {
-    var n = 0, first = "";
+function connectedName(devices, tr) {
+    var names = [];
     for (var i = 0; i < devices.length; i++) {
         if (!devices[i].connected) continue;
-        n++;
-        if (!first) first = String(devices[i].name || devices[i].address || "");
+        names.push(String(devices[i].name || devices[i].address || ""));
     }
-    return n === 1 ? first : (n > 1 ? n + " Connected" : "");
+    if (names.length === 0) return "";
+    if (names.length === 1) return names[0];
+    names.sort(function (a, b) { return a.localeCompare(b); });   // deterministic summary, not D-Bus order
+    var suffix = typeof tr === "function" ? tr(" Connected") : " Connected";
+    return names.length + suffix;
 }

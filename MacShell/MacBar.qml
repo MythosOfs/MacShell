@@ -273,6 +273,7 @@ Scope {
         return cd > cw ? 1 : -1;
     }
     property var tonePending: null
+    property int toneGen: 0                 // only the newest measurement may overwrite panelTone
     // measure a screen rect (logical coords, in a screen scr); inner (optional) = the panel's own rect, left out of the measurement.
     function measureTone(sx, sy, sw, sh) { measureArea(null, Qt.rect(sx, sy, sw, sh), null, true); }
     function measureArea(scr, rect, inner, fresh) {
@@ -285,12 +286,13 @@ Scope {
         if (w < 8 || h < 8) return;
         var args = [Number(0.1), Math.round(x), Math.round(y), Math.round(w), Math.round(h)];
         if (inner) args.push(Math.round(inner.x), Math.round(inner.y), Math.round(inner.width), Math.round(inner.height));
-        var req = { args: args, fresh: fresh === true };
+        var req = { args: args, fresh: fresh === true, gen: ++toneGen };
         if (panelToneProc.running) { tonePending = req; return; }
         runPanelTone(req);
     }
     function runPanelTone(req) {
         panelToneProc.fresh = req.fresh;
+        panelToneProc.gen = req.gen;
         panelToneProc.command = ["sh", toneScript].concat(req.args.map(String));
         panelToneProc.running = true;
     }
@@ -302,8 +304,10 @@ Scope {
     Process {
         id: panelToneProc
         property bool fresh: false
+        property int gen: 0
         stdout: StdioCollector {
             onStreamFinished: {
+                if (panelToneProc.gen !== root.toneGen) return;      // a newer area is being measured
                 var p = text.trim().split(/\s+/);
                 var v = parseFloat(p[0]), sd = parseFloat(p[1]);
                 if (isNaN(v)) return;
@@ -3077,8 +3081,11 @@ Scope {
             seen[key] = -1; btSinkProf[key] = prof;
             if (btSinkPrimed && !profSwitch) res.node = n;
         }
-        for (var k in seen) if (seen[k] === -1 && !here[k]) seen[k] = now;
-        btSinkPrimed = true;
+        for (var k in seen) {
+            if (seen[k] === -1 && !here[k]) seen[k] = now;
+            else if (seen[k] !== -1 && now - seen[k] > 120000) { delete seen[k]; delete btSinkProf[k]; }   // evict long-gone outputs
+        }
+        if (nodes.length > 0) btSinkPrimed = true;   // an empty first poll must not swallow the next real connect
         return res;
     }
     Timer {
@@ -3789,7 +3796,7 @@ Scope {
     }
     readonly property int btConnected: BluetoothModel.connectedCount(Bluetooth.devices.values || [])
     readonly property int btConnectedAudio: BluetoothModel.connectedAudioCount(Bluetooth.devices.values || [])
-    readonly property string btConnectedName: BluetoothModel.connectedName(Bluetooth.devices.values || [])
+    readonly property string btConnectedName: BluetoothModel.connectedName(Bluetooth.devices.values || [], I18n.tr)
     property bool btScanning: false
     readonly property var btDevices: BluetoothModel.entries(Bluetooth.devices.values || [], root.btIconFor)
     property string btBusy: ""             // mac of device currently connecting/disconnecting
@@ -3824,7 +3831,7 @@ Scope {
         root.btError = "";
         root.btBusy = mac;
         if (connected) {
-            btActionProc.command = ["sh", "-c", "bluetoothctl disconnect \"$1\" >/dev/null 2>&1 </dev/null; exit 0", "sh", mac];
+            btActionProc.command = ["sh", "-c", "timeout 20 bluetoothctl disconnect \"$1\" >/dev/null 2>&1 </dev/null; exit 0", "sh", mac];
         } else {
             // pair first when needed (with a simple agent, no PIN prompt), trust, then connect
             btActionProc.command = ["sh", "-c",
@@ -3841,13 +3848,25 @@ Scope {
                 "sh", mac];
         }
         btActionProc.running = true;
+        btActionWatchdog.restart();      // a stuck bluetoothctl must not block further clicks forever
     }
     Process {
         id: btActionProc
         stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") root.btError = text.trim(); }
         onExited: (code, status) => {
+            btActionWatchdog.stop();
             root.btBusy = "";
             if (code !== 0 && root.btError === "") root.btError = "Failed to connect to device.";
+        }
+    }
+    Timer {
+        id: btActionWatchdog
+        interval: 90000
+        onTriggered: {
+            if (!btActionProc.running) return;
+            btActionProc.running = false;
+            root.btBusy = "";
+            if (root.btError === "") root.btError = "Bluetooth action timed out.";
         }
     }
 
@@ -7668,7 +7687,11 @@ Scope {
                 property string ccKbId: ""          // Control Center control that Tab moved to ("" = none)
                 property int ccKbFire: 0            // Return / Space on it: the control with ccKbId clicks itself
                 Timer { interval: 1500; repeat: true; running: ui.pop === "vol"; onTriggered: root.audioTick++ }
-                readonly property bool toastScreen: Quickshell.screens.length === 1 || (Hyprland.focusedMonitor !== null && Hyprland.focusedMonitor.name === win.modelData.name)
+                // Hyprland.focusedMonitor is null for a moment on hotplug / startup: fall back to the primary screen
+                // instead of leaving every screen false (which would kill IPC toasts and popovers).
+                readonly property bool toastScreen: Quickshell.screens.length === 1
+                    || (Hyprland.focusedMonitor !== null ? Hyprland.focusedMonitor.name === win.modelData.name
+                        : (Quickshell.screens.length > 0 && Quickshell.screens[0].name === win.modelData.name))
                 // the Control Center IPC: the focused screen opens it
                 Connections {
                     target: root
@@ -7760,6 +7783,7 @@ Scope {
                     if (spotUi.item) spotUi.item.clearSearchInputs();
                 }
                 function spEscape() {
+                    if (typeof spotContent !== "undefined" && spotContent && spotContent.asking) spotContent.cancelAsk();
                     if (clipMenu) clipMenu = false;
                     else if (spQuery !== "") { if (spotUi.item) spotUi.item.clearSearchInputs(); spQuery = ""; }
                     else if (spMode !== "home") spSetMode("home");
