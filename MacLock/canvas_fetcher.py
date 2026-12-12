@@ -48,13 +48,6 @@ def cache_key(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _stat_or_none(path):
-    try:
-        return path.stat()
-    except OSError:
-        return None
-
-
 def prune(folder, count, limit, min_age=0):
     now = time.time()
     entries = []

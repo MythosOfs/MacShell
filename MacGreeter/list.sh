@@ -15,7 +15,7 @@ users=$(
         # Copy only the known profile fields into the greeter JSON; a tampered profile.json must not inject
         # arbitrary keys into what the greeter (and the QML) reads.
         jq -c --arg u "$u" '{user: $u, name: (.name // ""), avatar: (.avatar // ""),
-            wallpaper: (.wallpaper // ""), use24h: (.use24h // true),
+            wallpaper: (.wallpaper // ""), use24h: (if has("use24h") then .use24h else true end),
             language: (.language // "auto"), clock: (.clock // {})}' "${d}profile.json" 2>/dev/null
     done
     getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 && $7 !~ /(nologin|false)$/ { print $1 "\t" $5 }' | while IFS="$tab" read -r u n; do

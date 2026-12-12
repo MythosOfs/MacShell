@@ -190,7 +190,8 @@ def main():
     track_id = get_track_id(raw)
     if not track_id:
         track_id = discover_spotify_track_id()
-    cache_dir = sys.argv[2].strip() if len(sys.argv) > 2 else os.path.expanduser("~/.cache/maclock/canvas")
+    default_cache = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "maclock", "canvas")
+    cache_dir = sys.argv[2].strip() if len(sys.argv) > 2 else default_cache
 
     if not track_id:
         return

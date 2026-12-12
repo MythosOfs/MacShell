@@ -359,19 +359,7 @@ def run_watch() -> int:
         None,
     )
 
-    def fetch_layout(service: str, path: str, parent_id: int = 0, depth: int = MENU_DEPTH) -> Any:
-        res = bus.call_sync(
-            service,
-            path,
-            DBUSMENU_IFACE,
-            "GetLayout",
-            GLib.Variant("(iias)", (parent_id, depth, MENU_PROPS)),
-            GLib.VariantType("(u(ia{sv}av))"),
-            Gio.DBusCallFlags.NONE,
-            1500,
-            None,
-        )
-        return res.unpack()[1]
+    query_seq = 0
 
     def fetch_layout_async(service: str, path: str, on_done, on_error,
                            parent_id: int = 0, depth: int = MENU_DEPTH) -> None:
@@ -392,6 +380,7 @@ def run_watch() -> int:
             on_error(exc)
 
     def handle_cmd(line: str) -> None:
+        nonlocal query_seq
         try:
             msg = json.loads(line)
         except Exception:
@@ -408,7 +397,13 @@ def run_watch() -> int:
                 emit({"type": "menu", "pid": pid, "menus": [], "service": "", "path": ""})
                 return
 
+            # Generation guard: two quick queries can finish out of order; only the newest reply may win.
+            query_seq += 1
+            seq = query_seq
+
             def on_layout(root: Any) -> None:
+                if seq != query_seq:
+                    return
                 emit({
                     "type": "menu",
                     "pid": pid,
@@ -418,6 +413,8 @@ def run_watch() -> int:
                 })
 
             def on_layout_error(exc: Exception) -> None:
+                if seq != query_seq:
+                    return
                 emit({"type": "menu", "pid": pid, "menus": [], "service": "", "path": "", "error": str(exc)})
 
             fetch_layout_async(entry["service"], entry["path"], on_layout, on_layout_error)

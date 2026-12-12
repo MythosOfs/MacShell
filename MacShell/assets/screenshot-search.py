@@ -1020,9 +1020,16 @@ def search(query):
         args = (match,)
     else:
         sql += "ORDER BY modified DESC"
-    # immutable=1: never try to recover/rewrite a WAL after a reboot on a read-only snapshot; just read it.
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=2)) as db:
-        rows = db.execute(sql + " LIMIT 60", args).fetchall()
+    uri = path.as_uri()
+    try:
+        # Normal read-only connection: sees committed WAL rows from a concurrent index pass.
+        with closing(sqlite3.connect(uri + "?mode=ro", uri=True, timeout=2)) as db:
+            rows = db.execute(sql + " LIMIT 60", args).fetchall()
+    except sqlite3.OperationalError:
+        # Read-only FS or a WAL left over from before a reboot: fall back to an immutable snapshot that
+        # SQLite can open without recovering/rewriting the database.
+        with closing(sqlite3.connect(uri + "?mode=ro&immutable=1", uri=True, timeout=2)) as db:
+            rows = db.execute(sql + " LIMIT 60", args).fetchall()
     return [{"path": path, "title": title or "", "description": desc or "",
              "tags": tags.splitlines() if tags else []}
             for path, title, desc, tags in rows if Path(path).is_file() and not Path(path).is_symlink()]

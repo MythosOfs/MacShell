@@ -1556,7 +1556,8 @@ backup_current() { # backup_current <dest> <name>
 }
 
 restore_component() { # restore_component <dest> <name> — revert one component to this run's backup
-    local dest="$1" name="$2" src="$BACKUP_DIR/$BACKUP_TS/$name"
+    local dest="$1" name="$2"
+    local src="$BACKUP_DIR/$BACKUP_TS/$name"
     [ -n "$BACKUP_TS" ] && [ -d "$src" ] || return 1
     mkdir -p "$dest"
     if have rsync; then
