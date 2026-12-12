@@ -91,6 +91,7 @@ Scope {
     property var barOrder: ({})      // monitor name -> [address]; only replaced when the SET changes (keeps the Repeaters stable)
     property string orderKey: ""
     property var applied: ({})       // addresses whose border / rounding we have set
+    property bool startupReconciled: false
     // while a titlebar is being dragged its position comes from the pointer, not from the (late) geometry feed
     property string dragAddr: ""
     property real dragX: 0
@@ -113,14 +114,34 @@ Scope {
     function closeTileMenu() { tileMenuHideT.stop(); tileMenuAddr = ""; }
     Timer { id: tileMenuHideT; interval: 220; onTriggered: root.tileMenuAddr = "" }
 
-    onClientsChanged: recompute()
-    onMonsChanged: recompute()
+    Timer { id: recomputeT; interval: 16; onTriggered: root.recompute() }
+    function scheduleRecompute() { recomputeT.restart(); }
+    onClientsChanged: { reconcileStartup(); pruneApplied(); scheduleRecompute(); }
+    onMonsChanged: scheduleRecompute()
     onRadiusChanged: { restoreProps(); recompute(); }
     Component.onCompleted: recompute()
 
     function fullscreenOf(c) { return !!c && (c.fullscreen === true || (typeof c.fullscreen === "number" && (c.fullscreen & 2) !== 0)); }
     function addrOf(c) { return "0x" + String(c.address).replace(/^0x/, ""); }
     function sel(addr) { return 'window = "address:' + addr + '"'; }
+
+    function reconcileStartup() {
+        if (startupReconciled || clients.length === 0) return;
+        startupReconciled = true;
+        for (var i = 0; i < clients.length; i++) {
+            var a = addrOf(clients[i]);
+            if (a === "0x" || a === "") continue;
+            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "border_size", value = "unset", ' + sel(a) + ' })');
+            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "unset", ' + sel(a) + ' })');
+            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "no_anim", value = "0", ' + sel(a) + ' })');
+        }
+    }
+
+    function pruneApplied() {
+        var live = [];
+        for (var i = 0; i < clients.length; i++) live.push(addrOf(clients[i]));
+        for (var a in applied) if (live.indexOf(a) < 0) delete applied[a];
+    }
 
     function recompute() {
         var map = {}, order = {}, key = [];
@@ -366,41 +387,44 @@ Scope {
                         property real offX: 0
                         property real offY: 0
                         property bool moving: false
+                        property string dragAddrLocal: ""
                         function surf(mouse) { return mapToItem(w.contentItem, mouse.x, mouse.y); }
                         onPressed: mouse => {
                             if (!deco.m) return;
                             var p = surf(mouse);
                             px = p.x; py = p.y;
+                            dragAddrLocal = deco.m.addr;
                             offX = Math.min(p.x - (deco.m.atX - deco.m.monX), Math.max(40, deco.m.winW - 40));
                             offY = p.y - (deco.m.atY - deco.m.monY);
                             moving = false;
                             root.focusWin(deco.m.addr);
                         }
                         onPositionChanged: mouse => {
-                            if (!pressed || !deco.m) return;
+                            if (!pressed || !deco.m || dragAddrLocal === "") return;
                             var p = surf(mouse);
                             if (!moving) {
                                 if (Math.abs(p.x - px) + Math.abs(p.y - py) < 5) return;
                                 moving = true;
-                                if (!deco.m.floating) root.floatWin(deco.m.addr);
+                                if (!deco.m.floating) root.floatWin(dragAddrLocal);
                             }
                             var nx = deco.m.monX + p.x - offX, ny = deco.m.monY + p.y - offY;
-                            root.dragX = nx; root.dragY = ny; root.dragAddr = deco.m.addr;
-                            root.recompute();
-                            root.moveWin(deco.m.addr, nx, ny);
+                            root.dragX = nx; root.dragY = ny; root.dragAddr = dragAddrLocal;
+                            root.scheduleRecompute();
+                            root.moveWin(dragAddrLocal, nx, ny);
                             if (root.hub && root.hub.wm && root.hub.wm.updateDragSnap)
-                                root.hub.wm.updateDragSnap(w.modelData.name, deco.m.addr, deco.m.monX + p.x, deco.m.monY + p.y);
+                                root.hub.wm.updateDragSnap(w.modelData.name, dragAddrLocal, deco.m.monX + p.x, deco.m.monY + p.y);
                         }
                         onReleased: {
                             var wasMoving = moving;
-                            var addr = deco.m ? deco.m.addr : "";
+                            var addr = dragAddrLocal !== "" ? dragAddrLocal : (deco.m ? deco.m.addr : "");
                             moving = false; root.dragAddr = "";
                             if (wasMoving && addr !== "" && root.hub && root.hub.wm && root.hub.wm.commitDragSnap)
                                 root.hub.wm.commitDragSnap(addr);
+                            dragAddrLocal = "";
                             root.recompute();
                         }
                         onCanceled: {
-                            moving = false; root.dragAddr = "";
+                            moving = false; root.dragAddr = ""; dragAddrLocal = "";
                             if (root.hub && root.hub.wm && root.hub.wm.cancelDragSnap) root.hub.wm.cancelDragSnap();
                             root.recompute();
                         }
@@ -500,7 +524,7 @@ Scope {
                 x: Math.max(8, Math.min(w.width - width - 8, root.tileMenuX))
                 y: Math.max(32, Math.min(w.height - height - 8, root.tileMenuY))
                 width: 226
-                height: tileCol.implicitHeight + 18
+                height: Math.min(w.height - 32, tileCol.implicitHeight + 18)
                 radius: 12
                 color: root.darkMode ? Qt.rgba(0.15, 0.15, 0.17, 0.96) : Qt.rgba(0.98, 0.98, 0.99, 0.96)
                 border.width: 1

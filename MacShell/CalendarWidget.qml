@@ -16,6 +16,7 @@
 import QtQuick
 import QtQuick.Effects
 import "Fonts.js" as Fonts
+import "I18n.js" as I18n
 
 Item {
     id: w
@@ -91,9 +92,9 @@ Item {
         running: w.visible
         onTriggered: { w.syncDate(); if (w.visible) start(); }
     }
-    readonly property var monthNames: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-    readonly property var dayNames: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-    readonly property var letters: ["S", "M", "T", "W", "T", "F", "S"]
+    readonly property var monthNames: { var loc = I18n.locale(), a = []; for (var i = 0; i < 12; i++) a.push(loc.monthName(i)); return a; }
+    readonly property var dayNames: { var loc = I18n.locale(), a = []; for (var i = 0; i < 7; i++) a.push(loc.dayName(i)); return a; }
+    readonly property var letters: { var a = []; for (var i = 0; i < 7; i++) a.push(w.dayNames[i].charAt(0)); return a; }
     readonly property var cal: {
         var d = w.now, y = d.getFullYear(), m = d.getMonth();
         var first = new Date(y, m, 1).getDay();

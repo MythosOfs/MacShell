@@ -85,15 +85,12 @@ ShellRoot {
         }
         function findToplevel(addr) {
             var want = normAddr(addr);
+            if (want === "") return null;
             var ts = Hyprland.toplevels.values;
             for (var i = 0; i < ts.length; i++) {
                 var o = ts[i].lastIpcObject || {};
                 var a = normAddr(o.address || ts[i].address);
-                if (want !== "") {
-                    if (a === want) return { tl: ts[i], ipc: o, addr: a };
-                } else if (o.focusHistoryID === 0 || (ts[i].wayland && ts[i].wayland.activated)) {
-                    return { tl: ts[i], ipc: o, addr: a };
-                }
+                if (a === want) return { tl: ts[i], ipc: o, addr: a };
             }
             return null;
         }
@@ -107,7 +104,7 @@ ShellRoot {
                 var m = hms[j].lastIpcObject;
                 if (m && (m.id === idOrName || m.name === idOrName)) return m;
             }
-            return hms.length > 0 ? hms[0].lastIpcObject : (ms.length > 0 ? ms[0] : null);
+            return null;
         }
         function dockTargetRect(mon, appId, addr) {
             var name = mon ? mon.name : "";
@@ -377,9 +374,12 @@ ShellRoot {
             stdout: StdioCollector {
                 onStreamFinished: {
                     if (text === sharedHub.geoLast) return;          // nothing moved: no JSON parse, no re-sync of every backdrop
-                    sharedHub.geoLast = text;
-                    sharedHub.geoHot = true; geoCool.restart();      // something changed: keep polling fast for a moment
-                    try { var o = JSON.parse(text); sharedHub.monData = o.m; sharedHub.glassClients = o.c; } catch (err) { }
+                    try {
+                        var o = JSON.parse(text);
+                        sharedHub.geoLast = text;
+                        sharedHub.geoHot = true; geoCool.restart();  // something changed: keep polling fast for a moment
+                        sharedHub.monData = o.m; sharedHub.glassClients = o.c;
+                    } catch (err) { }
                 }
             }
         }
@@ -449,6 +449,18 @@ ShellRoot {
                     return;
                 }
                 sharedHub.geoHot = true; geoCool.restart(); tlDebounce.restart();
+            }
+        }
+        Connections {
+            target: Hyprland
+            function onRawEvent(event) {
+                var en = event.name;
+                if (en === "closewindow") {
+                    var a = sharedHub.normAddr(String(event.data).replace(/^0x/i, "").trim().toLowerCase());
+                    if (a && a === sharedHub.lastActive) sharedHub.lastActive = "";
+                } else if (en === "monitoradded" || en === "monitoraddedv2" || en === "monitorremoved" || en === "monitorremovedv2") {
+                    sharedHub.lastActive = "";
+                }
             }
         }
 
@@ -531,7 +543,7 @@ ShellRoot {
                 // monitors only change on workspace / monitor events (those refresh them right away, see onRawEvent): every 6th tick is plenty
                 if ((++monTick % 6) === 0) Hyprland.refreshMonitors();
             } catch (err) { ipcBroken = true; ipcOk = false; return; }
-            if (mo.length === 0 || (ts.length > 0 && cl.length === 0)) { ipcOk = false; return; }
+            if (mo.length === 0 || (ts.length > 0 && cl.length === 0)) { ipcOk = false; monData = []; glassClients = []; return; }
             ipcBroken = false;
             ipcOk = true;
             tlSeed();

@@ -25,6 +25,7 @@ Scope {
     property string fileKind: "file"
     property var previewData: null
     property bool loading: false
+    property string previewError: ""
 
     function openPath(path) {
         var p = String(path || "").trim();
@@ -38,6 +39,7 @@ Scope {
         fileName = clean.substring(clean.lastIndexOf("/") + 1) || p;
         fileKind = Spotlight.fileKindFromPath(p, false);
         previewData = null;
+        previewError = "";
         open = true;
         if (fileKind === "image") {
             loading = false;
@@ -80,8 +82,10 @@ Scope {
                     var o = JSON.parse(text);
                     root.previewData = o;
                     if (o && o.kind === "dir") root.fileKind = "dir";
+                    if (o && o.ok === false) root.previewError = String(o.error || I18n.tr("Preview failed"));
                 } catch (e) {
                     root.previewData = null;
+                    root.previewError = I18n.tr("Preview failed") + (String(text).trim() !== "" ? ": " + String(e.message || e) : "");
                 }
             }
         }
@@ -140,9 +144,15 @@ Scope {
                         anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
                         height: 44
                         Rectangle {
-                            x: 14; anchors.verticalCenter: parent.verticalCenter
+                            id: qlClose; x: 14; anchors.verticalCenter: parent.verticalCenter
                             width: 13; height: 13; radius: 6.5; color: "#FF5F57"
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.close() }
+                            Accessible.role: Accessible.Button
+                            Accessible.name: I18n.tr("Close")
+                            MouseArea {
+                                anchors.fill: parent; anchors.margins: -6; cursorShape: Qt.PointingHandCursor; onClicked: root.close()
+                                Accessible.role: Accessible.Button
+                                Accessible.name: I18n.tr("Close")
+                            }
                         }
                         Text {
                             anchors.centerIn: parent
@@ -156,6 +166,13 @@ Scope {
                             anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter
                             height: 26; radius: 8; width: qlOpenLbl.implicitWidth + 18
                             color: qlOpenBtnMa.containsMouse ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08))
+                            activeFocusOnTab: true
+                            border.width: activeFocus ? 2 : 0
+                            border.color: root.accent
+                            Accessible.role: Accessible.Button
+                            Accessible.name: I18n.tr("Open")
+                            Keys.onReturnPressed: root.activate()
+                            Keys.onEnterPressed: root.activate()
                             Text {
                                 id: qlOpenLbl; anchors.centerIn: parent
                                 text: I18n.tr("Open")
@@ -213,17 +230,19 @@ Scope {
                         }
 
                         Column {
-                            visible: root.fileKind !== "image" && (!root.previewData || !root.previewData.text)
+                            visible: root.fileKind !== "image" && (root.previewError !== "" || !root.previewData || !root.previewData.text)
                             anchors.centerIn: parent
                             spacing: 10
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                text: root.loading ? I18n.tr("Loading preview\u2026")
+                                text: root.previewError !== "" ? root.previewError
+                                      : (root.loading ? I18n.tr("Loading preview\u2026")
                                       : (root.fileKind === "video" || root.fileKind === "audio"
                                          ? I18n.tr("Media file — press Return to play")
                                          : (root.fileKind === "pdf" ? I18n.tr("PDF document — press Return to open")
-                                            : I18n.tr("Press Return to open file")))
-                                color: root.darkMode ? Qt.rgba(1, 1, 1, 0.72) : Qt.rgba(0, 0, 0, 0.65)
+                                            : I18n.tr("Press Return to open file"))))
+                                color: root.previewError !== "" ? "#FF6B63"
+                                      : (root.darkMode ? Qt.rgba(1, 1, 1, 0.72) : Qt.rgba(0, 0, 0, 0.65))
                                 font.family: Fonts.forWeight(Font.Medium, root.fam); font.pixelSize: 14
                             }
                             Text {

@@ -400,6 +400,7 @@ Scope {
     property real revealedAt: 0
 
     function revealDesktop(screenName) {
+        if (desktopRevealed) return true;
         try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
         var mon = monitorFor(screenName);
         if (screenName && !mon) return false;
@@ -409,6 +410,8 @@ Scope {
         if (mon && mon.activeWorkspace) {
             targets = WM.collectRevealTargets(cs, mon.id, mon.activeWorkspace.id);
             targetScreen = mon.name || "";
+        } else if (mon) {
+            return false;
         } else {
             var ms = liveMonitors();
             for (var i = 0; i < ms.length; i++) {
@@ -671,6 +674,16 @@ Scope {
             }
             if (root.stageManager && (en === "openwindow" || en === "closewindow" || en === "workspace" || en === "workspacev2" || en === "movewindow" || en === "movewindowv2")) {
                 stageSyncSoon.restart();
+            }
+        }
+    }
+
+    Connections {
+        target: Hyprland
+        function onRawEvent(event) {
+            var en = event.name;
+            if (en === "monitorremoved" || en === "monitorremovedv2") {
+                if (root.desktopRevealed) root.restoreDesktop();
             }
         }
     }

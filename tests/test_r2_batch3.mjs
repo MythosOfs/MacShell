@@ -145,8 +145,8 @@ assert.deepEqual(
 const dock = read("MacShell/MacDock.qml");
 assert.match(
     dock,
-    /function dropFilesOnApp\(appKey, paths\)\s*\{[\s\S]*?DockLogic\.normalizeLocalPaths\(paths\)[\s\S]*?mv -n -- \\"\$f\\" \\"\$dest\/\\"[\s\S]*?\.concat\(clean\)/,
-    "dropFilesOnApp normalizes file:// URLs before mv to folder"
+    /function dropFilesOnApp\(appKey, paths\)\s*\{[\s\S]*?DockLogic\.normalizeLocalPaths\(paths\)[\s\S]*?mv -n -- \\"\$f\\" \\"\$d\/\$n\\"[\s\S]*?\.concat\(clean\)/,
+    "dropFilesOnApp normalizes file:// URLs before mv to a collision-free name in the folder"
 );
 
 const decor = read("MacShell/WindowDecor.qml");

@@ -70,7 +70,7 @@ Scope {
     property var displays: ({ primary: "", modes: {} })      // saved in ~/.config/macshell/displays.json
     property var monList: []                                  // hyprctl monitors (live)
     property string pendingOut: ""                            // a mode change waiting for "Keep"
-    property string pendingPrev: ""
+    property var pendingPrevModes: ({})                       // output -> mode before the first pending change
     property int revertLeft: 0
     FileView {
         id: dispFile
@@ -79,13 +79,15 @@ Scope {
         onLoaded: { try { root.displays = JSON.parse(text()); } catch (e) {} root.applySavedModes(); }
     }
     function saveDisplays() { dispFile.setText(JSON.stringify(root.displays, null, 2)); }
-    function refreshMons() { if (!monListProc.running) monListProc.running = true; }
+    property bool monRefreshPending: false
+    function refreshMons() { if (!monListProc.running) monListProc.running = true; else monRefreshPending = true; }
     Process {
         id: monListProc
         command: ["hyprctl", "-j", "monitors"]
         stdout: StdioCollector { onStreamFinished: {
             try { root.monList = JSON.parse(text); } catch (e) {}
             if (root.savedModesPending) { root.savedModesPending = false; root.applySavedModes(true); }
+            if (root.monRefreshPending) { root.monRefreshPending = false; root.refreshMons(); }
         } }
     }
     function modeOf(m) { return m.width + "x" + m.height + "@" + Number(m.refreshRate).toFixed(2); }
@@ -111,7 +113,9 @@ Scope {
         var m = null;
         for (var i = 0; i < monList.length; i++) if (monList[i].name === out) m = monList[i];
         if (!m) return;
-        if (pendingOut === "") pendingPrev = modeOf(m);
+        var pm = {}, known = false;
+        for (var pk in pendingPrevModes) { pm[pk] = pendingPrevModes[pk]; if (pk === out) known = true; }
+        if (!known) { pm[out] = modeOf(m); pendingPrevModes = pm; }
         pendingOut = out;
         applyMode(out, mode);
         pendingMode = mode;
@@ -131,11 +135,15 @@ Scope {
         mm[pendingOut] = { mode: pendingMode, position: lm ? (lm.x + "x" + lm.y) : "auto", scale: lm && lm.scale > 0 ? lm.scale : 1 };
         displays = { primary: d.primary || "", modes: mm };
         saveDisplays();
+        var pm = {};
+        for (var pk in pendingPrevModes) if (pk !== pendingOut) pm[pk] = pendingPrevModes[pk];
+        pendingPrevModes = pm;
         pendingOut = ""; pendingMode = "";
     }
     function revertMode() {
         revertTimer.stop();
-        if (pendingOut !== "" && pendingPrev !== "") applyMode(pendingOut, pendingPrev);
+        for (var out in pendingPrevModes) applyMode(out, pendingPrevModes[out]);
+        pendingPrevModes = ({});
         pendingOut = ""; pendingMode = "";
     }
     property bool savedModesPending: false
@@ -375,7 +383,7 @@ Scope {
     Process {
         id: stackListProc
         property string targetPath: ""
-        command: ["sh", "-c", "printf 'P:%s\\n' \"$1\"; cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -printf '%T@\\t%y\\t%f\\n' 2>/dev/null | sort -rn | head -n 36", "sh", targetPath]
+        command: ["sh", "-c", "printf 'P:%s\\n' \"$1\"; cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -printf '%T@\\t%Y\\t%f\\0' 2>/dev/null | sort -zrn | head -zn 36", "sh", targetPath]
         stdout: StdioCollector {
             onStreamFinished: {
                 // the listing carries its own folder path, so a displaced run's late output can never be parsed
@@ -425,7 +433,7 @@ Scope {
         var clean = DockLogic.normalizeLocalPaths(paths);
         if (clean.length === 0) return;
         if (it.special === "folder" && it.folderPath) {
-            Quickshell.execDetached(["sh", "-c", "dest=\"$1\"; shift; for f in \"$@\"; do mv -n -- \"$f\" \"$dest/\"; done", "sh", it.folderPath].concat(clean));
+            Quickshell.execDetached(["sh", "-c", "d=\"$1\"; shift; for f in \"$@\"; do [ \"$f\" = \"$d\" ] && continue; b=$(basename -- \"$f\"); stem=\"$b\"; ext=\"\"; case \"$b\" in *.*) stem=\"${b%.*}\"; ext=\".${b##*.}\";; esac; n=\"$b\"; i=2; while [ -e \"$d/$n\" ] || [ -L \"$d/$n\" ]; do n=\"$stem $i$ext\"; i=$((i+1)); done; mv -n -- \"$f\" \"$d/$n\"; done", "sh", it.folderPath].concat(clean));
             return;
         }
         openFilesWithApp(it, clean);
@@ -1451,7 +1459,7 @@ Scope {
                     readonly property bool isWin: ui.tearItem !== null && ui.tearItem.kind === "win"
                     // a window preview is picked up like the window itself: the higher it's pulled out of the Dock the
                     // closer it gets to the window's real size, held near its title bar (no wiggle — it's a window)
-                    readonly property real liftRaw: isWin ? Math.max(0, Math.min(1, (ui.activeTop - ui.tearY) / 240)) : 0
+                    readonly property real liftRaw: isWin ? Math.max(0, Math.min(1, ui.tearDist() / 240)) : 0
                     property real lift: 1 - Math.pow(1 - liftRaw, 3)
                     Behavior on lift { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                     readonly property real thumbW: 170
@@ -1764,7 +1772,10 @@ Scope {
                     target: tearGhost; property: "opacity"; to: 0; duration: 180; easing.type: Easing.OutCubic
                     onFinished: if (!ui.tearing) ui.tearItem = null
                 }
-                onTearXChanged: if (following) Qt.callLater(moveReal)
+                onTearXChanged: {
+                    if (following) Qt.callLater(moveReal);
+                    else if (root.isVertical && tearing && tearAddr && tearGhost.liftRaw >= 1) handoff();
+                }
                 onTearYChanged: {
                     if (following) Qt.callLater(moveReal);
                     else if (tearing && tearAddr && tearGhost.liftRaw >= 1) handoff();
@@ -1841,7 +1852,7 @@ Scope {
                 function endTear() {
                     if (!tearing) return;
                     // a window: let go wherever the pointer is — it simply stays there
-                    if (tearAddr && (following || tearY < activeTop - 30)) {
+                    if (tearAddr && (following || tornOut())) {
                         if (!following) handoff();
                         finishFollow();
                         justDragged = true;
@@ -1852,7 +1863,7 @@ Scope {
                     oldSnap.oldTl = null;
                     justDragged = true;
                     Qt.callLater(function () { ui.justDragged = false; });
-                    if (tearY < activeTop - 30) {
+                    if (tornOut()) {
                         tearLaunch.item = tearItem;
                         tearLaunch.restart();               // enlarge + fade, then open / focus
                     } else {
@@ -1872,8 +1883,18 @@ Scope {
                 }
                 function naturalCenter(i) {
                     var c = rep.itemAt(i);
-                    return c ? row.mapToItem(ui, c.x + c.width / 2, 0).x : 0;
+                    if (!c) return 0;
+                    return root.isVertical ? row.mapToItem(ui, 0, c.y + c.height / 2).y
+                                           : row.mapToItem(ui, c.x + c.width / 2, 0).x;
                 }
+                function tearDist() {
+                    if (root.isVertical)
+                        return root.dockPosition === "left"
+                            ? tearX - (root.margin + root.bgHeight)
+                            : (width - root.margin - root.bgHeight) - tearX;
+                    return activeTop - tearY;
+                }
+                function tornOut() { return tearDist() > 30; }
                 function beginDrag(index, key, pressX, shiftW) {
                     menuItem = null;
                     dragIndex = index;
@@ -1913,6 +1934,22 @@ Scope {
                     justDragged = true;
                     Qt.callLater(function () { ui.justDragged = false; });
                     if (to !== from) root.reorderPinned(from, to);
+                }
+                function cancelDrag() {
+                    dragging = false;
+                    dragKey = "";
+                    dragIndex = -1;
+                    dragTarget = -1;
+                    dragTail = false;
+                    dragDelta = 0;
+                }
+                function cancelTear() {
+                    tearing = false;
+                    following = false;
+                    tearAddr = "";
+                    tearItem = null;
+                    tearGhost.opacity = 1;
+                    tearGhost.zoom = 1;
                 }
 
                 SequentialAnimation {
@@ -2993,25 +3030,33 @@ Scope {
                                     onPositionChanged: mouse => {
                                         if (!(pressedButtons & Qt.LeftButton) || cell.isSep) return;
                                         var ap = ma.mapToItem(ui, mouse.x, mouse.y);
-                                        // pulled up out of the Dock → tear the icon off (any app icon, pinned or running)
+                                        // pulled away from the Dock along its normal → tear the icon off (any app icon, pinned or running)
                                         if (ui.tearing) { ui.tearX = ap.x; ui.tearY = ap.y; return; }
-                                        if (pressY - ap.y > 56 && (cell.modelData.kind === "app" || cell.modelData.kind === "win") && !cell.modelData.special) {
+                                        var pull = root.isVertical
+                                            ? (root.dockPosition === "left" ? ap.x - pressX : pressX - ap.x)
+                                            : (pressY - ap.y);
+                                        if (pull > 56 && (cell.modelData.kind === "app" || cell.modelData.kind === "win") && !cell.modelData.special) {
                                             var home = img.mapToItem(ui, img.width / 2, img.height / 2);
                                             ui.tearX = ap.x; ui.tearY = ap.y;
                                             ui.beginTear(cell.modelData, root.cellIconSrc(cell.modelData), home.x, home.y);
                                             return;
                                         }
                                         if (!cell.canDrag) return;
-                                        var ax = ap.x;
+                                        var ax = root.isVertical ? ap.y : ap.x;
+                                        var pressAxis = root.isVertical ? pressY : pressX;
                                         if (!ui.dragging) {
-                                            if (Math.abs(ax - pressX) < 8) return;
-                                            ui.beginDrag(cell.index, cell.modelData.key, pressX, cell.width + root.spacing);
+                                            if (Math.abs(ax - pressAxis) < 8) return;
+                                            ui.beginDrag(cell.index, cell.modelData.key, pressAxis, (root.isVertical ? cell.height : cell.width) + root.spacing);
                                         }
                                         if (cell.isDragged) ui.dragUpdate(ax);
                                     }
                                     onReleased: mouse => {
                                         if (ui.tearing) { ui.endTear(); return; }
                                         if (ui.dragging && cell.isDragged) ui.endDrag();
+                                    }
+                                    onCanceled: {
+                                        if (ui.tearing) ui.cancelTear();
+                                        if (ui.dragging) ui.cancelDrag();
                                     }
                                     onClicked: mouse => {
                                         if (ui.justDragged) return;

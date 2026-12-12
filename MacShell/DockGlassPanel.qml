@@ -171,7 +171,7 @@ Item {
                 blurEnabled: true
                 blurMax: gp.blurReach
                 blur: gp.blurAmount
-                saturation: 0.30
+                saturation: 1.0
                 brightness: gp.dark ? -0.03 : 0.03
                 maskEnabled: true
                 maskSource: maskShape

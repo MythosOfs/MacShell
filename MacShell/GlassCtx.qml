@@ -27,6 +27,8 @@ QtObject {
     property bool whiteEdge: true       // the light inner ring of the non-liquid pane (off for Spotlight: dark outline only)
     property bool menuDepth: false      // rich File-menu dark mode depth gradient + precision double edge
     property bool showBorders: false    // Accessibility "Show borders": 1 px contour around every slab
+    property color a11yBorderDark: Qt.rgba(1, 1, 1, 0.35)
+    property color a11yBorderLight: Qt.rgba(0, 0, 0, 0.25)
     property real contrastBoost: 0      // Accessibility "Increase contrast": added to tint (0.25 when on)
     property real grain: 0.03
     property bool debug: false

@@ -111,6 +111,6 @@ Item {
         color: "transparent"
         antialiasing: true
         border.width: 1
-        border.color: gg.gx.dark ? Qt.rgba(1, 1, 1, 0.35) : Qt.rgba(0, 0, 0, 0.25)
+        border.color: gg.gx.dark ? gg.gx.a11yBorderDark : gg.gx.a11yBorderLight
     }
 }

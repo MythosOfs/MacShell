@@ -28,6 +28,7 @@ Scope {
     readonly property string home: Quickshell.env("HOME")
     property string xdgDesktop: ""
     readonly property string dir: xdgDesktop !== "" ? xdgDesktop : home + "/Desktop"
+    onDirChanged: { rawItems = []; lastScanText = ""; scan(); }
 
     readonly property bool enabled: dock ? dock.desktopIcons : true
 
@@ -295,7 +296,7 @@ Scope {
         var m = {}; for (var k in folderGlyphs) m[k] = folderGlyphs[k];
         for (var i = 0; i < paths.length; i++) { if (name === "") delete m[paths[i]]; else m[paths[i]] = name; }
         folderGlyphs = m;
-        Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macshell\" && printf '%s' \"$1\" > \"$HOME/.config/macshell/desktop-glyphs.json\"", "sh", JSON.stringify(m)]);
+        root.writeJsonAtomic(root.home + "/.config/macshell/desktop-glyphs.json", JSON.stringify(m));
     }
     // ── folder emoji (any emoji drawn on a folder), kept in ~/.config/macshell/desktop-emojis.json ──
     property var folderEmoji: ({})
@@ -328,7 +329,7 @@ Scope {
         var m = {}; for (var k in folderEmoji) m[k] = folderEmoji[k];
         for (var i = 0; i < paths.length; i++) { if (emoji === "") delete m[paths[i]]; else m[paths[i]] = emoji; }
         folderEmoji = m;
-        Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macshell\" && printf '%s' \"$1\" > \"$HOME/.config/macshell/desktop-emojis.json\"", "sh", JSON.stringify(m)]);
+        root.writeJsonAtomic(root.home + "/.config/macshell/desktop-emojis.json", JSON.stringify(m));
     }
     // Only the picker needs the full list. Existing folder icons resolve their saved glyph directly.
     Process {
@@ -351,7 +352,7 @@ Scope {
         var m = {}; for (var k in folderColors) m[k] = folderColors[k];
         for (var i = 0; i < paths.length; i++) { if (name === "none") delete m[paths[i]]; else m[paths[i]] = name; }
         folderColors = m;
-        Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macshell\" && printf '%s' \"$1\" > \"$HOME/.config/macshell/desktop-colors.json\"", "sh", JSON.stringify(m)]);
+        root.writeJsonAtomic(root.home + "/.config/macshell/desktop-colors.json", JSON.stringify(m));
     }
 
     // ── info for Quick Preview ──
@@ -459,10 +460,13 @@ Scope {
 
 
     property bool scanPending: false
+    property int scanSeq: 0
     function scan() {
         if (!root.enabled || root.xdgDesktop === "") return;
         if (lsProc.running) { scanPending = true; return; }
         scanPending = false;
+        scanSeq++;
+        lsProc.seq = scanSeq;
         lsProc.command = ["sh", "-c",
             "mkdir -p \"$1\"; cd \"$1\" && find . -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%Y\\t%y\\t%T@\\t%f\\n' 2>/dev/null | LC_ALL=C sort -t\"$(printf '\\t')\" -k1,1 -k4,4f | head -200", "sh", root.dir];
         lsProc.running = true;
@@ -472,9 +476,11 @@ Scope {
     property bool deskWatchReady: false
     Process {
         id: lsProc
+        property int seq: 0
         onExited: if (root.scanPending) { root.scanPending = false; root.scan(); }
         stdout: StdioCollector {
             onStreamFinished: {
+                if (lsProc.seq !== root.scanSeq) return;
                 if (text === root.lastScanText) return;
                 root.lastScanText = text;
                 var out = [], ls = text.split("\n");
@@ -532,8 +538,11 @@ Scope {
         onLoaded: { try { root.places = JSON.parse(text()); } catch (e) { root.places = ({}); } }
     }
 
+    function writeJsonAtomic(path, json) {
+        Quickshell.execDetached(["sh", "-c", "d=$(dirname -- \"$1\"); mkdir -p \"$d\" || exit 1; f=$(mktemp \"$d/.tmp.XXXXXX\") || exit 1; printf '%s' \"$2\" > \"$f\" && mv -f -- \"$f\" \"$1\"", "sh", path, json]);
+    }
     function savePlaces() {
-        Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macshell\" && printf '%s' \"$1\" > \"$HOME/.config/macshell/desktop.json\"", "sh", JSON.stringify(places)]);
+        writeJsonAtomic(root.home + "/.config/macshell/desktop.json", JSON.stringify(places));
     }
     function setPlace(name, screenName, x, y) {
         var m = {}; for (var k in places) m[k] = places[k];
@@ -998,7 +1007,14 @@ Scope {
                     delegate: DesktopIcon {
                         id: icon
                         required property var modelData
-                        readonly property var place: w.layoutMap[modelData.name] || null
+                        required property int index
+                        readonly property var place: {
+                            var p = w.layoutMap[modelData.name];
+                            if (p) return p;
+                            var i = index;
+                            return { x: Math.max(0, w.width - root.cellW - 16 - (i % 6) * 12),
+                                     y: Math.max(0, w.height - root.cellH - 96 - Math.floor(i / 6) * 12) };
+                        }
                         readonly property bool moving: w.dragActive && selected
                         visible: place !== null && root.trashHidden[modelData.path] !== true
                         x: (place ? place.x : 0) + (moving ? w.dragDX : 0)

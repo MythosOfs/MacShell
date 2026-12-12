@@ -97,11 +97,32 @@ Scope {
         idx = idx < 0 ? (delta > 0 ? 0 : l.length - 1) : (idx + delta + l.length) % l.length;
         actSelectedPid = l[idx].pid;
     }
+    property int actArmedPid: 0
+    property string actArmedName: ""
+    onActSelectedPidChanged: if (actSelectedPid !== actArmedPid) { actArmedPid = 0; actArmedName = ""; }
+    onActFilterChanged: actSelectedPid = -1
+    function removeProc(pid) { procList = procList.filter(function (p) { return p.pid !== pid; }); }
+    function actProcFor(pid) {
+        for (var i = 0; i < procList.length; i++) if (procList[i].pid === pid) return procList[i];
+        return null;
+    }
     function actKill(sig) {
         if (actSelectedPid <= 0) return;
-        Quickshell.execDetached(["kill", sig, String(actSelectedPid)]);
+        var p = actProcFor(actSelectedPid);
+        if (!p) { actSelectedPid = -1; return; }
+        Quickshell.execDetached(["kill", sig, String(p.pid)]);
+        removeProc(p.pid);
         actSelectedPid = -1;
-        refreshProcs();
+    }
+    function actForceQuit() {
+        if (actSelectedPid <= 0) return;
+        var p = actProcFor(actSelectedPid);
+        if (!p) { actSelectedPid = -1; return; }
+        if (actArmedPid !== p.pid || actArmedName !== p.name) { actArmedPid = p.pid; actArmedName = p.name; return; }
+        Quickshell.execDetached(["kill", "-9", String(p.pid)]);
+        actArmedPid = 0; actArmedName = "";
+        removeProc(p.pid);
+        actSelectedPid = -1;
     }
     function actCycleTab(dir) {
         var i = actTabs.indexOf(actTab);
@@ -165,7 +186,7 @@ Scope {
         running: root.activityOpen
         onTriggered: root.refreshProcs()
     }
-    onActTabChanged: if (activityOpen) refreshProcs()
+    onActTabChanged: { actSelectedPid = -1; if (activityOpen) refreshProcs(); }
 
     function focusedScreen() {
         var fm = Hyprland.focusedMonitor;
@@ -478,16 +499,16 @@ Scope {
                                     Text { id: actTerm; anchors.centerIn: parent; text: I18n.tr("Quit"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
                                     MouseArea {
                                         anchors.fill: parent; enabled: root.actSelectedPid > 0; cursorShape: Qt.PointingHandCursor
-                                        onClicked: { Quickshell.execDetached(["kill", "-TERM", String(root.actSelectedPid)]); root.actSelectedPid = -1; root.refreshProcs(); }
+                                        onClicked: root.actKill("-TERM")
                                     }
                                 }
                                 Rectangle {
                                     height: 28; radius: 8; width: actForce.implicitWidth + 18
                                     color: root.actSelectedPid > 0 ? "#FF453A" : (root.darkMode ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(0, 0, 0, 0.06))
-                                    Text { id: actForce; anchors.centerIn: parent; text: I18n.tr("Force Quit"); color: root.actSelectedPid > 0 || root.darkMode ? "#FFFFFF" : Qt.rgba(0, 0, 0, 0.35); font.pixelSize: 12; font.weight: Font.DemiBold }
+                                    Text { id: actForce; anchors.centerIn: parent; text: root.actArmedPid > 0 ? (I18n.tr("Confirm: ") + root.actArmedName) : I18n.tr("Force Quit"); color: root.actSelectedPid > 0 || root.darkMode ? "#FFFFFF" : Qt.rgba(0, 0, 0, 0.35); font.pixelSize: 12; font.weight: Font.DemiBold }
                                     MouseArea {
                                         anchors.fill: parent; enabled: root.actSelectedPid > 0; cursorShape: Qt.PointingHandCursor
-                                        onClicked: { Quickshell.execDetached(["kill", "-9", String(root.actSelectedPid)]); root.actSelectedPid = -1; root.refreshProcs(); }
+                                        onClicked: root.actForceQuit()
                                     }
                                 }
                             }
