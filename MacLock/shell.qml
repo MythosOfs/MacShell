@@ -27,9 +27,13 @@ ShellRoot {
     property bool lockRequested: !daemonMode
     function requestLock() {
         if (preview) return;
+        // A lock request while the unlock animation is already running must not re-arm the lock.
+        if (lockState.unlocking) return;
         // Re-read the user's settings on every lock: in daemon mode this process can live for
         // hours, so wallpaper/avatar/language/clock must not stay frozen at its start-up values.
         lockState.refreshSettings();
+        // the focused output may have changed while unlocked (dock, hotplug), so re-pick the primary
+        pickPrimary();
         lockRequested = true;
     }
     // A lost session lock (another locker took over, the compositor ended it, …) must not leave the
@@ -98,6 +102,7 @@ ShellRoot {
         property string pass: ""
         property bool busy: false
         property int fails: 0
+        property bool cooldown: false     // backoff after a failed attempt (pam_faillock protection)
         property string message: ""
         property bool engaged: false
         property bool unlocking: false
@@ -131,6 +136,7 @@ ShellRoot {
         function refreshSettings() {
             if (!wallProbe.running) wallProbe.running = true;
             if (!userProbe.running) userProbe.running = true;
+            if (!soundProbe.running) soundProbe.running = true;
         }
 
         function poke() {
@@ -140,6 +146,7 @@ ShellRoot {
         }
         function submit() {
             if (busy || unlocking || pass.length === 0) return;
+            if (cooldown) { message = "Try again shortly"; msgTimer.restart(); return; }
             if (pam.active) pam.abort();
             authSeq++;
             activeSeq = authSeq;
@@ -160,6 +167,20 @@ ShellRoot {
             pass = "";
             message = msg;
             fails++;
+            // exponential backoff (1 s, 2 s, 4 s … capped at 30 s) so an automated retry cannot
+            // hammer PAM until pam_faillock locks the account
+            cooldownTimer.interval = Math.min(30000, 1000 * Math.pow(2, Math.min(5, Math.max(0, fails - 1))));
+            cooldown = true;
+            cooldownTimer.restart();
+            msgTimer.restart();
+        }
+        function cancelAuth() {
+            if (!busy) return;
+            authSeq++;
+            busy = false;
+            if (pam.active) pam.abort();
+            pamTimeout.stop();
+            message = "Authentication cancelled";
             msgTimer.restart();
         }
         function unlock() {
@@ -211,11 +232,23 @@ ShellRoot {
     // any key press pokes (engage = one check) and Caps Lock itself re-checks via capsSoon. An idle lock spawns nothing.
     Timer { interval: 700; repeat: true; running: lockState.engaged; triggeredOnStart: true; onTriggered: lockState.checkCaps() }
 
-    Timer { interval: 1000; running: true; repeat: true; triggeredOnStart: true; onTriggered: lockState.now = new Date() }
-    // preview-only test hook: MACLOCK_TEST_MORPH=1 flips 12/24-hour every 1.5 s so the clock morph can be checked
+    // the clock only shows minutes: tick once at each minute boundary instead of re-reading Date() every second
+    // (the lock screen's own live timer keeps running at 250 ms only while a timer/stopwatch is on screen)
+    Timer {
+        id: clockTimer
+        interval: 1000
+        running: true
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: {
+            lockState.now = new Date();
+            clockTimer.interval = 60000 - (Date.now() % 60000);
+        }
+    }
     Timer { interval: 1500; repeat: true; running: root.preview && Quickshell.env("MACLOCK_TEST_MORPH") === "1"; onTriggered: lockState.use24h = !lockState.use24h }
     Timer { id: idleTimer; interval: 9000; onTriggered: if (lockState.pass.length === 0 && !lockState.busy) lockState.engaged = false }
     Timer { id: msgTimer; interval: 3500; onTriggered: lockState.message = "" }
+    Timer { id: cooldownTimer; onTriggered: lockState.cooldown = false }
     // let the exit animation play, then drop the lock and quit
     Timer {
         id: unlockTimer
@@ -309,9 +342,9 @@ ShellRoot {
         command: ["sh", "-c",
             "n=$(getent passwd \"$USER\" | cut -d: -f5 | cut -d, -f1); printf '%s\\n' \"${n:-$USER}\"; "
             + "for a in \"$HOME/.face\" \"$HOME/.face.icon\" \"/var/lib/AccountsService/icons/$USER\"; do [ -f \"$a\" ] && { printf '%s' \"$a\"; break; }; done; echo; "
-            + "if [ \"$(nmcli radio wifi 2>/dev/null)\" = enabled ]; then s=$(nmcli -t -f ACTIVE,SIGNAL dev wifi 2>/dev/null | grep '^yes' | head -n1 | cut -d: -f2); "
+            + "if [ \"$(timeout 3 nmcli radio wifi 2>/dev/null)\" = enabled ]; then s=$(timeout 3 nmcli -t -f ACTIVE,SIGNAL dev wifi 2>/dev/null | grep '^yes' | head -n1 | cut -d: -f2); "
             + "[ -n \"$s\" ] && printf '%s' \"$s\" || printf 0; else printf -- -1; fi; echo; "
-            + "nmcli -t -f TYPE,STATE dev 2>/dev/null | grep -q '^ethernet:connected$' && echo eth || echo -; "
+            + "timeout 3 nmcli -t -f TYPE,STATE dev 2>/dev/null | grep -q '^ethernet:connected$' && echo eth || echo -; "
             + "[ \"$(jq -r '.uiSounds' \"$HOME/.config/macbar/settings.json\" 2>/dev/null)\" != false ] && [ ! -f \"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}/macshell-gaming.state\" ] && echo snd || echo -; "
             + "jq -r '.lockArtBackground' \"$HOME/.config/macbar/settings.json\" 2>/dev/null || echo true; "
             + "jq -r '.use24h' \"$HOME/.config/macbar/settings.json\" 2>/dev/null || echo true; "
@@ -331,6 +364,19 @@ ShellRoot {
                 var lang = (l[7] || "auto").trim();
                 Qt.uiLanguage = (lang === "auto" || lang === "null") ? "" : lang;
                 if (!Quickshell.env("MACLOCK_CLOCK")) { try { lockState.clockCfg = JSON.parse((l[8] || "{}").trim() || "{}"); } catch (e) { } }
+            }
+        }
+    }
+    // The lock sound must not wait behind the slower nmcli/status probe: read the one setting it needs with a
+    // short timeout and play it as soon as that returns.
+    Process {
+        id: soundProbe
+        running: true
+        command: ["sh", "-c",
+            "[ \"$(jq -r '.uiSounds' \"$HOME/.config/macbar/settings.json\" 2>/dev/null)\" != false ] && [ ! -f \"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}/macshell-gaming.state\" ] && echo snd || echo -"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                lockState.sounds = text.trim() === "snd";
                 if (!root.preview) lockState.sound("lock");
             }
         }

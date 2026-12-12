@@ -15,6 +15,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import Quickshell.Services.Greetd
+import "I18n.js" as I18n
 
 ShellRoot {
     id: root
@@ -94,6 +95,7 @@ ShellRoot {
         property string pass: ""
         property bool busy: false
         property int fails: 0
+        property bool cooldown: false     // backoff after a failed attempt
         property string message: ""
         property bool engaged: false
         property bool unlocking: false
@@ -113,10 +115,11 @@ ShellRoot {
         function poke() { if (!engaged) checkCaps(); engaged = true; idleTimer.restart(); }
         function submit() {
             if (busy || unlocking || pass.length === 0) return;
+            if (cooldown) { message = I18n.tr("Try again shortly"); msgTimer.restart(); return; }
             message = "";
             if (root.preview) { busy = true; previewTimer.start(); return; }
-            if (!root.underGreetd) { fail("Not started by greetd"); return; }
-            if (root.loginUser === "") { fail("No user to log in"); return; }
+            if (!root.underGreetd) { fail(I18n.tr("Not started by greetd")); return; }
+            if (root.loginUser === "") { fail(I18n.tr("No user to log in")); return; }
             authSeq++;
             activeSeq = authSeq;
             responded = false;
@@ -124,12 +127,32 @@ ShellRoot {
             authTimeout.restart();
             Greetd.createSession(root.loginUser);
         }
-        function fail(msg) { authSeq++; pass = ""; message = msg; fails++; msgTimer.restart(); }
+        function fail(msg) {
+            authSeq++;
+            pass = "";
+            message = msg;
+            fails++;
+            // exponential backoff (1 s, 2 s, 4 s … capped at 30 s) so retries cannot hammer PAM
+            cooldownTimer.interval = Math.min(30000, 1000 * Math.pow(2, Math.min(5, Math.max(0, fails - 1))));
+            cooldown = true;
+            cooldownTimer.restart();
+            msgTimer.restart();
+        }
+        function cancelAuth() {
+            if (!busy) return;
+            authSeq++;
+            busy = false;
+            if (root.underGreetd && !root.preview) Greetd.cancelSession();
+            authTimeout.stop();
+            message = I18n.tr("Authentication cancelled");
+            msgTimer.restart();
+        }
         function unlock() { authSeq++; unlocking = true; unlockTimer.start(); }
     }
     Timer { interval: 1000; running: true; repeat: true; triggeredOnStart: true; onTriggered: gs.now = new Date() }
     Timer { id: idleTimer; interval: 9000; onTriggered: if (gs.pass.length === 0 && !gs.busy) gs.engaged = false }
     Timer { id: msgTimer; interval: 3500; onTriggered: gs.message = "" }
+    Timer { id: cooldownTimer; onTriggered: gs.cooldown = false }
     Timer { id: previewTimer; interval: 700; onTriggered: { gs.busy = false; gs.unlock(); } }
     // let the exit animation play, then start the session
     Timer {
@@ -147,7 +170,7 @@ ShellRoot {
             if (!gs.busy || gs.activeSeq !== gs.authSeq) return;
             gs.busy = false;
             if (root.underGreetd && !root.preview) Greetd.cancelSession();
-            gs.fail("Authentication timed out");
+            gs.fail(I18n.tr("Authentication timed out"));
         }
     }
 
@@ -163,7 +186,7 @@ ShellRoot {
                 authTimeout.stop();
                 gs.busy = false;
                 Greetd.cancelSession();
-                gs.fail("Incorrect password");
+                gs.fail(I18n.tr("Incorrect password"));
                 return;
             }
             gs.responded = true;
@@ -173,14 +196,16 @@ ShellRoot {
             authTimeout.stop();
             if (!gs.busy || gs.activeSeq !== gs.authSeq) return;
             gs.busy = false;
-            gs.fail("Incorrect password");
+            // greetd/PAM's own message is more precise than a generic "Incorrect password"
+            var m = String(message || "").trim();
+            gs.fail(m !== "" ? m : I18n.tr("Incorrect password"));
             Greetd.cancelSession();
         }
         function onError(err) {
             authTimeout.stop();
             if (!gs.busy || gs.activeSeq !== gs.authSeq) return;
             gs.busy = false;
-            gs.fail("Authentication error");
+            gs.fail(I18n.tr("Authentication error"));
             Greetd.cancelSession();
         }
         function onReadyToLaunch() {
@@ -193,7 +218,10 @@ ShellRoot {
     }
 
     // ── one-shot lookups ──
+    property int listTries: 0
+    Timer { id: listRetry; interval: 2000; onTriggered: { if (!listProc.running) listProc.running = true; } }
     Process {
+        id: listProc
         running: true
         command: ["sh", Quickshell.shellDir + "/list.sh", root.stateRoot]
         stdout: StdioCollector {
@@ -203,6 +231,14 @@ ShellRoot {
                 var o = {};
                 try { o = JSON.parse(text.trim().split("\n").pop()); } catch (e) { o = {}; }
                 var us = o.users || [], i;
+                // list.sh can fail transiently (data not yet copied, jq missing): retry a few times instead of
+                // leaving the greeter permanently without users
+                if (us.length === 0 && root.listTries < 5) {
+                    root.listTries++;
+                    listRetry.restart();
+                    return;
+                }
+                root.listTries = 0;
                 root.sessions = o.sessions || [];
                 // the last user who logged in comes first
                 for (i = 0; i < us.length; i++) if (us[i].user === o.lastUser) { us.unshift(us.splice(i, 1)[0]); break; }
@@ -231,7 +267,8 @@ ShellRoot {
     }
     Process {
         id: capsProc
-        command: ["sh", "-c", "cat /sys/class/leds/*capslock/brightness 2>/dev/null | grep -q 1 && echo true || echo false"]
+        // Hyprland's per-keyboard state, same source as MacLock (the LED can stay lit with virtual keyboards).
+        command: ["sh", "-c", "hyprctl devices -j 2>/dev/null | jq -r '[.keyboards[] | select(.main) | .capsLock] | any'"]
         stdout: StdioCollector { onStreamFinished: gs.capsLock = text.trim() === "true" }
     }
 
@@ -243,13 +280,19 @@ ShellRoot {
         property bool active: false
         property real u: 1
         signal clicked()
+        activeFocusOnTab: true
         implicitWidth: row.implicitWidth + 30 * u
         implicitHeight: 38 * u
         radius: height / 2
         color: cma.containsMouse ? Qt.rgba(1, 1, 1, 0.30) : Qt.rgba(1, 1, 1, active ? 0.24 : 0.14)
-        border.width: 1
-        border.color: Qt.rgba(1, 1, 1, active ? 0.55 : 0.2)
+        border.width: activeFocus ? 2 : 1
+        border.color: activeFocus ? "white" : Qt.rgba(1, 1, 1, active ? 0.55 : 0.2)
         Behavior on color { ColorAnimation { duration: 120 } }
+        Keys.onReturnPressed: chip.clicked()
+        Keys.onEnterPressed: chip.clicked()
+        Keys.onSpacePressed: chip.clicked()
+        Keys.onLeftPressed: { var n = chip.nextItemInFocusChain(false); if (n) n.forceActiveFocus(); }
+        Keys.onRightPressed: { var n = chip.nextItemInFocusChain(true); if (n) n.forceActiveFocus(); }
         Row {
             id: row
             anchors.centerIn: parent
@@ -262,14 +305,13 @@ ShellRoot {
                 asynchronous: true
             }
             Text {
-                id: lbl
                 anchors.verticalCenter: parent.verticalCenter
-                text: chip.label
+                text: (chip.active ? "✓ " : "") + chip.label
                 color: "white"; opacity: 0.94
                 font.family: "Open Runde"; font.pixelSize: 15 * chip.u
             }
         }
-        MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: chip.clicked() }
+        MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { chip.forceActiveFocus(); chip.clicked(); } }
     }
 
     Variants {
@@ -330,9 +372,9 @@ ShellRoot {
                 Row {
                     anchors { right: parent.right; bottom: parent.bottom; rightMargin: 32 * win.u; bottomMargin: 30 * win.u }
                     spacing: 10 * win.u
-                    Chip { u: win.u; label: "Sleep";     onClicked: { if (!root.preview) Quickshell.execDetached(["systemctl", "suspend"]); } }
-                    Chip { u: win.u; label: "Restart";   onClicked: { if (!root.preview) Quickshell.execDetached(["systemctl", "reboot"]); } }
-                    Chip { u: win.u; label: "Shut Down"; onClicked: { if (!root.preview) Quickshell.execDetached(["systemctl", "poweroff"]); } }
+                    Chip { u: win.u; label: I18n.tr("Sleep");     onClicked: { if (!root.preview) Quickshell.execDetached(["systemctl", "suspend"]); } }
+                    Chip { u: win.u; label: I18n.tr("Restart");   onClicked: { if (!root.preview) Quickshell.execDetached(["systemctl", "reboot"]); } }
+                    Chip { u: win.u; label: I18n.tr("Shut Down"); onClicked: { if (!root.preview) Quickshell.execDetached(["systemctl", "poweroff"]); } }
                 }
             }
         }

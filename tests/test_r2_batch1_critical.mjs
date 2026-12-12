@@ -42,7 +42,7 @@ function extractQmlFunction(src, fnName) {
     assert.ok(gr.includes("authTimeout.restart()"), "MacGreeter submit() must start authTimeout");
     assert.ok(gr.includes("authTimeout.stop()"), "MacGreeter Greetd callbacks must stop authTimeout");
     assert.ok(gr.includes("function onError("), "MacGreeter must handle Greetd.onError");
-    assert.ok(gr.includes('gs.fail("Authentication timed out")'), "MacGreeter must report auth timeout");
+    assert.ok(/gs\.fail\((?:I18n\.tr\()?"Authentication timed out"/.test(gr), "MacGreeter must report auth timeout");
 }
 
 // 3. PolkitAuth hardening

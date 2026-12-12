@@ -97,7 +97,7 @@ for (const rel of [
     assert.match(ls, /id:\s*sceneTex[\s\S]*?sourceItem:\s*ls\.glassChainActive\s*\?\s*scene\s*:\s*null/);
     assert.match(ls, /id:\s*glassTex[\s\S]*?sourceItem:\s*ls\.glassChainActive\s*\?\s*sceneBlurFx\s*:\s*null[\s\S]*?textureSize:\s*sceneTex\.textureSize/);
     assert.match(ls, /id:\s*timeGlassLoader[\s\S]*?active:\s*ls\.isPrimary\s*&&\s*ls\.bigT\s*>\s*0/);
-    assert.match(ls, /id:\s*covOldSrc[\s\S]*?sourceItem:\s*\(ls\.isPrimary\s*&&\s*ls\.coverProg\s*<\s*1\)\s*\?\s*ls\.coverOld\s*:\s*null[\s\S]*?live:\s*ls\.isPrimary\s*&&\s*ls\.coverProg\s*<\s*1/);
+    assert.match(ls, /id:\s*covOldSrc[\s\S]*?sourceItem:\s*\(ls\.isPrimary\s*&&\s*(?:ls\.shown\s*&&\s*)?ls\.coverProg\s*<\s*1\)\s*\?\s*ls\.coverOld\s*:\s*null[\s\S]*?live:\s*ls\.isPrimary\s*&&\s*(?:ls\.shown\s*&&\s*)?ls\.coverProg\s*<\s*1/);
 }
 
 // 4. MacShell/shell.qml ipcBroken re-probing with exponential backoff
