@@ -8,6 +8,19 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
+// Extract a brace-balanced block starting at the first `{` at or after `start`. A plain
+// indexOf("}") would stop at the first closing brace and silently hide the rest of a loop body.
+function extractBraced(src, start) {
+    const open = src.indexOf("{", start);
+    assert.ok(open >= 0, "missing opening brace");
+    let depth = 0;
+    for (let i = open; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}" && --depth === 0) return src.slice(open, i + 1);
+    }
+    assert.fail("unbalanced braces");
+}
+
 // 1. Shader 24-tap LUT equivalence + no per-tap transcendentals in blurredDisp
 for (const rel of [
     "MacShell/liquidglass.frag",
@@ -21,7 +34,8 @@ for (const rel of [
     assert.ok(fnStart >= 0, `${rel}: blurredDisp missing`);
     const loopStart = src.indexOf("for (int i = 0; i < TAPS", fnStart);
     assert.ok(loopStart >= 0, `${rel}: TAPS loop missing`);
-    const loopBody = src.slice(loopStart, src.indexOf("}", loopStart) + 1);
+    const loopBody = extractBraced(src, loopStart);
+    assert.ok(loopBody.length > 0, `${rel}: TAPS loop body must be non-empty`);
     assert.doesNotMatch(loopBody, /\b(sin|cos|sqrt|exp)\s*\(/, `${rel}: loop must not call transcendentals`);
     assert.match(src.slice(fnStart, loopStart), /abs\(disperse\)\s*<\s*1e-4/, `${rel}: mono branch must short-circuit zero dispersion`);
 

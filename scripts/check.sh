@@ -1,24 +1,63 @@
 #!/usr/bin/env bash
-# Read-only verification gate for MacShell. Run from anywhere: bash scripts/check.sh
+# Read-only verification gate for MacShell. Run from anywhere: bash scripts/check.sh [--strict]
+# --strict (or MACSHELL_STRICT=1) turns "tool not installed" skips into failures, for CI.
 cd "$(dirname "$0")/.." || exit 1
 fail=0
+strict=0
+for arg in "$@"; do
+    case "$arg" in
+        --strict) strict=1 ;;
+        -h | --help)
+            echo "usage: ${0##*/} [--strict]"
+            exit 0
+            ;;
+        *)
+            echo "unknown argument: $arg" >&2
+            echo "usage: ${0##*/} [--strict]" >&2
+            exit 2
+            ;;
+    esac
+done
+[ "${MACSHELL_STRICT:-0}" = 1 ] && strict=1
 step() { printf '\n== %s\n' "$1"; }
 run() { "$@" || { echo "FAILED: $*"; fail=1; }; }
+# A missing tool is a visible local skip, but a hard failure under --strict.
+require_tool() {
+    if [ "$strict" = 1 ]; then
+        echo "FAILED: required tool missing: $1 (strict mode)"
+        fail=1
+    else
+        echo "skipped: $1 not installed (use --strict / MACSHELL_STRICT=1 to require it)"
+    fi
+}
 list_file=$(mktemp)
 trap '[ -e "$list_file" ] && rm "$list_file"' EXIT
 
 step "python syntax"
-if git ls-files -z -- '*.py' > "$list_file"; then
+# Tracked + untracked *.py, plus extensionless helpers that carry a python shebang (e.g. mac-*-ctl),
+# so a new helper is never silently exempt from the syntax gate.
+py_check() {
+    run python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$1"
+}
+if git ls-files -z --cached --others --exclude-standard > "$list_file"; then
     while IFS= read -r -d '' f; do
-        run python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f"
+        case "$f" in
+            *.py) py_check "$f" ;;
+            *)
+                base=${f##*/}
+                case "$base" in *.*) continue ;; esac
+                [ -f "$f" ] || continue
+                first=$(head -n 1 -- "$f" 2>/dev/null) || continue
+                case "$first" in
+                    *python*) py_check "$f" ;;
+                esac
+                ;;
+        esac
     done < "$list_file"
 else
-    echo "FAILED: git ls-files '*.py'"
+    echo "FAILED: git ls-files"
     fail=1
 fi
-for f in MacShell/assets/mac-discord-ctl MacShell/assets/mac-earbuds-ctl MacShell/assets/mac-iphone-hid contrib/genie/macshell-genie; do
-    run python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f"
-done
 
 # Shell scripts, split by shebang.
 sh_files="install.sh MacShell/macshell-update MacShell/assets/*.sh MacGreeter/*.sh MacGreeter/macshell-greeter* MacLock/*.sh hypr-macshell/scripts/*.sh scripts/check.sh scripts/sync-shared.sh contrib/quickshell-capture-fix/manage contrib/hypr-terminal-glass/macshell-glass-plugin contrib/helium-tab-mixer/install-native-host.sh tests/e2e/*.sh"
@@ -31,12 +70,17 @@ for f in $sh_files; do
     esac
 done
 
-step "shellcheck (errors only)"
+step "shellcheck (warnings and above)"
 if command -v shellcheck >/dev/null; then
+    # The excludes are pre-existing W-level findings in Batch-1/2 files (installer/update, assets, greeter, lock,
+    # setwall); fixing them belongs to those batches so they are pinned here instead of failing every gate run.
+    # New W-level findings in any other code already fail.
     # shellcheck disable=SC2086 # sh_files is an intentional glob list
-    run shellcheck -S error -- $sh_files
+    run shellcheck -S warning \
+        --exclude=SC2010,SC2034,SC2046,SC2088,SC2115,SC2164,SC2174,SC2336,SC2337 \
+        -- $sh_files
 else
-    echo "skipped: shellcheck not installed"
+    require_tool shellcheck
 fi
 
 step "lua syntax"
@@ -58,7 +102,7 @@ if command -v luac >/dev/null; then
         fail=1
     fi
 else
-    echo "skipped: luac not installed"
+    require_tool luac
 fi
 
 step "shared-file sync"
@@ -67,13 +111,18 @@ run bash scripts/sync-shared.sh --check
 step "shader .qsb freshness"
 # Every shipped .qsb is loaded as it is, so it must match a fresh build of its .frag / .vert. Compared after unpacking
 # (a .qsb is a qCompress blob), so a different zlib build cannot make an unchanged shader look stale.
+# A shader source without a .qsb, and a .qsb without a source, are both hard failures instead of a skip.
 qsb=/usr/lib/qt6/bin/qsb
 [ -x "$qsb" ] || qsb=$(command -v qsb)
 if [ -n "$qsb" ]; then
     qsb_dir=$(mktemp -d)
-    if git ls-files -z -- '*.frag' '*.vert' > "$list_file"; then
+    if git ls-files -z --cached --others --exclude-standard -- '*.frag' '*.vert' > "$list_file"; then
         while IFS= read -r -d '' f; do
-            [ -f "$f.qsb" ] || continue
+            if [ ! -f "$f.qsb" ]; then
+                echo "FAILED: missing .qsb for $f (rebuild: qsb --qt6 -o $f.qsb $f)"
+                fail=1
+                continue
+            fi
             if ! "$qsb" --qt6 -o "$qsb_dir/fresh.qsb" -- "$f" >/dev/null 2>&1; then
                 echo "FAILED: qsb could not compile $f"
                 fail=1
@@ -87,12 +136,21 @@ sys.exit(0 if a == b else "stale: " + sys.argv[1] + " (rebuild: qsb --qt6 -o " +
         echo "FAILED: git ls-files '*.frag' '*.vert'"
         fail=1
     fi
+    # Orphaned .qsb (source renamed or removed) must not stay shipped silently.
+    if git ls-files -z --cached --others --exclude-standard -- '*.qsb' > "$list_file"; then
+        while IFS= read -r -d '' q; do
+            [ -f "${q%.qsb}" ] || { echo "FAILED: orphaned .qsb without source: $q"; fail=1; }
+        done < "$list_file"
+    else
+        echo "FAILED: git ls-files '*.qsb'"
+        fail=1
+    fi
     rm -r -- "$qsb_dir"
 else
-    echo "skipped: qsb not installed"
+    require_tool qsb
 fi
 
-step "qmllint (errors only)"
+step "qmllint (types reported, errors fail)"
 qmllint=/usr/lib/qt6/bin/qmllint
 [ -x "$qmllint" ] || qmllint=$(command -v qmllint)
 if [ -n "$qmllint" ]; then
@@ -108,10 +166,12 @@ if [ -n "$qmllint" ]; then
                     fail=1
                 fi
             done
-            out=$("$qmllint" -I /usr/lib/qt6/qml --unqualified disable --missing-property disable \
-                --missing-type disable --import disable --unused-imports disable \
-                --attached-property-reuse disable --unresolved-type disable \
-                --block-scope-var-declaration disable --incompatible-type disable \
+            # Type categories are reported instead of disabled (missing-property/incompatible-type used to slip through
+            # silently). Remaining hits are listed; hard errors and id-shadows-member still fail the gate.
+            out=$("$qmllint" -I /usr/lib/qt6/qml --unqualified disable --missing-property warning \
+                --missing-type warning --import disable --unused-imports disable \
+                --attached-property-reuse disable --unresolved-type warning \
+                --block-scope-var-declaration disable --incompatible-type warning \
                 -- "${qml_files[@]}" 2>&1)
             rc=$?
             if [ "$rc" -ne 0 ]; then
@@ -127,19 +187,79 @@ if [ -n "$qmllint" ]; then
                 printf '%s\n' "$out" | grep -B2 -A3 '\[id-shadows-member\]'
                 fail=1
             fi
+            types=$(printf '%s\n' "$out" | grep -oE '\[(missing-property|missing-type|unresolved-type|incompatible-type)\]' | sort | uniq -c | tr '\n' ' ')
+            [ -n "$types" ] && echo "reported (non-fatal, file-level qmllint disable is the follow-up): $types"
         fi
     fi
 else
-    echo "skipped: qmllint not installed"
+    require_tool qmllint
 fi
 
+step "js syntax"
+js_tmp=$(mktemp -d)
+if command -v node >/dev/null; then
+    if git ls-files -z --cached --others --exclude-standard -- '*.js' > "$list_file"; then
+        while IFS= read -r -d '' f; do
+            # QML JS modules use `.pragma library|singleton` and `.import "x" as Y`, neither is valid to node; strip both.
+            sed -E 's/^[[:space:]]*\.(pragma|import)[[:space:]]+.*$//' -- "$f" > "$js_tmp/check.js"
+            run node --check -- "$js_tmp/check.js"
+        done < "$list_file"
+    else
+        echo "FAILED: git ls-files '*.js'"
+        fail=1
+    fi
+else
+    require_tool node
+fi
+rm -r -- "$js_tmp"
+
 step "node tests"
-for t in tests/test_*.mjs; do
-    run node -- "$t"
-done
+if command -v node >/dev/null; then
+    for t in tests/test_*.mjs; do
+        run timeout 300 node -- "$t"
+    done
+else
+    require_tool node
+fi
 
 step "python tests"
 run python3 -B -m unittest discover -s tests -v
+
+step "e2e (compositor)"
+# The compositor suites need gpu-job and a private display, so they stay opt-in locally but are never a silent skip:
+# MACSHELL_E2E=1 runs every tests/e2e/*.sh (helpers and the already-wired settings-scroll excluded); a missing gpu-job
+# is an explicit FAILED there, and a visible SKIPPED line otherwise.
+if [ "${MACSHELL_E2E:-0}" = 1 ]; then
+    if ! command -v gpu-job >/dev/null && [ -z "${GPU_JOB_SUPERVISOR:-}" ]; then
+        echo "FAILED: MACSHELL_E2E=1 but gpu-job is not installed"
+        fail=1
+    else
+        for t in tests/e2e/*.sh; do
+            case "$t" in
+                *-inner.sh | tests/e2e/settings-scroll.sh) continue ;;
+            esac
+            case "$t" in
+                tests/e2e/mission-control.sh) job=(gpu-job) ;;
+                *) job=(gpu-job --shared) ;;
+            esac
+            if [ -n "${GPU_JOB_SUPERVISOR:-}" ]; then
+                timeout 1800 bash "$t"
+                rc=$?
+            else
+                timeout 1800 "${job[@]}" "$t"
+                rc=$?
+            fi
+            if [ "$rc" -eq 77 ]; then
+                echo "skipped: $t (prerequisites missing, exit 77)"
+            elif [ "$rc" -ne 0 ]; then
+                echo "FAILED: $t (exit $rc)"
+                fail=1
+            fi
+        done
+    fi
+else
+    echo "SKIPPED (not enabled): compositor E2E suite did not run; set MACSHELL_E2E=1 with gpu-job"
+fi
 
 step "rendered scroll/visibility check"
 scroll_mode="${MACSHELL_RENDERED_SCROLL:-auto}"
