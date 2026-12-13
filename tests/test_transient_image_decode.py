@@ -134,10 +134,11 @@ class TransientImageDecode(unittest.TestCase):
         eco = (MACSHELL / "EcosystemApps.qml").read_text()
         cap = (MACSHELL / "CaptureSuite.qml").read_text()
         bar = (MACSHELL / "MacBar.qml").read_text()
+        spot = (MACSHELL / "SpotlightPanel.qml").read_text()
         blocks = {
             "INSPECTOR": block(eco, "visible: !!(root.finderSelected && root.finderSelected.isImage)"),
             "MARKUP": block(cap, "id: mkImg"),
-            "GHOST": block(bar, "source: clipGhost.en && clipGhost.en.thumb ? clipGhost.en.thumb"),
+            "GHOST": block(spot, "source: clipGhost.en && clipGhost.en.thumb ? clipGhost.en.thumb"),
         }
         cls.runs = {}
         with tempfile.TemporaryDirectory() as d:

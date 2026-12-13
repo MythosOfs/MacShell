@@ -50,7 +50,7 @@ for (const needle of ["xdg-user-dir", "folderGenCommand()"]) {
 assert.match(desk, /onEnabledChanged: if \(enabled && deskWatchReady\) scan\(\)/, "runtime enable does not rescan");
 
 // ── R4-8: bar settings FileView loads from its own path; the merge waits for both files, dock look first ──
-const bar = read("MacBar.qml");
+const bar = [read("MacBar.qml"), read("ControlCenterPanel.qml"), read("MacHub.qml"), read("SpotlightPanel.qml")].join("\n");
 assert.match(bar, /id: store\s*\n\s*path: root\.configDir \+ "\/settings\.json"/, "bar settings FileView still waits for its path");
 assert.doesNotMatch(bar, /store\.path\s*=/, "serial store.path hand-off is still there");
 assert.match(bar, /onLoaded: \{ root\.dockLookText = text\(\); root\.dockLookDone = true; root\.mergeSettings\(\); \}/);
@@ -66,8 +66,8 @@ assert.ok(dockApply >= 0 && barApply > dockApply, "bar settings must be applied 
 // ── R4-3: no start-up probes; Control Center and Hub refresh on visibility ──
 assert.doesNotMatch(bar, /interval: 1800; running: true/);
 assert.doesNotMatch(bar, /interval: 2200; running: true/);
-assert.match(bar, /onVisibleChanged: if \(visible\) Qt\.callLater\(function \(\) \{ if \(cc\.visible\) \{ root\.refreshBrightness\(\); root\.refreshKbBrightness\(\); root\.refreshAirDrop\(\); \} \}\)/);
-assert.match(bar, /onVisibleChanged: if \(visible\) \{ root\.refreshKbBrightness\(\); root\.refreshAirDrop\(\); \}/);
+assert.match(bar, /onVisibleChanged: if \(visible\) Qt\.callLater\(function \(\) \{ if \(cc\.visible\) \{ barCtx\.refreshBrightness\(\); barCtx\.refreshKbBrightness\(\); barCtx\.refreshAirDrop\(\); \} \}\)/);
+assert.match(bar, /onVisibleChanged: if \(visible\) \{ barCtx\.refreshKbBrightness\(\); barCtx\.refreshAirDrop\(\); \}/);
 for (const fn of ["refreshKbBrightness", "refreshAirDrop"]) assert.match(bar, new RegExp(`function ${fn}\\(`));
 
 // ── R4-5: one wallpaper probe in shell.qml; the bar only consumes its live path (awww-first, as before) ──

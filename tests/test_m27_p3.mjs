@@ -68,7 +68,7 @@ assert.match(read("MacShell/shell.qml"), /dockTargetRect\(m, appId, norm\)[\s\S]
 assert.match(settings, /Minimize windows into application icon"[\s\S]{0,400}root\.minimizeToAppIcon = v/, "settings toggle");
 
 // ── P3-3 Control Center "Suggested" ──
-const bar = read("MacShell/MacBar.qml");
+const bar = [read("MacShell/MacBar.qml"), read("MacShell/ControlCenterPanel.qml")].join("\n");
 const ccSuggest = lift(bar, "MacBar", "ccSuggest");
 const cat = ["wifi", "bluetooth", "airplane", "focus", "nightshift", "keepawake", "gaming", "record", "mirroring", "airdrop"].map((id) => ({ id }));
 assert.deepEqual(ccSuggest(cat, [], {}, {}, 4), ["wifi", "bluetooth", "airplane", "focus"], "no history: catalog order");
@@ -79,8 +79,8 @@ assert.deepEqual(ccSuggest(cat, cat.map((c) => c.id), {}, {}, 4), [], "everythin
 assert.deepEqual(ccSuggest(cat, [], { record: "3" }, {}, 1), ["record"], "saved counts may come back as strings");
 assert.match(bar, /"ccMigRec", "ccUsage"/, "usage is persisted");
 assert.match(bar, /readonly property var ccSuggested: ccSuggest\(ccCatalog, ccControls, ccUsage, ccBoost, 4\)/);
-assert.match(bar, /root\.ccControls\.indexOf\(d\.id\) < 0 && root\.ccSuggested\.indexOf\(d\.id\) < 0/, "Add Controls does not repeat the suggestions");
-assert.match(bar, /onClicked: root\.ccAdd\(modelData\)/, "one click adds a suggestion");
-assert.match(bar, /function onClicked\(\) \{ if \(!ui\.ccEdit\) root\.ccNoteUse\(ct\.modelData\.id\); \}/, "using a placed control counts");
+assert.match(bar, /barCtx\.ccControls\.indexOf\(d\.id\) < 0 && barCtx\.ccSuggested\.indexOf\(d\.id\) < 0/, "Add Controls does not repeat the suggestions");
+assert.match(bar, /onClicked: barCtx\.ccAdd\(modelData\)/, "one click adds a suggestion");
+assert.match(bar, /function onClicked\(\) \{ if \(!uiCtx\.ccEdit\) barCtx\.ccNoteUse\(ct\.modelData\.id\); \}/, "using a placed control counts");
 assert.match(bar, /SettingsSig\.value\(root\[k\]\)/, "ccUsage changes propagate through settingsSig");
 console.log("test_m27_p3: ok");

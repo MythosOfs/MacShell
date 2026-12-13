@@ -127,8 +127,9 @@ const SettingsNav = loadLib("MacShell/SettingsNav.js", ["escapeAction"]);
     assert.match(shellQml, /sharedHub\.kickGeo\(\)/, "shell.qml triggers kickGeo on monitor hotplug");
 
     const barQml = read("MacShell/MacBar.qml");
+    const ccPanelQml = read("MacShell/ControlCenterPanel.qml");
     assert.match(barQml, /MenuBar\.popEscapeAction\(/, "MacBar.popKey delegates Escape to MenuBar.popEscapeAction");
-    assert.match(barQml, /id:\s*ccQueryIn[\s\S]{0,1200}ui\.ccEdit = false;\s*ui\.forceActiveFocus\(\)/, "ccQueryIn Escape exits ccEdit instead of closing whole CC");
+    assert.match(ccPanelQml, /id:\s*ccQueryIn[\s\S]{0,1200}uiCtx\.ccEdit = false;\s*uiCtx\.forceActiveFocus\(\)/, "ccQueryIn Escape exits ccEdit instead of closing whole CC");
 
     const settingsQml = read("MacShell/SettingsWindow.qml");
     assert.doesNotMatch(settingsQml, /Shortcut\s*\{\s*sequences:\s*\[[^\]]*"Escape"/, "SettingsWindow has no global Escape Shortcut");

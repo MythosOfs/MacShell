@@ -60,7 +60,7 @@ assert.equal(dict.word, "test");
 assert.equal(dict.defs[0].pos, "noun");
 
 // Wiring checks in MacBar.qml
-const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const bar = ["MacBar", "SpotlightPanel"].map((f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8")).join("\n");
 assert.ok(bar.includes("spotlight-search.py"), "Full-text spotlight-search.py missing");
 assert.ok(bar.includes("spPreviewPane"), "Quick Look split preview pane missing");
 assert.ok(bar.includes("spotlightActions"), "Custom Spotlight actions setting missing");

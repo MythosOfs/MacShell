@@ -36,7 +36,7 @@ assert.equal(OK.capsFromDevices("not json"), null);
 assert.equal(OK.capsFromDevices(""), null);
 
 // wiring: IPC entry points, Lua binds (shipped file and the installer's copy), Stage Manager tile
-const bar = read("MacShell/MacBar.qml");
+const bar = [read("MacShell/MacBar.qml"), read("MacShell/ControlCenterPanel.qml")].join("\n");
 const has = (src, re, msg) => assert.ok(re.test(src), msg || String(re));      // no 1 MB input dump on failure
 for (const fn of ["capsLock(): void { root.hwCapsLock(); }", "kbdBrightnessUp(): void { root.hwKbdBrightness(0.1); }",
     "kbdBrightnessDown(): void { root.hwKbdBrightness(-0.1); }", "micMute(): void { root.hwMicMute(); }"])
