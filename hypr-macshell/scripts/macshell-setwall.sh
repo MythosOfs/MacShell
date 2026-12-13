@@ -125,7 +125,7 @@ stop_video() {
     pkill -KILL -x mpvpaper 2>/dev/null
 }
 
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 
 # keeps mpvpaper running for as long as this video is the chosen wallpaper (restarts it if it crashes) and follows
 # monitor hotplug, so a newly attached monitor gets its own player and a removed one leaves no corpse behind
