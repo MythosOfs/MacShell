@@ -72,3 +72,73 @@ Latenz/RSS-Hinweis: p50 ~23 ms ist exzellent (Makase-Klasse); die RSS-Messung ü
 - `prune_vocab.py`: SentencePiece-`tokenizer.model`-Pruning (`_prune_sentencepiece_model`) ergänzt.
 - `benchmark_cpu.py`: neuer reiner CPU-Benchmark (llama-server, 217 Fälle, semantic/grammar/route, p50/p95, RSS), `results/bench_*.json`.
 - Keine Änderung an `MacShell/assets/shell-ai.py`, kein Push, kein Live-Neustart.
+
+---
+
+# Phase 2b — Full-Vocab 5-Seed-Soup (funktionierender Tokenizer)
+
+**Ziel:** den Tokenizer-Blocker umgehen, indem **nicht geprunt** wird (`--no-prune`): Original-Gemma-Tokenizer (262.144 Tokens, SentencePiece) → llama.cpp nimmt garantiert den korrekten SP-Pfad.
+
+## Ablauf (Colab L4, strikte Session-Hygiene)
+
+- Fremde Session `autocorrect-strata` (Item 439, A100) **nie angefasst**; nur eigene L4-Session, am Ende gestoppt (`colab sessions` zeigt danach nur die fremde).
+- Training + Soup + GGUF als **detached VM-`nohup`-Job** (`setsid`, Logdatei), per kurzem `colab exec` alle paar Minuten gepollt.
+- **CU-Verbrauch Phase 2b: ≈ 60,5 CU** (849,73 → 789,26).
+- Daten: `/home/leon/models/shell-ai-tiny/training/train.jsonl` (61.229 Zeilen). Für den Full-Vocab-Lauf aus Zeit-/VRAM-Gründen **jede 2. Zeile (~30.615)** und `max_len=160` (die 262k-Softmax ist ~20× teurer als beim 12k-Modell).
+- 5 Seeds, Full-FT, 1 Epoche, bf16, Batch 32, Soup. Laufzeit ~55 min nach Setup.
+
+## Feste Bugs in diesem Lauf
+
+- `save_soup` crashte mit `--no-prune` an `os.path.join(None, ...)` → Guard ergänzt (hatte im ersten Versuch die fertig trainierten Gewichte gekostet).
+- CUDA-OOM bei Full-Vocab (batch 32×256) → `PYTORCH_CUDA_ALLOC_CONF=expandable_segments`, GPU-Cleanup + `empty_cache()` je Seed, `max_len=160`.
+- Colabs `transformers`-`Trainer`-Import ist sporadisch kaputt → robuster **manueller PyTorch-Trainingsloop** als Auto-Fallback; zusätzlich Force-Reinstall der transformers-Stack.
+
+## Artefakte
+
+`/home/leon/models/shell-ai-tiny/shell-ai-tiny-full-Q8_0.gguf` (**279 MB**),
+`/home/leon/models/shell-ai-tiny/shell-ai-tiny-full-Q4_K_M.gguf` (**242 MB**),
+Tokenizer `tokenizer.ggml.model = llama` (SentencePiece), `n_tokens = 262144` — **korrekt**.
+
+## Lokaler 5800X3D CPU-Benchmark (0 MB VRAM, 217 Fälle)
+
+Mit **und ohne** `--grammar-file` **identisch** (Grammatik-Constraint greift, Ergebnisse gleich; server-seitiges GBNF läuft mit korrektem Tokenizer ohne „empty grammar stack").
+
+| Modell | n | grammar | route | semantic | exact | p50 | p95 | Größe |
+|---|---|---|---|---|---|---|---|---|
+| full-Q8_0 (grammar) | 217 | **100 %** | 87,6 % | **65,4 %** | 64,5 % | 23,7 ms | 32,8 ms | 279 MB |
+| full-Q8_0 (no-grammar) | 217 | 100 % | 87,6 % | 65,4 % | 64,5 % | 24,0 ms | 32,3 ms | 279 MB |
+| full-Q4_K_M (grammar) | 217 | **100 %** | 87,6 % | **65,9 %** | 65,0 % | 24,7 ms | 34,3 ms | 242 MB |
+| full-Q4_K_M (no-grammar) | 217 | 100 % | 87,6 % | 65,9 % | 65,0 % | 24,6 ms | 33,7 ms | 242 MB |
+
+Per-Tool (Q8, grammar) — **Einzelaktionen stark, chat/edge/multi schwach:**
+
+| Kategorie | n | semantic | route |
+|---|---|---|---|
+| set_appearance | 14 | **100 %** | 100 % |
+| open_app | 22 | **95 %** | 100 % |
+| set_volume | 18 | **94 %** | 100 % |
+| set_brightness | 15 | 93 % | 100 % |
+| list_reminders | 10 | 90 % | 100 % |
+| search_files | 16 | 75 % | 100 % |
+| focus_window | 18 | 67 % | 100 % |
+| start_timer | 20 | 60 % | 100 % |
+| **chat_fallback** | 26 | **58 %** | 58 % |
+| set_dnd | 14 | 57 % | 100 % |
+| **edge/injection** | 20 | **20 %** | 20 % |
+| **multi-action** | 24 | **17 %** | 100 % |
+
+Sprachen (Q8 sem): de 78/130 (60 %), en 48/63 (76 %), mix 16/24 (67 %).
+
+## Kernbefund & Ursache
+
+Das Full-Vocab-Modell ist ein **solider Einzelaktions-Router** (Tool-Wahl + Args für `open_app/set_volume/set_brightness/set_appearance/list_reminders` 90–100 %), bei **~24 ms p50** auf der CPU. Zwei klare Schwächen:
+
+1. **`chat_fallback` (58 %) und edge/injection (20 %):** das Modell löst zu oft eine Aktion aus statt `chat`. **Ursache: Datenimbalance** — im Lehrer-Promptsatz sind nur 41 chat/edge-Prompts (≈1,2 % der Zeilen), Aktionen dominieren.
+2. **Multi-Action (17 %):** nur 4 Multi-Ziele im Prompt-Satz (≈0,3 % der Zeilen). Zusätzlich schneidet `max_len=160` lange Sätze inkl. Ziel ab.
+
+## Nächste Schritte (Phase 2c, klar umrissen)
+
+1. **Datenbalancing:** chat/edge/refusal und Multi-Action **überproportional** generieren (z. B. 15–20 % chat/edge, 20 % multi 2–3 Aktionen) — das ist der größte Hebel, nicht das Training.
+2. **`max_len=256` + volle 61k** (auf A100-80 oder mit `expandable_segments`/batch 24), 1–2 Epochen; ggf. `set_dnd`/`start_timer`-Feinheiten prüfen.
+3. Danach erneut 217er-Benchmark; Ziel ≥90 % semantic, `chat`/`edge` ≥90 %, Multi ≥80 %.
+4. Erst dann `shell-ai.py`-Integration (Multi-Action + `chat`→qwen4) — weiterhin kein Live-Neustart in dieser Phase.

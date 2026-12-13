@@ -186,47 +186,105 @@ def load_pruned_model(base: str, pruned_dir: str | None = None, no_prune: bool =
 
 # ── training ──────────────────────────────────────────────────────────────────
 
+def _manual_train(model, tokenizer, encoded, args, seed: int) -> None:
+    """Dependency-light fallback: no HF Trainer (Colab's transformers occasionally has a
+    broken lazy `Trainer` import). Plain AdamW loop over the same masked-collated batches."""
+    import torch
+    from torch.utils.data import DataLoader
+
+    torch.manual_seed(seed)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model.to(device)
+    model.train()
+    collate = build_collator(tokenizer)
+    dl = DataLoader(encoded, batch_size=args.batch, shuffle=True, collate_fn=collate)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    epochs = max(1, int(round(args.epochs)))
+    total = epochs * max(1, len(dl))
+    warm = min(50, max(1, total // 10))
+    sched = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda st: (st + 1) / warm if st < warm else 0.5 * (1 + __import__("math").cos(
+            __import__("math").pi * (st - warm) / max(1, total - warm))))
+    step, acc, nacc = 0, 0.0, 0
+    for _ep in range(epochs):
+        for batch in dl:
+            batch = {k: v.to(device) for k, v in batch.items()}
+            out = model(**batch)
+            loss = out.loss
+            loss.backward()
+            opt.step()
+            sched.step()
+            opt.zero_grad(set_to_none=True)
+            step += 1
+            acc += float(loss); nacc += 1
+            if step % 50 == 0:
+                print(f"  seed{seed} step {step}/{total} loss {acc / nacc:.4f}", flush=True)
+                acc, nacc = 0.0, 0
+    model.to("cpu")
+
+
 def train_one_seed(base: str, pruned_dir: str, rows: list[dict], seed: int, args) -> dict:
     import torch
-    from transformers import Trainer, TrainingArguments
 
     torch.manual_seed(seed)
     model, tokenizer, _ = load_pruned_model(base, pruned_dir, getattr(args, 'no_prune', False))
-    model.gradient_checkpointing_enable()
+    try:
+        model.gradient_checkpointing_enable()
+    except Exception:
+        pass
     encoded = [encode_row(tokenizer, r, args.max_len) for r in rows]
 
-    class DS(torch.utils.data.Dataset):
-        def __len__(self):
-            return len(encoded)
+    try:
+        from transformers import Trainer, TrainingArguments  # noqa: F401
+        use_trainer = True
+    except Exception as e:  # noqa: BLE001 - Colab transformers lazy-import can be broken
+        print(f"  Trainer import failed ({e}); using manual training loop", flush=True)
+        use_trainer = False
 
-        def __getitem__(self, i):
-            return encoded[i]
+    if use_trainer:
+        class DS(torch.utils.data.Dataset):
+            def __len__(self):
+                return len(encoded)
 
-    targs_kwargs = dict(
-        output_dir=os.path.join(args.out, f"seed{seed}"),
-        num_train_epochs=args.epochs,
-        per_device_train_batch_size=args.batch,
-        gradient_accumulation_steps=args.grad_accum,
-        learning_rate=args.lr,
-        warmup_steps=50,
-        lr_scheduler_type="cosine",
-        bf16=True,
-        logging_steps=50,
-        save_strategy="no",
-        report_to=[],
-        seed=seed,
-        remove_unused_columns=False,
-    )
-    # transformers major versions rename/remove TrainingArguments fields; keep only supported ones
-    import inspect
-    accepted = set(inspect.signature(TrainingArguments.__init__).parameters)
-    if "warmup_steps" not in accepted and "warmup_ratio" in accepted:
-        targs_kwargs.pop("warmup_steps", None)
-        targs_kwargs["warmup_ratio"] = 0.05
-    targs = TrainingArguments(**{k: v for k, v in targs_kwargs.items() if k in accepted})
-    trainer = Trainer(model=model, args=targs, train_dataset=DS(), data_collator=build_collator(tokenizer))
-    trainer.train()
+            def __getitem__(self, i):
+                return encoded[i]
+
+        targs_kwargs = dict(
+            output_dir=os.path.join(args.out, f"seed{seed}"),
+            num_train_epochs=args.epochs,
+            per_device_train_batch_size=args.batch,
+            gradient_accumulation_steps=args.grad_accum,
+            learning_rate=args.lr,
+            warmup_steps=50,
+            lr_scheduler_type="cosine",
+            bf16=True,
+            logging_steps=50,
+            save_strategy="no",
+            report_to=[],
+            seed=seed,
+            remove_unused_columns=False,
+        )
+        import inspect
+        accepted = set(inspect.signature(TrainingArguments.__init__).parameters)
+        if "warmup_steps" not in accepted and "warmup_ratio" in accepted:
+            targs_kwargs.pop("warmup_steps", None)
+            targs_kwargs["warmup_ratio"] = 0.05
+        targs = TrainingArguments(**{k: v for k, v in targs_kwargs.items() if k in accepted})
+        trainer = Trainer(model=model, args=targs, train_dataset=DS(),
+                          data_collator=build_collator(tokenizer))
+        trainer.train()
+    else:
+        _manual_train(model, tokenizer, encoded, args, seed)
+
     sd = {k: v.detach().to("cpu", dtype=torch.float32) for k, v in model.state_dict().items()}
+    try:
+        del model
+        import gc
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
     return sd
 
 
@@ -259,8 +317,8 @@ def save_soup(base: str, pruned_dir: str, soup_sd: dict, out_dir: str, no_prune:
             pass
     # keep the pruned SentencePiece model so llama.cpp's Gemma converter uses the
     # SentencePiece vocab path (correct U+2581 -> space handling) instead of BPE.
-    sp = os.path.join(pruned_dir, "tokenizer.model")
-    if os.path.exists(sp):
+    sp = os.path.join(pruned_dir, "tokenizer.model") if pruned_dir else None
+    if sp and os.path.exists(sp):
         import shutil
         shutil.copyfile(sp, os.path.join(out_dir, "tokenizer.model"))
 
@@ -342,7 +400,7 @@ def convert_to_gguf(merged_dir: str, llama_cpp: str, out_dir: str, quant_to: dic
     results = {}
     if not llama_cpp or not os.path.isdir(llama_cpp):
         return {"error": "llama.cpp path not set; run convert manually"}
-    if base:
+    if base and not os.path.exists(os.path.join(merged_dir, "tokenizer.model")):
         try:
             pre = _discover_pre_tokenizer(base, llama_cpp, out_dir)
             _patch_pre_tokenizer(llama_cpp, pre)
