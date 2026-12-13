@@ -1291,6 +1291,44 @@ Scope {
     property bool minTilesStale: false
     Timer { id: busyRead; interval: 40; onTriggered: { root.refreshBusy(); if (root.minTilesStale) { root.minTilesStale = false; root.rebuild(); } } }
 
+    // ── auto-hide self-heal: reconcile a swallowed pointer leave event with the real cursor position ──
+    // Runs only while a Dock is held open by hover/popup state (DockLogic.dockHealWanted), so it costs nothing in idle.
+    readonly property bool healWanted: {
+        for (var nm in trashProbes) {
+            var u = trashProbes[nm];
+            if (u && DockLogic.dockHealWanted({ revealed: u.revealed, menuOpen: u.menuOpen, stackOpen: u.stackOpen,
+                                                 dragging: u.dragging, tearing: u.tearing })) return true;
+        }
+        return false;
+    }
+    function healDue() {
+        var now = Date.now();
+        for (var nm in trashProbes) {
+            var u = trashProbes[nm];
+            if (!u) continue;
+            if (u.menuOpen || u.stackOpen) return true;             // a stuck popup must not pin the Dock open
+            if (u.revealed && !u.dragging && !u.tearing && now - u.lastHoverMs >= 700) return true;
+        }
+        return false;
+    }
+    function applyCursor(x, y) {
+        for (var nm in trashProbes) {
+            var u = trashProbes[nm];
+            if (u && typeof u.healFromCursor === "function") u.healFromCursor(x, y);
+        }
+    }
+    Process {
+        id: cursorProc
+        command: ["hyprctl", "cursorpos"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var p = DockLogic.parseCursorPos(text);
+                if (p) root.applyCursor(p.x, p.y);
+            }
+        }
+    }
+    Timer { id: healTimer; interval: 900; repeat: true; running: root.healWanted; onTriggered: if (root.healDue()) cursorProc.running = true }
+
     // The Settings window has to be floating from its FIRST frame, otherwise Hyprland tiles it full size and it only jumps to
     // floating afterwards (the float dispatches below can only run once the window is mapped). A static window rule is applied
     // at map time, so the shell registers one itself (Hyprland 0.55+ Lua, `hyprctl eval`): no Hyprland config edit needed.
@@ -1977,20 +2015,49 @@ Scope {
                 property real strength: active ? 1 : 0
                 Behavior on strength { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
+                property real lastHoverMs: 0
                 HoverHandler {
                     id: hh
                     onPointChanged: {
+                        ui.lastHoverMs = Date.now();
                         if (!hovered || ui.dragging) return;
+                        if (!ui.revealed) { hideTimer.stop(); ui.revealed = true; }     // the pointer is really inside: keep the Dock open
                         ui.rawMx = point.position.x;
                         ui.rawMy = point.position.y;
                         if (ui.strength < 0.02) { ui.mx = ui.rawMx; ui.my = ui.rawMy; }     // coming in from outside: start under the pointer
                     }
                     onHoveredChanged: {
+                        ui.lastHoverMs = Date.now();
                         if (hovered) { hideTimer.stop(); ui.revealed = true; }
                         else hideTimer.restart();
                     }
                 }
-                Timer { id: hideTimer; interval: root.hideDelay; onTriggered: if (!ui.dragging) ui.revealed = false }
+                Timer { id: hideTimer; interval: root.hideDelay; onTriggered: if (!ui.dragging && !ui.tearing) ui.revealed = false }
+
+                // Popups and drags hold the Dock open on their own. When the last one ends the hide timer is re-armed, so a
+                // one-shot timer that already fired during the interaction can never leave the Dock pinned open.
+                readonly property bool holdOpen: ui.dragging || ui.tearing || ui.menuOpen || ui.stackOpen
+                onHoldOpenChanged: {
+                    if (holdOpen) return;
+                    if (hh.hovered) { hideTimer.stop(); ui.revealed = true; }
+                    else hideTimer.restart();
+                }
+
+                // Called by the root cursor reconciliation with the real cursor at (cx, cy) in global layout pixels.
+                // A HoverHandler that missed the leave event keeps `hovered` true forever; this drops every latch the
+                // stale hover left behind (and revives the Dock if the enter event was the one that got lost).
+                function healFromCursor(cx, cy) {
+                    if (ui.dragging || ui.tearing) return;
+                    var m = win.modelData;
+                    var r = { x: m.x, y: m.y + m.height - win.height, w: win.width, h: win.height };
+                    if (DockLogic.pointInRect(cx, cy, r, 0)) {
+                        if (!hh.hovered) { hideTimer.stop(); ui.revealed = true; }
+                        return;
+                    }
+                    ui.revealed = false;
+                    if (ui.menuOpen) ui.menuItem = null;
+                    if (ui.stackOpen) root.closeFolderStack();
+                }
 
                 // ── Liquid Glass backdrop: wallpaper + the live windows behind the Dock, in screen coordinates ──
                 // Built from per-window captures (not a screen capture) so the Dock never ends up refracting itself.
