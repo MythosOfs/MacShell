@@ -12,78 +12,117 @@ Item {
     property real shadowAmt: 0.5
     property real flatInner: 0          // 1 = drop the darker inner edge shading (needs the rebuilt liquidglass shader)
     readonly property real pad: 10
+    // gx is null while the slab is being torn down (its GlassCtx parent is already gone); every binding below used
+    // to dereference it anyway and Qt logged "Cannot read property 'liquid'/'frame' of null". Route all reads
+    // through `g`, which falls back to an inert context instead of null.
+    readonly property var g: gx ? gx : noCtx
+    QtObject {
+        id: noCtx
+        property bool liquid: false
+        property var src: null
+        property var frame: null
+        property url shaderUrl: ""
+        property real paneOpacity: 1
+        property rect srcRect: Qt.rect(0, 0, 1, 1)
+        property real strength: 1
+        property real liquidMul: 1
+        property real magnifyMul: 1
+        property real rim: 0
+        property real grain: 0
+        property bool dark: true
+        property bool debug: false
+        property real rimTint: 0
+        property real ringW: 0
+        property bool whiteEdge: false
+        property bool showBorders: false
+        property real veil: 0
+        property real lightVeil: 0
+        property real intensity: 1
+        property real tint: 0
+        property real contrastBoost: 0
+        property color a11yBorderDark: Qt.rgba(1, 1, 1, 0.35)
+        property color a11yBorderLight: Qt.rgba(0, 0, 0, 0.25)
+        function failed() {}
+    }
     // veils scaled by the Liquid Glass slider (Clear .. Tinted)
-    readonly property real veil: gx ? gx.veil * gx.intensity : 0
-    readonly property real lightVeil: gx ? gx.lightVeil * gx.intensity : 0
-    readonly property real tint: gx ? Math.min(1, gx.tint + gx.contrastBoost) : 0
+    readonly property real veil: g.veil * g.intensity
+    readonly property real lightVeil: g.lightVeil * g.intensity
+    readonly property real tint: Math.min(1, g.tint + g.contrastBoost)
 
     // position inside the popover layer, in the frame's own UNSCALED coordinates: srcOffset is consumed there, so
     // summing the raw ancestor x/y is correct. mapToItem would fold ancestor scale (barPopupScale / uiS) in.
+    // Returns (0, 0) when the slab has no usable context / frame, or when the frame is not actually an ancestor
+    // of this slab (the old loop silently summed coordinates up to the scene root in that case).
     function framePos() {
+        var frame = gg.g.frame;
+        if (!frame) return Qt.point(0, 0);
         var px = 0, py = 0, it = gg;
-        while (it && it !== gx.frame) { px += it.x; py += it.y; it = it.parent; }
+        while (it && it !== frame) { px += it.x; py += it.y; it = it.parent; }
+        if (it !== frame) return Qt.point(0, 0);
         return Qt.point(px, py);
     }
     readonly property point fp: framePos()
 
     Rectangle {
-        visible: !gg.gx.liquid
+        visible: !gg.g.liquid
         anchors.fill: parent
         radius: gg.cornerR
         // identical to the Dock's "Normal Blur" pane: a translucent tint over the compositor blur
-        color: gg.gx.dark ? Qt.rgba(0.10, 0.10, 0.11, gg.tint) : Qt.rgba(1, 1, 1, gg.tint * 0.55)
+        color: gg.g.dark ? Qt.rgba(0.10, 0.10, 0.11, gg.tint) : Qt.rgba(1, 1, 1, gg.tint * 0.55)
         border.width: 1
-        border.color: gg.gx.dark ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(0, 0, 0, 0.12)
+        border.color: gg.g.dark ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(0, 0, 0, 0.12)
         Rectangle {
             anchors.fill: parent
-            visible: gg.gx.whiteEdge
+            visible: gg.g.whiteEdge
             anchors.margins: 1
             radius: parent.radius - 1
             color: "transparent"
             border.width: 1
-            border.color: gg.gx.dark ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.45)
+            border.color: gg.g.dark ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.45)
         }
     }
     Loader {
         anchors.fill: parent
-        active: gg.gx.liquid && gg.gx.src !== null && gg.visible
+        active: gg.g.liquid && gg.g.src !== null && gg.visible
         sourceComponent: Item {
             ShaderEffect {
                 x: -gg.pad; y: -gg.pad
                 width: gg.width + 2 * gg.pad
                 height: gg.height + 2 * gg.pad
+                // kept as gg.gx (not the null-safe gg.g) so the static URL-sink allowlist entry stays a literal
+                // property access; this ShaderEffect only exists inside a Loader that already requires gx.liquid.
                 fragmentShader: gg.gx.shaderUrl
-                onStatusChanged: if (status === ShaderEffect.Error) gg.gx.failed()
-                opacity: gg.gx.paneOpacity
-                property variant src: gg.gx.src
+                onStatusChanged: if (status === ShaderEffect.Error) gg.g.failed()
+                opacity: gg.g.paneOpacity
+                property variant src: gg.g.src
                 property vector2d itemSize: Qt.vector2d(width, height)
                 property vector2d glassSize: Qt.vector2d(gg.width, gg.height)
-                property vector2d srcSize: Qt.vector2d(gg.gx.srcRect.width, gg.gx.srcRect.height)
-                property vector2d srcOffset: Qt.vector2d(gg.fp.x - gg.pad - gg.gx.srcRect.x,
-                                                         gg.fp.y - gg.pad - gg.gx.srcRect.y)
+                property vector2d srcSize: Qt.vector2d(gg.g.srcRect.width, gg.g.srcRect.height)
+                property vector2d srcOffset: Qt.vector2d(gg.fp.x - gg.pad - gg.g.srcRect.x,
+                                                         gg.fp.y - gg.pad - gg.g.srcRect.y)
                 property real pad: gg.pad
                 property real radius: gg.cornerR
                 property real bezel: Math.min(gg.height * 0.36, 26)
-                property real thickness: gg.thickness * gg.gx.strength * gg.strengthMul * gg.gx.liquidMul * 1.6
-                property real dispersion: 0.06 * gg.gx.strength * gg.strengthMul * gg.gx.liquidMul * 1.3
-                property real magnify: 0.05 * gg.gx.strength * gg.strengthMul * gg.gx.liquidMul * gg.gx.magnifyMul * 1.6
-                property real rim: gg.gx.rim
-                property real grain: gg.gx.grain * 0.2
+                property real thickness: gg.thickness * gg.g.strength * gg.strengthMul * gg.g.liquidMul * 1.6
+                property real dispersion: 0.06 * gg.g.strength * gg.strengthMul * gg.g.liquidMul * 1.3
+                property real magnify: 0.05 * gg.g.strength * gg.strengthMul * gg.g.liquidMul * gg.g.magnifyMul * 1.6
+                property real rim: gg.g.rim
+                property real grain: gg.g.grain * 0.2
                 property real blurPx: 1.5
                 property real tintMix: gg.tint * 0.55 * gg.tintMul
                 property real saturation: 1.25
-                property real dark: gg.gx.dark ? 1 : 0
-                property real debug: gg.gx.debug ? 1 : 0
+                property real dark: gg.g.dark ? 1 : 0
+                property real debug: gg.g.debug ? 1 : 0
                 property real shadowAmt: gg.shadowAmt
                 property real flatInner: gg.flatInner
-                property real rimTint: gg.gx.rimTint
-                property real ringW: gg.gx.ringW
+                property real rimTint: gg.g.rimTint
+                property real ringW: gg.g.ringW
             }
         }
     }
     // light mode: a soft frosted-white layer (brighter at the top, like a lit pane) so dark text stays readable on any backdrop
     Rectangle {
-        visible: !gg.gx.dark && gg.lightVeil > 0.001
+        visible: !gg.g.dark && gg.lightVeil > 0.001
         anchors.fill: parent
         radius: gg.cornerR
         gradient: Gradient {
@@ -105,12 +144,12 @@ Item {
     }
     // Accessibility "Show borders": white 35 % in dark mode, black 25 % in light mode
     Rectangle {
-        visible: gg.gx.showBorders
+        visible: gg.g.showBorders
         anchors.fill: parent
         radius: gg.cornerR
         color: "transparent"
         antialiasing: true
         border.width: 1
-        border.color: gg.gx.dark ? gg.gx.a11yBorderDark : gg.gx.a11yBorderLight
+        border.color: gg.g.dark ? gg.g.a11yBorderDark : gg.g.a11yBorderLight
     }
 }

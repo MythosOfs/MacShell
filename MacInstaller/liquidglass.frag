@@ -84,10 +84,21 @@ const vec3 TAP_LUT[TAPS] = vec3[TAPS](
 // The backdrop's alpha is carried through: a semi-transparent backdrop (a flat colour with alpha,
 // like the Settings back / forward pill) makes the glass itself semi-transparent; opaque backdrops
 // are unchanged.
+// Mirror-address the backdrop at its edges instead of clamping (which smeared the edge row/column outward).
+// This replaces the four per-edge ShaderEffectSource mirror FBOs that used to pad the backdrop around every
+// screen edge, so a bar/dock backdrop costs one texture instead of five.
+vec2 mirrorUV(vec2 uv)
+{
+    uv = abs(uv);
+    uv = mod(uv, 2.0);
+    uv = 1.0 - abs(uv - 1.0);
+    return clamp(uv, vec2(0.001), vec2(0.999));
+}
+
 vec4 backdropLod(vec2 pItem, float lod)
 {
     vec2 uv = (pItem + srcOffset) / srcSize;
-    return textureLod(src, clamp(uv, vec2(0.001), vec2(0.999)), lod);
+    return textureLod(src, mirrorUV(uv), lod);
 }
 
 float ign(vec2 p)
@@ -164,7 +175,7 @@ void main()
     float cov = clamp(0.5 - sd, 0.0, 1.0);        // anti-aliased coverage
 
     if (debug > 0.5) {
-        vec4 s = texture(src, clamp((p + srcOffset) / srcSize, vec2(0.001), vec2(0.999)));
+        vec4 s = texture(src, mirrorUV((p + srcOffset) / srcSize));
         fragColor = (s.a < 0.01 ? vec4(1.0, 0.0, 1.0, 1.0) : vec4(s.rgb / max(s.a, 1e-3), 1.0)) * cov * qt_Opacity;
         return;
     }

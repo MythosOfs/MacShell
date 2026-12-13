@@ -90,12 +90,22 @@ Item {
     readonly property rect capRect: Qt.rect(sg.sp.x - m, sg.sp.y - m, width + 2 * m, height + 2 * m)
     // The picture is still (SafeCapture grabs one frame, the dialog does not move while open), so the two texture
     // sources render once on demand instead of every frame. refreshGlass() schedules that one update whenever the
-    // content, the panel position or the backdrop changes.
+    // content, the panel position or the backdrop changes. The blur pass is refreshed in Window.afterRendering —
+    // i.e. after the shot capture actually landed in this frame — instead of on a fixed 24 ms timer that froze on
+    // a stale/black FBO whenever a frame took longer than 24 ms.
+    property bool refreshPending: false
     function refreshGlass() {
         if (shotSrc) shotSrc.scheduleUpdate();
-        if (refreshT) refreshT.restart();
+        refreshPending = true;
     }
-    Timer { id: refreshT; interval: 24; onTriggered: if (blurSrc) blurSrc.scheduleUpdate() }
+    Connections {
+        target: sg.Window.window
+        function onAfterRendering() {
+            if (!sg.refreshPending) return;
+            sg.refreshPending = false;
+            if (blurSrc) blurSrc.scheduleUpdate();
+        }
+    }
     onLiquidChanged: refreshGlass()
     onSpChanged: refreshGlass()
     onBackdropChanged: refreshGlass()

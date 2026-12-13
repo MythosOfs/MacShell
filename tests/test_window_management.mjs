@@ -224,7 +224,8 @@ const Gate = loadJs(gateJsSrc);
 {
     // Roadmap Section 1 wiring
     assert.match(shellQml, /WindowMgmt\s*\{\s*id:\s*windowMgmt;\s*hub:\s*sharedHub\s*\}/);
-    assert.match(shellQml, /MissionControl\s*\{\s*id:\s*missionControl;\s*hub:\s*sharedHub\s*\}/);
+    // Mission Control is lazy-loaded in a Loader/Component (Item 447); still wired to the shared hub.
+    assert.match(shellQml, /MissionControl\s*\{[^}]*hub:\s*sharedHub\s*[^}]*\}/);
     assert.match(shellQml, /target:\s*"missioncontrol"/);
     assert.match(shellQml, /target:\s*"expose"/);
     assert.match(shellQml, /target:\s*"stagemanager"/);
