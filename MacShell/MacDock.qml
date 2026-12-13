@@ -1327,7 +1327,8 @@ Scope {
             }
         }
     }
-    Timer { id: healTimer; interval: 900; repeat: true; running: root.healWanted; onTriggered: if (root.healDue()) cursorProc.running = true }
+    // hideMode "never" keeps the Dock visible: there is no auto-hide latch to heal and a popup must stay until clicked away.
+    Timer { id: healTimer; interval: 900; repeat: true; running: root.healWanted && root.hideMode !== "never"; onTriggered: if (root.healDue()) cursorProc.running = true }
 
     // The Settings window has to be floating from its FIRST frame, otherwise Hyprland tiles it full size and it only jumps to
     // floating afterwards (the float dispatches below can only run once the window is mapped). A static window rule is applied
@@ -2038,7 +2039,7 @@ Scope {
                 // one-shot timer that already fired during the interaction can never leave the Dock pinned open.
                 readonly property bool holdOpen: ui.dragging || ui.tearing || ui.menuOpen || ui.stackOpen
                 onHoldOpenChanged: {
-                    if (holdOpen) return;
+                    if (holdOpen) { hideTimer.stop(); return; }
                     if (hh.hovered) { hideTimer.stop(); ui.revealed = true; }
                     else hideTimer.restart();
                 }
@@ -2048,15 +2049,18 @@ Scope {
                 // stale hover left behind (and revives the Dock if the enter event was the one that got lost).
                 function healFromCursor(cx, cy) {
                     if (ui.dragging || ui.tearing) return;
-                    var m = win.modelData;
-                    var r = { x: m.x, y: m.y + m.height - win.height, w: win.width, h: win.height };
+                    var r = DockLogic.dockSurfaceRect(win.modelData, win.width, win.height, root.dockPosition, win.margins.top);
                     if (DockLogic.pointInRect(cx, cy, r, 0)) {
                         if (!hh.hovered) { hideTimer.stop(); ui.revealed = true; }
                         return;
                     }
                     ui.revealed = false;
-                    if (ui.menuOpen) ui.menuItem = null;
-                    if (ui.stackOpen) root.closeFolderStack();
+                    // hideMode "never" keeps the Dock visible anyway: a popup there is only dismissed by an explicit click,
+                    // never just because the pointer moved away (the heal then has nothing to fix).
+                    if (root.hideMode !== "never") {
+                        if (ui.menuOpen) ui.menuItem = null;
+                        if (ui.stackOpen) root.closeFolderStack();
+                    }
                 }
 
                 // ── Liquid Glass backdrop: wallpaper + the live windows behind the Dock, in screen coordinates ──
