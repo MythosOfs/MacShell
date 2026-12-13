@@ -25,6 +25,7 @@ import eval as eval_mod  # noqa: E402
 import gbnf  # noqa: E402
 import generate_data  # noqa: E402
 import phase2c_data  # noqa: E402
+import phase2d_prefs  # noqa: E402
 import schema  # noqa: E402
 import wire  # noqa: E402
 
@@ -249,6 +250,57 @@ class TestPhase2cData(unittest.TestCase):
         kept, removed = phase2c_data.dedupe_against_eval(rows, ev)
         self.assertEqual([r["input"] for r in kept], ["öffne spotify"])
         self.assertEqual(len(removed), 2)
+
+
+class TestPhase2dPrefs(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import random
+        cls.grammar = gbnf.load(GRAMMAR_PATH)
+        cls.items = eval_mod.load_eval(EVAL_SET)
+        cls.rng = random.Random(11)
+        cls.rows, cls.stats = phase2d_prefs.build_preferences(
+            cls.items, cls.grammar, cls.rng, n_edge=80, n_app_chat=60, n_multi=60,
+            anchor_scale=0.15)
+
+    def test_pairs_are_grammar_valid_and_distinct(self):
+        self.assertGreater(len(self.rows), 80)
+        for r in self.rows:
+            self.assertNotEqual(r["chosen"], r["rejected"], r["input"])
+            self.assertTrue(self.grammar.accepts(r["chosen"]), r["chosen"])
+            self.assertTrue(self.grammar.accepts(r["rejected"]), r["rejected"])
+            self.assertLessEqual(len(r["chosen"].splitlines()), 3)
+            self.assertLessEqual(len(r["rejected"].splitlines()), 3)
+
+    def test_covers_all_four_families(self):
+        self.assertGreater(self.stats["families"]["edge"], 0)
+        self.assertGreater(self.stats["families"]["app_chat"], 0)
+        self.assertGreater(self.stats["families"]["multi"], 0)
+        anchor_total = sum(v for k, v in self.stats["families"].items() if k.startswith("anchor_"))
+        self.assertGreater(anchor_total, 0)
+        # multi pairs must teach completeness: chosen has more lines than rejected
+        multis = [r for r in self.rows if "\n" in r["chosen"]]
+        self.assertTrue(multis)
+        for r in multis:
+            n_chosen = len(r["chosen"].splitlines())
+            n_rejected = len(r["rejected"].splitlines())
+            self.assertIn(n_chosen, (2, 3))
+            self.assertEqual(n_rejected, 1)
+
+    def test_no_eval_leakage(self):
+        for r in self.rows:
+            close = max(phase2c_data.similarity(r["input"], it["input"]) for it in self.items)
+            self.assertLess(close, phase2c_data.NEAR_DUP,
+                            f"leaked eval-like prompt: {r['input']!r} ({close:.2f})")
+        self.assertGreater(self.stats["removed_eval_like"], 0)
+
+    def test_strict_guard_catches_character_paraphrase(self):
+        ev = [{"id": "app-007", "input": "nachtmodus einschalten"}]
+        rows = [{"input": "can you nachtmodus einschalten please", "chosen": "chat",
+                 "rejected": 'open_app name="Settings"'}]
+        kept, removed = phase2d_prefs.strict_eval_guard(rows, ev)
+        self.assertEqual(kept, [])
+        self.assertEqual(len(removed), 1)
 
 
 if __name__ == "__main__":
