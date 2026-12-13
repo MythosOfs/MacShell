@@ -8606,6 +8606,15 @@ Scope {
                                         asynchronous: true
                                         cache: false
                                         smooth: true
+                                        // live: false only re-renders on scheduleUpdate(): trigger it when the async decode
+                                        // finishes, when the delegate recycles (source swap) and when the tile is resized.
+                                        onStatusChanged: if (status === Image.Ready) wpTileTex.scheduleUpdate()
+                                        onSourceChanged: if (status === Image.Ready) wpTileTex.scheduleUpdate()
+                                        onPaintedWidthChanged: if (status === Image.Ready) wpTileTex.scheduleUpdate()
+                                        onPaintedHeightChanged: if (status === Image.Ready) wpTileTex.scheduleUpdate()
+                                        onWidthChanged: if (status === Image.Ready) wpTileTex.scheduleUpdate()
+                                        onHeightChanged: if (status === Image.Ready) wpTileTex.scheduleUpdate()
+                                        Component.onCompleted: if (status === Image.Ready) wpTileTex.scheduleUpdate()
                                     }
                                     // Qt 6 no longer supplies a texture for an invisible Image used as a ShaderEffect
                                     // source, so the (visible) Image is rendered once into a hidden FBO. live: false keeps

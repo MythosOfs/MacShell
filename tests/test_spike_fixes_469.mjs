@@ -34,7 +34,7 @@ const mc = read("MacShell/MissionControl.qml");
 {
     const start = bar.indexOf("readonly property bool cur: modelData.video");
     assert.ok(start > 0, "wallpaper grid delegate not found");
-    const delegate = bar.slice(start, start + 6500);
+    const delegate = bar.slice(start, start + 8000);
     assert.doesNotMatch(delegate, /layer\.enabled:\s*true/, "the old layer.enabled FBO must be gone");
     // Qt 6 does not provide a texture for an invisible Image used directly as a ShaderEffect source.
     assert.match(delegate, /ShaderEffectSource \{\s*id: wpTileTex\s*sourceItem: wpTileImg\s*hideSource: true\s*live: false/,
@@ -45,6 +45,13 @@ const mc = read("MacShell/MissionControl.qml");
         "the thumbnail image must not be invisible (no texture on Qt 6)");
     assert.doesNotMatch(delegate, /id: wpTilePreview[\s\S]{0,320}?visible:\s*false/,
         "the preview image must not be invisible (no texture on Qt 6)");
+    // live: false only re-renders on scheduleUpdate(); async loads and delegate recycling must trigger it.
+    assert.match(delegate, /onStatusChanged: if \(status === Image\.Ready\) wpTileTex\.scheduleUpdate\(\)/,
+        "an asynchronously loaded thumbnail must schedule its FBO update");
+    assert.match(delegate, /onSourceChanged: if \(status === Image\.Ready\) wpTileTex\.scheduleUpdate\(\)/,
+        "a recycled delegate (source swap) must schedule its FBO update");
+    assert.match(delegate, /Component\.onCompleted: if \(status === Image\.Ready\) wpTileTex\.scheduleUpdate\(\)/,
+        "a synchronously ready thumbnail must schedule its FBO update");
     assert.doesNotMatch(delegate, /maskSource:\s*wcMask/, "per-tile MultiEffect mask must be removed");
     assert.match(delegate, /fragmentShader: Qt\.resolvedUrl\("wpclip\.frag\.qsb"\)/,
         "the tile must use the lightweight rounded clip shader");

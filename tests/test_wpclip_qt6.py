@@ -1,10 +1,14 @@
-"""Qt 6.12 pixel check for the wallpaper-picker clip shader (Item 469 R1).
+"""Qt 6.12 pixel check for the wallpaper-picker clip shader (Item 469 R1/R2).
 
-The reviewer found that a `visible: false` Image used directly as a ShaderEffect source gets no
-texture on Qt 6, so the tiles rendered empty. The fix wraps the image in a hidden ShaderEffectSource
-(`hideSource: true`). This test renders the real MacShell/wpclip.frag.qsb over a real image in a
-window and checks actual pixels: the middle must show the image (opaque), the rounded corners must
-be transparent. It also renders an AnimatedImage preview the same way.
+The reviewer found two Qt 6 problems: a `visible: false` Image used directly as a ShaderEffect
+source gets no texture, and `live: false` on the wrapping ShaderEffectSource never re-renders after
+an *asynchronous* decode or after the GridView recycles a delegate (source swap). This test renders
+the real MacShell/wpclip.frag.qsb over real images in a window, with exactly the delegate's
+`asynchronous: true` + `scheduleUpdate()` hooks, and checks actual pixels:
+
+  * first (red) image: middle opaque and red, rounded corners transparent
+  * after switching the Image source to green: middle must be green, not the stale red
+  * the AnimatedImage preview: middle opaque and shows a frame
 
 Runs on the real Qt 6 runtime (Wayland first, then X11); skips when no GPU-backed platform is
 available, because the offscreen platform falls back to a software scene graph without shaders.
@@ -27,16 +31,29 @@ import QtQuick
 Window {
     id: win
     visible: true; width: 200; height: 260; color: "#0000ff"
+    property string phase: "red"
+
+    function finish() { console.log("GRABBED"); Qt.quit() }
+
     Item {
         id: staticTile
         x: 50; y: 20; width: 100; height: 100
         Image {
             id: sImg
             anchors.fill: parent
-            source: "file://__PNG__"
+            source: "file://__RED__"
             fillMode: Image.PreserveAspectCrop
-            asynchronous: false
+            asynchronous: true
             cache: false
+            smooth: true
+            // Same hooks the real delegate uses: live: false only re-renders on scheduleUpdate().
+            onStatusChanged: if (status === Image.Ready) sTex.scheduleUpdate()
+            onSourceChanged: if (status === Image.Ready) sTex.scheduleUpdate()
+            onPaintedWidthChanged: if (status === Image.Ready) sTex.scheduleUpdate()
+            onPaintedHeightChanged: if (status === Image.Ready) sTex.scheduleUpdate()
+            onWidthChanged: if (status === Image.Ready) sTex.scheduleUpdate()
+            onHeightChanged: if (status === Image.Ready) sTex.scheduleUpdate()
+            Component.onCompleted: if (status === Image.Ready) sTex.scheduleUpdate()
         }
         ShaderEffectSource { id: sTex; sourceItem: sImg; hideSource: true; live: false; smooth: true }
         ShaderEffect {
@@ -48,6 +65,7 @@ Window {
             fragmentShader: "file://__QSB__"
         }
     }
+
     Item {
         id: animTile
         x: 50; y: 140; width: 100; height: 100
@@ -56,7 +74,7 @@ Window {
             anchors.fill: parent
             source: "file://__GIF__"
             fillMode: Image.PreserveAspectCrop
-            asynchronous: false
+            asynchronous: true
             cache: false
             playing: true
         }
@@ -70,12 +88,31 @@ Window {
             fragmentShader: "file://__QSB__"
         }
     }
-    property int done: 0
+
+    Connections {
+        target: sImg
+        function onStatusChanged() {
+            if (sImg.status !== Image.Ready) return
+            if (win.phase === "red") { win.phase = "redsnap"; redSnap.restart() }
+            else if (win.phase === "green") { win.phase = "greensnap"; greensnap.restart() }
+        }
+    }
+
     Timer {
-        interval: 1500; running: true
+        id: redSnap; interval: 180
+        onTriggered: staticTile.grabToImage(function(r) {
+            r.saveToFile("__REDOUT__")
+            win.phase = "green"
+            sImg.source = "file://__GREEN__"       // the GridView recycling / source-swap case
+        })
+    }
+    Timer {
+        id: greensnap; interval: 300
         onTriggered: {
-            staticTile.grabToImage(function(r) { r.saveToFile("__PNGOUT__"); win.done++; if (win.done == 2) { console.log("GRABBED"); Qt.quit(); } })
-            animTile.grabToImage(function(r) { r.saveToFile("__GIFOUT__"); win.done++; if (win.done == 2) { console.log("GRABBED"); Qt.quit(); } })
+            win.phase = "done"
+            var pending = 2
+            staticTile.grabToImage(function(r) { r.saveToFile("__GREENOUT__"); if (--pending === 0) win.finish() })
+            animTile.grabToImage(function(r) { r.saveToFile("__GIFOUT__"); if (--pending === 0) win.finish() })
         }
     }
 }
@@ -154,51 +191,63 @@ def platform_env():
 @unittest.skipUnless(QML.exists() and QSB.is_file() and shutil.which("magick"),
                      "requires Qt qml, the built wpclip shader and ImageMagick")
 class WpclipQt6RenderTest(unittest.TestCase):
-    def test_tile_and_preview_render_with_rounded_corners(self):
+    def test_async_thumbnail_recycles_and_renders_both_images(self):
         candidates = platform_env()
         if not candidates:
             self.skipTest("no Wayland/X11 display for the GPU-backed Qt runtime")
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         d = Path(scratch.name)
-        png = d / "red.png"
+        red = d / "red.png"
+        green = d / "green.png"
         gif = d / "green.gif"
-        subprocess.run(["magick", "-size", "64x64", "xc:rgb(220,20,20)", str(png)], check=True)
+        subprocess.run(["magick", "-size", "64x64", "xc:rgb(220,20,20)", str(red)], check=True)
+        subprocess.run(["magick", "-size", "64x64", "xc:rgb(20,200,20)", str(green)], check=True)
         subprocess.run(["magick", "-size", "64x64", "xc:rgb(20,200,20)", "-size", "64x64",
                         "xc:rgb(30,220,30)", "-delay", "10", "-loop", "0", str(gif)], check=True)
-        static_out = d / "static.png"
+        red_out = d / "static-red.png"
+        green_out = d / "static-green.png"
         anim_out = d / "anim.png"
         qml_file = d / "harness.qml"
         qml_file.write_text(
-            HARNESS.replace("__PNG__", str(png)).replace("__GIF__", str(gif))
-            .replace("__QSB__", str(QSB)).replace("__PNGOUT__", str(static_out))
+            HARNESS.replace("__RED__", str(red)).replace("__GREEN__", str(green))
+            .replace("__GIF__", str(gif)).replace("__QSB__", str(QSB))
+            .replace("__REDOUT__", str(red_out)).replace("__GREENOUT__", str(green_out))
             .replace("__GIFOUT__", str(anim_out)))
         result = None
         for env in candidates:
             done = subprocess.run([str(QML), str(qml_file)], env=env, capture_output=True,
                                   text=True, timeout=60)
-            if "GRABBED" in (done.stdout + done.stderr) and static_out.is_file() and anim_out.is_file():
+            if ("GRABBED" in (done.stdout + done.stderr)
+                    and red_out.is_file() and green_out.is_file() and anim_out.is_file()):
                 result = done
                 break
         if result is None:
             self.skipTest("no Qt platform compiled/rendered the ShaderEffect")
-        width, height, pixel = read_png(static_out)
-        self.assertEqual((width, height), (100, 100))
-        center = pixel(50, 50)
-        corner = pixel(2, 2)
-        self.assertGreater(center[3], 200, f"tile middle must be opaque, got {center}")
-        self.assertGreater(center[0], 150, f"tile middle must show the image, got {center}")
-        self.assertLess(center[2], 100, f"tile middle must not be the blue background, got {center}")
-        self.assertLess(corner[3], 40, f"rounded corner must be transparent, got {corner}")
-        # A point inside the radius stays painted even close to the edge.
-        self.assertGreater(pixel(6, 6)[3], 200, "inside the 12 px radius the image must reach the edge")
 
-        aw, ah, apixel = read_png(anim_out)
-        self.assertEqual((aw, ah), (100, 100))
-        acenter = apixel(50, 50)
-        self.assertGreater(acenter[3], 200, f"preview middle must be opaque, got {acenter}")
-        self.assertGreater(acenter[1], 150, f"preview middle must show a frame, got {acenter}")
-        self.assertLess(apixel(2, 2)[3], 40, f"preview rounded corner must be transparent, got {apixel(2, 2)}")
+        for out in (red_out, green_out, anim_out):
+            self.assertEqual(read_png(out)[:2], (100, 100))
+
+        _, _, red_px = read_png(red_out)
+        red_center = red_px(50, 50)
+        self.assertGreater(red_center[3], 200, f"first tile middle must be opaque, got {red_center}")
+        self.assertGreater(red_center[0], 150, f"first tile must show the red image, got {red_center}")
+        self.assertLess(red_center[2], 100, f"first tile must not be the blue background, got {red_center}")
+        self.assertLess(red_px(2, 2)[3], 40, f"rounded corner must be transparent, got {red_px(2, 2)}")
+        self.assertGreater(red_px(6, 6)[3], 200, "inside the 12 px radius the image must reach the edge")
+
+        _, _, green_px = read_png(green_out)
+        green_center = green_px(50, 50)
+        self.assertGreater(green_center[3], 200, f"recycled tile middle must be opaque, got {green_center}")
+        self.assertGreater(green_center[1], 150, f"after the source swap the tile must show green, got {green_center}")
+        self.assertLess(green_center[0], 120, f"the recycled tile must not keep the stale red image, got {green_center}")
+        self.assertLess(green_px(2, 2)[3], 40, f"recycled tile corner must be transparent, got {green_px(2, 2)}")
+
+        _, _, anim_px = read_png(anim_out)
+        anim_center = anim_px(50, 50)
+        self.assertGreater(anim_center[3], 200, f"preview middle must be opaque, got {anim_center}")
+        self.assertGreater(anim_center[1], 150, f"preview middle must show a frame, got {anim_center}")
+        self.assertLess(anim_px(2, 2)[3], 40, f"preview rounded corner must be transparent, got {anim_px(2, 2)}")
 
 
 if __name__ == "__main__":
