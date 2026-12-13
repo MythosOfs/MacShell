@@ -384,12 +384,14 @@ const Gate = loadJs(gateJsSrc);
     // the QML wires exactly these: event -> dirty/stale, read start -> its event number, close -> unverified scopes stale, card -> no opaque landing
     assert.match(mcQml, /var sc = WM\.mcEventScopes\(en, event\.data, root\.wsNameOf\);\s*root\.evSeq\+\+;\s*if \(sc\.length\) root\.dirtyWs = WM\.mcMark\(root\.dirtyWs, sc, root\.evSeq\);/);
     assert.match(mcQml, /if \(sc\.length\) root\.staleWs = WM\.mcMark\(root\.staleWs, sc, true\);/);
-    assert.match(mcQml, /function geoRead\(\) \{ geoQ\.push\(evSeq\); geoProc\.running = true; \}/);
-    assert.match(mcQml, /var s = root\.geoQ\.shift\(\);\s*if \(s !== undefined\) root\.geoSeq = s;/);
+    assert.match(mcQml, /function geoRead\(\) \{\s*geoQ\.push\(evSeq\);\s*if \(geoBatchBroken\) geoProcLegacy\.running = true;\s*else geoProc\.running = true;\s*\}/);
+    assert.equal((mcQml.match(/var s = root\.geoQ\.shift\(\);/g) || []).length, 2, "both geoProc and geoProcLegacy shift geoQ");
+    assert.match(mcQml, /if \(s !== undefined\) root\.geoSeq = s;/);
     assert.match(mcQml, /staleWs = Object\.assign\(\{\}, staleWs, WM\.mcStaleSince\(dirtyWs, geoSeq\)\);/);
     assert.match(mcQml, /return !root\.geo \|\| WM\.mcMoved\(c, l, mon, l && l\.workspace \? liveFs\[l\.workspace\.id\] : ""\);/);
     assert.match(mcQml, /readonly property real solid: home && !stale \? fade : 0/);
     assert.equal((mcQml.match(/geoProc\.running = true/g) || []).length, 1, "every read goes through geoRead()");
+    assert.equal((mcQml.match(/geoProcLegacy\.running = true/g) || []).length, 1, "every legacy read goes through geoRead()");
 }
 
 console.log("ok");

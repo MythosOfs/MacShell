@@ -6,6 +6,7 @@ import Quickshell.Io
 import "WindowMgmt.js" as WM
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
+import "shared/BatchSplit.js" as BatchSplit
 
 Scope {
     id: root
@@ -164,22 +165,61 @@ Scope {
     property var geo: null
     property string geoText: ""
     property bool geoAgain: false
+    property bool geoBatchBroken: false
+    function geoRunning() { return geoProc.running || geoProcLegacy.running; }
+    function geoFinish() { if (!geoRunning() && geoAgain) { geoAgain = false; geoRead(); } }
     Process {
         id: geoProc
         command: ["hyprctl", "--batch", "j/monitors; j/clients"]
         stdout: StdioCollector {
             onStreamFinished: {
                 var s = root.geoQ.shift();
-                if (s !== undefined) root.geoSeq = s;     // unchanged text is fresh all the same
-                if (root.geo && text === root.geoText) return;     // unchanged: keep the cards (a new array rebuilds every card and its capture)
+                if (root.geo && text === root.geoText) {
+                    if (s !== undefined) root.geoSeq = s;     // unchanged text is fresh all the same
+                    return;     // unchanged: keep the cards (a new array rebuilds every card and its capture)
+                }
+                var pair = BatchSplit.split(text);
+                if (!pair || !Array.isArray(pair[0]) || !Array.isArray(pair[1])) {
+                    root.geoBatchBroken = true;
+                    if (root.geoRunning()) root.geoAgain = true;
+                    else root.geoRead();
+                    return;
+                }
+                if (s !== undefined) root.geoSeq = s;
                 root.geoText = text;
-                var i = text.indexOf("\n\n\n[");     // the batch prints the two JSON arrays separated by blank lines
-                try { root.geo = { mons: JSON.parse(text.slice(0, i)), clients: JSON.parse(text.slice(i)) }; } catch (err) { }
+                root.geo = { mons: pair[0], clients: pair[1] };
             }
         }
-        onRunningChanged: if (!running && root.geoAgain) { root.geoAgain = false; root.geoRead(); }
+        onRunningChanged: if (!running) root.geoFinish()
     }
-    function geoRead() { geoQ.push(evSeq); geoProc.running = true; }
+    // Older hyprctl builds / unexpected output: one shell with two queries still yields valid JSON, so geometry never goes stale.
+    Process {
+        id: geoProcLegacy
+        command: ["sh", "-c", "printf '{\"m\":'; hyprctl -j monitors; printf ',\"c\":'; hyprctl -j clients; printf '}'"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var s = root.geoQ.shift();
+                if (root.geo && text === root.geoText) {
+                    if (s !== undefined) root.geoSeq = s;
+                    return;
+                }
+                try {
+                    var o = JSON.parse(text);
+                    if (o && Array.isArray(o.m) && Array.isArray(o.c)) {
+                        if (s !== undefined) root.geoSeq = s;
+                        root.geoText = text;
+                        root.geo = { mons: o.m, clients: o.c };
+                    }
+                } catch (err) { }
+            }
+        }
+        onRunningChanged: if (!running) root.geoFinish()
+    }
+    function geoRead() {
+        geoQ.push(evSeq);
+        if (geoBatchBroken) geoProcLegacy.running = true;
+        else geoProc.running = true;
+    }
     // registered at start, like the Dock's settings rule: Hyprland's layer fade would show the real windows through the snapshots
     function registerLayerRule(force) {
         var rule = 'hl.layer_rule({ name = "macshell-mc-noanim", match = { namespace = "^macmc$" }, no_anim = true })';
@@ -217,7 +257,7 @@ Scope {
 
     function refreshNow() {
         try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
-        if (geoProc.running) geoAgain = true;
+        if (geoRunning()) geoAgain = true;
         else geoRead();
         snapshotTick++;
     }

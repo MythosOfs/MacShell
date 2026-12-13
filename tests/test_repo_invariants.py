@@ -3404,6 +3404,64 @@ class RepoInvariantsTest(unittest.TestCase):
             f"Found {len(offenders)} liquidglass shader pad / srcOffset violation(s):\n" + "\n".join(offenders),
         )
 
+    def test_hyprctl_batch_uses_shared_splitter(self):
+        """Every shipped QML/JS consumer of `hyprctl --batch` must parse via shared/BatchSplit.js (`BatchSplit.split(...)`).
+
+        hyprctl's separator between batched JSON arrays varies across versions (e.g. `]\\n[` vs `]\\n\\n\\n[` on 0.57.0)
+        and window titles can contain literal brackets; manual `indexOf("\\n\\n\\n[")` / `indexOf("]\\n[")` splitters
+        are brittle and forbidden.
+        """
+        batch_js = ROOT / "shared" / "BatchSplit.js"
+        self.assertTrue(batch_js.is_file(), "canonical shared/BatchSplit.js must exist")
+
+        batch_call_re = re.compile(r"""["']hyprctl["']\s*,\s*["']--batch["']|\bhyprctl\s+--batch\b""")
+        manual_split_re = re.compile(r"""\.indexOf\s*\(\s*["']\]?(?:\\n)+\[""")
+        consumers: set[str] = set()
+        offenders: list[str] = []
+
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell", "shared", "MacLock", "MacGreeter", "MacInstaller",
+        ):
+            if not rel.endswith((".qml", ".js")) or rel == "shared/BatchSplit.js":
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            cleaned = strip_qml_comments(path.read_text(encoding="utf-8"))
+            for no, line in enumerate(cleaned.splitlines(), 1):
+                if manual_split_re.search(line):
+                    offenders.append(
+                        f"{rel}:{no}: manual hyprctl --batch splitter forbidden (use shared/BatchSplit.js BatchSplit.split(...)): {line.strip()}"
+                    )
+            if not batch_call_re.search(cleaned):
+                continue
+            consumers.add(rel)
+            prefix = ".import" if rel.endswith(".js") else "import"
+            imp_path = "BatchSplit.js" if rel.startswith("shared/") else "shared/BatchSplit.js"
+            expected_imp = f'{prefix} "{imp_path}" as BatchSplit'
+            if expected_imp not in cleaned:
+                offenders.append(f"{rel}: missing `{expected_imp}` (use shared/BatchSplit.js)")
+            if "BatchSplit.split(" not in cleaned:
+                offenders.append(f"{rel}: hyprctl --batch consumer must parse output via `BatchSplit.split(...)` from shared/BatchSplit.js")
+
+        expected_consumers = {
+            "MacShell/MacBar.qml",
+            "MacShell/MissionControl.qml",
+            "MacShell/shell.qml",
+        }
+        self.assertGreaterEqual(
+            consumers,
+            expected_consumers,
+            f"missing expected hyprctl --batch consumers: {expected_consumers - consumers}",
+        )
+        self.assertEqual(
+            offenders,
+            [],
+            f"Found {len(offenders)} hyprctl --batch splitter violation(s) (must use shared/BatchSplit.js):\n"
+            + "\n".join(offenders),
+        )
+
     def test_no_bytecode_or_archives(self):
         tracked = git_paths("ls-files", "-z")
         untracked = git_paths("ls-files", "--others", "--exclude-standard", "-z")
