@@ -34,8 +34,17 @@ const mc = read("MacShell/MissionControl.qml");
 {
     const start = bar.indexOf("readonly property bool cur: modelData.video");
     assert.ok(start > 0, "wallpaper grid delegate not found");
-    const delegate = bar.slice(start, start + 3500);
-    assert.doesNotMatch(delegate, /layer\.enabled:\s*true/, "per-tile FBO must be removed");
+    const delegate = bar.slice(start, start + 6500);
+    assert.doesNotMatch(delegate, /layer\.enabled:\s*true/, "the old layer.enabled FBO must be gone");
+    // Qt 6 does not provide a texture for an invisible Image used directly as a ShaderEffect source.
+    assert.match(delegate, /ShaderEffectSource \{\s*id: wpTileTex\s*sourceItem: wpTileImg\s*hideSource: true\s*live: false/,
+        "the static thumbnail must be rendered into a hidden one-shot ShaderEffectSource texture");
+    assert.match(delegate, /ShaderEffectSource \{\s*id: wpTilePreviewTex\s*sourceItem: wpTilePreview\s*hideSource: true\s*live: true/,
+        "the animated preview needs a live hidden ShaderEffectSource texture");
+    assert.doesNotMatch(delegate, /id: wpTileImg[\s\S]{0,320}?visible:\s*false/,
+        "the thumbnail image must not be invisible (no texture on Qt 6)");
+    assert.doesNotMatch(delegate, /id: wpTilePreview[\s\S]{0,320}?visible:\s*false/,
+        "the preview image must not be invisible (no texture on Qt 6)");
     assert.doesNotMatch(delegate, /maskSource:\s*wcMask/, "per-tile MultiEffect mask must be removed");
     assert.match(delegate, /fragmentShader: Qt\.resolvedUrl\("wpclip\.frag\.qsb"\)/,
         "the tile must use the lightweight rounded clip shader");
@@ -65,6 +74,8 @@ const mc = read("MacShell/MissionControl.qml");
         "a cached 'available' answer must still open the update dialog");
     assert.match(bar, /root\.updateLastCheckMs = Date\.now\(\);[\s\S]{0,120}if \(o\.url\)/,
         "a completed check must refresh the cache timestamp");
+    assert.doesNotMatch(bar, /if \(!o\) \{[^}]*updateLastCheckMs/,
+        "a parse failure must not be cached for the whole TTL");
 }
 
 // ── 4. Mission Control warm hold ──

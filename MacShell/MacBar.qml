@@ -252,7 +252,7 @@ Scope {
                 root.updateChecking = false;
                 var o = null;
                 try { o = JSON.parse(text.trim().split("\n").pop()); } catch (e) { o = null; }
-                if (!o) { root.updateState = "error"; root.updateLastCheckMs = Date.now(); return; }
+                if (!o) { root.updateState = "error"; return; }     // a transient/parse failure must not suppress checks for the whole TTL
                 root.updateLastCheckMs = Date.now();
                 if (o.url) root.updateUrl = String(o.url);
                 if (o.status === "available") {
@@ -8606,14 +8606,23 @@ Scope {
                                         asynchronous: true
                                         cache: false
                                         smooth: true
-                                        visible: false
+                                    }
+                                    // Qt 6 no longer supplies a texture for an invisible Image used as a ShaderEffect
+                                    // source, so the (visible) Image is rendered once into a hidden FBO. live: false keeps
+                                    // it to one pass per load: cheaper than the old layer + MultiEffect mask per tile.
+                                    ShaderEffectSource {
+                                        id: wpTileTex
+                                        sourceItem: wpTileImg
+                                        hideSource: true
+                                        live: false
+                                        smooth: true
                                     }
                                     ShaderEffect {
                                         anchors.fill: parent
-                                        property variant source: wpTileImg
+                                        property variant source: wpTileTex
                                         property vector2d itemSize: Qt.vector2d(width, height)
                                         property real radius: 12
-                                        property real texAspect: wpTileImg.implicitHeight > 0 ? wpTileImg.implicitWidth / wpTileImg.implicitHeight : 1
+                                        property real texAspect: width / Math.max(1, height)
                                         fragmentShader: Qt.resolvedUrl("wpclip.frag.qsb")
                                     }
                                     Rectangle {
@@ -8648,14 +8657,22 @@ Scope {
                                                 asynchronous: true
                                                 cache: false
                                                 playing: true
-                                                visible: false
+                                            }
+                                            // live: true because the preview animates; the Loader only exists for the
+                                            // one hovered/selected tile, so this is at most one FBO at a time.
+                                            ShaderEffectSource {
+                                                id: wpTilePreviewTex
+                                                sourceItem: wpTilePreview
+                                                hideSource: true
+                                                live: true
+                                                smooth: true
                                             }
                                             ShaderEffect {
                                                 anchors.fill: parent
-                                                property variant source: wpTilePreview
+                                                property variant source: wpTilePreviewTex
                                                 property vector2d itemSize: Qt.vector2d(width, height)
                                                 property real radius: 12
-                                                property real texAspect: wpTilePreview.implicitHeight > 0 ? wpTilePreview.implicitWidth / wpTilePreview.implicitHeight : 1
+                                                property real texAspect: width / Math.max(1, height)
                                                 fragmentShader: Qt.resolvedUrl("wpclip.frag.qsb")
                                             }
                                         }
