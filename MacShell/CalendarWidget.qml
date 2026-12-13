@@ -36,6 +36,7 @@ Item {
     property url shaderUrl: ""
     property url wallUrl: ""
     property string wallVideo: ""        // animated wallpaper to play behind the glass ("" = none / real-time glass off)
+    property Item glassSource: null      // WidgetGlassSource shared by all glass widgets on this screen
     property Item sharedWall: null       // MacWidgets: the window's one screen-sized LiveWall, shown through WallCrop
     property real screenW: 1920
     property real screenH: 1080
@@ -134,129 +135,13 @@ Item {
     }
 
     // Liquid Glass: wallpaper crop → blur → refraction shader (the same maths as the Dock and the Weather widget)
+    // Shared screen wallpaper blur: one FBO for every glass widget (WidgetGlassSource).
     Loader {
-        id: glassLoader
         anchors.fill: parent
-        active: w.glassOn
-        sourceComponent: Item {
-            id: gl
-            // ── render once, then rest (saves GPU and RAM) ──
-            // The wallpaper -> blur textures are captured when something changed (wallpaper, size, position, blur) and then left alone.
-            // They only stream while an animated wallpaper plays inside the glass, or for a moment while the widget is moved / resized.
-            property bool moving: false
-            readonly property bool streaming: w.wallVideo !== "" || moving
-            readonly property string capSig: [w.wallUrl, w.screenX, w.screenY, w.screenW, w.screenH, w.width, w.height, w.glassBlur, w.shaderUrl].join("|")
-            onCapSigChanged: { moving = true; settle.restart(); }
-            property int capStep: 0
-            function recap() { capStep = 0; capTimer.restart(); }
-            Timer { id: settle; interval: 450; onTriggered: { gl.moving = false; gl.recap(); } }
-            Timer {
-                id: capTimer
-                interval: 60
-                onTriggered: {
-                    // two stages, in order: the wallpaper capture first, then the blur that reads it
-                    if (gl.capStep === 0) bsrc.scheduleUpdate(); else blurred.scheduleUpdate();
-                    gl.capStep++;
-                    if (gl.capStep < 2) capTimer.restart();
-                }
-            }
-            Component.onCompleted: recap()
-            readonly property real margin: 72           // backdrop captured around the widget (blur + refraction reach)
-            readonly property real padPx: 10            // shader item padding (soft shadow)
-            readonly property real ds: w.glassBlur >= 8 ? 0.5 : 1.0
-            readonly property real bn: Math.min(1.0, w.glassBlur * 1.4 * ds / 64.0)
-
-            // the part of the wallpaper behind the widget, laid out exactly like the screen
-            Item {
-                id: backdrop
-                width: w.width + 2 * (gl.padPx + gl.margin)
-                height: w.height + 2 * (gl.padPx + gl.margin)
-                Rectangle {
-                    anchors.fill: parent
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0.0; color: "#2f6bff" }
-                        GradientStop { position: 0.5; color: "#b44cff" }
-                        GradientStop { position: 1.0; color: "#ff8a3d" }
-                    }
-                }
-                Image {
-                    x: -(w.screenX - gl.padPx - gl.margin)
-                    y: -(w.screenY - gl.padPx - gl.margin)
-                    width: w.screenW
-                    height: w.screenH
-                    source: w.wallUrl
-                    onStatusChanged: if (status === Image.Ready) { gl.moving = true; settle.restart(); }
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    sourceSize.width: w.screenW
-                    smooth: true
-                }
-                WallCrop {   // the screen's shared animated wallpaper (MacWidgets), cut to this backdrop
-                    wall: w.wallVideo !== "" ? w.sharedWall : null
-                    sourceRect: Qt.rect(w.screenX - gl.padPx - gl.margin, w.screenY - gl.padPx - gl.margin, backdrop.width, backdrop.height)
-                    width: backdrop.width
-                    height: backdrop.height
-                    textureSize: bsrc.textureSize   // the video straight at the capture's resolution, as when it sat in the backdrop
-                }
-            }
-            ShaderEffectSource {
-                id: bsrc
-                sourceItem: backdrop
-                hideSource: true
-                live: gl.streaming
-                visible: false
-                textureSize: Qt.size(Math.max(1, Math.round(backdrop.width * gl.ds)),
-                                     Math.max(1, Math.round(backdrop.height * gl.ds)))
-            }
-            MultiEffect {
-                id: blurFx
-                source: bsrc
-                width: backdrop.width * gl.ds
-                height: backdrop.height * gl.ds
-                blurEnabled: true
-                blurMax: 64
-                blur: gl.bn
-                autoPaddingEnabled: false
-                visible: false
-            }
-            ShaderEffectSource {
-                id: blurred
-                sourceItem: blurFx
-                live: gl.streaming
-                visible: false
-            }
-            ShaderEffect {
-                x: -gl.padPx
-                y: -gl.padPx
-                width: w.width + 2 * gl.padPx
-                height: w.height + 2 * gl.padPx
-                fragmentShader: w.shaderUrl
-                onStatusChanged: if (status === ShaderEffect.Error) w.glassFailed()
-
-                property variant src: blurred
-                property vector2d itemSize: Qt.vector2d(width, height)
-                property vector2d glassSize: Qt.vector2d(w.width, w.height)
-                property vector2d srcSize: Qt.vector2d(backdrop.width, backdrop.height)
-                property vector2d srcOffset: Qt.vector2d(gl.margin, gl.margin)
-                property real pad: gl.padPx
-                property real radius: w.radiusPx
-                property real bezel: Math.min(Math.min(w.width, w.height) * 0.36, 26)
-                property real thickness: 30 * w.glassLiquid
-                property real dispersion: 0.06 * w.glassLiquid
-                property real magnify: 0.08 * w.glassLiquid * Math.min(1, 90 / w.height)
-                property real rim: w.glassRim
-                property real grain: w.glassGrain * 0.15   // much finer / quieter than the Dock's noise
-                property real blurPx: 1.0            // tiny residual smoothing; the real blur is the MultiEffect pre-pass
-                property real tintMix: w.tint
-                property real saturation: 1.25
-                property real dark: w.dark ? 1 : 0   // this widget's own light / dark mode, not the shell's
-                property real debug: 0
-                property real shadowAmt: 0           // no drop shadow
-                property real flatInner: 1           // no darker inner edge (needs the rebuilt liquidglass shader)
-                property real rimTint: 1             // rim + border follow the glass's own colour
-                property real ringW: 0               // the border is the Control Center CornerBorder below
-            }
+        active: w.glassOn && w.glassSource !== null
+        sourceComponent: WidgetGlass {
+            widget: w
+            glassSource: w.glassSource
         }
     }
     Rectangle {

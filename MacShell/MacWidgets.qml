@@ -943,6 +943,19 @@ Scope {
         return "file://" + encodeURI(p).replace(/#/g, "%23").replace(/\?/g, "%3F");
     }
 
+    // Does this screen show at least one Liquid Glass widget? One shared blur FBO per screen
+    // (WidgetGlassSource) exists only while this is true.
+    function glassUsersOn(screenName) {
+        var n = 0, revision = root.rev;
+        if (root.wallpaperFor(screenName) === "") return 0;
+        for (var i = 0; i < wmodel.count; i++) {
+            var m = wmodel.get(i);
+            if (!DesktopWidgets.widgetMatchesScreen(m.wscreen, screenName, root.primaryScreenName)) continue;
+            if (root.isGlassStyle(root.effectiveStyle(m.wtype, m.wstyle, root.reduceTransparency))) n++;
+        }
+        return n;
+    }
+
     // ───────────── the desktop layer (multi-monitor) ─────────────
     Variants {
         model: (root.ready && Quickshell.screens.length > 0 && (root.widgetCount > 0 || root.editing)) ? Quickshell.screens : []
@@ -996,6 +1009,20 @@ Scope {
                     paused: (root.hub && root.hub.bar)
                         ? (root.hub.bar.gaming || root.hub.bar.screenCovered[win.modelData.name] === true)
                         : root.liveWallPaused
+                }
+
+                // One wallpaper capture + blur for every glass widget on this screen.
+                Loader {
+                    id: widgetGlassSource
+                    active: root.glassUsersOn(win.modelData.name) > 0
+                    sourceComponent: WidgetGlassSource {
+                        screenW: win.modelData.width
+                        screenH: win.modelData.height
+                        wallUrl: root.fileUrl(root.wallpaperFor(win.modelData.name))
+                        wallVideo: root.liveWallVideo
+                        sharedWall: deskWall
+                        glassBlur: root.glassBlur
+                    }
                 }
 
                 Rectangle {   // slight dim while editing
@@ -1097,6 +1124,7 @@ Scope {
                                 sx: ww.x; sy: ww.y
                                 sname: win.modelData.name; sw: win.modelData.width; sh: win.modelData.height
                                 sharedWall: deskWall
+                                glassSource: widgetGlassSource.item
                             }
                         }
 

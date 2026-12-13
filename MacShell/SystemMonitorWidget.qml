@@ -27,6 +27,7 @@ Item {
     property bool glassReady: false
     property url shaderUrl: ""
     property url wallUrl: ""
+    property Item glassSource: null      // WidgetGlassSource shared by all glass widgets on this screen
     property real screenW: 1920
     property real screenH: 1080
     property real glassOpacity: 0.42
@@ -137,118 +138,17 @@ Item {
 
     readonly property real tint: Math.min(0.92, dark ? 0.25 + glassOpacity * 0.8 : 0.45 + glassOpacity * 0.9)
 
+    // Shared screen wallpaper blur: one FBO for every glass widget (WidgetGlassSource).
     Loader {
         anchors.fill: parent
-        active: w.glassOn
-        sourceComponent: Item {
-            id: gl
-            readonly property real margin: 72
-            readonly property real padPx: 10
-            readonly property real ds: w.glassBlur >= 8 ? 0.5 : 1.0
-            readonly property real bn: Math.min(1.0, w.glassBlur * 1.4 * ds / 64.0)
-
-            property bool updating: true
-            Timer {
-                id: settleTimer
-                interval: 350
-                onTriggered: gl.updating = false
-            }
-            function triggerUpdate() {
-                gl.updating = true;
-                settleTimer.restart();
-            }
-            Connections {
-                target: w
-                function onScreenXChanged() { gl.triggerUpdate(); }
-                function onScreenYChanged() { gl.triggerUpdate(); }
-                function onWallUrlChanged() { gl.triggerUpdate(); }
-                function onGlassBlurChanged() { gl.triggerUpdate(); }
-                function onGlassLiquidChanged() { gl.triggerUpdate(); }
-                function onWidthChanged() { gl.triggerUpdate(); }
-                function onHeightChanged() { gl.triggerUpdate(); }
-                function onEditingChanged() { if (!w.editing) gl.triggerUpdate(); }
-            }
-            Component.onCompleted: gl.triggerUpdate()
-
-            Item {
-                id: backdrop
-                width: w.width + 2 * (gl.padPx + gl.margin)
-                height: w.height + 2 * (gl.padPx + gl.margin)
-                Image {
-                    id: bgImg
-                    x: -(w.screenX - gl.padPx - gl.margin)
-                    y: -(w.screenY - gl.padPx - gl.margin)
-                    width: w.screenW; height: w.screenH
-                    source: w.wallUrl
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    // the glass only ever shows the widget-sized crop around the panel, so decoding the whole
-                    // wallpaper at screen resolution wastes VRAM/RAM: decode into a box of twice the backdrop (both
-                    // dimensions cap tall/portrait wallpapers; Qt fits inside the box keeping the aspect).
-                    sourceSize: Qt.size(Math.max(1, Math.round(Math.min(w.screenW, backdrop.width * 2))),
-                                        Math.max(1, Math.round(Math.min(w.screenH, backdrop.height * 2))))
-                    smooth: true
-                    onStatusChanged: if (status === Image.Ready) gl.triggerUpdate()
-                }
-            }
-
-            ShaderEffectSource {
-                id: bsrc
-                sourceItem: backdrop
-                hideSource: true
-                live: w.editing || gl.updating
-                visible: false
-                textureSize: Qt.size(Math.max(1, Math.round(backdrop.width * gl.ds)), Math.max(1, Math.round(backdrop.height * gl.ds)))
-            }
-
-            MultiEffect {
-                id: blurFx
-                source: bsrc
-                width: backdrop.width * gl.ds
-                height: backdrop.height * gl.ds
-                blurEnabled: true
-                blurMax: 64
-                blur: gl.bn
-                autoPaddingEnabled: false
-                visible: false
-            }
-
-            ShaderEffectSource {
-                id: blurred
-                sourceItem: blurFx
-                live: w.editing || gl.updating
-                visible: false
-            }
-
-            ShaderEffect {
-                x: -gl.padPx
-                y: -gl.padPx
-                width: w.width + 2 * gl.padPx
-                height: w.height + 2 * gl.padPx
-                fragmentShader: w.shaderUrl
-                onStatusChanged: if (status === ShaderEffect.Error) w.glassFailed()
-
-                property variant src: blurred
-                property vector2d itemSize: Qt.vector2d(width, height)
-                property vector2d glassSize: Qt.vector2d(w.width, w.height)
-                property vector2d srcSize: Qt.vector2d(backdrop.width, backdrop.height)
-                property vector2d srcOffset: Qt.vector2d(gl.margin, gl.margin)
-                property real pad: gl.padPx
-                property real radius: w.radiusPx
-                property real bezel: Math.min(Math.min(w.width, w.height) * 0.36, 26)
-                property real thickness: 30 * w.glassLiquid
-                property real dispersion: 0.06 * w.glassLiquid
-                property real magnify: 0.08 * w.glassLiquid * Math.min(1, 90 / w.height)
-                property real rim: w.glassRim
-                property real grain: w.glassGrain * 0.15
-                property real blurPx: 1.0
-                property real tintMix: w.tint
-                property real saturation: 1.25
-                property real dark: w.dark ? 1 : 0
-                property real debug: 0
-                property real shadowAmt: 1
-                property real rimTint: 1
-            }
+        active: w.glassOn && w.glassSource !== null
+        sourceComponent: WidgetGlass {
+            widget: w
+            glassSource: w.glassSource
+            shadowAmt: 1
+            flatInner: 0
+            rimTint: 0
+            ringW: 0
         }
     }
     Rectangle {
