@@ -38,8 +38,31 @@ function searchApps(index, q, usage) {
         }
         if (sc > 0) hits.push({ e: it.e, s: sc + Math.min(usage[it.e.id] || 0, 20) });
     }
-    hits.sort(function (a, b) { return b.s - a.s; });
-    return hits.map(function (h) { return h.e; });
+    return rankHits(hits);
+}
+
+// Scores are small bounded integers, so a broad query that matches hundreds of apps is
+// ordered by bucketing instead of an O(n log n) sort. Buckets keep insertion order inside a
+// score, which is exactly the stable order the old sort produced.
+function rankHits(hits) {
+    var n = hits.length, out = [], i;
+    if (n <= 64) {
+        hits.sort(function (a, b) { return b.s - a.s; });
+        for (i = 0; i < n; i++) out.push(hits[i].e);
+        return out;
+    }
+    var buckets = {}, keys = [];
+    for (i = 0; i < n; i++) {
+        var s = hits[i].s;
+        if (!buckets[s]) { buckets[s] = []; keys.push(s); }
+        buckets[s].push(hits[i].e);
+    }
+    keys.sort(function (a, b) { return b - a; });
+    for (i = 0; i < keys.length; i++) {
+        var b = buckets[keys[i]];
+        for (var j = 0; j < b.length; j++) out.push(b[j]);
+    }
+    return out;
 }
 
 // The lowercased text/label of a clipboard entry, stored once next to the entry itself.

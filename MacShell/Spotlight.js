@@ -102,17 +102,27 @@ function parseQuickAction(q) {
     return null;
 }
 
+var FILE_KINDS = (function () {
+    var m = {}, groups = {
+        image: "png jpg jpeg webp gif bmp svg avif",
+        pdf: "pdf",
+        video: "mp4 mkv webm mov avi",
+        audio: "mp3 flac wav ogg m4a opus",
+        text: "txt md json js ts py qml sh lua toml yaml yml ini conf css html xml c cpp h rs go log csv"
+    };
+    for (var kind in groups) {
+        var exts = groups[kind].split(" ");
+        for (var i = 0; i < exts.length; i++) m[exts[i]] = kind;
+    }
+    return m;
+}());
+
 function fileKindFromPath(path, isDir) {
     if (isDir) return "dir";
     var s = String(path || "").toLowerCase();
     var dot = s.lastIndexOf(".");
     var ext = dot >= 0 ? s.substring(dot + 1) : "";
-    if (["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "avif"].indexOf(ext) >= 0) return "image";
-    if (ext === "pdf") return "pdf";
-    if (["mp4", "mkv", "webm", "mov", "avi"].indexOf(ext) >= 0) return "video";
-    if (["mp3", "flac", "wav", "ogg", "m4a", "opus"].indexOf(ext) >= 0) return "audio";
-    if (["txt", "md", "json", "js", "ts", "py", "qml", "sh", "lua", "toml", "yaml", "yml", "ini", "conf", "css", "html", "xml", "c", "cpp", "h", "rs", "go", "log", "csv"].indexOf(ext) >= 0) return "text";
-    return "file";
+    return FILE_KINDS[ext] || "file";
 }
 
 function formatBytes(bytes) {
@@ -128,7 +138,12 @@ function parseSearchJson(text) {
     try {
         var arr = JSON.parse(String(text || "[]"));
         if (!Array.isArray(arr)) return [];
-        return arr.filter(function (x) { return x && typeof x.path === "string" && x.path !== ""; });
+        for (var i = 0; i < arr.length; i++) {
+            var x = arr[i];
+            if (!x || typeof x.path !== "string" || x.path === "")
+                return arr.filter(function (y) { return y && typeof y.path === "string" && y.path !== ""; });
+        }
+        return arr;
     } catch (e) {
         return [];
     }

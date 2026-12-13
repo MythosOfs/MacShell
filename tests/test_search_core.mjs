@@ -72,6 +72,19 @@ for (const q of queries) {
         `searchApps mismatch for ${JSON.stringify(q)}`);
 }
 
+// ── bucket ranking: broad queries matching more than the sort threshold stay identical to a stable sort ──
+const manyApps = [];
+for (let i = 0; i < 400; i++) manyApps.push({ id: i, name: ["Viewer", "Video", "Vim", "Code", "Files"][i % 5] + " " + i,
+    genericName: "App " + i, comment: "v thing " + i, keywords: ["v", "k" + i] });
+const manyIndex = SC.buildAppIndex(manyApps);
+const manyUsage = {}; for (let i = 0; i < 400; i += 7) manyUsage[i] = (i % 20) + 1;
+for (const q of ["v", "vi", "view", "code", "app", "k1"]) {
+    assert.deepEqual(
+        SC.searchApps(manyIndex, q, manyUsage).map(e => e.id),
+        oldSearchApps(manyApps, q, manyUsage).map(e => e.id),
+        `bucket ranking mismatch for ${JSON.stringify(q)}`);
+}
+
 // ── cache invalidation: a rebuilt index must never show a stale lowercase name ──
 let live = apps.slice();
 let liveIndex = SC.buildAppIndex(live);

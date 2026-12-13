@@ -80,6 +80,12 @@ for (const file of ["MacShell/MacBar.qml", "MacShell/MacDock.qml"]) {
         /for\s*\([^)]*settingKeys\.length/,
         `${file}: saveSettings() must iterate settingKeys instead of duplicating the key list`
     );
+    // A signature change that serialises to the same JSON must not rewrite the file.
+    assert.match(
+        saveMatch[1],
+        /if \(s === lastSavedSettings\) return;/,
+        `${file}: saveSettings() must skip no-op writes (diff-gated setText)`
+    );
 
     // applySettings() must apply from settingKeys (directly or via keysToApply parameter).
     const applyMatch = src.match(/function applySettings\(([^)]*)\)\s*\{([\s\S]*?)\n    \}/);
