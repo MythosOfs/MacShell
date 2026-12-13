@@ -5244,7 +5244,7 @@ Window {
                                 active: wpPane.curVideo !== "" && prefsWindow.visible && wpPane.curPreview !== ""
                                 sourceComponent: AnimatedImage {
                                     source: FileUrl.fromPath(wpPane.curPreview)
-                                    sourceSize.width: 520
+                                    sourceSize.width: Math.ceil(520 * Math.max(1, Screen.devicePixelRatio))
                                     fillMode: Image.PreserveAspectCrop
                                     asynchronous: true; cache: false; playing: true
                                 }
@@ -5532,7 +5532,7 @@ Window {
                                     active: wt.modelData.video && wt.modelData.preview !== "" && wtMa.containsMouse
                                     sourceComponent: AnimatedImage {
                                         source: FileUrl.fromPath(wt.modelData.preview)
-                                        sourceSize.width: 260
+                                        sourceSize.width: Math.ceil(260 * Math.max(1, Screen.devicePixelRatio))
                                         fillMode: Image.PreserveAspectCrop
                                         asynchronous: true; cache: false; playing: true
                                     }

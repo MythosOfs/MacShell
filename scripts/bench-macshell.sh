@@ -57,7 +57,7 @@ st = dict(files=len(files), timers=0, repeat_timers=0, repeat_ungated=0,
           processes=0, images=0, images_no_sourceSize=0,
           animated_images=0, animated_images_no_sourceSize=0,
           layer_enabled_true=0, network_endpoints=0, short_repeat_timers=0,
-          triple_hyprctl_probes=0, batched_hyprctl_probes=0)
+          hot_path_unbatched_probes=0, batched_hyprctl_probes=0)
 for f in files:
     s = open(f, encoding="utf-8").read()
     for _, b in blocks(s, r"\bTimer\s*\{"):
@@ -81,7 +81,11 @@ for f in files:
                 st["animated_images_no_sourceSize"] += 1
     st["layer_enabled_true"] += len(re.findall(r"layer\.enabled:\s*true", s))
     st["network_endpoints"] += len(re.findall(r"https?://", s))
-    st["triple_hyprctl_probes"] += len(re.findall(r"hyprctl -j monitors", s))
+    fallback = ""
+    for _, b in blocks(s, r"\bProcess\s*\{"):
+        if re.search(r"id:\s*\w*Legacy", b):
+            fallback += b
+    st["hot_path_unbatched_probes"] += s.count("hyprctl -j monitors") - fallback.count("hyprctl -j monitors")
     st["batched_hyprctl_probes"] += len(re.findall(r"hyprctl\", \"--batch\"", s))
 
 live = {}

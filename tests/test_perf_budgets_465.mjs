@@ -2,6 +2,7 @@
 //   node tests/test_perf_budgets_465.mjs
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
@@ -15,14 +16,30 @@ assert.match(shell, /id: geoProc\s*\n\s*command: \["hyprctl", "--batch", "j\/mon
     "shell.qml geoProc must use one hyprctl --batch process");
 assert.match(bar, /id: coverProbe\s*\n\s*command: \["hyprctl", "--batch", "j\/monitors; j\/clients"\]/,
     "MacBar.qml coverProbe must use one hyprctl --batch process");
-assert.doesNotMatch(shell, /printf '\{"m":'/, "shell.qml must not spawn a shell plus two hyprctl for monitor/client data");
-assert.doesNotMatch(bar, /printf '\{"m":'/, "MacBar.qml must not spawn a shell plus two hyprctl for monitor/client data");
-// The batch output is two JSON arrays separated by a newline; both parsers must split there.
+// A failed batch parse must fall back to the old, always-valid probe instead of dropping the result.
+assert.match(shell, /id: geoProcLegacy/, "shell.qml needs a legacy probe fallback");
+assert.match(bar, /id: coverProbeLegacy/, "MacBar.qml needs a legacy probe fallback");
+
+// Behavioral test of the real splitter: the separator's whitespace differs between hyprctl
+// versions (Hyprland 0.57.0 emits "]\n\n\n["), and window titles may contain "] [" or quotes.
+const batchSrc = read("shared/BatchSplit.js").replace(/^\s*\.pragma\s+library\s*/m, "");
+const split = new Function(`${batchSrc}\nreturn split;`)();
+const eq = (got, want, msg) => assert.deepEqual(got, want, msg);
+eq(split("[]\n[]"), [[], []], "empty arrays with one newline");
+eq(split("[]\n\n\n[]"), [[], []], "empty arrays with the 0.57.0 three-newline separator");
+eq(split('[{"name":"a"}]\n\n\n[{"title":"b"}]'), [[{ name: "a" }], [{ title: "b" }]], "real 0.57.0 shape");
+eq(split('[{"title":"x] [y"}]\n\n\n[{"title":"z"}]'), [[{ title: "x] [y" }], [{ title: "z" }]], "brackets inside a title");
+eq(split('[{"title":"a\\"] [b"}]\n\n[{"n":1}]'), [[{ title: 'a"] [b' }], [{ n: 1 }]], "escaped quote inside a title");
+eq(split('  [1]\n[2]  '), [[1], [2]], "leading/trailing whitespace");
+assert.equal(split("[1]"), null, "one array is not a batch");
+assert.equal(split("not json"), null, "garbage");
+assert.equal(split('[1]\n[oops]'), null, "second half invalid");
 for (const [name, src] of [["shell.qml", shell], ["MacBar.qml", bar]]) {
-    assert.match(src, /text\.indexOf\("]\\n\["\)/, `${name} must split the batch output at "]\\n["`);
+    assert.match(src, /BatchSplit\.split\(text\)/, `${name} must use the shared splitter`);
+    assert.doesNotMatch(src, /indexOf\("]\\n\["\)/, `${name} must not look for a literal separator`);
 }
 
-// Animated previews decode at their display size, not at the source video resolution.
+// Animated previews decode at their display size (scaled for HiDPI), not at the source video resolution.
 const animated = [...settings.matchAll(/AnimatedImage\s*\{/g)];
 assert.ok(animated.length > 0, "expected animated previews in SettingsWindow");
 for (const m of animated) {
@@ -33,7 +50,8 @@ for (const m of animated) {
         else if (settings[end] === "}" && --depth === 0) break;
     }
     const block = settings.slice(open, end + 1);
-    assert.match(block, /sourceSize\.width:\s*\d+/, "every AnimatedImage must cap its decode size with sourceSize");
+    assert.match(block, /sourceSize\.width:\s*Math\.ceil\(\d+ \* Math\.max\(1, Screen\.devicePixelRatio\)\)/,
+        "every AnimatedImage must cap its decode size with sourceSize, scaled by devicePixelRatio");
 }
 
 // Idle wakeup budget: a repeating Timer without a `running:` gate must be slow (>= 1 s)
@@ -46,9 +64,9 @@ function qmlFiles(dir, out = []) {
     }
     return out;
 }
-for (const file of [...qmlFiles(new URL("../MacShell", import.meta.url).pathname),
-                    ...qmlFiles(new URL("../shared", import.meta.url).pathname),
-                    ...qmlFiles(new URL("../MacLock", import.meta.url).pathname)]) {
+for (const file of [...qmlFiles(fileURLToPath(new URL("../MacShell", import.meta.url))),
+                    ...qmlFiles(fileURLToPath(new URL("../shared", import.meta.url))),
+                    ...qmlFiles(fileURLToPath(new URL("../MacLock", import.meta.url)))]) {
     const src = readFileSync(file, "utf8");
     for (const m of src.matchAll(/\bTimer\s*\{/g)) {
         const open = m.index + m[0].length - 1;
