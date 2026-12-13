@@ -549,6 +549,9 @@ Scope {
     ]
     readonly property string settingsSig: settingKeys.map(function (k) { return SettingsSig.value(root[k]); }).join("|")
     property bool settingsReady: false
+    // Last text written (or loaded): a changed signature that serialises to the same JSON no
+    // longer rewrites the whole file, so idle toggles cost no disk writes.
+    property string lastSavedSettings: ""
     onSettingsSigChanged: if (settingsReady) saveTimer.restart()
     onShowTrashChanged: { rebuild(); if (showTrash) trashCheck(); }
     onShowThumbsChanged: rebuild()
@@ -562,7 +565,10 @@ Scope {
             var k = settingKeys[i];
             o[k] = (k === "accent") ? String(root[k]) : root[k];
         }
-        settingsStore.setText(JSON.stringify(o, null, 2));
+        var s = JSON.stringify(o, null, 2);
+        if (s === lastSavedSettings) return;
+        lastSavedSettings = s;
+        settingsStore.setText(s);
     }
 
     function applySettings(o) {
@@ -581,6 +587,7 @@ Scope {
         path: root.configDir + "/settings.json"
         printErrors: false
         onLoaded: {
+            root.lastSavedSettings = text();
             try { root.applySettings(JSON.parse(text())); } catch (err) { }
             root.settingsReady = true;
             if (root.dockStyle === "liquid") root.startGlass();

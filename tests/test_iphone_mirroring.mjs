@@ -36,7 +36,7 @@ assert.ok(keys.includes("iphoneMirroring") && keys.includes("iphoneMirroringName
 {
     let saved = "";
     const src = { iphoneMirroring: true, iphoneMirroringName: "Leon's Mac", accent: "#0a84ff" };
-    const scope = { settingKeys: ["iphoneMirroring", "iphoneMirroringName"], root: src, store: { setText: (t) => { saved = t; } } };
+    const scope = { settingKeys: ["iphoneMirroring", "iphoneMirroringName"], root: src, lastSavedSettings: "", store: { setText: (t) => { saved = t; } } };
     fn(bar, "saveSettings", scope)();
     const back = { iphoneMirroring: false, iphoneMirroringName: "" };
     fn(bar, "applySettings", { root: back })(JSON.parse(saved), scope.settingKeys);

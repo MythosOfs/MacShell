@@ -7,7 +7,7 @@ import { regenerate } from "../scripts/gen-settings-index.mjs";
 const read = p => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const navSrc = read("MacShell/SettingsNav.js");
 const qml = read("MacShell/SettingsWindow.qml");
-const Nav = new Function(`${navSrc.replace(/^\s*\.pragma\s+library\s*/m, "")}\nreturn { GROUPS, INDEX, sidebarOrder, sidebarModel, go, back, forward };`)();
+const Nav = new Function(`${navSrc.replace(/^\s*\.pragma\s+library\s*/m, "")}\nreturn { GROUPS, INDEX, sidebarOrder, sidebarModel, score, go, back, forward };`)();
 
 // the panes as the shell defines them (MacDock.qml settingsPanes)
 const dock = read("MacShell/MacDock.qml");
@@ -86,5 +86,34 @@ assert.equal(Nav.forward(s), s);
 for (const needle of ["Nav.sidebarModel(panes, Nav.INDEX, query, I18n.tr", "prefsWindow.openHit(navItem.modelData)",
     "Keys.onReturnPressed: prefsWindow.openFirstHit()", '"Ctrl+F"', '"Alt+Left"', '"Alt+Right"', "prefsWindow.back()", "prefsWindow.forward()"])
     assert.ok(qml.includes(needle), `SettingsWindow.qml lost: ${needle}`);
+
+
+// 7. the precomputed lowercase index must return exactly what the naive per-keystroke search did
+function referenceModel(panes, index, q, tr, rowsPerPane) {
+    const order = Nav.sidebarOrder(panes), out = []; let lastG = -1;
+    const pane = (e) => { out.push({ k: "pane", i: e.i, g: e.g, sep: lastG >= 0 && e.g !== lastG }); lastG = e.g; };
+    if (String(q || "").trim() === "") { for (const e of order) pane(e); return out; }
+    const cap = rowsPerPane || 4;
+    for (const o of order) {
+        const p = panes[o.i], hits = [];
+        for (let r = 0; r < index.length; r++) {
+            const e = index[r];
+            if (e.p !== p.id) continue;
+            const sc = Nav.score(q, [e.t, tr(e.t)], e.s ? [e.s, tr(e.s)] : []);
+            if (sc > 0) hits.push({ t: e.t, sc, o: r });
+        }
+        const paneHit = Nav.score(q, [p.name, tr(p.name)], [p.keys || ""]) > 0;
+        if (!paneHit && hits.length === 0) continue;
+        pane(o);
+        hits.sort((a, b) => b.sc - a.sc || a.o - b.o);
+        for (let r = 0; r < hits.length && r < cap; r++) out.push({ k: "row", i: o.i, t: hits[r].t });
+    }
+    return out;
+}
+const trDe = (s) => ({ "Wi-Fi": "WLAN", "Dock": "Dock", "Sound": "Ton", "Battery": "Akku" }[s] || s);
+for (const q of ["", "  ", "w", "wifi", "s", "sound", "dock", "battery", "glass", "zzz", "akku", "ton", "night shift"])
+    for (const tr of [(x) => x, trDe])
+        assert.deepEqual(Nav.sidebarModel(panes, Nav.INDEX, q, tr, 4), referenceModel(panes, Nav.INDEX, q, tr, 4),
+            `sidebarModel differs from the naive algorithm for ${JSON.stringify(q)}`);
 
 console.log(`ok: settings nav (${panes.length} panes, ${Nav.INDEX.length} searchable settings)`);

@@ -29,16 +29,24 @@ function sidebarOrder(panes) {
 
 function low(s) { return String(s || "").toLowerCase(); }
 
-// every whitespace-separated word of q occurs in one of the strings; returns the best score (0 = no match)
-// 100 exact, 80 prefix, 60 word start, 40 substring (title fields), keyword / subtitle hits score 20
-function score(q, titles, extras) {
-    var words = low(q).trim().split(/\s+/).filter(function (w) { return w !== ""; });
+function queryWords(q) {
+    return low(q).trim().split(/\s+/).filter(function (w) { return w !== ""; });
+}
+
+// Same rules as score() but on strings that are already lowercased, so the per-keystroke
+// search never re-lowercases the whole settings index: every word must occur in a title or
+// extra, then the best title match wins (100 exact, 80 prefix, 60 word start, 40 substring).
+function scoreLC(words, titles, extras) {
     if (words.length === 0) return 0;
-    var all = titles.concat(extras || []).map(low).join("\n");
-    for (var w = 0; w < words.length; w++) if (all.indexOf(words[w]) < 0) return 0;
+    for (var w = 0; w < words.length; w++) {
+        var word = words[w], found = false, i;
+        for (i = 0; i < titles.length && !found; i++) if (titles[i].indexOf(word) >= 0) found = true;
+        for (i = 0; !found && extras && i < extras.length; i++) if (extras[i].indexOf(word) >= 0) found = true;
+        if (!found) return 0;
+    }
     var full = words.join(" "), best = 20;
-    for (var i = 0; i < titles.length; i++) {
-        var t = low(titles[i]);
+    for (var j = 0; j < titles.length; j++) {
+        var t = titles[j];
         if (t === full) return 100;
         if (t.indexOf(full) === 0) best = Math.max(best, 80);
         else if ((" " + t).indexOf(" " + full) >= 0) best = Math.max(best, 60);
@@ -47,12 +55,33 @@ function score(q, titles, extras) {
     return best;
 }
 
+function score(q, titles, extras) {
+    return scoreLC(queryWords(q), titles.map(low), (extras || []).map(low));
+}
+
+// Lowercased copy of the settings index, grouped by pane, built once per index array. The
+// index is a module constant, so this is pure derived data, not an uncapped cache (one entry).
+var _indexLC = null, _indexLCSrc = null;
+function indexLC(index) {
+    if (_indexLC && _indexLCSrc === index) return _indexLC;
+    var byPane = {}, all = [];
+    for (var i = 0; i < index.length; i++) {
+        var e = index[i];
+        var item = { p: e.p, t: e.t, s: e.s, lt: low(e.t), ls: low(e.s || ""), o: i };
+        all.push(item);
+        (byPane[item.p] || (byPane[item.p] = [])).push(item);
+    }
+    _indexLCSrc = index;
+    _indexLC = { all: all, byPane: byPane };
+    return _indexLC;
+}
+
 // Sidebar model for query q. tr translates an English UI string (I18n.tr).
 // Empty q: every pane in sidebar order. Otherwise the panes whose name / keywords / rows match, each followed by up to
 // rowsPerPane of its matching rows (best first). Entries: { k: "pane", i, g, sep } and { k: "row", i, t: English title };
 // sep marks a pane that starts a new group (a hairline above it).
 function sidebarModel(panes, index, q, tr, rowsPerPane) {
-    var order = sidebarOrder(panes), out = [], n, r, lastG = -1;
+    var order = sidebarOrder(panes), out = [], n, lastG = -1;
     function pane(e) {
         out.push({ k: "pane", i: e.i, g: e.g, sep: lastG >= 0 && e.g !== lastG });
         lastG = e.g;
@@ -62,16 +91,22 @@ function sidebarModel(panes, index, q, tr, rowsPerPane) {
         for (n = 0; n < order.length; n++) pane(order[n]);
         return out;
     }
-    var cap = rowsPerPane || 4;
+    return sidebarSearch(panes, index, order, q, tr, rowsPerPane, out, pane);
+}
+
+// Search branch kept out of sidebarModel so the empty (unsearched) sidebar stays a small,
+// easily optimised function.
+function sidebarSearch(panes, index, order, q, tr, rowsPerPane, out, pane) {
+    var words = queryWords(q), lc = indexLC(index), cap = rowsPerPane || 4, n, r;
     for (n = 0; n < order.length; n++) {
         var p = panes[order[n].i], hits = [];
-        for (r = 0; r < index.length; r++) {
-            var e = index[r];
-            if (e.p !== p.id) continue;
-            var sc = score(q, [e.t, tr(e.t)], e.s ? [e.s, tr(e.s)] : []);
-            if (sc > 0) hits.push({ t: e.t, sc: sc, o: r });
+        var rows = lc.byPane[p.id] || [];
+        for (r = 0; r < rows.length; r++) {
+            var e = rows[r];
+            var sc = scoreLC(words, [e.lt, low(tr(e.t))], e.s ? [e.ls, low(tr(e.s))] : []);
+            if (sc > 0) hits.push({ t: e.t, sc: sc, o: e.o });
         }
-        var paneHit = score(q, [p.name, tr(p.name)], [p.keys || ""]) > 0;
+        var paneHit = scoreLC(words, [low(p.name), low(tr(p.name))], [low(p.keys || "")]) > 0;
         if (!paneHit && hits.length === 0) continue;
         pane(order[n]);
         hits.sort(function (a, b) { return b.sc - a.sc || a.o - b.o; });

@@ -4752,6 +4752,9 @@ Scope {
     // ═════════════ SETTINGS PERSISTENCE ═════════════
     readonly property string settingsSig: settingKeys.map(function (k) { return SettingsSig.value(root[k]); }).join("|")
     property bool settingsReady: false
+    // Last text actually written (or loaded): a changed signature that serialises to the same
+    // JSON no longer rewrites the whole file, so idle toggles cost no disk writes.
+    property string lastSavedSettings: ""
     onSettingsSigChanged: if (settingsReady) saveTimer.restart()
     Timer { id: saveTimer; interval: 400; onTriggered: root.saveSettings() }
 
@@ -4761,7 +4764,10 @@ Scope {
             var k = settingKeys[i];
             o[k] = (k === "accent") ? String(root[k]) : root[k];
         }
-        store.setText(JSON.stringify(o, null, 2));
+        var s = JSON.stringify(o, null, 2);
+        if (s === lastSavedSettings) return;
+        lastSavedSettings = s;
+        store.setText(s);
     }
     function applySettings(o, keysToApply) {
         if (!o || typeof o !== "object") return;
@@ -4859,7 +4865,7 @@ Scope {
         id: store
         path: root.configDir + "/settings.json"
         printErrors: false
-        onLoaded: { root.barSettingsText = text(); root.barSettingsDone = true; root.mergeSettings(); }
+        onLoaded: { root.barSettingsText = text(); root.lastSavedSettings = text(); root.barSettingsDone = true; root.mergeSettings(); }
         onLoadFailed: { root.barSettingsFailed = true; root.barSettingsDone = true; root.mergeSettings(); }
     }
 
