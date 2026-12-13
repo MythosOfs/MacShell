@@ -222,6 +222,39 @@ function computeBusyMonitors(monitors, clients, dockRects) {
     return busy;
 }
 
+// Auto-hide reconciliation. Wayland does not guarantee a pointer leave event (a popup grabs the pointer, the layer's input
+// region shrinks, the pointer jumps to another monitor), and a HoverHandler that missed it stays hovered forever: the Dock
+// then never tucks. The shell re-checks the REAL cursor position while something is held open, so it can heal that state.
+// `hyprctl cursorpos` prints "x, y" in global layout coordinates.
+function parseCursorPos(text) {
+    var m = String(text || "").match(/(-?\d+)\s*,\s*(-?\d+)/);
+    return m ? { x: parseInt(m[1], 10), y: parseInt(m[2], 10) } : null;
+}
+function pointInRect(px, py, r, pad) {
+    if (!r || r.w === undefined || r.h === undefined) return false;
+    var p = Number(pad) || 0;
+    return px >= r.x - p && px <= r.x + r.w + p && py >= r.y - p && py <= r.y + r.h + p;
+}
+// The Dock surface in global layout pixels, from the monitor it is on and its current surface size. The PanelWindow is
+// anchored left+right+bottom for a bottom Dock, and right+top+bottom (or left+top+bottom) for a vertical one, so the rect
+// differs per position: a right Dock's left edge is mon.x + mon.width - surfaceW, not mon.x.
+function dockSurfaceRect(mon, surfaceW, surfaceH, position, marginTop) {
+    var m = mon || { x: 0, y: 0, width: 0, height: 0 };
+    var w = Number(surfaceW) || 0, h = Number(surfaceH) || 0;
+    var top = Number(marginTop) || 0;
+    var pos = normalizePosition(position);
+    if (pos === "left") return { x: m.x, y: m.y + top, w: w, h: h };
+    if (pos === "right") return { x: m.x + m.width - w, y: m.y + top, w: w, h: h };
+    return { x: m.x, y: m.y + m.height - h, w: w, h: h };
+}
+// Only reconcile while the Dock is held open by pointer/popup state and no real interaction is in progress. A tucked Dock
+// is never polled, so auto-hide costs nothing in idle.
+function dockHealWanted(state) {
+    if (!state) return false;
+    if (state.dragging || state.tearing) return false;
+    return !!(state.revealed || state.menuOpen || state.stackOpen);
+}
+
 // Which open window gets its own Dock cell next to the Trash. "Show window previews" gives every window one, except that with
 // live capture off a pinned app's windows skip it (the cell would only repeat the icon). With "Minimize windows into application
 // icon" off a minimized window always keeps its tile, whatever the other two settings say (macOS).
