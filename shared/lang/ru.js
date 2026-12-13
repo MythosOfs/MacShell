@@ -776,5 +776,18 @@ var strings = {
     "No local GGUF models found": "Локальные модели GGUF не найдены",
     "Auto — 1 model found": "Авто — найдена 1 модель",
     "Auto — %1 models found": "Авто — найдено моделей: %1",
-    "Enter the path to a GGUF file below": "Укажите путь к файлу GGUF ниже"
+    "Enter the path to a GGUF file below": "Укажите путь к файлу GGUF ниже",
+    "No lyrics for this song": "Нет текста для этой песни",
+    "Lyrics are unavailable right now": "Текст сейчас недоступен",
+    "Snooze": "Отложить",
+    "Authenticating…": "Проверка…",
+    "Authentication cancelled": "Аутентификация отменена",
+    "Caps Lock is on": "Caps Lock включён",
+    "Try again shortly": "Повторите попытку позже",
+    "Incorrect password": "Неверный пароль",
+    "Authentication timed out": "Время аутентификации истекло",
+    "Authentication error": "Ошибка аутентификации",
+    "Not started by greetd": "Запущено не через greetd",
+    "No user to log in": "Нет пользователя для входа",
+    "H:mm": "H:mm"
 };

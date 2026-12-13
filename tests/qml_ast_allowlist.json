@@ -210,7 +210,7 @@
     "reason": "UI/data MultiEffect.source binding in LockScreen.qml (bind:source)"
   },
   {
-    "file": "MacLock/MorphText.qml",
+    "file": "shared/MorphText.qml",
     "object_type": "MultiEffect",
     "enclosing_scope": "bind:source",
     "scope_sha256": "560050132e96636e99f188d117fb5e6e1de08c51731e17d78bef1f2fb468f3b9",
@@ -840,7 +840,7 @@
     "reason": "non-plain-map computed write l[lineNo] (FileView) in Item (fn:toggleReminder(lineNo))"
   },
   {
-    "file": "MacShell/FeatherBlur.qml",
+    "file": "shared/FeatherBlur.qml",
     "object_type": "MultiEffect",
     "enclosing_scope": "bind:source",
     "scope_sha256": "4c50b2652d920d04019d56f1cb6b9a1a7d04eee3ac25afa205b2db5d5e72ac6a",
@@ -854,7 +854,7 @@
     "reason": "UI/data MultiEffect.source binding in FeatherBlur.qml (bind:source)"
   },
   {
-    "file": "MacShell/FeatherBlur.qml",
+    "file": "shared/FeatherBlur.qml",
     "object_type": "MultiEffect",
     "enclosing_scope": "bind:source",
     "scope_sha256": "a39e3b7025f23ae37b1e67c126bbab37b90207c3dda2b5d5f1c7f4f99887f37a",
@@ -952,7 +952,7 @@
     "reason": "UI/data AnimatedImage.source binding in GifWidget.qml (bind:source)"
   },
   {
-    "file": "MacShell/GlassSlab.qml",
+    "file": "shared/GlassSlab.qml",
     "object_type": "ShaderEffect",
     "enclosing_scope": "bind:fragmentShader",
     "scope_sha256": "99fb7e3a13a7a8917c9fd55ed05b817d76bc208b1e1fa25459b44c5ebbd02ee4",
@@ -2126,20 +2126,6 @@
     "expected_count": 1,
     "expr_preview": "Object.assign({}, readyScreens)",
     "reason": "shallow clone into fresh {} literal in Scope (fn:screenReady(name,r))"
-  },
-  {
-    "file": "MacShell/MorphText.qml",
-    "object_type": "MultiEffect",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "560050132e96636e99f188d117fb5e6e1de08c51731e17d78bef1f2fb468f3b9",
-    "target_type": "MultiEffect",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "cdb56a48960108f2de61fcf2726aff4ef683756674d08d2e86525f5d60501fda",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "srcBox",
-    "reason": "UI/data MultiEffect.source binding in MorphText.qml (bind:source)"
   },
   {
     "file": "MacShell/NotifBody.qml",

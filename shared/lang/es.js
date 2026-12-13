@@ -778,5 +778,18 @@ var strings = {
     "No local GGUF models found": "No se encontraron modelos GGUF locales",
     "Auto — 1 model found": "Automático — 1 modelo encontrado",
     "Auto — %1 models found": "Automático — %1 modelos encontrados",
-    "Enter the path to a GGUF file below": "Escribe abajo la ruta a un archivo GGUF"
+    "Enter the path to a GGUF file below": "Escribe abajo la ruta a un archivo GGUF",
+    "No lyrics for this song": "No hay letra para esta canción",
+    "Lyrics are unavailable right now": "La letra no está disponible ahora",
+    "Snooze": "Posponer",
+    "Authenticating…": "Autenticando…",
+    "Authentication cancelled": "Autenticación cancelada",
+    "Caps Lock is on": "Bloq Mayús activado",
+    "Try again shortly": "Inténtalo de nuevo en un momento",
+    "Incorrect password": "Contraseña incorrecta",
+    "Authentication timed out": "Se agotó el tiempo de autenticación",
+    "Authentication error": "Error de autenticación",
+    "Not started by greetd": "No iniciado por greetd",
+    "No user to log in": "No hay usuario para iniciar sesión",
+    "H:mm": "H:mm"
 };

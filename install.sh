@@ -1570,8 +1570,8 @@ restore_component() { # restore_component <dest> <name> — revert one component
 }
 
 # repository files that are not part of a Quickshell config (MacLock is excluded so it never ends up inside MacShell)
-EXCLUDES=(.git .github install.sh macshell-update macshell-start hypr-macshell README.md README LICENSE LICENSE.md docs compat screenshots scripts sounds "$LOCK_NAME" "$GUI_NAME" "$GREETER_NAME")
-LOCK_EXCLUDES=(.git .github)
+EXCLUDES=(.git .github install.sh macshell-update macshell-start hypr-macshell README.md README LICENSE LICENSE.md docs compat screenshots scripts sounds shared "$LOCK_NAME" "$GUI_NAME" "$GREETER_NAME")
+LOCK_EXCLUDES=(.git .github shared)
 
 # the destination is emptied of files the source does not have (rsync --delete): refuse folders that are obviously not a
 # shell's own config folder (a mistyped MACSHELL_DEST=$HOME would otherwise be wiped)
@@ -1604,6 +1604,22 @@ sync_files() { # sync_files <source-folder> <dest> <exclude>...
         cp -a "$stage"/. "$dest"/
         rm -rf "$stage"
     fi
+}
+
+# the shared QML/JS/shader module lives once at <repo>/shared and is copied next to each config, so every
+# config's `import "shared"` resolves at runtime (MacShell/MacLock under ~/.config/quickshell, MacInstaller
+# under ~/.local/share/macshell). The deployed copies are build output, never edited in the repository.
+sync_shared() { # sync_shared <component-root> <dest-config-dir>
+    local root="$1" dest="$2" s
+    s="$(cd "$(dirname "$root")" && pwd)/shared"
+    if [ -d "$s" ]; then
+        rm -rf "$dest/shared"
+        mkdir -p "$dest/shared"
+        cp -a "$s"/. "$dest/shared"/ || return 1
+    else
+        warn "shared/ not found next to $(basename "$root"): the config will not load"
+    fi
+    return 0
 }
 
 # the start script used by the autostart line: waits for the compositor, never starts a second copy,
@@ -2271,7 +2287,8 @@ maybe_offer_gui() {
 install_gui_files() {
     [ -n "${GUI_ROOT:-}" ] || return 1
     safe_dest "$GUI_DEST" GUI_DEST
-    sync_files "$GUI_ROOT" "$GUI_DEST" .git || return 1
+    sync_files "$GUI_ROOT" "$GUI_DEST" .git shared || return 1
+    sync_shared "$GUI_ROOT" "$GUI_DEST" || warn "could not install shared/ for the graphical installer"
     mkdir -p "$BIN_DIR" "$LINK_DIR" "$APPS_DIR"
     # the GUI calls the installer through this copy (it must outlive a curl | bash download)
     local self="$SRC_ROOT/install.sh"
@@ -2459,11 +2476,13 @@ fi
 step "Installing MacShell to $DEST"
 backup_current "$DEST" "$NAME"
 sync_files "$QML_ROOT" "$DEST" "${EXCLUDES[@]}"
+sync_shared "$QML_ROOT" "$DEST" || warn "could not install shared/ for MacShell"
 ok "MacShell files copied"
 if [ -n "$LOCK_ROOT" ]; then
     step "Installing MacLock to $LOCK_DEST"
     backup_current "$LOCK_DEST" "$LOCK_NAME"
     sync_files "$LOCK_ROOT" "$LOCK_DEST" "${LOCK_EXCLUDES[@]}"
+    sync_shared "$LOCK_ROOT" "$LOCK_DEST" || warn "could not install shared/ for MacLock"
     fix_modes "$LOCK_DEST"
     ok "MacLock files copied"
     GREETER_ROOT=$(find_component_root "$SRC_ROOT" "$GREETER_NAME" || true)

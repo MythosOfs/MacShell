@@ -81,8 +81,8 @@ import Quickshell.Services.Mpris
 import Quickshell.Services.Notifications
 import "BluetoothModel.js" as BluetoothModel
 import "EmojiData.js" as EmojiData
-import "I18n.js" as I18n
-import "Fonts.js" as Fonts
+import "shared/I18n.js" as I18n
+import "shared/Fonts.js" as Fonts
 import "MenuBar.js" as MenuBar
 import "SearchCore.js" as SearchCore
 import "FocusModes.js" as FocusModes
@@ -90,6 +90,7 @@ import "Spotlight.js" as Spotlight
 import "DesktopWidgets.js" as DesktopWidgets
 import "OsdKinds.js" as OsdKinds
 import "SettingsSig.js" as SettingsSig
+import "shared"
 
 Scope {
     id: root
@@ -3774,7 +3775,7 @@ Scope {
     }
 
     // the MacShell logo: the icon of MacShell's own windows in the Alt+Tab switcher
-    readonly property string logoPath: decodeURIComponent(String(Qt.resolvedUrl("assets/macshell-logo.png")).replace(/^file:\/\//, ""))
+    readonly property string logoPath: decodeURIComponent(String(Qt.resolvedUrl("shared/assets/macshell-logo.png")).replace(/^file:\/\//, ""))
     // ── applications for Spotlight ──
     function iconSrc(name) {
         var fb = Quickshell.iconPath("application-x-executable", true);
@@ -5124,7 +5125,7 @@ Scope {
     }
     Timer { id: backdropUnloadT; interval: 450; onTriggered: if (!root.liquidActive) { root.backdropLoaded = false; root.backdropDraining = false; } }
     // liquidglass.frag ships precompiled next to this file (scripts/check.sh keeps the .qsb in sync with the .frag)
-    readonly property url glassShaderUrl: Qt.resolvedUrl("liquidglass.frag.qsb")
+    readonly property url glassShaderUrl: Qt.resolvedUrl("shared/liquidglass.frag.qsb")
 
     onBarStyleChanged: if (barStyle === "liquid") startGlass()
     onGlassStateChanged: console.log("[macbar-glass] state:", glassState)

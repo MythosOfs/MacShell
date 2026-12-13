@@ -15,14 +15,14 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import Quickshell.Services.Greetd
-import "I18n.js" as I18n
+import "shared/I18n.js" as I18n
 
 ShellRoot {
     id: root
     settings.watchFiles: false
 
-    FontLoader { source: Qt.resolvedUrl("fonts/OpenRunde-Regular.otf") }
-    FontLoader { source: Qt.resolvedUrl("fonts/OpenRunde-Semibold.otf") }
+    FontLoader { source: Qt.resolvedUrl("shared/fonts/OpenRunde-Regular.otf") }
+    FontLoader { source: Qt.resolvedUrl("shared/fonts/OpenRunde-Semibold.otf") }
 
     readonly property bool preview: Quickshell.env("MACGREETER_PREVIEW") === "1"
     readonly property string stateRoot: Quickshell.env("MACGREETER_STATE") || "/var/lib/macshell-greeter"

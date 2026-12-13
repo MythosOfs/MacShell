@@ -8,12 +8,13 @@ import Quickshell.Wayland
 import Quickshell.Services.Pipewire
 import Quickshell.Services.UPower
 import Quickshell.Services.SystemTray
-import "I18n.js" as I18n
-import "Fonts.js" as Fonts
+import "shared/I18n.js" as I18n
+import "shared/Fonts.js" as Fonts
 import "FocusModes.js" as FocusModes
 import "SystemSettingsPanes.js" as SysPanes
 import "SettingsNav.js" as Nav
 import "ShellAiModels.js" as AiModels
+import "shared"
 
 Window {
     id: prefsWindow
@@ -5621,7 +5622,7 @@ Window {
                         x: (parent.width - width) / 2
                         y: 16
                         width: 84; height: 84
-                        source: Qt.resolvedUrl("assets/macshell-logo.png")
+                        source: Qt.resolvedUrl("shared/assets/macshell-logo.png")
                         sourceSize.width: 256; sourceSize.height: 256
                         fillMode: Image.PreserveAspectFit
                         smooth: true; mipmap: true

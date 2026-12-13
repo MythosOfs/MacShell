@@ -24,8 +24,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 221
-EXPECTED_ALLOWLIST_SHA256 = "b95a8340e5ca59bd2286452282bd286befdf5aa59084c7d783b204c70afb589a"
+EXPECTED_ALLOWLIST_COUNT = 220
+EXPECTED_ALLOWLIST_SHA256 = "16516c17ab503b7d66965fcf5d9a140ed0a91809f636959b015cfd0b7173da45"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -296,7 +296,10 @@ static QString checkUrlInModule(const QString &sourceFile, const QString &raw, c
         return QString();
     if (scheme == QLatin1String("file")) {
         QString local = resolved.toLocalFile();
-        if (!isWithinDir(local, cfgDir))
+        // shared/ sits next to the config folders in the repo (and is copied into them on install); it is an
+        // intentional module boundary, not an escape.
+        QString sharedDir = QFileInfo(cfgDir).dir().filePath(QStringLiteral("shared"));
+        if (!isWithinDir(local, cfgDir) && !isWithinDir(local, sharedDir))
             return QStringLiteral("URL escapes module (") + raw + QStringLiteral(" -> ") + local + QStringLiteral(")");
         return QString();
     }
@@ -2455,7 +2458,7 @@ def run_qt_two_stage_audit(
                         target = Path(unquote(parsed.path)).resolve()
                         if any(
                             is_within(target, allowed)
-                            for allowed in (cfg_resolved, td_resolved, Path("/usr"), Path("/lib"), Path("/lib64"))
+                            for allowed in (cfg_resolved, (cfg_resolved.parent / "shared").resolve(), td_resolved, Path("/usr"), Path("/lib"), Path("/lib64"))
                         ):
                             continue
                         runtime_violations.append((Path(src_s), target, dtype, url_s))
@@ -2561,6 +2564,15 @@ class RepoInvariantsTest(unittest.TestCase):
             )
             for cfg_dir, other_name in ((shell_dir, "MacLock"), (lock_dir, "MacShell"))
         ]
+        # The shared module is no longer under either config folder; audit it once so its sinks stay covered.
+        shared_dir = ROOT / "shared"
+        if shared_dir.is_dir():
+            audit_configs.append((
+                shared_dir,
+                "MacShell",
+                sorted(p for p in shared_dir.rglob("*.qml") if not p.is_symlink()),
+                sorted(p for p in shared_dir.rglob("*") if p.is_file() and not p.is_symlink() and p.suffix in (".qml", ".js")),
+            ))
         runtime_violations, runtime_statuses, ast_violations, count_mismatches = run_qt_two_stage_audit(audit_configs)
 
         summary_parts: list[str] = []
@@ -2613,6 +2625,8 @@ class RepoInvariantsTest(unittest.TestCase):
                 if path.is_symlink():
                     target = path.readlink()
                     resolved = (path.parent / target).resolve()
+                    if is_within(resolved, (ROOT / "shared").resolve()):
+                        continue  # intentional shared-module symlink
                     self.assertNotIn(other_name, target.parts, f"symlink crosses configs: {rel} -> {target}")
                     self.assertFalse(is_within(resolved, other_resolved), f"symlink resolves into {other_name}: {rel} -> {target}")
                     self.assertTrue(is_within(resolved, src_resolved), f"symlink escapes {src_dir.name}: {rel} -> {target}")

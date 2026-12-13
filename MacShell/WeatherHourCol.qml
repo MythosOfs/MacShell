@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Effects
-import "Fonts.js" as Fonts
+import "shared/Fonts.js" as Fonts
 
 Column {
     id: hc

@@ -13,12 +13,12 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import Quickshell.Services.Pam
-import "I18n.js" as I18n
+import "shared/I18n.js" as I18n
 
 ShellRoot {
     // the UI font ("Open Runde") ships with MacLock: registered first, so every Text below can use it
-    FontLoader { id: uiFontLoader; source: Qt.resolvedUrl("fonts/OpenRunde-Regular.otf") }
-    FontLoader { id: uiBoldFontLoader; source: Qt.resolvedUrl("fonts/OpenRunde-Semibold.otf") }
+    FontLoader { id: uiFontLoader; source: Qt.resolvedUrl("shared/fonts/OpenRunde-Regular.otf") }
+    FontLoader { id: uiBoldFontLoader; source: Qt.resolvedUrl("shared/fonts/OpenRunde-Semibold.otf") }
 
     settings.watchFiles: false
     id: root

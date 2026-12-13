@@ -28,10 +28,11 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Services.Pipewire
 import Quickshell.Services.UPower
-import "I18n.js" as I18n
-import "Fonts.js" as Fonts
+import "shared/I18n.js" as I18n
+import "shared/Fonts.js" as Fonts
 import "DockLogic.js" as DockLogic
 import "SettingsSig.js" as SettingsSig
+import "shared"
 
 Scope {
     id: root
@@ -593,7 +594,7 @@ Scope {
     // MacShell's own windows (About This Linux, Settings, Finder, Photos ...) all have the app id "org.quickshell":
     // they show the MacShell logo and name instead of a generic icon
     readonly property string appsIconPath: decodeURIComponent(String(Qt.resolvedUrl("assets/apps-dock.svg")).replace(/^file:\/\//, ""))
-    readonly property string logoPath: decodeURIComponent(String(Qt.resolvedUrl("assets/macshell-logo.png")).replace(/^file:\/\//, ""))
+    readonly property string logoPath: decodeURIComponent(String(Qt.resolvedUrl("shared/assets/macshell-logo.png")).replace(/^file:\/\//, ""))
     function isShellApp(appId) { return appId === "org.quickshell"; }
 
     function lookup(appId) {
@@ -1193,7 +1194,7 @@ Scope {
     // < > pill glass: glass on + this window's position on its monitor is known (also gates the hidden wallpaper capture)
     readonly property bool winGlassBg: settingsGlass && !!prefsWindow && prefsWindow.glassGeoOk
     // liquidglass.frag / dockglass.frag ship precompiled next to this file (scripts/check.sh keeps each .qsb in sync with its .frag)
-    readonly property url glassShaderUrl: Qt.resolvedUrl("liquidglass.frag.qsb")
+    readonly property url glassShaderUrl: Qt.resolvedUrl("shared/liquidglass.frag.qsb")
 
     onDockStyleChanged: if (dockStyle === "liquid") startGlass()
     onGlassStateChanged: console.log("[macdock-glass] state:", glassState)

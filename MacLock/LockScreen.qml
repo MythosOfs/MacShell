@@ -7,7 +7,8 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Mpris
 import Quickshell.Services.UPower
-import "I18n.js" as I18n
+import "shared/I18n.js" as I18n
+import "shared"
 
 Item {
     id: ls
@@ -977,7 +978,7 @@ Item {
                 visible: ls.coverUrl !== ""
                 opacity: ls.coverNew.status === Image.Ready ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 400; easing.type: Easing.OutQuint } }
-                fragmentShader: Qt.resolvedUrl("burn.frag.qsb")
+                fragmentShader: Qt.resolvedUrl("shared/burn.frag.qsb")
                 property variant oldTex: covOldSrc
                 property variant newTex: covNewSrc
                 property real progress: ls.coverProg
@@ -1277,8 +1278,8 @@ Item {
     Timer { id: lyrFetchDelay; interval: 400; onTriggered: { ls.lyrTries = 0; ls.fetchLyrics(); } }
     property int lyrTries: 0
     Timer { id: lyrRetry; interval: 12000; onTriggered: ls.fetchLyrics() }
-    readonly property string lyricsScript: decodeURIComponent(Qt.resolvedUrl("lyrics_fetcher.py").toString().replace(/^file:\/\//, ""))
-    readonly property string geniusScript: decodeURIComponent(Qt.resolvedUrl("genius-lyrics.py").toString().replace(/^file:\/\//, ""))
+    readonly property string lyricsScript: decodeURIComponent(Qt.resolvedUrl("shared/lyrics_fetcher.py").toString().replace(/^file:\/\//, ""))
+    readonly property string geniusScript: decodeURIComponent(Qt.resolvedUrl("shared/genius-lyrics.py").toString().replace(/^file:\/\//, ""))
     property string lyricRequestKey: ""
     function fetchLyrics() {
         if (lyrProc.running) return;
@@ -1432,7 +1433,7 @@ Item {
             clip: true
             layer.enabled: lyr.opacity > 0.01
             layer.effect: ShaderEffect {
-                fragmentShader: Qt.resolvedUrl("fade.frag.qsb")
+                fragmentShader: Qt.resolvedUrl("shared/fade.frag.qsb")
                 property real fadeTop: 0.24
                 property real fadeBottom: 0.30
             }

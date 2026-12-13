@@ -23,10 +23,8 @@ function extractBraced(src, start) {
 
 // 1. Shader 24-tap LUT equivalence + no per-tap transcendentals in blurredDisp
 for (const rel of [
-    "MacShell/liquidglass.frag",
+    "shared/liquidglass.frag",
     "MacShell/dockglass.frag",
-    "MacLock/liquidglass.frag",
-    "MacInstaller/liquidglass.frag",
 ]) {
     const src = read(rel);
     assert.match(src, /const\s+vec3\s+TAP_LUT\[TAPS\]/, `${rel}: must define TAP_LUT`);
