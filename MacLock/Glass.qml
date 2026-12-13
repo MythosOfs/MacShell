@@ -1,6 +1,7 @@
 // One Liquid Glass slab (pill, card, button) that refracts the shared, pre-blurred lock screen backdrop.
 // Same uniforms / tuning as MacShell's GGlass (MacBar.qml), so it looks like the bar's popovers.
 import QtQuick
+import "shared/LiquidGlass.js" as LiquidGlass
 
 Item {
     id: gg
@@ -14,7 +15,7 @@ Item {
     property real rim: 0.5
     property real shadowAmt: 0.5
     property bool dark: true
-    readonly property real pad: 10
+    readonly property real pad: LiquidGlass.SHADER_PAD
     readonly property bool failed: fx.status === ShaderEffect.Error
 
     // position inside `frame`; reads every ancestor's x/y so it follows animated parents
@@ -47,7 +48,8 @@ Item {
         property vector2d itemSize: Qt.vector2d(width, height)
         property vector2d glassSize: Qt.vector2d(gg.width, gg.height)
         property vector2d srcSize: Qt.vector2d(gg.frame ? gg.frame.width : 1, gg.frame ? gg.frame.height : 1)
-        property vector2d srcOffset: Qt.vector2d(gg.fp.x - gg.pad, gg.fp.y - gg.pad)
+        property vector2d srcOffset: Qt.vector2d(LiquidGlass.srcOffsetX(gg.fp.x, 0, gg.pad),
+                                                 LiquidGlass.srcOffsetY(gg.fp.y, 0, gg.pad))
         property real pad: gg.pad
         property real radius: gg.cornerR
         property real bezel: Math.min(gg.height * 0.36, 26)

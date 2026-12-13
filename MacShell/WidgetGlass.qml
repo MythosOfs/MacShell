@@ -6,6 +6,7 @@
 // srcSize is the shared texture's logical screen size. No widget-local FBO.
 
 import QtQuick
+import "shared/LiquidGlass.js" as LiquidGlass
 
 Item {
     id: g
@@ -20,7 +21,7 @@ Item {
 
     signal failed()
 
-    readonly property real padPx: 10
+    readonly property real padPx: LiquidGlass.SHADER_PAD
 
     x: -padPx
     y: -padPx
@@ -37,8 +38,8 @@ Item {
         property vector2d glassSize: Qt.vector2d(g.widget ? g.widget.width : 0, g.widget ? g.widget.height : 0)
         property vector2d srcSize: Qt.vector2d(g.glassSource ? g.glassSource.texW : 1,
                                               g.glassSource ? g.glassSource.texH : 1)
-        property vector2d srcOffset: Qt.vector2d(g.widget ? g.widget.screenX - g.padPx : 0,
-                                                 g.widget ? g.widget.screenY - g.padPx : 0)
+        property vector2d srcOffset: Qt.vector2d(g.widget ? LiquidGlass.srcOffsetX(g.widget.screenX, 0, g.padPx) : 0,
+                                                 g.widget ? LiquidGlass.srcOffsetY(g.widget.screenY, 0, g.padPx) : 0)
 
         property real pad: g.padPx
         property real radius: g.widget ? g.widget.radiusPx : 0

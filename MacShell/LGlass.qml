@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Effects
+import "shared/LiquidGlass.js" as LiquidGlass
 
 Item {
     property var barCtx: null
@@ -47,7 +48,7 @@ Item {
             sourceComponent: Item {
                 id: lg
                 readonly property real m: 72     // extra backdrop captured around the slab (refraction + blur reach)
-                readonly property real p: 10     // shader padding (drop shadow)
+                readonly property real p: LiquidGlass.SHADER_PAD     // shader padding (drop shadow)
                 // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
                 // and costs a quarter of the GPU work, every frame
                 readonly property real ds: g.blur >= 8 ? 0.5 : 1.0
@@ -140,7 +141,8 @@ Item {
                     property vector2d itemSize: Qt.vector2d(width, height)
                     property vector2d glassSize: Qt.vector2d(g.width, g.height)
                     property vector2d srcSize: Qt.vector2d(g.width + 2 * (lg.p + lg.m), g.height + 2 * (lg.p + lg.m))
-                    property vector2d srcOffset: Qt.vector2d(lg.m, lg.m)
+                    property vector2d srcOffset: Qt.vector2d(LiquidGlass.srcOffsetX(lg.p + lg.m, 0, lg.p),
+                                                             LiquidGlass.srcOffsetY(lg.p + lg.m, 0, lg.p))
                     property real pad: lg.p
                     property real radius: g.cornerR
                     property real bezel: Math.min(g.height * 0.36, 26)

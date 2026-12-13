@@ -1,4 +1,5 @@
 import QtQuick
+import "shared/LiquidGlass.js" as LiquidGlass
 
 // One Liquid Glass slab (tile, button, pill, panel) sampling the shared backdrop of its GlassCtx
 // (MacBar's Control Center / Spotlight / popovers and the standalone ScreenGlass all use this one.)
@@ -11,7 +12,7 @@ Item {
     property real tintMul: 1.0
     property real shadowAmt: 0.5
     property real flatInner: 0          // 1 = drop the darker inner edge shading (needs the rebuilt liquidglass shader)
-    readonly property real pad: 10
+    readonly property real pad: LiquidGlass.SHADER_PAD
     // gx is null while the slab is being torn down (its GlassCtx parent is already gone); every binding below used
     // to dereference it anyway and Qt logged "Cannot read property 'liquid'/'frame' of null". Route all reads
     // through `g`, which falls back to an inert context instead of null.
@@ -98,8 +99,8 @@ Item {
                 property vector2d itemSize: Qt.vector2d(width, height)
                 property vector2d glassSize: Qt.vector2d(gg.width, gg.height)
                 property vector2d srcSize: Qt.vector2d(gg.g.srcRect.width, gg.g.srcRect.height)
-                property vector2d srcOffset: Qt.vector2d(gg.fp.x - gg.pad - gg.g.srcRect.x,
-                                                         gg.fp.y - gg.pad - gg.g.srcRect.y)
+                property vector2d srcOffset: Qt.vector2d(LiquidGlass.srcOffsetX(gg.fp.x, gg.g.srcRect.x, gg.pad),
+                                                         LiquidGlass.srcOffsetY(gg.fp.y, gg.g.srcRect.y, gg.pad))
                 property real pad: gg.pad
                 property real radius: gg.cornerR
                 property real bezel: Math.min(gg.height * 0.36, 26)

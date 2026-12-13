@@ -27,6 +27,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import "shared/I18n.js" as I18n
 import "shared/FileUrl.js" as FileUrl
+import "shared/LiquidGlass.js" as LiquidGlass
 import "DockLogic.js" as DockLogic
 import "SettingsSig.js" as SettingsSig
 import "shared"
@@ -2283,7 +2284,7 @@ Scope {
                             readonly property real ds: eb >= 8 ? 0.5 : 1.0
                             readonly property real bn: eb * 1.5 * ds / 64.0
                             readonly property real margin: 72      // extra backdrop captured around the Dock (refraction + blur reach)
-                            readonly property real padPx: root.dockGlassNew ? 30 : 10   // shader item padding (shadow room); dockglass.frag needs >= 30, the shared shader keeps its original 10
+                            readonly property real padPx: root.dockGlassNew ? 30 : LiquidGlass.SHADER_PAD   // shader item padding (shadow room); dockglass.frag needs >= 30, the shared shader uses LiquidGlass.SHADER_PAD
 
                             // The backdrop is captured over a FIXED rectangle: the Dock at its widest (fully magnified), in 128 px steps, centred on the
                             // Dock. It used to follow dock.width, and the Dock gets wider and narrower with every pointer move while icons magnify, so
@@ -2368,8 +2369,9 @@ Scope {
                                 property vector2d glassSize: Qt.vector2d(dock.width, dock.height)
                                 property vector2d srcSize: Qt.vector2d(dg.capW, dg.capH)
                                 // where this item's top-left sits inside the (fixed) capture; follows the Dock as it widens / tucks
-                                property vector2d srcOffset: Qt.vector2d(dock.x + (root.dockPosition === "right" ? (win.modelData.width - ui.width) : 0) - padPx - dg.capX,
-                                                                         dock.y + (root.isVertical ? 0 : (win.modelData.height - ui.height)) - padPx - dg.capY)
+                                property vector2d srcOffset: Qt.vector2d(
+                                    LiquidGlass.srcOffsetX(dock.x + (root.dockPosition === "right" ? (win.modelData.width - ui.width) : 0), dg.capX, padPx),
+                                    LiquidGlass.srcOffsetY(dock.y + (root.isVertical ? 0 : (win.modelData.height - ui.height)), dg.capY, padPx))
                                 property real pad: padPx
                                 property real radius: root.cornerRadius
                                 property real bezel: Math.min(dock.height * 0.36, 26)

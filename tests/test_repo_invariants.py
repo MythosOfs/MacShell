@@ -3336,6 +3336,74 @@ class RepoInvariantsTest(unittest.TestCase):
         r = subprocess.run(["node", "-e", harness], capture_output=True, text=True, timeout=20)
         self.assertEqual(r.returncode, 0, f"shared/FileUrl.js behavioral check failed:\n{r.stderr}")
 
+    def test_liquidglass_shader_pad_and_src_offset(self):
+        """Every liquidglass.frag consumer must use shared/LiquidGlass.js SHADER_PAD and srcOffsetX/Y.
+
+        Prevents duplicating the 10px shader pad constant across GGlass/WidgetGlass/GlassSlab/LGlass/MacDock/MacLock
+        and prevents forgetting the `- pad` shift on `srcOffset` (the regression commit 6a322fc had to patch).
+        """
+        lg_js = ROOT / "shared" / "LiquidGlass.js"
+        self.assertTrue(lg_js.is_file(), "canonical shared/LiquidGlass.js must exist")
+
+        # Behavioral check on shared/LiquidGlass.js
+        src = re.sub(r"^\s*\.(?:pragma|import)\b.*$", "", lg_js.read_text(encoding="utf-8"), flags=re.M)
+        harness = (
+            src
+            + "\nconst assert = require('node:assert/strict');\n"
+            + "assert.equal(SHADER_PAD, 10);\n"
+            + "assert.equal(srcOffsetX(100, 0), 90);\n"
+            + "assert.equal(srcOffsetY(200, 0), 190);\n"
+            + "assert.equal(srcOffsetX(100, 40), 50);\n"
+            + "assert.equal(srcOffsetY(200, 50), 140);\n"
+            + "assert.equal(srcOffsetX(100, 20, 30), 50);\n"
+            + "assert.equal(srcOffsetY(200, 20, 30), 150);\n"
+            + "assert.equal(srcOffsetX(SHADER_PAD + 72, 0, SHADER_PAD), 72);\n"
+        )
+        r = subprocess.run(["node", "-e", harness], capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, f"shared/LiquidGlass.js behavioral check failed:\n{r.stderr}")
+
+        consumers: set[str] = set()
+        offenders: list[str] = []
+        hardcoded_pad_re = re.compile(r"\b(?:pad|padPx|p)\s*:\s*(?:[^;\n]*:\s*)?10\b")
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell", "shared", "MacLock", "MacGreeter", "MacInstaller",
+        ):
+            if not rel.endswith(".qml"):
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            cleaned = strip_qml_comments(path.read_text(encoding="utf-8"))
+            if not (re.search(r"\bproperty\s+real\s+pad\s*:", cleaned) and re.search(r"\bproperty\s+vector2d\s+srcOffset\s*:", cleaned)):
+                continue
+            consumers.add(rel)
+            expected_imp = 'import "LiquidGlass.js" as LiquidGlass' if rel.startswith("shared/") else 'import "shared/LiquidGlass.js" as LiquidGlass'
+            if expected_imp not in cleaned:
+                offenders.append(f"{rel}: missing `{expected_imp}`")
+            if "LiquidGlass.SHADER_PAD" not in cleaned:
+                offenders.append(f"{rel}: must derive shader pad from `LiquidGlass.SHADER_PAD`")
+            for no, line in enumerate(cleaned.splitlines(), 1):
+                if hardcoded_pad_re.search(line):
+                    offenders.append(f"{rel}:{no}: hardcoded 10px shader pad (use LiquidGlass.SHADER_PAD): {line.strip()}")
+            if "LiquidGlass.srcOffsetX(" not in cleaned or "LiquidGlass.srcOffsetY(" not in cleaned:
+                offenders.append(f"{rel}: `srcOffset` must use `LiquidGlass.srcOffsetX(...)` and `LiquidGlass.srcOffsetY(...)` so `- pad` cannot be dropped")
+
+        expected_consumers = {
+            "MacShell/GGlass.qml",
+            "MacShell/WidgetGlass.qml",
+            "MacShell/LGlass.qml",
+            "MacShell/MacDock.qml",
+            "shared/GlassSlab.qml",
+            "MacLock/Glass.qml",
+        }
+        self.assertGreaterEqual(consumers, expected_consumers, f"missing expected liquidglass consumers: {expected_consumers - consumers}")
+        self.assertEqual(
+            offenders,
+            [],
+            f"Found {len(offenders)} liquidglass shader pad / srcOffset violation(s):\n" + "\n".join(offenders),
+        )
+
     def test_no_bytecode_or_archives(self):
         tracked = git_paths("ls-files", "-z")
         untracked = git_paths("ls-files", "--others", "--exclude-standard", "-z")

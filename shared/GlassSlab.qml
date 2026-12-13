@@ -1,4 +1,5 @@
 import QtQuick
+import "LiquidGlass.js" as LiquidGlass
 
 // A small Liquid Glass slab that refracts a LOCAL picture instead of the shared backdrop texture of a popover.
 // It is what the Settings window uses for its back / forward pill and for the knobs of its switches and sliders
@@ -34,7 +35,7 @@ Item {
     property real blurPx: 1.5
     signal failed()
 
-    readonly property real pad: 10
+    readonly property real pad: LiquidGlass.SHADER_PAD
     readonly property bool own: src === null
     readonly property real ownM: 40     // margin of the slab's own backdrop (room for the refraction to reach into)
 
@@ -84,8 +85,9 @@ Item {
             property vector2d glassSize: Qt.vector2d(gs.width, gs.height)
             property vector2d srcSize: gs.own ? Qt.vector2d(ownLayer.width, ownLayer.height)
                                               : Qt.vector2d(gs.srcSize.width, gs.srcSize.height)
-            property vector2d srcOffset: gs.own ? Qt.vector2d(gs.ownM - gs.pad, gs.ownM - gs.pad)
-                                                : Qt.vector2d(gs.origin.x - gs.pad, gs.origin.y - gs.pad)
+            property vector2d srcOffset: gs.own
+                ? Qt.vector2d(LiquidGlass.srcOffsetX(gs.ownM, 0, gs.pad), LiquidGlass.srcOffsetY(gs.ownM, 0, gs.pad))
+                : Qt.vector2d(LiquidGlass.srcOffsetX(gs.origin.x, 0, gs.pad), LiquidGlass.srcOffsetY(gs.origin.y, 0, gs.pad))
             property real pad: gs.pad
             property real radius: gs.cornerR
             property real bezel: Math.min(gs.height * 0.36, 26)
