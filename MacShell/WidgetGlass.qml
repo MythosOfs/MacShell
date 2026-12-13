@@ -37,8 +37,8 @@ Item {
         property vector2d glassSize: Qt.vector2d(g.widget ? g.widget.width : 0, g.widget ? g.widget.height : 0)
         property vector2d srcSize: Qt.vector2d(g.glassSource ? g.glassSource.texW : 1,
                                               g.glassSource ? g.glassSource.texH : 1)
-        property vector2d srcOffset: Qt.vector2d(g.widget ? g.widget.screenX : 0,
-                                                 g.widget ? g.widget.screenY : 0)
+        property vector2d srcOffset: Qt.vector2d(g.widget ? g.widget.screenX - g.padPx : 0,
+                                                 g.widget ? g.widget.screenY - g.padPx : 0)
 
         property real pad: g.padPx
         property real radius: g.widget ? g.widget.radiusPx : 0
