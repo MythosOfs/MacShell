@@ -35,6 +35,7 @@ pairs=(
     "MacShell/assets/fonts/OpenRunde-Regular.otf MacLock/fonts/OpenRunde-Regular.otf"
     "MacShell/assets/fonts/OpenRunde-Semibold.otf MacInstaller/assets/fonts/OpenRunde-Semibold.otf"
     "MacShell/assets/fonts/OpenRunde-Semibold.otf MacLock/fonts/OpenRunde-Semibold.otf"
+    "tools/shell-ai-tiny/shell_ai.gbnf MacShell/assets/shell-ai.gbnf"
 )
 
 drift=0

@@ -55,8 +55,8 @@ def required_params(name: str) -> list[str]:
     return [p for p, t in TOOLS[name]["params"].items() if not is_optional(t)]
 
 
-def load_reference_tools() -> dict:
-    """Import the real shell-ai.py module (without running main) and return its TOOLS dict."""
+def load_shell_ai_module():
+    """Import the real shell-ai.py module (without running main) and return it."""
     old = sys.dont_write_bytecode
     sys.dont_write_bytecode = True          # never leave __pycache__ next to installed assets
     try:
@@ -65,9 +65,14 @@ def load_reference_tools() -> dict:
             raise RuntimeError(f"cannot load {SHELL_AI}")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        return mod.TOOLS
+        return mod
     finally:
         sys.dont_write_bytecode = old
+
+
+def load_reference_tools() -> dict:
+    """Return the real shell-ai.py TOOLS dict."""
+    return load_shell_ai_module().TOOLS
 
 
 if __name__ == "__main__":  # pragma: no cover - tiny CLI

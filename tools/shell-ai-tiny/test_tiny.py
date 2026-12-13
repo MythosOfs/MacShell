@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -309,6 +310,35 @@ class TestPhase2dPrefs(unittest.TestCase):
         kept, removed = phase2d_prefs.strict_eval_guard(rows, ev)
         self.assertEqual(kept, [])
         self.assertEqual(len(removed), 1)
+
+
+class TestRuntimeParity(unittest.TestCase):
+    """The shipped MacShell/assets/shell-ai.py parser and grammar must match this pipeline exactly."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.runtime = schema.load_shell_ai_module()
+        cls.grammar = gbnf.load(GRAMMAR_PATH)
+
+    def test_grammar_is_the_shipped_copy(self):
+        shipped = schema.REPO_ROOT / "MacShell" / "assets" / "shell-ai.gbnf"
+        self.assertTrue(shipped.is_file(), "MacShell/assets/shell-ai.gbnf is missing")
+        self.assertEqual(shipped.read_text(encoding="utf-8"), Path(GRAMMAR_PATH).read_text(encoding="utf-8"))
+
+    def test_runtime_wire_parser_matches_pipeline(self):
+        self.assertEqual(self.runtime.CHAT_TOKEN, wire.CHAT)
+        for it in eval_mod.load_eval(EVAL_SET):
+            target = wire.serialize(it["expect"])
+            self.assertEqual(self.runtime.parse_wire(target), wire.parse(target), it["id"])
+
+    def test_runtime_parser_accepts_grammar_and_rejects_garbage(self):
+        for good in ["chat", "set_volume percent=50", 'start_timer minutes=5, label="Nudeln"',
+                     "set_volume percent=30\nopen_app name=\"Spotify\""]:
+            self.assertTrue(self.grammar.accepts(good), good)
+            self.runtime.parse_wire(good)
+        for bad in ["rm -rf", "set_volume", "open_app name=terminal", "a\nb\nc\nd"]:
+            with self.assertRaises(self.runtime.WireError, msg=bad):
+                self.runtime.parse_wire(bad)
 
 
 if __name__ == "__main__":
