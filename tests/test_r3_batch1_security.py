@@ -115,6 +115,7 @@ class ShellAiBearerOrderTest(unittest.TestCase):
         d.proc = self._Proc()
         d.model = "model.gguf"
         d.draft = ""
+        d.tiny = False
         d.port = 45999
         d.key = "SECRET-BEARER"
         return d
