@@ -76,7 +76,7 @@ Scope {
     // while, invisible and with its captures quiet, so a quick reopen does not decode the wallpaper again.
     // Costs no GPU work while held (the surface is unmapped); the decoded pixmaps stay in RAM/PSS.
     property bool warmHold: false
-    readonly property int warmMs: 120000
+    readonly property int warmMs: 15000
     Timer { id: warmT; interval: root.warmMs; onTriggered: root.warmHold = false }
     // when the drain began: the delegates may only be destroyed a capture grace (SafeCapture graceMs) after it
     property real drainStartT: 0

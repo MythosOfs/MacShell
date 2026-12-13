@@ -69,7 +69,7 @@ function extractFn(src, name) {
 
 // ── 2. SettingsWindow First-Open ──
 {
-    assert.match(settings, /id: updateCheckDelay\s*\n\s*interval: 750\s*\n\s*onTriggered: if \(prefsWindow\.visible && root\.bar\) root\.bar\.checkForUpdates\(true\)/);
+    assert.match(settings, /id: updateCheckDelay\s*\n\s*interval: 1500\s*\n\s*onTriggered: if \(prefsWindow\.visible && root\.bar\) root\.bar\.checkForUpdates\(true, false\)/);
     assert.doesNotMatch(settings, /onVisibleChanged:[\s\S]{0,260}checkForUpdates\(true\)/, "update check must be deferred, not synchronous in onVisibleChanged");
     assert.match(settings, /id: paneLoader[\s\S]*?active: prefsWindow\.visible\s*\n\s*asynchronous: true/);
 }

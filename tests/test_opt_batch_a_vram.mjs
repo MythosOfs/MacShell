@@ -39,7 +39,7 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
     assert.equal(snapImgs.length, 1, "MacBar screenshot overlay must decode shw.snap only once");
     assert.match(src, /id:\s*frozen;[^}]*source:\s*shw\.snap;[^}]*asynchronous:\s*true;\s*cache:\s*false/);
     assert.match(src, /id:\s*cutLoader[\s\S]*?active:\s*shw\.grabbing\s*&&\s*shw\.hasSel\s*&&\s*frozen\.status\s*===\s*Image\.Ready[\s\S]*?sourceItem:\s*frozen[\s\S]*?live:\s*false/);
-    assert.match(src, /sourceComponent:\s*AnimatedImage\s*\{[\s\S]*?source:\s*root\.fileUrl\(wc\.modelData\.preview\)[\s\S]*?sourceSize:\s*Qt\.size\(420,\s*420\)/);
+    assert.match(src, /sourceComponent:\s*Item\s*\{[\s\S]*?AnimatedImage\s*\{[\s\S]*?source:\s*root\.fileUrl\(wc\.modelData\.preview\)[\s\S]*?sourceSize\.width:\s*Math\.max\(1,\s*Math\.round\(wcBox\.width \* Math\.max\(1,\s*Screen\.devicePixelRatio\)\)\)/);
     assert.match(src, /id:\s*peekImg[\s\S]*?cache:\s*false/);
     assert.doesNotMatch(src, /id:\s*peekImg[\s\S]*?Qt\.size\(1920,\s*1920\)/);
 }

@@ -164,7 +164,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
 
     // 2a#2: overlay *Ever flags unload after idle grace period, with balanced popCount + wpGrid reload focus
     assert.match(barQml, /id: osdHideT; interval: root\.overlayUnloadMs; onTriggered: if \(!root\.osdVisible\) root\.osdEver = false/);
-    assert.match(barQml, /id: wpHideT; interval: root\.overlayUnloadMs; onTriggered: if \(!root\.wpOpen\) root\.wpEver = false/);
+    assert.match(barQml, /id: wpHideT; interval: root\.wpUnloadMs; onTriggered: if \(!root\.wpOpen\) root\.wpEver = false/);
     assert.match(barQml, /id: swHideT; interval: root\.overlayUnloadMs; onTriggered: if \(!root\.swOpen\) root\.swEver = false/);
     assert.match(barQml, /if \(wpOpen\) \{ wpHideT\.stop\(\); wpQuery = ""; wpEver = true; \}/);
     assert.match(barQml, /id: wpRoot[\s\S]{0,160}Component\.onCompleted: if \(root\.wpOpen\) \{ wpGrid\.currentIndex = 0; wpGrid\.forceActiveFocus\(\); \}/);
