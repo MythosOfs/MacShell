@@ -272,7 +272,7 @@ Window {
                 if (text !== f.value) f.committed(text.trim());
             }
             // Escape cancels the edit: restore the saved value before the focus loss can commit it
-            Keys.onEscapePressed: ev => { prefsWindow.escapeCancel = true; text = f.value; frame.forceActiveFocus(); ev.accepted = true; }
+            Keys.onEscapePressed: ev => { prefsWindow.escapeCancel = true; text = f.value; windowFrame.forceActiveFocus(); ev.accepted = true; }
         }
         Text {
             visible: fin.text === ""
@@ -595,11 +595,12 @@ Window {
 
     // Settings always opens as a floating, centred window: the shell registers its own window rule (root.registerSettingsRule),
     // so no windowrule is needed in the Hyprland config. The dispatches below are only the fallback / re-apply.
-    // Defer the network update check past the first paint so opening Settings feels instant
+    // Defer the network update check past the first paint so opening Settings feels instant. The check itself is
+    // cached in MacBar (8 h TTL), so reopening Settings does not hit GitHub again; the manual button forces it.
     Timer {
         id: updateCheckDelay
-        interval: 750
-        onTriggered: if (prefsWindow.visible && root.bar) root.bar.checkForUpdates(true)
+        interval: 1500
+        onTriggered: if (prefsWindow.visible && root.bar) root.bar.checkForUpdates(true, false)
     }
     onVisibleChanged: {
         if (visible) {
@@ -607,7 +608,7 @@ Window {
             if (root.bar) { root.bar.updateDialogOpen = root.bar.updateState === "available"; updateCheckDelay.restart(); }
             showNormal(); applyScaledSize(); floatTries = 0; floatTimer.restart();
             if (root.glassState === "idle") root.startGlass();
-            frame.forceActiveFocus();
+            windowFrame.forceActiveFocus();
         } else {
             updateCheckDelay.stop();
         }
@@ -679,7 +680,7 @@ Window {
             // the window draws its own macOS-style edge: no Hyprland border, and Hyprland's rounding (used for its
             // shadow and the blur behind the sidebar) matches the window's own corner radius
             Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "border_size", value = "0", ' + sel + ' })');
-            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "' + Math.round(frame.radius * root.uiS) + '", ' + sel + ' })');
+            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "' + Math.round(windowFrame.radius * root.uiS) + '", ' + sel + ' })');
             // Hyprland can remember an older floating size; reapply the compact size after mapping.
             if (prefsWindow.floatTries >= 2) {
                 Hyprland.dispatch('hl.dsp.window.resize({ x = ' + prefsWindow.preferredWidth + ', y = ' + prefsWindow.preferredHeight + ', "exact", ' + sel + ' })');
@@ -731,13 +732,13 @@ Window {
 
     // ── frame ──
     Rectangle {
-        id: frame
+        id: windowFrame
         focus: true
         // Context-sensitive Escape: open SPopUp menus close via Popup.CloseOnEscape first;
         // then modal update dialog -> search query -> inline TextInput blur -> close window.
         Keys.onEscapePressed: ev => {
             var af = prefsWindow.activeFocusItem;
-            var inlineEditing = !!(af && af !== frame && af !== searchInput && af.cursorVisible !== undefined);
+            var inlineEditing = !!(af && af !== windowFrame && af !== searchInput && af.cursorVisible !== undefined);
             var act = Nav.escapeAction({
                 updateDialogOpen: !!(root.bar && root.bar.updateDialogOpen),
                 searchQuery: searchInput.text !== "",
@@ -749,7 +750,7 @@ Window {
                 searchInput.text = "";
             } else if (act === "blurInput") {
                 prefsWindow.escapeCancel = true;
-                frame.forceActiveFocus();
+                windowFrame.forceActiveFocus();
                 Qt.callLater(function () { prefsWindow.escapeCancel = false; });
             } else {
                 prefsWindow.visible = false;
@@ -770,7 +771,7 @@ Window {
         // inner highlight (on top of everything, never takes the mouse)
         Rectangle {
             anchors.fill: parent; anchors.margins: 1
-            radius: frame.radius - 1
+            radius: windowFrame.radius - 1
             color: "transparent"
             border.width: 1; border.color: Qt.rgba(pal.edgeInner.r, pal.edgeInner.g, pal.edgeInner.b, pal.edgeInner.a * (0.4 + 0.6 * focusS.value))
             z: 900
@@ -783,7 +784,7 @@ Window {
             z: 1000
             visible: root.bar && root.bar.updateDialogOpen
             MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons }     // modal: blocks the page underneath
-            Rectangle { anchors.fill: parent; radius: frame.radius; color: Qt.rgba(0, 0, 0, pal.dark ? 0.45 : 0.25) }
+            Rectangle { anchors.fill: parent; radius: windowFrame.radius; color: Qt.rgba(0, 0, 0, pal.dark ? 0.45 : 0.25) }
             Rectangle {
                 anchors.centerIn: parent
                 width: 300; height: 176
@@ -833,7 +834,7 @@ Window {
         Loader {
             id: sbGlass
             x: 1; y: 1; z: -1
-            width: sidebar.edge + 23; height: frame.height - 2
+            width: sidebar.edge + 23; height: windowFrame.height - 2
             active: prefsWindow.visible && root.liquidActive && prefsGlassGeo.ok && root.wallpaperFor(prefsGlassGeo.mon) !== ""
             readonly property bool on: status === Loader.Ready && !!item && item.ready
             sourceComponent: Item {
@@ -889,7 +890,7 @@ Window {
                     showBorders: root.bar ? root.bar.showBorders : false
                     contrastBoost: root.bar && root.bar.increaseContrast ? 0.25 : 0
                     src: wpBlurSrc
-                    frame: frame
+                    frame: windowFrame
                     srcRect: Qt.rect(1 - sgl.m, 1 - sgl.m, wp.width, wp.height)
                     liquid: true
                     shaderUrl: root.glassShaderUrl
@@ -911,7 +912,7 @@ Window {
                 GGlass {
                     anchors.fill: parent
                     gx: gctx
-                    cornerR: frame.radius - 1
+                    cornerR: windowFrame.radius - 1
                     thickness: 18
                     strengthMul: 0.35
                     shadowAmt: 0
@@ -938,7 +939,7 @@ Window {
         Rectangle {
             x: sidebar.edge; y: 1
             width: parent.width - x - 1; height: parent.height - 2
-            radius: frame.radius - 1
+            radius: windowFrame.radius - 1
             color: pal.contentSolid
             Rectangle { anchors.left: parent.left; width: 12; height: parent.height; color: parent.color }
         }
@@ -976,7 +977,7 @@ Window {
             x: sidebar.inset; y: sidebar.inset
             width: sidebar.floating ? 224 : 232
             height: parent.height - 2 * sidebar.inset
-            radius: frame.radius - sidebar.inset
+            radius: windowFrame.radius - sidebar.inset
             // Liquid Glass (sbGlass): the card lens sits inside sbGlass behind the sidebar rows. Fallback: a translucent pane
             // over Hyprland's blur of what's behind the window
             color: sidebar.floating && !sbGlass.on ? (pal.dark ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(1, 1, 1, 0.35)) : "transparent"
@@ -987,11 +988,11 @@ Window {
             Item {
                 visible: !sbGlass.on
                 x: 1 - sidebar.x; y: 1 - sidebar.y
-                width: sidebar.edge - 1; height: frame.height - 2
+                width: sidebar.edge - 1; height: windowFrame.height - 2
                 z: -1
                 layer.enabled: true
                 opacity: pal.sidebarGlass.a
-                Rectangle { anchors.fill: parent; radius: frame.radius - 1; color: Qt.rgba(pal.sidebarGlass.r, pal.sidebarGlass.g, pal.sidebarGlass.b, 1) }
+                Rectangle { anchors.fill: parent; radius: windowFrame.radius - 1; color: Qt.rgba(pal.sidebarGlass.r, pal.sidebarGlass.g, pal.sidebarGlass.b, 1) }
                 Rectangle { anchors.right: parent.right; width: 14; height: parent.height; color: Qt.rgba(pal.sidebarGlass.r, pal.sidebarGlass.g, pal.sidebarGlass.b, 1) }
                 Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Qt.rgba(pal.sep.r, pal.sep.g, pal.sep.b, 1) }
             }
@@ -1000,7 +1001,7 @@ Window {
             // Nothing is drawn fullscreen — only the back / forward pill refracts this picture (via pillSrc).
             Loader {
                 id: sbLd
-                parent: frame
+                parent: windowFrame
                 z: -60
                 active: false      // the < > pill no longer refracts the wallpaper: // settingsGlass && the window's position on its monitor is known
                 readonly property real pillM: 64                    // backdrop margin around the window (refraction reach)
@@ -1010,11 +1011,11 @@ Window {
                     readonly property var pillSrc: sbPillSes          // exposed for the back / forward pill (ids inside don't escape)
                     Item {
                         id: prefsBackdrop
-                        parent: frame
+                        parent: windowFrame
                         x: -sbg.m; y: -sbg.m
                         z: -100
-                        width: frame.width + 2 * sbg.m
-                        height: frame.height + 2 * sbg.m
+                        width: windowFrame.width + 2 * sbg.m
+                        height: windowFrame.height + 2 * sbg.m
                         Rectangle { anchors.fill: parent; color: "#141418" }
                         Image {
                             x: sbg.m - prefsGlassGeo.x
@@ -1344,7 +1345,7 @@ Window {
         // toolbar), grabbed as one picture. The pill refracts this, never the wallpaper.
         Item {
             id: pillBack
-            parent: frame
+            parent: windowFrame
             z: -100
             readonly property real m: 64
             x: header.x + navPill.x - m; y: header.y + navPill.y - m
@@ -1535,7 +1536,7 @@ Window {
         }
         Rectangle {   // thin overlay scrollbar
             visible: flick.contentHeight > flick.height + 1
-            x: frame.width - 8
+            x: windowFrame.width - 8
             y: 52 + flick.visibleArea.yPosition * (flick.height - 52)
             width: 4
             height: Math.max(28, flick.visibleArea.heightRatio * (flick.height - 52))
@@ -1619,7 +1620,7 @@ Window {
                             t: pal
                             opacity: root.bar && root.bar.updateChecking ? 0.5 : 1
                             text: I18n.tr("Check for updates")
-                            onClicked: { if (root.bar && !root.bar.updateChecking) root.bar.checkForUpdates(false); }
+                            onClicked: { if (root.bar && !root.bar.updateChecking) root.bar.checkForUpdates(false, true); }
                         }
                     }
                 }

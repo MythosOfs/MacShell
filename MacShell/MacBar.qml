@@ -229,9 +229,17 @@ Scope {
     property string updateVersion: ""          // the new version, e.g. "1.2.0"
     property bool updateDialogOpen: false      // the "New update x.x.x" window in Settings
     property bool updateAnnounce: false        // this check may open that window
-    function checkForUpdates(announce) {
+    // Automatic checks are cached: opening Settings again within the TTL reuses the last answer instead of
+    // running curl against GitHub every time. The manual button forces a fresh check.
+    property real updateLastCheckMs: 0
+    readonly property int updateCacheTtlMs: 8 * 60 * 60 * 1000
+    function checkForUpdates(announce, force) {
         updateAnnounce = announce === true;
         if (updateProc.running) return;
+        if (force !== true && updateLastCheckMs > 0 && (Date.now() - updateLastCheckMs) < updateCacheTtlMs) {
+            if (updateAnnounce && updateState === "available") updateDialogOpen = true;
+            return;
+        }
         updateChecking = true;
         updateProc.command = ["sh", updateScript];
         updateProc.running = true;
@@ -244,7 +252,8 @@ Scope {
                 root.updateChecking = false;
                 var o = null;
                 try { o = JSON.parse(text.trim().split("\n").pop()); } catch (e) { o = null; }
-                if (!o) { root.updateState = "error"; return; }
+                if (!o) { root.updateState = "error"; root.updateLastCheckMs = Date.now(); return; }
+                root.updateLastCheckMs = Date.now();
                 if (o.url) root.updateUrl = String(o.url);
                 if (o.status === "available") {
                     root.updateVersion = String(o.latest || "").replace(/^v(?=[0-9])/, "");
@@ -277,6 +286,9 @@ Scope {
     }
     property var tonePending: null
     property int toneGen: 0                 // only the newest measurement may overwrite panelTone
+    // Measured tone values keyed by wallpaper + region (args). Opening the same popup again reuses the
+    // result instead of spawning grim + ImageMagick; cleared whenever the wallpaper changes.
+    property var toneCache: []
     // measure a screen rect (logical coords, in a screen scr); inner (optional) = the panel's own rect, left out of the measurement.
     function measureTone(sx, sy, sw, sh) { measureArea(null, Qt.rect(sx, sy, sw, sh), null, true); }
     function measureArea(scr, rect, inner, fresh) {
@@ -289,13 +301,22 @@ Scope {
         if (w < 8 || h < 8) return;
         var args = [Number(0.1), Math.round(x), Math.round(y), Math.round(w), Math.round(h)];
         if (inner) args.push(Math.round(inner.x), Math.round(inner.y), Math.round(inner.width), Math.round(inner.height));
-        var req = { args: args, fresh: fresh === true, gen: ++toneGen };
+        var key = args.join(",");
+        // Only the one-shot measurement when a panel opens is cached; the live poll while it stays open must keep
+        // re-reading (windows moving behind it) and never feed the cache.
+        if (fresh === true) {
+            for (var i = 0; i < toneCache.length; i++) {
+                if (toneCache[i].key === key) { panelTone = pickTone(panelTone, toneCache[i].v, toneCache[i].sd, true); return; }
+            }
+        }
+        var req = { args: args, fresh: fresh === true, gen: ++toneGen, key: key };
         if (panelToneProc.running) { tonePending = req; return; }
         runPanelTone(req);
     }
     function runPanelTone(req) {
         panelToneProc.fresh = req.fresh;
         panelToneProc.gen = req.gen;
+        panelToneProc.key = req.key;
         panelToneProc.command = ["sh", toneScript].concat(req.args.map(String));
         panelToneProc.running = true;
     }
@@ -308,12 +329,14 @@ Scope {
         id: panelToneProc
         property bool fresh: false
         property int gen: 0
+        property string key: ""
         stdout: StdioCollector {
             onStreamFinished: {
                 if (panelToneProc.gen !== root.toneGen) return;      // a newer area is being measured
                 var p = text.trim().split(/\s+/);
                 var v = parseFloat(p[0]), sd = parseFloat(p[1]);
                 if (isNaN(v)) return;
+                if (panelToneProc.fresh && panelToneProc.key !== "") root.toneCache.push({ key: panelToneProc.key, v: v, sd: isNaN(sd) ? 0 : sd });
                 root.panelTone = root.pickTone(root.panelTone, v, isNaN(sd) ? 0 : sd, panelToneProc.fresh);
             }
         }
@@ -323,6 +346,8 @@ Scope {
         target: root
         function onDarkModeChanged() { root.panelTone = 0; }
         function onAutoContrastChanged() { if (!root.autoContrast) { root.barTone = 0; root.panelTone = 0; } }
+        function onWallpaperPathChanged() { root.toneCache = []; }
+        function onWallpaperVideoChanged() { root.toneCache = []; }
     }
     property bool lockArtBackground: true     // lock screen: blurred album art as the background while the cover is enlarged
     // lock screen clock (Settings → Lock Screen → Clock); MacLock reads these when it starts
@@ -5403,8 +5428,11 @@ Scope {
     property string wallpaperCmd: ""          // "" = auto (awww / swww / hyprpaper); or your own command, {} = the image path
     property real wpBlur: 40                  // blur of the picker glass
     property bool wpOpen: false
-    property bool wpEver: false              // the wallpaper picker window is created on use and unloaded after 30 s idle
-    Timer { id: wpHideT; interval: root.overlayUnloadMs; onTriggered: if (!root.wpOpen) root.wpEver = false }
+    property bool wpEver: false              // the wallpaper picker window is created on use and unloaded after 12 s idle
+    // Wallpaper picker frees its decoded thumbnails sooner than the other overlays: 12 s is enough to reopen and
+    // saves the RAM of a large grid without re-decoding on every quick toggle.
+    readonly property int wpUnloadMs: 12000
+    Timer { id: wpHideT; interval: root.wpUnloadMs; onTriggered: if (!root.wpOpen) root.wpEver = false }
     onWpOpenChanged: {
         if (wpOpen) { wpHideT.stop(); wpQuery = ""; wpEver = true; }
         else if (wpEver) wpHideT.restart();
@@ -6576,6 +6604,7 @@ Scope {
                 Timer {
                     id: toneT; interval: 20
                     onTriggered: {
+                        if (ui.pop === "" || ui.pop === "spot") return;     // never measure because a popup just closed
                         var r = ui.glassRect;
                         if (r.width <= 0) return;
                         root.measureTone(win.modelData.x + r.x + 64, win.modelData.y + r.y + 64, r.width - 128, r.height - 128);
@@ -8377,16 +8406,6 @@ Scope {
                                 item.region = Qt.binding(function () { return Qt.rect(wpPanel.x - 96, wpPanel.y - 96, wpPanel.width + 192, wpPanel.height + 192); }); }
                 }
                 MouseArea { anchors.fill: parent; onPressed: root.wpOpen = false }      // click outside closes
-                // One rounded mask shared by every grid cell (all cells have the same size), instead of an
-                // identical mask layer per delegate.
-                Item {
-                    id: wcMask
-                    width: wpGrid.cellWidth - 10; height: wpGrid.cellHeight - 10
-                    visible: false
-                    layer.enabled: true
-                    layer.smooth: true
-                    Rectangle { anchors.fill: parent; radius: 12; color: "black" }
-                }
 
                 Item {
                     id: wpPanel
@@ -8575,27 +8594,32 @@ Scope {
                                 anchors.margins: 5
                                 Item {
                                     anchors.fill: parent
-                                    layer.enabled: true
-                                    layer.smooth: true
-                                    layer.effect: MultiEffect {
-                                        maskEnabled: true
-                                        maskSource: wcMask
-                                        maskThresholdMin: 0.5
-                                        maskSpreadAtMin: 1.0
-                                    }
-                                    Rectangle { anchors.fill: parent; color: pal.btnOff }
+                                    // Lightweight rounded thumbnail: a single ShaderEffect samples the decoded image
+                                    // and discards the corners, instead of an offscreen layer + MultiEffect mask per tile.
+                                    Rectangle { anchors.fill: parent; radius: 12; color: pal.btnOff }
                                     Image {
+                                        id: wpTileImg
                                         anchors.fill: parent
                                         source: root.fileUrl(wc.modelData.video ? wc.modelData.thumb : wc.modelData.path)
-                                        sourceSize.width: 420
+                                        sourceSize.width: Math.max(1, Math.round(wcBox.width * Math.max(1, Screen.devicePixelRatio)))
                                         fillMode: Image.PreserveAspectCrop
                                         asynchronous: true
                                         cache: false
                                         smooth: true
+                                        visible: false
+                                    }
+                                    ShaderEffect {
+                                        anchors.fill: parent
+                                        property variant source: wpTileImg
+                                        property vector2d itemSize: Qt.vector2d(width, height)
+                                        property real radius: 12
+                                        property real texAspect: wpTileImg.implicitHeight > 0 ? wpTileImg.implicitWidth / wpTileImg.implicitHeight : 1
+                                        fragmentShader: Qt.resolvedUrl("wpclip.frag.qsb")
                                     }
                                     Rectangle {
                                         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                                         height: 26
+                                        topLeftRadius: 0; topRightRadius: 0; bottomLeftRadius: 12; bottomRightRadius: 12
                                         color: Qt.rgba(0, 0, 0, 0.5)
                                         opacity: (wc.sel || wcMa.containsMouse) ? 1 : 0
                                         Behavior on opacity { NumberAnimation { duration: 120 } }
@@ -8613,13 +8637,27 @@ Scope {
                                     Loader {
                                         anchors.fill: parent
                                         active: wc.modelData.video && wc.modelData.preview !== "" && (wcMa.containsMouse || wc.sel) && root.wpOpen
-                                        sourceComponent: AnimatedImage {
-                                            source: root.fileUrl(wc.modelData.preview)
-                                            sourceSize: Qt.size(420, 420)
-                                            fillMode: Image.PreserveAspectCrop
-                                            asynchronous: true
-                                            cache: false
-                                            playing: true
+                                        sourceComponent: Item {
+                                            anchors.fill: parent
+                                            AnimatedImage {
+                                                id: wpTilePreview
+                                                anchors.fill: parent
+                                                source: root.fileUrl(wc.modelData.preview)
+                                                sourceSize.width: Math.max(1, Math.round(wcBox.width * Math.max(1, Screen.devicePixelRatio)))
+                                                fillMode: Image.PreserveAspectCrop
+                                                asynchronous: true
+                                                cache: false
+                                                playing: true
+                                                visible: false
+                                            }
+                                            ShaderEffect {
+                                                anchors.fill: parent
+                                                property variant source: wpTilePreview
+                                                property vector2d itemSize: Qt.vector2d(width, height)
+                                                property real radius: 12
+                                                property real texAspect: wpTilePreview.implicitHeight > 0 ? wpTilePreview.implicitWidth / wpTilePreview.implicitHeight : 1
+                                                fragmentShader: Qt.resolvedUrl("wpclip.frag.qsb")
+                                            }
                                         }
                                     }
                                     Rectangle {

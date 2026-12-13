@@ -995,7 +995,13 @@ def index(db, folder, port, rename_since_ms):
                 db.execute("""UPDATE shots SET title=?, description=?, tags=?, vision_done=1,
                     path=?, name=?, stamp=? WHERE rowid=?""",
                            (*metadata, path, Path(path).name, stamp, rowid))
-    return {"ocr": bool(languages), "vision": vision}
+    pending = False
+    if languages and db.execute("SELECT 1 FROM shots WHERE ocr_lang IS NULL OR ocr_lang <> ? LIMIT 1",
+                                (languages,)).fetchone():
+        pending = True
+    if port and db.execute("SELECT 1 FROM shots WHERE vision_done IS NULL LIMIT 1").fetchone():
+        pending = True
+    return {"ocr": bool(languages), "vision": vision, "pending": pending}
 
 
 def search(query):
@@ -1074,8 +1080,10 @@ def main():
                     return 0  # Another shell instance is already updating the same index.
                 with closing(sqlite3.connect(directory / "index.sqlite3", timeout=2)) as db:
                     result = index(db, args.folder, port, args.rename_since_ms)
-                    pending = db.execute(
-                        "SELECT 1 FROM shots WHERE ocr_lang IS NULL OR vision_done IS NULL LIMIT 1").fetchone() is not None
+                    # Only work this configuration will actually do counts as pending. With the vision server off,
+                    # vision_done stays NULL forever, and treating that as pending kept the cheap gate from ever
+                    # serving its "clean" fast path (so every tick of the gate ran the full index again).
+                    pending = bool(result.get("pending"))
                 signature = os.environ.get("MACSHELL_INDEX_SIG")
                 if signature:  # set by assets/screenshot-index-check.py: remember the state for the next cheap check
                     stamp = directory / "scan.stamp"
