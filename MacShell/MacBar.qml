@@ -4448,11 +4448,13 @@ Scope {
     }
     Process {
         id: coverProbe
-        command: ["sh", "-c", "printf '{\"m\":'; hyprctl -j monitors; printf ',\"c\":'; hyprctl -j clients; printf '}'"]
+        command: ["hyprctl", "--batch", "j/monitors; j/clients"]
         stdout: StdioCollector {
             onStreamFinished: {
-                var o; try { o = JSON.parse(text); } catch (e) { return; }
-                root.applyCoverageResult(MenuBar.computeScreenCoverage(o.m || [], o.c || []));
+                var k = text.indexOf("]\n[");                        // batch output: monitors array, newline, clients array
+                if (k < 0) return;
+                var m, c; try { m = JSON.parse(text.substring(0, k + 1)); c = JSON.parse(text.substring(k + 2)); } catch (e) { return; }
+                root.applyCoverageResult(MenuBar.computeScreenCoverage(m || [], c || []));
             }
         }
     }

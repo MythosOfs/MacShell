@@ -371,15 +371,17 @@ ShellRoot {
         // window + monitor geometry for the Liquid Glass backdrops
         Process {
             id: geoProc
-            command: ["sh", "-c", "printf '{\"m\":'; hyprctl -j monitors; printf ',\"c\":'; hyprctl -j clients; printf '}'"]
+            command: ["hyprctl", "--batch", "j/monitors; j/clients"]
             stdout: StdioCollector {
                 onStreamFinished: {
                     if (text === sharedHub.geoLast) return;          // nothing moved: no JSON parse, no re-sync of every backdrop
+                    var k = text.indexOf("]\n[");                    // batch output: monitors array, newline, clients array
+                    if (k < 0) return;
                     try {
-                        var o = JSON.parse(text);
+                        var m = JSON.parse(text.substring(0, k + 1)), c = JSON.parse(text.substring(k + 2));
                         sharedHub.geoLast = text;
                         sharedHub.geoHot = true; geoCool.restart();  // something changed: keep polling fast for a moment
-                        sharedHub.monData = o.m; sharedHub.glassClients = o.c;
+                        sharedHub.monData = m; sharedHub.glassClients = c;
                     } catch (err) { }
                 }
             }
