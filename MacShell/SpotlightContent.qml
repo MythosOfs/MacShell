@@ -216,14 +216,23 @@ Scope {
         } else if (msg.type === "done") {
             if (asking && Number(msg.id) === activeReqId) {
                 askTimeout.stop();
-                feedback = msg.action ? runAction(msg.action) : "";
-                if (msg.action && feedback === "") feedback = I18n.tr("Could not run that action.");   // unknown tool / bad arguments
+                feedback = msgRunActions(msg);
                 reply = msg;
                 askFor = askQ;
                 clearStream();
                 asking = false;
             }
         }
+    }
+
+    // Run every action the reply carries (the tiny router can return up to three), in order.
+    function msgRunActions(msg) {
+        var out = [], acts = (msg && Array.isArray(msg.actions)) ? msg.actions : (msg && msg.action ? [msg.action] : []);
+        for (var i = 0; i < acts.length; i++) {
+            var f = runAction(acts[i]);
+            if (f) out.push(f);
+        }
+        return out.join(" · ");
     }
 
     function askItems(q) {

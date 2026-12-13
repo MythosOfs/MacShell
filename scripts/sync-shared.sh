@@ -99,4 +99,10 @@ if grep -rn --include='*.qml' -E 'import "(I18n|Fonts|FileUrl|LiquidGlass)\.js"'
     fail=1
 fi
 
+# 5. The tiny router grammar ships verbatim with the shell.
+if ! cmp -s tools/shell-ai-tiny/shell_ai.gbnf MacShell/assets/shell-ai.gbnf; then
+    echo "drift: MacShell/assets/shell-ai.gbnf differs from tools/shell-ai-tiny/shell_ai.gbnf" >&2
+    fail=1
+fi
+
 exit "$fail"

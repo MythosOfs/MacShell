@@ -454,5 +454,170 @@ class PersistentClientStreaming(unittest.TestCase):
             proc.wait(timeout=10)
 
 
+class TinyWire(unittest.TestCase):
+    def test_parse_single_multi_and_chat(self):
+        self.assertEqual(mod.parse_wire("chat"), {"kind": "chat"})
+        one = mod.parse_wire("set_volume percent=50")
+        self.assertEqual(one, {"kind": "actions", "actions": [{"tool": "set_volume", "args": {"percent": 50}}]})
+        multi = mod.parse_wire('set_volume percent=30\nopen_app name="Spotify"')
+        self.assertEqual([a["tool"] for a in multi["actions"]], ["set_volume", "open_app"])
+        self.assertEqual(multi["actions"][1]["args"], {"name": "Spotify"})
+        timer = mod.parse_wire('start_timer minutes=5, label="Nudeln"')
+        self.assertEqual(timer["actions"][0]["args"], {"minutes": 5, "label": "Nudeln"})
+
+    def test_parse_rejects_malformed(self):
+        for bad in ["", "chat now", "set_volume", "open_app name=terminal", "rm -rf",
+                    "set_volume percent=30 ", "a\nb\nc\nd"]:
+            with self.assertRaises(mod.WireError, msg=bad):
+                mod.parse_wire(bad)
+        # trailing newline on a real action sequence is fine
+        self.assertEqual(mod.parse_wire("list_reminders\n")["actions"][0]["tool"], "list_reminders")
+
+    def test_parse_clamps_like_validate_action(self):
+        self.assertEqual(mod.parse_wire("set_volume percent=250")["actions"][0]["args"]["percent"], 100)
+
+    def test_resolve_tiny_model_uses_home_relative_default_and_overrides(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            default = root / "shell-ai-tiny" / "phase2d_orpo-Q4_K_M.gguf"
+            default.parent.mkdir(parents=True)
+            default.write_bytes(b"GGUF")
+            old = os.environ.get("MACSHELL_MODELS_DIR")
+            os.environ["MACSHELL_MODELS_DIR"] = str(root)
+            try:
+                self.assertEqual(mod.resolve_tiny_model(""), str(default))
+                self.assertEqual(mod.resolve_tiny_model(str(root / "nope.gguf")), "")
+                other = root / "custom.gguf"
+                other.write_bytes(b"GGUF")
+                self.assertEqual(mod.resolve_tiny_model(str(other)), str(other))
+            finally:
+                if old is None:
+                    os.environ.pop("MACSHELL_MODELS_DIR", None)
+                else:
+                    os.environ["MACSHELL_MODELS_DIR"] = old
+
+    def test_tiny_cmd_is_cpu_only_and_grammar_constrained(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            m = d / "tiny.gguf"
+            m.write_bytes(b"GGUF")
+            cmd = mod.build_tiny_cmd(str(m), 1234, d / "k", server="/fake/llama")
+            self.assertEqual(cmd[0], "/fake/llama")
+            self.assertEqual(cmd[cmd.index("-ngl") + 1], "0")        # CPU-only, 0 MB VRAM
+            self.assertEqual(cmd[cmd.index("--grammar-file") + 1], mod.tiny_grammar_path())
+            self.assertNotIn("--spec-type", cmd)                      # no MTP/GPU draft for the tiny router
+
+    def test_finish_runs_multi_action_and_keeps_chat_actions_separate(self):
+        d = mod.Daemon.__new__(mod.Daemon)
+        out = d.finish({"answer": "", "actions": [{"tool": "set_volume", "args": {"percent": 30}},
+                                                  {"tool": "open_app", "args": {"name": "Spotify"}}]})
+        self.assertEqual([a["tool"] for a in out["actions"]], ["set_volume", "open_app"])
+        self.assertEqual(out["action"], {"tool": "set_volume", "args": {"percent": 30}})
+        single = d.finish({"answer": "x", "action": {"tool": "set_dnd", "args": {"on": True}}})
+        self.assertEqual(single["actions"], [{"tool": "set_dnd", "args": {"on": True}}])
+        self.assertEqual(d.finish({"answer": "no", "action": None})["actions"], [])
+
+
+FAKE_TINY_LLAMA = r'''
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port = int(sys.argv[sys.argv.index("--port") + 1])
+key = open(sys.argv[sys.argv.index("--api-key-file") + 1]).read().strip()
+open(os.environ["FAKE_LLAMA_PID"], "w").write(str(os.getpid()))
+if os.environ.get("FAKE_LLAMA_ARGS"):
+    open(os.environ["FAKE_LLAMA_ARGS"], "w").write(json.dumps(sys.argv))
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def reply(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        self.reply(200, {"status": "ok"})
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers.get("Authorization") != "Bearer " + key:
+            return self.reply(401, {})
+        q = body["messages"][-1]["content"].lower()
+        if str(body.get("model", "")).endswith("-tiny"):
+            if "volume" in q:
+                content = 'set_volume percent=30\nopen_app name="Spotify"'
+            else:
+                content = "chat"
+        else:
+            content = "Ein Thread teilt Speicher."
+        self.reply(200, {"choices": [{"message": {"content": content}}]})
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+'''
+
+
+class TinyRouterDaemon(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = pathlib.Path(self.tmp.name)
+        self.run_dir, self.cfg, self.pidfile = t / "run", t / "cfg", t / "llama.pid"
+        self.argsfile = t / "llama.args"
+        self.run_dir.mkdir(mode=0o700)
+        (self.cfg / "macbar").mkdir(parents=True)
+        mdir = t / "models" / "shell-ai-tiny"
+        mdir.mkdir(parents=True)
+        self.tiny = mdir / "phase2d_orpo-Q4_K_M.gguf"
+        self.tiny.write_bytes(b"GGUF" * 16)
+        self.chat_model = t / "gemma.gguf"
+        self.chat_model.write_bytes(b"GGUF" * 16)
+        llama = t / "llama-server"
+        llama.write_text("#!" + sys.executable + " -I\n" + FAKE_TINY_LLAMA, encoding="utf-8")
+        llama.chmod(0o755)
+        self.env = {"PATH": "/usr/bin:/bin", "HOME": str(t), "XDG_RUNTIME_DIR": str(self.run_dir),
+                    "XDG_CONFIG_HOME": str(self.cfg), "XDG_CACHE_HOME": str(t / "cache"),
+                    "MACSHELL_MODELS_DIR": str(t / "models"), "MACSHELL_LLAMA_SERVER": str(llama),
+                    "MACSHELL_SHELL_AI_IDLE": "1.5", "FAKE_LLAMA_PID": str(self.pidfile),
+                    "FAKE_LLAMA_ARGS": str(self.argsfile)}
+
+    def tearDown(self):
+        subprocess.run([sys.executable, "-I", str(SCRIPT), "stop"], env=self.env, capture_output=True, timeout=20)
+        self.tmp.cleanup()
+
+    def config(self, **cfg):
+        (self.cfg / "macbar" / "spotlight-content.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+    def cli(self, *args):
+        out = subprocess.run([sys.executable, "-I", str(SCRIPT), *args], env=self.env, capture_output=True,
+                             text=True, timeout=60, check=True).stdout
+        return json.loads(out)
+
+    def test_multi_action_from_tiny_router_runs_cpu_only(self):
+        self.config(aiEnabled=True, aiModel=str(self.chat_model))
+        r = self.cli("ask", "volume 30 spotify")
+        self.assertEqual([a["tool"] for a in r["actions"]], ["set_volume", "open_app"])
+        self.assertEqual(r["action"], {"tool": "set_volume", "args": {"percent": 30}})
+        argv = json.loads(self.argsfile.read_text(encoding="utf-8"))
+        self.assertEqual(argv[argv.index("-ngl") + 1], "0")
+        self.assertIn("--grammar-file", argv)
+        self.assertEqual(argv[argv.index("-m") + 1], str(self.tiny))
+        self.cli("stop")
+
+    def test_chat_falls_back_to_the_chat_model(self):
+        self.config(aiEnabled=True, aiModel=str(self.chat_model))
+        r = self.cli("ask", "Was ist ein Thread?")
+        self.assertEqual(r["answer"], "Ein Thread teilt Speicher.")
+        self.assertEqual(r["actions"], [])
+        self.cli("stop")
+
+    def test_missing_tiny_file_falls_back_to_chat_model(self):
+        # aiTinyModel points at a file that does not exist on this system -> not an error, normal path is used
+        self.config(aiEnabled=True, aiModel=str(self.chat_model), aiTinyModel="~/models/nope/missing.gguf")
+        r = self.cli("ask", "hallo")
+        self.assertEqual(r["answer"], "Ein Thread teilt Speicher.")
+        self.cli("stop")
+
+    def test_missing_tiny_and_no_chat_model_is_a_clean_error(self):
+        self.env["MACSHELL_MODELS_DIR"] = str(pathlib.Path(self.tmp.name) / "empty")
+        self.config(aiEnabled=True, aiTinyModel="~/models/nope/missing.gguf")
+        r = self.cli("ask", "hallo")
+        self.assertEqual(r["error"], "no-model")
+        self.assertFalse(self.pidfile.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

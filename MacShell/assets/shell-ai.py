@@ -5,13 +5,18 @@
   shell-ai.py prewarm           start the daemon / model and warm the prompt prefix cache
   shell-ai.py client            persistent stdin/stdout NDJSON client for Spotlight (0 idle CPU, streaming)
   shell-ai.py config            print the settings plus the small GGUF models found under ~/models
-  shell-ai.py config-set KEY V  aiEnabled | aiModel | aiEndpoint | aiIdleSec | contentDirs
+  shell-ai.py config-set KEY V  aiEnabled | aiModel | aiEndpoint | aiIdleSec | contentDirs | aiTinyEnabled | aiTinyModel
   shell-ai.py serve | stop | status
 
 Nothing runs until the first question (or Spotlight pre-warm when Shell AI is enabled). The daemon (`serve`)
 then starts llama-server (via `gpu-job --shared` when available, else through PATH) or talks to a local
 OpenAI-compatible endpoint, and exits after aiIdleSec seconds without a question, taking llama-server with it:
 idle costs 0 MB VRAM.
+
+When a tiny CPU tool-router GGUF is present (tools/shell-ai-tiny, default $HOME/models/shell-ai-tiny/
+phase2d_orpo-Q4_K_M.gguf, overridable with aiTinyModel), it runs CPU-only (-ngl 0, 0 MB VRAM) as the first
+stage: it emits one to three actions in the compact GBNF wire format, or `chat`, which hands the question to
+the normal chat model. A missing file is not an error; the normal model path is used as before.
 
 The model can only pick tools from TOOLS. Its arguments are checked here (types, ranges, lengths) and again by the
 shell, which runs desktop actions through its own functions. Nothing the model writes reaches a shell command line;
@@ -43,14 +48,30 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
-CONFIG_KEYS = {"aiEnabled": bool, "aiModel": str, "aiEndpoint": str, "aiIdleSec": int, "contentDirs": list}
-DEFAULTS = {"aiEnabled": False, "aiModel": "", "aiEndpoint": "", "aiIdleSec": 300, "contentDirs": []}
+CONFIG_KEYS = {"aiEnabled": bool, "aiModel": str, "aiEndpoint": str, "aiIdleSec": int, "contentDirs": list,
+               "aiTinyEnabled": bool, "aiTinyModel": str}
+DEFAULTS = {"aiEnabled": False, "aiModel": "", "aiEndpoint": "", "aiIdleSec": 300, "contentDirs": [],
+            "aiTinyEnabled": True, "aiTinyModel": ""}
 MAX_QUESTION = 500
 START_TIMEOUT = 90.0            # model load (gpu-job may also wait for the GPU lock)
 ASK_TIMEOUT = 60.0
 HEALTH_POLL_SEC = 0.02          # 20 ms health poll saves ~110 ms per cold start vs 250 ms
 SMALL_MODEL_MAX = 5 * 1024 ** 3
 MTP_DRAFT_MAX = 512 * 1024 ** 2
+
+# Tiny CPU tool-router (tools/shell-ai-tiny): the 253 MB phase2d ORPO GGUF emits the compact
+# GBNF wire format (1-3 actions or `chat`) instead of OpenAI tool_calls. It only ever runs on
+# the CPU (-ngl 0, 0 MB VRAM); free questions are handed to the normal chat model.
+TINY_DEFAULT_MODEL = "models/shell-ai-tiny/phase2d_orpo-Q4_K_M.gguf"
+TINY_CTX = 1024
+TINY_MAX_TOKENS = 96
+TINY_SYSTEM_PROMPT = (
+    "You are a desktop action router. Answer with exactly one to three action lines, or the "
+    "single word chat for a free question. Actions use: set_volume percent=INT, "
+    "set_brightness percent=INT, set_dnd on=true|false, set_appearance mode=dark|light, "
+    "focus_window query=\"...\", open_app name=\"...\", search_files query=\"...\", "
+    "start_timer minutes=NUM[, label=\"...\"], list_reminders. Strings are double-quoted."
+)
 
 DISABLED_REPLY = {"ok": False, "error": "disabled",
                   "answer": "Shell AI is off. Turn it on in System Settings → Spotlight."}
@@ -158,6 +179,158 @@ def validate_action(name, args) -> dict | None:
                 return None
             out[p] = v
     return {"tool": name, "args": out}
+
+
+# ── tiny CPU tool-router wire format (mirrors tools/shell-ai-tiny/wire.py) ───
+# One action per line, at most three, or the single token `chat`. Each line is
+# `tool key=value[, key=value]`; strings are double-quoted with \" and \\ escapes.
+
+CHAT_TOKEN = "chat"
+MAX_ACTIONS = 3
+_WIRE_KEY_RE = re.compile(r"[a-z_]+\Z")
+_WIRE_NUM_RE = re.compile(r"-?[0-9]+(?:\.[0-9]+)?\Z")
+
+
+class WireError(ValueError):
+    pass
+
+
+def _wire_unescape(raw: str) -> str:
+    if len(raw) < 2 or raw[0] != '"' or raw[-1] != '"':
+        raise WireError("string is not double-quoted")
+    out, i, end = [], 1, len(raw) - 1
+    while i < end:
+        c = raw[i]
+        if c == "\\":
+            i += 1
+            if i >= end:
+                raise WireError("dangling backslash")
+            e = raw[i]
+            if e in ('"', "\\"):
+                out.append(e)
+            elif e == "n":
+                out.append("\n")
+            elif e == "t":
+                out.append("\t")
+            elif e == "r":
+                out.append("\r")
+            else:
+                raise WireError(f"bad escape \\{e}")
+        elif c == '"':
+            raise WireError("unescaped quote inside string")
+        elif ord(c) < 0x20 or ord(c) == 0x7F:
+            raise WireError("control character inside string")
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _wire_split_pairs(body: str) -> list[str]:
+    parts, buf, in_str, esc = [], [], False, False
+    for c in body:
+        if in_str:
+            buf.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            continue
+        if c == '"':
+            in_str = True
+            buf.append(c)
+        elif c == ",":
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(c)
+    if in_str:
+        raise WireError("unterminated string")
+    if buf or body.strip():
+        parts.append("".join(buf).strip())
+    return [p for p in parts if p]
+
+
+def _wire_value(raw: str):
+    if raw.startswith('"'):
+        return ("str", _wire_unescape(raw))
+    if raw in ("true", "false"):
+        return ("bool", raw == "true")
+    if _WIRE_NUM_RE.match(raw):
+        return ("num", float(raw) if "." in raw else int(raw))
+    return ("bare", raw)
+
+
+def _wire_action_args(name: str, raw_args: dict) -> dict:
+    """Check raw wire values against the schema kinds, then reuse validate_action for ranges/lengths."""
+    spec = TOOLS[name]["params"]
+    if set(raw_args) - set(spec):
+        raise WireError(f"unexpected args {sorted(set(raw_args) - set(spec))}")
+    conv: dict = {}
+    for key, (kind, value) in raw_args.items():
+        t = spec[key]
+        base = t[0].rstrip("?")
+        if base in ("int", "num"):
+            if kind != "num" or isinstance(value, bool):
+                raise WireError(f"{key} must be numeric")
+        elif base == "bool":
+            if kind != "bool":
+                raise WireError(f"{key} must be true/false")
+        elif base == "enum":
+            if kind not in ("bare", "str") or value not in t[1:]:
+                raise WireError(f"{key} must be one of {list(t[1:])}")
+        else:  # str / str?
+            if kind != "str":
+                raise WireError(f"{key} must be a quoted string")
+        conv[key] = value
+    action = validate_action(name, conv)
+    if action is None:
+        raise WireError(f"invalid action {name!r} with args {sorted(raw_args)}")
+    return action
+
+
+def _parse_wire_line(line: str) -> dict:
+    if not line or line.strip() != line:
+        raise WireError("action line has leading/trailing whitespace")
+    tool, sep, rest = line.partition(" ")
+    if tool not in TOOLS:
+        raise WireError(f"unknown tool {tool!r}")
+    params = TOOLS[tool]["params"]
+    if not params:
+        if sep:
+            raise WireError(f"{tool} takes no arguments")
+        return {"tool": tool, "args": {}}
+    if not sep or not rest:
+        raise WireError(f"{tool} needs arguments")
+    raw_args: dict = {}
+    for pair in _wire_split_pairs(rest):
+        key, eq, raw = pair.partition("=")
+        if not eq or not _WIRE_KEY_RE.match(key):
+            raise WireError(f"bad key=value {pair!r}")
+        if key in raw_args:
+            raise WireError(f"duplicate arg {key!r}")
+        raw_args[key] = _wire_value(raw)
+    return _wire_action_args(tool, raw_args)
+
+
+def parse_wire(text: str) -> dict:
+    """Tiny-model output -> {'kind': 'chat'} or {'kind': 'actions', 'actions': [...]}.
+    Raises WireError when the text is not in the grammar language."""
+    text = text if isinstance(text, str) else str(text or "")
+    if text.endswith("\n"):
+        text = text[:-1]
+    if text == CHAT_TOKEN:
+        return {"kind": "chat"}
+    if "\n" in text and text.rstrip("\n") == CHAT_TOKEN:
+        raise WireError("chat token must stand alone")
+    lines = text.split("\n")
+    if any(l == "" for l in lines):
+        raise WireError("empty action line")
+    if len(lines) > MAX_ACTIONS:
+        raise WireError("at most three actions")
+    return {"kind": "actions", "actions": [_parse_wire_line(l) for l in lines]}
 
 
 # ── settings & model discovery ───────────────────────────────────────────────
@@ -367,6 +540,54 @@ def build_llama_cmd(model: str, port: int, keyfile: Path,
     mtp = find_mtp_draft(model) if draft is None else draft
     if mtp:
         cmd.extend(["--spec-type", "draft-mtp", "-md", mtp])
+    return cmd
+
+
+def resolve_tiny_model(configured: str = "") -> str:
+    """Tiny GGUF path: aiTinyModel override, then $MACSHELL_MODELS_DIR, then ~/models; '' when absent.
+
+    Relative overrides resolve against $HOME, so a shipped default never hardcodes a user name.
+    """
+    root = os.environ.get("MACSHELL_MODELS_DIR") or str(Path.home() / "models")
+    cand = configured or os.environ.get("MACSHELL_TINY_MODEL") or ""
+    if cand:
+        p = Path(os.path.expanduser(cand))
+        if not p.is_absolute():
+            p = Path.home() / p
+    else:
+        p = Path(root) / Path(TINY_DEFAULT_MODEL).relative_to("models")
+    return str(p) if p.is_file() else ""
+
+
+def tiny_grammar_path() -> str:
+    """The GBNF shipped beside this script, or '' when missing (the model then runs unconstrained)."""
+    p = HERE / "shell-ai.gbnf"
+    return str(p) if p.is_file() else ""
+
+
+def build_tiny_cmd(model: str, port: int, keyfile: Path, server: str | None = None,
+                   grammar: str | None = None) -> list[str]:
+    """llama-server for the tiny router: CPU-only (-ngl 0, no GPU prefix => 0 MB VRAM)."""
+    override = server if server is not None else os.environ.get("MACSHELL_LLAMA_SERVER", "")
+    prefix = [override] if override else ["llama-server"]
+    cmd = [
+        *prefix,
+        "-m", model,
+        "--host", "127.0.0.1",
+        "--port", str(port),
+        "-c", str(TINY_CTX),
+        "-np", "1",
+        "--no-warmup",
+        "-ngl", "0",
+        "-fa", "on",
+        "--jinja",
+        "--no-webui",
+        "--alias", "macshell-shell-ai-tiny",
+        "--api-key-file", str(keyfile),
+    ]
+    g = tiny_grammar_path() if grammar is None else grammar
+    if g:
+        cmd.extend(["--grammar-file", g])
     return cmd
 
 
@@ -724,6 +945,7 @@ class Daemon:
         self.proc: subprocess.Popen | None = None
         self.model = ""
         self.draft = ""
+        self.tiny = False
         self.port = 0
         self.key = ""
         self.warmed = False
@@ -760,11 +982,12 @@ class Daemon:
                     pass
         self.model = ""
         self.draft = ""
+        self.tiny = False
         self.warmed = False
 
-    def ensure_llama(self, model: str) -> str:
-        draft = find_mtp_draft(model)
-        if self.proc and self.proc.poll() is None and self.model == model and self.draft == draft:
+    def ensure_llama(self, model: str, tiny: bool = False) -> str:
+        draft = "" if tiny else find_mtp_draft(model)
+        if self.proc and self.proc.poll() is None and self.model == model and self.draft == draft and self.tiny == tiny:
             # Ownership MUST be proven before any request carries the Bearer key: a port racer would
             # otherwise capture it from the Authorization header. Only probe when the listener is ours.
             if _port_owned_by_process_group(self.port, self.proc.pid):
@@ -784,7 +1007,10 @@ class Daemon:
             f.write(self.key + "\n")
         log = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "macshell" / "shell-ai-llama.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        cmd = build_llama_cmd(model, self.port, keyfile, draft=draft)
+        if tiny:
+            cmd = build_tiny_cmd(model, self.port, keyfile)
+        else:
+            cmd = build_llama_cmd(model, self.port, keyfile, draft=draft)
         try:
             # 0600 + O_NOFOLLOW: the log can contain prompt fragments and must not be written through
             # a symlink planted in ~/.cache.
@@ -796,6 +1022,7 @@ class Daemon:
             return f"could not start llama-server: {e.strerror}"
         self.model = model
         self.draft = draft
+        self.tiny = tiny
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
             if self._cancel.is_set():
@@ -805,6 +1032,7 @@ class Daemon:
                 self.proc = None
                 self.model = ""
                 self.draft = ""
+                self.tiny = False
                 return "llama-server exited (see ~/.cache/macshell/shell-ai-llama.log)"
             # Check ownership strictly BEFORE the health request that carries the Bearer key. When no
             # listener exists yet the model is still loading; when one exists but is not ours, fail closed.
@@ -822,7 +1050,7 @@ class Daemon:
         self.stop_llama()
         return "the model did not start in time (GPU busy?)"
 
-    def _prepare_backend(self) -> tuple[dict | None, tuple[str, int, str] | None]:
+    def _prepare_backend(self, force_chat: bool = False):
         cfg = load_config()
         if not cfg["aiEnabled"]:
             return DISABLED_REPLY, None
@@ -833,6 +1061,15 @@ class Daemon:
         if endpoint:
             self.stop_llama()
             return None, (endpoint[0], endpoint[1], "")
+        # Tiny CPU router first when enabled: it fills the action slots and hands `chat` to the chat model.
+        # A missing GGUF on another system is not an error: we fall back to the normal chat model.
+        if cfg["aiTinyEnabled"] and not force_chat:
+            tiny_model = resolve_tiny_model(cfg["aiTinyModel"])
+            if tiny_model:
+                err = self.ensure_llama(tiny_model, tiny=True)
+                if err:
+                    return {"ok": False, "error": "server", "answer": "Shell AI could not start: " + err}, None
+                return None, ("127.0.0.1", self.port, self.key)
         # aiModel "" = Auto (System Settings): MTP-paired model (e.g. Gemma 4 E2B + MTP) if present, else smallest
         model = os.path.expanduser(cfg["aiModel"]) or select_auto_model()
         if not model or not model.endswith(".gguf") or not os.path.isfile(model):
@@ -849,26 +1086,27 @@ class Daemon:
             return err_reply or {"ok": False, "error": "server"}
         host, port, key = backend
         if not self.warmed:
-            # 1-token prefix-cache warmup so SYSTEM_PROMPT + 9 tools stay hot in KV slot 0
-            warm_body = {
-                "model": "macshell-shell-ai", "temperature": 0.0, "max_tokens": 1,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": "."}],
-                "tools": openai_tools(), "tool_choice": "auto",
-                "chat_template_kwargs": {"enable_thinking": False},
-            }
+            if self.tiny:
+                warm_body = {"model": "macshell-shell-ai-tiny", "temperature": 0.0, "max_tokens": 1,
+                             "messages": [{"role": "system", "content": TINY_SYSTEM_PROMPT},
+                                          {"role": "user", "content": "hallo"}]}
+            else:
+                # 1-token prefix-cache warmup so SYSTEM_PROMPT + 9 tools stay hot in KV slot 0
+                warm_body = {
+                    "model": "macshell-shell-ai", "temperature": 0.0, "max_tokens": 1,
+                    "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": "."}],
+                    "tools": openai_tools(), "tool_choice": "auto",
+                    "chat_template_kwargs": {"enable_thinking": False},
+                }
             try:
                 status, _ = http_json(host, port, "POST", "/v1/chat/completions", warm_body, key, 15.0)
                 if status == 200:
                     self.warmed = True
             except (OSError, http.client.HTTPException):
                 pass
-        return {"ok": True, "warmed": self.warmed, "model": self.model, "draft": self.draft}
+        return {"ok": True, "warmed": self.warmed, "model": self.model, "draft": self.draft, "tiny": self.tiny}
 
-    def answer(self, question: str, on_delta=None, cancel=None) -> dict:
-        err_reply, backend = self._prepare_backend()
-        if err_reply or not backend:
-            return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
-        host, port, key = backend
+    def _answer_chat(self, question: str, host: str, port: int, key: str, on_delta=None, cancel=None) -> dict:
         body = {"model": "macshell-shell-ai", "temperature": 0.2, "max_tokens": 400,
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": question}],
                 "tools": openai_tools(), "tool_choice": "auto",
@@ -891,24 +1129,66 @@ class Daemon:
         self.warmed = True
         return self.finish(parse_reply(data))
 
+    def _answer_tiny(self, question: str, host: str, port: int, key: str, on_delta=None) -> dict:
+        body = {"model": "macshell-shell-ai-tiny", "temperature": 0.0, "max_tokens": TINY_MAX_TOKENS,
+                "messages": [{"role": "system", "content": TINY_SYSTEM_PROMPT},
+                             {"role": "user", "content": question}]}
+        try:
+            status, data = http_json(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
+        except (OSError, http.client.HTTPException) as e:
+            return {"ok": False, "error": "request", "answer": f"The model did not answer ({e.__class__.__name__})."}
+        if status != 200:
+            return {"ok": False, "error": "request", "answer": f"The model returned HTTP {status}."}
+        self.warmed = True
+        try:
+            msg = data["choices"][0]["message"]
+            content = msg.get("content") if isinstance(msg, dict) else ""
+            parsed = parse_wire(re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", content if isinstance(content, str) else "").strip())
+        except (KeyError, IndexError, TypeError):
+            parsed = {"kind": "chat"}
+        except WireError:
+            parsed = {"kind": "chat"}
+        if parsed["kind"] == "chat":
+            # Free question: hand it to the chat model (same fallback as today's single-model path).
+            err_reply, backend = self._prepare_backend(force_chat=True)
+            if err_reply or not backend:
+                return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
+            return self._answer_chat(question, backend[0], backend[1], backend[2], on_delta)
+        return self.finish({"actions": parsed["actions"], "answer": ""})
+
+    def answer(self, question: str, on_delta=None, cancel=None) -> dict:
+        err_reply, backend = self._prepare_backend()
+        if err_reply or not backend:
+            return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
+        host, port, key = backend
+        if self.tiny:
+            return self._answer_tiny(question, host, port, key, on_delta)
+        return self._answer_chat(question, host, port, key, on_delta, cancel)
+
     def finish(self, reply: dict) -> dict:
-        action = reply.get("action")
-        result = {"ok": True, "answer": reply.get("answer", ""), "action": None, "refused": reply.get("refused", "")}
-        if not action:
-            return result
-        if action["tool"] == "search_files":
-            try:
-                hits = content_search(action["args"]["query"])
-            except Exception:
-                hits = []
-            lines = [f"• {h['title']} — {h['sub']}" for h in hits[:5]]
-            result["answer"] = (result["answer"] + "\n" if result["answer"] else "") + (
-                "\n".join(lines) if lines else "No notes or documents contain “" + action["args"]["query"] + "”.")
-            result["files"] = [h["action"]["path"] for h in hits[:5]]
-        elif action["tool"] == "list_reminders":
-            result["answer"] = recent_reminders()
-        else:
-            result["action"] = action        # desktop actions run in the shell, through its own functions
+        actions = reply.get("actions")
+        if actions is None:
+            single = reply.get("action")
+            actions = [single] if single else []
+        result = {"ok": True, "answer": reply.get("answer", ""), "action": None, "actions": [],
+                  "refused": reply.get("refused", "")}
+        desktop = []
+        for action in actions:
+            if action["tool"] == "search_files":
+                try:
+                    hits = content_search(action["args"]["query"])
+                except Exception:
+                    hits = []
+                lines = [f"• {h['title']} — {h['sub']}" for h in hits[:5]]
+                result["answer"] = (result["answer"] + "\n" if result["answer"] else "") + (
+                    "\n".join(lines) if lines else "No notes or documents contain “" + action["args"]["query"] + "”.")
+                result["files"] = [h["action"]["path"] for h in hits[:5]]
+            elif action["tool"] == "list_reminders":
+                result["answer"] = recent_reminders()
+            else:
+                desktop.append(action)          # desktop actions run in the shell, through its own functions
+        result["actions"] = desktop
+        result["action"] = desktop[0] if desktop else None
         return result
 
     def serve(self) -> int:

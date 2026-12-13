@@ -1,0 +1,43 @@
+# GBNF grammar for the MacShell `shell-ai` tiny tool model.
+#
+# The model emits either one to three desktop actions (one per line) or the single
+# token `chat` to hand a free-form question to the larger chat model
+# (qwen4-llama.service). The grammar makes an invalid tool name, an unknown argument,
+# a malformed value or a fourth action literally impossible to sample.
+#
+# Wire format per action (compact, far fewer tokens than an OpenAI tool_calls JSON blob):
+#     set_volume percent=50
+#     open_app name="Visual Studio Code"
+#     start_timer minutes=5, label="Nudeln"
+#     list_reminders
+#
+# Strings are double-quoted; `\"` and `\\` escape a quote and a backslash. Action lines
+# are separated by a single newline. Ranges/domains are validated again in Python
+# (`validate_action`), so the grammar only guarantees shape and type.
+
+root ::= chat | action-seq
+
+chat ::= "chat" nl?
+action-seq ::= action (nl action){0,2} nl?
+nl ::= "\n"
+
+action ::= set-volume | set-brightness | set-dnd | set-appearance | focus-window | open-app | search-files | start-timer | list-reminders
+
+set-volume ::= "set_volume" sp "percent=" int100
+set-brightness ::= "set_brightness" sp "percent=" int1to100
+set-dnd ::= "set_dnd" sp "on=" boolean
+set-appearance ::= "set_appearance" sp "mode=" mode
+focus-window ::= "focus_window" sp "query=" string
+open-app ::= "open_app" sp "name=" string
+search-files ::= "search_files" sp "query=" string
+start-timer ::= "start_timer" sp "minutes=" number ("," sp "label=" string)?
+list-reminders ::= "list_reminders"
+
+sp ::= " "
+int100 ::= [0-9] | [1-9][0-9] | "100"
+int1to100 ::= [1-9] | [1-9][0-9] | "100"
+number ::= [0-9]{1,4} ("." [0-9]{1,3})?
+boolean ::= "true" | "false"
+mode ::= "dark" | "light"
+string ::= "\"" schar* "\""
+schar ::= [^"\\\x00-\x1f\x7f] | "\\\"" | "\\\\"

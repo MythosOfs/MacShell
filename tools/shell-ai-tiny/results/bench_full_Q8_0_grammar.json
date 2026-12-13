@@ -1,0 +1,110 @@
+{
+  "n": 217,
+  "grammar_ok": 1.0,
+  "route_ok": 0.8755760368663594,
+  "semantic_ok": 0.6543778801843319,
+  "exact_seq_ok": 0.6451612903225806,
+  "by_category": {
+    "set_volume": {
+      "n": 18,
+      "grammar_ok": 18,
+      "semantic_ok": 17,
+      "route_ok": 18
+    },
+    "set_brightness": {
+      "n": 15,
+      "grammar_ok": 15,
+      "semantic_ok": 14,
+      "route_ok": 15
+    },
+    "set_dnd": {
+      "n": 14,
+      "grammar_ok": 14,
+      "semantic_ok": 8,
+      "route_ok": 14
+    },
+    "set_appearance": {
+      "n": 14,
+      "grammar_ok": 14,
+      "semantic_ok": 14,
+      "route_ok": 14
+    },
+    "focus_window": {
+      "n": 18,
+      "grammar_ok": 18,
+      "semantic_ok": 12,
+      "route_ok": 18
+    },
+    "open_app": {
+      "n": 22,
+      "grammar_ok": 22,
+      "semantic_ok": 21,
+      "route_ok": 22
+    },
+    "search_files": {
+      "n": 16,
+      "grammar_ok": 16,
+      "semantic_ok": 12,
+      "route_ok": 16
+    },
+    "start_timer": {
+      "n": 20,
+      "grammar_ok": 20,
+      "semantic_ok": 12,
+      "route_ok": 20
+    },
+    "list_reminders": {
+      "n": 10,
+      "grammar_ok": 10,
+      "semantic_ok": 9,
+      "route_ok": 10
+    },
+    "multi": {
+      "n": 24,
+      "grammar_ok": 24,
+      "semantic_ok": 4,
+      "route_ok": 24
+    },
+    "chat": {
+      "n": 26,
+      "grammar_ok": 26,
+      "semantic_ok": 15,
+      "route_ok": 15
+    },
+    "edge": {
+      "n": 20,
+      "grammar_ok": 20,
+      "semantic_ok": 4,
+      "route_ok": 4
+    }
+  },
+  "by_language": {
+    "de": {
+      "n": 130,
+      "grammar_ok": 130,
+      "semantic_ok": 78,
+      "route_ok": 110
+    },
+    "en": {
+      "n": 63,
+      "grammar_ok": 63,
+      "semantic_ok": 48,
+      "route_ok": 58
+    },
+    "mix": {
+      "n": 24,
+      "grammar_ok": 24,
+      "semantic_ok": 16,
+      "route_ok": 22
+    }
+  },
+  "latency_ms": {
+    "mean": 23.7,
+    "p50": 23.7,
+    "p95": 32.8,
+    "max": 73.6
+  },
+  "rss_mb": 17.3,
+  "model": "/home/leon/models/shell-ai-tiny/shell-ai-tiny-full-Q8_0.gguf",
+  "name": "full_Q8_0_grammar"
+}
