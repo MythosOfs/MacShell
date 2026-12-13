@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const qml = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const qml = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8") + "\n" + readFileSync(new URL("../MacShell/NotificationPopups.qml", import.meta.url), "utf8");
 
 function extractFn(name) {
     const marker = `function ${name}(`;
@@ -264,14 +264,14 @@ function makeSignal() {
     const runMatch = qml.match(/readonly property bool lifeRunning:\s*(.+)/);
     assert.ok(runMatch, "toast auto-dismiss lifeRunning binding must exist");
     assert.ok(/running:\s*toast\.lifeRunning/.test(qml), "toast auto-dismiss Timer must run on lifeRunning");
-    const timerRunning = new Function("toastArea", "toast", "thov", "root", `return (${runMatch[1]});`);
+    const timerRunning = new Function("toastArea", "toast", "thov", "root", "barRef", `return (${runMatch[1]});`);
     // Hidden screen while active reply is open on another screen -> must NOT run
-    assert.equal(timerRunning({ visible: false }, { shown: true, leaving: false, nid: 5 }, { hovered: false }, { notifReplyNid: 5 }), false);
-    assert.equal(timerRunning({ visible: false }, { shown: true, leaving: false, nid: 5 }, { hovered: false }, { notifReplyNid: -1 }), false);
+    assert.equal(timerRunning({ visible: false }, { shown: true, leaving: false, nid: 5 }, { hovered: false }, { notifReplyNid: 5 }, { notifReplyNid: 5 }), false);
+    assert.equal(timerRunning({ visible: false }, { shown: true, leaving: false, nid: 5 }, { hovered: false }, { notifReplyNid: -1 }, { notifReplyNid: -1 }), false);
     // Visible screen while replying -> paused
-    assert.equal(timerRunning({ visible: true }, { shown: true, leaving: false, nid: 5 }, { hovered: false }, { notifReplyNid: 5 }), false);
+    assert.equal(timerRunning({ visible: true }, { shown: true, leaving: false, nid: 5 }, { hovered: false }, { notifReplyNid: 5 }, { notifReplyNid: 5 }), false);
     // Visible screen after reply closes -> resumes
-    assert.equal(timerRunning({ visible: true }, { shown: true, leaving: false, nid: 5 }, { hovered: false }, { notifReplyNid: -1 }), true);
+    assert.equal(timerRunning({ visible: true }, { shown: true, leaving: false, nid: 5 }, { hovered: false }, { notifReplyNid: -1 }, { notifReplyNid: -1 }), true);
 }
 
 console.log("ok");

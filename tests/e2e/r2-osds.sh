@@ -182,6 +182,7 @@ wireplumber.profiles = { main = { monitor.alsa = disabled, monitor.alsa-midi = d
   monitor.bluez.seat-monitoring = disabled, monitor.libcamera = disabled, monitor.v4l2 = disabled } }
 EOF
 cp -a "$SRC" "$C/quickshell/MacShell"
+[ -d "$SRC/../shared" ] && cp -a "$SRC/../shared" "$C/quickshell/shared"
 python3 -I -c '
 import sys, PIL.Image as I
 w, h = 2560, 1440; im = I.new("RGB", (w, h))

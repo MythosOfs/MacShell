@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const qml = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const qml = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8") + "\n" + readFileSync(new URL("../MacShell/NotificationPopups.qml", import.meta.url), "utf8");
 
 function fn(name, ...globals) {
     const marker = `function ${name}(`;
@@ -279,15 +279,15 @@ function makeStackEnv() {
     assert.equal(interval({ life: 800, lifeState: { left: 0 } }), 800);
 
     const rm = qml.match(/readonly property bool lifeRunning:\s*(.+)/);
-    const running = new Function("toastArea", "toast", "thov", "root", `return (${rm[1]});`);
+    const running = new Function("toastArea", "toast", "thov", "root", "barRef", `return (${rm[1]});`);
     const base = [{ visible: true }, { shown: true, leaving: false, nid: 3 }, { hovered: false }, { notifReplyNid: -1 }];
-    assert.equal(running(...base), true);
-    assert.equal(running(base[0], base[1], { hovered: true }, base[3]), false);
-    assert.equal(running(base[0], { shown: true, leaving: true, nid: 3 }, base[2], base[3]), false);
-    assert.equal(running(base[0], base[1], base[2], { notifReplyNid: 3 }), false);
+    assert.equal(running(base[0], base[1], base[2], base[3], base[3]), true);
+    assert.equal(running(base[0], base[1], { hovered: true }, base[3], base[3]), false);
+    assert.equal(running(base[0], { shown: true, leaving: true, nid: 3 }, base[2], base[3], base[3]), false);
+    assert.equal(running(base[0], base[1], base[2], { notifReplyNid: 3 }, { notifReplyNid: 3 }), false);
     // the clock is a HoverHandler on the whole popup, so hovering an action button inside it keeps the pause
     assert.ok(/HoverHandler \{ id: thov \}/.test(qml));
-    assert.ok(/onLifeRunningChanged: lifeState = root\.notifLifeTick\(lifeState, lifeRunning, Date\.now\(\)\)/.test(qml));
+    assert.ok(/onLifeRunningChanged: lifeState = (?:root|barRef)\.notifLifeTick\(lifeState, lifeRunning, Date\.now\(\)\)/.test(qml));
 }
 
 // ── click → focus the app's window ──

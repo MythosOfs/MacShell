@@ -24,8 +24,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 220
-EXPECTED_ALLOWLIST_SHA256 = "16516c17ab503b7d66965fcf5d9a140ed0a91809f636959b015cfd0b7173da45"
+EXPECTED_ALLOWLIST_COUNT = 223
+EXPECTED_ALLOWLIST_SHA256 = "8dd3d23148fddf954cfc9f8196aa977b8f3d7708464fcf2cd01a834190ba41bf"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -2555,12 +2555,20 @@ class RepoInvariantsTest(unittest.TestCase):
             entry = cfg / "shell.qml"
             self.assertTrue(entry.is_file() and not entry.is_symlink(), f"{entry} must be a regular file")
 
+        def cfg_sources(cfg_dir, suffixes):
+            # Do not descend into the shared -> ../shared symlink: the module is audited once below.
+            return sorted(
+                p for p in cfg_dir.rglob("*")
+                if p.is_file() and not p.is_symlink() and p.suffix in suffixes
+                and "shared" not in p.relative_to(cfg_dir).parts
+            )
+
         audit_configs = [
             (
                 cfg_dir,
                 other_name,
-                sorted(p for p in cfg_dir.rglob("*.qml") if not p.is_symlink()),
-                sorted(p for p in cfg_dir.rglob("*") if p.is_file() and not p.is_symlink() and p.suffix in (".qml", ".js")),
+                cfg_sources(cfg_dir, (".qml",)),
+                cfg_sources(cfg_dir, (".qml", ".js")),
             )
             for cfg_dir, other_name in ((shell_dir, "MacLock"), (lock_dir, "MacShell"))
         ]
@@ -2622,6 +2630,8 @@ class RepoInvariantsTest(unittest.TestCase):
             other_resolved = other_dir.resolve()
             for path in sorted(src_dir.rglob("*")):
                 rel = path.relative_to(ROOT)
+                if "shared" in path.relative_to(src_dir).parts:
+                    continue
                 if path.is_symlink():
                     target = path.readlink()
                     resolved = (path.parent / target).resolve()
@@ -2911,11 +2921,13 @@ class RepoInvariantsTest(unittest.TestCase):
             sweep_repo = td / "Sweep"
             swept = 0
             for mod in ("MacShell", "MacLock"):
-                shutil.copytree(ROOT / mod, sweep_repo / mod)
+                shutil.copytree(ROOT / mod, sweep_repo / mod, ignore=shutil.ignore_patterns("shared"))
                 if mod == "MacShell":  # R13: one-line root object and a comment after the last `}` must not break the sweep
                     for rel in ("r13_sweep_one_line.qml", "r13_sweep_trailing_comment.qml"):
                         shutil.copy2(FIXTURES_DIR / rel, sweep_repo / mod / rel)
                 for qml in sorted((sweep_repo / mod).rglob("*.qml")):
+                    if "shared" in qml.relative_to(sweep_repo / mod).parts:
+                        continue
                     q_src = qml.read_text(encoding="utf-8")
                     end = q_src.rfind("}")
                     self.assertGreater(end, 0, qml)
@@ -2923,7 +2935,7 @@ class RepoInvariantsTest(unittest.TestCase):
                     swept += 1
             self.assertGreaterEqual(swept, 76)
             for mod, other in (("MacShell", "MacLock"), ("MacLock", "MacShell")):
-                files = sorted(str(f.resolve()) for f in (sweep_repo / mod).rglob("*") if f.suffix in (".qml", ".js"))
+                files = sorted(str(f.resolve()) for f in (sweep_repo / mod).rglob("*") if f.suffix in (".qml", ".js") and "shared" not in f.relative_to(sweep_repo / mod).parts)
                 r = subprocess.run(
                     [str(bin_path), "--ast", str((sweep_repo / mod).resolve()), other, str(sweep_repo.resolve()), str(sinks_tsv), str(real_tsv), *files],
                     capture_output=True,
@@ -3078,7 +3090,7 @@ class RepoInvariantsTest(unittest.TestCase):
         dup_reports: list[str] = []
         parity_reports: list[str] = []
         version_reports: list[str] = []
-        for base in ("MacShell/lang", "MacInstaller/lang"):
+        for base in ("shared/lang",):
             es = js_object_keys((ROOT / base / "es.js").read_text(encoding="utf-8"))
             ru = js_object_keys((ROOT / base / "ru.js").read_text(encoding="utf-8"))
             for lang, keys in (("es", es), ("ru", ru)):

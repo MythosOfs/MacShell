@@ -97,6 +97,7 @@ Hm="$W/home"; C="$Hm/.config"
 mkdir -p "$C/quickshell" "$C/macwidgets" "$C/macbar" "$C/macdock" "$Hm/.local/share"
 [ -d "$HOME/.local/share/fonts" ] && ln -s "$HOME/.local/share/fonts" "$Hm/.local/share/fonts"
 cp -a "$REPO/MacShell" "$C/quickshell/MacShell"
+[ -d "$REPO/shared" ] && cp -a "$REPO/shared" "$C/quickshell/shared"
 # the stub helper: logs its arguments, answers with the scripted state (stop always ends in "stopped")
 cat > "$C/quickshell/MacShell/assets/iphone-hid-ctl.sh" << EOF
 #!/bin/sh

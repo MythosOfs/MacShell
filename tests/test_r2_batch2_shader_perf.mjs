@@ -77,9 +77,10 @@ for (const rel of [
     assert.match(lw, /property int unloadAfterMs:\s*5000/);
 
     const bar = read("MacShell/MacBar.qml");
+    const backdrop = read("MacShell/Backdrop.qml");
     assert.doesNotMatch(bar, /id:\s*proxyWall/, "MacBar must share barLiveWall instead of duplicating proxyWall");
-    assert.match(bar, /id:\s*barLiveWall[\s\S]*?keepVisible:\s*true[\s\S]*?paused:\s*!bd\.hostShown\s*\|\|/);
-    assert.match(bar, /sharedWall:\s*barLiveWall/);
+    assert.match(backdrop, /id:\s*barLiveWall[\s\S]*?keepVisible:\s*true[\s\S]*?paused:\s*!bd\.hostShown\s*\|\|/);
+    assert.match(backdrop, /sharedWall:\s*barLiveWall/);
 
     const wc = read("MacShell/WallCrop.qml");
     assert.match(wc, /visible:\s*wall\s*!==\s*null\s*&&\s*wall\.active\s*&&\s*wall\.ownsDecoder\s*&&\s*!wall\.unloaded/);

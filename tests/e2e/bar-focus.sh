@@ -165,6 +165,7 @@ gcc -O2 -I"$W" -o "$W/vptr" "$H/vptr.c" "$W/vp.c" $(pkg-config --cflags --libs w
 Hm="$W/home"; C="$Hm/.config"
 mkdir -p "$C/quickshell" "$C/macwidgets"
 cp -a "$SRC" "$C/quickshell/MacShell"
+[ -d "$SRC/../shared" ] && cp -a "$SRC/../shared" "$C/quickshell/shared"
 # no live widgets (clock, sysmon) under the menus the captures compare
 echo '{"widgets":[]}' > "$C/macwidgets/settings.json"
 cat > "$W/hypr.lua" << 'EOF'

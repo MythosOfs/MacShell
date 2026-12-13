@@ -86,7 +86,7 @@ gcc -O2 -I"$W" -o "$W/vptr" "$H/vptr.c" "$W/vp.c" $(pkg-config --cflags --libs w
 Hm="$W/home"; C="$Hm/.config"
 mkdir -p "$C/quickshell" "$C/macwidgets" "$C/macbar" "$Hm/.local/share"
 [ -d "$HOME/.local/share/fonts" ] && ln -s "$HOME/.local/share/fonts" "$Hm/.local/share/fonts"
-cp -a "$REPO/MacShell" "$C/quickshell/MacShell"; cp -a "$REPO/MacShell/assets" "$W/assets"
+cp -a "$REPO/MacShell" "$C/quickshell/MacShell"; [ -d "$REPO/shared" ] && cp -a "$REPO/shared" "$C/quickshell/shared"; cp -a "$REPO/MacShell/assets" "$W/assets"
 echo '{"widgets": []}' > "$C/macwidgets/settings.json"
 echo '{"aiEnabled": true, "aiModel": ""}' > "$C/macbar/spotlight-content.json"
 # fake models (sizes give the order shell-ai.py lists them in: smallest first); a projector and a split shard stay hidden

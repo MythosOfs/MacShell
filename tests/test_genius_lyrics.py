@@ -8,7 +8,7 @@ import pathlib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("genius_lyrics", ROOT / "MacLock" / "genius-lyrics.py")
+spec = importlib.util.spec_from_file_location("genius_lyrics", ROOT / "shared" / "genius-lyrics.py")
 genius = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(genius)
 
@@ -67,8 +67,7 @@ class GeniusTests(unittest.TestCase):
         self.assertEqual(k(" Queen ", "Bohemian Rhapsody"), k("queen", "bohemian rhapsody "))
 
     def test_scripts_identical(self):
-        self.assertEqual((ROOT / "MacLock/genius-lyrics.py").read_bytes(),
-                         (ROOT / "MacShell/genius-lyrics.py").read_bytes())
+        self.assertTrue((ROOT / "shared/genius-lyrics.py").is_file())
 
 
 class GeniusParserPropertyTests(unittest.TestCase):

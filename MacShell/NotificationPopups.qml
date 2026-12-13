@@ -1,0 +1,212 @@
+import QtQuick
+import QtQuick.Effects
+import Quickshell
+import Quickshell.Hyprland
+import Quickshell.Io
+import Quickshell.Networking
+import Quickshell.Bluetooth
+import Quickshell.Wayland
+import Quickshell.Services.SystemTray
+import Quickshell.Services.UPower
+import Quickshell.Services.Pipewire
+import Quickshell.Services.Mpris
+import Quickshell.Services.Notifications
+import "BluetoothModel.js" as BluetoothModel
+import "EmojiData.js" as EmojiData
+import "shared/I18n.js" as I18n
+import "shared/Fonts.js" as Fonts
+import "MenuBar.js" as MenuBar
+import "SearchCore.js" as SearchCore
+import "FocusModes.js" as FocusModes
+import "Spotlight.js" as Spotlight
+import "DesktopWidgets.js" as DesktopWidgets
+import "OsdKinds.js" as OsdKinds
+import "SettingsSig.js" as SettingsSig
+import "shared"
+
+                Item {
+    property var barRef: null
+    property var uiRef: null
+    property var clockRef: null
+    property var perScreenRef: null
+    property var batPopLoader: null
+    property var ccLoader: null
+    property var volPopLoader: null
+    property var wifiPopLoader: null
+    property var wxPopLoader: null
+                    id: toastArea
+                    z: 12
+                    width: 364
+                    x: uiRef.width - width - 10
+                    // a menu / popover open where the notifications are: they slide down below it, and back up after
+                    readonly property real popBottom: {
+                        if (uiRef.pop === "" || uiRef.pop === "spot") return 0;
+                        var items = [menuPop, ccLoader.item, cal, wifiPopLoader.item, trayPop, volPopLoader.item, batPopLoader.item, wxPopLoader.item, kbPop], b = 0;
+                        for (var i = 0; i < items.length; i++) {
+                            var it = items[i];
+                            if (!it || !it.visible) continue;
+                            if (it.x < x + width && it.x + it.width > x) b = Math.max(b, it.y + it.height);
+                        }
+                        return b;
+                    }
+                    y: popBottom > 0 ? popBottom + 12 : barRef.barH + 8
+                    Behavior on y { NumberAnimation { duration: 770; easing.type: Easing.OutQuint } }
+                    height: toastCol.height
+                    visible: uiRef.toastsShown && barRef.notificationsEnabled
+                    onVisibleChanged: if (!visible && !barRef.notifOpen && barRef.notifReplyScreen === perScreenRef.modelData.name) barRef.notifClearReply()
+                    Column {
+                        id: toastCol
+                        width: parent.width
+                        spacing: 10
+                        // the rest of the stack glides to its new place instead of jumping
+                        move: Transition { NumberAnimation { properties: "y"; duration: 770; easing.type: Easing.OutQuint } }
+                        Repeater {
+                            model: notifToasts
+                            delegate: Item {
+                                id: toast
+                                required property int nid
+                                required property string app
+                                required property string summary
+                                required property string body
+                                required property string icon
+                                required property int urgency
+                                required property real time
+                                required property int timeout
+                                required property string actionsJson
+                                required property bool hasReply
+                                required property string replyPlaceholder
+                                required property string iconAlt
+                                required property int gen
+                                property bool shown: false
+                                property bool leaving: false
+                                readonly property int life: timeout > 0 ? timeout : (urgency === 2 ? 10000 : 6000)
+                                // the clockRef runs only while the popup is on screen, not hovered (HoverHandler stays hovered
+                                // over the action buttons) and not being replied to; pausing keeps the time left
+                                readonly property bool lifeRunning: toastArea.visible && toast.shown && !toast.leaving && !thov.hovered && barRef.notifReplyNid !== toast.nid
+                                property var lifeState: ({ left: 0, since: 0 })
+                                onLifeRunningChanged: lifeState = barRef.notifLifeTick(lifeState, lifeRunning, Date.now())
+                                // replaced through its stack tag: new text, full time again, and back if it was fading out
+                                onGenChanged: {
+                                    if (toast.leaving && toast.visible) { goneTimer.stop(); toast.leaving = false; }
+                                    toast.lifeState = { left: toast.life, since: toast.lifeRunning ? Date.now() : 0 };
+                                    if (lifeTimer.running) lifeTimer.restart();
+                                }
+                                // t: 0 = a small pill at the right edge (off to the side), 1 = the full card in place
+                                property real t: (shown && !leaving) ? 1 : 0
+                                Behavior on t { NumberAnimation { duration: 770; easing.type: toast.leaving ? Easing.OutCubic : Easing.OutQuint } }
+                                readonly property real tc: Math.max(0, Math.min(1, t))
+                                width: toastCol.width
+                                // the slot grows with the card, so the stack below makes room smoothly
+                                height: tbody.height * (0.35 + 0.65 * tc) + (toastCol.spacing * (tc - 1))
+                                opacity: Math.min(1, tc * 2.2)
+                                Component.onCompleted: { lifeState = { left: life, since: 0 }; shown = true; }
+                                function dismiss() { if (leaving) return; leaving = true; barRef.notifClearReply(toast.nid); goneTimer.restart(); }
+                                // Notification Center opened: record this popup's spot and hand over instantly — the card in the
+                                // panel starts exactly here and flies into its slot (one object, no duplicate)
+                                Timer { id: handOff; interval: 30; onTriggered: barRef.notifToastRemove(toast.nid) }
+                                Connections {
+                                    target: barRef
+                                    function onNotifOpenChanged() {
+                                        if (!barRef.notifOpen || toast.leaving || toast.tc < 0.5) return;
+                                        var g = tslab.mapToItem(uiRef, 0, 0);
+                                        // a NEW object, or nothing is notified and the cards never start their flight
+                                        var m = {}, old = barRef.notifMergeFrom;
+                                        for (var k in old) m[k] = old[k];
+                                        m[toast.nid] = { x: g.x, y: g.y, w: tslab.width };
+                                        barRef.notifMergeFrom = m;
+                                        toast.leaving = true;
+                                        toast.visible = false;
+                                        handOff.restart();
+                                    }
+                                }
+                                Timer { interval: 790; id: goneTimer; onTriggered: barRef.notifToastRemove(toast.nid) }
+                                Timer {
+                                    id: lifeTimer
+                                    interval: Math.max(Math.min(toast.life, 1500), toast.lifeState.left)
+                                    running: toast.lifeRunning
+                                    onTriggered: toast.dismiss()
+                                }
+                                HoverHandler { id: thov }
+
+                                LGlass {
+                                    barCtx: barRef
+                                    id: tslab
+                                    // pill → card: narrow and short at first, anchored to the right, sliding in from the right
+                                    readonly property real slide: (1 - toast.tc) * 46
+                                    width: toast.width * (0.42 + 0.58 * toast.tc)
+                                    height: Math.max(36, toast.height)
+                                    x: toast.width - width + slide
+                                    backdrop: uiRef.glassSrc
+                                    shaderUrl: barRef.glassShaderUrl
+                                    liquid: barRef.liquidActive
+                                    dark: barRef.effDark
+                                    bx: toastArea.x + toast.x + tslab.x; by: toastArea.y + toast.y
+                                    cornerR: Math.min(24 + (1 - toast.tc) * 40, height / 2)
+                                    tint: barRef.glassOpacity
+                                    thickness: 22
+                                    strength: 0.7 * barRef.glassLiquid
+                                    rim: barRef.glassRim
+                                    grain: barRef.glassGrain
+                                    blur: barRef.notifBlur
+                                    debug: barRef.glassDebug
+                                    onShaderError: barRef.glassState = "failed"
+                                    rimTint: 1
+                                    ringW: 0.9
+                                    shadowAmt: 0.35
+                                }
+                                MenuBorder {
+                                    z: 2
+                                    anchors.fill: tslab
+                                    cornerR: Math.min(24 + (1 - toast.tc) * 40, height / 2)
+                                    dark: barRef.effDark
+                                    tint: barRef.menuBorderColor
+                                    amount: 0.5
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: { barRef.notifActivate(toast.nid); toast.dismiss(); }
+                                }
+                                // the slab reveals the content (clip), and inside it the content comes into focus. The blur sits on an
+                                // inner layer with room to spread (auto padding), so it is soft all round instead of a cut-off smear,
+                                // and it eases out gradually as the card settles.
+                                Item {
+                                    id: tcontent
+                                    x: tslab.x; width: tslab.width; height: toast.height
+                                    clip: toast.tc < 0.999
+                                    opacity: Math.pow(toast.tc, 1.3)
+                                Item {
+                                    width: toast.width; height: toast.height
+                                    x: tslab.width - width
+                                    layer.enabled: toast.tc < 0.999
+                                    layer.smooth: true
+                                    layer.effect: MultiEffect { blurEnabled: true; blurMax: 56; blur: Math.pow(1 - toast.tc, 0.8); autoPaddingEnabled: true }
+                                NotifBody { barCtx: barRef;
+                                    id: tbody
+                                    t: pal
+                                    width: toast.width
+                                    app: toast.app; summary: toast.summary; body: toast.body; icon: toast.icon; iconAlt: toast.iconAlt
+                                    urgency: toast.urgency; stamp: toast.time; nowMs: clockRef.date.getTime()
+                                    actionsJson: toast.actionsJson
+                                    hasReply: toast.hasReply
+                                    replyPlaceholder: toast.replyPlaceholder
+                                    replying: barRef.notifReplyNid === toast.nid && !barRef.notifOpen && barRef.notifReplyScreen === perScreenRef.modelData.name
+                                    showClose: thov.hovered
+                                    onCloseClicked: toast.dismiss()
+                                    onActionClicked: actionId => {
+                                        var res = barRef.notifRefs[toast.nid] && barRef.notifRefs[toast.nid].resident === true;
+                                        barRef.notifInvokeAction(toast.nid, actionId, false);
+                                        if (!res) toast.dismiss();
+                                    }
+                                    onReplyRequested: open => { if (open) barRef.notifStartReply(toast.nid, perScreenRef.modelData.name); else barRef.notifClearReply(toast.nid); }
+                                    onReplySubmitted: txt => {
+                                        var res = barRef.notifRefs[toast.nid] && barRef.notifRefs[toast.nid].resident === true;
+                                        barRef.notifSendReply(toast.nid, txt, false);
+                                        if (!res) toast.dismiss();
+                                    }
+                                }
+                                }
+                                }
+                            }
+                        }
+                    }
+                }

@@ -37,6 +37,7 @@ profile() {     # $1 name -> writes $P/hypr.lua and the profile's settings
     local P="$W/$1"
     mkdir -p "$P/log" "$P/bus" "$P/svc" "$P/home/.config/quickshell" "$P/home/.config/macbar" "$P/home/.config/macdock"
     cp -a "$SRC" "$P/home/.config/quickshell/MacShell"
+    [ -d "$SRC/../shared" ] && cp -a "$SRC/../shared" "$P/home/.config/quickshell/shared"
     if [ "$1" = leon ]; then
         cat > "$P/hypr.lua" << 'EOF'
 MCE_GAPS_IN, MCE_GAPS_OUT = 7, 16

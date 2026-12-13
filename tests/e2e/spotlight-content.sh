@@ -81,7 +81,7 @@ printf '#!/bin/sh\n[ "$1" = -a ] && printf "spotify\\tPlaying\\tOrchid Theme (Li
 chmod +x "$W/stubs/"*
 Hm="$W/home"; C="$Hm/.config"; P="$C/net.imput.helium/Default"
 mkdir -p "$C/quickshell" "$C/macwidgets" "$C/macbar" "$P" "$Hm/Notes/projects"
-cp -a "$SRC" "$C/quickshell/MacShell"; cp -a "$SRC/assets" "$W/assets"
+cp -a "$SRC" "$C/quickshell/MacShell"; [ -d "$SRC/../shared" ] && cp -a "$SRC/../shared" "$C/quickshell/shared"; cp -a "$SRC/assets" "$W/assets"
 echo '{"widgets":[]}' > "$C/macwidgets/settings.json"
 cat > "$P/Bookmarks" << 'EOF'
 {"roots": {"bookmark_bar": {"type": "folder", "children": [
