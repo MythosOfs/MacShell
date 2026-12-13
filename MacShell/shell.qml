@@ -30,6 +30,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
 import "CaptureGate.js" as CaptureGate
+import "shared/BatchSplit.js" as BatchSplit
 
 ShellRoot {
     id: shellRoot
@@ -369,30 +370,49 @@ ShellRoot {
         }
 
         // window + monitor geometry for the Liquid Glass backdrops
+        property bool geoBatchBroken: false
+        function requestGeo() {
+            if (geoBatchBroken) { if (!geoProcLegacy.running) geoProcLegacy.running = true; }
+            else if (!geoProc.running) geoProc.running = true;
+        }
         Process {
             id: geoProc
-            command: ["sh", "-c", "printf '{\"m\":'; hyprctl -j monitors; printf ',\"c\":'; hyprctl -j clients; printf '}'"]
+            command: ["hyprctl", "--batch", "j/monitors; j/clients"]
             stdout: StdioCollector {
                 onStreamFinished: {
                     if (text === sharedHub.geoLast) return;          // nothing moved: no JSON parse, no re-sync of every backdrop
+                    var pair = BatchSplit.split(text);
+                    if (!pair) { sharedHub.geoBatchBroken = true; sharedHub.requestGeo(); return; }
+                    sharedHub.geoLast = text;
+                    sharedHub.geoHot = true; geoCool.restart();      // something changed: keep polling fast for a moment
+                    sharedHub.monData = pair[0]; sharedHub.glassClients = pair[1];
+                }
+            }
+        }
+        // Older hyprctl builds / unexpected output: one shell with two queries still yields valid JSON, so geometry never goes stale.
+        Process {
+            id: geoProcLegacy
+            command: ["sh", "-c", "printf '{\"m\":'; hyprctl -j monitors; printf ',\"c\":'; hyprctl -j clients; printf '}'"]
+            stdout: StdioCollector {
+                onStreamFinished: {
                     try {
                         var o = JSON.parse(text);
-                        sharedHub.geoLast = text;
-                        sharedHub.geoHot = true; geoCool.restart();  // something changed: keep polling fast for a moment
+                        sharedHub.geoLast = "";
+                        sharedHub.geoHot = true; geoCool.restart();
                         sharedHub.monData = o.m; sharedHub.glassClients = o.c;
                     } catch (err) { }
                 }
             }
         }
         // Fast (90 ms, exactly as before) while windows are opening / moving / being dragged, relaxed (250 ms) once
-        // nothing has changed for 1.5 s. Every poll spawns three processes, so an idle desktop now costs ~1/4 of before.
+        // nothing has changed for 1.5 s. A poll is one hyprctl process.
         property bool geoHot: true
         property string lastActive: ""
         property string geoLast: ""
         property string decorLast: ""
         Timer { id: geoCool; interval: 1500; onTriggered: sharedHub.geoHot = false }
         // Relaxed one-shot refresh for WindowDecor title / focus updates without waking 60 Hz geometry polling
-        Timer { id: decorSync; interval: 40; onTriggered: { if (sharedHub.ipcOk && !sharedHub.ipcBroken) sharedHub.ipcPoll(); else if (sharedHub.decorWantsGeo && !geoProc.running) geoProc.running = true; } }
+        Timer { id: decorSync; interval: 40; onTriggered: { if (sharedHub.ipcOk && !sharedHub.ipcBroken) sharedHub.ipcPoll(); else if (sharedHub.decorWantsGeo) sharedHub.requestGeo(); } }
         Connections {
             target: Hyprland
             function onRawEvent(event) {
@@ -515,7 +535,7 @@ ShellRoot {
             repeat: true
             running: (sharedHub.barWantsGeo || sharedHub.dockWantsGeo || sharedHub.decorWantsGeo || sharedHub.wmWantsGeo) && !sharedHub.ipcOk
             triggeredOnStart: true
-            onTriggered: if (!geoProc.running) geoProc.running = true
+            onTriggered: sharedHub.requestGeo()
         }
 
         // Fast path: ask Hyprland over Quickshell's own IPC socket (no process spawns), so the glass follows windows every
@@ -590,7 +610,7 @@ ShellRoot {
             onTriggered: {
                 sharedHub.kickPass++;
                 if (sharedHub.ipcOk && !sharedHub.ipcBroken) sharedHub.ipcPoll();
-                else { try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { } if (!geoProc.running) geoProc.running = true; }
+                else { try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { } sharedHub.requestGeo(); }
                 if (sharedHub.kickPass >= 6) kickT.stop();
             }
         }

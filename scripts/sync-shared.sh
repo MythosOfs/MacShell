@@ -33,6 +33,7 @@ shared_files=(
     I18n.js
     Fonts.js
     FileUrl.js
+    BatchSplit.js
     LiquidGlass.js
     liquidglass.frag
     liquidglass.frag.qsb

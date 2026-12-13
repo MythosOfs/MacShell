@@ -84,6 +84,7 @@ import "EmojiData.js" as EmojiData
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
+import "shared/BatchSplit.js" as BatchSplit
 import "MenuBar.js" as MenuBar
 import "SearchCore.js" as SearchCore
 import "FocusModes.js" as FocusModes
@@ -4444,10 +4445,24 @@ Scope {
             applyCoverageResult(MenuBar.computeScreenCoverage(ms, cs));
             return;
         }
-        if (!coverProbe.running) coverProbe.running = true;
+        if (coverProbeBroken) { if (!coverProbeLegacy.running) coverProbeLegacy.running = true; }
+        else if (!coverProbe.running) coverProbe.running = true;
     }
+    property bool coverProbeBroken: false
     Process {
         id: coverProbe
+        command: ["hyprctl", "--batch", "j/monitors; j/clients"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var pair = BatchSplit.split(text);
+                if (!pair) { root.coverProbeBroken = true; if (!coverProbeLegacy.running) coverProbeLegacy.running = true; return; }
+                root.applyCoverageResult(MenuBar.computeScreenCoverage(pair[0] || [], pair[1] || []));
+            }
+        }
+    }
+    // Older hyprctl builds / unexpected output: keep coverage correct instead of silently dropping the result.
+    Process {
+        id: coverProbeLegacy
         command: ["sh", "-c", "printf '{\"m\":'; hyprctl -j monitors; printf ',\"c\":'; hyprctl -j clients; printf '}'"]
         stdout: StdioCollector {
             onStreamFinished: {
