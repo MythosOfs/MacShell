@@ -17,6 +17,7 @@ Item {
     property real sw: 1920
     property real sh: 1080
     property Item sharedWall: null       // the desktop window's shared animated-wallpaper LiveWall (glass widgets crop it)
+    property Item glassSource: null      // the screen's shared wallpaper blur (WidgetGlassSource)
     // "Tinted" (macOS 27): Liquid Glass washed with the accent colour and always white text. The widget draws its glass
     // (or its Reduce-Transparency fallback) as usual and lays the accent over it, more opaque when transparency is reduced.
     readonly property bool tinted: wstyle === "tinted"
@@ -47,6 +48,7 @@ Item {
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
                 sharedWall: v.sharedWall
+                glassSource: v.glassSource
                 screenW: v.sw
                 screenH: v.sh
                 glassOpacity: host.glassOpacity
@@ -76,6 +78,7 @@ Item {
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
                 sharedWall: v.sharedWall
+                glassSource: v.glassSource
                 screenW: v.sw
                 screenH: v.sh
                 glassOpacity: host.glassOpacity
@@ -104,6 +107,7 @@ Item {
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
                 sharedWall: v.sharedWall
+                glassSource: v.glassSource
                 wallPaused: host.liveWallPaused
                 desktopCovered: host.hub && host.hub.bar ? host.hub.bar.screenCovered[v.sname] === true : false
                 screenW: v.sw
@@ -154,6 +158,7 @@ Item {
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
                 sharedWall: v.sharedWall
+                glassSource: v.glassSource
                 screenW: v.sw
                 screenH: v.sh
                 glassOpacity: host.glassOpacity
@@ -219,6 +224,7 @@ Item {
                 glassReady: host.glassState === "ready"
                 shaderUrl: "file://" + host.glassShaderOut
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
+                glassSource: v.glassSource
                 screenW: v.sw
                 screenH: v.sh
                 glassOpacity: host.glassOpacity
@@ -247,6 +253,7 @@ Item {
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
                 sharedWall: v.sharedWall
+                glassSource: v.glassSource
                 screenW: v.sw
                 screenH: v.sh
                 glassOpacity: host.glassOpacity

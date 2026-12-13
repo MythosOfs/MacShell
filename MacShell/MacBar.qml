@@ -8269,6 +8269,22 @@ Scope {
                             paused: !bd.hostShown || root.gaming || root.screenCovered[win.modelData.name] === true
                         }
 
+                        // One wallpaper capture + blur for the mirrored desktop widgets on this screen.
+                        Loader {
+                            id: widgetGlassSource
+                            active: !!(root.hub && root.hub.widgets && Quickshell.screens.length > 0
+                                       && win.modelData.name === Quickshell.screens[0].name
+                                       && root.hub.widgets.glassUsersOn(win.modelData.name) > 0)
+                            sourceComponent: WidgetGlassSource {
+                                screenW: win.modelData.width
+                                screenH: win.modelData.height
+                                wallUrl: root.fileUrl(root.wallpaperFor(win.modelData.name))
+                                wallVideo: root.glassVideo
+                                sharedWall: barLiveWall
+                                glassBlur: root.hub.widgets.glassBlur
+                            }
+                        }
+
                         // the desktop widgets (they sit on the desktop layer, below every window), drawn from the same
                         // content as the real ones, so the glass shows them under the live windows
                         Repeater {
@@ -8292,6 +8308,7 @@ Scope {
                                     anchors.fill: parent
                                     host: root.hub.widgets
                                     sharedWall: barLiveWall
+                                    glassSource: widgetGlassSource.item
                                     wtype: mw.wtype; wstyle: mw.wstyle; wsize: mw.wsize; wmode: mw.wmode; wsrc: mw.wsrc
                                     sx: mw.x; sy: mw.y
                                     sname: win.modelData.name; sw: win.modelData.width; sh: win.modelData.height
