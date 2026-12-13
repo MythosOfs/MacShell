@@ -34,6 +34,7 @@ assert.deepEqual(energyHogs(stat(1, "a", 0, 0, 0), 20, 3), []);
 
 // ── QML wiring (source invariants) ──
 const bar = read("MacShell/MacBar.qml");
+const batPopSrc = read("MacShell/BatteryPopover.qml");
 const settings = read("MacShell/SettingsWindow.qml");
 // both settings persist with the rest of the bar settings
 const keys = bar.match(/settingKeys: \[([\s\S]*?)\]/);
@@ -46,12 +47,12 @@ assert.ok(/visible: root\.hasBattery/.test(batBtn), "missing: " + /visible: root
 // Low Power: one shared state through power-profiles-daemon (with optimistic UI overlay), no powerprofilesctl polling in the Settings pane
 assert.ok(/readonly property bool lowPowerActual: PowerProfiles\.profile === PowerProfile\.PowerSaver/.test(bar), "missing: lowPowerActual");
 assert.ok(/readonly property bool lowPower: lowPowerOpt >= 0 \? \(lowPowerOpt === 1\) : lowPowerActual/.test(bar), "missing: optimistic lowPower");
-assert.ok(/onToggled: v => root\.setLowPower\(v\)/.test(bar), "missing: " + /onToggled: v => root\.setLowPower\(v\)/);
+assert.ok(/onToggled: v => (?:root|barRef)\.setLowPower\(v\)/.test(batPopSrc), "missing onToggled lowPower");
 assert.ok(!/powerprofilesctl/.test(settings), "unexpected: " + /powerprofilesctl/);
 assert.ok(/root\.bar\.showBorders = v/.test(settings), "missing: " + /root\.bar\.showBorders = v/);
 assert.ok(/root\.bar\.increaseContrast = v/.test(settings), "missing: " + /root\.bar\.increaseContrast = v/);
 // energy sampling runs only while the popover is open
-assert.ok(/running: batPop\.opening/.test(bar), "missing: " + /running: batPop\.opening/);
+assert.ok(/running: batPop\.opening/.test(batPopSrc), "missing: " + /running: batPop\.opening/);
 // tooltip: delayed 600 ms, never over an open popover, closing any popover dismisses it
 assert.ok(/id: tipShowT; interval: 600;/.test(bar), "missing: " + /id: tipShowT; interval: 600;/);
 assert.ok(/onPopChanged: \{\s*\n\s*if \(pop !== ""\) tipDismiss\(\);/.test(bar), "missing: " + /onPopChanged: \{\s*\n\s*if \(pop !== ""\) tipDismiss\(\);/);

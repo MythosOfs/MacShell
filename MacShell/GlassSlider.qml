@@ -1,4 +1,5 @@
 import QtQuick
+import "shared"
 
 // Slider that looks and behaves exactly like the Control Center sliders (CCSlider in MacBar.qml): a thin 4 px track with a
 // coloured fill; the small rounded-square knob is always shown, holding it springs the knob bigger and turns it into Liquid

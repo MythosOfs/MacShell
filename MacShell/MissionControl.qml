@@ -4,8 +4,8 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import Quickshell.Io
 import "WindowMgmt.js" as WM
-import "I18n.js" as I18n
-import "Fonts.js" as Fonts
+import "shared/I18n.js" as I18n
+import "shared/Fonts.js" as Fonts
 
 Scope {
     id: root

@@ -1,4 +1,5 @@
 import QtQuick
+import "shared"
 
 // Staggered Bento slot for the Left Hub: ColorOS 17 / Tahoe row-by-row spring entrance + ContourGlow cursor rim halo
 Item {

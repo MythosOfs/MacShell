@@ -12,6 +12,7 @@ from pathlib import Path
 
 QML = Path("/usr/lib/qt6/bin/qml")
 MACSHELL = Path(__file__).resolve().parent.parent / "MacShell"
+SHARED = Path(__file__).resolve().parent.parent / "shared"
 BAR = MACSHELL / "MacBar.qml"
 
 
@@ -79,7 +80,7 @@ TEXTS = ["12:00", "11:11", "10:47", "Wed 9 Dec  12:00:00", "Wed 9 Dec  11:11:11"
 
 def clock_widths(bar_src, font):
     block = block_at(bar_src, "id: clockBtn")
-    return run_qml(CLOCK % {"dir": MACSHELL, "font": font, "block": block, "texts": json.dumps(TEXTS)})
+    return run_qml(CLOCK % {"dir": SHARED, "font": font, "block": block, "texts": json.dumps(TEXTS)})
 
 
 GLASS = """
@@ -197,7 +198,7 @@ class Strings(unittest.TestCase):
         ]
         for k in keys:
             self.assertIn('I18n.tr("%s")' % k, sw)
-        for lang in sorted((MACSHELL / "lang").glob("*.js")):
+        for lang in sorted((SHARED / "lang").glob("*.js")):
             text = lang.read_text()
             for k in keys:
                 self.assertIn('    "%s": "' % k, text, f"{lang.name} misses {k!r}")

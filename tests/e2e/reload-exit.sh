@@ -45,6 +45,7 @@ if [ "$1" != --inner ]; then
     printf '#!/bin/sh\nLD_PRELOAD="%s" exec "%s" "$@"\n' "$W/nodump.so" "$QS" > "$W/stubs/qs"
     chmod +x "$W/stubs/"*
     cp -a "$SRC" "$W/home/.config/quickshell/MacShell"
+    [ -d "$SRC/../shared" ] && cp -a "$SRC/../shared" "$W/home/.config/quickshell/shared"
     # RX_LEON=1: the real settings (Liquid Glass bar/dock, wallpaper, widgets), copied, so the shell builds what Leon's does
     [ "$RX_LEON" = 1 ] && for d in macbar macdock macshell; do [ -d "$HOME/.config/$d" ] && cp -a "$HOME/.config/$d" "$W/home/.config/"; done
     cat > "$W/bus.conf" << EOF

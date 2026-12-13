@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
-const bar = [read("MacShell/MacBar.qml"), read("MacShell/ControlCenterPanel.qml"), read("MacShell/SpotlightPanel.qml"), read("MacShell/MacHub.qml")].join("\n");
+const bar = ["MacBar","ControlCenterPanel","SpotlightPanel","MacHub","BatteryPopover","WeatherPopover","VolumePopover","KeyboardLayoutPopover","NotificationPopups","AppMenuDropdown","TrayMenuPopup","MenuBarOverflow","WifiContent","BluetoothContent","SystemMonitorPopover","CalendarPopover","WindowSwitcherPanel","Backdrop","LGlass","AudioRow"].map((f) => read(`MacShell/${f}.qml`)).join("\n");
 const spot = read("MacShell/SpotlightContent.qml");
 const settings = read("MacShell/SettingsWindow.qml");
 const minFx = read("MacShell/MinimizeFx.qml");
@@ -58,8 +58,8 @@ function extractFn(src, name) {
     assert.match(bar, /property int pendingSourceId: -1/);
     assert.match(bar, /id: audioOptTimer; interval: 3000/);
     assert.match(bar, /id: audioChooseProc[\s\S]*?onExited: \(code\) => \{/);
-    assert.match(bar, /selected: root\.pendingSinkId >= 0 \? \(root\.pendingSinkId === modelData\.id\) :/);
-    assert.match(bar, /selected: root\.pendingSourceId >= 0 \? \(root\.pendingSourceId === modelData\.id\) :/);
+    assert.match(bar, /selected: (?:root|barRef)\.pendingSinkId >= 0 \? \((?:root|barRef)\.pendingSinkId === modelData\.id\) :/);
+    assert.match(bar, /selected: (?:root|barRef)\.pendingSourceId >= 0 \? \((?:root|barRef)\.pendingSourceId === modelData\.id\) :/);
 
     // Low Power / Energy Mode
     assert.match(bar, /readonly property bool lowPowerActual: PowerProfiles\.profile === PowerProfile\.PowerSaver/);

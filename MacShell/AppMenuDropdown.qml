@@ -1,0 +1,326 @@
+import QtQuick
+import QtQuick.Effects
+import Quickshell
+import Quickshell.Hyprland
+import Quickshell.Io
+import Quickshell.Networking
+import Quickshell.Bluetooth
+import Quickshell.Wayland
+import Quickshell.Services.SystemTray
+import Quickshell.Services.UPower
+import Quickshell.Services.Pipewire
+import Quickshell.Services.Mpris
+import Quickshell.Services.Notifications
+import "BluetoothModel.js" as BluetoothModel
+import "EmojiData.js" as EmojiData
+import "shared/I18n.js" as I18n
+import "shared/Fonts.js" as Fonts
+import "MenuBar.js" as MenuBar
+import "SearchCore.js" as SearchCore
+import "FocusModes.js" as FocusModes
+import "Spotlight.js" as Spotlight
+import "DesktopWidgets.js" as DesktopWidgets
+import "OsdKinds.js" as OsdKinds
+import "SettingsSig.js" as SettingsSig
+import "shared"
+
+                Item {
+    property var barRef: null
+    property var uiRef: null
+    property var panelPalRef: null
+                    id: menuPop
+                    z: 10
+                    readonly property var activeItems: uiRef.menuSubStack.length > 0
+                                                       ? uiRef.menuSubStack[uiRef.menuSubStack.length - 1].items
+                                                       : uiRef.menuModel
+                    readonly property bool showingHelpSearch: uiRef.pop === "help" && uiRef.helpQuery.trim() !== ""
+                    width: uiRef.pop === "help" ? 292 : 260
+                    height: Math.min(menuCol.height + 14, barRef.popRoom - 16)
+                    x: Math.max(6, Math.min(uiRef.width - width * barRef.barPopupScale - 6, uiRef.menuDropX - 4))
+                    y: barRef.barH + 3
+                    opacity: uiRef.isMenu ? 1 : 0
+                    visible: opacity > 0
+                    scale: barRef.barPopupScale * (uiRef.isMenu ? 1 : 0.97)
+                    transformOrigin: Item.TopLeft
+                    Behavior on opacity { NumberAnimation { duration: 90 } }
+                    Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+
+                    LGlass {
+                        barCtx: barRef
+                        anchors.fill: parent
+                        backdrop: uiRef.glassSrc
+                        shaderUrl: barRef.glassShaderUrl
+                        liquid: barRef.liquidActive
+                        dark: barRef.panelDarkMode
+                        bx: menuPop.x; by: menuPop.y
+                        capScale: barRef.barPopupScale
+                        magnifyMul: 0
+                        refreshOnResize: true
+                        shadowAmt: 0
+                        flatInner: 1
+                        rimTint: 1
+                        ringW: 1.4
+                        cornerR: 14
+                        tint: barRef.panelDarkMode ? Math.max(barRef.glassOpacity, 0.55 * Math.min(1, barRef.glassIntensity)) : barRef.glassOpacity
+                        thickness: 22
+                        strength: 0.55 * barRef.glassLiquid
+                        rim: barRef.glassRim
+                        grain: barRef.glassGrain
+                        blur: 41
+                        debug: barRef.glassDebug
+                        onShaderError: barRef.glassState = "failed"
+                    }
+                    // dark mode: Dock-label style dark tint over the glass
+                    Rectangle {
+                        visible: barRef.panelDarkMode
+                        anchors.fill: parent
+                        radius: 14
+                        gradient: Gradient {
+                            GradientStop { position: 0.0; color: Qt.rgba(56 / 255, 56 / 255, 62 / 255, 0.34 * barRef.glassIntensity) }
+                            GradientStop { position: 1.0; color: Qt.rgba(30 / 255, 30 / 255, 34 / 255, 0.38 * barRef.glassIntensity) }
+                        }
+                    }
+                    MenuBorder {
+                        id: menuBorder
+                        z: 2
+                        anchors.fill: parent
+                        cornerR: 14
+                        dark: barRef.panelDarkMode
+                        tint: barRef.menuBorderColor
+                    }
+                    Column {
+                        id: menuCol
+                        x: 6; y: 7
+                        width: parent.width - 12
+
+                        // Searchable Help box (macOS Help menu)
+                        Item {
+                            visible: uiRef.pop === "help"
+                            width: menuCol.width
+                            height: visible ? 34 : 0
+                            Rectangle {
+                                x: 6; y: 3
+                                width: parent.width - 12; height: 26; radius: 7
+                                color: barRef.panelDarkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.07)
+                                border.width: 1
+                                border.color: helpSearchInput.activeFocus ? barRef.accent : panelPalRef.sep
+                                Glyph { x: 8; anchors.verticalCenter: parent.verticalCenter; width: 13; height: 13; kind: "search"; color: panelPalRef.fg2 }
+                                TextInput {
+                                    id: helpSearchInput
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 26; anchors.rightMargin: 22
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    clip: true
+                                    color: panelPalRef.fg
+                                    selectionColor: barRef.accent
+                                    font.family: Fonts.forWeight(Font.Normal, "Open Runde")
+                                    font.pixelSize: 12
+                                    text: uiRef.helpQuery
+                                    onTextEdited: uiRef.helpQuery = text
+                                    Keys.onEscapePressed: { if (uiRef.helpQuery !== "") uiRef.helpQuery = ""; else uiRef.pop = ""; }
+                                    Keys.onReturnPressed: {
+                                        if (uiRef.helpSearchHits.length > 0) {
+                                            var hit = uiRef.helpSearchHits[0].item;
+                                            uiRef.pop = "";
+                                            if (hit && hit.run) hit.run();
+                                        }
+                                    }
+                                }
+                                Text {
+                                    visible: uiRef.helpQuery === ""
+                                    x: 26; anchors.verticalCenter: parent.verticalCenter
+                                    text: I18n.tr("Search menu items\u2026")
+                                    color: panelPalRef.fg2
+                                    font.family: Fonts.forWeight(Font.Normal, "Open Runde")
+                                    font.pixelSize: 12
+                                }
+                            }
+                        }
+
+                        // Search results when typing in Help menu
+                        Repeater {
+                            model: menuPop.showingHelpSearch ? uiRef.helpSearchHits : []
+                            delegate: Item {
+                                id: hHit
+                                required property var modelData
+                                readonly property bool hot: hma.containsMouse
+                                width: menuCol.width
+                                height: 34
+                                Rectangle {
+                                    visible: hHit.hot
+                                    anchors.fill: parent; radius: 6
+                                    color: barRef.accent
+                                }
+                                Column {
+                                    x: 10; anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - 20 - (hSc.visible ? hSc.implicitWidth + 8 : 0)
+                                    spacing: 0
+                                    Text {
+                                        width: parent.width; elide: Text.ElideRight
+                                        text: hHit.modelData.label
+                                        color: hHit.hot ? "white" : panelPalRef.fg
+                                        font.family: Fonts.forWeight(Font.DemiBold, "Open Runde")
+                                        font.pixelSize: 12; font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        width: parent.width; elide: Text.ElideRight
+                                        text: hHit.modelData.path
+                                        color: hHit.hot ? Qt.rgba(1, 1, 1, 0.8) : panelPalRef.fg2
+                                        font.family: Fonts.forWeight(Font.Normal, "Open Runde")
+                                        font.pixelSize: 10
+                                    }
+                                }
+                                Text {
+                                    id: hSc
+                                    visible: hHit.modelData.shortcut !== ""
+                                    anchors.right: parent.right; anchors.rightMargin: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: hHit.modelData.shortcut
+                                    color: hHit.hot ? Qt.rgba(1, 1, 1, 0.85) : panelPalRef.fg2
+                                    font.family: Fonts.forWeight(Font.Normal, "Open Runde")
+                                    font.pixelSize: 11
+                                }
+                                MouseArea {
+                                    id: hma
+                                    anchors.fill: parent; hoverEnabled: true
+                                    onClicked: {
+                                        var run = hHit.modelData.item ? hHit.modelData.item.run : null;
+                                        uiRef.pop = "";
+                                        if (run) run();
+                                    }
+                                }
+                            }
+                        }
+                        Item {
+                            visible: menuPop.showingHelpSearch && uiRef.helpSearchHits.length === 0
+                            width: menuCol.width; height: visible ? 28 : 0
+                            Text {
+                                anchors.centerIn: parent
+                                text: I18n.tr("No matching menu items")
+                                color: panelPalRef.fg2
+                                font.family: Fonts.forWeight(Font.Normal, "Open Runde")
+                                font.pixelSize: 12
+                            }
+                        }
+
+                        // Submenu back row (for nested DBusMenu trees)
+                        Item {
+                            visible: !menuPop.showingHelpSearch && uiRef.menuSubStack.length > 0
+                            width: menuCol.width; height: visible ? 28 : 0
+                            Rectangle { visible: subBackMa.containsMouse; anchors.fill: parent; radius: 6; color: barRef.accent }
+                            Glyph { x: 8; anchors.verticalCenter: parent.verticalCenter; width: 12; height: 12; kind: "chevL"; color: subBackMa.containsMouse ? "white" : panelPalRef.fg2 }
+                            Text {
+                                x: 24; anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - 32; elide: Text.ElideRight
+                                text: uiRef.menuSubStack.length > 0 ? uiRef.menuSubStack[uiRef.menuSubStack.length - 1].title : ""
+                                color: subBackMa.containsMouse ? "white" : panelPalRef.fg
+                                font.family: Fonts.forWeight(Font.DemiBold, "Open Runde")
+                                font.pixelSize: 12; font.weight: Font.DemiBold
+                            }
+                            MouseArea {
+                                id: subBackMa
+                                anchors.fill: parent; hoverEnabled: true
+                                onClicked: uiRef.menuSubStack = uiRef.menuSubStack.slice(0, uiRef.menuSubStack.length - 1)
+                            }
+                        }
+
+                        Repeater {
+                            model: menuPop.showingHelpSearch ? [] : menuPop.activeItems
+                            delegate: Item {
+                                id: it
+                                required property var modelData
+                                required property int index
+                                readonly property bool isSep: modelData.kind === "sep"
+                                readonly property bool hasSub: !isSep && Array.isArray(modelData.children) && modelData.children.length > 0
+                                readonly property bool armedNow: !isSep && modelData.confirm === true && uiRef.armed === modelData.label
+                                readonly property bool off: !isSep && modelData.disabled === true
+                                readonly property bool hot: !isSep && !off && uiRef.menuKbIdx === index
+                                width: menuCol.width
+                                height: isSep ? 11 : 26
+
+                                Rectangle {
+                                    visible: it.isSep
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    x: 8; width: parent.width - 16; height: 1
+                                    color: panelPalRef.sep
+                                }
+                                Rectangle {
+                                    visible: it.hot
+                                    anchors.fill: parent
+                                    radius: 8                   // concentric: the menu's 14 minus its 6 px inset
+                                    color: it.armedNow ? "#FF453A" : barRef.accent
+                                }
+                                Glyph {
+                                    visible: !it.isSep && it.modelData.glyph !== undefined
+                                    x: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 15; height: 15
+                                    kind: it.modelData.glyph !== undefined ? it.modelData.glyph : ""
+                                    color: it.hot ? "white" : (it.off ? panelPalRef.fg2 : panelPalRef.fg)
+                                }
+                                Text {
+                                    visible: !it.isSep && it.modelData.checked === true
+                                    x: 11
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "\u2713"
+                                    color: it.hot ? "white" : panelPalRef.fg
+                                    font.family: Fonts.forWeight(Font.Normal, "Open Runde")
+                                    font.pixelSize: 13
+                                    font.weight: Font.Normal
+                                }
+                                Text {
+                                    visible: !it.isSep
+                                    x: uiRef.menuLead ? 28 : 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - x - 12 - (sc.visible ? sc.implicitWidth + 12 : (it.hasSub ? 18 : 0))
+                                    elide: Text.ElideRight
+                                    text: it.isSep ? "" : (it.armedNow ? I18n.tr("Click again to confirm") : I18n.tr(it.modelData.label))
+                                    color: it.hot ? "white" : (it.off ? panelPalRef.fg2 : panelPalRef.fg)
+                                    font.family: Fonts.forWeight(Font.Normal, "Open Runde")
+                                    font.pixelSize: 13
+                                    font.weight: Font.Normal
+                                }
+                                Glyph {
+                                    visible: it.hasSub
+                                    anchors.right: parent.right; anchors.rightMargin: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 11; height: 11; kind: "chevR"
+                                    color: it.hot ? "white" : panelPalRef.fg2
+                                }
+                                Text {
+                                    id: sc
+                                    visible: !it.isSep && !it.hasSub && it.modelData.shortcut !== undefined && it.modelData.shortcut !== ""
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: it.isSep ? "" : (it.modelData.shortcut || "")
+                                    color: it.hot ? Qt.rgba(1, 1, 1, 0.8) : panelPalRef.fg2
+                                    font.family: Fonts.forWeight(Font.Normal, "Open Runde")
+                                    font.pixelSize: 12
+                                    font.weight: Font.Normal
+                                }
+                                MouseArea {
+                                    id: ima
+                                    anchors.fill: parent
+                                    enabled: !it.isSep && !it.off
+                                    hoverEnabled: true
+                                    onEntered: uiRef.menuKbIdx = it.index
+                                    onExited: if (uiRef.menuKbIdx === it.index) uiRef.menuKbIdx = -1
+                                    onClicked: {
+                                        if (it.hasSub) {
+                                            uiRef.menuSubStack = uiRef.menuSubStack.concat([{ title: it.modelData.label, items: it.modelData.children }]);
+                                            return;
+                                        }
+                                        if (it.modelData.confirm === true && uiRef.armed !== it.modelData.label) {
+                                            uiRef.armed = it.modelData.label;
+                                            return;
+                                        }
+                                        var run = it.modelData.run;
+                                        uiRef.pop = "";
+                                        if (run) run();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }

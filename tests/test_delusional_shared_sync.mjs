@@ -1,38 +1,52 @@
-// Property test for scripts/sync-shared.sh coverage and drift detection (Item 447 counterexample #5).
+// Property test for scripts/sync-shared.sh: the shared module is a true single source of truth.
 //
-// Six files were duplicated across MacShell/MacInstaller/MacLock but missing from the manifest, so they had
-// silently drifted while `sync-shared.sh --check` still exited 0. This locks in that every audited duplicate is
-// tracked and that the comparison detects arbitrary drift, over >= 500 generated mutations.
+// Historically files were duplicated across MacShell/MacInstaller/MacLock and had silently drifted while the
+// old `sync-shared.sh --check` still exited 0. The module now lives only in shared/ and every config imports it
+// through `shared -> ../shared`. This test locks in that no copy can come back and that the duplicate detector
+// flags arbitrary generated collisions.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, lstatSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const script = readFileSync(path.join(root, "scripts", "sync-shared.sh"), "utf8");
+const script = path.join(root, "scripts", "sync-shared.sh");
 
 // 1. The live check must be clean.
-execFileSync("bash", [path.join(root, "scripts", "sync-shared.sh"), "--check"], { cwd: root, stdio: "pipe" });
+execFileSync("bash", [script, "--check"], { cwd: root, stdio: "pipe" });
 
-// 2. Every pair the manifest declares must currently be byte-identical, and the six audited files must be listed.
-const pairs = [...script.matchAll(/^\s*"([^"]+)\s+([^"]+)"\s*$/gm)].map((m) => ({ src: m[1], dst: m[2] }));
-assert.ok(pairs.length > 20, "manifest should list the shared files");
-const manifestDest = new Set(pairs.map((p) => p.dst));
-const manifestSrc = new Set(pairs.map((p) => p.src));
-const audited = [
-    "MacInstaller/GlassSlab.qml",
-    "MacInstaller/GlassSwitch.qml",
-    "MacInstaller/GlassSegmented.qml",
-    "MacLock/ContourGlow.qml",
-    "MacLock/MorphGlyph.qml",
-    "MacLock/liquidglass.frag",
-];
-for (const f of audited) {
-    assert.ok(manifestDest.has(f) || manifestSrc.has(f), `${f} must be tracked by sync-shared.sh`);
+// 2. shared/ is non-trivial and each of its files is the only file with that basename in the tree.
+function walk(dir, out = []) {
+    for (const name of readdirSync(dir)) {
+        const p = path.join(dir, name);
+        const st = lstatSync(p);
+        if (st.isDirectory()) walk(p, out);
+        else if (st.isFile()) out.push(path.relative(root, p));
+    }
+    return out;
+}
+const sharedFiles = walk(path.join(root, "shared"));
+assert.ok(sharedFiles.length > 20, `shared/ should hold the consolidated module (found ${sharedFiles.length})`);
+const sharedNames = new Set(sharedFiles.map((f) => path.basename(f)));
+assert.ok(sharedNames.has("I18n.js") && sharedNames.has("Fonts.js") && sharedNames.has("liquidglass.frag"));
+
+// The duplicate detector used below, matching the script's basename rule.
+const duplicates = (configFiles, names) => configFiles.filter((f) => names.has(path.basename(f)));
+
+const configDirs = ["MacShell", "MacLock", "MacInstaller"];
+const configFiles = configDirs.flatMap((d) => walk(path.join(root, d)));
+assert.deepEqual(duplicates(configFiles, sharedNames), [], "no config folder may hold a copy of a shared file");
+
+// 3. Each config reaches shared/ through the symlink `shared -> ../shared`.
+for (const d of configDirs) {
+    const p = path.join(root, d, "shared");
+    assert.ok(lstatSync(p).isSymbolicLink(), `${d}/shared must be a symlink`);
+    assert.equal(readFileSync(p + "/I18n.js", "utf8").length > 0, true, `${d}/shared must resolve`);
 }
 
-// 3. Drift detection property: the same Buffer comparison, over generated one-byte mutations, flags every change.
+// 4. Generated collision property: for 600 random file sets, a copied shared basename is always flagged,
+//    and a set of unrelated names is never flagged.
 function mulberry32(a) {
     return function () {
         a |= 0; a = (a + 0x6D2B79F5) | 0;
@@ -42,25 +56,14 @@ function mulberry32(a) {
     };
 }
 const rnd = mulberry32(4475);
-let sequences = 0;
+const pool = [...sharedNames];
 for (let s = 0; s < 600; s++) {
-    const len = 1 + Math.floor(rnd() * 64);
-    const a = Buffer.alloc(len);
-    for (let i = 0; i < len; i++) a[i] = Math.floor(rnd() * 256);
-    const b = Buffer.from(a);
-    if (rnd() < 0.5) {
-        const i = Math.floor(rnd() * len);
-        b[i] = (b[i] + 1 + Math.floor(rnd() * 255)) & 0xff;
-        assert.notEqual(Buffer.compare(a, b), 0, `seq ${s}: a one-byte change must be detected`);
-    } else {
-        assert.equal(Buffer.compare(a, b), 0, `seq ${s}: an unmodified copy must compare equal`);
-    }
-    sequences++;
+    const files = [];
+    const injected = rnd() < 0.5;
+    const n = Math.floor(rnd() * 20);
+    for (let i = 0; i < n; i++) files.push(`MacShell/unrelated-${s}-${i}.qml`);
+    if (injected) files.push(`MacLock/some/sub/${pool[Math.floor(rnd() * pool.length)]}`);
+    const hits = duplicates(files, sharedNames);
+    assert.equal(hits.length, injected ? 1 : 0, `seq ${s}: duplicate detector must ${injected ? "flag" : "ignore"} the set`);
 }
-assert.ok(sequences >= 500, "must exercise at least 500 generated drift comparisons");
-
-// Every declared pair really is identical on disk (not just whatever --check happened to print).
-for (const { src, dst } of pairs) {
-    assert.equal(Buffer.compare(readFileSync(path.join(root, src)), readFileSync(path.join(root, dst))), 0, `${dst} must match ${src}`);
-}
-console.log(`ok - sync-shared: ${pairs.length} tracked pairs, ${sequences} drift comparisons, ${audited.length} audited duplicates covered`);
+console.log(`ok - sync-shared: ${sharedFiles.length} shared files, no copies in ${configFiles.length} config files, 600 collision checks`);

@@ -52,16 +52,16 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
 // 6. Additional KEEP shader/layer/texture gates
 {
-    const fb = read("MacShell/FeatherBlur.qml");
+    const fb = read("shared/FeatherBlur.qml");
     assert.match(fb, /readonly property bool active:\s*fb\.visible\s*&&\s*fb\.target\s*!==\s*null\s*&&\s*fb\.topAmount\s*>\s*0\.01/);
     assert.match(fb, /Loader\s*\{\s*id:\s*fx[\s\S]*?active:\s*fb\.active[\s\S]*?sourceComponent:\s*Item\s*\{[\s\S]*?id:\s*raw[\s\S]*?sourceItem:\s*fb\.target[\s\S]*?hideSource:\s*true[\s\S]*?live:\s*true[\s\S]*?id:\s*sharpMask[\s\S]*?layer\.enabled:\s*true[\s\S]*?id:\s*src[\s\S]*?sourceItem:\s*fb\.target[\s\S]*?live:\s*true[\s\S]*?id:\s*blurMask[\s\S]*?layer\.enabled:\s*true/);
     assert.doesNotMatch(fb, /layer\.enabled:\s*fb\.active/, "FeatherBlur masks must not toggle layer.enabled in-place (breaks MultiEffect maskSource)");
-    assert.equal(fb, read("MacInstaller/FeatherBlur.qml"), "MacInstaller/FeatherBlur.qml must stay synced");
+    assert.ok(fb.length > 100, "shared/FeatherBlur.qml is the single source");
 
     const wc = read("MacShell/WallCrop.qml");
     assert.match(wc, /live:\s*visible/);
 
-    const gs = read("MacShell/GlassSlab.qml");
+    const gs = read("shared/GlassSlab.qml");
     assert.match(gs, /id:\s*ownSes[\s\S]*?live:\s*gs\.own\s*&&\s*gs\.glass\s*&&\s*gs\.visible/);
 
     const pb = read("MacShell/PlayerBtn.qml");

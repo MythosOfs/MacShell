@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
-# Keeps files that are intentionally byte-identical copies of a MacShell source in sync.
+# Single-source-of-truth gate for the shared QML/JS/shader module.
+#
+# The files listed below live exactly once, in shared/. MacShell, MacLock and MacInstaller reach them through
+# their `shared -> ../shared` symlink (`import "shared"`), so there is no copy to drift. This script used to
+# copy canonical files over mirrors; it now fails if a mirror (or any same-named copy) comes back.
+#
 # Usage: sync-shared.sh --check | --apply
+#   --check  fail on a missing shared file, any copy under a config folder, or a broken symlink
+#   --apply  recreate the three config symlinks, then run the same check
 set -euo pipefail
 
 mode="${1:-}"
@@ -10,57 +17,83 @@ case "$mode" in
 esac
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# source -> mirror(s)
-pairs=(
-    "MacShell/lang/es.js MacInstaller/lang/es.js"
-    "MacShell/lang/ru.js MacInstaller/lang/ru.js"
-    "MacShell/I18n.js MacInstaller/I18n.js"
-    "MacShell/Fonts.js MacInstaller/Fonts.js"
-    "MacShell/CornerBorder.qml MacInstaller/CornerBorder.qml"
-    "MacShell/FeatherBlur.qml MacInstaller/FeatherBlur.qml"
-    "MacShell/TLGlyph.qml MacInstaller/TLGlyph.qml"
-    "MacShell/GlassSlab.qml MacInstaller/GlassSlab.qml"
-    "MacShell/GlassSwitch.qml MacInstaller/GlassSwitch.qml"
-    "MacShell/GlassSegmented.qml MacInstaller/GlassSegmented.qml"
-    "MacShell/liquidglass.frag MacInstaller/liquidglass.frag"
-    "MacShell/liquidglass.frag.qsb MacInstaller/liquidglass.frag.qsb"
-    "MacShell/ClockGlyph.qml MacLock/ClockGlyph.qml"
-    "MacShell/MorphText.qml MacLock/MorphText.qml"
-    "MacShell/liquidglass.frag MacLock/liquidglass.frag"
-    "MacShell/liquidglass.frag.qsb MacLock/liquidglass.frag.qsb"
-    # These two live in MacLock (which is where MorphGlyph is actually used and where ContourGlow grew the
-    # pressed-state `boost`); the MacShell copies are kept byte-identical from that canonical source.
-    "MacLock/ContourGlow.qml MacShell/ContourGlow.qml"
-    "MacLock/MorphGlyph.qml MacShell/MorphGlyph.qml"
-    "MacShell/WGlyph.qml MacLock/WGlyph.qml"
-    "MacShell/burn.frag MacLock/burn.frag"
-    "MacShell/burn.frag.qsb MacLock/burn.frag.qsb"
-    "MacShell/contourglow.frag MacLock/contourglow.frag"
-    "MacShell/contourglow.frag.qsb MacLock/contourglow.frag.qsb"
-    "MacShell/fade.frag MacLock/fade.frag"
-    "MacShell/fade.frag.qsb MacLock/fade.frag.qsb"
-    "MacShell/genius-lyrics.py MacLock/genius-lyrics.py"
-    "MacShell/lyrics_fetcher.py MacLock/lyrics_fetcher.py"
-    "MacShell/assets/fonts/OpenRunde-Regular.otf MacInstaller/assets/fonts/OpenRunde-Regular.otf"
-    "MacShell/assets/fonts/OpenRunde-Regular.otf MacLock/fonts/OpenRunde-Regular.otf"
-    "MacShell/assets/fonts/OpenRunde-Semibold.otf MacInstaller/assets/fonts/OpenRunde-Semibold.otf"
-    "MacShell/assets/fonts/OpenRunde-Semibold.otf MacLock/fonts/OpenRunde-Semibold.otf"
+# Every file that must exist only in shared/ (relative to both shared/ and the config folders).
+shared_files=(
+    GlassSlab.qml
+    GlassSwitch.qml
+    GlassSegmented.qml
+    FeatherBlur.qml
+    CornerBorder.qml
+    TLGlyph.qml
+    ClockGlyph.qml
+    MorphText.qml
+    MorphGlyph.qml
+    ContourGlow.qml
+    WGlyph.qml
+    I18n.js
+    Fonts.js
+    liquidglass.frag
+    liquidglass.frag.qsb
+    burn.frag
+    burn.frag.qsb
+    contourglow.frag
+    contourglow.frag.qsb
+    fade.frag
+    fade.frag.qsb
+    genius-lyrics.py
+    lyrics_fetcher.py
+    lang/es.js
+    lang/ru.js
+    fonts/OpenRunde-Regular.otf
+    fonts/OpenRunde-Semibold.otf
+    assets/macshell-logo.png
 )
 
-drift=0
-for pair in "${pairs[@]}"; do
-    read -r src dst <<<"$pair"
-    if [[ ! -f $src ]]; then
-        echo "missing source: $src" >&2
-        drift=1
-    elif [[ ! -f $dst ]] || ! cmp -s "$src" "$dst"; then
-        if [[ $mode == --apply ]]; then
-            cp "$src" "$dst"
-            echo "synced: $dst"
-        else
-            echo "drift: $dst differs from $src" >&2
-            drift=1
-        fi
+configs=(MacShell MacLock MacInstaller)
+fail=0
+
+if [ "$mode" = --apply ]; then
+    for c in "${configs[@]}"; do
+        ln -sfn ../shared "$c/shared"
+        echo "linked: $c/shared -> ../shared"
+    done
+fi
+
+# 1. Each shared file exists exactly once, in shared/.
+for f in "${shared_files[@]}"; do
+    if [ ! -f "shared/$f" ]; then
+        echo "missing: shared/$f" >&2
+        fail=1
     fi
 done
-exit "$drift"
+
+# 2. No copy of a shared file may exist under a config folder (the symlink is skipped by -type f).
+#    Matching by basename catches copies that were moved to a different subfolder as well.
+shared_names=$(printf '%s\n' "${shared_files[@]}" | sed 's#.*/##' | sort -u)
+while IFS= read -r base; do
+    while IFS= read -r hit; do
+        [ -n "$hit" ] || continue
+        echo "duplicate: $hit also lives in shared/ (single source of truth)" >&2
+        fail=1
+    done < <(find "${configs[@]}" -type f -name "$base" 2>/dev/null)
+done <<<"$shared_names"
+
+# 3. The symlinks that make `import "shared"` resolve from each config.
+for c in "${configs[@]}"; do
+    if [ ! -L "$c/shared" ]; then
+        echo "missing symlink: $c/shared -> ../shared (run: $0 --apply)" >&2
+        fail=1
+    elif [ "$(readlink "$c/shared")" != "../shared" ]; then
+        echo "wrong symlink: $c/shared -> $(readlink "$c/shared") (expected ../shared)" >&2
+        fail=1
+    fi
+done
+
+# 4. No config may import a shared JS module by a local path that no longer exists.
+if grep -rn --include='*.qml' -E 'import "(I18n|Fonts)\.js"' "${configs[@]}" >/dev/null 2>&1; then
+    grep -rn --include='*.qml' -E 'import "(I18n|Fonts)\.js"' "${configs[@]}" >&2
+    echo "stale import: shared JS must be imported as \"shared/I18n.js\" / \"shared/Fonts.js\"" >&2
+    fail=1
+fi
+
+exit "$fail"

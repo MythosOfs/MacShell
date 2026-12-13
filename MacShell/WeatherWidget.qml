@@ -10,7 +10,8 @@
 // sits behind it (it follows the widget while it is dragged).
 import QtQuick
 import QtQuick.Effects
-import "Fonts.js" as Fonts
+import "shared/Fonts.js" as Fonts
+import "shared"
 
 Item {
     id: w

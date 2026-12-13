@@ -9,6 +9,7 @@ const glassCapQml = read("../MacShell/GlassCapture.qml");
 const shellQml = read("../MacShell/shell.qml");
 const dockQml = read("../MacShell/MacDock.qml");
 const barQml = read("../MacShell/MacBar.qml");
+const backdropQml = read("../MacShell/Backdrop.qml");
 const minFxQml = read("../MacShell/MinimizeFx.qml");
 
 function extractFn(src, name) {
@@ -62,7 +63,7 @@ function extractFn(src, name) {
 
     // Sweep timers in both MacDock and MacBar refuse to remove a delegate whose capture is still held
     assert.match(dockQml, /id:\s*sweep[\s\S]{0,400}it\.cap\.held !== null/);
-    assert.match(barQml, /id:\s*sweep[\s\S]{0,400}it\.cap\.held !== null/);
+    assert.match(backdropQml, /id:\s*sweep[\s\S]{0,400}it\.cap\.held !== null/);
 
     // Overlay backdrops in MacBar stay detached while hidden and only capture overlapping windows
     assert.match(barQml, /id:\s*spotBackdrop[\s\S]{0,500}spotWin\.openish && !root\.gaming/);
@@ -72,7 +73,7 @@ function extractFn(src, name) {
     assert.match(barQml, /id:\s*osdBackdrop[\s\S]{0,500}item\.regionOnly = true/);
 
     // MacBar burst() typo fixed (opt-in with === "1", not running by default via === "0")
-    assert.match(barQml, /function burst\(\)\s*\{\s*if \(Quickshell\.env\("MACSHELL_BURST"\) !== "1"/);
+    assert.match(backdropQml, /function burst\(\)\s*\{\s*if \(Quickshell\.env\("MACSHELL_BURST"\) !== "1"/);
 
     // shell.qml barHold pauses on storm and churn by default
     assert.match(shellQml, /readonly property bool barHold:.*storm.*churn && Quickshell\.env\("MACSHELL_CHURNPAUSE"\) !== "0"/);

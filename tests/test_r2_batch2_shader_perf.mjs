@@ -23,10 +23,8 @@ function extractBraced(src, start) {
 
 // 1. Shader 24-tap LUT equivalence + no per-tap transcendentals in blurredDisp
 for (const rel of [
-    "MacShell/liquidglass.frag",
+    "shared/liquidglass.frag",
     "MacShell/dockglass.frag",
-    "MacLock/liquidglass.frag",
-    "MacInstaller/liquidglass.frag",
 ]) {
     const src = read(rel);
     assert.match(src, /const\s+vec3\s+TAP_LUT\[TAPS\]/, `${rel}: must define TAP_LUT`);
@@ -79,9 +77,10 @@ for (const rel of [
     assert.match(lw, /property int unloadAfterMs:\s*5000/);
 
     const bar = read("MacShell/MacBar.qml");
+    const backdrop = read("MacShell/Backdrop.qml");
     assert.doesNotMatch(bar, /id:\s*proxyWall/, "MacBar must share barLiveWall instead of duplicating proxyWall");
-    assert.match(bar, /id:\s*barLiveWall[\s\S]*?keepVisible:\s*true[\s\S]*?paused:\s*!bd\.hostShown\s*\|\|/);
-    assert.match(bar, /sharedWall:\s*barLiveWall/);
+    assert.match(backdrop, /id:\s*barLiveWall[\s\S]*?keepVisible:\s*true[\s\S]*?paused:\s*!bd\.hostShown\s*\|\|/);
+    assert.match(backdrop, /sharedWall:\s*barLiveWall/);
 
     const wc = read("MacShell/WallCrop.qml");
     assert.match(wc, /visible:\s*wall\s*!==\s*null\s*&&\s*wall\.active\s*&&\s*wall\.ownsDecoder\s*&&\s*!wall\.unloaded/);

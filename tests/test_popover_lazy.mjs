@@ -52,8 +52,11 @@ const EXTRACTED = {
     hubPopL: ["hub", "MacHub", "hubPop"],
     notifPopL: ["notif", "NotifCenterPanel", "notifPop"],
     ccL: ["cc", "ControlCenterPanel", "cc"],
+    batPopL: ["bat", "BatteryPopover", "batPop"],
+    wxPopL: ["weather", "WeatherPopover", "wxPop"],
+    volPopL: ["vol", "VolumePopover", "volPop"],
 };
-const INLINE = { volPopL: ["vol", "volPop"], batPopL: ["bat", "batPop"], wifiPopL: ["wifi", "wifiPop"], btPopL: ["bt", "btPop"] };
+const INLINE = { wifiPopL: ["wifi", "wifiPop"], btPopL: ["bt", "btPop"] };
 const onPop = bar.match(/var lazyPop = \{([^}]*)\}\[pop\];\s*\n\s*if \(lazyPop\) lazyPop\.active = true;/);
 assert.ok(onPop, "ui.onPopChanged does not switch the popover Loaders on");
 for (const [pidL, [name, innerId]] of Object.entries(INLINE)) {
@@ -69,7 +72,7 @@ for (const [pidL, [name, type, innerId]] of Object.entries(EXTRACTED)) {
     const l = loaderBlock(pidL);
     assert.match(onPop[1], new RegExp(`\\b${name}: ${pidL}\\b`), `${pidL} is not activated for "${name}"`);
     assert.match(l.text, /active: false/, `${pidL} is not initially inactive`);
-    assert.match(l.text, new RegExp(`sourceComponent: Component \\{\\s*\\n\\s*${type} \\{`), `${pidL} is not the external ${type} component`);
+    assert.match(l.text, new RegExp(`(?:sourceComponent: Component \\{\\s*\\n\\s*)?${type} \\{`), `${pidL} is not the external ${type} component`);
     assert.doesNotMatch(l.text, /createObject|setSource/);
     assert.doesNotMatch(bar, new RegExp(`${pidL}\\.active = false`), `${pidL} is unloaded again`);
     assert.match(read(type), new RegExp(`\\bid: ${innerId}\\b`), `${type}.qml has no ${innerId} id`);

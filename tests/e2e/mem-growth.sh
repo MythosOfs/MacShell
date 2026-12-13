@@ -98,6 +98,7 @@ EOF
     printf '#!/bin/sh\nLD_PRELOAD="%s %s" exec "%s" "$@"\n' "$W/nodump.so" "$W/jestat.so" "$QS" > "$W/stubs/qs"
     chmod +x "$W/stubs/"*
     cp -a "$SRC" "$W/home/.config/quickshell/MacShell"
+    [ -d "$SRC/../shared" ] && cp -a "$SRC/../shared" "$W/home/.config/quickshell/shared"
     for d in macbar macdock macshell macwidgets; do [ -d "$HOME/.config/$d" ] && cp -a "$HOME/.config/$d" "$W/home/.config/"; done
     # test pictures: a 6000x4000 photo for Quick Look, a 2560x1440 PNG for the capture thumbnail, two 1920x1080 wallpapers
     python3 - "$W/home/Pictures" << 'EOF'

@@ -10,8 +10,9 @@ import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
-import "I18n.js" as I18n
-import "Fonts.js" as Fonts
+import "shared/I18n.js" as I18n
+import "shared/Fonts.js" as Fonts
+import "shared"
 
 Scope {
     id: root
@@ -37,7 +38,7 @@ Scope {
     property url glassShaderUrl: ""
     // Same as the shell: use the shader it already built for this machine (~/.config/macdock/liquidglass.frag.qsb), else build
     // liquidglass.frag with qsb into the cache, else fall back to the compiled copy next to this file.
-    readonly property string glassSrc: decodeURIComponent(Qt.resolvedUrl("liquidglass.frag").toString().replace("file://", ""))
+    readonly property string glassSrc: decodeURIComponent(Qt.resolvedUrl("shared/liquidglass.frag").toString().replace("file://", ""))
     Process {
         id: glassProc
         property string out: ""
@@ -62,8 +63,8 @@ Scope {
     readonly property color glassBorder: "#8A9AB5"
     property color accent: "#0A84FF"
     property string fam: "Open Runde"
-    FontLoader { source: Qt.resolvedUrl("assets/fonts/OpenRunde-Regular.otf") }
-    FontLoader { source: Qt.resolvedUrl("assets/fonts/OpenRunde-Semibold.otf") }
+    FontLoader { source: Qt.resolvedUrl("shared/fonts/OpenRunde-Regular.otf") }
+    FontLoader { source: Qt.resolvedUrl("shared/fonts/OpenRunde-Semibold.otf") }
     function applyTheme(t) {
         try {
             var o = JSON.parse(t);
@@ -816,7 +817,7 @@ Scope {
                     Image {
                         x: 6; anchors.verticalCenter: parent.verticalCenter
                         width: 38; height: 38
-                        source: Qt.resolvedUrl("assets/macshell-logo.png")
+                        source: Qt.resolvedUrl("shared/assets/macshell-logo.png")
                         sourceSize: Qt.size(96, 96)
                         fillMode: Image.PreserveAspectFit
                         smooth: true; mipmap: true
@@ -1313,7 +1314,7 @@ Scope {
                         Image {
                             anchors.horizontalCenter: parent.horizontalCenter
                             y: 16; width: 84; height: 84
-                            source: Qt.resolvedUrl("assets/macshell-logo.png")
+                            source: Qt.resolvedUrl("shared/assets/macshell-logo.png")
                             sourceSize: Qt.size(168, 168)
                             fillMode: Image.PreserveAspectFit
                             smooth: true; mipmap: true

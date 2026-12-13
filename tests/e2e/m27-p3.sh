@@ -143,6 +143,7 @@ gcc -O2 -I"$W" -o "$W/vptr" "$H/vptr.c" "$W/vp.c" $(pkg-config --cflags --libs w
 Hm="$W/home"; C="$Hm/.config"
 mkdir -p "$C/quickshell" "$C/macwidgets" "$C/macbar" "$C/macdock" "$Hm/.local/bin"
 cp -a "$SRC" "$C/quickshell/MacShell"
+[ -d "$SRC/../shared" ] && cp -a "$SRC/../shared" "$C/quickshell/shared"
 # a present genie helper makes the Dock publish its icon rects (the click on the tile finds its spot from them); it is never run here
 printf '#!/bin/sh\nexit 0\n' > "$Hm/.local/bin/macshell-genie"; chmod +x "$Hm/.local/bin/macshell-genie"
 # a colourful wallpaper, so glass, tint and the accent are told apart

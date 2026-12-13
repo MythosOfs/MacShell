@@ -3,7 +3,8 @@
 // sizes: Small 168x168 · Medium 358x168 · Large 358x354 (times scaleF, the widget size slider)
 import QtQuick
 import QtQuick.Effects
-import "I18n.js" as I18n
+import "shared/I18n.js" as I18n
+import "shared"
 
 Item {
     id: w

@@ -8,8 +8,8 @@ import Quickshell.Hyprland
 import "Ecosystem.js" as Eco
 import "DockLogic.js" as DockLogic
 import "Spotlight.js" as Spotlight
-import "I18n.js" as I18n
-import "Fonts.js" as Fonts
+import "shared/I18n.js" as I18n
+import "shared/Fonts.js" as Fonts
 
 Scope {
     id: root

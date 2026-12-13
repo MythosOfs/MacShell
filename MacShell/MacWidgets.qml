@@ -16,7 +16,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import Quickshell.Services.Mpris
-import "I18n.js" as I18n
+import "shared/I18n.js" as I18n
 import "DesktopWidgets.js" as DesktopWidgets
 
 Scope {
@@ -526,8 +526,8 @@ Scope {
     property string lrcArtist: ""
     property string lrcAlbum: ""
     property string lrcDur: ""
-    readonly property string lyricsScript: decodeURIComponent(Qt.resolvedUrl("lyrics_fetcher.py").toString().replace(/^file:\/\//, ""))
-    readonly property string geniusScript: decodeURIComponent(Qt.resolvedUrl("genius-lyrics.py").toString().replace(/^file:\/\//, ""))
+    readonly property string lyricsScript: decodeURIComponent(Qt.resolvedUrl("shared/lyrics_fetcher.py").toString().replace(/^file:\/\//, ""))
+    readonly property string geniusScript: decodeURIComponent(Qt.resolvedUrl("shared/genius-lyrics.py").toString().replace(/^file:\/\//, ""))
     readonly property string trackKey: player ? (player.trackTitle + "|" + player.trackArtist + "|" + player.trackAlbum + "|"
                                                   + Math.round(player.lengthSupported ? player.length : 0)) : ""
     onTrackKeyChanged: {
@@ -810,7 +810,7 @@ Scope {
     property string glassState: "idle"                     // idle → building → ready | failed
     property int glassRetries: 0
     readonly property int glassMaxRetries: 3
-    readonly property string glassShaderSrc: decodeURIComponent(Qt.resolvedUrl("liquidglass.frag").toString().replace("file://", ""))
+    readonly property string glassShaderSrc: decodeURIComponent(Qt.resolvedUrl("shared/liquidglass.frag").toString().replace("file://", ""))
     readonly property string glassShaderOut: configDir + "/liquidglass.frag.qsb"
     onAnyLiquidChanged: {
         if (anyLiquid) {

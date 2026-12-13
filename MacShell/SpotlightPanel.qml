@@ -13,8 +13,8 @@ import Quickshell.Services.Mpris
 import Quickshell.Services.Notifications
 import "BluetoothModel.js" as BluetoothModel
 import "EmojiData.js" as EmojiData
-import "I18n.js" as I18n
-import "Fonts.js" as Fonts
+import "shared/I18n.js" as I18n
+import "shared/Fonts.js" as Fonts
 import "MenuBar.js" as MenuBar
 import "SearchCore.js" as SearchCore
 import "FocusModes.js" as FocusModes
@@ -22,6 +22,7 @@ import "Spotlight.js" as Spotlight
 import "DesktopWidgets.js" as DesktopWidgets
 import "OsdKinds.js" as OsdKinds
 import "SettingsSig.js" as SettingsSig
+import "shared"
 
 Item {
     property var barCtx: null

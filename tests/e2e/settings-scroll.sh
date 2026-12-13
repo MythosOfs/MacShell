@@ -140,6 +140,7 @@ Hm="$W/home"; C="$Hm/.config"
 mkdir -p "$C/quickshell" "$C/macwidgets" "$C/macbar" "$C/macdock" "$Hm/.local/share"
 [ -d "$HOME/.local/share/fonts" ] && ln -s "$HOME/.local/share/fonts" "$Hm/.local/share/fonts"
 cp -a "$REPO/MacShell" "$C/quickshell/MacShell"
+[ -d "$REPO/shared" ] && cp -a "$REPO/shared" "$C/quickshell/shared"
 python3 -I - "$W/wall.png" << 'PY'
 import sys, PIL.Image as I
 I.new("RGB", (2560, 1440), (30, 50, 90)).save(sys.argv[1])

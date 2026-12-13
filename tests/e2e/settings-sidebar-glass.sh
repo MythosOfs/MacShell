@@ -101,6 +101,7 @@ Hm="$W/home"; C="$Hm/.config"
 mkdir -p "$C/quickshell" "$C/macwidgets" "$C/macbar" "$C/macdock" "$Hm/.local/share"
 [ -d "$HOME/.local/share/fonts" ] && ln -s "$HOME/.local/share/fonts" "$Hm/.local/share/fonts"
 cp -a "$REPO/MacShell" "$C/quickshell/MacShell"
+[ -d "$REPO/shared" ] && cp -a "$REPO/shared" "$C/quickshell/shared"
 # structured wallpapers: diagonal colour bands, a checkerboard and big discs, so frost / refraction / rim are visible
 python3 -I - "$W/wall-dark.png" "$W/wall-light.png" << 'PY'
 import sys, math, PIL.Image as I, PIL.ImageDraw as D

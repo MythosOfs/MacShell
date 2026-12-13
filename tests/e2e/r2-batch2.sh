@@ -151,7 +151,7 @@ Hm="$W/home"; C="$Hm/.config"
 mkdir -p "$C/quickshell" "$C/macwidgets" "$C/macbar" "$C/macdock" "$Hm/.local/share"
 # the clock fonts (Nunito, Noto Serif Display) the lock screen and its previews load by path
 [ -d "$HOME/.local/share/fonts" ] && ln -s "$HOME/.local/share/fonts" "$Hm/.local/share/fonts"
-cp -a "$REPO/MacShell" "$C/quickshell/MacShell"; cp -a "$REPO/MacLock" "$C/quickshell/MacLock"
+cp -a "$REPO/MacShell" "$C/quickshell/MacShell"; cp -a "$REPO/MacLock" "$C/quickshell/MacLock"; [ -d "$REPO/shared" ] && cp -a "$REPO/shared" "$C/quickshell/shared"
 python3 -I -c '
 import sys, PIL.Image as I
 w, h = 2560, 1440

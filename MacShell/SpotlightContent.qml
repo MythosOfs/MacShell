@@ -2,7 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
-import "I18n.js" as I18n
+import "shared/I18n.js" as I18n
 import "ShellAiFastPath.js" as FastPath
 
 // Spotlight app content (Helium bookmarks/history/tabs, windows, media, note contents) and the opt-in Shell AI.

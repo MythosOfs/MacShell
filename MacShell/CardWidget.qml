@@ -4,6 +4,7 @@
 //   size:  "small" · "medium" · "large"     style: "liquid" | "normal"     mode: "auto" | "light" | "dark"
 import QtQuick
 import QtQuick.Effects
+import "shared"
 
 Item {
     id: w

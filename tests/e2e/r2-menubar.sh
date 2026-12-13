@@ -129,6 +129,7 @@ gcc -O2 -I"$W" -o "$W/vptr" "$H/vptr.c" "$W/vp.c" $(pkg-config --cflags --libs w
 Hm="$W/home"; C="$Hm/.config"
 mkdir -p "$C/quickshell" "$C/macwidgets" "$C/macbar" "$C/macdock"
 cp -a "$SRC" "$C/quickshell/MacShell"
+[ -d "$SRC/../shared" ] && cp -a "$SRC/../shared" "$C/quickshell/shared"
 python3 -I -c '
 import sys, PIL.Image as I
 w, h = 2560, 1440; im = I.new("RGB", (w, h))

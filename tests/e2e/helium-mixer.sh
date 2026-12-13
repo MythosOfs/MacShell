@@ -158,6 +158,7 @@ EOF
 Hm="$W/home"; C="$Hm/.config"
 mkdir -p "$C/quickshell" "$C/macwidgets"
 cp -a "$SRC" "$C/quickshell/MacShell"
+[ -d "$SRC/../shared" ] && cp -a "$SRC/../shared" "$C/quickshell/shared"
 echo '{"widgets":[]}' > "$C/macwidgets/settings.json"
 cat > "$W/hypr.lua" << 'EOF'
 hl.monitor({ output = "WAYLAND-1", disabled = true })
