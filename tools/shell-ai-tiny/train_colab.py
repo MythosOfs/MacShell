@@ -119,6 +119,31 @@ def encode_row(tokenizer, row: dict, max_len: int) -> dict:
     return {"input_ids": input_ids, "labels": labels}
 
 
+def report_token_lengths(tokenizer, rows: list[dict], max_len: int) -> dict:
+    """P50/P99/max encoded length and how many rows would be truncated at ``max_len``.
+
+    ``encode_row`` truncates silently (the model must never see a half target), so the
+    Phase 2c data check needs this explicit count before a long run.
+    """
+    lengths = sorted(len(encode_row(tokenizer, r, 10 ** 9)["input_ids"]) for r in rows)
+    if not lengths:
+        return {"n": 0}
+    truncated = sum(1 for L in lengths if L > max_len)
+    stats = {
+        "n": len(lengths),
+        "p50": lengths[len(lengths) // 2],
+        "p99": lengths[min(len(lengths) - 1, int(len(lengths) * 0.99))],
+        "max": lengths[-1],
+        "max_len": max_len,
+        "truncated": truncated,
+    }
+    print("token lengths: " + json.dumps(stats), flush=True)
+    if truncated:
+        print(f"WARNING: {truncated} rows are longer than max_len={max_len} and will be cut",
+              flush=True)
+    return stats
+
+
 def build_collator(tokenizer):
     import torch
 
@@ -440,7 +465,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--grad-accum", type=int, default=1)
     ap.add_argument("--max-len", type=int, default=256)
     ap.add_argument("--llama-cpp", default="", help="path to a llama.cpp checkout for GGUF export")
+    ap.add_argument("--tag", default="shell-ai-tiny", help="GGUF output file prefix")
     ap.add_argument("--orpo", default="", help="preferences JSONL for an optional ORPO round")
+    ap.add_argument("--convert-only", action="store_true",
+                    help="skip training; export GGUF from an existing <out>/merged directory")
     ap.add_argument("--estimate-cu", action="store_true", help="print the CU budget and exit")
     ap.add_argument("--gpu", default="L4", choices=list(CU_PER_HOUR))
     args = ap.parse_args(argv[1:])
@@ -449,6 +477,16 @@ def main(argv: list[str]) -> int:
     if args.estimate_cu:
         print(json.dumps(estimate_compute_units(args.gpu, max(len(rows), 45_000),
                                                  args.seeds, int(args.epochs), dpo=bool(args.orpo)), indent=2))
+        return 0
+
+    if args.convert_only:
+        merged_dir = os.path.join(args.out, "merged")
+        if not os.path.isdir(merged_dir):
+            raise SystemExit(f"--convert-only: no merged model at {merged_dir}")
+        gguf = convert_to_gguf(merged_dir, args.llama_cpp, args.out,
+                               {"Q8_0": f"{args.tag}-Q8_0.gguf", "Q4_K_M": f"{args.tag}-Q4_K_M.gguf"},
+                               base=args.base)
+        print(f"GGUF: {gguf}")
         return 0
 
     if not args.pruned and not args.no_prune:
@@ -460,11 +498,27 @@ def main(argv: list[str]) -> int:
     print(json.dumps(estimate_compute_units(args.gpu, len(rows), args.seeds,
                                             int(args.epochs), dpo=bool(args.orpo)), indent=2))
 
+    try:
+        from transformers import AutoTokenizer
+        tok_dir = args.base if (args.no_prune or not args.pruned) else args.pruned
+        report_token_lengths(AutoTokenizer.from_pretrained(tok_dir), rows, args.max_len)
+    except Exception as e:  # noqa: BLE001 - never block training on the diagnostic
+        print(f"token-length check skipped: {e}", flush=True)
+
     state_dicts = []
     for i in range(args.seeds):
         seed = 1000 + i
+        ckpt = os.path.join(args.out, f"seed{i + 1}.pt")
+        if os.path.exists(ckpt):
+            import torch
+            print(f"=== seed {i + 1}/{args.seeds} (seed={seed}) resumed from {ckpt} ===")
+            state_dicts.append(torch.load(ckpt, map_location="cpu", weights_only=True))
+            continue
         print(f"=== seed {i + 1}/{args.seeds} (seed={seed}) ===")
-        state_dicts.append(train_one_seed(args.base, args.pruned, rows, seed, args))
+        sd = train_one_seed(args.base, args.pruned, rows, seed, args)
+        import torch
+        torch.save(sd, ckpt)
+        state_dicts.append(sd)
 
     merged = soup(state_dicts)
     if args.orpo:
@@ -476,7 +530,7 @@ def main(argv: list[str]) -> int:
     print(f"saved merged model -> {merged_dir}")
 
     gguf = convert_to_gguf(merged_dir, args.llama_cpp, args.out,
-                           {"Q8_0": "shell-ai-tiny-Q8_0.gguf", "Q4_K_M": "shell-ai-tiny-Q4_K_M.gguf"},
+                           {"Q8_0": f"{args.tag}-Q8_0.gguf", "Q4_K_M": f"{args.tag}-Q4_K_M.gguf"},
                            base=args.base)
     print(f"GGUF: {gguf}")
     return 0

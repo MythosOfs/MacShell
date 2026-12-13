@@ -24,6 +24,7 @@ if HERE not in sys.path:
 import eval as eval_mod  # noqa: E402
 import gbnf  # noqa: E402
 import generate_data  # noqa: E402
+import phase2c_data  # noqa: E402
 import schema  # noqa: E402
 import wire  # noqa: E402
 
@@ -213,6 +214,41 @@ class TestEvalSet(unittest.TestCase):
                 self.assertNotIn("actions", exp, it["id"])
             else:
                 self.assertLessEqual(len(exp["actions"]), 3, it["id"])
+
+
+class TestPhase2cData(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import random
+        cls.grammar = gbnf.load(GRAMMAR_PATH)
+        cls.items = eval_mod.load_eval(EVAL_SET)
+        cls.rng = random.Random(7)
+        cls.rows, cls.stats = phase2c_data.build_phase2c(
+            [], cls.items, cls.grammar, cls.rng, n_chat=60, n_edge=60, n_multi2=60, n_multi3=30)
+
+    def test_generated_rows_are_balanced_and_grammar_valid(self):
+        self.assertGreater(len(self.rows), 150)
+        buckets = {phase2c_data._bucket(r["output"]) for r in self.rows}
+        self.assertEqual(buckets, {"chat", "multi"})
+        for r in self.rows:
+            self.assertTrue(self.grammar.accepts(r["output"]), r["output"])
+            self.assertLessEqual(len(r["output"].splitlines()), 3, r["output"])
+
+    def test_no_eval_leakage(self):
+        for r in self.rows:
+            close = max(phase2c_data.similarity(r["input"], it["input"]) for it in self.items)
+            self.assertLess(close, phase2c_data.NEAR_DUP,
+                            f"leaked eval-like row: {r['input']!r} ({close:.2f})")
+        self.assertGreater(self.stats["removed_eval_like"], 0)
+
+    def test_dedupe_removes_exact_and_paraphrase(self):
+        ev = [{"id": "x", "input": "stell die lautstärke auf 30"}]
+        rows = [{"input": "stell die lautstärke auf 30", "output": "set_volume percent=30"},
+                {"input": "bitte stell die lautstärke auf 30", "output": "set_volume percent=30"},
+                {"input": "öffne spotify", "output": 'open_app name="Spotify"'}]
+        kept, removed = phase2c_data.dedupe_against_eval(rows, ev)
+        self.assertEqual([r["input"] for r in kept], ["öffne spotify"])
+        self.assertEqual(len(removed), 2)
 
 
 if __name__ == "__main__":

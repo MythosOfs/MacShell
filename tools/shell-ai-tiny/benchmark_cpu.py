@@ -153,6 +153,8 @@ def main(argv: list[str]) -> int:
         summary["rss_mb"] = round(rss, 1)
         summary["model"] = args.model
         summary["name"] = args.name
+        # keep the per-item predictions so error analysis never needs a re-run
+        summary["items"] = results
         if args.out:
             with open(args.out, "w", encoding="utf-8") as f:
                 json.dump(summary, f, indent=2)
