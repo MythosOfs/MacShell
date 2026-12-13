@@ -7,7 +7,8 @@ import vm from "node:vm";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 function lift(src, file, name, indent = "    ", env = {}) {
-    const m = src.match(new RegExp(`function ${name}\\(([^)]*)\\)\\s*\\{([\\s\\S]*?)\\n${indent}\\}`));
+    const m = src.match(new RegExp(`function ${name}\\(([^)]*)\\)\\s*\\{([^\\n}]*)\\}`))
+        || src.match(new RegExp(`function ${name}\\(([^)]*)\\)\\s*\\{([\\s\\S]*?)\\n${indent}\\}`));
     assert.ok(m, `${file}.${name}() must exist`);
     const params = m[1].split(",").map((s) => s.trim()).filter(Boolean);
     return new Function(...Object.keys(env), `return function(${params.join(",")}) {${m[2]}\n}`)(...Object.values(env));
@@ -33,7 +34,7 @@ assert.match(gsBody, /property string canvasSource:\s*""/, "gs.canvasSource defi
 
 // ── 2. LockScreen localFileUrl + URL-encoded wallpaper/video/avatar ──
 const lock = read("MacLock/LockScreen.qml");
-const localFileUrl = lift(lock, "LockScreen", "localFileUrl");
+const localFileUrl = lift(lock, "LockScreen", "localFileUrl", "    ", { FileUrl: loadQmlJs("shared/FileUrl.js") });
 assert.equal(localFileUrl(""), "");
 assert.equal(localFileUrl(undefined), "");
 assert.equal(

@@ -15,6 +15,7 @@ import QtQuick
 import QtQuick.Effects
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
+import "shared/FileUrl.js" as FileUrl
 import "shared"
 
 Item {
@@ -143,11 +144,7 @@ Item {
     readonly property real tint: Math.min(0.92, dark ? 0.06 + glassOpacity * 0.5 : 0.45 + glassOpacity * 0.9)
 
     // ───────────────────────── colours ─────────────────────────
-    function fileUrl(p) {
-        if (!p) return "";
-        if (p.indexOf("/") === 0) return "file://" + encodeURI(p).replace(/#/g, "%23").replace(/\?/g, "%3F");
-        return p;
-    }
+    function fileUrl(p) { return FileUrl.fromPathOrUrl(p); }
     readonly property url artSrc: fileUrl(artUrl)
 
     function fa(a) { return dark ? Qt.rgba(1, 1, 1, a) : Qt.rgba(0, 0, 0, a); }

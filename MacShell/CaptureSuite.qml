@@ -6,6 +6,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
+import "shared/FileUrl.js" as FileUrl
 
 Scope {
     id: root
@@ -368,7 +369,7 @@ Scope {
 
                 Image {
                     anchors.fill: parent; anchors.margins: 6
-                    source: "file://" + root.thumbPath.split("/").map(function (p) { return encodeURIComponent(p); }).join("/")
+                    source: FileUrl.fromPath(root.thumbPath)
                     sourceSize: Qt.size(360, 240)
                     fillMode: Image.PreserveAspectCrop; clip: true; asynchronous: true; smooth: true
                     MouseArea {
@@ -561,7 +562,7 @@ Scope {
                                 sourceSize: Qt.size(Math.max(0, Math.ceil(mkStage.width * mkWin.devicePixelRatio)), Math.max(0, Math.ceil(mkStage.height * mkWin.devicePixelRatio)))
                                 property bool staged: false
                                 Timer { interval: 0; running: mkStage.width > 0 && mkStage.height > 0; onTriggered: mkImg.staged = true }
-                                source: mkImg.staged ? "file://" + root.markupPath.split("/").map(function (p) { return encodeURIComponent(p); }).join("/") : ""
+                                source: mkImg.staged ? FileUrl.fromPath(root.markupPath) : ""
                                 smooth: true
                             }
 

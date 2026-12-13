@@ -8,6 +8,7 @@ import Quickshell.Io
 import Quickshell.Services.Mpris
 import Quickshell.Services.UPower
 import "shared/I18n.js" as I18n
+import "shared/FileUrl.js" as FileUrl
 import "shared"
 
 Item {
@@ -1184,11 +1185,7 @@ Item {
     readonly property string canvasMode: ls.st && ls.st.artBg && ls.st.canvasMode !== undefined ? ls.st.canvasMode : "off"
     readonly property string canvasKey: JSON.stringify([trackKey, trackArtUrl, spotifyTrackId, canvasMode])
     readonly property string canvasScript: decodeURIComponent(Qt.resolvedUrl("canvas_fetcher.py").toString().replace(/^file:\/\//, ""))
-    function localFileUrl(path) {
-        if (!path) return "";
-        if (path.indexOf("file://") === 0) return path;
-        return "file://" + encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F");
-    }
+    function localFileUrl(path) { return FileUrl.fromPath(path); }
     function clearCanvas() {
         canvasVideo = "";
         canvasSource = "";

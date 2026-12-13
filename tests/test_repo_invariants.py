@@ -25,7 +25,7 @@ FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
 EXPECTED_ALLOWLIST_COUNT = 223
-EXPECTED_ALLOWLIST_SHA256 = "8dd3d23148fddf954cfc9f8196aa977b8f3d7708464fcf2cd01a834190ba41bf"
+EXPECTED_ALLOWLIST_SHA256 = "0991ff44fd35001e4086813f5d99a03ea5a6def9f9f0ec8fdac69edb513555f1"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -3284,6 +3284,57 @@ class RepoInvariantsTest(unittest.TestCase):
             [],
             f"Found {len(offenders)} unused QML import(s):\n" + "\n".join(offenders),
         )
+
+    def test_no_raw_file_url_or_bare_encode_uri(self):
+        """Local paths must become file:// URLs through shared/FileUrl.js, never raw `"file://" +` or bare `encodeURI(...)`.
+
+        Raw `"file://" + path` breaks on spaces, `#`, `%`, `?`; bare `encodeURI(path)` leaves `#` and `?`
+        unencoded (truncating filenames as URL fragments/queries). Consolidating onto shared/FileUrl.js also
+        eliminates the 8+ duplicated fileUrl helpers across MacShell, MacLock, MacGreeter, and MacInstaller.
+        """
+        file_url_js = ROOT / "shared" / "FileUrl.js"
+        self.assertTrue(file_url_js.is_file(), "canonical shared/FileUrl.js must exist")
+
+        raw_file_re = re.compile(r"""["']file://["']\s*\+""")
+        bare_encode_re = re.compile(r"\bencodeURI\s*\(")
+        offenders: list[str] = []
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell", "shared", "MacLock", "MacGreeter", "MacInstaller",
+        ):
+            if not rel.endswith((".qml", ".js")) or rel == "shared/FileUrl.js":
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            cleaned = strip_qml_comments(path.read_text(encoding="utf-8"))
+            for no, line in enumerate(cleaned.splitlines(), 1):
+                if raw_file_re.search(line):
+                    offenders.append(f"{rel}:{no}: raw file:// concatenation (use shared/FileUrl.js): {line.strip()}")
+                elif bare_encode_re.search(line):
+                    offenders.append(f"{rel}:{no}: direct encodeURI() (use shared/FileUrl.js): {line.strip()}")
+        self.assertEqual(
+            offenders,
+            [],
+            f"Found {len(offenders)} raw file:// or bare encodeURI() site(s):\n" + "\n".join(offenders),
+        )
+
+        # Behavioral check on shared/FileUrl.js
+        src = re.sub(r"^\s*\.(?:pragma|import)\b.*$", "", file_url_js.read_text(encoding="utf-8"), flags=re.M)
+        harness = (
+            src
+            + "\nconst assert = require('node:assert/strict');\n"
+            + "assert.equal(fromPath(''), '');\n"
+            + "assert.equal(fromPath(undefined), '');\n"
+            + "assert.equal(fromPath('relative/img.png'), '');\n"
+            + "assert.equal(fromPath('file:///already/encoded%20path.png'), 'file:///already/encoded%20path.png');\n"
+            + "assert.equal(fromPath('/home/leon/My Wallpapers/50% #1?v=2.jpg'), 'file:///home/leon/My%20Wallpapers/50%25%20%231%3Fv=2.jpg');\n"
+            + "assert.equal(fromPathOrUrl(''), '');\n"
+            + "assert.equal(fromPathOrUrl('https://example.com/art.jpg'), 'https://example.com/art.jpg');\n"
+            + "assert.equal(fromPathOrUrl('/tmp/a #b?c.png'), 'file:///tmp/a%20%23b%3Fc.png');\n"
+        )
+        r = subprocess.run(["node", "-e", harness], capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, f"shared/FileUrl.js behavioral check failed:\n{r.stderr}")
 
     def test_no_bytecode_or_archives(self):
         tracked = git_paths("ls-files", "-z")

@@ -11,6 +11,7 @@ import Quickshell.Io
 import Quickshell.Hyprland
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
+import "shared/FileUrl.js" as FileUrl
 import "shared"
 
 Scope {
@@ -51,7 +52,7 @@ Scope {
             "sh", root.glassSrc]
         stdout: SplitParser { onRead: d => { var l = d.trim(); if (l.indexOf("/") === 0) glassProc.out = l; } }
         onExited: (code, status) => {
-            if (code === 0 && out !== "") { root.glassShaderUrl = "file://" + out; root.glassOk = true; console.log("[macinstaller] glass shader:", out); }
+            if (code === 0 && out !== "") { root.glassShaderUrl = FileUrl.fromPath(out); root.glassOk = true; console.log("[macinstaller] glass shader:", out); }
             else console.log("[macinstaller] glass shader could not be built: plain controls");
         }
     }

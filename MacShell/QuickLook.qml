@@ -8,6 +8,7 @@ import Quickshell.Hyprland
 import "Spotlight.js" as Spotlight
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
+import "shared/FileUrl.js" as FileUrl
 
 Scope {
     id: root
@@ -199,7 +200,7 @@ Scope {
                         Image {
                             visible: root.fileKind === "image"
                             anchors.fill: parent
-                            source: root.fileKind === "image" ? ("file://" + root.filePath.split("/").map(function (part) { return encodeURIComponent(part); }).join("/")) : ""
+                            source: root.fileKind === "image" ? FileUrl.fromPath(root.filePath) : ""
                             // decode into the on-screen body box instead of a fixed 1600² texture (both dimensions,
                             // so tall/portrait images are capped too; Qt fits inside the box keeping the aspect).
                             // scale by the device pixel ratio so the preview stays sharp on HiDPI outputs.

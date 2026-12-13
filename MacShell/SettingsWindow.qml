@@ -9,6 +9,7 @@ import Quickshell.Services.UPower
 import Quickshell.Services.SystemTray
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
+import "shared/FileUrl.js" as FileUrl
 import "FocusModes.js" as FocusModes
 import "SystemSettingsPanes.js" as SysPanes
 import "SettingsNav.js" as Nav
@@ -1218,7 +1219,7 @@ Window {
                     Item { id: acctMask; anchors.fill: parent; visible: false; layer.enabled: true; Rectangle { anchors.fill: parent; radius: width / 2; color: "black" } }
                     Rectangle { anchors.fill: parent; radius: width / 2; color: pal.ctrl }
                     Image {
-                        anchors.fill: parent; source: "file://" + Quickshell.env("HOME") + "/.face"; sourceSize: Qt.size(96, 96)
+                        anchors.fill: parent; source: FileUrl.fromPath(Quickshell.env("HOME") + "/.face"); sourceSize: Qt.size(96, 96)
                         fillMode: Image.PreserveAspectCrop; cache: false
                         layer.enabled: true; layer.effect: MultiEffect { maskEnabled: true; maskSource: acctMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
                     }
@@ -4878,8 +4879,8 @@ Window {
             SLabel { t: pal; visible: lockPane.syncNotice !== ""; text: lockPane.syncNotice }
             // ── Clock ──
             // the clock fonts, loaded straight from their files so the previews never fall back to another face
-            FontLoader { id: fNunito; source: "file://" + Quickshell.env("HOME") + "/.local/share/fonts/Nunito/Nunito.ttf" }
-            FontLoader { id: fSerif; source: "file://" + Quickshell.env("HOME") + "/.local/share/fonts/NotoSerifDisplay/NotoSerifDisplay.ttf" }
+            FontLoader { id: fNunito; source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/Nunito/Nunito.ttf") }
+            FontLoader { id: fSerif; source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/NotoSerifDisplay/NotoSerifDisplay.ttf") }
             SLabel { t: pal; text: I18n.tr("Clock"); font.weight: Font.DemiBold; topPadding: 6 }
             SCard {
                 t: pal
@@ -5090,7 +5091,7 @@ Window {
                     Rectangle { anchors.fill: parent; radius: width / 2; color: pal.ctrl }
                     Image {
                         anchors.fill: parent; cache: false; fillMode: Image.PreserveAspectCrop; sourceSize: Qt.size(200, 200)
-                        source: "file://" + Quickshell.env("HOME") + "/.face?" + upic.ver
+                        source: FileUrl.fromPath(Quickshell.env("HOME") + "/.face") + "?" + upic.ver
                         layer.enabled: true; layer.effect: MultiEffect { maskEnabled: true; maskSource: upMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
                     }
                 }
@@ -5233,7 +5234,7 @@ Window {
                             Rectangle { anchors.fill: parent; color: pal.ctrl }
                             Image {
                                 anchors.fill: parent
-                                source: wpPane.curStill !== "" ? "file://" + wpPane.curStill : ""
+                                source: wpPane.curStill !== "" ? FileUrl.fromPath(wpPane.curStill) : ""
                                 sourceSize.width: 520
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true; smooth: true
@@ -5242,7 +5243,7 @@ Window {
                                 anchors.fill: parent
                                 active: wpPane.curVideo !== "" && prefsWindow.visible && wpPane.curPreview !== ""
                                 sourceComponent: AnimatedImage {
-                                    source: "file://" + wpPane.curPreview
+                                    source: FileUrl.fromPath(wpPane.curPreview)
                                     fillMode: Image.PreserveAspectCrop
                                     asynchronous: true; cache: false; playing: true
                                 }
@@ -5518,7 +5519,7 @@ Window {
                                 Rectangle { anchors.fill: parent; color: pal.ctrl }
                                 Image {
                                     anchors.fill: parent
-                                    source: "file://" + (wt.modelData.video ? wt.modelData.thumb : wt.modelData.path)
+                                    source: FileUrl.fromPath(wt.modelData.video ? wt.modelData.thumb : wt.modelData.path)
                                     sourceSize.width: 260
                                     fillMode: Image.PreserveAspectCrop
                                     asynchronous: true; smooth: true
@@ -5529,7 +5530,7 @@ Window {
                                     anchors.fill: parent
                                     active: wt.modelData.video && wt.modelData.preview !== "" && wtMa.containsMouse
                                     sourceComponent: AnimatedImage {
-                                        source: "file://" + wt.modelData.preview
+                                        source: FileUrl.fromPath(wt.modelData.preview)
                                         fillMode: Image.PreserveAspectCrop
                                         asynchronous: true; cache: false; playing: true
                                     }

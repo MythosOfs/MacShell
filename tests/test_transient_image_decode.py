@@ -13,7 +13,9 @@ import zlib
 from pathlib import Path
 
 QML = Path("/usr/lib/qt6/bin/qml")
-MACSHELL = Path(__file__).resolve().parent.parent / "MacShell"
+ROOT = Path(__file__).resolve().parent.parent
+MACSHELL = ROOT / "MacShell"
+FILEURL_JS = ROOT / "shared" / "FileUrl.js"
 
 
 def block(text, marker):
@@ -50,6 +52,7 @@ IMAGES = {"big": (2400, 1600), "tall": (900, 2400), "strip": (2000, 20), "small"
 
 HARNESS = """
 import QtQuick
+import "file://%(FILEURL)s" as FileUrl
 Window {
     id: hw
     visible: true; width: 1200; height: 800
@@ -147,7 +150,7 @@ class TransientImageDecode(unittest.TestCase):
                 paths[name] = Path(d) / f"{name}.png"
                 png(paths[name], w, h)
             f = Path(d) / "t.qml"
-            f.write_text(HARNESS % dict(blocks, IMAGES=json.dumps([str(paths[n]) for n in IMAGES])))
+            f.write_text(HARNESS % dict(blocks, FILEURL=FILEURL_JS.as_posix(), IMAGES=json.dumps([str(paths[n]) for n in IMAGES])))
             for dpr in (1, 2):
                 env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR=str(dpr),
                            QT_FORCE_STDERR_LOGGING="1", QT_LOGGING_RULES="qml.debug=true;qt.quick.image.debug=true")

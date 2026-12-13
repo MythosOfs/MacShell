@@ -7,6 +7,7 @@
 import QtQuick
 import QtMultimedia
 import "LiveWallRegistry.js" as LiveWallRegistry
+import "shared/FileUrl.js" as FileUrl
 
 Item {
     id: lw
@@ -69,7 +70,7 @@ Item {
             }
             MediaPlayer {
                 id: mp
-                source: "file://" + lw.video
+                source: FileUrl.fromPath(lw.video)
                 loops: MediaPlayer.Infinite
                 videoOutput: vo
                 onErrorOccurred: function (error, errorString) { console.warn("[livewall] cannot play", lw.video, error, errorString); }

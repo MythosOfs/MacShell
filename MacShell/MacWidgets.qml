@@ -17,6 +17,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import Quickshell.Services.Mpris
 import "shared/I18n.js" as I18n
+import "shared/FileUrl.js" as FileUrl
 import "DesktopWidgets.js" as DesktopWidgets
 
 Scope {
@@ -937,11 +938,7 @@ Scope {
         if (p.indexOf("~/") === 0) p = Quickshell.env("HOME") + p.substring(1);
         return p;
     }
-    function fileUrl(p) {
-        if (p === "") return "";
-        if (p.indexOf("file://") === 0) return p;
-        return "file://" + encodeURI(p).replace(/#/g, "%23").replace(/\?/g, "%3F");
-    }
+    function fileUrl(p) { return FileUrl.fromPath(p); }
 
     // Does this screen show at least one Liquid Glass widget? One shared blur FBO per screen
     // (WidgetGlassSource) exists only while this is true.

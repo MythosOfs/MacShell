@@ -16,6 +16,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import Quickshell.Services.Greetd
 import "shared/I18n.js" as I18n
+import "shared/FileUrl.js" as FileUrl
 
 ShellRoot {
     id: root
@@ -300,7 +301,7 @@ ShellRoot {
             Image {
                 visible: chip.avatar !== ""
                 width: 24 * chip.u; height: width; anchors.verticalCenter: parent.verticalCenter
-                source: chip.avatar ? ("file://" + chip.avatar) : ""
+                source: chip.avatar ? FileUrl.fromPath(chip.avatar) : ""
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
             }

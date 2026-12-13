@@ -83,6 +83,7 @@ import "BluetoothModel.js" as BluetoothModel
 import "EmojiData.js" as EmojiData
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
+import "shared/FileUrl.js" as FileUrl
 import "MenuBar.js" as MenuBar
 import "SearchCore.js" as SearchCore
 import "FocusModes.js" as FocusModes
@@ -537,7 +538,7 @@ Scope {
         if (p === "~") p = home;
         else if (p.indexOf("~/") === 0) p = home + p.substring(1);
         else if (p.charAt(0) !== "/") p = home + "/" + p;
-        return "file://" + encodeURI(p).replace(/#/g, "%23").replace(/\?/g, "%3F");
+        return FileUrl.fromPath(p);
     }
     readonly property string barCustomLogoUrl: resolvedBarLogoUrl()
     function setBarWidget(id, enabled) {
@@ -3314,7 +3315,7 @@ Scope {
             en.kind = "image";
             en.title = "Image " + m[3].replace("x", "\u00D7");
             en.label = "Image \u2022 " + m[2].toUpperCase() + " \u2022 " + m[1];
-            en.thumb = "file://" + clipDir + "/clip/" + id + ".img";
+            en.thumb = FileUrl.fromPath(clipDir + "/clip/" + id + ".img");
         } else if (/^(https?|ftp):\/\/\S+$/i.test(txt) || /^www\.\S+\.\S+$/i.test(txt)) {
             en.kind = "url";
             en.host = txt.replace(/^[a-z]+:\/\//i, "").split(/[\/?#]/)[0];
@@ -3489,7 +3490,7 @@ Scope {
     function iconSrc(name) {
         var fb = Quickshell.iconPath("application-x-executable", true);
         if (!name) return fb;
-        if (name.indexOf("/") === 0) return "file://" + name;
+        if (name.indexOf("/") === 0) return FileUrl.fromPath(name);
         var p = Quickshell.iconPath(name, true);
         return p !== "" ? p : fb;
     }
@@ -3733,7 +3734,7 @@ Scope {
         var home = Quickshell.env("HOME") || "";
         var shown = (home && path.indexOf(home + "/") === 0) ? "~" + path.substring(home.length) : path;
         var kind = Spotlight.fileKindFromPath(path, isDir);
-        var fileUrl = "file://" + path.split("/").map(function (part) { return encodeURIComponent(part); }).join("/");
+        var fileUrl = FileUrl.fromPath(path);
         var subLine = (snippet ? snippet + " \u00b7 " : "") + (subPrefix ? subPrefix + " \u00b7 " : "") + shown;
         return {
             title: path.substring(path.lastIndexOf("/") + 1) || path,
@@ -3772,7 +3773,7 @@ Scope {
             var item = pathItem(hit.path, false, "");
             if (hit.title) item.title = hit.title;
             if (hit.description) item.sub = hit.description;
-            item.icon = "file://" + hit.path.split("/").map(function (part) { return encodeURIComponent(part); }).join("/");
+            item.icon = FileUrl.fromPath(hit.path);
             item.preview = item.icon;           // hovering the row shows the screenshot larger (shotPeek)
             return item;
         });
@@ -4245,7 +4246,7 @@ Scope {
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
-            readonly property url snap: "file://" + root.shotTmp + "/macshot-" + root.shotId + "-" + modelData.name + ".ppm"
+            readonly property url snap: FileUrl.fromPath(root.shotTmp + "/macshot-" + root.shotId + "-" + modelData.name + ".ppm")
             readonly property real k: frozen.implicitWidth > 0 ? frozen.implicitWidth / width : 1     // snapshot pixels per logical pixel
             property real ax: 0
             property real ay: 0
@@ -4482,8 +4483,7 @@ Scope {
         var p = glassProxy[wallpaperVideo];
         if (!p && glassProxyFailed[wallpaperVideo] === true) p = wallpaperVideo;
         if (!p) return "";
-        // LiveWall builds `"file://" + video`, so encode the characters a raw path would otherwise break on (#, %, space, ?)
-        return String(p).replace(/%/g, "%25").replace(/ /g, "%20").replace(/#/g, "%23").replace(/\?/g, "%3F");
+        return String(p);
     }
     function glassProxyEnsure() {
         if (!liveWallGlass || wallpaperVideo === "" || glassProxy[wallpaperVideo] || glassProxyFailed[wallpaperVideo] === true) return;
@@ -4856,11 +4856,7 @@ Scope {
         if (p.indexOf("~/") === 0) p = Quickshell.env("HOME") + p.substring(1);
         return p;
     }
-    function fileUrl(p) {
-        if (p === "") return "";
-        if (p.indexOf("file://") === 0) return p;
-        return "file://" + encodeURI(p).replace(/#/g, "%23").replace(/\?/g, "%3F");
-    }
+    function fileUrl(p) { return FileUrl.fromPath(p); }
     property color wallpaperAccent: "#8A9AB5"      // most common colour of the current wallpaper
     property string wallpaperAccentFor: ""         // image the accent above was sampled from
     // the menu border: same hue as the wallpaper's dominant colour, lifted (dark panels) or deepened (light panels)
@@ -5082,7 +5078,7 @@ Scope {
         if (p.charAt(0) !== "/" || p.length > 1024 || /[\x00-\x1f\x7f]/.test(p)) return "";
         if (/(^|\/)\.\.?(\/|$)/.test(p) || /^\/(proc|sys|dev)(\/|$)/.test(p)) return "";
         if (!/\.(png|svgz?|jpe?g|xpm|webp|ico|bmp|gif)$/i.test(p)) return "";
-        return "file://" + p.split("/").map(encodeURIComponent).join("/");
+        return FileUrl.fromPath(p);
     }
     // a theme icon name → image://icon/… when the theme has it, else ""
     function notifIconName(s) {

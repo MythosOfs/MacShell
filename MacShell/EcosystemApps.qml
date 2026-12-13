@@ -9,6 +9,7 @@ import "DockLogic.js" as DockLogic
 import "Spotlight.js" as Spotlight
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
+import "shared/FileUrl.js" as FileUrl
 
 Scope {
     id: root
@@ -663,7 +664,7 @@ Scope {
                                             anchors.centerIn: parent
                                             width: implicitWidth * fit; height: implicitHeight * fit
                                             sourceSize.height: Math.ceil(150 * Math.max(2, fnWin.devicePixelRatio))
-                                            source: (root.finderSelected && root.finderSelected.isImage) ? ("file://" + encodeURI(root.finderSelected.path)) : ""
+                                            source: (root.finderSelected && root.finderSelected.isImage) ? FileUrl.fromPath(root.finderSelected.path) : ""
                                             asynchronous: true; smooth: true
                                         }
                                     }

@@ -12,6 +12,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
+import "shared/FileUrl.js" as FileUrl
 import "EmojiData.js" as EmojiData
 import "DesktopWidgets.js" as DesktopWidgets
 
@@ -453,9 +454,7 @@ Scope {
         if (m.isApp) return appIcon(m.path);
         return Quickshell.iconPath("text-x-generic", "application-x-executable");
     }
-    function fileUrl(path) {
-        return "file://" + encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F");
-    }
+    function fileUrl(path) { return FileUrl.fromPath(path); }
 
 
     property bool scanPending: false
@@ -1973,7 +1972,7 @@ Scope {
                 var name = text.trim(), m = {};
                 for (var k in root.appIcons) m[k] = root.appIcons[k];
                 m[iconProc.pending] = name === "" ? Quickshell.iconPath("application-x-executable", true)
-                                    : (name.charAt(0) === "/" ? "file://" + name : Quickshell.iconPath(name, true));
+                                    : (name.charAt(0) === "/" ? FileUrl.fromPath(name) : Quickshell.iconPath(name, true));
                 if (name !== "") { var nm = {}; for (var k2 in root.appIconNames) nm[k2] = root.appIconNames[k2]; nm[iconProc.pending] = name; root.appIconNames = nm; }
                 root.appIcons = m;
                 if (root.iconQueue.length > 0) iconTimer.restart();

@@ -1,8 +1,15 @@
 // Tests notification icon resolution, stack-tag replacement, the hover-pause clock and click-to-focus in MacBar.qml.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import vm from "node:vm";
 
 const qml = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8") + "\n" + readFileSync(new URL("../MacShell/NotificationPopups.qml", import.meta.url), "utf8");
+const FileUrl = (() => {
+    const src = readFileSync(new URL("../shared/FileUrl.js", import.meta.url), "utf8").replace(/^\s*\.pragma\s+library\s*/m, "");
+    const ctx = vm.createContext({ encodeURI });
+    vm.runInContext(src, ctx, { filename: "shared/FileUrl.js" });
+    return ctx;
+})();
 
 function fn(name, ...globals) {
     const marker = `function ${name}(`;
@@ -19,7 +26,8 @@ function fn(name, ...globals) {
     throw new Error(`Unclosed function ${name}`);
 }
 
-const iconFile = fn("notifIconFile");
+const iconFileFn = fn("notifIconFile", "FileUrl");
+const iconFile = (s) => iconFileFn(s, FileUrl);
 const iconNameFn = fn("notifIconName", "Quickshell");
 const iconRefFn = fn("notifIconRef", "root");
 const deskFn = fn("notifDesktopEntry", "DesktopEntries");

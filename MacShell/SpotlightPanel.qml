@@ -3,6 +3,7 @@ import QtQuick.Effects
 import Quickshell
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
+import "shared/FileUrl.js" as FileUrl
 import "Spotlight.js" as Spotlight
 import "shared"
 
@@ -153,7 +154,7 @@ Item {
                                     visible: spPreviewPane.isImage
                                     width: parent.width
                                     height: Math.max(90, parent.height - 68)
-                                    source: spPreviewPane.isImage ? (spPreviewPane.item.preview || ("file://" + encodeURI(spPreviewPane.item.filePath || ""))) : ""
+                                    source: spPreviewPane.isImage ? (spPreviewPane.item.preview || FileUrl.fromPath(spPreviewPane.item.filePath)) : ""
                                     sourceSize: Qt.size(512, 512)
                                     fillMode: Image.PreserveAspectFit
                                     asynchronous: true; smooth: true

@@ -13,6 +13,7 @@ import Quickshell.Io
 import Quickshell.Hyprland
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
+import "shared/FileUrl.js" as FileUrl
 
 Scope {
     id: root
@@ -249,7 +250,7 @@ Scope {
                         anchors.centerIn: parent
                         width: 112; height: 112
                         visible: status === Image.Ready
-                        source: root.info.userlogo ? "file://" + root.info.userlogo : ""
+                        source: root.info.userlogo ? FileUrl.fromPath(root.info.userlogo) : ""
                         sourceSize.width: 224; sourceSize.height: 224
                         fillMode: Image.PreserveAspectFit
                         smooth: true; mipmap: true

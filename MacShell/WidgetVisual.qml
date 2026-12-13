@@ -44,7 +44,7 @@ Item {
                 hourly: host.wxHourly
                 daily: host.wxDaily
                 glassReady: host.glassState === "ready"
-                shaderUrl: "file://" + host.glassShaderOut
+                shaderUrl: host.fileUrl(host.glassShaderOut)
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
                 sharedWall: v.sharedWall
@@ -74,7 +74,7 @@ Item {
                 screenX: v.sx; screenY: v.sy
                 weekStart: 0
                 glassReady: host.glassState === "ready"
-                shaderUrl: "file://" + host.glassShaderOut
+                shaderUrl: host.fileUrl(host.glassShaderOut)
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
                 sharedWall: v.sharedWall
@@ -103,7 +103,7 @@ Item {
                 boldFam: host.boldFontFamily
                 screenX: v.sx; screenY: v.sy
                 glassReady: host.glassState === "ready"
-                shaderUrl: "file://" + host.glassShaderOut
+                shaderUrl: host.fileUrl(host.glassShaderOut)
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
                 sharedWall: v.sharedWall
@@ -154,7 +154,7 @@ Item {
                 lyricsSynced: host.lyricsSynced
                 onLyricsToggled: on => host.lyricsWanted = on
                 glassReady: host.glassState === "ready"
-                shaderUrl: "file://" + host.glassShaderOut
+                shaderUrl: host.fileUrl(host.glassShaderOut)
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
                 sharedWall: v.sharedWall
@@ -222,7 +222,7 @@ Item {
                 fam: host.fontFamily
                 screenX: v.sx; screenY: v.sy
                 glassReady: host.glassState === "ready"
-                shaderUrl: "file://" + host.glassShaderOut
+                shaderUrl: host.fileUrl(host.glassShaderOut)
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 glassSource: v.glassSource
                 screenW: v.sw
@@ -249,7 +249,7 @@ Item {
                 fam: host.fontFamily
                 screenX: v.sx; screenY: v.sy
                 glassReady: host.glassState === "ready"
-                shaderUrl: "file://" + host.glassShaderOut
+                shaderUrl: host.fileUrl(host.glassShaderOut)
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))
                 wallVideo: host.liveWallVideo
                 sharedWall: v.sharedWall

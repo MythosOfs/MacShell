@@ -26,6 +26,7 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import "shared/I18n.js" as I18n
+import "shared/FileUrl.js" as FileUrl
 import "DockLogic.js" as DockLogic
 import "SettingsSig.js" as SettingsSig
 import "shared"
@@ -650,7 +651,7 @@ Scope {
 
     function iconSrc(icon) {
         if (!icon) return Quickshell.iconPath("application-x-executable");
-        if (icon.charAt(0) === "/") return "file://" + icon;
+        if (icon.charAt(0) === "/") return FileUrl.fromPath(icon);
         return Quickshell.iconPath(icon, "application-x-executable");
     }
     // icon of a dock cell; the Trash switches to the "full" icon while there is something in it
@@ -1221,12 +1222,7 @@ Scope {
         if (p.indexOf("~/") === 0) p = Quickshell.env("HOME") + p.substring(1);
         return p;
     }
-    function fileUrl(p) {
-        if (!p || typeof p !== "string") return "";
-        if (p.indexOf("file://") === 0) return p;
-        if (p.indexOf("/") !== 0) return "";
-        return "file://" + encodeURI(p).replace(/#/g, "%23").replace(/\?/g, "%3F");
-    }
+    function fileUrl(p) { return FileUrl.fromPath(p); }
 
     // live window geometry for the backdrop compositor (polled only while Liquid Glass is on)
     readonly property var glassClients: hub ? hub.glassClients : []
@@ -3155,7 +3151,7 @@ Scope {
                                         border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.22)
                                         Image {
                                             anchors.centerIn: parent; width: 32; height: 32
-                                            source: fanItem.modelData.isImage ? ("file://" + encodeURI(fanItem.modelData.path))
+                                            source: fanItem.modelData.isImage ? FileUrl.fromPath(fanItem.modelData.path)
                                                     : root.iconSrc(fanItem.modelData.isDir ? "folder" : "text-x-generic")
                                             sourceSize: Qt.size(64, 64); fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
                                         }
@@ -3227,7 +3223,7 @@ Scope {
                                                 color: sgMa.containsMouse ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.25) : "transparent"
                                                 Image {
                                                     anchors.horizontalCenter: parent.horizontalCenter; y: 8; width: 38; height: 38
-                                                    source: sgCell.modelData.isImage ? ("file://" + encodeURI(sgCell.modelData.path))
+                                                    source: sgCell.modelData.isImage ? FileUrl.fromPath(sgCell.modelData.path)
                                                             : root.iconSrc(sgCell.modelData.isDir ? "folder" : "text-x-generic")
                                                     sourceSize: Qt.size(76, 76); fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
                                                 }
