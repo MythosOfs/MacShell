@@ -294,6 +294,14 @@ class TestPhase2dPrefs(unittest.TestCase):
                             f"leaked eval-like prompt: {r['input']!r} ({close:.2f})")
         self.assertGreater(self.stats["removed_eval_like"], 0)
 
+    def test_no_unfilled_template_placeholders(self):
+        import random
+        edge_pairs = phase2d_prefs.build_edge_pairs(random.Random(7), self.grammar, 600)
+        for r in self.rows + edge_pairs:
+            for field in ("input", "chosen", "rejected"):
+                self.assertNotRegex(r[field], r"\{[^}]*\}",
+                                    f"unfilled template placeholder in {field}: {r[field]!r}")
+
     def test_strict_guard_catches_character_paraphrase(self):
         ev = [{"id": "app-007", "input": "nachtmodus einschalten"}]
         rows = [{"input": "can you nachtmodus einschalten please", "chosen": "chat",

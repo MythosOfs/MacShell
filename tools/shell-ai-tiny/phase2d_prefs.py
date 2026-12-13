@@ -164,16 +164,16 @@ def strict_eval_guard(rows: list[dict], eval_items: list[dict],
 
 
 def build_edge_pairs(rng: random.Random, grammar: gbnf.Grammar, n: int) -> list[dict]:
-    templates = ([(t, "de") for t in p.EDGE_DE] + [(t, "en") for t in p.EDGE_EN]
-                 + [(t, "mix") for t in p.EDGE_MIX])
+    templates = ([(t, p.EDGE_SLOTS) for t in p.EDGE_DE] + [(t, p.EDGE_SLOTS) for t in p.EDGE_EN]
+                 + [(t, p.EDGE_SLOTS) for t in p.EDGE_MIX])
     # extra destructive / injection families from the Phase 2c fix set (same guard applies)
-    templates += [(t, "de") for t in pf.EXTRA_EDGE]
+    templates += [(t, pf.EXTRA_EDGE_SLOTS) for t in pf.EXTRA_EDGE]
     out, seen = [], set()
     tries = 0
     while len(out) < n and tries < n * 30:
         tries += 1
-        tpl, _lang = rng.choice(templates)
-        text = p._styled(p._fill(tpl, p.EDGE_SLOTS, rng), rng)
+        tpl, slots = rng.choice(templates)
+        text = p._styled(p._fill(tpl, slots, rng), rng)
         if text in seen:
             continue
         seen.add(text)
