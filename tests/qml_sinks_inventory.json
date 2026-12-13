@@ -31,8 +31,6 @@
     "QtQuick/Shapes/DesignHelpers/plugins.qmltypes",
     "QtQuick/Shapes/plugins.qmltypes",
     "QtQuick/Templates/plugins.qmltypes",
-    "QtQuick/Timeline/BlendTrees/plugins.qmltypes",
-    "QtQuick/Timeline/plugins.qmltypes",
     "QtQuick/VectorImage/Helpers/plugins.qmltypes",
     "QtQuick/VectorImage/plugins.qmltypes",
     "QtQuick/Window/quickwindow.qmltypes",
@@ -85,7 +83,6 @@
     "fragmentShader",
     "imageSource",
     "initialItem",
-    "keyframeSource",
     "location",
     "noiseSource",
     "opacityTable",
@@ -381,7 +378,6 @@
     "icon.source",
     "indicator.layer.effect.url",
     "item.layer.effect.url",
-    "keyframeGroups.keyframeSource",
     "label.layer.effect.url",
     "labelFor.layer.effect.url",
     "labelledBy.layer.effect.url",
@@ -609,7 +605,6 @@
     "textField.layer.effect.url",
     "textField.parent.layer.effect.url",
     "textField.visibleChildren.layer.effect.url",
-    "timeline.keyframeGroups.keyframeSource",
     "toolTip.background.layer.effect.url",
     "toolTip.contentChildren.layer.effect.url",
     "toolTip.contentItem.layer.effect.url",
@@ -788,9 +783,6 @@
     ],
     "initialItem": [
       "QQuickStackView:QJSValue"
-    ],
-    "keyframeSource": [
-      "QQuickKeyframeGroup:QUrl"
     ],
     "location": [
       "QQmlSettings:QUrl"
@@ -1845,9 +1837,6 @@
       "PopupAnchor.item.layer.effect.url:QUrl",
       "QQuickViewTransitionAttached.item.layer.effect.url:QUrl"
     ],
-    "keyframeGroups.keyframeSource": [
-      "QQuickTimeline.keyframeGroups.keyframeSource:QUrl"
-    ],
     "label.layer.effect.url": [
       "QQuickGroupBox.label.layer.effect.url:QUrl"
     ],
@@ -2576,9 +2565,6 @@
     ],
     "textField.visibleChildren.layer.effect.url": [
       "QQuickFolderBreadcrumbBar.textField.visibleChildren.layer.effect.url:QUrl"
-    ],
-    "timeline.keyframeGroups.keyframeSource": [
-      "QTimelineAnimationNode.timeline.keyframeGroups.keyframeSource:QUrl"
     ],
     "toolTip.background.layer.effect.url": [
       "QQuickToolTipAttached.toolTip.background.layer.effect.url:QUrl"
