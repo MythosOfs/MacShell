@@ -5,7 +5,6 @@
 //
 //   qs -c MacShell ipc call deps open
 import QtQuick
-import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import "shared/I18n.js" as I18n

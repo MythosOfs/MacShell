@@ -3,7 +3,6 @@
 // Calendar widget's own; the contents get a `ctx` ({ size: "s" | "m" | "l", fg, fg2, mono, dark }) from their parent.
 //   size:  "small" · "medium" · "large"     style: "liquid" | "normal"     mode: "auto" | "light" | "dark"
 import QtQuick
-import QtQuick.Effects
 import "shared"
 
 Item {

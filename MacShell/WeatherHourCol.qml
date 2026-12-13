@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Effects
 import "shared/Fonts.js" as Fonts
 
 Column {

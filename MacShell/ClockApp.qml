@@ -6,7 +6,6 @@
 // saved to ~/.config/macshell/clock.json the moment it changes (survives crashes and restarts); the Clock widget and
 // the lock screen read the same file, so a running timer / stopwatch shows there too.
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Effects
 import Quickshell
 import Quickshell.Io

@@ -14,7 +14,6 @@
 // The item's own x / y are its position on the screen, which is how the glass knows which part of the wallpaper
 // sits behind it (it follows the widget while it is dragged).
 import QtQuick
-import QtQuick.Effects
 import "shared/Fonts.js" as Fonts
 import "shared/I18n.js" as I18n
 import "shared"

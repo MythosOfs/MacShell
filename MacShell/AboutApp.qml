@@ -8,8 +8,6 @@
 // Logo: your distribution's own logo (os-release LOGO=, found through the icon theme). To show a Linux logo of your own,
 // put it at  assets/linux-logo.svg  (or .png)  and it is used instead.
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland

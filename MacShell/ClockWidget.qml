@@ -3,7 +3,6 @@
  // sizes: Small 168x168 · Medium 358x168 · Large 358x354
 
 import QtQuick
-import QtQuick.Effects
 import "shared/Fonts.js" as Fonts
 import "shared"
 

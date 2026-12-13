@@ -21,15 +21,11 @@
 
 import QtQuick
 import QtQuick.Effects
-import QtQuick.Controls
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
-import Quickshell.Services.Pipewire
-import Quickshell.Services.UPower
 import "shared/I18n.js" as I18n
-import "shared/Fonts.js" as Fonts
 import "DockLogic.js" as DockLogic
 import "SettingsSig.js" as SettingsSig
 import "shared"

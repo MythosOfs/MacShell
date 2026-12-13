@@ -6,7 +6,6 @@
 // Every action calls install.sh, so the window and the terminal installer always behave the same.
 // Look (dark / light, accent, font) follows ~/.config/macbar/settings.json, like the shell does.
 import QtQuick
-import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland

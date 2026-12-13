@@ -3,7 +3,6 @@
 // styles: "liquid" | "normal"
 
 import QtQuick
-import QtQuick.Effects
 import Quickshell.Io
 
 Item {

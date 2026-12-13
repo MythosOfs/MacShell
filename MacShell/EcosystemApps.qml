@@ -1,6 +1,5 @@
 // EcosystemApps — Continuity / AirDrop / Phone Mirroring Hub, Time Machine UI (Btrfs/Snapper/Timeshift), and Finder Companion (Miller Column View + Tags + Inspector).
 import QtQuick
-import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland

@@ -1800,6 +1800,51 @@ def strip_qml_comments(src: str) -> str:
     )
 
 
+def strip_qml_comments_and_strings(src: str) -> str:
+    return CODE_TOKEN_RE.sub(
+        lambda m: "\n" * m.group(0).count("\n") + " ",
+        src,
+    )
+
+
+_QML_MODULE_EXPORTS_CACHE: dict[str, frozenset[str]] = {}
+
+
+def qml_module_exports(mod: str, qml_root: Path = QMLTYPES_ROOT) -> frozenset[str]:
+    """Return exported uppercase QML type/singleton/enum names owned by `mod`."""
+    if mod in _QML_MODULE_EXPORTS_CACHE:
+        return _QML_MODULE_EXPORTS_CACHE[mod]
+    mod_dir = qml_root / Path(*mod.split("."))
+    names: set[str] = set()
+    if mod_dir.exists():
+        dirs = [mod_dir]
+        qmldir = mod_dir / "qmldir"
+        if qmldir.exists():
+            for line in qmldir.read_text(encoding="utf-8", errors="ignore").splitlines():
+                m_imp = re.match(r"^\s*(?:default\s+)?import\s+(\S+)", line)
+                if m_imp and (m_imp.group(1).startswith(mod + "._") or m_imp.group(1) == mod + ".Basic"):
+                    sub = qml_root / Path(*m_imp.group(1).split("."))
+                    if sub.exists() and sub not in dirs:
+                        dirs.append(sub)
+                m_type = re.match(r"^\s*(?:singleton\s+)?([A-Z]\w*)\s+\d", line)
+                if m_type:
+                    names.add(m_type.group(1))
+        for sd in dirs:
+            for qf in sd.glob("*.qml"):
+                if qf.stem and qf.stem[0].isupper():
+                    names.add(qf.stem)
+            for tf in sd.glob("*.qmltypes"):
+                txt = tf.read_text(encoding="utf-8", errors="ignore")
+                for m_exp in re.finditer(r"exports:\s*\[([^\]]+)\]", txt):
+                    for em in re.finditer(r'"[^"/]+/([A-Z]\w*)\s', m_exp.group(1)):
+                        names.add(em.group(1))
+        if mod == "QtQuick.Controls":
+            names -= set(qml_module_exports("QtQuick", qml_root))
+    res = frozenset(names)
+    _QML_MODULE_EXPORTS_CACHE[mod] = res
+    return res
+
+
 def git_paths(*args: str) -> list[str]:
     out = subprocess.check_output(["git", "-C", str(ROOT), *args])
     return [p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p]
@@ -3166,6 +3211,78 @@ class RepoInvariantsTest(unittest.TestCase):
             "Hyprland `fullscreen` is a bitmask (1=maximized, 2=fullscreen, 3=both); "
             "use `(v & 2) !== 0` / `(v & 1) !== 0` (Python: `(v & 2) != 0`) instead of exact == 1 or == 2:\n"
             + "\n".join(offenders),
+        )
+
+    def test_no_unused_qml_imports(self):
+        """Shipped QML files must not carry unused JS, directory, or QML module imports.
+
+        Extracted MacBar panels (b78672b, Item 460) copied all 24-25 MacBar imports verbatim, leaving
+        hundreds of dead imports across the codebase.
+        """
+        offenders: list[str] = []
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell", "shared", "MacLock", "MacGreeter", "MacInstaller",
+        ):
+            if not rel.endswith(".qml"):
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            lines = path.read_text(encoding="utf-8").splitlines()
+            imports: list[tuple[int, str]] = []
+            body_lines: list[str] = []
+            in_header = True
+            in_block_comment = False
+            for no, line in enumerate(lines, 1):
+                s = line.strip()
+                if in_header:
+                    if in_block_comment:
+                        if "*/" in s:
+                            in_block_comment = False
+                        body_lines.append("")
+                        continue
+                    if not s or s.startswith("//") or s.startswith("pragma "):
+                        body_lines.append("")
+                        continue
+                    if s.startswith("/*"):
+                        if "*/" not in s:
+                            in_block_comment = True
+                        body_lines.append("")
+                        continue
+                    m_imp = re.match(r"^import\s+(.+?)(?:\s*//.*)?$", s)
+                    if m_imp:
+                        imports.append((no, m_imp.group(1).strip()))
+                        body_lines.append("")
+                        continue
+                    in_header = False
+                body_lines.append(line)
+            body = strip_qml_comments_and_strings("\n".join(body_lines))
+            idents = set(re.findall(r"(?<![.\w$])([A-Za-z_]\w*)\b", body))
+            for no, imp in imports:
+                m_as = re.search(r"\bas\s+([A-Za-z_]\w*)$", imp)
+                if m_as:
+                    if m_as.group(1) not in idents:
+                        offenders.append(f"{rel}:{no}: unused import: import {imp}")
+                    continue
+                m_dir = re.match(r'^"([^"]+)"$', imp)
+                if m_dir:
+                    rel_dir = (path.parent / m_dir.group(1)).resolve()
+                    if rel_dir.is_dir():
+                        comps = {p.stem for p in rel_dir.glob("*.qml")}
+                        if not (comps & idents):
+                            offenders.append(f"{rel}:{no}: unused import: import {imp}")
+                    continue
+                mod = imp.split()[0]
+                if mod == "QtQuick":
+                    continue
+                exports = qml_module_exports(mod)
+                if exports and not (exports & idents):
+                    offenders.append(f"{rel}:{no}: unused import: import {imp}")
+        self.assertEqual(
+            offenders,
+            [],
+            f"Found {len(offenders)} unused QML import(s):\n" + "\n".join(offenders),
         )
 
     def test_no_bytecode_or_archives(self):

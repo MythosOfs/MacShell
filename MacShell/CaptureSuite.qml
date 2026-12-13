@@ -1,6 +1,5 @@
 // CaptureSuite — macOS Cmd+Shift+5 Capture Toolbar, Floating Screenshot Thumbnail, and Built-in Markup / Annotation Editor.
 import QtQuick
-import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland

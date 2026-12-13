@@ -1,6 +1,5 @@
 // SystemDialogs — macOS Force Quit Applications (Cmd+Opt+Esc) & Native Liquid Glass Activity Monitor.
 import QtQuick
-import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
