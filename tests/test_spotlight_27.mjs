@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const bar = ["MacBar", "SpotlightPanel", "SpChipRow"].map((f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8")).join("\n");
 
 // cut a QML JS function out of MacBar.qml by brace matching, so the test runs the shipped code
 function qmlFunction(name) {
@@ -53,8 +53,8 @@ for (const text of ["", "apps", "app", "apple", "apple ", "application", "applic
 
 // hot-word wiring: switch on the home field only, filter moves into the mode's field, Backspace on empty / Esc go back
 for (const [needle, what] of [
-    ['var hw = ui.spMode === "home" ? root.spHotWord(text) : null;', "hot word only from the home search"],
-    ["ui.spSetMode(hw.mode);\n                                                spot.curInput.text = hw.rest;", "rest of the text stays as filter"],
+    ['var hw = uiCtx.spMode === "home" ? barCtx.spHotWord(text) : null;', "hot word only from the home search"],
+    ["uiCtx.spSetMode(hw.mode);\n                                                spot.curInput.text = hw.rest;", "rest of the text stays as filter"],
     ['k === Qt.Key_Backspace && spMode !== "home" && spQuery === "") { spSetMode("home");', "Backspace on an empty mode field goes home"],
     ['else if (spMode !== "home") spSetMode("home");', "Esc leaves a mode"],
     ['spMode === "files" ? root.homeItems("file " + spQuery)', "Files mode = the file search"],
@@ -74,9 +74,9 @@ for (const [needle, what] of [
     ["id: spComp", "inline completion chip"],
     ["id: spHitIcon", "top hit icon in the pill"],
     ["y: spRow.height + 20", "detached result panel 20 px under the pill"],
-    ["component SpChipRow", "chip row component"],
+    ["property var chips: []", "chip row component"],
     ["appsPanel.catChips", "Applications category chips"],
-    ["root.appSections.filter(function (s) { return s.name === ui.spAppCat; })", "category chip filters the sections"],
+    ["barCtx.appSections.filter(function (s) { return s.name === uiCtx.spAppCat; })", "category chip filters the sections"],
 ]) assert.ok(bar.includes(needle), `${what} missing (${needle})`);
 
 console.log("spotlight 27 ok");

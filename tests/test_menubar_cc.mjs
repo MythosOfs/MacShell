@@ -189,7 +189,7 @@ assert.deepEqual(FM.findProfile(updated, "work").allowApps, ["Slack", "Discord"]
 assert.equal(FM.scheduledProfileId(updated, new Date(2026, 10, 23, 9, 0)), "work");
 
 // ── Static wiring & perf regression guards ──
-const macBar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const macBar = ["MacBar", "ControlCenterPanel", "MacHub"].map((f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8")).join("\n");
 assert.ok(macBar.includes("appmenu-bridge.py"), "DBusMenu bridge missing in MacBar.qml");
 assert.ok(macBar.includes("helpSearchInput"), "Searchable Help menu missing in MacBar.qml");
 assert.ok(macBar.includes("barAutoHide"), "Auto-hide Menu Bar missing in MacBar.qml");

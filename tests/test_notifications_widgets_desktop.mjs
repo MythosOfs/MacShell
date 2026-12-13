@@ -54,7 +54,7 @@ assert.ok(todayStack && todayStack.stackCount === 2);
 assert.equal(DW.buildDesktopStacks(files, false, "kind", now).length, 3);
 
 // Static wiring checks
-const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const bar = ["MacBar", "NotifCenterPanel", "SpotlightPanel"].map((f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8")).join("\n");
 assert.ok(bar.includes("notifGroupState") && bar.includes("grpStackPill"), "Grouped notifications missing");
 assert.ok(bar.includes("notifWidgetsStrip") && bar.includes("sidebarWidgets"), "Combined widgets sidebar missing");
 

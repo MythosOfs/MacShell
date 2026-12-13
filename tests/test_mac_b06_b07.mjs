@@ -50,7 +50,7 @@ const bar = read("MacShell/MacBar.qml");
 
 // MAC-028: notification app / summary / body are plain text (no Rich Text from unescaped client strings)
 {
-    const body = between(bar, "component NotifBody: Item {", "id: extrasWrap");
+    const body = between(read("MacShell/NotifBody.qml"), "Item {", "id: extrasWrap");
     for (const t of ['text: nb.urgency === 2 ? I18n.tr("TIME SENSITIVE") : nb.app', "text: nb.summary", "text: nb.body"]) {
         const block = between(body, t, "}");
         assert.ok(block.includes("textFormat: Text.PlainText"), `${t} must render as plain text`);
