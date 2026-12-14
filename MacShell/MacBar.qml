@@ -2915,7 +2915,9 @@ Scope {
         if (txTranscript === "") return;
         Quickshell.execDetached(["wl-copy", txTranscript]);
     }
-    function txOpen() { ui.openPop("transcribe", ui.width - 200); }
+    // the transcription popover is owned by the per-screen bar UI (id: ui); the IPC / shell scope asks for it here
+    signal txRequest()
+    function txOpen() { root.txRequest(); }
     Process {
         id: txProcess
         stdout: StdioCollector {
@@ -6501,6 +6503,11 @@ Scope {
                         if (!ui.toastScreen || !root.ccEnabled) return;
                         ui.pop = (open && ui.pop !== "cc") ? "cc" : "";
                     }
+                    function onTxRequest() {
+                        if (!ui.toastScreen || !root.txEnabled) return;
+                        if (ui.pop === "transcribe") ui.pop = "";
+                        else ui.openPop("transcribe", ui.width - 200);
+                    }
                 }
                 readonly property bool toastsShown: toastScreen && notifToasts.count > 0
                 // notifications arriving with no panel open: measure what's behind the banners
@@ -7671,6 +7678,7 @@ Scope {
                                                     model: [7, 12, 8]
                                                     Rectangle {
                                                         required property int modelData
+                                                        required property int index
                                                         width: 2; radius: 1
                                                         height: modelData
                                                         anchors.verticalCenter: parent.verticalCenter
