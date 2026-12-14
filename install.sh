@@ -1569,6 +1569,28 @@ restore_component() { # restore_component <dest> <name> — revert one component
     ok "previous $name restored"
 }
 
+update_notify() { # update_notify <message> — desktop notice even when the updater runs unattended
+    command -v notify-send >/dev/null 2>&1 && notify-send -u critical "MacShell" "$*" >/dev/null 2>&1 || true
+}
+
+update_rollback() { # revert every component this run backed up (no-op when nothing was installed yet)
+    [ -n "$BACKUP_TS" ] || return 0
+    restore_component "$DEST" "$NAME" || true
+    [ -n "${LOCK_ROOT:-}" ] && { restore_component "$LOCK_DEST" "$LOCK_NAME" || true; }
+    [ -n "${GREETER_ROOT:-}" ] && { restore_component "$GREETER_DEST" "$GREETER_NAME" || true; }
+    [ -d "$DEST" ] && touch "$DEST/shell.qml" 2>/dev/null || true
+    return 0
+}
+
+update_failed() { # ERR trap for --update: never leave a half-updated, non-starting mix behind
+    local rc=$?
+    trap - ERR
+    warn "the update failed: rolling back to the previous version"
+    update_rollback
+    update_notify "The MacShell update failed and was rolled back (backup: $BACKUP_DIR/$BACKUP_TS)."
+    exit "$rc"
+}
+
 # repository files that are not part of a Quickshell config (MacLock is excluded so it never ends up inside MacShell)
 EXCLUDES=(.git .github install.sh macshell-update macshell-start hypr-macshell README.md README LICENSE LICENSE.md docs compat screenshots scripts sounds shared "$LOCK_NAME" "$GUI_NAME" "$GREETER_NAME")
 LOCK_EXCLUDES=(.git .github shared)
@@ -1997,6 +2019,12 @@ setup_python_deps() {
     local venv="$STATE_DIR/lyrics-venv"
     if [ -x "$venv/bin/python" ] && "$venv/bin/python" -c 'import syncedlyrics' >/dev/null 2>&1; then return 0; fi
     if python3 -c 'import syncedlyrics' >/dev/null 2>&1; then return 0; fi
+    # An unattended update must not pull an unpinned package from the network: the provider is optional and the
+    # built-in lyrics backends keep working. Only a normal install offers it.
+    if [ "$UPDATE_MODE" = 1 ]; then
+        say "  optional synced-lyrics provider not installed; skipping its unpinned pip install during update"
+        return 0
+    fi
     step "Installing optional synchronized lyrics providers"
     if python3 -m venv "$venv" && "$venv/bin/python" -m pip --disable-pip-version-check install --timeout 10 --retries 1 syncedlyrics; then
         ok "syncedlyrics installed in $venv"
@@ -2474,6 +2502,8 @@ if [ "$SKIP_LOCK" != 1 ]; then
     [ -n "$LOCK_ROOT" ] || warn "MacLock was not found in the source: only MacShell will be installed"
 fi
 
+# From here on a failure must not leave a half-updated mix: --update rolls every touched component back.
+if [ "$UPDATE_MODE" = 1 ]; then trap update_failed ERR; fi
 step "Installing MacShell to $DEST"
 backup_current "$DEST" "$NAME"
 sync_files "$QML_ROOT" "$DEST" "${EXCLUDES[@]}"
@@ -2519,13 +2549,13 @@ if [ "$UPDATE_MODE" = 1 ]; then
     if have qs && [ "$NO_START" != 1 ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
         if ! start_and_verify; then
             warn "the updated shell did not start: rolling back to the previous version"
-            restore_component "$DEST" "$NAME" || true
-            [ -n "$LOCK_ROOT" ] && { restore_component "$LOCK_DEST" "$LOCK_NAME" || true; }
-            [ -n "${GREETER_ROOT:-}" ] && { restore_component "$GREETER_DEST" "$GREETER_NAME" || true; }
-            touch "$DEST/shell.qml"
+            update_rollback
+            update_notify "The updated MacShell shell did not start; it was rolled back (backup: $BACKUP_DIR/$BACKUP_TS)."
+            trap - ERR
             die "update rolled back (backup: $BACKUP_DIR/$BACKUP_TS)"
         fi
     fi
+    trap - ERR
     ok "updated to $RESOLVED_ID"
     exit 0
 fi
