@@ -467,6 +467,7 @@ Scope {
     property bool txAvailable: true
     property bool txSummaryAvailable: true
     property bool txDaemonRunning: false
+    property bool txPopOpen: false             // the transcription popover is showing (fed by LiveTranscribePopover)
     readonly property bool txRecording: txState === "recording"
     readonly property bool txBusy: txState === "transcribing" || txState === "summarizing"
     property string txModel: (Quickshell.env("HOME") || "") + "/models/macshell-ai-bench/stt/cohere-transcribe-2.0-Q4_K_M.gguf"
@@ -2874,9 +2875,6 @@ Scope {
         if (o.model !== undefined) txModel = String(o.model || "");
         if (o.dir !== undefined) txDir = String(o.dir || "");
         if (o.running !== undefined) txDaemonRunning = !!o.running;
-        if (o.language !== undefined && !txRecording && o.state === "idle" && o.language !== "") txLanguage = String(o.language);
-        if (o.source !== undefined && !txRecording && o.state === "idle") txSource = String(o.source);
-        if (o.mode !== undefined && !txRecording && o.state === "idle") txMode = String(o.mode);
     }
     function txRun(args) {
         if (txProcess.running) return false;
@@ -2935,7 +2933,7 @@ Scope {
         running: root.txRecording || root.txBusy
         onTriggered: root.txRefresh()
     }
-    Timer { interval: 1400; running: true; onTriggered: root.txRefresh() }
+    Timer { interval: 1400; running: root.txRecording || root.txBusy || root.txPopOpen; onTriggered: root.txRefresh() }
     function pickColor() { sh("c=$(hyprpicker -a) && [ -n \"$c\" ] && notify-send -a macbar 'Color copied' \"$c\""); }
     readonly property string spotlightSearchScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-search.py")).replace(/^file:\/\//, ""))
     Process {

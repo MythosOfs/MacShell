@@ -22,7 +22,10 @@ Item {
 
     property real mx: 0
     readonly property bool latchOn: uiRef && uiRef.pop === "transcribe"
-    onLatchOnChanged: if (latchOn) mx = uiRef.menuX
+    onLatchOnChanged: {
+        if (latchOn) mx = uiRef.menuX;
+        if (barRef) barRef.txPopOpen = latchOn;
+    }
 
     width: 396
     height: txCol.height + 28
