@@ -15,48 +15,59 @@ llama-server with it. A missing model is a normal error the popover shows; it ne
 The model path defaults to $HOME/models/macshell-ai-bench/r2/text/Qwen3-4B-Instruct-2507-Q4_K_M.gguf (the Stage-2
 winner) and can be overridden in the settings, with MACSHELL_WRITING_MODEL, or through the model directory
 MACSHELL_MODELS_DIR. The Stage-3 CPU flags (-nr, -t/-tb, -c 4096, warm prompt cache) come from ai_runtime.py and are
-configurable with MACSHELL_AI_* env vars or ~/.config/macbar/ai-runtime.json. No user name is baked in.
+configurable with MACSHELL_AI_* env vars or ~/.config/macbar/ai-runtime._json(). No user name is baked in.
 """
 
 from __future__ import annotations
 
-import fcntl
-import json
 import os
-import queue
-import re
-import signal
-import socket
-import stat
-import struct
-import subprocess
 import sys
-import tempfile
-import threading
 import time
-from contextlib import closing
-from pathlib import Path
-from urllib.parse import urlsplit
 
-HERE = Path(__file__).resolve().parent
+HERE = os.path.dirname(os.path.abspath(__file__))
+_UTIL = __import__("importlib.util", fromlist=["*"])
+_spec = _UTIL.spec_from_file_location("macshell_ai_core", os.path.join(HERE, "ai_core.py"))
+if _spec is None or _spec.loader is None:
+    raise RuntimeError("ai_core.py not found next to writing-tools.py")
+_core = _UTIL.module_from_spec(_spec)
+_old_dwb = sys.dont_write_bytecode
+sys.dont_write_bytecode = True
+try:
+    _spec.loader.exec_module(_core)
+finally:
+    sys.dont_write_bytecode = _old_dwb
+AI_RUNTIME = _core.load_runtime(HERE, "writing-tools.py")
+_LAZY = {}
 
 
-def _load_ai_runtime():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("macshell_ai_runtime", HERE / "ai_runtime.py")
-    if spec is None or spec.loader is None:
-        raise RuntimeError("ai_runtime.py not found next to writing-tools.py")
-    mod = importlib.util.module_from_spec(spec)
-    old = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec.loader.exec_module(mod)
-    finally:
-        sys.dont_write_bytecode = old
+def _lazy(name):
+    mod = _LAZY.get(name)
+    if mod is None:
+        mod = _core.lazy(name)
+        _LAZY[name] = mod
     return mod
 
 
-AI_RUNTIME = _load_ai_runtime()
+def _Path(*a, **k):
+    return _lazy("pathlib").Path(*a, **k)
+
+
+def _json():
+    return _lazy("json")
+
+
+def _re():
+    return _lazy("re")
+
+
+def _http():
+    return _lazy("http.client")
+
+
+def _subprocess():
+    return _lazy("subprocess")
+
+
 SOCKET_NAME = "macshell-writing-tools.sock"
 MAX_TEXT = 12000
 MAX_INSTRUCTION = 500
@@ -124,13 +135,13 @@ class RewriteError(ValueError):
 def clean_text(value: object, limit: int) -> str:
     s = value if isinstance(value, str) else ""
     s = s.replace("\r\n", "\n").replace("\r", "\n")
-    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", s)
+    s = _re().sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", s)
     return s.strip()[:limit]
 
 
 def detect_language(text: str) -> str:
     """Cheap DE/EN guess for the translate hint. Not a translator; the prompt still auto-detects."""
-    words = re.findall(r"[A-Za-zÄÖÜäöüß]+", text.lower())
+    words = _re().findall(r"[A-Za-zÄÖÜäöüß]+", text.lower())
     if any(ch in text for ch in "äöüÄÖÜß"):
         return "de"
     de = sum(1 for w in words if w in _GERMAN_WORDS)
@@ -164,28 +175,29 @@ def build_messages(mode: str, text: str, instruction: str = "") -> list[dict]:
 
 def clean_output(value: object) -> str:
     s = value if isinstance(value, str) else ""
-    s = re.sub(r"<think>.*?</think>", "", s, flags=re.S)
-    s = re.sub(r"<think>.*$", "", s, flags=re.S)
+    s = _re().sub(r"<think>.*?</think>", "", s, flags=_re().S)
+    s = _re().sub(r"<think>.*$", "", s, flags=_re().S)
     s = s.strip()
     # Some small models wrap the whole answer in one fenced block; keep the text, not the fence.
-    m = re.fullmatch(r"```[A-Za-z0-9_+-]*\n(.*?)\n?```", s, flags=re.S)
+    m = _re().fullmatch(r"```[A-Za-z0-9_+-]*\n(.*?)\n?```", s, flags=_re().S)
     if m:
         s = m.group(1).strip()
-    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", s)
+    s = _re().sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", s)
     return s.strip()[:2 * MAX_TEXT]
 
 
-def config_path() -> Path:
-    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return base / "macbar" / "writing-tools.json"
+def config_path():
+    return _lazy("pathlib").Path(_config_file())
+
+
+def _config_file() -> str:
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "macbar", "writing-tools.json")
 
 
 def load_config() -> dict:
     cfg = dict(DEFAULTS)
-    try:
-        raw = json.loads(config_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raw = {}
+    raw = _core.json_load(_config_file(), {})
     if isinstance(raw, dict):
         for k, typ in CONFIG_KEYS.items():
             v = raw.get(k)
@@ -195,22 +207,8 @@ def load_config() -> dict:
     return cfg
 
 
-def _atomic_write_json(path: Path, obj: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(obj, indent=2))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+def _atomic_write_json(path, obj: dict) -> None:
+    _core.atomic_write_private(os.fspath(path), obj)
 
 
 def save_config_key(key: str, value: str) -> dict:
@@ -226,64 +224,43 @@ def save_config_key(key: str, value: str) -> dict:
             raise SystemExit("value must be an integer")
     else:
         v = value.strip()[:1024]
-    p = config_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    lock_fd = os.open(p.with_name(p.name + ".lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    lock = os.fdopen(lock_fd, "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                raw = {}
-        except (OSError, ValueError):
-            raw = {}
-        raw[key] = v
-        _atomic_write_json(p, raw)
-    finally:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        lock.close()
+    _core.locked_update_json(_config_file(), lambda raw: raw.__setitem__(key, v))
     return load_config()
 
 
-def model_root() -> Path:
-    return Path(os.environ.get("MACSHELL_MODELS_DIR") or (Path.home() / "models"))
+def model_root():
+    root = os.environ.get("MACSHELL_MODELS_DIR") or os.path.join(os.path.expanduser("~"), "models")
+    return _lazy("pathlib").Path(root)
 
 
 def resolve_model(configured: str = "") -> str:
     """Resolved GGUF path; the file may be missing (the caller reports that). Relative paths use $HOME."""
+    home = os.path.expanduser("~")
     cand = configured or os.environ.get("MACSHELL_WRITING_MODEL") or ""
     if cand:
-        p = Path(os.path.expanduser(cand))
-        if not p.is_absolute():
-            p = Path.home() / p
+        p = os.path.expanduser(cand)
+        if not os.path.isabs(p):
+            p = os.path.join(home, p)
     else:
-        p = model_root() / DEFAULT_MODEL_REL
-    return str(p)
+        root = os.environ.get("MACSHELL_MODELS_DIR") or os.path.join(home, "models")
+        p = os.path.join(root, DEFAULT_MODEL_REL)
+    return p
 
 
-def endpoint_ok(url: str) -> tuple[str, int] | None:
+def endpoint_ok(url: str):
     """Only loopback endpoints: Writing Tools never sends the selection off the machine."""
-    try:
-        parts = urlsplit(url)
-        port = parts.port or 80
-    except ValueError:
-        return None
-    if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost", "::1"):
-        return None
-    return ("127.0.0.1" if parts.hostname == "localhost" else parts.hostname, port)
+    return _core.endpoint_ok(url)
 
 
-def read_selection(run=subprocess.run) -> dict:
+def read_selection(run=None) -> dict:
     """Wayland primary selection first, clipboard as fallback. Returns {ok, text, source}."""
+    if run is None:
+        run = _subprocess().run
     for argv, source in ((["wl-paste", "-p", "--no-newline"], "primary"),
                          (["wl-paste", "--no-newline"], "clipboard")):
         try:
             r = run(argv, capture_output=True, text=True, timeout=1.5)
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, _subprocess().SubprocessError):
             continue
         if getattr(r, "returncode", 1) == 0:
             text = clean_text(getattr(r, "stdout", "") or "", MAX_TEXT)
@@ -342,7 +319,7 @@ def parse_sse_line(line: str) -> tuple[str, dict | None]:
     if payload == "[DONE]":
         return ("done", None)
     try:
-        obj = json.loads(payload)
+        obj = _json().loads(payload)
     except ValueError:
         return ("skip", None)
     return ("data", obj) if isinstance(obj, dict) else ("skip", None)
@@ -365,101 +342,40 @@ def sse_content(obj: dict) -> str:
 
 # ── runtime files ────────────────────────────────────────────────────────────
 
-def runtime_dir() -> Path:
-    xdg = os.environ.get("XDG_RUNTIME_DIR")
-    if xdg:
-        return Path(xdg)
-    run_user = Path(f"/run/user/{os.getuid()}")
-    try:
-        st = os.lstat(run_user)
-        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and (stat.S_IMODE(st.st_mode) & 0o077) == 0:
-            return run_user
-    except OSError:
-        pass
-    state = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state"))
-    return state / "macshell" / "run"
+def runtime_dir():
+    return _lazy("pathlib").Path(_core.runtime_dir())
 
 
-def ensure_runtime_dir(path: Path | None = None) -> Path:
-    rd = path if path is not None else runtime_dir()
-    uid = os.getuid()
-    try:
-        st = os.lstat(rd)
-    except FileNotFoundError:
-        rd.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            os.mkdir(rd, 0o700)
-        except FileExistsError:
-            pass
-    try:
-        fd = os.open(rd, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError as e:
-        raise PermissionError(f"runtime directory is not a real directory: {rd}") from e
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISDIR(st.st_mode):
-            raise PermissionError(f"runtime directory is not a real directory: {rd}")
-        if st.st_uid != uid:
-            raise PermissionError(f"runtime directory not owned by uid {uid}: {rd}")
-        if stat.S_IMODE(st.st_mode) & 0o077:
-            os.fchmod(fd, 0o700)
-            st = os.fstat(fd)
-            if st.st_uid != uid or (stat.S_IMODE(st.st_mode) & 0o077):
-                raise PermissionError(f"runtime directory permissions are not 0700: {rd}")
-    finally:
-        os.close(fd)
-    return rd
+def ensure_runtime_dir(path=None):
+    if path is not None:
+        _core.ensure_runtime_dir(path)
+        return path
+    return _lazy("pathlib").Path(_core.ensure_runtime_dir())
 
 
-def _open_secure_file(path: Path, flags: int, mode: int = 0o600) -> int:
-    fd = os.open(path, flags | os.O_NOFOLLOW, mode)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
-            raise PermissionError(f"insecure runtime file: {path}")
-        if stat.S_IMODE(st.st_mode) != mode:
-            os.fchmod(fd, mode)
-        return fd
-    except Exception:
-        os.close(fd)
-        raise
+def _open_secure_file(path, flags: int, mode: int = 0o600) -> int:
+    return _core.open_secure_file(path, flags, mode)
 
 
-def sock_path() -> Path:
+def sock_path():
     return ensure_runtime_dir() / SOCKET_NAME
 
 
 def set_pdeathsig() -> None:
-    import ctypes
-    try:
-        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)
-    except OSError:
-        pass
+    _core.set_pdeathsig()
 
 
 def exit_on_signal(*_args) -> None:
-    raise SystemExit(0)
+    _core.exit_on_signal()
 
 
 def free_port() -> int:
-    with closing(socket.socket()) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    return _core.free_port()
 
 
 def http_json(host: str, port: int, method: str, path: str, body: dict | None, key: str,
               timeout: float) -> tuple[int, dict]:
-    with closing(_http().HTTPConnection(host, port, timeout=timeout)) as conn:
-        headers = {"Content-Type": "application/json"}
-        if key:
-            headers["Authorization"] = "Bearer " + key
-        conn.request(method, path, json.dumps(body) if body is not None else None, headers)
-        r = conn.getresponse()
-        data = r.read(256 * 1024)
-        try:
-            return r.status, json.loads(data or b"{}")
-        except ValueError:
-            return r.status, {}
+    return _core.http_json(host, port, method, path, body, key, timeout)
 
 
 def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
@@ -470,11 +386,11 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
     """
     req_body = {**body, "stream": True}
     deadline = time.monotonic() + timeout
-    with closing(_http().HTTPConnection(host, port, timeout=timeout)) as conn:
+    with _lazy("contextlib").closing(_http().HTTPConnection(host, port, timeout=timeout)) as conn:
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if key:
             headers["Authorization"] = "Bearer " + key
-        conn.request("POST", "/v1/chat/completions", json.dumps(req_body), headers)
+        conn.request("POST", "/v1/chat/completions", _json().dumps(req_body), headers)
         r = conn.getresponse()
         if r.status != 200:
             r.read(64 * 1024)
@@ -483,7 +399,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
         if "text/event-stream" not in ctype:
             data = r.read(256 * 1024)
             try:
-                obj = json.loads(data or b"{}")
+                obj = _json().loads(data or b"{}")
             except ValueError:
                 obj = {}
             text = parse_reply(obj)
@@ -501,7 +417,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                 return 408, "".join(parts)
             try:
                 raw = r.readline(65536)
-            except socket.timeout:
+            except _lazy("socket").timeout:
                 continue
             if not raw:
                 break
@@ -520,45 +436,50 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
 
 class Daemon:
     def __init__(self) -> None:
-        self.proc: subprocess.Popen | None = None
+        self.proc: _subprocess().Popen | None = None
         self.model = ""
         self.port = 0
         self.key = ""
+        self._verified = False
         self.last = time.monotonic()
         self._stop = False
-        self._cancel = threading.Event()
-        self._gen_lock = threading.Lock()
-        self._jobs: queue.Queue = queue.Queue()
+        self._cancel = _lazy("threading").Event()
+        self._gen_lock = _lazy("threading").Lock()
+        self._jobs: _lazy("queue").Queue = _lazy("queue").Queue()
         self.idle = load_config()["idleSec"]
         if os.environ.get("MACSHELL_WRITING_IDLE"):
             self.idle = float(os.environ["MACSHELL_WRITING_IDLE"])
-        threading.Thread(target=self._gen_worker, daemon=True).start()
+        _lazy("threading").Thread(target=self._gen_worker, daemon=True).start()
 
     def stop_llama(self) -> None:
         p, self.proc = self.proc, None
         if p and p.poll() is None:
             try:
-                os.killpg(p.pid, signal.SIGTERM)
+                os.killpg(p.pid, _lazy("signal").SIGTERM)
             except OSError:
                 p.terminate()
             try:
                 p.wait(10)
-            except subprocess.TimeoutExpired:
+            except _subprocess().TimeoutExpired:
                 try:
-                    os.killpg(p.pid, signal.SIGKILL)
+                    os.killpg(p.pid, _lazy("signal").SIGKILL)
                 except OSError:
                     p.kill()
                 try:
                     p.wait(5)
-                except subprocess.TimeoutExpired:
+                except _subprocess().TimeoutExpired:
                     pass
         self.model = ""
+        self._verified = False
 
     def ensure_llama(self, model: str) -> str:
         if self.proc and self.proc.poll() is None and self.model == model:
+            if getattr(self, "_verified", False):
+                return ""
             try:
                 status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                 if status == 200:
+                    self._verified = True
                     return ""
             except (OSError, _http().HTTPException):
                 pass
@@ -570,13 +491,13 @@ class Daemon:
         fd = _open_secure_file(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(self.key + "\n")
-        log = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "macshell" / "writing-tools-llama.log"
+        log = _Path(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")) / "macshell" / "writing-tools-llama.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         cmd = build_llama_cmd(model, self.port, keyfile)
         try:
             log_fd = _open_secure_file(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(log_fd, "wb") as lf:
-                self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT,
+                self.proc = _subprocess().Popen(cmd, stdin=_subprocess().DEVNULL, stdout=lf, stderr=_subprocess().STDOUT,
                                              start_new_session=True, preexec_fn=set_pdeathsig)
         except OSError as e:
             return f"could not start llama-server: {e.strerror}"
@@ -593,6 +514,7 @@ class Daemon:
             try:
                 status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                 if status == 200:
+                    self._verified = True
                     return ""
             except (OSError, _http().HTTPException):
                 pass
@@ -653,7 +575,7 @@ class Daemon:
         lock_fd = _open_secure_file(rd / "macshell-writing-tools.lock", os.O_WRONLY | os.O_CREAT, 0o600)
         lock = os.fdopen(lock_fd, "w")
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lazy("fcntl").flock(lock, _lazy("fcntl").LOCK_EX | _lazy("fcntl").LOCK_NB)
         except OSError:
             lock.close()
             return 0
@@ -662,7 +584,7 @@ class Daemon:
             path.unlink()
         except FileNotFoundError:
             pass
-        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv = _lazy("socket").socket(_lazy("socket").AF_UNIX, _lazy("socket").SOCK_STREAM)
         old = os.umask(0o177)
         try:
             srv.bind(str(path))
@@ -670,18 +592,18 @@ class Daemon:
             os.umask(old)
         srv.listen(4)
         srv.settimeout(0.5)
-        signal.signal(signal.SIGTERM, exit_on_signal)
+        _lazy("signal").signal(_lazy("signal").SIGTERM, exit_on_signal)
         try:
             while not self._stop:
                 if not self._gen_lock.locked() and time.monotonic() - self.last >= self.idle:
                     break
                 try:
                     conn, _ = srv.accept()
-                except socket.timeout:
+                except _lazy("socket").timeout:
                     if self.proc and self.proc.poll() is not None:
-                        self.proc, self.model = None, ""
+                        self.proc, self.model, self._verified = None, "", False
                     continue
-                threading.Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
+                _lazy("threading").Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
         finally:
             self.stop_llama()
             srv.close()
@@ -712,14 +634,14 @@ class Daemon:
                 except OSError:
                     pass
 
-    def _send(self, conn: socket.socket, reply: dict) -> None:
+    def _send(self, conn: _lazy("socket").socket, reply: dict) -> None:
         try:
             conn.settimeout(5)
-            conn.sendall(json.dumps(reply, separators=(",", ":")).encode() + b"\n")
+            conn.sendall(_json().dumps(reply, separators=(",", ":")).encode() + b"\n")
         except OSError:
             pass
 
-    def _run_generation(self, conn: socket.socket, req: dict) -> None:
+    def _run_generation(self, conn: _lazy("socket").socket, req: dict) -> None:
         with self._gen_lock:
             if self._stop:
                 self._send(conn, {"type": "done", "ok": False, "error": "cancelled", "text": ""})
@@ -734,7 +656,7 @@ class Daemon:
                         return
                     try:
                         conn.settimeout(5)
-                        conn.sendall(json.dumps({"type": "delta", "delta": delta},
+                        conn.sendall(_json().dumps({"type": "delta", "delta": delta},
                                                 separators=(",", ":")).encode() + b"\n")
                     except OSError:
                         self._cancel.set()
@@ -744,7 +666,7 @@ class Daemon:
                 reply = self.rewrite(mode, text, instruction)
         self._send(conn, reply)
 
-    def _serve_conn(self, conn: socket.socket) -> None:
+    def _serve_conn(self, conn: _lazy("socket").socket) -> None:
         try:
             close_conn = self.handle(conn)
         except OSError:
@@ -755,10 +677,10 @@ class Daemon:
             except OSError:
                 pass
 
-    def handle(self, conn: socket.socket) -> bool:
+    def handle(self, conn: _lazy("socket").socket) -> bool:
         conn.settimeout(5)
         try:
-            uid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+            uid = _lazy("struct").unpack("3i", conn.getsockopt(_lazy("socket").SOL_SOCKET, _lazy("socket").SO_PEERCRED, 12))[1]
             if uid != os.getuid():
                 return True
             buf = b""
@@ -767,8 +689,8 @@ class Daemon:
                 if not chunk:
                     break
                 buf += chunk
-            req = json.loads(buf.split(b"\n", 1)[0] or b"{}")
-        except (OSError, ValueError, struct.error):
+            req = _json().loads(buf.split(b"\n", 1)[0] or b"{}")
+        except (OSError, ValueError, _lazy("struct").error):
             return True
         op = req.get("op") if isinstance(req, dict) else None
         if op == "stop":
@@ -795,7 +717,7 @@ class Daemon:
 
 # ── client ───────────────────────────────────────────────────────────────────
 
-_DAEMON_PROCS: list[subprocess.Popen] = []
+_DAEMON_PROCS: list[_subprocess().Popen] = []
 
 
 def _reap_daemons() -> None:
@@ -806,30 +728,30 @@ def _reap_daemons() -> None:
 
 def _spawn_daemon() -> None:
     _reap_daemons()
-    proc = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "serve"], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    proc = _subprocess().Popen([sys.executable, "-S", "-B", "-I", os.path.abspath(__file__), "serve"], stdin=_subprocess().DEVNULL,
+                            stdout=_subprocess().DEVNULL, stderr=_subprocess().DEVNULL, start_new_session=True)
     _DAEMON_PROCS.append(proc)
 
 
 def request(req: dict, timeout: float) -> dict | None:
-    with closing(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as s:
+    with _lazy("contextlib").closing(_lazy("socket").socket(_lazy("socket").AF_UNIX, _lazy("socket").SOCK_STREAM)) as s:
         s.settimeout(timeout)
         s.connect(str(sock_path()))
-        s.sendall(json.dumps(req, separators=(",", ":")).encode() + b"\n")
+        s.sendall(_json().dumps(req, separators=(",", ":")).encode() + b"\n")
         buf = b""
         while b"\n" not in buf:
             chunk = s.recv(65536)
             if not chunk:
                 break
             buf += chunk
-    return json.loads(buf.split(b"\n", 1)[0] or b"null")
+    return _json().loads(buf.split(b"\n", 1)[0] or b"null")
 
 
 def request_stream(req: dict, timeout: float, on_event) -> dict | None:
-    with closing(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as s:
+    with _lazy("contextlib").closing(_lazy("socket").socket(_lazy("socket").AF_UNIX, _lazy("socket").SOCK_STREAM)) as s:
         s.settimeout(timeout)
         s.connect(str(sock_path()))
-        s.sendall(json.dumps(req, separators=(",", ":")).encode() + b"\n")
+        s.sendall(_json().dumps(req, separators=(",", ":")).encode() + b"\n")
         buf = b""
         last = None
         while True:
@@ -841,14 +763,14 @@ def request_stream(req: dict, timeout: float, on_event) -> dict | None:
                 line, buf = buf.split(b"\n", 1)
                 if not line:
                     continue
-                obj = json.loads(line)
+                obj = _json().loads(line)
                 last = obj
                 if on_event is not None:
                     on_event(obj)
                 if isinstance(obj, dict) and obj.get("type") == "done":
                     return obj
         if buf.strip():
-            obj = json.loads(buf)
+            obj = _json().loads(buf)
             last = obj
             if on_event is not None:
                 on_event(obj)
@@ -886,7 +808,7 @@ def rewrite(mode: str, text: str, instruction: str = "") -> dict:
 
 
 def _write_ndjson(obj: dict) -> None:
-    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+    sys.stdout.write(_json().dumps(obj, separators=(",", ":")) + "\n")
     sys.stdout.flush()
 
 
@@ -899,7 +821,7 @@ def client_loop() -> int:
         if not line:
             continue
         try:
-            req = json.loads(line)
+            req = _json().loads(line)
         except ValueError:
             continue
         if not isinstance(req, dict):
@@ -998,7 +920,7 @@ def main(argv: list[str]) -> int:
     else:
         sys.stderr.write(__doc__ or "")
         return 2
-    sys.stdout.write(json.dumps(out, separators=(",", ":")))
+    sys.stdout.write(_json().dumps(out, separators=(",", ":")))
     return 0
 
 

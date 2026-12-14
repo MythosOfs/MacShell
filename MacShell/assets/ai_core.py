@@ -1,0 +1,482 @@
+"""Shared low-level runtime, IPC and HTTP helpers for the MacShell AI helpers.
+
+Only os/sys/time are imported eagerly; every heavier stdlib module (json, socket, http.client,
+urllib.parse, tempfile, shutil, secrets, ctypes, pathlib, fcntl, subprocess) is loaded on first
+use. The hot CLI/client paths therefore pay for the Python interpreter and nothing else.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+
+_MODS: dict = {}
+
+
+def lazy(name: str):
+    mod = _MODS.get(name)
+    if mod is None:
+        mod = __import__(name, fromlist=["*"])
+        _MODS[name] = mod
+    return mod
+
+
+def load_runtime(here: str, script: str = "shell-ai.py"):
+    """Load ai_runtime.py next to the calling script without writing bytecode."""
+    util = lazy("importlib.util")
+    path = os.path.join(str(here), "ai_runtime.py")
+    spec = util.spec_from_file_location("macshell_ai_runtime", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"ai_runtime.py not found next to {script}")
+    mod = util.module_from_spec(spec)
+    old = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = old
+    return mod
+
+
+def home() -> str:
+    return os.environ.get("HOME") or os.path.expanduser("~")
+
+
+def config_home() -> str:
+    return os.environ.get("XDG_CONFIG_HOME") or os.path.join(home(), ".config")
+
+
+def runtime_dir() -> str:
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return xdg
+    run_user = f"/run/user/{os.getuid()}"
+    try:
+        st = os.lstat(run_user)
+        stat = lazy("stat")
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and (stat.S_IMODE(st.st_mode) & 0o077) == 0:
+            return run_user
+    except OSError:
+        pass
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(home(), ".local", "state")
+    return os.path.join(state, "macshell", "run")
+
+
+def ensure_runtime_dir(path=None) -> str:
+    rd = os.fspath(path) if path is not None else runtime_dir()
+    stat = lazy("stat")
+    uid = os.getuid()
+    try:
+        os.lstat(rd)
+    except FileNotFoundError:
+        parent = os.path.dirname(rd.rstrip("/")) or "/"
+        os.makedirs(parent, exist_ok=True)
+        try:
+            os.mkdir(rd, 0o700)
+        except FileExistsError:
+            pass
+    try:
+        fd = os.open(rd, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as e:
+        raise PermissionError(f"runtime directory is not a real directory: {rd}") from e
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise PermissionError(f"runtime directory is not a real directory: {rd}")
+        if st.st_uid != uid:
+            raise PermissionError(f"runtime directory not owned by uid {uid}: {rd}")
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            os.fchmod(fd, 0o700)
+            st = os.fstat(fd)
+            if st.st_uid != uid or (stat.S_IMODE(st.st_mode) & 0o077):
+                raise PermissionError(f"runtime directory permissions are not 0700: {rd}")
+    finally:
+        os.close(fd)
+    return rd
+
+
+def open_secure_file(path, flags: int, mode: int = 0o600) -> int:
+    stat = lazy("stat")
+    fd = os.open(os.fspath(path), flags | os.O_NOFOLLOW, mode)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise PermissionError(f"insecure runtime file: {path}")
+        if stat.S_IMODE(st.st_mode) != mode:
+            os.fchmod(fd, mode)
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def set_pdeathsig() -> None:
+    try:
+        ctypes = lazy("ctypes")
+        signal = lazy("signal")
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)
+    except OSError:
+        pass
+
+
+def exit_on_signal(*_args) -> None:
+    raise SystemExit(0)
+
+
+def free_port() -> int:
+    socket = lazy("socket")
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+    finally:
+        s.close()
+
+
+def endpoint_ok(url: str):
+    try:
+        parts = lazy("urllib.parse").urlsplit(url)
+        port = parts.port or 80
+    except ValueError:
+        return None
+    if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost", "::1"):
+        return None
+    return ("127.0.0.1" if parts.hostname == "localhost" else parts.hostname, port)
+
+
+def json_load(path, default=None):
+    try:
+        with open(os.fspath(path), "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return default
+    try:
+        return lazy("json").loads(text)
+    except ValueError:
+        return default
+
+
+def atomic_write_private(path, raw: dict, json_mod=None) -> None:
+    path = os.fspath(path)
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True)
+    tempfile = lazy("tempfile")
+    json = json_mod or lazy("json")
+    fd, tmp_name = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(raw, indent=2))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def locked_update_json(path, mutate) -> dict:
+    """Serialise a read-modify-write of a private JSON file; returns the stored dict."""
+    path = os.fspath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fcntl = lazy("fcntl")
+    lock_fd = open_secure_file(path + ".lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    lock = os.fdopen(lock_fd, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        raw = json_load(path)
+        if not isinstance(raw, dict):
+            raw = {}
+        mutate(raw)
+        atomic_write_private(path, raw)
+    finally:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        lock.close()
+    return raw
+
+
+def http_json(host: str, port: int, method: str, path: str, body: dict | None, key: str,
+              timeout: float) -> tuple[int, dict]:
+    json = lazy("json")
+    http_client = lazy("http.client")
+    conn = http_client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        headers = {"Content-Type": "application/json"}
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        conn.request(method, path, json.dumps(body) if body is not None else None, headers)
+        r = conn.getresponse()
+        data = r.read(256 * 1024)
+        try:
+            return r.status, json.loads(data or b"{}")
+        except ValueError:
+            return r.status, {}
+    finally:
+        conn.close()
+
+
+def socket_request(sock_path: str, payload: bytes, timeout: float) -> bytes:
+    socket = lazy("socket")
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(timeout)
+        s.connect(sock_path)
+        s.sendall(payload)
+        buf = b""
+        while b"\n" not in buf:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+        return buf
+    finally:
+        s.close()
+
+
+def request_unix(sock_path: str, req: dict, timeout: float, default=None):
+    json = lazy("json")
+    buf = socket_request(sock_path, json.dumps(req, separators=(",", ":")).encode() + b"\n", timeout)
+    return json.loads(buf.split(b"\n", 1)[0] or b"null") if default is None else default
+
+
+def request_stream_unix(sock_path: str, req: dict, timeout: float, on_event=None):
+    json = lazy("json")
+    payload = json.dumps(req, separators=(",", ":")).encode() + b"\n"
+    socket = lazy("socket")
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(timeout)
+        s.connect(sock_path)
+        s.sendall(payload)
+        buf = b""
+        last = None
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                if not line:
+                    continue
+                obj = json.loads(line)
+                last = obj
+                if on_event is not None:
+                    on_event(obj)
+                if isinstance(obj, dict) and obj.get("type") == "done":
+                    return obj
+        if buf.strip():
+            obj = json.loads(buf)
+            last = obj
+            if on_event is not None:
+                on_event(obj)
+        return last
+    finally:
+        s.close()
+
+
+def spawn_daemon(argv: list[str], preexec=None) -> None:
+    subprocess = lazy("subprocess")
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, preexec_fn=preexec)
+
+
+# ── shared shell-config + small-model discovery ─────────────────────────────
+
+SHELL_CONFIG_KEYS = {
+    "aiEnabled": bool, "aiModel": str, "aiEndpoint": str, "aiIdleSec": int, "contentDirs": list,
+    "aiTinyEnabled": bool, "aiTinyModel": str, "aiVisionEnabled": bool, "aiVisionModel": str,
+    "aiVisionMmproj": str, "aiVisionEndpoint": str,
+    "notifAiEnabled": bool, "notifAiSummary": bool, "notifAiPriority": bool, "notifAiReplies": bool,
+    "notifAiModel": str, "notifAiIdleSec": int,
+}
+SHELL_DEFAULTS = {
+    "aiEnabled": False, "aiModel": "", "aiEndpoint": "", "aiIdleSec": 300, "contentDirs": [],
+    "aiTinyEnabled": True, "aiTinyModel": "", "aiVisionEnabled": True, "aiVisionModel": "",
+    "aiVisionMmproj": "", "aiVisionEndpoint": "",
+    "notifAiEnabled": False, "notifAiSummary": True, "notifAiPriority": False, "notifAiReplies": True,
+    "notifAiModel": "", "notifAiIdleSec": 120,
+}
+
+
+def shell_config_path() -> str:
+    return os.path.join(config_home(), "macbar", "spotlight-content.json")
+
+
+def load_shell_config() -> dict:
+    raw = json_load(shell_config_path(), {})
+    cfg = dict(SHELL_DEFAULTS)
+    if isinstance(raw, dict):
+        for k, typ in SHELL_CONFIG_KEYS.items():
+            v = raw.get(k)
+            if isinstance(v, typ) and not (typ is int and isinstance(v, bool)):
+                cfg[k] = v
+    cfg["aiIdleSec"] = max(30, min(3600, int(cfg["aiIdleSec"])))
+    cfg["notifAiIdleSec"] = max(15, min(3600, int(cfg["notifAiIdleSec"])))
+    cfg["contentDirs"] = [d for d in cfg["contentDirs"] if isinstance(d, str) and d.strip()][:8]
+    return cfg
+
+
+def save_shell_config_key(key: str, value: str) -> dict:
+    if key not in SHELL_CONFIG_KEYS:
+        raise SystemExit("unknown key")
+    typ = SHELL_CONFIG_KEYS[key]
+    if typ is bool:
+        v = value.strip().lower() in ("1", "true", "yes", "on")
+    elif typ is int:
+        try:
+            v = int(value)
+        except (TypeError, ValueError):
+            raise SystemExit("value must be an integer")
+    elif typ is list:
+        parts, cur = [], []
+        for ch in value:
+            if ch in ",:\n":
+                parts.append("".join(cur).strip())
+                cur = []
+            else:
+                cur.append(ch)
+        parts.append("".join(cur).strip())
+        v = [d for d in parts if d][:8]
+    else:
+        v = value.strip()[:1024]
+    locked_update_json(shell_config_path(), lambda raw: raw.__setitem__(key, v))
+    return load_shell_config()
+
+
+def _is_aux_gguf(filename: str) -> bool:
+    n = filename.lower()
+    if n.startswith("mmproj") or "-mmproj" in n or n.startswith(("mtp-", "mtp_", "draft-", "draft_")):
+        return True
+    for token in ("mtp", "draft"):
+        start = 0
+        while True:
+            i = n.find(token, start)
+            if i < 0:
+                break
+            start = i + 1
+            before = i == 0 or n[i - 1] in "-_."
+            j = i + len(token)
+            after = j == len(n) or n[j] in "-_." or n.startswith(".gguf", j)
+            if before and after:
+                return True
+    if n.endswith(".gguf"):
+        stem = n[:-5]
+        i = stem.rfind("-")
+        while i >= 0:
+            parts = stem[i + 1:].split("-of-")
+            if len(parts) == 2 and len(parts[0]) == 5 and len(parts[1]) == 5 and parts[0].isdigit() and parts[1].isdigit():
+                return True
+            i = stem.rfind("-", 0, i)
+    return False
+
+
+def model_root() -> str:
+    return os.environ.get("MACSHELL_MODELS_DIR") or os.path.join(home(), "models")
+
+
+def find_models(runtime=None) -> list[dict]:
+    root = model_root()
+    out = []
+    try:
+        with os.scandir(root) as top:
+            subdirs = [e.path for e in top if e.is_dir(follow_symlinks=True)]
+        for sub in subdirs:
+            candidates = []
+            try:
+                with os.scandir(sub) as d1:
+                    for e in d1:
+                        if e.is_file(follow_symlinks=True) and e.name.lower().endswith(".gguf"):
+                            candidates.append(e.path)
+                        elif e.is_dir(follow_symlinks=True):
+                            try:
+                                with os.scandir(e.path) as d2:
+                                    for f in d2:
+                                        if f.is_file(follow_symlinks=True) and f.name.lower().endswith(".gguf"):
+                                            candidates.append(f.path)
+                            except OSError:
+                                pass
+            except OSError:
+                continue
+            for p in candidates:
+                name = os.path.basename(p)
+                if _is_aux_gguf(name):
+                    continue
+                try:
+                    size = os.stat(p).st_size
+                except OSError:
+                    continue
+                if 0 < size <= 5 * 1024 ** 3:
+                    out.append({"path": p, "name": os.path.splitext(name)[0], "size": size})
+    except OSError:
+        pass
+    if runtime is None:
+        runtime = load_runtime(os.path.dirname(os.path.abspath(__file__)))
+    rel = runtime.DEFAULT_MODELS.get("text", "")
+    rec = os.path.join(root, rel) if rel else ""
+    if rec and os.path.isfile(rec) and not any(m["path"] == rec for m in out):
+        try:
+            size = os.stat(rec).st_size
+        except OSError:
+            size = 0
+        if 0 < size <= 5 * 1024 ** 3:
+            out.append({"path": rec, "name": os.path.splitext(os.path.basename(rec))[0], "size": size})
+    out.sort(key=lambda m: m["size"])
+    return out[:12]
+
+
+def listening_inodes(port: int) -> set[str]:
+    inodes: set[str] = set()
+    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(name, "r", encoding="ascii", errors="replace") as f:
+                next(f, None)
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 10 or parts[3] != "0A":
+                        continue
+                    try:
+                        if int(parts[1].rsplit(":", 1)[1], 16) == port:
+                            inodes.add(parts[9])
+                    except (ValueError, IndexError):
+                        continue
+        except OSError:
+            continue
+    return inodes
+
+
+def port_owned_by_process_group(port: int, pid: int) -> bool:
+    inodes = listening_inodes(port)
+    if not inodes:
+        return False
+    try:
+        want_pgid = os.getpgid(pid)
+    except OSError:
+        return False
+    found: set[str] = set()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "r", encoding="ascii", errors="replace") as f:
+                stat_fields = f.read().rsplit(")", 1)[1].split()
+            if int(stat_fields[2]) != want_pgid:
+                continue
+            fd_dir = f"/proc/{entry}/fd"
+            for fd in os.listdir(fd_dir):
+                try:
+                    target = os.readlink(f"{fd_dir}/{fd}")
+                except OSError:
+                    continue
+                if target.startswith("socket:[") and target[8:-1] in inodes:
+                    found.add(target[8:-1])
+        except (OSError, IndexError, ValueError):
+            continue
+    return bool(found) and found == inodes
