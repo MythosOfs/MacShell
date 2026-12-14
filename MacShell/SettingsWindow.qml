@@ -4823,6 +4823,66 @@ Window {
                     SSwitch { t: pal; checked: root.bar ? root.bar.screenshotNotify : true; onToggled: v => { if (root.bar) root.bar.screenshotNotify = v; } }
                 }
             }
+            SCard {
+                id: notifAiCard
+                t: pal
+                readonly property var na: root.bar ? root.bar.notifAi : null
+                SRow {
+                    t: pal
+                    title: I18n.tr("Notification AI")
+                    subtitle: I18n.tr("A small local model (LFM2-1.2B, CPU-only) summarizes bursts, sorts interruptions and drafts replies. Idle costs nothing")
+                    SSwitch {
+                        t: pal
+                        checked: notifAiCard.na ? notifAiCard.na.aiEnabled : false
+                        onToggled: v => { if (notifAiCard.na) notifAiCard.na.setConfig("notifAiEnabled", v); }
+                    }
+                }
+                SRow {
+                    t: pal
+                    visible: notifAiCard.na ? notifAiCard.na.aiEnabled : false
+                    title: I18n.tr("Summarize notifications")
+                    subtitle: I18n.tr("One short line above the stack for 3+ unread from the same app")
+                    SSwitch {
+                        t: pal
+                        checked: notifAiCard.na ? notifAiCard.na.summaryOn : true
+                        onToggled: v => { if (notifAiCard.na) notifAiCard.na.setConfig("notifAiSummary", v); }
+                    }
+                }
+                SRow {
+                    t: pal
+                    visible: notifAiCard.na ? notifAiCard.na.aiEnabled : false
+                    title: I18n.tr("Reduce Interruptions")
+                    subtitle: I18n.tr("Only urgent notifications pop up; the rest wait quietly in Notification Center")
+                    SSwitch {
+                        t: pal
+                        checked: notifAiCard.na ? notifAiCard.na.priorityOn : false
+                        onToggled: v => { if (notifAiCard.na) notifAiCard.na.setConfig("notifAiPriority", v); }
+                    }
+                }
+                SRow {
+                    t: pal
+                    visible: notifAiCard.na ? notifAiCard.na.aiEnabled : false
+                    title: I18n.tr("Smart replies")
+                    subtitle: I18n.tr("2–3 reply suggestions in chat toasts; inline reply, or copy when the app does not support it")
+                    SSwitch {
+                        t: pal
+                        checked: notifAiCard.na ? notifAiCard.na.repliesOn : true
+                        onToggled: v => { if (notifAiCard.na) notifAiCard.na.setConfig("notifAiReplies", v); }
+                    }
+                }
+                SRow {
+                    t: pal
+                    visible: notifAiCard.na ? notifAiCard.na.aiEnabled : false
+                    title: I18n.tr("Model")
+                    subtitle: notifAiCard.na && notifAiCard.na.modelReady ? I18n.tr("Local model found") : I18n.tr("No model found — put LFM2-1.2B in ~/models or set a path")
+                    SField {
+                        t: pal; width: 300
+                        value: notifAiCard.na ? notifAiCard.na.model : ""
+                        placeholder: "~/models/macshell-ai-bench/text/LFM2-1.2B-Q4_K_M.gguf"
+                        onCommitted: v => { if (notifAiCard.na) notifAiCard.na.setConfig("notifAiModel", v); }
+                    }
+                }
+            }
             Row {
                 spacing: 8
                 SButton { t: pal; text: I18n.tr("Send Test Notification"); onClicked: Quickshell.execDetached(["notify-send", "-a", I18n.tr("Settings"), I18n.tr("Test notification"), I18n.tr("Notifications are working")]) }
