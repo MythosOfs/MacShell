@@ -1899,7 +1899,7 @@ Scope {
     function refreshDiscord() { if (!hubDiscordProc.running) hubDiscordProc.running = true; }
     Process {
         id: hubDiscordProc
-        command: ["python3", "-S", root.discordCtlScript, "status"]
+        command: ["python3", root.discordCtlScript, "status"]
         stdout: StdioCollector {
             onStreamFinished: {
                 if (Date.now() - root.lastDiscordActMs < 1500) return;
@@ -1921,7 +1921,7 @@ Scope {
             if (root.micSource && root.micSource.audio) root.micSource.audio.muted = targetMute;
             var ins = root.discordInNodes;
             for (var i = 0; i < ins.length; i++) if (ins[i] && ins[i].audio) ins[i].audio.muted = targetMute;
-            Quickshell.execDetached(["python3", "-S", root.discordCtlScript, "toggle-mute", targetMute ? "1" : "0"]);
+            Quickshell.execDetached(["python3", root.discordCtlScript, "toggle-mute", targetMute ? "1" : "0"]);
             hubSyncT.restart();
             return;
         }
@@ -1933,11 +1933,11 @@ Scope {
             var outs = root.discordOutNodes;
             for (var j = 0; j < outs.length; j++) if (outs[j] && outs[j].audio) outs[j].audio.muted = targetDeaf;
             if (targetDeaf && root.micSource && root.micSource.audio) root.micSource.audio.muted = true;
-            Quickshell.execDetached(["python3", "-S", root.discordCtlScript, "toggle-deaf", targetDeaf ? "1" : "0"]);
+            Quickshell.execDetached(["python3", root.discordCtlScript, "toggle-deaf", targetDeaf ? "1" : "0"]);
             hubSyncT.restart();
             return;
         }
-        var cmd = ["python3", "-S", root.discordCtlScript, subcmd];
+        var cmd = ["python3", root.discordCtlScript, subcmd];
         if (arg !== undefined) cmd.push(String(arg));
         Quickshell.execDetached(cmd);
         hubSyncT.restart();
@@ -1962,7 +1962,7 @@ Scope {
     function refreshEarbuds() { if (!hubEarbudsProc.running) hubEarbudsProc.running = true; }
     Process {
         id: hubEarbudsProc
-        command: ["python3", "-S", root.earbudsCtlScript, "status"]
+        command: ["python3", root.earbudsCtlScript, "status"]
         stdout: StdioCollector {
             onStreamFinished: {
                 if (Date.now() - root.lastEarbudsActMs < 1500) return;
@@ -1979,14 +1979,14 @@ Scope {
         if (subcmd === "set-mode") {
             next.noiseControl = String(arg);
             root.earbudsState = next;
-            Quickshell.execDetached(["python3", "-S", root.earbudsCtlScript, "set-mode", String(arg)]);
+            Quickshell.execDetached(["python3", root.earbudsCtlScript, "set-mode", String(arg)]);
             hubSyncT.restart();
             return;
         }
         if (subcmd === "set-eq") {
             next.eqPreset = String(arg);
             root.earbudsState = next;
-            Quickshell.execDetached(["python3", "-S", root.earbudsCtlScript, "set-eq", String(arg)]);
+            Quickshell.execDetached(["python3", root.earbudsCtlScript, "set-eq", String(arg)]);
             hubSyncT.restart();
             return;
         }
@@ -1994,7 +1994,7 @@ Scope {
             var nextLock = !next.touchLock;
             next.touchLock = nextLock;
             root.earbudsState = next;
-            Quickshell.execDetached(["python3", "-S", root.earbudsCtlScript, "toggle-touch", nextLock ? "1" : "0"]);
+            Quickshell.execDetached(["python3", root.earbudsCtlScript, "toggle-touch", nextLock ? "1" : "0"]);
             hubSyncT.restart();
             return;
         }
@@ -2002,7 +2002,7 @@ Scope {
             var nextLat = !next.lowLatency;
             next.lowLatency = nextLat;
             root.earbudsState = next;
-            Quickshell.execDetached(["python3", "-S", root.earbudsCtlScript, "toggle-latency", nextLat ? "1" : "0"]);
+            Quickshell.execDetached(["python3", root.earbudsCtlScript, "toggle-latency", nextLat ? "1" : "0"]);
             hubSyncT.restart();
             return;
         }
@@ -2010,11 +2010,11 @@ Scope {
             var next360 = !next.spatial360;
             next.spatial360 = next360;
             root.earbudsState = next;
-            Quickshell.execDetached(["python3", "-S", root.earbudsCtlScript, "toggle-360", next360 ? "1" : "0"]);
+            Quickshell.execDetached(["python3", root.earbudsCtlScript, "toggle-360", next360 ? "1" : "0"]);
             hubSyncT.restart();
             return;
         }
-        var cmd = ["python3", "-S", root.earbudsCtlScript, subcmd];
+        var cmd = ["python3", root.earbudsCtlScript, subcmd];
         if (arg !== undefined) cmd.push(String(arg));
         hubEarbudsActProc.command = cmd;
         hubEarbudsActProc.running = true;
