@@ -250,27 +250,29 @@ function dockSurfaceRect(mon, surfaceW, surfaceH, position, marginTop) {
 // The visible bar band (the glass strip carrying the icons), in global layout pixels: the only area the pointer must be in
 // to keep a hover-revealed Dock open. The PanelWindow surface also reserves magnification headroom above the bar; a pointer
 // resting in that empty headroom (e.g. at the very top edge of the expanded surface) must NOT pin the Dock open forever.
+// `reach` extends the band into the magnification zone (a magnified icon sticks out of the bar) without reaching the empty
+// top of the surface: iconSize * (effMag - 1) + 12, the same margin the Dock's `activeTop` uses.
 // `barW`/`barH` are the scaled bar size in logical px, `margin` is the gap between the bar and the screen edge.
-function dockBarRect(mon, barW, barH, position, marginTop, margin) {
+function dockBarRect(mon, barW, barH, position, marginTop, margin, reach) {
     var m = mon || { x: 0, y: 0, width: 0, height: 0 };
     var w = Number(barW) || 0, h = Number(barH) || 0, gap = Number(margin) || 0;
-    var top = Number(marginTop) || 0;
+    var top = Number(marginTop) || 0, grow = Math.max(0, Number(reach) || 0);
     var pos = normalizePosition(position);
-    if (pos === "left") return { x: m.x, y: m.y + top + (m.height - top - h) / 2, w: gap + w, h: h };
-    if (pos === "right") return { x: m.x + m.width - gap - w, y: m.y + top + (m.height - top - h) / 2, w: gap + w, h: h };
-    return { x: m.x + (m.width - w) / 2, y: m.y + m.height - gap - h, w: w, h: gap + h };
+    if (pos === "left") return { x: m.x, y: m.y + top + (m.height - top - h) / 2, w: gap + w + grow, h: h };
+    if (pos === "right") return { x: m.x + m.width - gap - w - grow, y: m.y + top + (m.height - top - h) / 2, w: gap + w + grow, h: h };
+    return { x: m.x + (m.width - w) / 2, y: m.y + m.height - gap - h - grow, w: w, h: gap + h + grow };
 }
 // Decide whether the cursor at (cx, cy), in global layout pixels, keeps one Dock open. Pure geometry, so the exact
 // per-screen behaviour can be regression-tested without a compositor:
-//   - a plain hover-revealed Dock is kept open only by its visible bar band (+pad), never by the empty magnification
-//     headroom of the layer surface;
+//   - a plain hover-revealed Dock is kept open by its visible bar band (+pad) and by the active magnification zone just
+//     above it (a magnified icon sticks out of the bar), but never by the empty top of the layer surface;
 //   - an open popup (context menu / folder stack) may reach above the bar, so while popupOpen is true the full popup
 //     surface also counts.
-// state: { position, marginTop, margin, barW, barH, surfaceW, surfaceH, popupOpen, barPad }
+// state: { position, marginTop, margin, barW, barH, magReach, surfaceW, surfaceH, popupOpen, barPad }
 function dockHoldsOpen(mon, cx, cy, state) {
     if (!state) return false;
     var barPad = Number(state.barPad) || 0;
-    var bar = dockBarRect(mon, state.barW, state.barH, state.position, state.marginTop, state.margin);
+    var bar = dockBarRect(mon, state.barW, state.barH, state.position, state.marginTop, state.margin, state.magReach);
     if (pointInRect(cx, cy, bar, barPad)) return true;
     if (state.popupOpen) {
         var surface = dockSurfaceRect(mon, state.surfaceW, state.surfaceH, state.position, state.marginTop);

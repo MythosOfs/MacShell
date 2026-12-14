@@ -83,13 +83,20 @@ const mons = [
     { x: 2560, y: 0, width: 2560, height: 1440, name: "DP-1" },
     { x: 5120, y: 0, width: 2560, height: 1440, name: "DP-2" },
 ];
-const dockState = { position: "bottom", marginTop: 0, margin: 6, barW: 800, barH: 69, surfaceW: 2560, surfaceH: 184, popupOpen: false, barPad: 6 };
+const dockState = { position: "bottom", marginTop: 0, margin: 6, barW: 800, barH: 69, magReach: 52 * 0.7 + 12, surfaceW: 2560, surfaceH: 184, popupOpen: false, barPad: 6 };
 const keep = (cx, cy, state = dockState) => mons.map((m) => DL.dockHoldsOpen(m, cx, cy, state));
 assert.deepEqual(keep(1200, 1400), [true, false, false], "a cursor over DP-3's bar keeps only DP-3 open");
 assert.deepEqual(keep(3820, 1400), [false, true, false], "a cursor over DP-1's bar keeps only DP-1 open");
 assert.deepEqual(keep(6320, 1400), [false, false, true], "a cursor over DP-2's bar keeps only DP-2 open");
 // The exact live DP-3 stuck point: the top edge of the expanded surface (empty magnification headroom).
 assert.deepEqual(keep(1717, 1256), [false, false, false], "headroom at the surface top edge keeps no Dock open");
+// A pointer resting on a magnified icon above the bar (Magnification 1.7 over iconSize 52, the bar top is y=1365) is
+// inside the active magnification zone (reach 48.4 px + 6 px pad) and must keep the Dock open.
+assert.deepEqual(keep(1200, 1330), [true, false, false], "a magnified icon above the bar keeps its Dock open");
+assert.deepEqual(keep(1200, 1320), [true, false, false], "the top of the magnification zone still counts");
+assert.deepEqual(keep(1200, 1300), [false, false, false], "above the magnification zone is empty headroom");
+assert.equal(DL.dockBarRect(monBar, 800, 69, "bottom", 0, 6, 52 * 0.7 + 12).y, 1365 - (52 * 0.7 + 12),
+    "bottom bar grows up into the magnification zone, not to the surface top");
 // Crossing a monitor edge must not leave the old monitor latched: only the new one is inside its own bar.
 assert.deepEqual(keep(3440, 1400), [false, true, false], "cursor at DP-1's bar start belongs to DP-1 only");
 // A swallowed leave on one screen while the cursor is elsewhere: every non-cursor Dock must be droppable.
@@ -113,7 +120,9 @@ assert.ok(dockQml.includes("running: root.healWanted"), "heal timer must be gate
 assert.ok(dockQml.includes("DockLogic.parseCursorPos(text)"), "cursor output must be parsed defensively");
 assert.ok(dockQml.includes("DockLogic.dockHoldsOpen(win.modelData, cx, cy, {"),
     "heal must use the shared per-screen hold-open decision");
-assert.ok(dockQml.includes("barW: dock.width * dock.scale,"), "hover heal must use the visible bar width");
+assert.ok(dockQml.includes("barH: dock.height * dock.scale,"), "hover heal must use the visible bar height");
+assert.ok(dockQml.includes("magReach: root.iconSize * (root.effMag - 1) + 12,"),
+    "hover heal must include the active magnification zone above the bar");
 assert.ok(dockQml.includes("popupOpen: ui.menuOpen || ui.stackOpen,"), "popup heal must still count the full popup surface");
 assert.ok(dockQml.includes("surfaceW: win.width,") && dockQml.includes("surfaceH: win.height,"),
     "popup heal must use the real popup surface size");

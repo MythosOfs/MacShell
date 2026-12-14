@@ -2229,6 +2229,7 @@ Scope {
                         margin: root.margin,
                         barW: dock.width * dock.scale,
                         barH: dock.height * dock.scale,
+                        magReach: root.iconSize * (root.effMag - 1) + 12,
                         surfaceW: win.width,
                         surfaceH: win.height,
                         popupOpen: ui.menuOpen || ui.stackOpen,
