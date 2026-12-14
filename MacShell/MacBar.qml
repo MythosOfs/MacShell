@@ -88,6 +88,7 @@ import "shared/BatchSplit.js" as BatchSplit
 import "MenuBar.js" as MenuBar
 import "SearchCore.js" as SearchCore
 import "FocusModes.js" as FocusModes
+import "NotifAi.js" as NotifAiLogic
 import "Spotlight.js" as Spotlight
 import "DesktopWidgets.js" as DesktopWidgets
 import "OsdKinds.js" as OsdKinds
@@ -5121,6 +5122,133 @@ Scope {
     ListModel { id: notifHist }              // notification centre history, newest first
     ListModel { id: notifToasts }            // popups currently on screen, newest first
 
+    // ── Notification AI: async summaries, Reduce Interruptions, smart replies (assets/notif-ai.py) ──
+    NotifAi { id: notifAiService; barCtx: root }
+    readonly property var notifAi: notifAiService
+    property var notifSummaries: ({})        // appKey → { text, key }
+    property var notifSummaryPending: ({})   // burst key → true while a summary request runs
+    property var notifSuggestions: ({})      // nid → [short reply chips]
+    property var notifTriageLevels: ({})     // nid → urgent | normal | low
+    readonly property bool notifAiReady: notifAi.aiEnabled && notifAi.loaded
+    function notifSummaryRows() {
+        var out = [], n = Math.min(notifHist.count, 40);
+        for (var i = 0; i < n; i++) {
+            var r = notifHist.get(i);
+            out.push({ nid: r.nid, app: r.app, summary: r.summary, body: r.body, time: r.time });
+        }
+        return out;
+    }
+    // Recompute the 1-line summaries above the stack: one per app with 3+ unread, cached by burst identity.
+    function notifRefreshSummaries() {
+        if (!notifAi.aiEnabled || !notifAi.summaryOn) {
+            if (Object.keys(root.notifSummaries).length > 0) root.notifSummaries = ({});
+            root.notifSummaryPending = ({});
+            return;
+        }
+        var targets = NotifAiLogic.summaryTargets(root.notifSummaryRows(), NotifAiLogic.SUMMARY_MIN);
+        var keep = {}, next = {}, i;
+        for (i = 0; i < targets.length; i++) {
+            var t = targets[i], tk = NotifAiLogic.targetKey(t);
+            keep[t.key] = true;
+            var cached = root.notifSummaries[t.key];
+            if (cached && cached.key === tk && cached.text) { next[t.key] = cached; continue; }
+            if (root.notifSummaryPending[t.key]) continue;
+            (function (target, targetKey) {
+                var pending = {};
+                for (var pk in root.notifSummaryPending) pending[pk] = root.notifSummaryPending[pk];
+                pending[target.key] = true;
+                root.notifSummaryPending = pending;
+                notifAi.summarize(target, NotifAiLogic.languageFor(target), function (res) {
+                    var pp = {};
+                    for (var rk in root.notifSummaryPending) if (rk !== target.key) pp[rk] = root.notifSummaryPending[rk];
+                    root.notifSummaryPending = pp;
+                    var cur = root.notifSummaries, copy = {};
+                    for (var k in cur) copy[k] = cur[k];
+                    if (res && res.ok && res.text) copy[target.key] = { text: String(res.text), key: targetKey };
+                    else delete copy[target.key];
+                    root.notifSummaries = copy;
+                });
+            })(t, tk);
+        }
+        var pruned = false, rebuilt = {};
+        for (var mk in root.notifSummaries) {
+            if (keep[mk]) rebuilt[mk] = root.notifSummaries[mk]; else pruned = true;
+        }
+        if (pruned) root.notifSummaries = rebuilt;
+    }
+    function notifSummaryFor(app) {
+        var s = root.notifSummaries[NotifAiLogic.appKey(app)];
+        return s ? s.text : "";
+    }
+    function notifSetTriageLevel(id, level) {
+        var next = {};
+        for (var k in root.notifTriageLevels) next[k] = root.notifTriageLevels[k];
+        next[id] = level;
+        root.notifTriageLevels = next;
+    }
+    function notifTriageLevel(id) { return root.notifTriageLevels[id] || ""; }
+    function notifToastInsert(rec, id) {
+        if (root.notifOpen) return;
+        if (root.notifIndex(notifToasts, id) >= 0) return;      // already up (e.g. replaced in place)
+        notifToasts.insert(0, rec);
+        root.notifRequestReplies(rec, id);
+    }
+    // Smart Priority: hold the banner until the async triage says urgent; while the model is unavailable
+    // (ok=false) the normal banner behaviour is kept instead of hiding notifications.
+    function notifPostToast(rec, n, id, focusAllows) {
+        if (!focusAllows || root.notifOpen) return;
+        if (rec.urgency === 2) { root.notifToastInsert(rec, id); return; }
+        if (notifAi.aiEnabled && notifAi.priorityOn && String(rec.app || "").toLowerCase() !== "macshell") {
+            notifAi.triage(rec, function (res) {
+                if (root.notifRefs[id] !== n) return;
+                if (!res || !res.ok) { root.notifToastInsert(rec, id); return; }
+                var level = NotifAiLogic.normalizeLevel(res.level);
+                root.notifSetTriageLevel(id, level);
+                if (NotifAiLogic.allowsBanner(level)) root.notifToastInsert(rec, id);
+            });
+            return;
+        }
+        root.notifToastInsert(rec, id);
+    }
+    function notifRequestReplies(rec, id) {
+        if (!notifAi.aiEnabled || !notifAi.repliesOn || !rec.hasReply) return;
+        notifAi.replies(rec, "", function (res) {
+            var chips = (res && res.ok) ? NotifAiLogic.chips(res.replies) : [];
+            var next = {};
+            for (var k in root.notifSuggestions) next[k] = root.notifSuggestions[k];
+            if (chips.length > 0) next[id] = chips; else delete next[id];
+            root.notifSuggestions = next;
+        });
+    }
+    function notifRepliesFor(id) { return root.notifSuggestions[id] || []; }
+    function notifReplyChip(id, text) {
+        var n = root.notifRefs[id];
+        if (n && n.hasInlineReply) {
+            root.notifSendReply(id, text, false);
+            return true;
+        }
+        // No inline reply on org.freedesktop.Notifications: copy the answer and confirm with a short toast.
+        Quickshell.execDetached(["sh", "-c", "printf '%s' \"$1\" | wl-copy", "sh", String(text || "")]);
+        Quickshell.execDetached(["notify-send", "-a", "MacShell", "-i", "edit-copy", I18n.tr("Reply copied"),
+            String(text || "")]);
+        root.notifSuggestions = (function () {
+            var next = {};
+            for (var k in root.notifSuggestions) next[k] = root.notifSuggestions[k];
+            delete next[id];
+            return next;
+        })();
+        return false;
+    }
+    function notifForget(id) {
+        var hadS = root.notifSuggestions[id] !== undefined, hadT = root.notifTriageLevels[id] !== undefined;
+        if (hadS) { var a = {}; for (var k in root.notifSuggestions) if (String(k) !== String(id)) a[k] = root.notifSuggestions[k]; root.notifSuggestions = a; }
+        if (hadT) { var b = {}; for (var k in root.notifTriageLevels) if (String(k) !== String(id)) b[k] = root.notifTriageLevels[k]; root.notifTriageLevels = b; }
+    }
+    Connections {
+        target: notifAi
+        function onConfigChanged() { root.notifRefreshSummaries(); }
+    }
+
     // switched off: no daemon at all, so mako / dunst / swaync can own the D-Bus name instead
     Loader {
         active: root.notificationsEnabled
@@ -5166,6 +5294,7 @@ Scope {
             notifHist.setProperty(j, "replyPlaceholder", "");
         }
         delete root.notifRefs[id];
+        if (typeof root.notifRefreshSummaries === "function") root.notifRefreshSummaries();
     }
     function notifIndex(model, id) {
         for (var i = 0; i < model.count; i++) if (model.get(i).nid === id) return i;
@@ -5341,6 +5470,7 @@ Scope {
             if (prev > 0) notifHist.move(prev, 0, 1);
             var ti = notifIndex(notifToasts, id);
             if (ti >= 0) { for (var r2 in rec) notifToasts.setProperty(ti, r2, rec[r2]); }
+            else if (typeof root.notifPostToast === "function") root.notifPostToast(rec, n, id, focusAllows);
             else if (focusAllows && !root.notifOpen) notifToasts.insert(0, rec);
             if (!rec.hasReply) root.notifClearReply(id);
         } else {
@@ -5354,7 +5484,8 @@ Scope {
                 delete root.notifRefs[old];
                 if (oldRef) { try { oldRef.expire(); } catch (e) {} }
             }
-            if (focusAllows && !root.notifOpen) notifToasts.insert(0, rec);
+            if (typeof root.notifPostToast === "function") root.notifPostToast(rec, n, id, focusAllows);
+            else if (focusAllows && !root.notifOpen) notifToasts.insert(0, rec);
         }
         while (notifToasts.count > 4) {
             var oldT = notifToasts.get(notifToasts.count - 1).nid;
@@ -5388,6 +5519,7 @@ Scope {
             if (!hr) root.notifClearReply(id);
         }); } catch (e) {}
         try { n.inlineReplyPlaceholderChanged.connect(function () { upd("replyPlaceholder", String(n.inlineReplyPlaceholder || "")); }); } catch (e) {}
+        if (typeof root.notifRefreshSummaries === "function") root.notifRefreshSummaries();
     }
     // ── lock screen: the unread notifications, privacy-safe (app name, app icon, time — never the text) ──
     // written to ~/.cache/macshell/lock-notifs.json, which MacLock watches
@@ -5417,6 +5549,7 @@ Scope {
         var i = notifIndex(notifToasts, id);
         if (i >= 0) notifToasts.remove(i);
         if (!root.notifOpen) root.notifClearReply(id);
+        root.notifForget(id);
     }
     function notifDelete(id) {
         notifToastRemove(id);
@@ -5425,6 +5558,7 @@ Scope {
         root.notifClearReply(id);
         var n = root.notifRefs[id];
         if (n) { try { n.dismiss(); } catch (e) {} delete root.notifRefs[id]; }
+        if (typeof root.notifRefreshSummaries === "function") root.notifRefreshSummaries();
     }
     // Clear All: every card in Notification Center turns to dust (staggered), then the list is emptied
     signal notifDustAll()
@@ -5433,7 +5567,12 @@ Scope {
     property bool notifFlying: false          // cards are flying from the popups into the panel
     onNotifMergeFromChanged: { if (Object.keys(notifMergeFrom).length > 0) { notifFlying = true; flyEnd.restart(); } }
     Timer { id: flyEnd; interval: 900; onTriggered: root.notifFlying = false }
-    onNotifOpenChanged: { root.notifClearReply(); if (notifOpen) notifAppCounts = ({}); if (!notifOpen) notifMergeFrom = ({}); }
+    onNotifOpenChanged: {
+        root.notifClearReply();
+        if (notifOpen) notifAppCounts = ({});
+        if (!notifOpen) notifMergeFrom = ({});
+        if (typeof root.notifRefreshSummaries === "function") root.notifRefreshSummaries();
+    }
     function notifClearAnimated() {
         if (notifHist.count === 0) return;
         notifClearing = true;
@@ -5453,6 +5592,10 @@ Scope {
         root.notifRefs = ({});
         root.notifUnread = 0;
         root.notifAppCounts = ({});
+        root.notifSummaries = ({});
+        root.notifSummaryPending = ({});
+        root.notifSuggestions = ({});
+        root.notifTriageLevels = ({});
     }
     function notifActivate(id) {
         var n = root.notifRefs[id];

@@ -49,9 +49,15 @@ from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 CONFIG_KEYS = {"aiEnabled": bool, "aiModel": str, "aiEndpoint": str, "aiIdleSec": int, "contentDirs": list,
-               "aiTinyEnabled": bool, "aiTinyModel": str}
+               "aiTinyEnabled": bool, "aiTinyModel": str,
+               # Notification AI (assets/notif-ai.py): summaries, Reduce Interruptions, smart replies. A separate
+               # daemon/model so the notification worker never competes with the Spotlight chat model.
+               "notifAiEnabled": bool, "notifAiSummary": bool, "notifAiPriority": bool, "notifAiReplies": bool,
+               "notifAiModel": str, "notifAiIdleSec": int}
 DEFAULTS = {"aiEnabled": False, "aiModel": "", "aiEndpoint": "", "aiIdleSec": 300, "contentDirs": [],
-            "aiTinyEnabled": True, "aiTinyModel": ""}
+            "aiTinyEnabled": True, "aiTinyModel": "",
+            "notifAiEnabled": False, "notifAiSummary": True, "notifAiPriority": False, "notifAiReplies": True,
+            "notifAiModel": "", "notifAiIdleSec": 120}
 MAX_QUESTION = 500
 START_TIMEOUT = 90.0            # model load (gpu-job may also wait for the GPU lock)
 ASK_TIMEOUT = 60.0
@@ -352,6 +358,7 @@ def load_config() -> dict:
             if isinstance(v, typ) and not (typ is int and isinstance(v, bool)):
                 cfg[k] = v
     cfg["aiIdleSec"] = max(30, min(3600, int(cfg["aiIdleSec"])))
+    cfg["notifAiIdleSec"] = max(15, min(3600, int(cfg["notifAiIdleSec"])))
     cfg["contentDirs"] = [d for d in cfg["contentDirs"] if isinstance(d, str) and d.strip()][:8]
     return cfg
 

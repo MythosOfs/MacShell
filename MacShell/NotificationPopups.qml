@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Effects
+import "shared/I18n.js" as I18n
 
                 Item {
     property var barRef: null
@@ -37,6 +38,72 @@ import QtQuick.Effects
                         spacing: 10
                         // the rest of the stack glides to its new place instead of jumping
                         move: Transition { NumberAnimation { properties: "y"; duration: 770; easing.type: Easing.OutQuint } }
+                        // Notification AI: one-line summary above the stack (3+ unread from the same app)
+                        Item {
+                            id: summaryBanner
+                            readonly property var entry: {
+                                var m = barRef.notifSummaries || {};
+                                if (notifToasts.count > 0) {
+                                    var top = notifToasts.get(0);
+                                    var k = String(top.app || "").trim().toLowerCase();
+                                    if (m[k] && m[k].text) return { text: m[k].text, app: top.app };
+                                }
+                                for (var mk in m) if (m[mk] && m[mk].text) return { text: m[mk].text, app: m[mk].app || mk };
+                                return null;
+                            }
+                            readonly property string summaryText: entry ? entry.text : ""
+                            visible: summaryText !== "" && barRef.notifAi.aiEnabled && barRef.notifAi.summaryOn
+                            width: toastCol.width
+                            height: visible ? sbody.implicitHeight + 22 : 0
+                            opacity: visible ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 16
+                                color: barRef.effDark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(1, 1, 1, 0.64)
+                                border.width: 0.9
+                                border.color: barRef.menuBorderColor
+                            }
+                            Row {
+                                anchors.fill: parent
+                                anchors.leftMargin: 14
+                                anchors.rightMargin: 14
+                                spacing: 10
+                                Glyph {
+                                    width: 18; height: 18
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    kind: "bolt"
+                                    color: pal.accent
+                                }
+                                Column {
+                                    id: sbody
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - 28
+                                    spacing: 1
+                                    Text {
+                                        width: parent.width
+                                        text: I18n.tr("AI SUMMARY") + (summaryBanner.entry && summaryBanner.entry.app ? " · " + summaryBanner.entry.app.toUpperCase() : "")
+                                        color: pal.fg2
+                                        font.family: barRef.fontForWeight(Font.DemiBold, pal.fam)
+                                        font.pixelSize: 10
+                                        font.letterSpacing: 0.6
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        text: summaryBanner.summaryText
+                                        textFormat: Text.PlainText
+                                        color: pal.fg
+                                        font.family: barRef.fontForWeight(Font.Medium, pal.fam)
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 2
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+                        }
                         Repeater {
                             model: notifToasts
                             delegate: Item {
@@ -166,6 +233,7 @@ import QtQuick.Effects
                                     actionsJson: toast.actionsJson
                                     hasReply: toast.hasReply
                                     replyPlaceholder: toast.replyPlaceholder
+                                    suggestions: barRef.notifRepliesFor(toast.nid)
                                     replying: barRef.notifReplyNid === toast.nid && !barRef.notifOpen && barRef.notifReplyScreen === perScreenRef.modelData.name
                                     showClose: thov.hovered
                                     onCloseClicked: toast.dismiss()
@@ -179,6 +247,10 @@ import QtQuick.Effects
                                         var res = barRef.notifRefs[toast.nid] && barRef.notifRefs[toast.nid].resident === true;
                                         barRef.notifSendReply(toast.nid, txt, false);
                                         if (!res) toast.dismiss();
+                                    }
+                                    onReplyChipClicked: txt => {
+                                        var inline = barRef.notifReplyChip(toast.nid, txt);
+                                        if (inline) toast.dismiss();
                                     }
                                 }
                                 }

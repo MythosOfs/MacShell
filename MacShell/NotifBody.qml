@@ -21,14 +21,16 @@ Item {
         property bool hasReply: false
         property string replyPlaceholder: ""
         property bool replying: false
+        property var suggestions: []          // smart-reply chips (Notification AI), only in the toast
         signal closeClicked()
         signal actionClicked(string actionId)
         signal replyRequested(bool open)
         signal replySubmitted(string text)
+        signal replyChipClicked(string text)
         readonly property var actionList: {
             try { var a = JSON.parse(actionsJson || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; }
         }
-        readonly property bool hasExtras: actionList.length > 0 || hasReply
+        readonly property bool hasExtras: actionList.length > 0 || hasReply || (suggestions && suggestions.length > 0)
         width: parent ? parent.width : 340
         height: hasExtras ? Math.max(74, extrasWrap.y + extrasWrap.height + 12) : Math.max(74, textCol.height + 30)
 
@@ -120,6 +122,38 @@ Item {
             id: extrasCol
             width: parent.width
             spacing: 6
+            Flow {
+                id: chipRow
+                visible: nb.suggestions && nb.suggestions.length > 0 && !nb.replying
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: nb.suggestions
+                    delegate: Rectangle {
+                        id: chipBtn
+                        required property string modelData
+                        width: Math.min(extrasCol.width, chipLbl.implicitWidth + 18)
+                        height: 24
+                        radius: 12
+                        color: chipMa.containsMouse ? nb.t.btnHover : nb.t.accentSoft !== undefined ? nb.t.accentSoft : nb.t.btnOff
+                        Text {
+                            id: chipLbl
+                            anchors.centerIn: parent
+                            width: Math.min(implicitWidth, parent.width - 14)
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            text: chipBtn.modelData
+                            color: nb.t.fg
+                            font.family: barCtx.fontForWeight(Font.Medium, nb.t.fam); font.pixelSize: 12; font.weight: Font.Medium
+                        }
+                        MouseArea {
+                            id: chipMa
+                            anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: nb.replyChipClicked(chipBtn.modelData)
+                        }
+                    }
+                }
+            }
             Flow {
                 visible: nb.actionList.length > 0 || (nb.hasReply && !nb.replying)
                 width: parent.width
