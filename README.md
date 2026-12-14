@@ -367,14 +367,32 @@ Also make sure **blur is enabled** in your Hyprland `decoration` settings, or th
 
 Select text in any app and press **Super+Alt+W** (or run `qs -c MacShell ipc call writingtools toggle`). The Liquid Glass
 popover reads the Wayland primary selection (falling back to the clipboard) and shows a live preview from the local
-**Qwen2.5-3B-Instruct Q4_K_M** model, CPU-only (`-ngl 0`, 0 MB VRAM). The modes are *Knapper*, *Professioneller*,
+**Qwen3-4B-Instruct-2507 Q4_K_M** model, CPU-only (`-ngl 0`, 0 MB VRAM). The modes are *Knapper*, *Professioneller*,
 *Lockerer*, *Korrekturlesen*, *Übersetzen (DE↔EN)*, *Zusammenfassen / Stichpunkte* and a free-text instruction. **Ersetzen**
 copies the result and pastes it into the focused app, **Kopieren** only copies it, **Esc** cancels.
 
-The model is looked up under `~/models/macshell-ai-bench/text/Qwen2.5-3B-Instruct-Q4_K_M.gguf`; override it with the
+The model is looked up under `~/models/macshell-ai-bench/r2/text/Qwen3-4B-Instruct-2507-Q4_K_M.gguf`; override it with the
 `MACSHELL_WRITING_MODEL` environment variable, `MACSHELL_MODELS_DIR`, Settings (`~/.config/macbar/writing-tools.json`),
 or point `MACSHELL_WRITING_ENDPOINT` at a local OpenAI-compatible server such as `http://127.0.0.1:8088`. Only loopback
 endpoints are accepted. Nothing starts until the first rewrite, and the model is unloaded again after 180 s idle.
+
+### Local AI models
+
+The Stage-2 benchmark picked one winner per role; paths are relative to `~/models/` and every script still falls back
+to whatever small GGUF it finds when the benchmark file is absent.
+
+| Role | Default winner | Speed / quality option |
+|---|---|---|
+| Text (writing, notifications, summaries) | `macshell-ai-bench/r2/text/Qwen3-4B-Instruct-2507-Q4_K_M.gguf` | `.../Qwen3.5-2B-Q4_K_M.gguf` |
+| Vision (screen QA, screenshot tags) | `macshell-ai-bench/vision/Qwen3VL-2B-Instruct-Q4_K_M.gguf` + `mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf` | Qwen3-VL-4B-Instruct |
+| Embeddings (semantic index) | `macshell-ai-bench/r2/embed/jina-embeddings-v2-base-de-Q8_0.gguf` | `macshell-ai-bench/embed/embeddinggemma-300m-Q8_0.gguf` |
+| Speech-to-text (live transcription) | `macshell-ai-bench/stt/cohere-transcribe-2.0-Q4_K_M.gguf` | `.../cohere-transcribe-2.0-nano-Q8_0.gguf` |
+
+The Stage-3 CPU flags live in `MacShell/assets/ai_runtime.py`: text servers run with `-nr`, `-t 6 -tb 8`, `-c 4096`
+and the warm prompt cache (`--cache-prompt`), vision adds `--image-max-tokens 256`, embeddings use `--pooling mean`
+with 32-document batches, and transcription uses `--threads 10` (Nano: 8). Override any value with `MACSHELL_AI_*`
+environment variables (for example `MACSHELL_AI_TEXT_THREADS`, `MACSHELL_AI_IMAGE_MAX_TOKENS`,
+`MACSHELL_AI_STT_THREADS`, `MACSHELL_AI_NO_REPACK=0`) or in `~/.config/macbar/ai-runtime.json`.
 
 ## Search screenshots in Spotlight
 
@@ -386,12 +404,15 @@ With a local vision model, **Auto-rename new screenshots** is on by default when
 
 If `magick` is installed, MacShell scales images down before sending them to the local vision server. Text recognition still uses the original file. An image the server rejects does not stop the rest of the queue.
 
-For image descriptions and tags, start a local OpenAI-compatible vision server. For example, with [llama.cpp](https://github.com/ggml-org/llama.cpp) and the model and projector from [Qwen2.5-VL-3B-Instruct-GGUF](https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF):
+For image descriptions and tags, start a local OpenAI-compatible vision server with the Stage-2/3 winner. The token
+cap halves latency at the same recall:
 
 ```sh
-llama-server -m Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf \
-  --mmproj mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf \
-  --host 127.0.0.1 --port 18193 --alias macshell-screenshots -c 4096 -np 1
+llama-server -m ~/models/macshell-ai-bench/vision/Qwen3VL-2B-Instruct-Q4_K_M.gguf \
+  --mmproj ~/models/macshell-ai-bench/vision/mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf \
+  --host 127.0.0.1 --port 18193 --alias macshell-screenshots \
+  -c 4096 -np 1 -ngl 0 --device none --mmproj-device none \
+  -nr -t 6 -tb 8 --image-max-tokens 256
 ```
 
 Set `MACSHELL_SCREENSHOT_VISION_PORT=18193` in the environment that starts MacShell, then start a new shell process. Only point this at a server that runs inference on your machine. MacShell sends screenshots only to `127.0.0.1`, does not download models, and does not need a server for text search. The local index stores recognized text, descriptions and tags under `${XDG_CACHE_HOME:-$HOME/.cache}/macbar/screenshot-search/`. To remove the index, turn off screenshot search before deleting that directory.

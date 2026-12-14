@@ -3,18 +3,22 @@
 
 Records the microphone or a PipeWire/PulseAudio monitor with pw-record/parec,
 transcribes after stop with transcribe.cpp (Cohere Transcribe 2.0 Q4 by
-default), and optionally summarizes the transcript with a local llama.cpp
-model. A small Unix-socket daemon keeps the recording state so the QML bar can
-toggle it without holding a process open.
+default, Nano as the speed option) and optionally summarizes the transcript with
+the Stage-2 text winner. The Stage-3 CPU flags (--threads 10 for transcribe,
+-nr and -t/-tb for the summarizer) come from ai_runtime.py. A small Unix-socket
+daemon keeps the recording state so the QML bar can toggle it without holding a
+process open.
 
-All paths are configurable through environment variables; nothing depends on a
-specific user name or checkout layout.
+All paths and flags are configurable through environment variables and
+~/.config/macbar/ai-runtime.json; nothing depends on a specific user name or
+checkout layout.
 """
 
 from __future__ import annotations
 
 import argparse
 import atexit
+import importlib.util
 import json
 import os
 import re
@@ -40,6 +44,24 @@ SOCKET_PATH = Path(
 )
 LOCK_PATH = SOCKET_PATH.with_suffix(".lock")
 PID_PATH = SOCKET_PATH.with_suffix(".pid")
+HERE = Path(__file__).resolve().parent
+
+
+def _load_ai_runtime():
+    spec = importlib.util.spec_from_file_location("macshell_ai_runtime", HERE / "ai_runtime.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeError("ai_runtime.py not found next to live-transcribe.py")
+    mod = importlib.util.module_from_spec(spec)
+    old = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = old
+    return mod
+
+
+AI_RUNTIME = _load_ai_runtime()
 
 SAMPLE_RATE = 16000
 SAMPLE_FORMAT = "s16"
@@ -66,11 +88,11 @@ TRANSCRIBE_BIN = _env_or(
 )
 TRANSCRIBE_MODEL = _env_or(
     "MACSHELL_TRANSCRIBE_MODEL",
-    str(HOME / "models" / "macshell-ai-bench" / "stt" / "cohere-transcribe-2.0-Q4_K_M.gguf"),
+    str(HOME / "models" / AI_RUNTIME.DEFAULT_MODELS["stt"]),
 )
 TRANSCRIBE_NANO_MODEL = _env_or(
     "MACSHELL_TRANSCRIBE_NANO_MODEL",
-    str(HOME / "models" / "macshell-ai-bench" / "stt" / "cohere-transcribe-2.0-nano-Q8_0.gguf"),
+    str(HOME / "models" / AI_RUNTIME.DEFAULT_MODELS["stt_speed"]),
 )
 SUMMARY_BIN = _env_or(
     "MACSHELL_SUMMARY_BIN",
@@ -84,7 +106,7 @@ SUMMARY_BIN = _env_or(
 )
 SUMMARY_MODEL = _env_or(
     "MACSHELL_SUMMARY_MODEL",
-    str(HOME / "models" / "macshell-ai-bench" / "text" / "Qwen2.5-3B-Instruct-Q4_K_M.gguf"),
+    str(HOME / "models" / AI_RUNTIME.DEFAULT_MODELS["text"]),
 )
 
 DEFAULT_SUMMARY_PROMPT = (
@@ -197,12 +219,25 @@ def parse_transcribe_output(stdout: str) -> dict[str, Any]:
     return {"text": text, "realtime": realtime}
 
 
+def build_transcribe_cmd(binary: str, weights: str, wav_path: str, language: str = "auto",
+                         nano: bool = False, threads: int | None = None) -> list[str]:
+    """transcribe-cli command with the Stage-3 CPU backend and thread count."""
+    cmd = [binary, "-m", weights, "-q", "--timestamps", "none"]
+    if language and str(language).lower() != "auto":
+        cmd.extend(["-l", str(language)])
+    cmd.extend(AI_RUNTIME.stt_flags(nano=nano, threads=threads))
+    cmd.append(str(wav_path))
+    return cmd
+
+
 def transcribe_audio(
     wav_path: str,
     model: str = "",
     bin_path: str = "",
     language: str = "auto",
     timeout: float = 300.0,
+    threads: int | None = None,
+    nano: bool | None = None,
 ) -> dict[str, Any]:
     """Run transcribe.cpp on a WAV file and return its parsed result."""
     binary = bin_path or TRANSCRIBE_BIN
@@ -215,10 +250,8 @@ def transcribe_audio(
         raise RuntimeError(
             "Cohere Transcribe model not found. Set MACSHELL_TRANSCRIBE_MODEL to a GGUF file."
         )
-    cmd = [binary, "-m", weights, "-q", "--timestamps", "none"]
-    if language and str(language).lower() != "auto":
-        cmd.extend(["-l", str(language)])
-    cmd.append(str(wav_path))
+    is_nano = (str(weights) == str(TRANSCRIBE_NANO_MODEL)) if nano is None else bool(nano)
+    cmd = build_transcribe_cmd(binary, weights, wav_path, language, nano=is_nano, threads=threads)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError as err:
@@ -250,7 +283,23 @@ def parse_summary_output(stdout: str) -> str:
     return result
 
 
-def summarize_text(text: str, timeout: float = 240.0) -> str:
+def build_summary_cmd(binary: str, model: str, prompt: str, threads: int | None = None,
+                      batch: int | None = None, ctx: int | None = None) -> list[str]:
+    """llama-completion command with the Stage-3 text flags (-nr, -t/-tb, -c 4096)."""
+    return [
+        binary,
+        "-m", model,
+        "-p", prompt,
+        "-n", "320",
+        "--temp", "0",
+        "--single-turn",
+        "--no-display-prompt",
+        *AI_RUNTIME.text_completion_flags(threads=threads, batch=batch, ctx=ctx),
+    ]
+
+
+def summarize_text(text: str, timeout: float = 240.0, threads: int | None = None,
+                   batch: int | None = None) -> str:
     """Summarize a transcript with the local llama.cpp model (CPU-only)."""
     if not SUMMARY_BIN or not Path(SUMMARY_BIN).exists():
         raise RuntimeError(
@@ -262,19 +311,7 @@ def summarize_text(text: str, timeout: float = 240.0) -> str:
         )
     if not str(text or "").strip():
         raise RuntimeError("nothing to summarize")
-    cmd = [
-        SUMMARY_BIN,
-        "-m",
-        SUMMARY_MODEL,
-        "-p",
-        summary_prompt(text),
-        "-n",
-        "320",
-        "--temp",
-        "0",
-        "--single-turn",
-        "--no-display-prompt",
-    ]
+    cmd = build_summary_cmd(SUMMARY_BIN, SUMMARY_MODEL, summary_prompt(text), threads=threads, batch=batch)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError as err:

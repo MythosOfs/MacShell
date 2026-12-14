@@ -59,6 +59,28 @@ class AudioCommandTests(unittest.TestCase):
         self.assertEqual(lt.resolve_default_monitor("", "x"), "")
 
 
+class LaunchCommandTests(unittest.TestCase):
+    def test_transcribe_cmd_uses_stage3_threads_and_cpu_backend(self):
+        with mock.patch.dict(os.environ, {"MACSHELL_AI_CONFIG": "/nonexistent-ai-runtime-test"}):
+            cmd = lt.build_transcribe_cmd("/bin/transcribe", "/m.gguf", "/tmp/a.wav", "de")
+        self.assertEqual(cmd[cmd.index("--threads") + 1], str(lt.AI_RUNTIME.stt_threads(False)))
+        self.assertEqual(cmd[cmd.index("--backend") + 1], "cpu")
+        self.assertEqual(cmd[-1], "/tmp/a.wav")
+
+    def test_nano_uses_nano_threads(self):
+        with mock.patch.dict(os.environ, {"MACSHELL_AI_CONFIG": "/nonexistent-ai-runtime-test"}):
+            cmd = lt.build_transcribe_cmd("/bin/transcribe", "/nano.gguf", "/tmp/a.wav", nano=True)
+        self.assertEqual(cmd[cmd.index("--threads") + 1], str(lt.AI_RUNTIME.stt_threads(True)))
+
+    def test_summary_cmd_uses_stage3_text_flags(self):
+        with mock.patch.dict(os.environ, {"MACSHELL_AI_CONFIG": "/nonexistent-ai-runtime-test"}):
+            cmd = lt.build_summary_cmd("/bin/llama-completion", "/m.gguf", "prompt")
+        self.assertIn("-nr", cmd)
+        self.assertEqual(cmd[cmd.index("-c") + 1], "4096")
+        self.assertEqual(cmd[cmd.index("-t") + 1], str(lt.AI_RUNTIME.text_threads()))
+        self.assertEqual(cmd[cmd.index("-tb") + 1], str(lt.AI_RUNTIME.batch_threads()))
+
+
 class ParserTests(unittest.TestCase):
     def test_parse_text_and_realtime(self):
         out = (

@@ -107,9 +107,25 @@ def _http():
     return http.client
 
 
-# Vision-QA winner from Item 492 (bench 2026-12-14): Qwen3VL-2B, 5.24 s/image CPU-only, 0 MB VRAM.
-VISION_DEFAULT_MODEL = "models/macshell-ai-bench/vision/Qwen3VL-2B-Instruct-Q4_K_M.gguf"
-VISION_DEFAULT_MMPROJ = "models/macshell-ai-bench/vision/mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf"
+# Vision-QA winner from Stage 2/3 (bench 2026-12-14): Qwen3-VL-2B, 8.3 s/image with --image-max-tokens 256,
+# CPU-only, 0 MB VRAM. The Stage-3 flags live in ai_runtime.py and stay overridable there.
+def _load_ai_runtime():
+    spec = _importlib_util().spec_from_file_location("macshell_ai_runtime", HERE / "ai_runtime.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeError("ai_runtime.py not found next to shell-ai.py")
+    mod = _importlib_util().module_from_spec(spec)
+    old = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = old
+    return mod
+
+
+AI_RUNTIME = _load_ai_runtime()
+VISION_DEFAULT_MODEL = "models/" + AI_RUNTIME.DEFAULT_MODELS["vision"]
+VISION_DEFAULT_MMPROJ = "models/" + AI_RUNTIME.DEFAULT_MODELS["vision_mmproj"]
 CONTEXT_MODES = {"@screen": "screen", "@sel": "sel"}
 CONTEXT_DEFAULT_QUESTION = {
     "screen": "Beschreibe kurz, was auf diesem Bildschirm zu sehen ist.",
@@ -547,13 +563,35 @@ def find_models() -> list[dict]:
                 out.append({"path": str(p), "name": p.stem, "size": size})
     except OSError:
         pass
+    rec = recommended_text_model()
+    if rec and not any(m["path"] == rec for m in out):
+        p = Path(rec)
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = 0
+        if 0 < size <= SMALL_MODEL_MAX:
+            out.append({"path": rec, "name": p.stem, "size": size})
     out.sort(key=lambda m: m["size"])
     return out[:12]
 
 
+def recommended_text_model() -> str:
+    """The Stage-2 text winner next to the other local models, or '' when the user does not have it."""
+    p = Path(AI_RUNTIME.default_model_path("text"))
+    return str(p) if p.is_file() and p.suffix.lower() == ".gguf" else ""
+
+
 def select_auto_model(models: list[dict] | None = None) -> str:
-    """Pick Auto model: smallest MTP-paired model (e.g. Gemma 4 E2B + MTP) if present, else smallest model."""
-    items = find_models() if models is None else models
+    """Pick Auto model: the recommended Stage-2 text winner when present, else the smallest MTP-paired model,
+    else the smallest model. An explicit `models` list keeps the pure MTP/size order (tests and callers)."""
+    if models is None:
+        recommended = recommended_text_model()
+        if recommended:
+            return recommended
+        items = find_models()
+    else:
+        items = models
     if not items:
         return ""
     for m in items:
@@ -589,11 +627,10 @@ def build_llama_cmd(model: str, port: int, keyfile: Path,
         "-m", model,
         "--host", "127.0.0.1",
         "--port", str(port),
-        "-c", "1536",
         "-np", "1",
         "--no-warmup",
-        "-fa", "on",
         "-ngl", "99",
+        *AI_RUNTIME.text_server_flags(cpu_only=False),
         "--jinja",
         "--no-webui",
         "--alias", "macshell-shell-ai",
@@ -782,12 +819,11 @@ def build_vision_cmd(model: str, mmproj: str, port: int, keyfile: Path,
         "--mmproj", mmproj,
         "--host", "127.0.0.1",
         "--port", str(port),
-        "-c", "4096",
         "-np", "1",
         "--no-warmup",
         "-ngl", "0",
-        "-t", "8",
-        "-fa", "on",
+        *AI_RUNTIME.vision_server_flags(cpu_only=True),
+        "--mmproj-device", "none",
         "--jinja",
         "--no-webui",
         "--alias", "macshell-shell-ai-vision",
