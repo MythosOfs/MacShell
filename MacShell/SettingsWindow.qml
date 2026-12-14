@@ -2210,6 +2210,29 @@ Window {
                         onCommitted: v => { if (spotCard.sc) spotCard.sc.setConfig("aiEndpoint", v); }
                     }
                 }
+                SRow {
+                    t: pal
+                    visible: spotCard.sc ? spotCard.sc.aiEnabled : false
+                    title: I18n.tr("Screen context")
+                    subtitle: I18n.tr("Type @screen to ask the vision model about the active window (Qwen3VL-2B, CPU-only)")
+                    SSwitch {
+                        t: pal
+                        checked: spotCard.sc ? spotCard.sc.aiVisionEnabled : true
+                        onToggled: v => { if (spotCard.sc) spotCard.sc.setConfig("aiVisionEnabled", v); }
+                    }
+                }
+                SRow {
+                    t: pal
+                    visible: spotCard.sc ? (spotCard.sc.aiEnabled && spotCard.sc.aiVisionEnabled) : false
+                    title: I18n.tr("Vision endpoint")
+                    subtitle: I18n.tr("Optional loopback endpoint with Qwen3VL instead of the local model files")
+                    SField {
+                        t: pal
+                        value: spotCard.sc ? spotCard.sc.aiVisionEndpoint : ""
+                        placeholder: "http://127.0.0.1:8081"
+                        onCommitted: v => { if (spotCard.sc) spotCard.sc.setConfig("aiVisionEndpoint", v); }
+                    }
+                }
             }
             SLabel { t: pal; header: true; text: I18n.tr("Screenshots") }
             SCard {

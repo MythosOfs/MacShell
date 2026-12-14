@@ -24,7 +24,7 @@ Item {
                         // is dropped, since the chip now says what is searched
                         function setScope(id) {
                             var next = (uiCtx.spScopeEff === id && id !== "all") ? "all" : id;
-                            if (/^(file|find)\s/i.test(spInput.text)) spInput.text = spInput.text.replace(/^(file|find)\s+/i, "");
+                            if (/^(file|find|~)\s/i.test(spInput.text)) spInput.text = spInput.text.replace(/^(file|find|~)\s+/i, "");
                             uiCtx.spScope = next; uiCtx.spSel = 0;
                         }
                         // first open: uiCtx's onPopChanged ran before this tree existed, so the focus kick happens here
@@ -652,6 +652,7 @@ Item {
                                     x: 12; y: 10
                                     width: parent.width - 24
                                     chips: [{ id: "all", label: I18n.tr("All") }, { id: "apps", label: I18n.tr("Apps") }, { id: "files", label: I18n.tr("Files") },
+                                            { id: "semantic", label: I18n.tr("Semantic") },
                                             { id: "settings", label: I18n.tr("Settings") }, { id: "actions", label: I18n.tr("Actions") }]
                                     current: uiCtx.spScopeEff
                                     onPick: id => { spotRoot.setScope(id); spInput.forceActiveFocus(); }
