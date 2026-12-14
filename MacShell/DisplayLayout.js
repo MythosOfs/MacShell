@@ -257,41 +257,51 @@ function validTransform(t) {
     return SAFE_TRANSFORM.test(String(t))
 }
 
-// One monitor rule: "NAME,WxH@Hz,XxY,SCALE,transform,T[,bitdepth,vrr]" or "NAME,disable".
-function monitorSpec(name, cfg) {
+// Hyprland 0.57 removed the `hyprctl keyword`/`--batch` monitor requests ("unknown request"); monitor rules are
+// applied through Lua now: hyprctl eval 'hl.monitor({ output = "...", ... })'. Names/modes/positions are already
+// restricted to a conservative charset, but cope with the escapes anyway so a literal can never break out.
+function luaString(s) {
+    return '"' + String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n]/g, " ") + '"'
+}
+
+// One hl.monitor({...}) call for a monitor, or "" when the name/mode is unusable.
+// Accepted fields (Hyprland 0.57 MONITOR_FIELDS): output, mode, position, scale, transform, vrr, disabled, ...
+function monitorLua(name, cfg) {
     var n = sanitizeName(name)
     if (!n) return ""
     cfg = cfg || {}
-    if (cfg.enabled === false) return n + ",disable"
+    if (cfg.enabled === false) return "hl.monitor({ output = " + luaString(n) + ", disabled = true })"
     var mode = String(cfg.mode || "")
     if (!validMode(mode)) return ""
     var pos = cfg.position === undefined || cfg.position === null ? "auto" : String(cfg.position)
     if (!validPosition(pos)) pos = "auto"
     var scale = validScale(cfg.scale) ? Number(cfg.scale) : 1
-    var transform = validTransform(cfg.transform) ? parseInt(cfg.transform, 10) : 0
-    var spec = n + "," + mode + "," + pos + "," + scale + ",transform," + transform
-    if (cfg.vrr !== undefined && cfg.vrr !== null && cfg.vrr !== "") {
-        var vrr = clamp(parseInt(cfg.vrr, 10), 0, 2)
-        spec += ",8," + vrr
-    }
-    return spec
+    var fields = [
+        "output = " + luaString(n),
+        "mode = " + luaString(mode),
+        "position = " + luaString(pos),
+        "scale = " + scale
+    ]
+    if (validTransform(cfg.transform)) fields.push("transform = " + parseInt(cfg.transform, 10))
+    if (cfg.vrr !== undefined && cfg.vrr !== null && cfg.vrr !== "") fields.push("vrr = " + clamp(parseInt(cfg.vrr, 10), 0, 2))
+    return "hl.monitor({ " + fields.join(", ") + " })"
 }
 
-// hyprctl --batch payload for a whole layout: { NAME: {enabled, mode, position, scale, transform, vrr} }.
-function buildBatch(layout, order) {
+// Lua payload for a whole layout: { NAME: {enabled, mode, position, scale, transform, vrr} } -> newline-separated calls.
+function buildEval(layout, order) {
     var names = order && order.length ? order.slice() : Object.keys(layout || {})
-    var cmds = []
+    var calls = []
     for (var i = 0; i < names.length; i++) {
         var name = names[i]
         if (!layout || layout[name] === undefined) continue
-        var spec = monitorSpec(name, layout[name])
-        if (spec) cmds.push("keyword monitor " + spec)
+        var call = monitorLua(name, layout[name])
+        if (call) calls.push(call)
     }
-    return cmds.join("; ")
+    return calls.join("\n")
 }
 
-function applyArgv(batch) {
-    return ["hyprctl", "--batch", String(batch || "")]
+function applyArgv(code) {
+    return ["hyprctl", "eval", String(code || "")]
 }
 
 // ── profiles ────────────────────────────────────────────────────────────────

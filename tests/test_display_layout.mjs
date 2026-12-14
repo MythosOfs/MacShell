@@ -70,30 +70,38 @@ assert.deepEqual(J(D.resolutionsOf(modes).map(r => r.w + "x" + r.h)), ["2560x144
 assert.deepEqual(J(D.ratesFor(modes, 1920, 1080)), [144, 60]);
 assert.equal(D.bestMode(modes, 1920, 1080, 120).hz, 144);
 
-// ── hyprctl generation ──
-assert.equal(D.monitorSpec("DP-1", { enabled: true, mode: "2560x1440@144.00", position: "0x0", scale: 1, transform: 0 }),
-    "DP-1,2560x1440@144.00,0x0,1,transform,0");
-assert.equal(D.monitorSpec("DP-2", { enabled: false }), "DP-2,disable");
-assert.equal(D.monitorSpec("DP-3", { enabled: true, mode: "1920x1080@60.00", position: "-1920x0", scale: 1.5, transform: 1, vrr: 2 }),
-    "DP-3,1920x1080@60.00,-1920x0,1.5,transform,1,8,2");
-assert.equal(D.monitorSpec('DP-1"; rm -rf /', { enabled: true, mode: "1920x1080@60.00" }), "", "hostile name rejected");
-assert.equal(D.monitorSpec("DP-1", { enabled: true, mode: '1920x1080"; os.exit()' }), "", "hostile mode rejected");
-assert.equal(D.monitorSpec("DP-1", { enabled: true, mode: "1920x1080@60.00", position: "0x0; evil" }), "DP-1,1920x1080@60.00,auto,1,transform,0", "bad position falls back to auto");
+// ── hyprctl eval generation (Hyprland 0.57 dropped `hyprctl keyword`/`--batch` monitor rules) ──
+assert.equal(D.monitorLua("DP-1", { enabled: true, mode: "2560x1440@144.00", position: "0x0", scale: 1, transform: 0 }),
+    'hl.monitor({ output = "DP-1", mode = "2560x1440@144.00", position = "0x0", scale = 1, transform = 0 })');
+assert.equal(D.monitorLua("DP-2", { enabled: false }), 'hl.monitor({ output = "DP-2", disabled = true })');
+// VRR is a first-class field in hl.monitor, never the old ",8,<vrr>" bitdepth slot
+const vrrCall = D.monitorLua("DP-3", { enabled: true, mode: "1920x1080@60.00", position: "-1920x0", scale: 1.5, transform: 1, vrr: 2 });
+assert.equal(vrrCall, 'hl.monitor({ output = "DP-3", mode = "1920x1080@60.00", position = "-1920x0", scale = 1.5, transform = 1, vrr = 2 })');
+assert.ok(/vrr = 2/.test(vrrCall));
+assert.ok(!/,\s*8\s*,/.test(vrrCall), "VRR must not be emitted in the bitdepth slot");
+assert.match(D.monitorLua("DP-1", { enabled: true, mode: "1920x1080@60.00", vrr: 0 }), /vrr = 0/, "VRR off is still sent explicitly");
+assert.equal(D.monitorLua('DP-1"; rm -rf /', { enabled: true, mode: "1920x1080@60.00" }), "", "hostile name rejected");
+assert.equal(D.monitorLua("DP-1", { enabled: true, mode: '1920x1080"; os.exit()' }), "", "hostile mode rejected");
+assert.equal(D.monitorLua("DP-1", { enabled: true, mode: "1920x1080@60.00", position: "0x0; evil" }),
+    'hl.monitor({ output = "DP-1", mode = "1920x1080@60.00", position = "auto", scale = 1 })', "bad position falls back to auto");
 
-const batch = D.buildBatch({
+const code = D.buildEval({
     "DP-1": { enabled: true, mode: "2560x1440@144.00", position: "0x0", scale: 1, transform: 0 },
     "DP-2": { enabled: false },
     "bad name": { enabled: true, mode: "1920x1080@60.00" }
 }, ["DP-1", "DP-2", "bad name"]);
-assert.equal(batch, "keyword monitor DP-1,2560x1440@144.00,0x0,1,transform,0; keyword monitor DP-2,disable");
-assert.deepEqual(J(D.applyArgv(batch)), ["hyprctl", "--batch", batch]);
+assert.equal(code, 'hl.monitor({ output = "DP-1", mode = "2560x1440@144.00", position = "0x0", scale = 1, transform = 0 })\nhl.monitor({ output = "DP-2", disabled = true })');
+assert.deepEqual(J(D.applyArgv(code)), ["hyprctl", "eval", code]);
 
-// property: no generated batch can ever contain a quote or a shell metacharacter from a name/mode/position
+// property: no name/mode/position can inject Lua syntax or a shell metacharacter
 for (const name of ["DP-1", 'x"; os.exit(); --', "a b", "a,b", "-", "..", "DP_2.1"]) {
     for (const mode of ["1920x1080@60.00", '1920x1080@60"; --', "", "1x1@1"]) {
         for (const position of ["0x0", "-5x10", '0x0" })', "auto", "x"]) {
-            const spec = D.monitorSpec(name, { enabled: true, mode, position, scale: 1, transform: 0 });
-            assert.ok(!/["'`$;|&\\]/.test(spec), `unsafe spec ${JSON.stringify(spec)}`);
+            const call = D.monitorLua(name, { enabled: true, mode, position, scale: 1, transform: 0 });
+            assert.ok(!/[`$;|&]/.test(call), `unsafe call ${JSON.stringify(call)}`);
+            assert.ok(!/\\/.test(call), `unexpected escape ${JSON.stringify(call)}`);
+            assert.equal((call.match(/"/g) || []).length % 2, 0, `unbalanced quotes ${JSON.stringify(call)}`);
+            assert.ok(!/os\.exit|rm -rf/.test(call));
         }
     }
 }

@@ -111,21 +111,20 @@ Scope {
             if (root.monRefreshPending) { root.monRefreshPending = false; root.refreshMons(); }
         } }
     }
-    function applyMode(out, mode) {
-        var m = null;
-        for (var i = 0; i < monList.length; i++) if (monList[i].name === out) m = monList[i];
-        var pos = m ? (m.x + "x" + m.y) : "auto", sc = m ? m.scale : 1;
-        Quickshell.execDetached(["hyprctl", "eval", "hl.monitor({ output = \"" + out + "\", mode = \"" + mode + "\", position = \"" + pos + "\", scale = " + sc + " })"]);
-        monRefreshSoon.restart();
-    }
-    // saved entry: legacy "WxH@Hz" string or { mode, position, scale }; missing position/scale come from the live monitor, else auto / 1
+    // saved entry: legacy "WxH@Hz" string or { mode, position, scale, transform, enabled, vrr }.
+    // Missing fields fall back to the live monitor, then to a safe default, so rotation / disabled / VRR survive a restart.
     function normalizeModeEntry(entry, liveMon) {
         var e = typeof entry === "string" ? { mode: entry } : (entry || {});
-        if (typeof e.mode !== "string" || !/^[A-Za-z0-9.@]+$/.test(e.mode)) return null;
+        var enabled = e.enabled !== false;
+        var mode = typeof e.mode === "string" ? e.mode : "";
+        if (!/^[A-Za-z0-9.@]+$/.test(mode)) { if (enabled) return null; mode = ""; }
         var pos = typeof e.position === "string" && /^(auto|-?[0-9]+x-?[0-9]+)$/.test(e.position) ? e.position
                 : (liveMon ? liveMon.x + "x" + liveMon.y : "auto");
         var sc = typeof e.scale === "number" && e.scale > 0 ? e.scale : (liveMon && liveMon.scale > 0 ? liveMon.scale : 1);
-        return { mode: e.mode, position: pos, scale: sc };
+        var tr = Number.isInteger(e.transform) && e.transform >= 0 && e.transform <= 7 ? e.transform
+               : (liveMon && Number.isFinite(liveMon.transform) ? liveMon.transform : 0);
+        var vrr = Number.isInteger(e.vrr) && e.vrr >= 0 && e.vrr <= 2 ? e.vrr : (liveMon && liveMon.vrr ? 1 : 0);
+        return { enabled: enabled, mode: mode, position: pos, scale: sc, transform: tr, vrr: vrr };
     }
     Timer { id: monRefreshSoon; interval: 700; onTriggered: root.refreshMons() }
     // Display changes are staged by stageArrangement() below; if the user does not press "Keep Changes"
@@ -139,13 +138,15 @@ Scope {
         var mm = displays.modes || {};
         // live positions/scales are needed for legacy entries: wait for the first monitor list (once)
         if (!retried && Object.keys(mm).length > 0 && monList.length === 0) { savedModesPending = true; refreshMons(); return; }
+        var layout = {};
         for (var k in mm) {
+            if (!/^[A-Za-z0-9._-]+$/.test(k)) continue;
             var lm = null;
             for (var i = 0; i < monList.length; i++) if (monList[i].name === k) lm = monList[i];
             var e = normalizeModeEntry(mm[k], lm);
-            if (!e || !/^[A-Za-z0-9._-]+$/.test(k)) continue;
-            Quickshell.execDetached(["hyprctl", "eval", "hl.monitor({ output = \"" + k + "\", mode = \"" + e.mode + "\", position = \"" + e.position + "\", scale = " + e.scale + " })"]);
+            if (e) layout[k] = e;
         }
+        if (Object.keys(layout).length > 0) applyLayout(layout);
         if (displays.primary) root.monitorPrimary = displays.primary;
         refreshMons();
     }
@@ -181,9 +182,9 @@ Scope {
         return out;
     }
     function applyLayout(layout) {
-        var batch = DisplayLayout.buildBatch(layout, Object.keys(layout || {}));
-        if (batch === "") return;
-        Quickshell.execDetached(DisplayLayout.applyArgv(batch));
+        var code = DisplayLayout.buildEval(layout, Object.keys(layout || {}));
+        if (code === "") return;
+        Quickshell.execDetached(DisplayLayout.applyArgv(code));
         monRefreshSoon.restart();
     }
     function applyChrome(barS, dockS) {
@@ -222,7 +223,7 @@ Scope {
             for (var k in old) mm[k] = old[k];
             for (var n in pendingLayout) {
                 var e = pendingLayout[n];
-                mm[n] = { mode: e.mode, position: e.position, scale: e.scale, transform: e.transform, enabled: e.enabled };
+                mm[n] = { mode: e.mode, position: e.position, scale: e.scale, transform: e.transform, enabled: e.enabled, vrr: e.vrr };
             }
             displays = { primary: d.primary || "", modes: mm, profiles: d.profiles || [], activeProfile: d.activeProfile || "" };
             saveDisplays();
