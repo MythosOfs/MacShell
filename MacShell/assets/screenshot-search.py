@@ -4,8 +4,8 @@
 
 import errno
 import fcntl
-import http.client
 import json
+from urllib.parse import quote
 import os
 from pathlib import Path
 import re
@@ -874,6 +874,7 @@ def rename_capture(path, stamp, title, since_ms):
 
 
 def describe(data, mime_type, port, window_app=""):
+    import http.client
     import base64
     magick = shutil.which("magick")
     if magick:
@@ -964,6 +965,7 @@ def index(db, folder, port, rename_since_ms):
 
     vision = "off"
     if port:
+        import http.client
         vision = "on"
         pending = db.execute("""SELECT rowid, path, stamp FROM shots
             WHERE vision_done IS NULL ORDER BY modified DESC LIMIT 8""").fetchall()
@@ -1026,7 +1028,9 @@ def search(query):
         args = (match,)
     else:
         sql += "ORDER BY modified DESC"
-    uri = path.as_uri()
+    # Path.as_uri() imports urllib.request -> http.client -> ssl/email (~30-100 ms) on every search.
+    # Build the file: URI ourselves (same percent-encoding) so a search never pays for the HTTP stack.
+    uri = "file://" + quote(str(path), safe="/")
     try:
         # Normal read-only connection: sees committed WAL rows from a concurrent index pass.
         with closing(sqlite3.connect(uri + "?mode=ro", uri=True, timeout=2)) as db:
