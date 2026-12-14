@@ -330,6 +330,7 @@ hl.bind("SUPER + period",     hl.dsp.exec_cmd(qs .. "spotlight emoji"))
 hl.bind("SUPER + Space",      hl.dsp.exec_cmd(qs .. "spotlight toggle"))
 hl.bind("ALT + TAB",          hl.dsp.exec_cmd(qs .. "switcher next"))
 hl.bind("CTRL + ALT + W",     hl.dsp.exec_cmd(qs .. "wallpapers toggle"))
+hl.bind("SUPER + ALT + W",    hl.dsp.exec_cmd(qs .. "writingtools toggle"))
 hl.bind("PRINT",              hl.dsp.exec_cmd(qs .. "screenshot region"))
 
 -- MacLock (lock screen)
@@ -360,8 +361,22 @@ Also make sure **blur is enabled** in your Hyprland `decoration` settings, or th
 | `tile` | `apply <preset>`, `left`, `right`, `top`, `bottom`, `topLeft`, `topRight`, `bottomLeft`, `bottomRight`, `fill`, `center`, `restore`, `arrangeLeftRight` |
 | `desktop` | `toggle`, `reveal`, `restore` (Show / Reveal Desktop) |
 | `quicknote` | `toggle`, `open`, `close` (floating Quick Note sheet) |
+| `writingtools` | `toggle`, `open`, `close`, `mode <id>`, `rerun` (rewrite the selection in the Liquid Glass popover) |
 
-### Search screenshots in Spotlight
+### Writing Tools
+
+Select text in any app and press **Super+Alt+W** (or run `qs -c MacShell ipc call writingtools toggle`). The Liquid Glass
+popover reads the Wayland primary selection (falling back to the clipboard) and shows a live preview from the local
+**Qwen2.5-3B-Instruct Q4_K_M** model, CPU-only (`-ngl 0`, 0 MB VRAM). The modes are *Knapper*, *Professioneller*,
+*Lockerer*, *Korrekturlesen*, *Übersetzen (DE↔EN)*, *Zusammenfassen / Stichpunkte* and a free-text instruction. **Ersetzen**
+copies the result and pastes it into the focused app, **Kopieren** only copies it, **Esc** cancels.
+
+The model is looked up under `~/models/macshell-ai-bench/text/Qwen2.5-3B-Instruct-Q4_K_M.gguf`; override it with the
+`MACSHELL_WRITING_MODEL` environment variable, `MACSHELL_MODELS_DIR`, Settings (`~/.config/macbar/writing-tools.json`),
+or point `MACSHELL_WRITING_ENDPOINT` at a local OpenAI-compatible server such as `http://127.0.0.1:8088`. Only loopback
+endpoints are accepted. Nothing starts until the first rewrite, and the model is unloaded again after 180 s idle.
+
+## Search screenshots in Spotlight
 
 In System Settings, under Screenshots, turn on **Search screenshots in Spotlight**. Open Spotlight and type `shot` to see recent captures. Try `shot reset vpn` for text or `shot #chart` for a tag. Press Return or click a result to open the original file.
 
