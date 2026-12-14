@@ -767,6 +767,17 @@ ShellRoot {
         function stop(): void { clockApp.stopRing(); }
         function snooze(): void { clockApp.snooze(); }
     }
+    // qs -c MacShell ipc call transcribe toggle | start | stop | summary | open
+    IpcHandler {
+        target: "transcribe"
+        function toggle(): void { macBar.txToggle(); }
+        function start(): void { macBar.txStart(); }
+        function stop(): void { macBar.txStop(); }
+        function summary(): void { macBar.txSummarize(); }
+        function open(): void { macBar.txOpen(); }
+        function source(name: string): void { if (macBar.txState !== "recording") macBar.txSource = name; }
+        function mode(name: string): void { if (macBar.txState !== "recording") macBar.txMode = name; }
+    }
     // qs -c MacShell ipc call about open | close | toggle      (the Apple menu's "About This Linux")
     IpcHandler {
         target: "about"

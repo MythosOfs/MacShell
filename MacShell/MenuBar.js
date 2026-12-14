@@ -342,6 +342,35 @@ function buildLiveActivities(opts) {
             action: "stopRecording"
         });
     }
+    if (opts.transcribing) {
+        out.push({
+            id: "transcribe",
+            kind: "wave",
+            text: fmtShortClock((opts.transcribeSecs || 0) * 1000),
+            color: opts.transcribeSource === "system" ? "#0A84FF" : "#FF453A",
+            pulse: true,
+            action: "transcribeOpen",
+            stopAction: "transcribeStop"
+        });
+    } else if (opts.transcribeBusy) {
+        out.push({
+            id: "transcribe",
+            kind: "wave",
+            text: opts.transcribeBusyText || "Transcribing\u2026",
+            color: "#5E5CE6",
+            pulse: true,
+            action: "transcribeOpen"
+        });
+    } else if (opts.transcribeIdle) {
+        out.push({
+            id: "transcribe",
+            kind: "wave",
+            text: "Transcribe",
+            color: "#5E5CE6",
+            pulse: false,
+            action: "transcribeOpen"
+        });
+    }
     if (opts.ringing) {
         out.push({
             id: "ringing",

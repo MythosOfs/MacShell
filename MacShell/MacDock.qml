@@ -440,6 +440,7 @@ Scope {
         // 4 · Notifications & Sound
         { id: "notifications", sec: 4, name: "Notifications", wg: "bell",      c1: "#FF5E57", c2: "#E8342A", keys: "alerts banners popups do not disturb screenshot" },
         { id: "sound",      sec: 4, name: "Sound",           wg: "speaker",    c1: "#FF5E7E", c2: "#E8344F", keys: "volume output input microphone speakers headphones effects ui sounds" },
+        { id: "transcribe", sec: 4, name: "Transcription",   wg: "mic",        c1: "#7D7AFF", c2: "#5856D6", keys: "live transcription dictation audio call recap cohere whisper microphone summary notes locally on device" },
         { id: "focus",      sec: 4, name: "Focus",           wg: "moon",       c1: "#7D7AFF", c2: "#5856D6", keys: "do not disturb keep awake sleep" },
         // 5 · Security & Accounts
         { id: "privacy",    sec: 5, name: "Privacy & Security", wg: "lock",    c1: "#3D9BFF", c2: "#0A6CFF", keys: "permissions camera mic firewall ufw portal security" },
