@@ -405,6 +405,7 @@ Scope {
     property var finderSelected: null
     property var finderTags: ({})
     property string finderTagFilter: ""
+    property bool finderParentVisible: false   // Miller column 1 is only laid out at >= 540 px (#263)
 
     FileView {
         id: finderTagsStore
@@ -426,6 +427,12 @@ Scope {
     }
     function closeFinder() { finderOpen = false; }
     function toggleFinder(dirPath) { if (finderOpen) closeFinder(); else openFinder(dirPath); }
+    function finderRefreshParent() {
+        // Only scan the parent folder when its Miller column is actually laid out. A narrow Finder window
+        // hides column 1, so the old unconditional second `find` was pure work with no visible result (#263).
+        if (!finderParentVisible) return;
+        fnParProc.running = false; fnParProc.targetPath = finderParentDir; fnParProc.running = true;
+    }
     function finderNavigate(dirPath) {
         var clean = String(dirPath || home).replace(/\/+$/, "") || "/";
         finderDir = clean;
@@ -433,7 +440,7 @@ Scope {
         finderSelected = null;
         finderTagFilter = "";
         fnCurProc.running = false; fnCurProc.targetPath = finderDir; fnCurProc.running = true;
-        fnParProc.running = false; fnParProc.targetPath = finderParentDir; fnParProc.running = true;
+        finderRefreshParent();
     }
     Process {
         id: fnCurProc
@@ -516,6 +523,16 @@ Scope {
                             id: fnMillerRow
                             width: parent.width; height: parent.height - 38; spacing: 8
                             readonly property bool showParentCol: width >= 540
+                            // Fetch the parent listing only while column 1 is visible, and refresh it when the window
+                            // grows back wide enough to show the column again (#263).
+                            onShowParentColChanged: {
+                                root.finderParentVisible = showParentCol;
+                                if (showParentCol) root.finderRefreshParent();
+                            }
+                            Component.onCompleted: {
+                                root.finderParentVisible = showParentCol;
+                                if (showParentCol) root.finderRefreshParent();
+                            }
                             readonly property int sideW: Math.min(156, Math.max(115, Math.floor(width * 0.22)))
                             readonly property int gaps: showParentCol ? 24 : 16
                             readonly property int remW: Math.max(180, width - sideW - gaps)

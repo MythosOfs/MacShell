@@ -54,6 +54,9 @@ for (const pane of ["paneStorage", "panePrivacy", "paneAccessibility", "paneLogi
 const eco = read("MacShell/EcosystemApps.qml");
 const lock = read("MacLock/LockScreen.qml");
 assert.ok(eco.includes("AirDrop & Continuity") && eco.includes("Time Machine") && eco.includes("Finder"), "Ecosystem apps missing");
+// #263: the Finder's parent-directory scan is gated by the visible Miller column, not started on every navigate.
+assert.ok(eco.includes("finderRefreshParent") && eco.includes("finderParentVisible"), "Finder parent scan gate missing");
+assert.ok(!/function finderNavigate[\s\S]*?fnParProc\.running/.test(eco), "finderNavigate still starts the parent scan unconditionally");
 assert.ok(lock.includes("aerialFreezeT") && !lock.includes("MacShell/"), "MacLock Aerial screensaver parity or isolation broken");
 
 // Zero literal float font.pixelSize assignments (Qt6 QML fails at runtime with "int expected")
