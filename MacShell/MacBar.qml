@@ -8409,12 +8409,14 @@ Scope {
                     // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
                     // through batPopL.item
                     active: false
-                    BatteryPopover {
-                        id: batPop
-                        barRef: root
-                        uiRef: ui
-                        palRef: pal
-                        batPopLoader: batPopL
+                    sourceComponent: Component {
+                        BatteryPopover {
+                            id: batPop
+                            barRef: root
+                            uiRef: ui
+                            palRef: pal
+                            batPopLoader: batPopL
+                        }
                     }
                 }
 
@@ -8424,12 +8426,14 @@ Scope {
                     z: 10
                     // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1)
                     active: false
-                    WeatherPopover {
-                        id: wxPop
-                        barRef: root
-                        uiRef: ui
-                        palRef: pal
-                        wxPopLoader: wxPopL
+                    sourceComponent: Component {
+                        WeatherPopover {
+                            id: wxPop
+                            barRef: root
+                            uiRef: ui
+                            palRef: pal
+                            wxPopLoader: wxPopL
+                        }
                     }
                 }
 
@@ -8439,12 +8443,14 @@ Scope {
                     // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
                     // through volPopL.item
                     active: false
-                    VolumePopover {
-                        id: volPop
-                        barRef: root
-                        uiRef: ui
-                        palRef: pal
-                        volPopLoader: volPopL
+                    sourceComponent: Component {
+                        VolumePopover {
+                            id: volPop
+                            barRef: root
+                            uiRef: ui
+                            palRef: pal
+                            volPopLoader: volPopL
+                        }
                     }
                 }
 

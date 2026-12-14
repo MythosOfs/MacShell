@@ -1807,6 +1807,49 @@ def strip_qml_comments_and_strings(src: str) -> str:
     )
 
 
+def loader_without_source_violations(src: str) -> list[int]:
+    """Return 1-based line numbers of `Loader` blocks with `active: false` but
+    no `sourceComponent:`/`source:` at their own property level.
+
+    `src` must already have comments and string literals stripped (see
+    strip_qml_comments_and_strings) so braces inside them cannot confuse the
+    block scan. Only the Loader's own body is inspected: nested brace blocks
+    are blanked out, so a child's `active`/`source` never counts.
+    """
+    violations: list[int] = []
+    for match in re.finditer(r"\bLoader\s*\{", src):
+        open_brace = src.index("{", match.start())
+        depth = 1
+        i = open_brace + 1
+        while i < len(src) and depth:
+            if src[i] == "{":
+                depth += 1
+            elif src[i] == "}":
+                depth -= 1
+            i += 1
+        if depth:
+            continue
+        body = src[open_brace + 1 : i - 1]
+        flat = list(body)
+        inner = 0
+        for idx, ch in enumerate(body):
+            if ch == "{":
+                inner += 1
+                flat[idx] = " "
+            elif ch == "}":
+                inner -= 1
+                flat[idx] = " "
+            elif inner > 0:
+                flat[idx] = " "
+        top = "".join(flat)
+        if not re.search(r"\bactive\s*:\s*false\b", top):
+            continue
+        if re.search(r"\bsourceComponent\s*:", top) or re.search(r"\bsource\s*:", top):
+            continue
+        violations.append(src.count("\n", 0, match.start()) + 1)
+    return violations
+
+
 _QML_MODULE_EXPORTS_CACHE: dict[str, frozenset[str]] = {}
 
 
@@ -3460,6 +3503,24 @@ class RepoInvariantsTest(unittest.TestCase):
             [],
             f"Found {len(offenders)} hyprctl --batch splitter violation(s) (must use shared/BatchSplit.js):\n"
             + "\n".join(offenders),
+        )
+
+    def test_lazy_loaders_declare_a_source(self):
+        """Every `Loader` with `active: false` must define sourceComponent:/source:,
+        otherwise `.item` stays null forever and the lazy popover never opens."""
+        offenders: list[str] = []
+        for path in sorted((ROOT / "MacShell").rglob("*.qml")):
+            if path.is_symlink() or "shared" in path.relative_to(ROOT / "MacShell").parts:
+                continue
+            code = strip_qml_comments_and_strings(path.read_text(encoding="utf-8"))
+            for line in loader_without_source_violations(code):
+                rel = path.relative_to(ROOT)
+                offenders.append(f"{rel}:{line}")
+        self.assertEqual(
+            offenders,
+            [],
+            "Loader with `active: false` but no sourceComponent:/source: "
+            "(its .item would always be null):\n" + "\n".join(offenders),
         )
 
     def test_no_bytecode_or_archives(self):
