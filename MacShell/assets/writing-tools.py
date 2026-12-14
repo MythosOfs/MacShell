@@ -19,13 +19,11 @@ MACSHELL_MODELS_DIR. No user name is baked in.
 
 from __future__ import annotations
 
-import ctypes
 import fcntl
 import json
 import os
 import queue
 import re
-import secrets
 import signal
 import socket
 import stat
@@ -415,6 +413,7 @@ def sock_path() -> Path:
 
 
 def set_pdeathsig() -> None:
+    import ctypes
     try:
         ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)
     except OSError:
@@ -547,6 +546,7 @@ class Daemon:
             except (OSError, _http().HTTPException):
                 pass
         self.stop_llama()
+        import secrets
         self.port, self.key = free_port(), secrets.token_hex(16)
         rd = ensure_runtime_dir()
         keyfile = rd / "macshell-writing-tools.key"
