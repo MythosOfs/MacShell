@@ -431,6 +431,11 @@ Canvas {
                 rrect(2, 4.4, 2.8, 2.6, 0.8); ctx.fill();
                 rrect(2, 7.7, 2.8, 2.6, 0.8); ctx.fill();
                 rrect(2, 11, 2.8, 2.6, 0.8); ctx.fill();
+            } else if (k === "tv") {
+                // TV: wide screen with two little antennae and a stand
+                rrect(1.9, 4.6, 14.2, 9.2, 2); ctx.stroke();
+                line(6.2, 2.6, 9, 4.6); line(11.8, 2.6, 9, 4.6);
+                line(6.6, 16, 11.4, 16); line(9, 13.8, 9, 16);
             } else if (k === "kblight") {
                 line(3.2, 13.5, 14.8, 13.5);
                 line(6.2, 11.2, 11.8, 11.2);

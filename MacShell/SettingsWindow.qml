@@ -1701,7 +1701,7 @@ Window {
                     SSlider {
                         id: scaleSlider
                         property real pend: 1
-                        t: pal; from: 0.5; to: 1.25; stepSize: 0.05
+                        t: pal; from: 0.5; to: 2.0; stepSize: 0.05
                         resetValue: 1.0
                         value: pressed ? pend : (root.bar ? root.bar.uiScaleManual : 1)
                         leftLabel: I18n.tr("Smaller"); rightLabel: I18n.tr("Larger")
@@ -1711,6 +1711,50 @@ Window {
                             else if (root.bar) root.bar.uiScaleManual = r;     // e.g. "Reset to default"
                         }
                         onReleased: { if (root.bar) root.bar.uiScaleManual = Math.round(pend * 100) / 100; }
+                    }
+                }
+            }
+            SCard {
+                t: pal
+                SRow {
+                    t: pal
+                    title: I18n.tr("TV Mode")
+                    subtitle: I18n.tr("Switches the menu bar, menus, Spotlight, Control Center and Dock to living-room size, and restores the desktop values when turned off")
+                    SSwitch {
+                        t: pal
+                        checked: root.bar ? root.bar.tvMode : false
+                        onToggled: v => { if (root.bar) root.bar.setTvMode(v); }
+                    }
+                }
+                SRow {
+                    t: pal
+                    title: I18n.tr("TV scale")
+                    subtitle: I18n.tr("Scale applied while TV mode is on (") + Math.round((root.bar ? root.bar.tvModeScale : 2.0) * 100) + "%)"
+                    SSlider {
+                        id: tvScaleSlider
+                        property real pend: 2.0
+                        t: pal; from: 1.25; to: 2.0; stepSize: 0.05
+                        resetValue: 2.0
+                        value: pressed ? pend : (root.bar ? root.bar.tvModeScale : 2.0)
+                        leftLabel: I18n.tr("Smaller"); rightLabel: I18n.tr("Larger")
+                        onMoved: v => {
+                            var r = Math.round(v * 100) / 100;
+                            if (pressed) pend = r;
+                            else if (root.bar) root.bar.tvModeScale = r;
+                        }
+                        onReleased: { if (root.bar) root.bar.tvModeScale = Math.round(pend * 100) / 100; }
+                    }
+                }
+                SRow {
+                    t: pal
+                    title: I18n.tr("TV Dock icon size")
+                    subtitle: I18n.tr("Dock icon size while TV mode is on (") + (root.bar ? root.bar.tvModeDockIconSize : 80) + " px)"
+                    SSlider {
+                        t: pal; from: 40; to: 128; stepSize: 2
+                        resetValue: 80
+                        value: root.bar ? root.bar.tvModeDockIconSize : 80
+                        leftLabel: I18n.tr("Small"); rightLabel: I18n.tr("Large")
+                        onMoved: v => { if (root.bar) root.bar.tvModeDockIconSize = Math.round(v / 2) * 2; }
                     }
                 }
             }

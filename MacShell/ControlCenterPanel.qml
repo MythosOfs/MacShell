@@ -25,6 +25,9 @@ Item {
                                 : (uiCtx.ccPage === "focus" ? ccFocusPage.height : ccMirrorPage.height)))
                         x: Math.max(8, uiCtx.width - width - 10)
                         y: barCtx.barH + 8
+                        // Viewport fit: at TV scale (2x) the 300 px panel would grow past the bottom edge;
+                        // the effective scale shrinks only as much as the screen and the popup layer require.
+                        readonly property real popScale: barCtx.fitPopupScale(width, height, y, barCtx.barPopupScale)
                         // opening: the panel grows out of the Control Center button on a critically damped spring (no overshoot, like
                         // macOS), while the controls stretch up into place one row after another. Closing is a quicker spring.
                         readonly property bool opening: uiCtx.pop === "cc" && hostLoader.status === Loader.Ready
@@ -35,7 +38,7 @@ Item {
                         opacity: Math.max(0, Math.min(1, openT * 2.2))
                         visible: opacity > 0
                         // morph: the panel grows out of the button a little while it springs open
-                        scale: barCtx.barPopupScale * (0.94 + 0.06 * Math.min(1.0, openT))
+                        scale: cc.popScale * (0.94 + 0.06 * Math.min(1.0, openT))
                         transformOrigin: Item.TopRight
                         // morph blur: the whole panel starts out of focus and sharpens as it opens; on close it blurs out again.
                         // The layer only exists while the animation runs, so the open panel is drawn directly (crisp text, no extra pass).
@@ -65,7 +68,7 @@ Item {
                         // At the default size both are identical; at any other bar size the old code captured the unscaled rectangle, so the
                         // backdrop (the tree in the wallpaper) landed in the wrong place and at the wrong size.
                         readonly property rect capLocal: Qt.rect(cc.x - 64, cc.y - 64, cc.width + 128, cc.height + 128)
-                        readonly property real capS: barCtx.barPopupScale
+                        readonly property real capS: cc.popScale
                         readonly property rect capScreen: Qt.rect((cc.x + cc.width) + (capLocal.x - (cc.x + cc.width)) * capS,
                                                                   cc.y + (capLocal.y - cc.y) * capS,
                                                                   capLocal.width * capS, capLocal.height * capS)
@@ -187,6 +190,7 @@ Item {
                             case "airdrop": return cAirDrop;
                             case "record": return cRecord;
                             case "gaming": return cGaming;
+                            case "tv": return cTv;
                             case "stagemanager": return cStage;
                             }
                             return null;
@@ -279,6 +283,17 @@ Item {
                                 title: I18n.tr("Game Mode")
                                 subtitle: barCtx.gamingAutoActive && !barCtx.gamingMode ? I18n.tr("On (game detected)") : (barCtx.gaming ? I18n.tr("On") : (barCtx.gamingAuto ? I18n.tr("Auto") : I18n.tr("Off")))
                                 onClicked: barCtx.gamingMode = !barCtx.gaming
+                            }
+                        }
+                        Component {
+                            id: cTv
+                            CCButton { barCtx: cc.barCtx;
+                                t: ccPalCtx; gx: ccg
+                                on: barCtx.tvMode
+                                kind: "tv"; onTint: String(barCtx.accent)
+                                title: I18n.tr("TV Mode")
+                                subtitle: barCtx.tvMode ? (Math.round(barCtx.tvModeScale * 10) / 10) + "\u00d7 " + I18n.tr("Scale") : I18n.tr("Off")
+                                onClicked: barCtx.toggleTvMode()
                             }
                         }
                         Component {

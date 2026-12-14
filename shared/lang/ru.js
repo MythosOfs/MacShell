@@ -789,5 +789,14 @@ var strings = {
     "Authentication error": "Ошибка аутентификации",
     "Not started by greetd": "Запущено не через greetd",
     "No user to log in": "Нет пользователя для входа",
-    "H:mm": "H:mm"
+    "H:mm": "H:mm",
+    "TV Mode": "ТВ-режим",
+    "TV scale": "Масштаб ТВ",
+    "TV Dock icon size": "Размер значков Dock в ТВ-режиме",
+    "Scale": "Масштаб",
+    "Switches the menu bar, menus, Spotlight, Control Center and Dock to living-room size, and restores the desktop values when turned off": "Переводит строку меню, меню, Spotlight, Пункт управления и Dock на крупный размер для гостиной и восстанавливает значения рабочего стола при выключении",
+    "Scale applied while TV mode is on (": "Масштаб, применяемый в ТВ-режиме (",
+    "Dock icon size while TV mode is on (": "Размер значков Dock в ТВ-режиме (",
+    "On – press Return to turn off": "Включено – нажмите Enter, чтобы выключить",
+    "Off – press Return to turn on": "Выключено – нажмите Enter, чтобы включить"
 };
