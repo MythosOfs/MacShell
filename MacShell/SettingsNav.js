@@ -314,6 +314,8 @@ var INDEX = [
     {"p":"menubar","t":"Model"},
     {"p":"menubar","t":"Model file","s":"A GGUF file, 1.5–4B parameters"},
     {"p":"menubar","t":"Local endpoint","s":"Optional: an OpenAI-compatible server on this computer instead of the model file"},
+    {"p":"menubar","t":"Screen context","s":"Type @screen to ask the vision model about the active window (Qwen3VL-2B, CPU-only)"},
+    {"p":"menubar","t":"Vision endpoint","s":"Optional loopback endpoint with Qwen3VL instead of the local model files"},
     {"p":"menubar","t":"Screenshots"},
     {"p":"menubar","t":"Save on Desktop","s":"New screenshots land on the Desktop as icons. Turn off to save them in the folder below"},
     {"p":"menubar","t":"Save to a folder","s":"Press Print to select an area. Turn off to only copy it to the clipboard"},

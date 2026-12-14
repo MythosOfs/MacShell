@@ -3869,6 +3869,12 @@ Scope {
     // their kind, with a "No Results" row so the panel and its chips stay on screen when a scope has nothing.
     function scopedItems(q, scope) {
         if (scope === "all" || /^(file|find)\s/i.test(q || "")) return homeItems(q);
+        if (scope === "semantic") {
+            var sem = (typeof spotContent !== "undefined" && spotContent) ? spotContent.semanticItems("~ " + q, []) : [];
+            if (sem.length > 0) return sem;
+            return [{ title: I18n.tr("Searching semantically…"), sub: I18n.tr("Semantic"), glyph: "search",
+                      hint: true, run: function () {} }];
+        }
         var r = scope === "apps" ? appItems(q, 12) : scope === "files" ? homeItems("file " + q)
               : scope === "settings" ? settingsItems(q, 12) : actionItems(q);
         return r.length > 0 ? r : [{ title: I18n.tr("No Results"), sub: "", glyph: "search", hint: true, run: function () {} }];
@@ -6296,8 +6302,9 @@ Scope {
                 readonly property bool spFull: spMode === "apps" || spMode === "clip" || spMode === "emoji"
                 // macOS 27 scope chips over the results (all | apps | files | settings | actions); a typed "file " prefix counts as Files
                 property string spScope: "all"
-                readonly property var spScopes: ["all", "apps", "files", "settings", "actions"]
-                readonly property string spScopeEff: /^(file|find)\s/i.test(spQuery) ? "files" : spScope
+                readonly property var spScopes: ["all", "apps", "files", "semantic", "settings", "actions"]
+                readonly property string spScopeEff: /^(file|find)\s/i.test(spQuery) ? "files"
+                                                        : /^~\s/.test(spQuery) ? "semantic" : spScope
                 // category chips of the Applications panel: "" = every section
                 property string spAppCat: ""
                 // action panel (Ctrl+K / Alt+Return / right click / Tab): actions for the selected result, walked with Up/Down

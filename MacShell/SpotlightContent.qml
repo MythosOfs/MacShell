@@ -109,6 +109,78 @@ Scope {
             if (h.kind === "window" && seen[h.title]) continue;
             out.push(h);
         }
+        var sem = (typeof sc.semanticItems === "function") ? sc.semanticItems(s, out) : [];
+        for (var k = 0; k < sem.length && k < 4; k++) out.push(sem[k]);
+        return out;
+    }
+
+    // ── semantic search: assets/semantic-search.py (xerj + EmbeddingGemma, local fallback when the node is down) ──
+    readonly property string semanticScript: decodeURIComponent(String(Qt.resolvedUrl("assets/semantic-search.py")).replace(/^file:\/\//, ""))
+    property string semQuery: ""
+    property string semFor: ""
+    property string semResultsFor: ""
+    property var semHits: []
+    property var semRows: []
+    function semanticWanted(s) {
+        s = String(s || "").trim();
+        if (s.indexOf("~ ") === 0) return s.length > 2;
+        return s.split(/\s+/).length >= 3 && !sc.isAsk(s);
+    }
+    function semanticQueryOf(s) { return String(s || "").trim().replace(/^~\s+/, ""); }
+    function requestSemantic(q) {
+        q = String(q || "").trim();
+        if (q === semQuery) return;
+        semQuery = q;
+        if (q.length < 2) { semHits = []; semRows = []; semResultsFor = q; semDebounce.stop(); return; }
+        semDebounce.restart();
+    }
+    Timer {
+        id: semDebounce
+        interval: 120
+        onTriggered: if (sc.semQuery.length >= 2 && !semProc.running) { sc.semFor = sc.semQuery; semProc.running = true; }
+    }
+    Process {
+        id: semProc
+        command: ["python3", "-I", sc.semanticScript, "search", sc.semFor, "--limit", "12"]
+        stdout: StdioCollector { onStreamFinished: {
+            var a = [];
+            try { a = JSON.parse(text); } catch (e) { a = []; }
+            var rows = [];
+            for (var i = 0; i < (Array.isArray(a) ? a.length : 0); i++) {
+                var h = a[i];
+                if (!h || typeof h.title !== "string" || !h.title) continue;
+                rows.push({
+                    title: h.title,
+                    sub: I18n.tr("Semantic") + (h.kind ? " · " + h.kind : "") + (h.sub ? " · " + h.sub : ""),
+                    glyph: h.kind === "screenshot" ? "image" : (h.kind === "clipboard" ? "clipboard" : "doc"),
+                    filePath: h.path && String(h.path).charAt(0) === "/" ? String(h.path) : undefined,
+                    kind: "semantic",
+                    run: sc.semanticRun(h)
+                });
+            }
+            sc.semHits = Array.isArray(a) ? a : [];
+            sc.semRows = rows;
+            sc.semResultsFor = sc.semFor;
+        } }
+        onExited: if (sc.semQuery.length >= 2 && sc.semFor !== sc.semQuery) semDebounce.restart()
+    }
+    function semanticRun(h) {
+        if (h && h.path && String(h.path).charAt(0) === "/") return function () { if (sc.bar) sc.bar.openPath(String(h.path)); };
+        return function () { if (h && h.title) Quickshell.execDetached(["wl-copy", String(h.title)]); };
+    }
+    function semanticItems(q, taken) {
+        var s = String(q || "").trim();
+        if (!semanticWanted(s)) return [];
+        var sq = semanticQueryOf(s);
+        Qt.callLater(sc.requestSemantic, sq);
+        if (semResultsFor !== sq) return [];
+        var seen = {};
+        for (var i = 0; taken && i < taken.length; i++) seen[String(taken[i].title)] = true;
+        var out = [];
+        for (var j = 0; j < semRows.length; j++) {
+            if (seen[semRows[j].title]) continue;
+            out.push(semRows[j]);
+        }
         return out;
     }
 
@@ -117,9 +189,14 @@ Scope {
     property bool aiEnabled: false
     property string aiModel: ""
     property string aiEndpoint: ""
+    property bool aiVisionEnabled: true
+    property string aiVisionModel: ""
+    property string aiVisionMmproj: ""
+    property string aiVisionEndpoint: ""
     property var contentDirs: []
     property var models: []
     property string askQ: ""          // question sent
+    property string askContext: ""    // "" | "screen" | "sel"
     property string askFor: ""        // question the answer belongs to
     property bool asking: false
     property var streamChunks: []     // incremental tokens while asking, joined only when rendered (no O(n²) string concat)
@@ -132,12 +209,20 @@ Scope {
     property var pendingClientMsgs: []
     property double lastPrewarmMs: 0
 
-    // "?" always opens the Ask card; "ask …" only while Shell AI is on, so app searches like "ask" stay normal
-    function isAsk(q) { return (sc.aiEnabled ? /^(\?\s*|ask\s+)\S/i : /^\?\s*\S/).test(String(q || "").trim()); }
-    function isPrewarmTrigger(q) { return sc.aiEnabled && /^(?:\?\s+|ask\s+)/i.test(String(q || "").replace(/^\s+/, "")); }
+    // "?" always opens the Ask card; "ask …", "@screen …" and "@sel …" only while Shell AI is on.
+    function isAsk(q) {
+        var s = String(q || "").trim();
+        if (/^@(screen|sel)\b/i.test(s)) return sc.aiEnabled;
+        return (sc.aiEnabled ? /^(\?\s*|ask\s+)\S/i : /^\?\s*\S/).test(s);
+    }
+    function contextMode(q) {
+        var m = /^@(screen|sel)\b/i.exec(String(q || "").trim());
+        return m ? m[1].toLowerCase() : "";
+    }
+    function isPrewarmTrigger(q) { return sc.aiEnabled && /^(?:\?\s+|ask\s+|@screen\b|@sel\b)/i.test(String(q || "").replace(/^\s+/, "")); }
     function maybePrewarm(q) { if (isPrewarmTrigger(q)) prewarm(); }
     function question(q) {
-        return String(q || "").trim().replace(/^(\?\s*|ask\s+)/i, "").replace(/^["“„](.*)["”“]$/, "$1").trim();
+        return String(q || "").trim().replace(/^(\?\s*|ask\s+|@screen\b[\s:,+-]*|@sel\b[\s:,+-]*)/i, "").replace(/^["“„](.*)["”“]$/, "$1").trim();
     }
     function streamBody() { return streamChunks.join(""); }
     function appendStream(d) { streamChunks.push(d); streamTick++; }
@@ -236,9 +321,9 @@ Scope {
     }
 
     function askItems(q) {
-        var qq = question(q), tick = streamTick;      // read streamTick so token updates re-evaluate the card
-        var answered = reply !== null && askFor === qq && !asking;
-        var streaming = asking && askQ === qq && streamChunks.length > 0;
+        var qq = question(q), mode = contextMode(q), tick = streamTick;   // read streamTick so token updates re-evaluate
+        var answered = reply !== null && askFor === qq && askContext === mode && !asking;
+        var streaming = asking && askQ === qq && askContext === mode && streamChunks.length > 0;
         var streamVal = streaming ? streamBody() : "";
         if (aiEnabled && !asking && !answered && (Date.now() - lastPrewarmMs >= 15000)) {
             Qt.callLater(sc.prewarm);
@@ -253,44 +338,55 @@ Scope {
             sub = I18n.tr("Shell AI");
             body = streamVal;
         } else if (asking && askQ === qq) {
-            title = qq; sub = I18n.tr("Shell AI · Thinking…");
+            title = (mode === "screen" ? I18n.tr("Screen") : mode === "sel" ? I18n.tr("Selection") : qq);
+            sub = I18n.tr("Shell AI · " + (mode === "screen" ? "Analysing the active window…" : mode === "sel" ? "Reading the selection…" : "Thinking…"));
             body = I18n.tr("Thinking…");
         } else if (answered) {
             title = String(reply.answer || feedback || I18n.tr("Done")).split("\n")[0];
-            sub = I18n.tr("Shell AI") + (feedback ? " · " + feedback : "");
+            sub = I18n.tr("Shell AI") + (mode ? " · " + (mode === "screen" ? I18n.tr("Screen") : I18n.tr("Selection")) : "")
+                  + (feedback ? " · " + feedback : "");
             body = String(reply.answer || "") + (feedback ? (reply.answer ? "\n\n" : "") + feedback : "");
+        } else if (mode) {
+            title = (mode === "screen" ? I18n.tr("Screen") : I18n.tr("Selection")) + ": " + qq;
+            sub = I18n.tr(mode === "screen" ? "Shell AI · Vision model · Return to analyse the active window"
+                                            : "Shell AI · Selected text + active window · Return to explain");
+            body = I18n.tr(mode === "screen"
+                ? "Takes a screenshot of the active window and asks the local Qwen3VL-2B vision model (CPU-only)."
+                : "Sends the primary selection and the active window title/app to the local model.");
         } else {
             title = I18n.tr("Ask Shell AI") + ": " + qq;
             sub = I18n.tr("Shell AI · Local model · Return to ask");
             body = I18n.tr("Runs on this computer. Can set volume, brightness, Do Not Disturb, dark mode, focus windows, open apps, search your notes and start timers.");
         }
         return [{
-            title: title, sub: sub, glyph: "bolt", keepOpen: true,
+            title: title, sub: sub, glyph: mode === "screen" ? "image" : (mode === "sel" ? "clipboard" : "bolt"), keepOpen: true,
             card: { kind: "ai", title: (answered || streaming) ? I18n.tr("Shell AI") : qq, subtitle: (answered || streaming) ? qq : sub, body: body },
             run: function () {
-                if (sc.aiEnabled) sc.ask(qq);
+                if (sc.aiEnabled) sc.ask(qq, mode);
                 else if (sc.bar && sc.bar.openSettings) sc.bar.openSettings("spotlight");
             }
         }];
     }
 
-    function ask(qq) {
+    function ask(qq, mode) {
+        mode = mode || "";
         if (!qq) return;
-        if (asking && askQ === qq) return;             // same question already running
-        var fast = FastPath.parse(qq);
+        if (asking && askQ === qq && askContext === mode) return;   // same question already running
+        var fast = mode ? null : FastPath.parse(qq);
         if (fast) {
             if (asking) { askTimeout.stop(); asking = false; }   // a fast path answer supersedes a running request
-            askQ = qq; clearStream();
+            askQ = qq; askContext = ""; clearStream();
             feedback = runAction(fast);
             reply = { ok: true, answer: "", action: fast, fastPath: true };
             askFor = qq;
             return;
         }
-        // A new question supersedes the running one: bump the id so its late deltas/done are ignored (no 160 s block).
-        askQ = qq; asking = true; reply = null; feedback = ""; clearStream();
+        // A new question supersedes the running one: bump the id so its late deltas/done are ignored.
+        askQ = qq; askContext = mode; asking = true; reply = null; feedback = ""; clearStream();
         activeReqId = ++reqSeq;
+        askTimeout.interval = mode === "screen" ? 220000 : 160000;
         askTimeout.restart();
-        sendClient({ op: "ask", id: activeReqId, q: qq, stream: true });
+        sendClient({ op: "ask", id: activeReqId, q: qq, stream: mode !== "screen", context: mode ? { mode: mode } : undefined });
     }
     Timer {
         id: askTimeout
@@ -412,6 +508,10 @@ Scope {
             sc.aiEnabled = c.aiEnabled === true;
             sc.aiModel = String(c.aiModel || "");
             sc.aiEndpoint = String(c.aiEndpoint || "");
+            sc.aiVisionEnabled = c.aiVisionEnabled !== false;
+            sc.aiVisionModel = String(c.aiVisionModel || "");
+            sc.aiVisionMmproj = String(c.aiVisionMmproj || "");
+            sc.aiVisionEndpoint = String(c.aiVisionEndpoint || "");
             sc.contentDirs = Array.isArray(c.contentDirs) ? c.contentDirs : [];
             sc.models = Array.isArray(c.models) ? c.models : [];
         } }
@@ -421,9 +521,14 @@ Scope {
         if (key === "aiEnabled") aiEnabled = value === true;
         else if (key === "aiModel") aiModel = String(value);
         else if (key === "aiEndpoint") aiEndpoint = String(value);
+        else if (key === "aiVisionEnabled") aiVisionEnabled = value === true;
+        else if (key === "aiVisionModel") aiVisionModel = String(value);
+        else if (key === "aiVisionMmproj") aiVisionMmproj = String(value);
+        else if (key === "aiVisionEndpoint") aiVisionEndpoint = String(value);
         else if (key === "contentDirs") contentDirs = String(value).split(/[,:\n]/).map(function (d) { return d.trim(); }).filter(function (d) { return d !== ""; });
         else return;
-        cfgQueue = cfgQueue.concat([[key, key === "aiEnabled" ? String(value === true) : String(value)]]);
+        var stored = (key === "aiEnabled" || key === "aiVisionEnabled") ? String(value === true) : String(value);
+        cfgQueue = cfgQueue.concat([[key, stored]]);
         if (!cfgSet.running) cfgNext();
         if (key === "aiEnabled" && value !== true) {
             askTimeout.stop();

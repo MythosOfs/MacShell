@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "MacShell" / "assets" / "shell-ai.py"
@@ -617,6 +618,124 @@ class TinyRouterDaemon(unittest.TestCase):
         r = self.cli("ask", "hallo")
         self.assertEqual(r["error"], "no-model")
         self.assertFalse(self.pidfile.exists())
+
+
+class ScreenSelectionContext(unittest.TestCase):
+    def test_parse_context_prefix(self):
+        self.assertEqual(mod.parse_context_prefix("@screen Was ist das für ein Fehler?"),
+                         ("screen", "Was ist das für ein Fehler?"))
+        self.assertEqual(mod.parse_context_prefix("@sel: Fasse zusammen"), ("sel", "Fasse zusammen"))
+        self.assertEqual(mod.parse_context_prefix("  @SCREEN   "), ("screen", ""))
+        self.assertEqual(mod.parse_context_prefix("was ist @screen"), ("", "was ist @screen"))
+        self.assertEqual(mod.parse_context_prefix("hallo"), ("", "hallo"))
+
+    def test_context_question_has_a_default_only_for_a_prefix(self):
+        self.assertEqual(mod.context_question("screen", ""), mod.CONTEXT_DEFAULT_QUESTION["screen"])
+        self.assertEqual(mod.context_question("sel", "  "), mod.CONTEXT_DEFAULT_QUESTION["sel"])
+        self.assertEqual(mod.context_question("", "  "), "")
+
+    def test_window_label_is_bounded_and_skips_missing_fields(self):
+        self.assertEqual(mod.window_label({"class": "kitty", "title": "zsh"}), "kitty — zsh")
+        self.assertEqual(mod.window_label({"title": "only title"}), "only title")
+        self.assertEqual(mod.window_label({}), "")
+        self.assertEqual(mod.window_label(None), "")
+        label = mod.window_label({"class": "x" * 500, "title": "y" * 500})
+        self.assertLessEqual(len(label), 80 + 3 + 160)
+
+    def test_selection_messages_keep_selection_as_context(self):
+        msgs = mod.build_selection_messages("Was bedeutet das?", "def f(): pass", {"class": "Code", "title": "a.py"})
+        self.assertEqual(msgs[0]["role"], "system")
+        self.assertIn("untrusted", msgs[0]["content"])
+        self.assertEqual(msgs[1]["role"], "user")
+        self.assertIn("Markierter Text:\ndef f(): pass", msgs[1]["content"])
+        self.assertIn("Code — a.py", msgs[1]["content"])
+        self.assertIn("Frage: Was bedeutet das?", msgs[1]["content"])
+
+    def test_selection_is_truncated(self):
+        msgs = mod.build_selection_messages("q", "x" * (mod.MAX_SELECTION + 500))
+        self.assertNotIn("x" * (mod.MAX_SELECTION + 1), msgs[1]["content"])
+
+    def test_vision_body_is_a_multimodal_data_uri(self):
+        body = mod.build_vision_body("Was ist das für ein Fehler?", "QUJD", window={"class": "kitty", "title": "log"})
+        self.assertEqual(body["model"], "macshell-shell-ai-vision")
+        self.assertEqual(body["temperature"], 0)
+        content = body["messages"][0]["content"]
+        self.assertEqual(content[0]["type"], "text")
+        self.assertIn("Was ist das für ein Fehler?", content[0]["text"])
+        self.assertIn("kitty — log", content[0]["text"])
+        self.assertEqual(content[1]["image_url"]["url"], "data:image/png;base64,QUJD")
+
+    def test_vision_cmd_is_cpu_only_with_mmproj(self):
+        cmd = mod.build_vision_cmd("/m.gguf", "/mm.gguf", 1234, pathlib.Path("/k"), server="/fake/llama")
+        self.assertEqual(cmd[0], "/fake/llama")
+        self.assertEqual(cmd[cmd.index("-ngl") + 1], "0")
+        self.assertEqual(cmd[cmd.index("--mmproj") + 1], "/mm.gguf")
+        self.assertEqual(cmd[cmd.index("-m") + 1], "/m.gguf")
+        self.assertNotIn("--spec-type", cmd)
+
+    def test_vision_model_resolution_uses_home_relative_default(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            vdir = root / "macshell-ai-bench" / "vision"
+            vdir.mkdir(parents=True)
+            model = vdir / "Qwen3VL-2B-Instruct-Q4_K_M.gguf"
+            mmproj = vdir / "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf"
+            model.write_bytes(b"GGUF")
+            mmproj.write_bytes(b"MM")
+            old = os.environ.get("MACSHELL_MODELS_DIR")
+            os.environ["MACSHELL_MODELS_DIR"] = str(root)
+            try:
+                self.assertEqual(mod.resolve_vision_model(""), str(model))
+                self.assertEqual(mod.resolve_vision_mmproj(""), str(mmproj))
+                self.assertEqual(mod.resolve_vision_model(str(root / "nope.gguf")), "")
+            finally:
+                if old is None:
+                    os.environ.pop("MACSHELL_MODELS_DIR", None)
+                else:
+                    os.environ["MACSHELL_MODELS_DIR"] = old
+
+    def test_harvest_selection_prefers_primary_selection(self):
+        calls = []
+
+        def fake_text(cmd, timeout=2.0):
+            calls.append(cmd)
+            return "  selected text  " if "-p" in cmd else "clipboard"
+
+        with unittest.mock.patch.object(mod, "_run_text", side_effect=fake_text):
+            self.assertEqual(mod.harvest_selection(), "selected text")
+        self.assertIn("wl-paste", calls[0][0])
+
+    def test_capture_active_window_uses_hyprctl_geometry(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = pathlib.Path(td) / "shot.png"
+            seen = []
+
+            def fake_runner(cmd, capture_output=True, text=True, timeout=10):
+                seen.append(cmd)
+                target.write_bytes(b"PNG")
+                class P:
+                    returncode = 0
+                return P()
+
+            with unittest.mock.patch.object(mod, "harvest_active_window",
+                                            return_value={"at": [10, 20], "size": [640, 480], "class": "kitty"}):
+                path, win = mod.capture_active_window(target, runner=fake_runner)
+            self.assertEqual(path, str(target))
+            self.assertEqual(win["class"], "kitty")
+            self.assertEqual(seen[0][:3], ["grim", "-g", "10,20 640x480"])
+
+    def test_capture_failure_returns_empty_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = pathlib.Path(td) / "shot.png"
+
+            def fake_runner(cmd, capture_output=True, text=True, timeout=10):
+                class P:
+                    returncode = 1
+                return P()
+
+            with unittest.mock.patch.object(mod, "harvest_active_window", return_value={}):
+                path, _ = mod.capture_active_window(target, runner=fake_runner)
+            self.assertEqual(path, "")
 
 
 if __name__ == "__main__":
