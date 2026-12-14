@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -119,16 +120,80 @@ class PolkitBruteForceTest(unittest.TestCase):
         self.assertIn("id: idleTimeout", src)
         # the auth timeout must stay separate from the privileged execution phase
         self.assertIn('["/usr/bin/sudo", "-n", "--"].concat(argv)', src)
+        # a re-prompt during cooldown must not wipe the failure counter / backoff
+        self.assertIn("if (!backoff) resetAttempts();", src)
+
+
+class UpdateRollbackBehaviorTest(unittest.TestCase):
+    """Run the real install.sh functions in a subprocess and prove the EXIT trap rolls back on failure.
+
+    Plain `set -e` does not deliver ERR traps inside functions, so the rollback is wired to EXIT. This test drives
+    the actual `cleanup`/`update_rollback` code: one case fails inside `sync_files`, one calls `die()`.
+    """
+
+    HARNESS = """#!/usr/bin/env bash
+export MACSHELL_INSTALL_LIB_ONLY=1
+export PATH="{bin}:$PATH"
+set --
+source "{install}"
+DEST="{root}/dest"
+LOCK_DEST="{root}/lock"
+GREETER_DEST="{root}/greeter"
+BACKUP_DIR="{root}/backups"
+BACKUP_TS="testrun"
+TMP=""
+mkdir -p "$DEST"
+printf 'new\\n' > "$DEST/VERSION"
+mkdir -p "$BACKUP_DIR/$BACKUP_TS/MacShell"
+printf 'old-backup\\n' > "$BACKUP_DIR/$BACKUP_TS/MacShell/VERSION"
+UPDATE_IN_PROGRESS=1
+UPDATE_OK=0
+case "$TEST_MODE" in
+    function) sync_files "{root}/missing-source" "$DEST" ;;
+    die)      die "planned failure" ;;
+    success)  UPDATE_OK=1 ;;
+    *)        echo "unknown TEST_MODE" >&2; exit 2 ;;
+esac
+"""
+
+    def _run(self, mode):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        root = pathlib.Path(d)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        notify_log = root / "notify.log"
+        stub = bin_dir / "notify-send"
+        stub.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {notify_log}\n", encoding="utf-8")
+        stub.chmod(0o755)
+        harness = root / "harness.sh"
+        harness.write_text(self.HARNESS.format(bin=str(bin_dir), install=str(ROOT / "install.sh"),
+                                               root=str(root)), encoding="utf-8")
+        env = {**os.environ, "TEST_MODE": mode}
+        proc = subprocess.run(["bash", str(harness)], env=env, capture_output=True, text=True, timeout=120)
+        return proc, root, notify_log
+
+    def test_function_failure_rolls_back_and_notifies(self):
+        proc, root, notify_log = self._run("function")
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual((root / "dest" / "VERSION").read_text(), "old-backup\n")
+        self.assertTrue(notify_log.is_file())
+        self.assertIn("rolled back", notify_log.read_text())
+
+    def test_die_rolls_back_and_notifies(self):
+        proc, root, notify_log = self._run("die")
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual((root / "dest" / "VERSION").read_text(), "old-backup\n")
+        self.assertIn("rolled back", notify_log.read_text())
+
+    def test_successful_update_is_not_rolled_back(self):
+        proc, root, notify_log = self._run("success")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual((root / "dest" / "VERSION").read_text(), "new\n")
+        self.assertFalse(notify_log.exists())
 
 
 class InstallUpdateRollbackTest(unittest.TestCase):
-    def test_update_failure_rolls_back_and_notifies(self):
-        src = (ROOT / "install.sh").read_text(encoding="utf-8")
-        self.assertIn("trap update_failed ERR", src)
-        self.assertIn("update_failed() {", src)
-        self.assertIn('notify-send -u critical "MacShell"', src)
-        self.assertIn("update_rollback", src)
-
     def test_python_deps_skip_unpinned_pip_install_during_update(self):
         src = (ROOT / "install.sh").read_text(encoding="utf-8")
         start = src.index("setup_python_deps()")
