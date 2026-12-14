@@ -740,6 +740,7 @@ ShellRoot {
     QuickLook { id: quickLookObj; hub: sharedHub }
     CaptureSuite { id: captureSuite; hub: sharedHub }
     SystemDialogs { id: systemDialogsObj; hub: sharedHub }
+    WritingTools { id: writingTools; hub: sharedHub }
     PolkitAuth { id: polkitAuthObj; hub: sharedHub }
     EcosystemApps { id: ecoApps; hub: sharedHub }
 
@@ -909,6 +910,15 @@ ShellRoot {
         function closeMarkup(): void { captureSuite.closeMarkup(); }
         function thumb(path: string): void { captureSuite.showThumbnail(path); }
         function dismissThumb(): void { captureSuite.dismissThumbnail(); }
+    }
+    // qs -c MacShell ipc call writingtools toggle | open | close | mode <id> | rerun
+    IpcHandler {
+        target: "writingtools"
+        function toggle(): void { writingTools.togglePanel(); }
+        function open(): void { writingTools.openPanel(); }
+        function close(): void { writingTools.closePanel(); }
+        function mode(id: string): void { writingTools.applyMode(id); }
+        function rerun(): void { writingTools.startRewrite(); }
     }
     // qs -c MacShell ipc call forcequit toggle | open | close
     IpcHandler {
