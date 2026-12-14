@@ -1,0 +1,252 @@
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ASSETS = os.path.join(os.path.dirname(__file__), "..", "MacShell", "assets")
+
+
+def load(name):
+    path = os.path.join(ASSETS, name)
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+lt = load("live-transcribe.py")
+
+
+class AudioCommandTests(unittest.TestCase):
+    def test_mic_uses_pw_record_16k_mono(self):
+        cmd = lt.audio_command("mic", "/tmp/out.wav", recorder="pw-record")
+        self.assertEqual(cmd[0], "pw-record")
+        self.assertIn("16000", cmd)
+        self.assertIn("s16", cmd)
+        self.assertEqual(cmd[cmd.index("--channels") + 1], "1")
+        self.assertEqual(cmd[-1], "/tmp/out.wav")
+
+    def test_system_uses_parec_default_monitor(self):
+        cmd = lt.audio_command("system", "/tmp/call.wav", recorder="parec",
+                               monitor="alsa_output.usb.monitor")
+        self.assertEqual(cmd[0], "parec")
+        self.assertIn("--device=alsa_output.usb.monitor", cmd)
+        self.assertIn("--file-format=wav", cmd)
+        self.assertIn("--rate=16000", cmd)
+        self.assertEqual(cmd[-1], "/tmp/call.wav")
+
+    def test_explicit_device_wins(self):
+        cmd = lt.audio_command("system", "/tmp/x.wav", device="my.monitor", recorder="parec",
+                               monitor="other.monitor")
+        self.assertIn("--device=my.monitor", cmd)
+        self.assertNotIn("--device=other.monitor", cmd)
+
+    def test_resolve_default_monitor_prefers_default_sink(self):
+        sources = (
+            "1\talsa_output.first.monitor\tPipeWire\ts16le 2ch\n"
+            "2\talsa_output.usb.monitor\tPipeWire\ts16le 2ch\n"
+            "3\talsa_input.mic\tPipeWire\ts16le 1ch\n"
+        )
+        self.assertEqual(lt.resolve_default_monitor(sources, "alsa_output.usb"),
+                         "alsa_output.usb.monitor")
+        self.assertEqual(lt.resolve_default_monitor(sources), "alsa_output.first.monitor")
+        self.assertEqual(lt.resolve_default_monitor("", "x"), "")
+
+
+class ParserTests(unittest.TestCase):
+    def test_parse_text_and_realtime(self):
+        out = (
+            "timings: load=25 ms  mel=3 ms  encode=1059 ms  decode=146 ms\n"
+            "text: Er griff auch alles an.\n"
+            "  realtime:   9x (1209.6 ms for 11.2 s)\n"
+        )
+        parsed = lt.parse_transcribe_output(out)
+        self.assertEqual(parsed["text"], "Er griff auch alles an.")
+        self.assertAlmostEqual(parsed["realtime"], 9.0)
+
+    def test_parse_uses_last_text_line(self):
+        parsed = lt.parse_transcribe_output("text: first\ntext: second\n")
+        self.assertEqual(parsed["text"], "second")
+
+    def test_parse_without_text_raises(self):
+        with self.assertRaises(RuntimeError):
+            lt.parse_transcribe_output("only logs\n")
+
+    def test_summary_prompt_contains_transcript(self):
+        prompt = lt.summary_prompt("Bitte Logs prüfen.")
+        self.assertIn("Bitte Logs prüfen.", prompt)
+        self.assertIn("Action Items", prompt)
+
+    def test_parse_summary_strips_banner_marker(self):
+        self.assertEqual(lt.parse_summary_output("\n- Punkt eins\n- Punkt zwei\n[end of text]\n"),
+                         "- Punkt eins\n- Punkt zwei")
+
+    def test_parse_empty_summary_raises(self):
+        with self.assertRaises(RuntimeError):
+            lt.parse_summary_output("  \n[end of text]\n")
+
+
+class TranscriptFileTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.patch = mock.patch.object(lt, "TRANSCRIPT_DIR", Path(self.tmp.name))
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def test_paths_are_timestamped_and_mode_tagged(self):
+        p = lt.transcript_path(1765000000, "note")
+        self.assertTrue(p.name.endswith("-note.md"))
+        self.assertEqual(lt.transcript_path(1765000000, "dictation").name.endswith("-dictation.md"), True)
+
+    def test_write_transcript_saves_markdown(self):
+        path = lt.write_transcript("Hallo Welt", 1765000000, "note", "mic", "de")
+        body = path.read_text(encoding="utf-8")
+        self.assertIn("Hallo Welt", body)
+        self.assertIn("source: mic", body)
+        self.assertIn("language: de", body)
+
+
+class FakeRecorder:
+    instances = []
+
+    def __init__(self, source, device="", recorder="auto", monitor=""):
+        self.tmpdir = tempfile.mkdtemp(prefix="lt-fake-")
+        self.path = os.path.join(self.tmpdir, "recording.wav")
+        Path(self.path).write_bytes(b"RIFF")
+        self.started = False
+        FakeRecorder.instances.append(self)
+
+    def start(self):
+        self.started = True
+
+    def seconds(self):
+        return 3
+
+    def stop(self, timeout=10):
+        return 0
+
+    def cleanup(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+
+class DaemonTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        FakeRecorder.instances = []
+        self.patches = [
+            mock.patch.object(lt, "TRANSCRIPT_DIR", Path(self.tmp.name)),
+            mock.patch.object(lt, "Recorder", FakeRecorder),
+            mock.patch.object(lt, "availability", return_value={
+                "available": True, "bin": "/bin/true", "model": "/tmp/model.gguf",
+                "summaryAvailable": True, "summaryBin": "/bin/true",
+                "summaryModel": "/tmp/summary.gguf", "nanoModel": "",
+            }),
+            mock.patch.object(lt, "copy_to_clipboard", return_value=True),
+            mock.patch.object(lt, "paste_text", return_value=True),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_start_stop_transcribes_and_cleans_up(self):
+        def fake_transcribe(path, model="", bin_path="", language="auto"):
+            self.assertTrue(Path(path).exists())
+            return {"text": "Bitte die Logs prüfen."}
+
+        daemon = lt.Daemon(transcribe=fake_transcribe)
+        started = daemon.start(source="mic", mode="note", language="de")
+        self.assertEqual(started["state"], "recording")
+        self.assertEqual(started["seconds"], 3)
+        rec = FakeRecorder.instances[0]
+        stopped = daemon.stop()
+        self.assertEqual(stopped["state"], "idle")
+        self.assertEqual(stopped["transcript"], "Bitte die Logs prüfen.")
+        self.assertTrue(Path(stopped["file"]).exists())
+        self.assertIn("Bitte die Logs prüfen.", Path(stopped["file"]).read_text(encoding="utf-8"))
+        self.assertFalse(Path(rec.tmpdir).exists())
+
+    def test_stop_without_recording_is_not_a_crash(self):
+        daemon = lt.Daemon()
+        status = daemon.stop()
+        self.assertEqual(status["state"], "idle")
+        self.assertIn("not recording", status["error"])
+
+    def test_missing_backend_reports_status_instead_of_crash(self):
+        with mock.patch.object(lt, "availability", return_value={
+            "available": False, "bin": "/missing/transcribe", "model": "/missing/model.gguf",
+            "summaryAvailable": False, "summaryBin": "", "summaryModel": "", "nanoModel": "",
+        }):
+            daemon = lt.Daemon()
+            status = daemon.start(source="mic")
+        self.assertEqual(status["state"], "idle")
+        self.assertIn("backend missing", status["error"])
+        self.assertFalse(status["available"])
+
+    def test_dictation_copies_transcript(self):
+        daemon = lt.Daemon(transcribe=lambda *a, **k: {"text": "Diktat"})
+        daemon.start(source="mic", mode="dictation")
+        with mock.patch.object(lt, "copy_to_clipboard") as copy:
+            daemon.stop()
+            copy.assert_called_once_with("Diktat")
+
+    def test_summary_pipeline_and_errors(self):
+        daemon = lt.Daemon(summarize=lambda text: "- Punkt\n- Action: Logs prüfen")
+        daemon.transcript = "Bitte Logs prüfen."
+        out = daemon.summarize_last()
+        self.assertEqual(out["summary"], "- Punkt\n- Action: Logs prüfen")
+        self.assertEqual(out["state"], "idle")
+
+        def boom(_text):
+            raise RuntimeError("summary runner missing")
+
+        daemon2 = lt.Daemon(summarize=boom)
+        daemon2.transcript = "x"
+        out2 = daemon2.summarize_last()
+        self.assertEqual(out2["state"], "idle")
+        self.assertIn("summary runner missing", out2["error"])
+
+
+class RecorderCleanupTests(unittest.TestCase):
+    def test_cleanup_removes_temp_dir(self):
+        rec = lt.Recorder("mic")
+        with tempfile.TemporaryDirectory() as tmp:
+            rec.tmpdir = tmp
+            self.assertTrue(os.path.isdir(tmp))
+            rec.cleanup()
+            self.assertFalse(os.path.exists(tmp))
+
+
+def _test_wav():
+    candidates = [
+        os.environ.get("MACSHELL_TRANSCRIBE_TEST_WAV", ""),
+        str(Path(lt.HOME) / "models" / "macshell-ai-bench" / "audio" / "de.wav"),
+        str(Path(lt.HOME) / "models" / "macshell-ai-bench" / "tools" / "transcribe.cpp" / "samples" / "fleurs-de.wav"),
+    ]
+    for c in candidates:
+        if c and Path(c).exists():
+            return c
+    return ""
+
+
+class RealTranscribeTests(unittest.TestCase):
+    def test_real_cohere_model_one_short_wav(self):
+        wav = _test_wav()
+        if not wav:
+            self.skipTest("no test WAV available")
+        if not (Path(lt.TRANSCRIBE_BIN).exists() and Path(lt.TRANSCRIBE_MODEL).exists()):
+            self.skipTest("transcribe.cpp or Cohere model not installed")
+        result = lt.transcribe_audio(wav, language="de", timeout=180)
+        self.assertTrue(result["text"].strip())
+        self.assertGreater(len(result["text"].split()), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1515,7 +1515,7 @@ Window {
                     loginitems: paneLoginItems, sharing: paneSharing, accessibility: paneAccessibility,
                     appearance: paneAppearance, controlcenter: paneCC, dock: paneDesktopDock,
                     displays: paneDisplays, menubar: paneMenuBar, wallpaper: paneWallpaper,
-                    notifications: paneNotif, sound: paneSound, focus: paneFocus, privacy: panePrivacy,
+                    notifications: paneNotif, sound: paneSound, transcribe: paneTranscribe, focus: paneFocus, privacy: panePrivacy,
                     widgets: paneWidgets, lockscreen: paneLock, users: paneUsers, keyboard: paneKeyboard,
                     mouse: paneMouse, trackpad: paneTrackpad, printers: panePrinters,
                     apps: paneApps, about: paneAbout
@@ -4895,6 +4895,131 @@ Window {
                         SButton { t: pal; text: devRowSource.cur ? I18n.tr("In Use") : I18n.tr("Use"); onClicked: Pipewire.preferredDefaultAudioSource = devRowSource.modelData }
                     }
                 }
+            }
+        }
+    }
+
+    // ── Transcription (local, on-device) ──
+    Component {
+        id: paneTranscribe
+        Column {
+            id: txPane
+            spacing: 10
+            readonly property var bar: root.bar
+            function clockText(secs) {
+                var total = Math.max(0, Math.floor(secs || 0));
+                var m = Math.floor(total / 60), s = total % 60;
+                return m + ":" + (s < 10 ? "0" : "") + s;
+            }
+            readonly property string status: !bar ? ""
+                : bar.txState === "recording" ? I18n.tr("Recording") + "  " + clockText(bar.txSecs)
+                : bar.txState === "transcribing" ? I18n.tr("Transcribing\u2026")
+                : bar.txState === "summarizing" ? I18n.tr("Summarizing\u2026")
+                : bar.txTranscript !== "" ? I18n.tr("Ready")
+                : I18n.tr("Idle")
+
+            SCard {
+                t: pal
+                SRow {
+                    t: pal
+                    title: I18n.tr("Live Transcription")
+                    subtitle: txPane.status + (bar && bar.txAvailable ? "" : "  \u00b7  " + I18n.tr("transcribe.cpp or the Cohere model was not found"))
+                    Row {
+                        spacing: 8
+                        SButton {
+                            t: pal
+                            text: bar && bar.txState === "recording" ? I18n.tr("Stop") : I18n.tr("Record")
+                            onClicked: { if (bar) bar.txToggle(); }
+                        }
+                        SButton {
+                            t: pal
+                            text: I18n.tr("Transcripts")
+                            onClicked: { if (bar && bar.txDir !== "") Quickshell.execDetached(["xdg-open", bar.txDir]); }
+                        }
+                    }
+                }
+                SRow {
+                    t: pal
+                    title: I18n.tr("Show in Menu Bar")
+                    subtitle: I18n.tr("Compact waveform pill in Live Activities; while recording it carries the timer and a stop button")
+                    SSwitch { t: pal; checked: bar ? bar.txEnabled : true; onToggled: v => { if (bar) bar.txEnabled = v; } }
+                }
+            }
+
+            SLabel { t: pal; header: true; text: I18n.tr("Capture") }
+            SCard {
+                t: pal
+                SRow {
+                    t: pal
+                    title: I18n.tr("Audio Source")
+                    subtitle: I18n.tr("Microphone for voice notes and dictation, System Audio for call recaps")
+                    SSegmented {
+                        t: pal
+                        readonly property var codes: ["mic", "system"]
+                        model: [I18n.tr("Microphone"), I18n.tr("System Audio")]
+                        segWidth: 112
+                        current: codes.indexOf(bar ? bar.txSource : "mic")
+                        onPicked: i => { if (bar && bar.txState !== "recording") bar.txSource = codes[i]; }
+                    }
+                }
+                SRow {
+                    t: pal
+                    title: I18n.tr("Mode")
+                    subtitle: I18n.tr("Dictation copies the transcript to the clipboard; Notes saves it and offers a summary")
+                    SSegmented {
+                        t: pal
+                        readonly property var codes: ["dictation", "note"]
+                        model: [I18n.tr("Dictation"), I18n.tr("Note + Summary")]
+                        segWidth: 112
+                        current: codes.indexOf(bar ? bar.txMode : "note")
+                        onPicked: i => { if (bar && bar.txState !== "recording") bar.txMode = codes[i]; }
+                    }
+                }
+                SRow {
+                    t: pal
+                    title: I18n.tr("Language")
+                    subtitle: I18n.tr("Automatic detects German, English and Denglisch")
+                    SSegmented {
+                        t: pal
+                        readonly property var codes: ["auto", "de", "en"]
+                        model: [I18n.tr("Automatic"), "DE", "EN"]
+                        segWidth: 84
+                        current: codes.indexOf(bar ? bar.txLanguage : "auto")
+                        onPicked: i => { if (bar && bar.txState !== "recording") bar.txLanguage = codes[i]; }
+                    }
+                }
+            }
+
+            SLabel { t: pal; header: true; text: I18n.tr("Dictation") }
+            SCard {
+                t: pal
+                SRow {
+                    t: pal
+                    title: I18n.tr("Paste automatically")
+                    subtitle: I18n.tr("Type the finished transcript into the focused window (needs wtype or ydotool)")
+                    SSwitch { t: pal; checked: bar ? bar.txAutoPaste : false; onToggled: v => { if (bar) bar.txAutoPaste = v; } }
+                }
+            }
+
+            SLabel { t: pal; header: true; text: I18n.tr("Models") }
+            SCard {
+                t: pal
+                SRow {
+                    t: pal
+                    title: I18n.tr("Ultra-fast Nano model")
+                    subtitle: I18n.tr("Cohere Transcribe 2.0 Nano: about 2.7\u00d7 faster and 2.5\u00d7 smaller, slightly less accurate on Denglisch")
+                    SSwitch { t: pal; checked: bar ? bar.txNano : false; onToggled: v => { if (bar) bar.txNano = v; } }
+                }
+                SRow {
+                    t: pal
+                    title: I18n.tr("Model paths")
+                    subtitle: bar && bar.txModel !== "" ? bar.txModel : I18n.tr("Set MACSHELL_TRANSCRIBE_MODEL and MACSHELL_SUMMARY_MODEL")
+                }
+            }
+
+            SLabel {
+                t: pal
+                text: I18n.tr("Everything runs locally on the CPU through transcribe.cpp and llama.cpp. No audio leaves this computer. The transcript is saved under ~/.local/share/macshell/transcripts/.")
             }
         }
     }

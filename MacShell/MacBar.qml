@@ -451,6 +451,27 @@ Scope {
     property var ccUsage: ({})                 // how often each control was used (feeds the "Suggested" row in Edit Controls)
     property bool recording: false
     property int recSecs: 0
+    // ── local live transcription (assets/live-transcribe.py) ──
+    property bool txEnabled: true             // show the compact Live Activities entry
+    property string txSource: "mic"           // "mic" | "system" (call monitor)
+    property string txMode: "note"            // "note" | "dictation"
+    property string txLanguage: "auto"        // "auto" | "de" | "en"
+    property bool txAutoPaste: false          // dictation: also type into the focused window
+    property bool txNano: false               // use Cohere Transcribe 2.0 Nano
+    property string txState: "idle"           // idle | recording | transcribing | summarizing
+    property int txSecs: 0
+    property string txTranscript: ""
+    property string txSummary: ""
+    property string txFile: ""
+    property string txError: ""
+    property bool txAvailable: true
+    property bool txSummaryAvailable: true
+    property bool txDaemonRunning: false
+    readonly property bool txRecording: txState === "recording"
+    readonly property bool txBusy: txState === "transcribing" || txState === "summarizing"
+    property string txModel: (Quickshell.env("HOME") || "") + "/models/macshell-ai-bench/stt/cohere-transcribe-2.0-Q4_K_M.gguf"
+    property string txDir: (Quickshell.env("XDG_DATA_HOME") || ((Quickshell.env("HOME") || "") + "/.local/share")) + "/macshell/transcripts"
+    readonly property string transcribeScript: decodeURIComponent(String(Qt.resolvedUrl("assets/live-transcribe.py")).replace(/^file:\/\//, ""))
     property string barAutoHide: "never"     // "never" | "fullscreen" | "always"
     property bool globalMenuEnabled: true    // DBusMenu / com.canonical.AppMenu.Registrar bridge
     property bool liveActivities: true       // compact Live Activities pills in the Menu Bar
@@ -554,6 +575,7 @@ Scope {
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "lockClockScope", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
         "wallpaperAllSpaces", "wallpaperSpaces", "recordMicSource", "recordSystemAudio",
         "notifDnd", "dnd", "nightOn", "keepAwake",
+        "txEnabled", "txSource", "txMode", "txLanguage", "txAutoPaste", "txNano",
         "barAutoHide", "globalMenuEnabled", "liveActivities", "barRightOrder", "barItemModes", "clockStyle", "clockFlashSep", "clockAnnounce", "trayBlocked", "energyModeShow", "focusActiveId", "focusProfiles", "spotlightActions", "spotlightQuicklinks", "spotlightSnippets",
         "kbRepeatRate", "kbRepeatDelay", "mouseSens", "mouseNatural", "tpNatural", "tpTap", "tpDwt", "tpScroll"]
     // Optional bar widgets; tray and Spotlight use their existing showTray/showSearch settings.
@@ -2828,6 +2850,92 @@ Scope {
         var m = Math.floor(recSecs / 60), r = recSecs % 60;
         return m + ":" + (r < 10 ? "0" : "") + r;
     }
+
+    // ── local live transcription ──
+    function txParseJson(raw) {
+        var lines = String(raw || "").trim().split("\n");
+        for (var i = lines.length - 1; i >= 0; i--) {
+            var line = lines[i].trim();
+            if (line.charAt(0) !== "{") continue;
+            try { return JSON.parse(line); } catch (err) { }
+        }
+        return null;
+    }
+    function txApplyStatus(o) {
+        if (!o || typeof o !== "object") return;
+        if (o.state !== undefined) txState = String(o.state);
+        if (o.seconds !== undefined) txSecs = Math.max(0, Number(o.seconds) || 0);
+        if (o.transcript !== undefined) txTranscript = String(o.transcript || "");
+        if (o.summary !== undefined) txSummary = String(o.summary || "");
+        if (o.file !== undefined) txFile = String(o.file || "");
+        if (o.error !== undefined) txError = String(o.error || "");
+        if (o.available !== undefined) txAvailable = !!o.available;
+        if (o.summaryAvailable !== undefined) txSummaryAvailable = !!o.summaryAvailable;
+        if (o.model !== undefined) txModel = String(o.model || "");
+        if (o.dir !== undefined) txDir = String(o.dir || "");
+        if (o.running !== undefined) txDaemonRunning = !!o.running;
+        if (o.language !== undefined && !txRecording && o.state === "idle" && o.language !== "") txLanguage = String(o.language);
+        if (o.source !== undefined && !txRecording && o.state === "idle") txSource = String(o.source);
+        if (o.mode !== undefined && !txRecording && o.state === "idle") txMode = String(o.mode);
+    }
+    function txRun(args) {
+        if (txProcess.running) return false;
+        txProcess.command = ["python3", "-B", root.transcribeScript].concat(args);
+        txProcess.running = true;
+        return true;
+    }
+    function txRefresh() {
+        if (!txProcess.running) txRun(["status"]);
+    }
+    function txStartArgs() {
+        var a = ["start", "--source", txSource, "--mode", txMode, "--language", txLanguage];
+        if (txMode === "dictation" && txAutoPaste) a.push("--auto-paste");
+        if (txNano) a.push("--nano");
+        return a;
+    }
+    function txStart() {
+        txError = ""; txTranscript = ""; txSummary = ""; txFile = ""; txSecs = 0;
+        txState = "recording";
+        txRun(txStartArgs());
+    }
+    function txStop() {
+        if (!txRecording) return;
+        txState = "transcribing";
+        txRun(["stop"]);
+    }
+    function txToggle() {
+        if (txRecording) txStop(); else txStart();
+    }
+    function txSummarize() {
+        if (txTranscript === "" || txBusy) return;
+        txSummary = "";
+        txState = "summarizing";
+        txRun(["summary"]);
+    }
+    function txCopy() {
+        if (txTranscript === "") return;
+        Quickshell.execDetached(["wl-copy", txTranscript]);
+    }
+    function txOpen() { ui.openPop("transcribe", ui.width - 200); }
+    Process {
+        id: txProcess
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var o = root.txParseJson(text);
+                if (!o) return;
+                if (o.ok === false && o.error) root.txError = String(o.error);
+                root.txApplyStatus(o);
+            }
+        }
+        stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[macshell-tx]", text.trim()) }
+    }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: root.txRecording || root.txBusy
+        onTriggered: root.txRefresh()
+    }
+    Timer { interval: 1400; running: true; onTriggered: root.txRefresh() }
     function pickColor() { sh("c=$(hyprpicker -a) && [ -n \"$c\" ] && notify-send -a macbar 'Color copied' \"$c\""); }
     readonly property string spotlightSearchScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-search.py")).replace(/^file:\/\//, ""))
     Process {
@@ -4878,6 +4986,7 @@ Scope {
         wallpaperPath = ""; wallpaperDir = ""; wallpaperFavs = []; wallpaperCmd = ""; wallpaperVideo = ""; wpRestorePath = "";
         wallpaperAppearance = "auto"; wpPairLight = ""; wpPairDark = ""; wallpaperAllSpaces = true; wallpaperSpaces = ({});
         uiSounds = true; btAudioAutoSwitch = true;
+        txEnabled = true; txSource = "mic"; txMode = "note"; txLanguage = "auto"; txAutoPaste = false; txNano = false;
         iphoneMirroring = false; iphoneMirroringName = ""; iphoneControl = false;
         gamingMode = false; gamingAuto = true; lockArtBackground = true;
         lockClockStyle = "glass"; switcherStyle = "glass"; lockClockFont = "rounded"; lockClockWeight = 680;
@@ -7364,6 +7473,12 @@ Scope {
                             readonly property var activities: root.liveActivities ? MenuBar.buildLiveActivities({
                                 recording: root.recording || root.recRun,
                                 recSecs: root.recSecs,
+                                transcribing: root.txRecording,
+                                transcribeBusy: root.txBusy,
+                                transcribeBusyText: root.txState === "summarizing" ? "Summarizing\u2026" : "Transcribing\u2026",
+                                transcribeSecs: root.txSecs,
+                                transcribeSource: root.txSource,
+                                transcribeIdle: root.txEnabled,
                                 ringing: clk ? clk.ringing : null,
                                 timerState: clk && clk.timer ? clk.timer.state : "idle",
                                 timerLeftMs: clk && clk.timerLeft ? (clk.nowMs, clk.timerLeft()) : 0,
@@ -7400,7 +7515,29 @@ Scope {
                                             id: actContent
                                             anchors.centerIn: parent
                                             spacing: 5
+                                            Row {
+                                                visible: actPill.modelData.kind === "wave"
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                spacing: 2
+                                                Repeater {
+                                                    model: [7, 12, 8]
+                                                    Rectangle {
+                                                        required property int modelData
+                                                        width: 2; radius: 1
+                                                        height: modelData
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        color: actPill.modelData.color
+                                                        SequentialAnimation on height {
+                                                            running: actPill.modelData.pulse && !root.reduceMotion && win.barShown
+                                                            loops: Animation.Infinite
+                                                            NumberAnimation { from: 4; to: 12; duration: 380 + index * 90 }
+                                                            NumberAnimation { from: 12; to: 5; duration: 420 + index * 70 }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             Rectangle {
+                                                visible: actPill.modelData.kind !== "wave"
                                                 width: 6; height: 6; radius: 3
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 color: actPill.modelData.color
@@ -7419,6 +7556,13 @@ Scope {
                                                 font.pixelSize: 11
                                                 font.weight: Font.DemiBold
                                             }
+                                            Rectangle {
+                                                visible: !!actPill.modelData.stopAction
+                                                width: 14; height: 14; radius: 4
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                color: Qt.rgba(Qt.color(actPill.modelData.color).r, Qt.color(actPill.modelData.color).g, Qt.color(actPill.modelData.color).b, 0.92)
+                                                Rectangle { anchors.centerIn: parent; width: 6; height: 6; radius: 1.5; color: "#FFFFFF" }
+                                            }
                                         }
                                         MouseArea {
                                             anchors.fill: parent
@@ -7427,6 +7571,7 @@ Scope {
                                             onClicked: mouse => {
                                                 var a = actPill.modelData.action;
                                                 if (a === "stopRecording") root.toggleRecording();
+                                                else if (a === "transcribeOpen") ui.openPop("transcribe", actPill.mapToItem(ui, actPill.width / 2, 0).x);
                                                 else if (a === "stopRing") { if (liveActBtn.clk) liveActBtn.clk.stopRing(); }
                                                 else if (a === "timer") {
                                                     if (!liveActBtn.clk) return;
@@ -7439,6 +7584,17 @@ Scope {
                                                     if (mouse.button === Qt.RightButton) root.discordAction("toggle-mute");
                                                     else ui.openPop("hub", 38);
                                                 }
+                                            }
+                                        }
+                                        MouseArea {
+                                            visible: !!actPill.modelData.stopAction
+                                            width: 18; height: 18
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.right: parent.right
+                                            anchors.rightMargin: 1
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                if (actPill.modelData.stopAction === "transcribeStop") root.txStop();
                                             }
                                         }
                                     }
@@ -8147,6 +8303,13 @@ Scope {
                 // ═════════ keyboard layout popover (right-click the layout label) ═════════
                 KeyboardLayoutPopover {
                     id: kbPop
+                    barRef: root
+                    uiRef: ui
+                    palRef: pal
+                }
+
+                LiveTranscribePopover {
+                    id: txPop
                     barRef: root
                     uiRef: ui
                     palRef: pal
