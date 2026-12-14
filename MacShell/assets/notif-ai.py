@@ -21,7 +21,6 @@ import importlib.util
 import json
 import os
 import re
-import secrets
 import signal
 import socket
 import subprocess
@@ -235,6 +234,7 @@ class NotifDaemon:
                     pass
             self.stop_llama()
         self.stop_llama()
+        import secrets
         self.port, self.key = sa.free_port(), secrets.token_hex(16)
         rd = sa.ensure_runtime_dir()
         keyfile = rd / KEY_NAME
