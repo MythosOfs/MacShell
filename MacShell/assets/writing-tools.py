@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import ctypes
 import fcntl
-import http.client
 import json
 import os
 import queue
@@ -48,6 +47,12 @@ START_TIMEOUT = 120.0
 REWRITE_TIMEOUT = 180.0
 HEALTH_POLL_SEC = 0.05
 DEFAULT_MODEL_REL = "macshell-ai-bench/text/Qwen2.5-3B-Instruct-Q4_K_M.gguf"
+
+
+def _http():
+    """Lazy http.client: `config`/client-ready must not pay for ssl/email.parser (~34 ms here)."""
+    import http.client
+    return http.client
 
 CONFIG_KEYS = {"enabled": bool, "model": str, "endpoint": str, "idleSec": int}
 DEFAULTS = {"enabled": True, "model": "", "endpoint": "", "idleSec": 180}
@@ -428,7 +433,7 @@ def free_port() -> int:
 
 def http_json(host: str, port: int, method: str, path: str, body: dict | None, key: str,
               timeout: float) -> tuple[int, dict]:
-    with closing(http.client.HTTPConnection(host, port, timeout=timeout)) as conn:
+    with closing(_http().HTTPConnection(host, port, timeout=timeout)) as conn:
         headers = {"Content-Type": "application/json"}
         if key:
             headers["Authorization"] = "Bearer " + key
@@ -449,7 +454,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
     """
     req_body = {**body, "stream": True}
     deadline = time.monotonic() + timeout
-    with closing(http.client.HTTPConnection(host, port, timeout=timeout)) as conn:
+    with closing(_http().HTTPConnection(host, port, timeout=timeout)) as conn:
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if key:
             headers["Authorization"] = "Bearer " + key
@@ -539,7 +544,7 @@ class Daemon:
                 status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                 if status == 200:
                     return ""
-            except (OSError, http.client.HTTPException):
+            except (OSError, _http().HTTPException):
                 pass
         self.stop_llama()
         self.port, self.key = free_port(), secrets.token_hex(16)
@@ -572,7 +577,7 @@ class Daemon:
                 status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                 if status == 200:
                     return ""
-            except (OSError, http.client.HTTPException):
+            except (OSError, _http().HTTPException):
                 pass
             time.sleep(HEALTH_POLL_SEC)
         self.stop_llama()
@@ -611,7 +616,7 @@ class Daemon:
         try:
             status, raw = http_chat_stream(host, port, build_chat_body(messages, True), key,
                                             REWRITE_TIMEOUT, on_delta, cancel)
-        except (OSError, http.client.HTTPException) as e:
+        except (OSError, _http().HTTPException) as e:
             self.stop_llama()
             return {"ok": False, "error": "server", "text": "", "message": "Verbindung zum Modell fehlgeschlagen: "
                     + str(getattr(e, "strerror", e))}

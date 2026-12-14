@@ -31,22 +31,15 @@ loopback vision endpoint. Temps screenshots are removed before the call returns.
 
 from __future__ import annotations
 
-import base64
-import ctypes
 import fcntl
-import http.client
-import importlib.util
 import json
 import os
 import queue
 import re
-import secrets
-import shutil
 import signal
 import socket
 import stat
 import struct
-import subprocess
 import sys
 import tempfile
 import threading
@@ -76,6 +69,43 @@ HEALTH_POLL_SEC = 0.02          # 20 ms health poll saves ~110 ms per cold start
 SMALL_MODEL_MAX = 5 * 1024 ** 3
 MTP_DRAFT_MAX = 512 * 1024 ** 2
 MAX_SELECTION = 4000
+
+
+def _lazy(name):
+    import importlib
+    return importlib.import_module(name)
+
+
+def _base64():
+    return _lazy("base64")
+
+
+def _ctypes():
+    return _lazy("ctypes")
+
+
+def _importlib_util():
+    return _lazy("importlib.util")
+
+
+def _secrets():
+    return _lazy("secrets")
+
+
+def _shutil():
+    return _lazy("shutil")
+
+
+def _subprocess():
+    return _lazy("subprocess")
+
+
+def _http():
+    """Import http.client lazily: only the request paths need it, so `status`/`config`/client-ready
+    start without paying for http.client + email.parser + ssl (~17 ms on this machine)."""
+    import http.client
+    return http.client
+
 
 # Vision-QA winner from Item 492 (bench 2026-12-14): Qwen3VL-2B, 5.24 s/image CPU-only, 0 MB VRAM.
 VISION_DEFAULT_MODEL = "models/macshell-ai-bench/vision/Qwen3VL-2B-Instruct-Q4_K_M.gguf"
@@ -420,7 +450,6 @@ def save_config_key(key: str, value: str) -> dict:
         raw[key] = v
         # mkstemp is unpredictable and O_EXCL|O_NOFOLLOW, so a planted symlink in the config dir can never
         # redirect this write into another file. fchmod keeps the config private (it can hold endpoints/paths).
-        import tempfile
         fd, tmp_name = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))
         try:
             os.fchmod(fd, 0o600)
@@ -542,7 +571,7 @@ def resolve_llama_prefix(server_override: str | None = None,
         return [override]
     gj = gpu_job_path
     if gj is None:
-        gj = shutil.which("gpu-job")
+        gj = _shutil().which("gpu-job")
         if not gj:
             cand = Path.home() / ".local" / "bin" / "gpu-job"
             if cand.is_file() and os.access(cand, os.X_OK):
@@ -664,8 +693,8 @@ def window_label(win: dict | None) -> str:
 
 def _run_text(cmd: list[str], timeout: float = 2.0) -> str:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-    except (OSError, subprocess.SubprocessError):
+        proc = _subprocess().run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, _subprocess().SubprocessError):
         return ""
     return proc.stdout if proc.returncode == 0 else ""
 
@@ -784,13 +813,15 @@ def capture_screen_b64() -> tuple[str, dict, str]:
             return "", win, "Der Screenshot konnte nicht gelesen werden."
         if not data:
             return "", win, "Der Screenshot ist leer."
-        return base64.b64encode(data).decode("ascii"), win, ""
+        return _base64().b64encode(data).decode("ascii"), win, ""
     finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        _shutil().rmtree(tmp_dir, ignore_errors=True)
 
 
-def capture_active_window(path: Path, runner=subprocess.run) -> tuple[str, dict]:
+def capture_active_window(path: Path, runner=None) -> tuple[str, dict]:
     """Grim-capture the focused window (geometry from hyprctl); returns (path or '', window). Raises nothing."""
+    if runner is None:
+        runner = _subprocess().run
     win = harvest_active_window()
     at, size = win.get("at"), win.get("size")
     cmd = ["grim"]
@@ -804,7 +835,7 @@ def capture_active_window(path: Path, runner=subprocess.run) -> tuple[str, dict]
     cmd.append(str(path))
     try:
         proc = runner(cmd, capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, _subprocess().SubprocessError):
         return "", win
     try:
         if proc.returncode != 0 or Path(path).stat().st_size <= 0:
@@ -1070,7 +1101,7 @@ def _port_owned_by_process_group(port: int, pid: int) -> bool:
 
 def set_pdeathsig() -> None:
     try:
-        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)    # PR_SET_PDEATHSIG
+        _ctypes().CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)    # PR_SET_PDEATHSIG
     except OSError:
         pass
 
@@ -1086,7 +1117,7 @@ def free_port() -> int:
 
 
 def http_json(host: str, port: int, method: str, path: str, body: dict | None, key: str, timeout: float) -> tuple[int, dict]:
-    with closing(http.client.HTTPConnection(host, port, timeout=timeout)) as conn:
+    with closing(_http().HTTPConnection(host, port, timeout=timeout)) as conn:
         headers = {"Content-Type": "application/json"}
         if key:
             headers["Authorization"] = "Bearer " + key
@@ -1108,7 +1139,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
     """
     req_body = {**body, "stream": True}
     deadline = time.monotonic() + timeout
-    with closing(http.client.HTTPConnection(host, port, timeout=timeout)) as conn:
+    with closing(_http().HTTPConnection(host, port, timeout=timeout)) as conn:
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if key:
             headers["Authorization"] = "Bearer " + key
@@ -1153,14 +1184,14 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
 
 class Daemon:
     def __init__(self) -> None:
-        self.proc: subprocess.Popen | None = None
+        self.proc: _subprocess().Popen | None = None
         self.model = ""
         self.draft = ""
         self.tiny = False
         self.port = 0
         self.key = ""
         self.warmed = False
-        self.vproc: subprocess.Popen | None = None
+        self.vproc: _subprocess().Popen | None = None
         self.vmodel = ""
         self.vmmproj = ""
         self.vport = 0
@@ -1187,14 +1218,14 @@ class Daemon:
                 p.terminate()
             try:
                 p.wait(10)
-            except subprocess.TimeoutExpired:
+            except _subprocess().TimeoutExpired:
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
                 except OSError:
                     p.kill()
                 try:
                     p.wait(5)
-                except subprocess.TimeoutExpired:
+                except _subprocess().TimeoutExpired:
                     pass
         self.model = ""
         self.draft = ""
@@ -1210,14 +1241,14 @@ class Daemon:
                 p.terminate()
             try:
                 p.wait(10)
-            except subprocess.TimeoutExpired:
+            except _subprocess().TimeoutExpired:
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
                 except OSError:
                     p.kill()
                 try:
                     p.wait(5)
-                except subprocess.TimeoutExpired:
+                except _subprocess().TimeoutExpired:
                     pass
         self.vmodel = ""
         self.vmmproj = ""
@@ -1230,11 +1261,11 @@ class Daemon:
                     status, _ = http_json("127.0.0.1", self.vport, "GET", "/health", None, self.vkey, 0.5)
                     if status == 200:
                         return ""
-                except (OSError, http.client.HTTPException):
+                except (OSError, _http().HTTPException):
                     pass
             self.stop_vision()
         self.stop_vision()
-        self.vport, self.vkey = free_port(), secrets.token_hex(16)
+        self.vport, self.vkey = free_port(), _secrets().token_hex(16)
         rd = ensure_runtime_dir()
         keyfile = rd / "macshell-shell-ai-vision.key"
         fd = _open_secure_file(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -1246,7 +1277,7 @@ class Daemon:
         try:
             log_fd = _open_secure_file(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(log_fd, "wb") as lf:
-                self.vproc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT,
+                self.vproc = _subprocess().Popen(cmd, stdin=_subprocess().DEVNULL, stdout=lf, stderr=_subprocess().STDOUT,
                                               start_new_session=True, preexec_fn=set_pdeathsig)
         except OSError as e:
             return f"could not start vision model: {e.strerror}"
@@ -1270,7 +1301,7 @@ class Daemon:
                     status, _ = http_json("127.0.0.1", self.vport, "GET", "/health", None, self.vkey, 0.5)
                     if status == 200:
                         return ""
-                except (OSError, http.client.HTTPException):
+                except (OSError, _http().HTTPException):
                     pass
             time.sleep(HEALTH_POLL_SEC)
         self.stop_vision()
@@ -1287,11 +1318,11 @@ class Daemon:
                     status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                     if status == 200:
                         return ""
-                except (OSError, http.client.HTTPException):
+                except (OSError, _http().HTTPException):
                     pass
             self.stop_llama()
         self.stop_llama()
-        self.port, self.key = free_port(), secrets.token_hex(16)
+        self.port, self.key = free_port(), _secrets().token_hex(16)
         rd = ensure_runtime_dir()
         keyfile = rd / "macshell-shell-ai.key"
         fd = _open_secure_file(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -1308,7 +1339,7 @@ class Daemon:
             # a symlink planted in ~/.cache.
             log_fd = _open_secure_file(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(log_fd, "wb") as lf:
-                self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT,
+                self.proc = _subprocess().Popen(cmd, stdin=_subprocess().DEVNULL, stdout=lf, stderr=_subprocess().STDOUT,
                                              start_new_session=True, preexec_fn=set_pdeathsig)
         except OSError as e:
             return f"could not start llama-server: {e.strerror}"
@@ -1336,7 +1367,7 @@ class Daemon:
                     status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                     if status == 200:
                         return ""
-                except (OSError, http.client.HTTPException):
+                except (OSError, _http().HTTPException):
                     pass
             time.sleep(HEALTH_POLL_SEC)
         self.stop_llama()
@@ -1394,7 +1425,7 @@ class Daemon:
                 status, _ = http_json(host, port, "POST", "/v1/chat/completions", warm_body, key, 15.0)
                 if status == 200:
                     self.warmed = True
-            except (OSError, http.client.HTTPException):
+            except (OSError, _http().HTTPException):
                 pass
         return {"ok": True, "warmed": self.warmed, "model": self.model, "draft": self.draft, "tiny": self.tiny}
 
@@ -1408,7 +1439,7 @@ class Daemon:
                 status, data = http_chat_stream(host, port, body, key, ASK_TIMEOUT, on_delta, cancel=cancel)
             else:
                 status, data = http_json(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
-        except (OSError, http.client.HTTPException) as e:
+        except (OSError, _http().HTTPException) as e:
             self.stop_llama()               # a hung/broken llama-server is dropped instead of poisoning the next ask
             return {"ok": False, "error": "request", "answer": f"The model did not answer ({e.__class__.__name__})."}
         if status == 499:
@@ -1427,7 +1458,7 @@ class Daemon:
                              {"role": "user", "content": question}]}
         try:
             status, data = http_json(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
-        except (OSError, http.client.HTTPException) as e:
+        except (OSError, _http().HTTPException) as e:
             return {"ok": False, "error": "request", "answer": f"The model did not answer ({e.__class__.__name__})."}
         if status != 200:
             return {"ok": False, "error": "request", "answer": f"The model returned HTTP {status}."}
@@ -1482,7 +1513,7 @@ class Daemon:
                 "chat_template_kwargs": {"enable_thinking": False}}
         try:
             status, data = http_json(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
-        except (OSError, http.client.HTTPException) as e:
+        except (OSError, _http().HTTPException) as e:
             self.stop_llama()
             return {"ok": False, "error": "request", "answer": f"The model did not answer ({e.__class__.__name__})."}
         if status != 200:
@@ -1518,7 +1549,7 @@ class Daemon:
         body = build_vision_body(question, image_b64, window=win)
         try:
             status, data = http_json(host, port, "POST", "/v1/chat/completions", body, key, VISION_TIMEOUT)
-        except (OSError, http.client.HTTPException) as e:
+        except (OSError, _http().HTTPException) as e:
             self.stop_vision()
             return {"ok": False, "error": "request", "answer": f"The vision model did not answer ({e.__class__.__name__})."}
         if status != 200:
@@ -1763,8 +1794,8 @@ def content_search(query: str) -> list[dict]:
     global _PROVIDERS_MOD
     if _PROVIDERS_MOD is None:
         sys.dont_write_bytecode = True       # no __pycache__ next to the installed assets
-        spec = importlib.util.spec_from_file_location("spotlight_providers", HERE / "spotlight-providers.py")
-        mod = importlib.util.module_from_spec(spec)
+        spec = _importlib_util().spec_from_file_location("spotlight_providers", HERE / "spotlight-providers.py")
+        mod = _importlib_util().module_from_spec(spec)
         spec.loader.exec_module(mod)
         _PROVIDERS_MOD = mod
     try:
@@ -1784,7 +1815,7 @@ def recent_reminders() -> str:
 
 # ── client ───────────────────────────────────────────────────────────────────
 
-_DAEMON_PROCS: list[subprocess.Popen] = []
+_DAEMON_PROCS: list[_subprocess().Popen] = []
 
 
 def _reap_daemons() -> None:
@@ -1797,8 +1828,8 @@ def _spawn_daemon() -> None:
     # Reap exited daemons before starting a new one. This avoids zombies without SIGCHLD=SIG_IGN, which would be
     # inherited across exec by the daemon itself and break its own waitpid/poll bookkeeping for llama-server.
     _reap_daemons()
-    proc = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "serve"], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    proc = _subprocess().Popen([sys.executable, "-I", str(Path(__file__).resolve()), "serve"], stdin=_subprocess().DEVNULL,
+                            stdout=_subprocess().DEVNULL, stderr=_subprocess().DEVNULL, start_new_session=True)
     _DAEMON_PROCS.append(proc)
 
 
