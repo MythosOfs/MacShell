@@ -16,12 +16,19 @@ for (let depth = 1; depth > 0; be++) depth += qml[be] === "{" ? 1 : qml[be] === 
 const normalize = new Function("entry", "liveMon", qml.slice(bs, be - 1));
 
 const live = { name: "DP-1", x: 1920, y: 0, scale: 1.5 };
-assert.deepEqual(normalize("2560x1440@144.00", live), { mode: "2560x1440@144.00", position: "1920x0", scale: 1.5 });
-assert.deepEqual(normalize({ mode: "3840x2160@60.00", position: "0x0", scale: 2 }, live), { mode: "3840x2160@60.00", position: "0x0", scale: 2 });
-assert.deepEqual(normalize("1920x1080@60.00", null), { mode: "1920x1080@60.00", position: "auto", scale: 1 });
+assert.deepEqual(normalize("2560x1440@144.00", live), { enabled: true, mode: "2560x1440@144.00", position: "1920x0", scale: 1.5, transform: 0, vrr: 0 });
+assert.deepEqual(normalize({ mode: "3840x2160@60.00", position: "0x0", scale: 2 }, live), { enabled: true, mode: "3840x2160@60.00", position: "0x0", scale: 2, transform: 0, vrr: 0 });
+assert.deepEqual(normalize("1920x1080@60.00", null), { enabled: true, mode: "1920x1080@60.00", position: "auto", scale: 1, transform: 0, vrr: 0 });
 assert.equal(normalize("", live), null);
 assert.equal(normalize('1920x1080"; evil', live), null);
 assert.equal(normalize({ mode: "1920x1080@60.00", position: '0x0" })', scale: -1 }, null).position, "auto");
+// rotation / disabled / VRR survive a restart, falling back to the live monitor when a field is missing
+assert.deepEqual(normalize({ mode: "1920x1080@60.00", transform: 3, vrr: 2 }, live), { enabled: true, mode: "1920x1080@60.00", position: "1920x0", scale: 1.5, transform: 3, vrr: 2 });
+assert.deepEqual(normalize({ enabled: false, position: "0x0" }, live), { enabled: false, mode: "", position: "0x0", scale: 1.5, transform: 0, vrr: 0 }, "a disabled monitor may have no mode");
+assert.equal(normalize({ mode: "1920x1080@60.00", transform: 9 }, live).transform, 0, "out-of-range transform falls back");
+assert.equal(normalize({ mode: "1920x1080@60.00", vrr: 5 }, live).vrr, 0, "out-of-range VRR falls back");
+assert.equal(normalize({ mode: "1920x1080@60.00", transform: 2 }, { name: "DP-2", transform: 1, vrr: true }).transform, 2, "saved transform wins over live");
+assert.equal(normalize({ mode: "1920x1080@60.00" }, { name: "DP-2", transform: 1, vrr: true }).vrr, 1, "live VRR used when the entry omits it");
 
 // Property (cd60474): normalizeModeEntry never emits a mode/position/scale that could break the
 // quoted hyprctl Lua string, for arbitrary hostile inputs. Old version (before cd60474) had no such

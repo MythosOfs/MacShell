@@ -30,6 +30,7 @@ import "shared/FileUrl.js" as FileUrl
 import "shared/LiquidGlass.js" as LiquidGlass
 import "DockLogic.js" as DockLogic
 import "SettingsSig.js" as SettingsSig
+import "DisplayLayout.js" as DisplayLayout
 import "shared"
 
 Scope {
@@ -66,107 +67,241 @@ Scope {
     }
 
     // ═════ Displays: main display + resolution / refresh, with a macOS-style "keep or revert" safety net ═════
-    property var displays: ({ primary: "", modes: {} })      // saved in ~/.config/macshell/displays.json
-    property var monList: []                                  // hyprctl monitors (live)
-    property string pendingOut: ""                            // a mode change waiting for "Keep"
-    property var pendingPrevModes: ({})                       // output -> mode before the first pending change
+    property var displays: ({ primary: "", modes: {}, profiles: [], activeProfile: "" })   // saved in ~/.config/macshell/displays.json
+    property var monList: []                                  // hyprctl monitors all (live)
     property int revertLeft: 0
+    // Optional test/preview source for the monitor list (used by the headless screenshot run):
+    // MACSHELL_MONITORS_MOCK=/path/to/monitors.json shows a fake arrangement without touching the real outputs.
+    readonly property string monitorsMock: Quickshell.env("MACSHELL_MONITORS_MOCK") || ""
     FileView {
         id: dispFile
         path: Quickshell.env("HOME") + "/.config/macshell/displays.json"
         printErrors: false
-        onLoaded: { try { root.displays = JSON.parse(text()); } catch (e) {} root.applySavedModes(); }
+        property string lastWritten: ""
+        onLoaded: {
+            try { root.displays = root.normalizeDisplays(JSON.parse(text())) } catch (e) {}
+            lastWritten = text()
+            root.applySavedModes()
+        }
     }
-    function saveDisplays() { dispFile.setText(JSON.stringify(root.displays, null, 2)); }
+    function normalizeDisplays(d) {
+        d = d && typeof d === "object" ? d : {}
+        return {
+            primary: typeof d.primary === "string" ? d.primary : "",
+            modes: d.modes && typeof d.modes === "object" ? d.modes : {},
+            profiles: Array.isArray(d.profiles) ? d.profiles.map(function (p) { return DisplayLayout.normalizeProfile(p) }).filter(function (p) { return p !== null }) : [],
+            activeProfile: typeof d.activeProfile === "string" ? d.activeProfile : ""
+        }
+    }
+    // Diff-gated write: the file is only touched when something actually changed.
+    function saveDisplays() {
+        var s = JSON.stringify(root.displays, null, 2)
+        if (s === dispFile.lastWritten) return
+        dispFile.lastWritten = s
+        dispFile.setText(s)
+    }
     property bool monRefreshPending: false
-    function refreshMons() { if (!monListProc.running) monListProc.running = true; else monRefreshPending = true; }
+    function refreshMons() { if (!monListProc.running) monListProc.running = true; else monRefreshPending = true }
     Process {
         id: monListProc
-        command: ["hyprctl", "-j", "monitors"]
+        command: root.monitorsMock !== "" ? ["cat", root.monitorsMock] : ["hyprctl", "-j", "monitors", "all"]
         stdout: StdioCollector { onStreamFinished: {
             try { root.monList = JSON.parse(text); } catch (e) {}
             if (root.savedModesPending) { root.savedModesPending = false; root.applySavedModes(true); }
             if (root.monRefreshPending) { root.monRefreshPending = false; root.refreshMons(); }
         } }
     }
-    function modeOf(m) { return m.width + "x" + m.height + "@" + Number(m.refreshRate).toFixed(2); }
-    function applyMode(out, mode) {
-        var m = null;
-        for (var i = 0; i < monList.length; i++) if (monList[i].name === out) m = monList[i];
-        var pos = m ? (m.x + "x" + m.y) : "auto", sc = m ? m.scale : 1;
-        Quickshell.execDetached(["hyprctl", "eval", "hl.monitor({ output = \"" + out + "\", mode = \"" + mode + "\", position = \"" + pos + "\", scale = " + sc + " })"]);
-        monRefreshSoon.restart();
-    }
-    // saved entry: legacy "WxH@Hz" string or { mode, position, scale }; missing position/scale come from the live monitor, else auto / 1
+    // saved entry: legacy "WxH@Hz" string or { mode, position, scale, transform, enabled, vrr }.
+    // Missing fields fall back to the live monitor, then to a safe default, so rotation / disabled / VRR survive a restart.
     function normalizeModeEntry(entry, liveMon) {
         var e = typeof entry === "string" ? { mode: entry } : (entry || {});
-        if (typeof e.mode !== "string" || !/^[A-Za-z0-9.@]+$/.test(e.mode)) return null;
+        var enabled = e.enabled !== false;
+        var mode = typeof e.mode === "string" ? e.mode : "";
+        if (!/^[A-Za-z0-9.@]+$/.test(mode)) { if (enabled) return null; mode = ""; }
         var pos = typeof e.position === "string" && /^(auto|-?[0-9]+x-?[0-9]+)$/.test(e.position) ? e.position
                 : (liveMon ? liveMon.x + "x" + liveMon.y : "auto");
         var sc = typeof e.scale === "number" && e.scale > 0 ? e.scale : (liveMon && liveMon.scale > 0 ? liveMon.scale : 1);
-        return { mode: e.mode, position: pos, scale: sc };
+        var tr = Number.isInteger(e.transform) && e.transform >= 0 && e.transform <= 7 ? e.transform
+               : (liveMon && Number.isFinite(liveMon.transform) ? liveMon.transform : 0);
+        var vrr = Number.isInteger(e.vrr) && e.vrr >= 0 && e.vrr <= 2 ? e.vrr : (liveMon && liveMon.vrr ? 1 : 0);
+        return { enabled: enabled, mode: mode, position: pos, scale: sc, transform: tr, vrr: vrr };
     }
     Timer { id: monRefreshSoon; interval: 700; onTriggered: root.refreshMons() }
-    // change a monitor's mode; it reverts by itself after 15 s unless kept
-    function tryMode(out, mode) {
-        var m = null;
-        for (var i = 0; i < monList.length; i++) if (monList[i].name === out) m = monList[i];
-        if (!m) return;
-        var pm = {}, known = false;
-        for (var pk in pendingPrevModes) { pm[pk] = pendingPrevModes[pk]; if (pk === out) known = true; }
-        if (!known) { pm[out] = modeOf(m); pendingPrevModes = pm; }
-        pendingOut = out;
-        applyMode(out, mode);
-        pendingMode = mode;
-        revertLeft = 15;
-        revertTimer.restart();
-    }
-    property string pendingMode: ""
+    // Display changes are staged by stageArrangement() below; if the user does not press "Keep Changes"
+    // within 15 s this timer fires and rolls the whole arrangement back on its own.
     Timer {
         id: revertTimer; interval: 1000; repeat: true
-        onTriggered: { root.revertLeft--; if (root.revertLeft <= 0) root.revertMode(); }
-    }
-    function keepMode() {
-        revertTimer.stop();
-        var d = displays, mm = {}; for (var k in d.modes) mm[k] = d.modes[k];
-        var lm = null;
-        for (var i = 0; i < monList.length; i++) if (monList[i].name === pendingOut) lm = monList[i];
-        mm[pendingOut] = { mode: pendingMode, position: lm ? (lm.x + "x" + lm.y) : "auto", scale: lm && lm.scale > 0 ? lm.scale : 1 };
-        displays = { primary: d.primary || "", modes: mm };
-        saveDisplays();
-        var pm = {};
-        for (var pk in pendingPrevModes) if (pk !== pendingOut) pm[pk] = pendingPrevModes[pk];
-        pendingPrevModes = pm;
-        pendingOut = ""; pendingMode = "";
-    }
-    function revertMode() {
-        revertTimer.stop();
-        for (var out in pendingPrevModes) applyMode(out, pendingPrevModes[out]);
-        pendingPrevModes = ({});
-        pendingOut = ""; pendingMode = "";
+        onTriggered: { root.revertLeft--; if (root.revertLeft <= 0) root.revertDisplayChanges(); }
     }
     property bool savedModesPending: false
     function applySavedModes(retried) {
         var mm = displays.modes || {};
         // live positions/scales are needed for legacy entries: wait for the first monitor list (once)
         if (!retried && Object.keys(mm).length > 0 && monList.length === 0) { savedModesPending = true; refreshMons(); return; }
+        var layout = {};
         for (var k in mm) {
+            if (!/^[A-Za-z0-9._-]+$/.test(k)) continue;
             var lm = null;
             for (var i = 0; i < monList.length; i++) if (monList[i].name === k) lm = monList[i];
             var e = normalizeModeEntry(mm[k], lm);
-            if (!e || !/^[A-Za-z0-9._-]+$/.test(k)) continue;
-            Quickshell.execDetached(["hyprctl", "eval", "hl.monitor({ output = \"" + k + "\", mode = \"" + e.mode + "\", position = \"" + e.position + "\", scale = " + e.scale + " })"]);
+            if (e) layout[k] = e;
         }
+        if (Object.keys(layout).length > 0) applyLayout(layout);
         if (displays.primary) root.monitorPrimary = displays.primary;
         refreshMons();
     }
     property string monitorPrimary: ""
     function setPrimary(name) {
         var d = displays;
-        displays = { primary: name, modes: d.modes || {} };
+        displays = { primary: name, modes: d.modes || {}, profiles: d.profiles || [], activeProfile: d.activeProfile || "" };
         saveDisplays();
         monitorPrimary = name;
         root.monitor = name;                                         // the Dock lives on the main display
+    }
+
+    // ═════ Display arrangement + profiles: canvas draft, staged apply, 15 s revert, Work/Gaming/TV ═════
+    property var pendingLayout: null          // staged monitor layout (null = nothing pending)
+    property var pendingBar: null            // staged bar state { enabled, autoHide }
+    property var pendingDock: null           // staged dock state { enabled, autoHide }
+    function barState() { return { enabled: !!(bar && bar.barEnabled), autoHide: !!(bar && bar.barAutoHide !== "never") } }
+    function dockState() { return { enabled: root.dockEnabled, autoHide: root.hideMode !== "never" } }
+    function monitorLayout() {
+        var out = {}, l = root.monList || [];
+        for (var i = 0; i < l.length; i++) {
+            var m = l[i], name = DisplayLayout.sanitizeName(m.name);
+            if (!name) continue;
+            out[name] = {
+                enabled: !m.disabled,
+                mode: DisplayLayout.currentModeOf(m),
+                position: (Number(m.x) || 0) + "x" + (Number(m.y) || 0),
+                scale: m.scale > 0 ? m.scale : 1,
+                transform: Number(m.transform || 0) % 4,
+                vrr: m.vrr ? 1 : 0
+            };
+        }
+        return out;
+    }
+    function applyLayout(layout) {
+        var code = DisplayLayout.buildEval(layout, Object.keys(layout || {}));
+        if (code === "") return;
+        Quickshell.execDetached(DisplayLayout.applyArgv(code));
+        monRefreshSoon.restart();
+    }
+    function applyChrome(barS, dockS) {
+        if (barS) {
+            if (bar) { bar.barEnabled = !!barS.enabled; bar.barAutoHide = barS.autoHide ? "always" : "never"; }
+        }
+        if (dockS) {
+            root.dockEnabled = !!dockS.enabled;
+            root.hideMode = dockS.autoHide ? "smart" : "never";
+        }
+    }
+    // Stage a whole arrangement (monitors + bar + dock) and start the keep/revert countdown.
+    function stageArrangement(layout, barS, dockS, label) {
+        if (pendingLayout === null) {
+            pendingPrevLayout = monitorLayout();
+            pendingPrevBar = barState();
+            pendingPrevDock = dockState();
+        }
+        pendingLayout = layout;
+        pendingBar = barS || barState();
+        pendingDock = dockS || dockState();
+        pendingLabel = label || "";
+        applyLayout(layout);
+        applyChrome(pendingBar, pendingDock);
+        revertLeft = 15;
+        revertTimer.restart();
+    }
+    property var pendingPrevLayout: null
+    property var pendingPrevBar: null
+    property var pendingPrevDock: null
+    property string pendingLabel: ""
+    function keepDisplayChanges() {
+        revertTimer.stop();
+        var d = displays, mm = {}, old = d.modes || {};
+        if (pendingLayout !== null) {
+            for (var k in old) mm[k] = old[k];
+            for (var n in pendingLayout) {
+                var e = pendingLayout[n];
+                mm[n] = { mode: e.mode, position: e.position, scale: e.scale, transform: e.transform, enabled: e.enabled, vrr: e.vrr };
+            }
+            displays = { primary: d.primary || "", modes: mm, profiles: d.profiles || [], activeProfile: d.activeProfile || "" };
+            saveDisplays();
+        }
+        pendingLayout = null; pendingBar = null; pendingDock = null;
+        pendingPrevLayout = null; pendingPrevBar = null; pendingPrevDock = null; pendingLabel = "";
+    }
+    function revertDisplayChanges() {
+        revertTimer.stop();
+        if (pendingPrevLayout !== null) applyLayout(pendingPrevLayout);
+        if (pendingPrevBar !== null) applyChrome(pendingPrevBar);
+        if (pendingPrevDock !== null) applyChrome(null, pendingPrevDock);
+        pendingLayout = null; pendingBar = null; pendingDock = null;
+        pendingPrevLayout = null; pendingPrevBar = null; pendingPrevDock = null; pendingLabel = "";
+    }
+    // Built-in templates are generated from the live monitors so they fit whatever is plugged in.
+    function builtinProfiles() {
+        return [
+            DisplayLayout.preset("work", monList, monitorPrimary || root.monitor),
+            DisplayLayout.preset("gaming", monList, monitorPrimary || root.monitor),
+            DisplayLayout.preset("tv", monList, monitorPrimary || root.monitor)
+        ];
+    }
+    function allProfiles() {
+        var out = builtinProfiles(), custom = displays.profiles || [];
+        for (var i = 0; i < custom.length; i++) {
+            var c = DisplayLayout.normalizeProfile(custom[i]);
+            if (c) out.push(c);
+        }
+        return out;
+    }
+    function findProfile(id) {
+        var all = allProfiles();
+        for (var i = 0; i < all.length; i++) if (all[i] && all[i].id === id) return all[i];
+        return null;
+    }
+    function activeDisplayProfile() {
+        return DisplayLayout.activeProfileId(allProfiles(), monList, barState(), dockState());
+    }
+    function applyDisplayProfile(id) {
+        var p = findProfile(id);
+        if (!p) return;
+        var layout = {};
+        for (var n in p.monitors) {
+            var e = p.monitors[n];
+            layout[n] = { enabled: e.enabled, mode: e.mode, position: e.position, scale: e.scale, transform: e.transform, vrr: e.vrr };
+        }
+        stageArrangement(layout, p.bar, p.dock, p.name);
+        var d = displays;
+        displays = { primary: d.primary || "", modes: d.modes || {}, profiles: d.profiles || [], activeProfile: id };
+        saveDisplays();
+    }
+    function saveCurrentAsProfile(name) {
+        var clean = String(name || "").trim();
+        if (!clean) return "";
+        var id = "custom-" + clean.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
+        if (id === "custom-") id = "custom-" + Date.now();
+        var existing = findProfile(id);
+        if (existing && existing.builtin) id += "-" + Date.now();
+        var p = DisplayLayout.profileFromState(id, clean, monList, barState(), dockState());
+        var d = displays;
+        displays = { primary: d.primary || "", modes: d.modes || {}, profiles: DisplayLayout.upsertProfile(d.profiles || [], p), activeProfile: id };
+        saveDisplays();
+        return id;
+    }
+    function renameDisplayProfile(id, name) {
+        var p = findProfile(id);
+        if (!p || p.builtin) return;
+        var d = displays;
+        displays = { primary: d.primary || "", modes: d.modes || {}, profiles: DisplayLayout.renameProfile(d.profiles || [], id, name), activeProfile: d.activeProfile || "" };
+        saveDisplays();
+    }
+    function deleteDisplayProfile(id) {
+        var p = findProfile(id);
+        if (!p || p.builtin) return;
+        var d = displays;
+        displays = { primary: d.primary || "", modes: d.modes || {}, profiles: DisplayLayout.removeProfile(d.profiles || [], id), activeProfile: d.activeProfile === id ? "" : (d.activeProfile || "") };
+        saveDisplays();
     }
     Process {
         running: true
