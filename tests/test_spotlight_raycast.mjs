@@ -186,6 +186,38 @@ assert.equal(hot("cats"), null);
 assert.ok(bar.includes("function snapWindow("), "window snap helper missing");
 assert.ok(bar.includes('root.snapWindow("left")') && bar.includes('root.snapWindow("right")'), "left/right window actions missing");
 assert.ok(bar.includes('root.snapWindow("max")') && bar.includes('root.snapWindow("center")'), "maximize/center window actions missing");
+
+// monitorSize/snapWindow: a focused secondary HiDPI monitor must keep its layout origin (never snap to 0,0),
+// and Centre Window must only centre, not resize the window to the full monitor first.
+const wmSrc = readFileSync(new URL("../MacShell/WindowMgmt.js", import.meta.url), "utf8")
+    .replace(/^\s*\.pragma\s+library\s*/m, "");
+const WM = new Function(`${wmSrc}\nreturn { usableArea };`)();
+function snapHarness(fm, screens) {
+    const calls = [];
+    const root = { hlx: (expr) => calls.push(expr) };
+    const api = new Function("WM", "Hyprland", "Quickshell", "root",
+        `${qmlFunction("monitorSize")}\n${qmlFunction("snapWindow")}\nreturn { monitorSize, snapWindow };`
+    )(WM, { focusedMonitor: fm }, { screens }, root);
+    root.monitorSize = () => api.monitorSize();
+    return { calls, api };
+}
+const hidpi = { x: 2560, y: 0, width: 3840, height: 2160, scale: 2, reserved: [0, 0, 0, 0] };
+{
+    const h = snapHarness(hidpi, []);
+    assert.deepEqual(h.api.monitorSize(), { x: 2560, y: 0, width: 1920, height: 1080, monX: 2560, monY: 0, monW: 1920, monH: 1080 });
+    h.api.snapWindow("right");
+    assert.ok(h.calls.includes('hl.dsp.window.resize({ x = 960, y = 1080, "exact" })'), h.calls.join(" | "));
+    assert.ok(h.calls.includes('hl.dsp.window.move({ x = 3520, y = 0, "exact" })'), `right half keeps the monitor origin: ${h.calls.join(" | ")}`);
+    h.api.snapWindow("left");
+    assert.ok(h.calls.includes('hl.dsp.window.move({ x = 2560, y = 0, "exact" })'), `left half keeps the monitor origin: ${h.calls.join(" | ")}`);
+}
+{
+    const h = snapHarness(hidpi, []);
+    h.api.snapWindow("center");
+    assert.ok(h.calls.includes("hl.dsp.window.center()"));
+    assert.ok(!h.calls.some((c) => c.includes("resize")), "center must not resize the window to the monitor first");
+}
+
 assert.ok(bar.includes("spOpenActions") && bar.includes("spRunAction") && bar.includes("spMoveAction"), "action panel handlers missing");
 assert.ok(bar.includes("spotActionsFor") && bar.includes("Spotlight.actionsFor"), "action dispatch wiring missing");
 assert.ok(!bar.includes("function calcValue(") && !bar.includes("function conversion("), "legacy calculator duplicate must be gone");

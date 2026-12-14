@@ -92,6 +92,7 @@ import "Spotlight.js" as Spotlight
 import "DesktopWidgets.js" as DesktopWidgets
 import "OsdKinds.js" as OsdKinds
 import "SettingsSig.js" as SettingsSig
+import "WindowMgmt.js" as WM
 import "shared"
 
 Scope {
@@ -3107,23 +3108,28 @@ Scope {
     // Hyprland 0.55+ is configured and driven in Lua: `hyprctl dispatch` takes a Lua expression (the old "killactive" style strings fail).
     function hlx(expr) { Quickshell.execDetached(["hyprctl", "dispatch", expr]); }
     function disp(expr) { return function () { root.hlx(expr); }; }
-    // the focused monitor's logical size (Hyprland layout coordinates), used by the Window management actions
+    // The focused monitor's usable area in Hyprland layout (logical) coordinates: Hyprland reports the monitor
+    // in physical pixels at its layout origin, so divide by scale and keep x/y (multi-monitor hosts otherwise
+    // snap windows onto the monitor at 0,0). WindowMgmt.usableArea applies the scale and the reserved insets.
     function monitorSize() {
         var fm = Hyprland.focusedMonitor;
-        if (fm && fm.width > 0 && fm.height > 0) return { w: fm.width, h: fm.height };
+        if (fm && fm.width > 0 && fm.height > 0)
+            return WM.usableArea({ x: fm.x, y: fm.y, width: fm.width, height: fm.height, scale: fm.scale, reserved: fm.reserved }, {});
         var sc = Quickshell.screens && Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
-        return sc ? { w: sc.width, h: sc.height } : { w: 1920, h: 1080 };
+        if (sc) return WM.usableArea({ x: sc.x, y: sc.y, width: sc.width, height: sc.height, scale: sc.devicePixelRatio || 1 }, {});
+        return WM.usableArea(null, {});
     }
     // Snap the focused window: left/right half, maximise (respects reserved areas) or centre.
     function snapWindow(mode) {
         if (mode === "max") { root.hlx('hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })'); return; }
-        var sz = root.monitorSize(), w = Math.round(sz.w), h = Math.round(sz.h), x = 0, y = 0;
-        if (mode === "left") w = Math.round(w / 2);
-        else if (mode === "right") { w = Math.round(w / 2); x = Math.round(sz.w) - w; }
+        var a = root.monitorSize(), w = Math.round(a.width), h = Math.round(a.height), x = Math.round(a.x), y = Math.round(a.y);
         root.hlx('hl.dsp.window.float({ action = "enable" })');
         root.hlx('hl.dsp.window.fullscreen({ mode = "maximized", action = "unset" })');
-        root.hlx('hl.dsp.window.resize({ x = ' + w + ', y = ' + h + ', "exact" })');
+        // Centre keeps the current window size: only centre it, never grow it to the full monitor first.
         if (mode === "center") { root.hlx('hl.dsp.window.center()'); return; }
+        if (mode === "left") w = Math.round(a.width / 2);
+        else if (mode === "right") { w = Math.round(a.width / 2); x = Math.round(a.x + a.width - w); }
+        root.hlx('hl.dsp.window.resize({ x = ' + w + ', y = ' + h + ', "exact" })');
         root.hlx('hl.dsp.window.move({ x = ' + x + ', y = ' + y + ', "exact" })');
     }
     // Menu shortcuts go to the focused window via Hyprland's Lua send_shortcut; wtype is the fallback.
