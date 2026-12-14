@@ -151,6 +151,8 @@ LOCAL_ONLY=0
 AUTO_UPDATE=""
 BACKUP_TS=""
 UPDATE_MODE=0
+UPDATE_IN_PROGRESS=0   # 1 once an update has taken its backup and started writing (EXIT trap rolls back)
+UPDATE_OK=0            # 1 only after the update finished and verified; anything else rolls back
 UNINSTALL=0
 REF=""
 FROM_DIR=""
@@ -1497,7 +1499,18 @@ find_component_root() { # find_component_root <source-root> <name> [allow-root-f
 
 # ───────────────────────── get the files ─────────────────────────
 TMP=""
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; return 0; }
+# Single EXIT trap: it runs for every way out, including `die` and a failed command inside a function. Under plain
+# `set -e` (no `set -E`) an ERR trap does not fire inside functions, so the rollback must live here instead.
+cleanup() {
+    local rc=$?
+    if [ "${UPDATE_IN_PROGRESS:-0}" = 1 ] && [ "${UPDATE_OK:-0}" != 1 ]; then
+        warn "the update failed: rolling back to the previous version"
+        update_rollback
+        update_notify "The MacShell update failed and was rolled back (backup: $BACKUP_DIR/$BACKUP_TS)."
+    fi
+    [ -n "$TMP" ] && rm -rf "$TMP"
+    return "$rc"
+}
 trap cleanup EXIT
 make_login_tmp() { TMP=$(mktemp -d "${TMPDIR:-/tmp}/macshell-login.XXXXXX") || die "cannot create a temporary folder"; }
 
@@ -1580,15 +1593,6 @@ update_rollback() { # revert every component this run backed up (no-op when noth
     [ -n "${GREETER_ROOT:-}" ] && { restore_component "$GREETER_DEST" "$GREETER_NAME" || true; }
     [ -d "$DEST" ] && touch "$DEST/shell.qml" 2>/dev/null || true
     return 0
-}
-
-update_failed() { # ERR trap for --update: never leave a half-updated, non-starting mix behind
-    local rc=$?
-    trap - ERR
-    warn "the update failed: rolling back to the previous version"
-    update_rollback
-    update_notify "The MacShell update failed and was rolled back (backup: $BACKUP_DIR/$BACKUP_TS)."
-    exit "$rc"
 }
 
 # repository files that are not part of a Quickshell config (MacLock is excluded so it never ends up inside MacShell)
@@ -2453,6 +2457,11 @@ login_remove() {
 }
 
 # ───────────────────────── main ─────────────────────────
+# Test hook: stop after all functions (and the EXIT-trap wiring) are defined so tests can exercise the update
+# rollback without installing anything. Harmless in normal runs; works both when sourced and when executed.
+if [ "${MACSHELL_INSTALL_LIB_ONLY:-0}" = 1 ]; then
+    return 0 2>/dev/null || exit 0
+fi
 [ "$DEPS_PLAN" = 1 ] && { run_deps_plan; exit 0; }
 case "$LOGIN_ACTION" in
     setup)  login_setup; exit 0 ;;
@@ -2502,8 +2511,9 @@ if [ "$SKIP_LOCK" != 1 ]; then
     [ -n "$LOCK_ROOT" ] || warn "MacLock was not found in the source: only MacShell will be installed"
 fi
 
-# From here on a failure must not leave a half-updated mix: --update rolls every touched component back.
-if [ "$UPDATE_MODE" = 1 ]; then trap update_failed ERR; fi
+# From here on a failure must not leave a half-updated mix: the EXIT trap rolls every touched component back
+# until the update sets UPDATE_OK=1.
+if [ "$UPDATE_MODE" = 1 ]; then UPDATE_IN_PROGRESS=1; UPDATE_OK=0; fi
 step "Installing MacShell to $DEST"
 backup_current "$DEST" "$NAME"
 sync_files "$QML_ROOT" "$DEST" "${EXCLUDES[@]}"
@@ -2548,14 +2558,11 @@ if [ "$UPDATE_MODE" = 1 ]; then
     # instead of leaving a half-updated MacShell/MacLock/Greeter mix behind.
     if have qs && [ "$NO_START" != 1 ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
         if ! start_and_verify; then
-            warn "the updated shell did not start: rolling back to the previous version"
-            update_rollback
-            update_notify "The updated MacShell shell did not start; it was rolled back (backup: $BACKUP_DIR/$BACKUP_TS)."
-            trap - ERR
-            die "update rolled back (backup: $BACKUP_DIR/$BACKUP_TS)"
+            # cleanup (EXIT) performs the rollback and the notice.
+            die "the updated shell did not start: update rolled back (backup: $BACKUP_DIR/$BACKUP_TS)"
         fi
     fi
-    trap - ERR
+    UPDATE_OK=1
     ok "updated to $RESOLVED_ID"
     exit 0
 fi
