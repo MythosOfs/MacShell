@@ -43,7 +43,20 @@ startqs 1
 sleep 1
 SPOT="900,430 780x640"       # Spotlight field + card on the 2560x1440 output
 escd() { wtype -k Escape; sleep 0.3; wtype -k Escape; sleep 0.3; wtype -k Escape; sleep 0.6; }
-spot() { escd; qs -c MacShell ipc call spotlight toggle > /dev/null; sleep 1.4; }
+spot_visible() { hyprctl layers 2> /dev/null | grep -q macspot; }
+# Open Spotlight and wait until its "macspot" layer is actually mapped before typing. The old fixed sleep raced
+# the Escape drain from the previous step, so a late Escape could close the just-opened Spotlight and the shot
+# ended up as bare wallpaper. Poll the compositor instead, and re-toggle if the layer never appears.
+spot() {
+    escd
+    for _ in 1 2 3; do
+        qs -c MacShell ipc call spotlight toggle > /dev/null
+        for _ in $(seq 40); do spot_visible && break; sleep 0.1; done
+        sleep 0.6
+        spot_visible && { sleep 0.4; return 0; }
+    done
+    return 0
+}
 typ() { wtype -d 12 "$1"; }
 shot() { sleep "${2:-0.5}"; grim -g "$3" "$OUT/$1.png"; }
 full() { sleep "${2:-0.5}"; grim "$OUT/$1.png"; }
@@ -92,8 +105,12 @@ spot; typ "45 km in miles"; shot item498-03-spotlight-calc 1.6 "$SPOT"; escd
 # ── 4) Spotlight: Raycast action panel (Ctrl+K) ──
 spot; typ "settings"; sleep 1.2; wtype -M ctrl -k k; shot item498-04-spotlight-actions 1.2 "$SPOT"; escd
 # ── 5) Spotlight: Shell AI ask card (fake local model) ──
-spot; typ "? Was ist die Hauptstadt von Frankreich?"; sleep 1.4; shot item498-05a-ask-typed 0.2 "$SPOT"
-wtype -k Return; sleep 3.2; shot item498-05-spotlight-shell-ai 0.8 "$SPOT"; escd
+spot; typ "? Was ist die Hauptstadt von Frankreich?"; sleep 1.4
+expect "spotlight mapped while the Shell AI query is typed" "$(spot_visible && echo yes || echo no)" yes
+shot item498-05a-ask-typed 0.2 "$SPOT"
+wtype -k Return; sleep 4.0
+expect "spotlight mapped for the Shell AI answer shot" "$(spot_visible && echo yes || echo no)" yes
+shot item498-05-spotlight-shell-ai 0.8 "$SPOT"; escd
 
 # ── 6) Display profiles / displays settings pane ──
 qs -c MacShell ipc call settings pane displays > /dev/null; sleep 3.0
