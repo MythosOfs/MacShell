@@ -8,9 +8,7 @@ speech-to-text (live transcription). Every value can be overridden with MACSHELL
 
 from __future__ import annotations
 
-import json
 import os
-from pathlib import Path
 
 ROLE_TEXT = "text"
 ROLE_VISION = "vision"
@@ -43,28 +41,38 @@ CATALOG = (
 )
 
 
-def model_root() -> Path:
-    return Path(os.environ.get("MACSHELL_MODELS_DIR") or Path.home() / "models")
+def _home() -> str:
+    return os.environ.get("HOME") or os.path.expanduser("~")
+
+
+def model_root():
+    root = os.environ.get("MACSHELL_MODELS_DIR")
+    if root:
+        return root
+    import posixpath
+    return posixpath.join(_home(), "models") if os.name == "posix" else os.path.join(_home(), "models")
 
 
 def default_model_path(key: str) -> str:
     rel = DEFAULT_MODELS.get(key)
     if not rel:
         return ""
-    return str(model_root() / rel)
+    return os.path.join(str(model_root()), rel)
 
 
-def _config_path() -> Path:
+def _config_path() -> str:
     override = os.environ.get("MACSHELL_AI_CONFIG")
     if override:
-        return Path(os.path.expanduser(override))
-    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return base / "macbar" / "ai-runtime.json"
+        return os.path.expanduser(override)
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(_home(), ".config")
+    return os.path.join(base, "macbar", "ai-runtime.json")
 
 
 def settings() -> dict:
     try:
-        raw = json.loads(_config_path().read_text(encoding="utf-8"))
+        import json
+        with open(_config_path(), "r", encoding="utf-8") as f:
+            raw = json.load(f)
     except (OSError, ValueError):
         return {}
     return raw if isinstance(raw, dict) else {}

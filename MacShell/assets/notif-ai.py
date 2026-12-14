@@ -12,41 +12,29 @@ notifAiIdleSec without a request; nothing runs while the feature is off. A missi
 op returns ok=false with a reason and the shell falls back to a quiet, non-AI behaviour.
 
 Settings live in the same file as Shell AI (~/.config/macbar/spotlight-content.json); this module only adds the
-`notifAi*` keys, read and written through shell-ai.py's locked config helpers.
+`notifAi*` keys, read and written through the shared locked config helpers.
 """
 
 from __future__ import annotations
 
-import importlib.util
-import json
 import os
-import re
-import signal
-import socket
-import subprocess
 import sys
 import time
-from contextlib import closing
-from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = os.path.dirname(os.path.abspath(__file__))
+_UTIL = __import__("importlib.util", fromlist=["*"])
+_spec = _UTIL.spec_from_file_location("macshell_ai_core", os.path.join(HERE, "ai_core.py"))
+if _spec is None or _spec.loader is None:
+    raise RuntimeError("ai_core.py not found next to notif-ai.py")
+_core = _UTIL.module_from_spec(_spec)
+_old_dwb = sys.dont_write_bytecode
+sys.dont_write_bytecode = True
+try:
+    _spec.loader.exec_module(_core)
+finally:
+    sys.dont_write_bytecode = _old_dwb
 
-
-def _load_ai_runtime():
-    spec = importlib.util.spec_from_file_location("macshell_ai_runtime", HERE / "ai_runtime.py")
-    if spec is None or spec.loader is None:
-        raise RuntimeError("ai_runtime.py not found next to notif-ai.py")
-    mod = importlib.util.module_from_spec(spec)
-    old = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec.loader.exec_module(mod)
-    finally:
-        sys.dont_write_bytecode = old
-    return mod
-
-
-AI_RUNTIME = _load_ai_runtime()
+AI_RUNTIME = _core.load_runtime(HERE, "notif-ai.py")
 
 START_TIMEOUT = 90.0
 ASK_TIMEOUT = 60.0
@@ -56,30 +44,21 @@ LOCK_NAME = "macshell-notif-ai.lock"
 KEY_NAME = "macshell-notif-ai.key"
 
 DISABLED = {"ok": False, "error": "disabled"}
+_LAZY = {}
 
 
-def _load_shell_ai():
-    """Reuse shell-ai.py's vetted process/config helpers instead of copying them."""
-    spec = importlib.util.spec_from_file_location("macshell_shell_ai", HERE / "shell-ai.py")
-    if spec is None or spec.loader is None:
-        raise RuntimeError("shell-ai.py not found next to notif-ai.py")
-    mod = importlib.util.module_from_spec(spec)
-    old = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec.loader.exec_module(mod)
-    finally:
-        sys.dont_write_bytecode = old
+def _lazy(name):
+    mod = _LAZY.get(name)
+    if mod is None:
+        mod = _core.lazy(name)
+        _LAZY[name] = mod
     return mod
-
-
-sa = _load_shell_ai()
 
 
 # ── settings ─────────────────────────────────────────────────────────────────
 
 def config() -> dict:
-    return sa.load_config()
+    return _core.load_shell_config()
 
 
 def enabled(cfg: dict | None = None) -> bool:
@@ -88,8 +67,9 @@ def enabled(cfg: dict | None = None) -> bool:
 
 def _recommended_model() -> str:
     """The Stage-2 text winner next to the other local models, or '' when the user does not have it."""
-    p = Path(AI_RUNTIME.default_model_path("text"))
-    return str(p) if p.is_file() and p.suffix.lower() == ".gguf" else ""
+    rel = AI_RUNTIME.DEFAULT_MODELS["text"]
+    p = os.path.join(_core.model_root(), rel)
+    return p if os.path.isfile(p) and p.lower().endswith(".gguf") else ""
 
 
 def resolve_model(cfg: dict | None = None, models: list[dict] | None = None) -> str:
@@ -97,15 +77,15 @@ def resolve_model(cfg: dict | None = None, models: list[dict] | None = None) -> 
     cfg = cfg or config()
     raw = (cfg.get("notifAiModel") or os.environ.get("MACSHELL_NOTIF_AI_MODEL") or "").strip()
     if raw:
-        p = Path(os.path.expanduser(raw))
-        if not p.is_absolute():
-            p = Path.home() / p
-        return str(p) if p.is_file() and p.suffix.lower() == ".gguf" else ""
+        p = os.path.expanduser(raw)
+        if not os.path.isabs(p):
+            p = os.path.join(os.environ.get("HOME") or os.path.expanduser("~"), p)
+        return p if os.path.isfile(p) and p.lower().endswith(".gguf") else ""
     if models is None:
         recommended = _recommended_model()
         if recommended:
             return recommended
-        items = sa.find_models()
+        items = _core.find_models(AI_RUNTIME)
     else:
         items = models
     for m in items:
@@ -116,10 +96,8 @@ def resolve_model(cfg: dict | None = None, models: list[dict] | None = None) -> 
 
 # ── parsers (pure, unit-tested) ──────────────────────────────────────────────
 
-_BULLET = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)")
-
-
 def _clean_inline(s: str) -> str:
+    re = _lazy("re")
     s = str(s or "").replace("\r", " ").replace("\n", " ")
     s = re.sub(r"\s+", " ", s).strip()
     s = s.strip("\"'“”„‘’`")
@@ -128,8 +106,10 @@ def _clean_inline(s: str) -> str:
 
 def parse_summary(text: str, limit: int = 120) -> str:
     """First useful line, stripped of bullets, labels and wrapping quotes; '' when the model gave nothing."""
+    re = _lazy("re")
+    bullet = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)")
     for raw in str(text or "").splitlines():
-        line = _BULLET.sub("", raw)
+        line = bullet.sub("", raw)
         line = re.sub(r"^\s*(?:summary|zusammenfassung|tl;?dr)\s*[:：-]\s*", "", line, flags=re.IGNORECASE)
         line = _clean_inline(line)
         if line:
@@ -139,6 +119,7 @@ def parse_summary(text: str, limit: int = 120) -> str:
 
 def parse_triage(text: str) -> str:
     """One of urgent / normal / low. Defaults to normal on anything unclear (never escalate by accident)."""
+    re = _lazy("re")
     low = str(text or "").strip().lower()
     head = re.sub(r"[^a-zäöüß\s]", " ", low)[:48]
     if re.search(r"\b(?:not|nicht|kein|keine|un)\s*(?:so\s*)?urgent\b", head):
@@ -152,10 +133,12 @@ def parse_triage(text: str) -> str:
 
 def parse_replies(text: str, max_n: int = 3, limit: int = 80) -> list[str]:
     """2–3 short lines, numbering/bullets/quotes removed, duplicates dropped."""
+    re = _lazy("re")
+    bullet = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)")
     out: list[str] = []
     seen = set()
     for raw in str(text or "").splitlines():
-        line = _BULLET.sub("", raw)
+        line = bullet.sub("", raw)
         line = re.sub(r"^\s*(?:reply|antwort)\s*\d*\s*[:：-]\s*", "", line, flags=re.IGNORECASE)
         line = _clean_inline(line)
         if not line or len(line) < 2:
@@ -218,7 +201,7 @@ def _llama_prefix() -> list[str]:
     return ["llama-server"]
 
 
-def build_cmd(model: str, port: int, keyfile: Path) -> list[str]:
+def build_cmd(model: str, port: int, keyfile) -> list[str]:
     return [
         *_llama_prefix(), "-m", model, "--host", "127.0.0.1", "--port", str(port),
         "-np", "1", "--no-warmup", "-ngl", "0", *AI_RUNTIME.text_server_flags(cpu_only=True), "--jinja",
@@ -228,10 +211,11 @@ def build_cmd(model: str, port: int, keyfile: Path) -> list[str]:
 
 class NotifDaemon:
     def __init__(self) -> None:
-        self.proc: subprocess.Popen | None = None
+        self.proc = None
         self.model = ""
         self.port = 0
         self.key = ""
+        self._verified = False
         self.last = time.monotonic()
         cfg = config()
         self.idle = float(os.environ.get("MACSHELL_NOTIF_AI_IDLE") or cfg["notifAiIdleSec"])
@@ -240,48 +224,53 @@ class NotifDaemon:
         p, self.proc = self.proc, None
         if p and p.poll() is None:
             try:
-                os.killpg(p.pid, signal.SIGTERM)
+                os.killpg(p.pid, _lazy("signal").SIGTERM)
             except OSError:
                 p.terminate()
             try:
                 p.wait(10)
-            except subprocess.TimeoutExpired:
+            except _lazy("subprocess").TimeoutExpired:
                 try:
-                    os.killpg(p.pid, signal.SIGKILL)
+                    os.killpg(p.pid, _lazy("signal").SIGKILL)
                 except OSError:
                     p.kill()
                 try:
                     p.wait(5)
-                except subprocess.TimeoutExpired:
+                except _lazy("subprocess").TimeoutExpired:
                     pass
         self.model = ""
+        self._verified = False
 
     def ensure_llama(self, model: str) -> str:
         if self.proc and self.proc.poll() is None and self.model == model:
-            if sa._port_owned_by_process_group(self.port, self.proc.pid):
+            if getattr(self, "_verified", False):
+                return ""
+            if _core.port_owned_by_process_group(self.port, self.proc.pid):
                 try:
-                    status, _ = sa.http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
+                    status, _ = _core.http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                     if status == 200:
+                        self._verified = True
                         return ""
-                except (OSError, Exception):
+                except Exception:
                     pass
             self.stop_llama()
         self.stop_llama()
-        import secrets
-        self.port, self.key = sa.free_port(), secrets.token_hex(16)
-        rd = sa.ensure_runtime_dir()
-        keyfile = rd / KEY_NAME
-        fd = sa._open_secure_file(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        self.port, self.key = _core.free_port(), _lazy("secrets").token_hex(16)
+        rd = _core.ensure_runtime_dir()
+        keyfile = os.path.join(rd, KEY_NAME)
+        fd = _core.open_secure_file(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(self.key + "\n")
-        log = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "macshell" / "notif-ai-llama.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
+        cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.environ.get("HOME") or os.path.expanduser("~"), ".cache")
+        log = os.path.join(cache, "macshell", "notif-ai-llama.log")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        subprocess = _lazy("subprocess")
         try:
-            log_fd = sa._open_secure_file(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            log_fd = _core.open_secure_file(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(log_fd, "wb") as lf:
                 self.proc = subprocess.Popen(build_cmd(model, self.port, keyfile), stdin=subprocess.DEVNULL,
                                              stdout=lf, stderr=subprocess.STDOUT, start_new_session=True,
-                                             preexec_fn=sa.set_pdeathsig)
+                                             preexec_fn=_core.set_pdeathsig)
         except OSError as e:
             return f"could not start llama-server: {e.strerror}"
         self.model = model
@@ -291,21 +280,22 @@ class NotifDaemon:
                 self.proc = None
                 self.model = ""
                 return "llama-server exited (see ~/.cache/macshell/notif-ai-llama.log)"
-            if sa._listening_inodes(self.port):
-                if not sa._port_owned_by_process_group(self.port, self.proc.pid):
+            if _core.listening_inodes(self.port):
+                if not _core.port_owned_by_process_group(self.port, self.proc.pid):
                     self.stop_llama()
                     return "the local model port was taken by another process"
                 try:
-                    status, _ = sa.http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
+                    status, _ = _core.http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                     if status == 200:
+                        self._verified = True
                         return ""
-                except (OSError, Exception):
+                except Exception:
                     pass
             time.sleep(HEALTH_POLL_SEC)
         self.stop_llama()
         return "the model did not start in time"
 
-    def _chat(self, messages: list[dict], max_tokens: int) -> dict | str:
+    def _chat(self, messages: list[dict], max_tokens: int):
         cfg = config()
         if not cfg["notifAiEnabled"]:
             return DISABLED
@@ -318,7 +308,8 @@ class NotifDaemon:
         body = {"model": "macshell-notif-ai", "temperature": 0.0, "max_tokens": max_tokens,
                 "messages": messages, "chat_template_kwargs": {"enable_thinking": False}}
         try:
-            status, data = sa.http_json("127.0.0.1", self.port, "POST", "/v1/chat/completions", body, self.key, ASK_TIMEOUT)
+            status, data = _core.http_json("127.0.0.1", self.port, "POST", "/v1/chat/completions", body,
+                                           self.key, ASK_TIMEOUT)
         except (OSError, Exception) as e:
             self.stop_llama()
             return {"ok": False, "error": "request", "detail": e.__class__.__name__}
@@ -370,24 +361,25 @@ class NotifDaemon:
         return {"ok": False, "error": "unknown-op"}
 
     def serve(self) -> int:
-        rd = sa.ensure_runtime_dir()
-        lock_fd = sa._open_secure_file(rd / LOCK_NAME, os.O_WRONLY | os.O_CREAT, 0o600)
+        rd = _core.ensure_runtime_dir()
+        lock_fd = _core.open_secure_file(os.path.join(rd, LOCK_NAME), os.O_WRONLY | os.O_CREAT, 0o600)
         lock = os.fdopen(lock_fd, "w")
         try:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lazy("fcntl").flock(lock, _lazy("fcntl").LOCK_EX | _lazy("fcntl").LOCK_NB)
         except OSError:
-            return 0                       # another notif-ai daemon already owns the model
-        sock = rd / SOCK_NAME
+            return 0
+        sock = os.path.join(rd, SOCK_NAME)
         try:
-            sock.unlink()
+            os.unlink(sock)
         except OSError:
             pass
-        signal.signal(signal.SIGTERM, sa.exit_on_signal)
-        signal.signal(signal.SIGINT, sa.exit_on_signal)
-        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        _lazy("signal").signal(_lazy("signal").SIGTERM, _core.exit_on_signal)
+        _lazy("signal").signal(_lazy("signal").SIGINT, _core.exit_on_signal)
+        socket_mod = _lazy("socket")
+        json_mod = _lazy("json")
+        srv = socket_mod.socket(socket_mod.AF_UNIX, socket_mod.SOCK_STREAM)
         try:
-            srv.bind(str(sock))
+            srv.bind(sock)
             os.chmod(sock, 0o600)
             srv.listen(8)
             srv.settimeout(1.0)
@@ -396,11 +388,11 @@ class NotifDaemon:
                     break
                 try:
                     conn, _ = srv.accept()
-                except socket.timeout:
+                except socket_mod.timeout:
                     continue
                 except OSError:
                     break
-                with closing(conn):
+                with conn:
                     conn.settimeout(5.0)
                     try:
                         buf = b""
@@ -409,13 +401,13 @@ class NotifDaemon:
                             if not chunk:
                                 break
                             buf += chunk
-                        req = json.loads(buf.split(b"\n", 1)[0] or b"{}")
+                        req = json_mod.loads(buf.split(b"\n", 1)[0] or b"{}")
                         res = self.handle(req)
                         if isinstance(req, dict) and req.get("op") == "stop":
-                            conn.sendall(json.dumps(res, separators=(",", ":")).encode() + b"\n")
+                            conn.sendall(json_mod.dumps(res, separators=(",", ":")).encode() + b"\n")
                             self.last = time.monotonic()
                             break
-                        conn.sendall(json.dumps(res, separators=(",", ":")).encode() + b"\n")
+                        conn.sendall(json_mod.dumps(res, separators=(",", ":")).encode() + b"\n")
                         self.last = time.monotonic()
                     except (OSError, ValueError):
                         pass
@@ -426,12 +418,11 @@ class NotifDaemon:
             except OSError:
                 pass
             try:
-                sock.unlink()
+                os.unlink(sock)
             except OSError:
                 pass
             try:
-                import fcntl
-                fcntl.flock(lock, fcntl.LOCK_UN)
+                _lazy("fcntl").flock(lock, _lazy("fcntl").LOCK_UN)
             except OSError:
                 pass
             lock.close()
@@ -440,7 +431,7 @@ class NotifDaemon:
 
 # ── client ───────────────────────────────────────────────────────────────────
 
-_DAEMON_PROCS: list[subprocess.Popen] = []
+_DAEMON_PROCS: list = []
 
 
 def _reap_daemons() -> None:
@@ -451,25 +442,20 @@ def _reap_daemons() -> None:
 
 def _spawn_daemon() -> None:
     _reap_daemons()
-    proc = subprocess.Popen([sys.executable, "-B", "-I", str(Path(__file__).resolve()), "serve"],
+    subprocess = _lazy("subprocess")
+    proc = subprocess.Popen([sys.executable, "-S", "-B", "-I", os.path.abspath(__file__), "serve"],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True, preexec_fn=sa.set_pdeathsig)
+                            start_new_session=True, preexec_fn=_core.set_pdeathsig)
     _DAEMON_PROCS.append(proc)
 
 
+def _sock_path() -> str:
+    return os.path.join(_core.ensure_runtime_dir(), SOCK_NAME)
+
+
 def _request(req: dict, timeout: float) -> dict:
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    with closing(s):
-        s.settimeout(timeout)
-        s.connect(str(sa.ensure_runtime_dir() / SOCK_NAME))
-        s.sendall(json.dumps(req, separators=(",", ":")).encode() + b"\n")
-        buf = b""
-        while b"\n" not in buf:
-            chunk = s.recv(65536)
-            if not chunk:
-                break
-            buf += chunk
-    return json.loads(buf.split(b"\n", 1)[0] or b"{}")
+    buf = _core.socket_request(_sock_path(), _lazy("json").dumps(req, separators=(",", ":")).encode() + b"\n", timeout)
+    return _lazy("json").loads(buf.split(b"\n", 1)[0] or b"{}")
 
 
 def _with_daemon(req: dict) -> dict:
@@ -479,16 +465,19 @@ def _with_daemon(req: dict) -> dict:
         pass
     _spawn_daemon()
     end = time.monotonic() + 3.0
+    delay = 0.002
     while time.monotonic() < end:
         try:
             return _request(req, START_TIMEOUT + ASK_TIMEOUT + 10)
         except (ConnectionRefusedError, FileNotFoundError):
-            time.sleep(0.02)
+            time.sleep(delay)
+            if delay < 0.02:
+                delay *= 2
     return {"ok": False, "error": "no-daemon"}
 
 
 def _write(obj: dict) -> None:
-    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+    sys.stdout.write(_lazy("json").dumps(obj, separators=(",", ":")) + "\n")
     sys.stdout.flush()
 
 
@@ -499,7 +488,7 @@ def client_loop() -> int:
         if not line:
             continue
         try:
-            req = json.loads(line)
+            req = _lazy("json").loads(line)
         except ValueError:
             continue
         if not isinstance(req, dict):
@@ -529,7 +518,7 @@ def main(argv: list[str]) -> int:
         return NotifDaemon().serve()
     if cmd == "request":
         try:
-            req = json.loads(sys.stdin.read() or "{}")
+            req = _lazy("json").loads(sys.stdin.read() or "{}")
             out = _with_daemon(req) if isinstance(req, dict) else {"ok": False, "error": "bad-request"}
         except (OSError, ValueError):
             out = {"ok": False, "error": "request"}
@@ -540,13 +529,13 @@ def main(argv: list[str]) -> int:
             out = {"ok": True, "running": False}
     elif cmd == "config":
         cfg = load_cfg_for_output()
-        out = {**cfg, "models": sa.find_models(), "modelPath": resolve_model(cfg)}
+        out = {**cfg, "models": _core.find_models(AI_RUNTIME), "modelPath": resolve_model(cfg)}
     elif cmd == "config-set" and len(argv) >= 4:
-        out = sa.save_config_key(argv[2], argv[3])
+        out = _core.save_shell_config_key(argv[2], argv[3])
     else:
         sys.stderr.write(__doc__ or "")
         return 2
-    sys.stdout.write(json.dumps(out, separators=(",", ":")))
+    sys.stdout.write(_lazy("json").dumps(out, separators=(",", ":")))
     return 0
 
 

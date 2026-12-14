@@ -16,42 +16,71 @@ checkout layout.
 
 from __future__ import annotations
 
-import argparse
-import atexit
-import importlib.util
-import json
 import os
-import re
-import shutil
-import signal
-import socket
-import subprocess
 import sys
-import tempfile
-import threading
 import time
-from pathlib import Path
-from typing import Any
 
-HOME = Path(os.environ.get("HOME", str(Path.home())))
-RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", tempfile.gettempdir())) / "macshell"
-DATA_HOME = Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local" / "share")))
-TRANSCRIPT_DIR = Path(
-    os.environ.get("MACSHELL_TRANSCRIBE_DIR", str(DATA_HOME / "macshell" / "transcripts"))
-)
-SOCKET_PATH = Path(
-    os.environ.get("MACSHELL_TRANSCRIBE_SOCKET", str(RUNTIME_DIR / "live-transcribe.sock"))
-)
-LOCK_PATH = SOCKET_PATH.with_suffix(".lock")
-PID_PATH = SOCKET_PATH.with_suffix(".pid")
-HERE = Path(__file__).resolve().parent
+HOME = os.environ.get("HOME", os.path.expanduser("~"))
+RUNTIME_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("TMPDIR") or "/tmp", "macshell")
+DATA_HOME = os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share"))
+TRANSCRIPT_DIR = os.environ.get("MACSHELL_TRANSCRIBE_DIR", os.path.join(DATA_HOME, "macshell", "transcripts"))
+SOCKET_PATH = os.environ.get("MACSHELL_TRANSCRIBE_SOCKET", os.path.join(RUNTIME_DIR, "live-transcribe.sock"))
+LOCK_PATH = os.path.splitext(SOCKET_PATH)[0] + ".lock"
+PID_PATH = os.path.splitext(SOCKET_PATH)[0] + ".pid"
+HERE = os.path.dirname(os.path.abspath(__file__))
+_L = {}
+
+
+def _lazy(name):
+    mod = _L.get(name)
+    if mod is None:
+        mod = __import__(name, fromlist=["*"])
+        _L[name] = mod
+    return mod
+
+
+def _Path(*a, **k):
+    return _lazy("pathlib").Path(*a, **k)
+
+
+def _re():
+    return _lazy("re")
+
+
+def _subprocess():
+    return _lazy("subprocess")
+
+
+def _shutil():
+    return _lazy("shutil")
+
+
+def _json():
+    return _lazy("json")
+
+
+def _socket():
+    return _lazy("socket")
+
+
+def _signal():
+    return _lazy("signal")
+
+
+def _threading():
+    return _lazy("threading")
+
+
+def _tempfile():
+    return _lazy("tempfile")
 
 
 def _load_ai_runtime():
-    spec = importlib.util.spec_from_file_location("macshell_ai_runtime", HERE / "ai_runtime.py")
+    util = _lazy("importlib.util")
+    spec = util.spec_from_file_location("macshell_ai_runtime", os.path.join(HERE, "ai_runtime.py"))
     if spec is None or spec.loader is None:
         raise RuntimeError("ai_runtime.py not found next to live-transcribe.py")
-    mod = importlib.util.module_from_spec(spec)
+    mod = util.module_from_spec(spec)
     old = sys.dont_write_bytecode
     sys.dont_write_bytecode = True
     try:
@@ -67,10 +96,14 @@ SAMPLE_RATE = 16000
 SAMPLE_FORMAT = "s16"
 
 
+def _which(name: str) -> str:
+    return _shutil().which(name) or ""
+
+
 def _first_existing(*candidates: str) -> str:
     for c in candidates:
-        if c and Path(c).exists():
-            return str(Path(c))
+        if c and os.path.exists(c):
+            return c
     return ""
 
 
@@ -82,31 +115,31 @@ def _env_or(name: str, default: str) -> str:
 TRANSCRIBE_BIN = _env_or(
     "MACSHELL_TRANSCRIBE_BIN",
     _first_existing(
-        str(HOME / "models" / "macshell-ai-bench" / "tools" / "transcribe.cpp" / "build" / "bin" / "transcribe-cli"),
-        shutil.which("transcribe-cli") or "",
+        os.path.join(HOME, "models", "macshell-ai-bench", "tools", "transcribe.cpp", "build", "bin", "transcribe-cli"),
+        _which("transcribe-cli"),
     ),
 )
 TRANSCRIBE_MODEL = _env_or(
     "MACSHELL_TRANSCRIBE_MODEL",
-    str(HOME / "models" / AI_RUNTIME.DEFAULT_MODELS["stt"]),
+    os.path.join(HOME, "models", AI_RUNTIME.DEFAULT_MODELS["stt"]),
 )
 TRANSCRIBE_NANO_MODEL = _env_or(
     "MACSHELL_TRANSCRIBE_NANO_MODEL",
-    str(HOME / "models" / AI_RUNTIME.DEFAULT_MODELS["stt_speed"]),
+    os.path.join(HOME, "models", AI_RUNTIME.DEFAULT_MODELS["stt_speed"]),
 )
 SUMMARY_BIN = _env_or(
     "MACSHELL_SUMMARY_BIN",
     _first_existing(
-        shutil.which("llama-completion") or "",
-        str(HOME / "models" / "macshell-ai-bench" / "tools" / "llama.cpp" / "build" / "bin" / "llama-completion"),
-        str(HOME / "models" / "qwen4-35b-a3b" / "hill-climb" / "upstream-master" / "llama-b12977" / "llama-completion"),
-        str(HOME / "models" / "macshell-ai-bench" / "tools" / "llama.cpp" / "build" / "bin" / "llama-cli"),
-        shutil.which("llama-cli") or "",
+        _which("llama-completion"),
+        os.path.join(HOME, "models", "macshell-ai-bench", "tools", "llama.cpp", "build", "bin", "llama-completion"),
+        os.path.join(HOME, "models", "qwen4-35b-a3b", "hill-climb", "upstream-master", "llama-b12977", "llama-completion"),
+        os.path.join(HOME, "models", "macshell-ai-bench", "tools", "llama.cpp", "build", "bin", "llama-cli"),
+        _which("llama-cli"),
     ),
 )
 SUMMARY_MODEL = _env_or(
     "MACSHELL_SUMMARY_MODEL",
-    str(HOME / "models" / AI_RUNTIME.DEFAULT_MODELS["text"]),
+    os.path.join(HOME, "models", AI_RUNTIME.DEFAULT_MODELS["text"]),
 )
 
 DEFAULT_SUMMARY_PROMPT = (
@@ -141,14 +174,14 @@ def resolve_default_monitor(pactl_sources: str, default_sink: str = "") -> str:
 def system_monitor() -> str:
     """Resolve the default monitor source from the running sound server."""
     try:
-        sink = subprocess.run(
+        sink = _subprocess().run(
             ["pactl", "get-default-sink"], capture_output=True, text=True, timeout=5
         ).stdout.strip()
-        sources = subprocess.run(
+        sources = _subprocess().run(
             ["pactl", "list", "short", "sources"], capture_output=True, text=True, timeout=5
         ).stdout
         return resolve_default_monitor(sources, sink)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, _subprocess().SubprocessError):
         return ""
 
 
@@ -167,11 +200,11 @@ def audio_command(
     dev = device or (monitor if target == "system" else "")
     rec = recorder
     if rec == "auto":
-        if target == "system" and shutil.which("parec"):
+        if target == "system" and _shutil().which("parec"):
             rec = "parec"
-        elif shutil.which("pw-record"):
+        elif _shutil().which("pw-record"):
             rec = "pw-record"
-        elif shutil.which("parec"):
+        elif _shutil().which("parec"):
             rec = "parec"
         else:
             rec = "pw-record"
@@ -205,10 +238,10 @@ def audio_command(
 def parse_transcribe_output(stdout: str) -> dict[str, Any]:
     """Parse transcribe-cli stdout. The CLI prints one `text:` line for the result."""
     text = ""
-    for match in re.finditer(r"^text:\s*(.*)$", str(stdout or ""), re.MULTILINE):
+    for match in _re().finditer(r"^text:\s*(.*)$", str(stdout or ""), _re().MULTILINE):
         text = match.group(1).strip()
     realtime = None
-    m = re.search(r"realtime:\s*([\d.]+)x", str(stdout or ""))
+    m = _re().search(r"realtime:\s*([\d.]+)x", str(stdout or ""))
     if m:
         try:
             realtime = float(m.group(1))
@@ -242,21 +275,21 @@ def transcribe_audio(
     """Run transcribe.cpp on a WAV file and return its parsed result."""
     binary = bin_path or TRANSCRIBE_BIN
     weights = model or TRANSCRIBE_MODEL
-    if not binary or not Path(binary).exists():
+    if not binary or not os.path.exists(binary):
         raise RuntimeError(
             "transcribe.cpp not found. Set MACSHELL_TRANSCRIBE_BIN or install transcribe-cli."
         )
-    if not weights or not Path(weights).exists():
+    if not weights or not os.path.exists(weights):
         raise RuntimeError(
             "Cohere Transcribe model not found. Set MACSHELL_TRANSCRIBE_MODEL to a GGUF file."
         )
     is_nano = (str(weights) == str(TRANSCRIBE_NANO_MODEL)) if nano is None else bool(nano)
     cmd = build_transcribe_cmd(binary, weights, wav_path, language, nano=is_nano, threads=threads)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = _subprocess().run(cmd, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError as err:
         raise RuntimeError(f"transcribe.cpp could not start: {err}") from err
-    except subprocess.TimeoutExpired as err:
+    except _subprocess().TimeoutExpired as err:
         raise RuntimeError("transcription timed out") from err
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip().splitlines()
@@ -301,11 +334,11 @@ def build_summary_cmd(binary: str, model: str, prompt: str, threads: int | None 
 def summarize_text(text: str, timeout: float = 240.0, threads: int | None = None,
                    batch: int | None = None) -> str:
     """Summarize a transcript with the local llama.cpp model (CPU-only)."""
-    if not SUMMARY_BIN or not Path(SUMMARY_BIN).exists():
+    if not SUMMARY_BIN or not os.path.exists(SUMMARY_BIN):
         raise RuntimeError(
             "Summary model runner not found. Set MACSHELL_SUMMARY_BIN to llama-completion."
         )
-    if not SUMMARY_MODEL or not Path(SUMMARY_MODEL).exists():
+    if not SUMMARY_MODEL or not os.path.exists(SUMMARY_MODEL):
         raise RuntimeError(
             "Summary model not found. Set MACSHELL_SUMMARY_MODEL to a GGUF file."
         )
@@ -313,10 +346,10 @@ def summarize_text(text: str, timeout: float = 240.0, threads: int | None = None
         raise RuntimeError("nothing to summarize")
     cmd = build_summary_cmd(SUMMARY_BIN, SUMMARY_MODEL, summary_prompt(text), threads=threads, batch=batch)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = _subprocess().run(cmd, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError as err:
         raise RuntimeError(f"summary runner could not start: {err}") from err
-    except subprocess.TimeoutExpired as err:
+    except _subprocess().TimeoutExpired as err:
         raise RuntimeError("summary timed out") from err
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip().splitlines()
@@ -328,7 +361,7 @@ def transcript_path(when: float | None = None, mode: str = "note") -> Path:
     ts = time.localtime(when if when is not None else time.time())
     stamp = time.strftime("%Y-%m-%d_%H-%M-%S", ts)
     kind = "dictation" if str(mode).lower() == "dictation" else "note"
-    return TRANSCRIPT_DIR / f"{stamp}-{kind}.md"
+    return _Path(TRANSCRIPT_DIR) / f"{stamp}-{kind}.md"
 
 
 def write_transcript(text: str, when: float | None = None, mode: str = "note",
@@ -347,12 +380,12 @@ def write_transcript(text: str, when: float | None = None, mode: str = "note",
 
 
 def copy_to_clipboard(text: str) -> bool:
-    if not str(text or "").strip() or not shutil.which("wl-copy"):
+    if not str(text or "").strip() or not _shutil().which("wl-copy"):
         return False
     try:
-        subprocess.run(["wl-copy", text], check=False, timeout=5)
+        _subprocess().run(["wl-copy", text], check=False, timeout=5)
         return True
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, _subprocess().SubprocessError):
         return False
 
 
@@ -361,27 +394,27 @@ def paste_text(text: str) -> bool:
     if not str(text or "").strip():
         return False
     try:
-        if shutil.which("wtype"):
-            subprocess.run(["wtype", "--", text], check=False, timeout=30)
+        if _shutil().which("wtype"):
+            _subprocess().run(["wtype", "--", text], check=False, timeout=30)
             return True
-        if shutil.which("ydotool"):
-            subprocess.run(["ydotool", "type", "--file", "-"], input=text,
+        if _shutil().which("ydotool"):
+            _subprocess().run(["ydotool", "type", "--file", "-"], input=text,
                            text=True, check=False, timeout=30)
             return True
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, _subprocess().SubprocessError):
         return False
     return False
 
 
 def availability() -> dict[str, Any]:
     return {
-        "available": bool(TRANSCRIBE_BIN and Path(TRANSCRIBE_BIN).exists()
-                          and TRANSCRIBE_MODEL and Path(TRANSCRIBE_MODEL).exists()),
+        "available": bool(TRANSCRIBE_BIN and os.path.exists(TRANSCRIBE_BIN)
+                          and TRANSCRIBE_MODEL and os.path.exists(TRANSCRIBE_MODEL)),
         "bin": TRANSCRIBE_BIN,
         "model": TRANSCRIBE_MODEL,
         "nanoModel": TRANSCRIBE_NANO_MODEL,
-        "summaryAvailable": bool(SUMMARY_BIN and Path(SUMMARY_BIN).exists()
-                                 and SUMMARY_MODEL and Path(SUMMARY_MODEL).exists()),
+        "summaryAvailable": bool(SUMMARY_BIN and os.path.exists(SUMMARY_BIN)
+                                 and SUMMARY_MODEL and os.path.exists(SUMMARY_MODEL)),
         "summaryBin": SUMMARY_BIN,
         "summaryModel": SUMMARY_MODEL,
     }
@@ -392,18 +425,18 @@ class Recorder:
 
     def __init__(self, source: str, device: str = "", recorder: str = "auto",
                  monitor: str = "") -> None:
-        self.tmpdir = tempfile.mkdtemp(prefix="macshell-transcribe-")
-        self.path = str(Path(self.tmpdir) / "recording.wav")
+        self.tmpdir = _tempfile().mkdtemp(prefix="macshell-transcribe-")
+        self.path = str(_Path(self.tmpdir) / "recording.wav")
         self.monitor = monitor or (system_monitor() if source == "system" else "")
         self.cmd = audio_command(source, self.path, device, recorder, self.monitor)
-        self.proc: subprocess.Popen[bytes] | None = None
+        self.proc: _subprocess().Popen[bytes] | None = None
         self.started_at = 0.0
 
     def start(self) -> None:
-        self.proc = subprocess.Popen(
+        self.proc = _subprocess().Popen(
             self.cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stdout=_subprocess().DEVNULL,
+            stderr=_subprocess().PIPE,
         )
         self.started_at = time.monotonic()
 
@@ -417,12 +450,12 @@ class Recorder:
             return 0
         if self.proc.poll() is None:
             try:
-                self.proc.send_signal(signal.SIGINT)
+                self.proc.send_signal(_signal().SIGINT)
             except OSError:
                 pass
         try:
             return self.proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except _subprocess().TimeoutExpired:
             try:
                 self.proc.kill()
             except OSError:
@@ -435,7 +468,7 @@ class Recorder:
                 self.proc.kill()
             except OSError:
                 pass
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        _shutil().rmtree(self.tmpdir, ignore_errors=True)
 
 
 class Daemon:
@@ -444,7 +477,7 @@ class Daemon:
     def __init__(self, transcribe=transcribe_audio, summarize=summarize_text) -> None:
         self.transcribe = transcribe
         self.summarize = summarize
-        self.lock = threading.RLock()
+        self.lock = _threading().RLock()
         self.state = "idle"
         self.recorder: Recorder | None = None
         self.seconds = 0
@@ -584,9 +617,10 @@ class Daemon:
         return self.status()
 
     def list_transcripts(self, limit: int = 12) -> list[dict[str, Any]]:
-        if not TRANSCRIPT_DIR.exists():
+        tdir = _Path(TRANSCRIPT_DIR)
+        if not tdir.exists():
             return []
-        files = sorted(TRANSCRIPT_DIR.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+        files = sorted(tdir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
         out = []
         for path in files[:limit]:
             try:
@@ -604,7 +638,7 @@ class Daemon:
             self.state = "idle"
 
 
-def _recv_line(sock: socket.socket, limit: int = 1 << 20) -> str:
+def _recv_line(sock: _socket().socket, limit: int = 1 << 20) -> str:
     chunks: list[bytes] = []
     total = 0
     while total < limit:
@@ -620,17 +654,17 @@ def _recv_line(sock: socket.socket, limit: int = 1 << 20) -> str:
 
 def request(payload: dict[str, Any], timeout: float = 5.0) -> dict[str, Any] | None:
     """Send one request to a running daemon; None when it is not running."""
-    if not SOCKET_PATH.exists():
+    if not _Path(SOCKET_PATH).exists():
         return None
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        with _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM) as sock:
             sock.settimeout(timeout)
             sock.connect(str(SOCKET_PATH))
-            sock.sendall((json.dumps(payload) + "\n").encode())
+            sock.sendall((_json().dumps(payload) + "\n").encode())
             raw = _recv_line(sock)
         if not raw:
             return None
-        data = json.loads(raw)
+        data = _json().loads(raw)
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
@@ -638,11 +672,11 @@ def request(payload: dict[str, Any], timeout: float = 5.0) -> dict[str, Any] | N
 
 def _spawn_daemon() -> bool:
     try:
-        subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "serve"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
+        _subprocess().Popen(
+            [sys.executable, str(_Path(__file__).resolve()), "serve"],
+            stdout=_subprocess().DEVNULL,
+            stderr=_subprocess().DEVNULL,
+            stdin=_subprocess().DEVNULL,
             start_new_session=True,
             close_fds=True,
         )
@@ -700,8 +734,8 @@ def _handle(daemon: Daemon, req: dict[str, Any]) -> dict[str, Any]:
 
 
 def serve() -> int:
-    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-    SOCKET_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _Path(RUNTIME_DIR).mkdir(parents=True, exist_ok=True)
+    _Path(SOCKET_PATH).parent.mkdir(parents=True, exist_ok=True)
     lock_file = None
     try:
         import fcntl
@@ -713,14 +747,14 @@ def serve() -> int:
     except OSError:
         return 0  # another daemon already owns the socket
     try:
-        if SOCKET_PATH.exists():
-            SOCKET_PATH.unlink()
+        if _Path(SOCKET_PATH).exists():
+            _Path(SOCKET_PATH).unlink()
     except OSError:
         pass
 
     daemon = Daemon()
-    stop_event = threading.Event()
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    stop_event = _threading().Event()
+    server = _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM)
     server.settimeout(0.5)
 
     def cleanup() -> None:
@@ -731,43 +765,43 @@ def serve() -> int:
             pass
         for path in (SOCKET_PATH, PID_PATH):
             try:
-                path.unlink()
+                _Path(path).unlink()
             except OSError:
                 pass
 
-    atexit.register(cleanup)
+    _lazy("atexit").register(cleanup)
 
     def on_signal(_signum: int, _frame: Any) -> None:
         stop_event.set()
 
-    signal.signal(signal.SIGTERM, on_signal)
-    signal.signal(signal.SIGINT, on_signal)
+    _signal().signal(_signal().SIGTERM, on_signal)
+    _signal().signal(_signal().SIGINT, on_signal)
 
     server.bind(str(SOCKET_PATH))
     os.chmod(SOCKET_PATH, 0o600)
     server.listen(8)
-    PID_PATH.write_text(str(os.getpid()), encoding="utf-8")
+    _Path(PID_PATH).write_text(str(os.getpid()), encoding="utf-8")
     try:
         while not stop_event.is_set():
             try:
                 conn, _ = server.accept()
-            except socket.timeout:
+            except _socket().timeout:
                 continue
             except OSError:
                 break
             with conn:
                 try:
                     raw = _recv_line(conn)
-                    req = json.loads(raw) if raw else {}
+                    req = _json().loads(raw) if raw else {}
                     if not isinstance(req, dict):
                         req = {}
                     resp = _handle(daemon, req)
-                    conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode())
+                    conn.sendall((_json().dumps(resp, ensure_ascii=False) + "\n").encode())
                     if req.get("cmd") == "shutdown":
                         stop_event.set()
-                except (OSError, ValueError, json.JSONDecodeError) as err:
+                except (OSError, ValueError, _json().JSONDecodeError) as err:
                     try:
-                        conn.sendall((json.dumps({"ok": False, "error": str(err)}) + "\n").encode())
+                        conn.sendall((_json().dumps({"ok": False, "error": str(err)}) + "\n").encode())
                     except OSError:
                         pass
     finally:
@@ -778,7 +812,7 @@ def serve() -> int:
             pass
         for path in (SOCKET_PATH, PID_PATH):
             try:
-                path.unlink()
+                _Path(path).unlink()
             except OSError:
                 pass
         if lock_file is not None:
@@ -787,42 +821,57 @@ def serve() -> int:
 
 
 def _print(payload: dict[str, Any]) -> None:
-    print(json.dumps(payload, ensure_ascii=False))
+    print(_json().dumps(payload, ensure_ascii=False))
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="MacShell live transcription")
-    sub = parser.add_subparsers(dest="cmd", required=True)
-
-    p_start = sub.add_parser("start", help="start recording")
-    p_start.add_argument("--source", default="mic", choices=["mic", "system"])
-    p_start.add_argument("--mode", default="note", choices=["note", "dictation"])
-    p_start.add_argument("--language", default="auto")
-    p_start.add_argument("--device", default="")
-    p_start.add_argument("--auto-paste", action="store_true")
-    p_start.add_argument("--nano", action="store_true")
-
-    p_toggle = sub.add_parser("toggle", help="start or stop")
-    p_toggle.add_argument("--source", default="mic", choices=["mic", "system"])
-    p_toggle.add_argument("--mode", default="note", choices=["note", "dictation"])
-    p_toggle.add_argument("--language", default="auto")
-    p_toggle.add_argument("--device", default="")
-    p_toggle.add_argument("--auto-paste", action="store_true")
-    p_toggle.add_argument("--nano", action="store_true")
-
-    sub.add_parser("stop", help="stop and transcribe")
-    sub.add_parser("status", help="print daemon status")
-    sub.add_parser("list", help="list saved transcripts")
-    p_sum = sub.add_parser("summary", help="summarize the last transcript")
-    p_sum.add_argument("--text", default="")
-    p_copy = sub.add_parser("copy", help="copy text to the clipboard")
-    p_copy.add_argument("text", nargs="?")
-    p_paste = sub.add_parser("paste", help="type text into the focused window")
-    p_paste.add_argument("text", nargs="?")
-    sub.add_parser("serve", help="run the socket daemon")
-    sub.add_parser("shutdown", help="stop the socket daemon")
-
-    args = parser.parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if not raw:
+        sys.stderr.write("usage: live-transcribe.py <start|toggle|stop|status|list|summary|copy|paste|serve|shutdown>\n")
+        return 2
+    class _Args:
+        pass
+    args = _Args()
+    args.cmd = raw[0]
+    args.source = "mic"
+    args.mode = "note"
+    args.language = "auto"
+    args.device = ""
+    args.auto_paste = False
+    args.nano = False
+    args.text = ""
+    if args.cmd in ("start", "toggle"):
+        i = 1
+        while i < len(raw):
+            tok = raw[i]
+            if tok in ("--source", "--mode", "--language", "--device") and i + 1 < len(raw):
+                val = raw[i + 1]
+                if tok == "--source" and val not in ("mic", "system"):
+                    sys.stderr.write("invalid --source\n")
+                    return 2
+                if tok == "--mode" and val not in ("note", "dictation"):
+                    sys.stderr.write("invalid --mode\n")
+                    return 2
+                setattr(args, tok[2:], val)
+                i += 2
+                continue
+            if tok == "--auto-paste":
+                args.auto_paste = True
+            elif tok == "--nano":
+                args.nano = True
+            else:
+                sys.stderr.write(f"unknown option: {tok}\n")
+                return 2
+            i += 1
+    elif args.cmd == "summary":
+        if len(raw) >= 3 and raw[1] == "--text":
+            args.text = raw[2]
+    elif args.cmd in ("copy", "paste"):
+        if len(raw) >= 2:
+            args.text_pos = raw[1]
+    elif args.cmd not in ("stop", "status", "list", "serve", "shutdown"):
+        sys.stderr.write(f"unknown command: {args.cmd}\n")
+        return 2
 
     if args.cmd == "serve":
         return serve()
@@ -894,12 +943,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "copy":
-        text = args.text if args.text is not None else sys.stdin.read()
+        text = getattr(args, "text_pos", None) if getattr(args, "text_pos", None) is not None else sys.stdin.read()
         _print({"ok": copy_to_clipboard(text)})
         return 0
 
     if args.cmd == "paste":
-        text = args.text if args.text is not None else sys.stdin.read()
+        text = getattr(args, "text_pos", None) if getattr(args, "text_pos", None) is not None else sys.stdin.read()
         _print({"ok": paste_text(text)})
         return 0
 
