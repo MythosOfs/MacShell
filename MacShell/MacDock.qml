@@ -2219,21 +2219,24 @@ Scope {
                 // stale hover left behind (and revives the Dock if the enter event was the one that got lost).
                 function healFromCursor(cx, cy) {
                     if (ui.dragging || ui.tearing) return;
-                    var mon = win.modelData;
                     // Only the visible bar band keeps a hover-revealed Dock open. Using the whole PanelWindow surface would let
                     // a pointer resting in the empty magnification headroom (the top edge of the expanded surface) pin the
-                    // Dock open forever — the "stuck at h=184" state seen on DP-3/DP-2.
-                    var bar = DockLogic.dockBarRect(mon, dock.width * dock.scale, dock.height * dock.scale,
-                                                    root.dockPosition, win.margins.top, root.margin);
-                    if (DockLogic.pointInRect(cx, cy, bar, 6)) {
+                    // Dock open forever — the "stuck at h=184" state seen on DP-3/DP-2. An open popup still counts by its
+                    // full (taller/wider) popup surface.
+                    var keepOpen = DockLogic.dockHoldsOpen(win.modelData, cx, cy, {
+                        position: root.dockPosition,
+                        marginTop: win.margins.top,
+                        margin: root.margin,
+                        barW: dock.width * dock.scale,
+                        barH: dock.height * dock.scale,
+                        surfaceW: win.width,
+                        surfaceH: win.height,
+                        popupOpen: ui.menuOpen || ui.stackOpen,
+                        barPad: 6
+                    });
+                    if (keepOpen) {
                         if (!hh.hovered) { hideTimer.stop(); ui.revealed = true; }
                         return;
-                    }
-                    // A popup (context menu / folder stack) legitimately reaches above the bar: only drop it once the pointer
-                    // has left the whole popup surface.
-                    if (ui.menuOpen || ui.stackOpen) {
-                        var r = DockLogic.dockSurfaceRect(mon, win.width, win.height, root.dockPosition, win.margins.top);
-                        if (DockLogic.pointInRect(cx, cy, r, 0)) return;
                     }
                     ui.revealed = false;
                     // hideMode "never" keeps the Dock visible anyway: a popup there is only dismissed by an explicit click,

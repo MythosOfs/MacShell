@@ -11,7 +11,7 @@ function loadPragmaLib(relPath, exportsList) {
     return new Function(`${src}\nreturn { ${exportsList.join(", ")} };`)();
 }
 
-const DL = loadPragmaLib("MacShell/DockLogic.js", ["parseCursorPos", "pointInRect", "dockHealWanted", "dockSurfaceRect", "dockBarRect"]);
+const DL = loadPragmaLib("MacShell/DockLogic.js", ["parseCursorPos", "pointInRect", "dockHealWanted", "dockSurfaceRect", "dockBarRect", "dockHoldsOpen"]);
 
 // hyprctl cursorpos output is "x, y" (sometimes with a trailing newline); anything else is unusable.
 assert.deepEqual(DL.parseCursorPos("3625, 913\n"), { x: 3625, y: 913 });
@@ -75,6 +75,34 @@ assert.equal(DL.dockHealWanted({ revealed: true, dragging: true }), false);
 assert.equal(DL.dockHealWanted({ revealed: true, tearing: true }), false);
 assert.equal(DL.dockHealWanted(null), false);
 
+// ── Item 506 multi-monitor edge cases: one cursor, three independent Dock surfaces ──
+// Real three-monitor layout from the bug report: DP-3/DP-1/DP-2 side by side, bottom Dock 184 px surface with a
+// 69 px visible bar + 6 px margin, so the bar band starts at y=1365 and the headroom spans 1256..1364.
+const mons = [
+    { x: 0, y: 0, width: 2560, height: 1440, name: "DP-3" },
+    { x: 2560, y: 0, width: 2560, height: 1440, name: "DP-1" },
+    { x: 5120, y: 0, width: 2560, height: 1440, name: "DP-2" },
+];
+const dockState = { position: "bottom", marginTop: 0, margin: 6, barW: 800, barH: 69, surfaceW: 2560, surfaceH: 184, popupOpen: false, barPad: 6 };
+const keep = (cx, cy, state = dockState) => mons.map((m) => DL.dockHoldsOpen(m, cx, cy, state));
+assert.deepEqual(keep(1200, 1400), [true, false, false], "a cursor over DP-3's bar keeps only DP-3 open");
+assert.deepEqual(keep(3820, 1400), [false, true, false], "a cursor over DP-1's bar keeps only DP-1 open");
+assert.deepEqual(keep(6320, 1400), [false, false, true], "a cursor over DP-2's bar keeps only DP-2 open");
+// The exact live DP-3 stuck point: the top edge of the expanded surface (empty magnification headroom).
+assert.deepEqual(keep(1717, 1256), [false, false, false], "headroom at the surface top edge keeps no Dock open");
+// Crossing a monitor edge must not leave the old monitor latched: only the new one is inside its own bar.
+assert.deepEqual(keep(3440, 1400), [false, true, false], "cursor at DP-1's bar start belongs to DP-1 only");
+// A swallowed leave on one screen while the cursor is elsewhere: every non-cursor Dock must be droppable.
+assert.deepEqual(keep(3820, 900), [false, false, false], "cursor above all bars keeps no Dock open");
+// A popup legitimately reaches above the bar; while it is open the full popup surface also counts, and only for its screen.
+const popupState = { ...dockState, surfaceH: 484, popupOpen: true };
+assert.deepEqual(keep(1200, 1100, popupState), [true, false, false], "an open popup keeps its own Dock open above the bar");
+assert.deepEqual(keep(1200, 1100), [false, false, false], "without a popup the same point must not pin the Dock");
+// A shrinking/tucked surface does not change the bar test (the bar stays at the screen edge), so a stale hover heals.
+const shrunkState = { ...dockState, surfaceW: 2560, surfaceH: 4 };
+assert.deepEqual(keep(1200, 1400, shrunkState), [true, false, false], "tucked surface: cursor on the bar still counts");
+assert.deepEqual(keep(1717, 1256, shrunkState), [false, false, false], "tucked surface: headroom point is outside");
+
 // ── static wiring in MacDock.qml ──
 const dockQml = readFileSync(new URL("../MacShell/MacDock.qml", import.meta.url), "utf8");
 const occurrences = (needle) => dockQml.split(needle).length - 1;
@@ -83,11 +111,12 @@ const occurrences = (needle) => dockQml.split(needle).length - 1;
 assert.ok(dockQml.includes('command: ["hyprctl", "cursorpos"]'), "heal must read the real cursor position");
 assert.ok(dockQml.includes("running: root.healWanted"), "heal timer must be gated on healWanted (no idle poll)");
 assert.ok(dockQml.includes("DockLogic.parseCursorPos(text)"), "cursor output must be parsed defensively");
-assert.ok(dockQml.includes("DockLogic.pointInRect(cx, cy, r, 0)"), "heal must compare against the real popup surface rect");
-assert.ok(dockQml.includes("DockLogic.dockBarRect(mon, dock.width * dock.scale, dock.height * dock.scale,"),
-    "hover heal must test the visible bar band, not the full PanelWindow surface");
-assert.ok(dockQml.includes("DockLogic.dockSurfaceRect(mon, win.width, win.height, root.dockPosition, win.margins.top)"),
-    "popup heal must still follow the full surface (bottom/left/right), never a hard-coded x");
+assert.ok(dockQml.includes("DockLogic.dockHoldsOpen(win.modelData, cx, cy, {"),
+    "heal must use the shared per-screen hold-open decision");
+assert.ok(dockQml.includes("barW: dock.width * dock.scale,"), "hover heal must use the visible bar width");
+assert.ok(dockQml.includes("popupOpen: ui.menuOpen || ui.stackOpen,"), "popup heal must still count the full popup surface");
+assert.ok(dockQml.includes("surfaceW: win.width,") && dockQml.includes("surfaceH: win.height,"),
+    "popup heal must use the real popup surface size");
 assert.ok(dockQml.includes("DockLogic.dockHealWanted("), "heal gate must come from DockLogic");
 
 // A stale hover is reconciled: outside the surface drops `revealed`, the context menu and the folder stack.

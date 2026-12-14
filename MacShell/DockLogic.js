@@ -260,6 +260,24 @@ function dockBarRect(mon, barW, barH, position, marginTop, margin) {
     if (pos === "right") return { x: m.x + m.width - gap - w, y: m.y + top + (m.height - top - h) / 2, w: gap + w, h: h };
     return { x: m.x + (m.width - w) / 2, y: m.y + m.height - gap - h, w: w, h: gap + h };
 }
+// Decide whether the cursor at (cx, cy), in global layout pixels, keeps one Dock open. Pure geometry, so the exact
+// per-screen behaviour can be regression-tested without a compositor:
+//   - a plain hover-revealed Dock is kept open only by its visible bar band (+pad), never by the empty magnification
+//     headroom of the layer surface;
+//   - an open popup (context menu / folder stack) may reach above the bar, so while popupOpen is true the full popup
+//     surface also counts.
+// state: { position, marginTop, margin, barW, barH, surfaceW, surfaceH, popupOpen, barPad }
+function dockHoldsOpen(mon, cx, cy, state) {
+    if (!state) return false;
+    var barPad = Number(state.barPad) || 0;
+    var bar = dockBarRect(mon, state.barW, state.barH, state.position, state.marginTop, state.margin);
+    if (pointInRect(cx, cy, bar, barPad)) return true;
+    if (state.popupOpen) {
+        var surface = dockSurfaceRect(mon, state.surfaceW, state.surfaceH, state.position, state.marginTop);
+        if (pointInRect(cx, cy, surface, 0)) return true;
+    }
+    return false;
+}
 // Only reconcile while the Dock is held open by pointer/popup state and no real interaction is in progress. A tucked Dock
 // is never polled, so auto-hide costs nothing in idle.
 function dockHealWanted(state) {
