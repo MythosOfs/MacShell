@@ -759,6 +759,29 @@ def build_vision_cmd(model: str, mmproj: str, port: int, keyfile: Path,
     ]
 
 
+def capture_screen_b64() -> tuple[str, dict, str]:
+    """Capture the active window into a 0700 temp dir and return base64 image + window + error.
+
+    The temporary PNG never outlives this function: the directory is removed as soon as the bytes are in RAM,
+    before the slow vision request. The 0700 directory protects the file even while grim creates it with the
+    process umask, and cleanup runs on every path (including errors).
+    """
+    tmp_dir = Path(tempfile.mkdtemp(prefix="macshell-screen-"))
+    try:
+        shot, win = capture_active_window(tmp_dir / "shot.png")
+        if not shot:
+            return "", win, "Der Bildschirm konnte nicht aufgenommen werden (grim/hyprctl)."
+        try:
+            data = Path(shot).read_bytes()
+        except OSError:
+            return "", win, "Der Screenshot konnte nicht gelesen werden."
+        if not data:
+            return "", win, "Der Screenshot ist leer."
+        return base64.b64encode(data).decode("ascii"), win, ""
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def capture_active_window(path: Path, runner=subprocess.run) -> tuple[str, dict]:
     """Grim-capture the focused window (geometry from hyprctl); returns (path or '', window). Raises nothing."""
     win = harvest_active_window()
@@ -1418,6 +1441,24 @@ class Daemon:
             return self._answer_chat(question, backend[0], backend[1], backend[2], on_delta)
         return self.finish({"actions": parsed["actions"], "answer": ""})
 
+    @staticmethod
+    def _content_answer(data: dict, context: str = "") -> dict:
+        """Pure chat text from an OpenAI reply: never exposes tool calls or desktop actions.
+
+        Selection and screen content is untrusted input. Even when the model emits a tool call because the
+        selection contains prompt-injected instructions, only the text content is returned; the shell never sees
+        an `action`/`actions` field to execute.
+        """
+        try:
+            content = data["choices"][0]["message"].get("content") or ""
+        except (KeyError, IndexError, TypeError, AttributeError):
+            content = ""
+        answer = clean_answer(content if isinstance(content, str) else "")
+        result = {"ok": True, "answer": answer, "action": None, "actions": [], "refused": ""}
+        if context:
+            result["context"] = context
+        return result
+
     def answer_selection(self, question: str, selection: str | None = None, window: dict | None = None) -> dict:
         """Answer with selected text and active-window context (chat model, no tool routing)."""
         sel = harvest_selection() if selection is None else str(selection or "")
@@ -1440,7 +1481,7 @@ class Daemon:
         if status != 200:
             return {"ok": False, "error": "request", "answer": f"The model returned HTTP {status}."}
         self.warmed = True
-        return self.finish(parse_reply(data))
+        return self._content_answer(data, context="selection")
 
     def answer_screen(self, question: str) -> dict:
         """Capture the active window and ask the local vision model (CPU-only) or a loopback endpoint."""
@@ -1448,54 +1489,37 @@ class Daemon:
         if not cfg["aiVisionEnabled"]:
             return {"ok": False, "error": "vision-disabled",
                     "answer": "Screen context is off. Enable it in System Settings → Spotlight."}
-        fd, tmp_name = tempfile.mkstemp(prefix="macshell-screen-", suffix=".png")
-        os.close(fd)
-        Path(tmp_name).unlink(missing_ok=True)
+        image_b64, win, shot_error = capture_screen_b64()
+        if shot_error:
+            return {"ok": False, "error": "screenshot", "answer": shot_error}
+        endpoint = endpoint_ok(cfg["aiVisionEndpoint"]) if cfg["aiVisionEndpoint"] else None
+        if cfg["aiVisionEndpoint"] and not endpoint:
+            return {"ok": False, "error": "endpoint",
+                    "answer": "The vision model only talks to a local endpoint (http://127.0.0.1:PORT)."}
+        if endpoint:
+            host, port, key = endpoint[0], endpoint[1], ""
+        else:
+            model = resolve_vision_model(cfg["aiVisionModel"])
+            mmproj = resolve_vision_mmproj(cfg["aiVisionMmproj"])
+            if not model or not mmproj:
+                return {"ok": False, "error": "no-vision-model",
+                        "answer": "No Qwen3VL model found. Set a vision GGUF + mmproj in System Settings → Spotlight."}
+            err = self.ensure_vision(model, mmproj)
+            if err:
+                return {"ok": False, "error": "server", "answer": "Shell AI could not start the vision model: " + err}
+            host, port, key = "127.0.0.1", self.vport, self.vkey
+        body = build_vision_body(question, image_b64, window=win)
         try:
-            shot, win = capture_active_window(Path(tmp_name))
-            if not shot:
-                return {"ok": False, "error": "screenshot",
-                        "answer": "Der Bildschirm konnte nicht aufgenommen werden (grim/hyprctl)."}
-            try:
-                image_b64 = base64.b64encode(Path(shot).read_bytes()).decode("ascii")
-            except OSError:
-                return {"ok": False, "error": "screenshot", "answer": "Der Screenshot konnte nicht gelesen werden."}
-            endpoint = endpoint_ok(cfg["aiVisionEndpoint"]) if cfg["aiVisionEndpoint"] else None
-            if cfg["aiVisionEndpoint"] and not endpoint:
-                return {"ok": False, "error": "endpoint",
-                        "answer": "The vision model only talks to a local endpoint (http://127.0.0.1:PORT)."}
-            if endpoint:
-                host, port, key = endpoint[0], endpoint[1], ""
-            else:
-                model = resolve_vision_model(cfg["aiVisionModel"])
-                mmproj = resolve_vision_mmproj(cfg["aiVisionMmproj"])
-                if not model or not mmproj:
-                    return {"ok": False, "error": "no-vision-model",
-                            "answer": "No Qwen3VL model found. Set a vision GGUF + mmproj in System Settings → Spotlight."}
-                err = self.ensure_vision(model, mmproj)
-                if err:
-                    return {"ok": False, "error": "server", "answer": "Shell AI could not start the vision model: " + err}
-                host, port, key = "127.0.0.1", self.vport, self.vkey
-            body = build_vision_body(question, image_b64, window=win)
-            try:
-                status, data = http_json(host, port, "POST", "/v1/chat/completions", body, key, VISION_TIMEOUT)
-            except (OSError, http.client.HTTPException) as e:
-                self.stop_vision()
-                return {"ok": False, "error": "request", "answer": f"The vision model did not answer ({e.__class__.__name__})."}
-            if status != 200:
-                return {"ok": False, "error": "request", "answer": f"The vision model returned HTTP {status}."}
-            try:
-                content = data["choices"][0]["message"].get("content") or ""
-            except (KeyError, IndexError, TypeError, AttributeError):
-                content = ""
-            answer = clean_answer(content if isinstance(content, str) else "")
-            return {"ok": True, "answer": answer or "Das Bild enthält keine erkennbare Antwort.",
-                    "action": None, "actions": [], "refused": "", "context": "screen"}
-        finally:
-            try:
-                Path(tmp_name).unlink(missing_ok=True)     # temp screenshot never outlives the call
-            except OSError:
-                pass
+            status, data = http_json(host, port, "POST", "/v1/chat/completions", body, key, VISION_TIMEOUT)
+        except (OSError, http.client.HTTPException) as e:
+            self.stop_vision()
+            return {"ok": False, "error": "request", "answer": f"The vision model did not answer ({e.__class__.__name__})."}
+        if status != 200:
+            return {"ok": False, "error": "request", "answer": f"The vision model returned HTTP {status}."}
+        result = self._content_answer(data, context="screen")
+        if not result.get("answer"):
+            result["answer"] = "Das Bild enthält keine erkennbare Antwort."
+        return result
 
     def answer(self, question: str, on_delta=None, cancel=None, context: dict | None = None) -> dict:
         mode = context.get("mode") if isinstance(context, dict) else ""
@@ -1941,6 +1965,7 @@ def client_loop() -> int:
                 if not done_sent:
                     _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "request",
                                    "answer": "Shell AI did not answer in time."})
+            timeout = START_TIMEOUT + ASK_TIMEOUT + 10    # a @screen ask must not leave the longer timeout behind
     return 0
 
 
