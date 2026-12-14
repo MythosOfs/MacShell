@@ -154,7 +154,9 @@ Scope {
     function prompt(msg, cmd, action) {
         authSeq++;
         abortAuth();
-        resetAttempts();
+        // Re-prompting inside an active cooldown must not clear the brake; otherwise a caller could retry
+        // instantly by opening a new prompt. The failure count and the running backoff timer are preserved.
+        if (!backoff) resetAttempts();
         message = String(msg || I18n.tr("Authentication is required to perform this action."));
         actionId = String(action || "");
         busy = false;
@@ -168,7 +170,7 @@ Scope {
         }
         pendingArgv = parsed;
         commandBlocked = false;
-        errorText = "";
+        errorText = backoff ? I18n.tr("Too many attempts. Please wait before trying again.") : "";
         open = true;
     }
     // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
@@ -307,7 +309,7 @@ Scope {
         if (!act) {
             authSeq++;
             abortAuth();
-            resetAttempts();
+            if (!backoff) resetAttempts();
             pendingArgv = [];
             commandBlocked = true;
             message = String(msg || I18n.tr("Authentication is required to perform this action."));
