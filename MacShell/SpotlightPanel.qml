@@ -5,6 +5,7 @@ import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
 import "Spotlight.js" as Spotlight
+import "TvMode.js" as TvMode
 import "shared"
 
 Item {
@@ -301,7 +302,7 @@ Item {
                         // spot's opacity while it faded, so the glass refracted a half-transparent backdrop and turned into a milky
                         // blob mid-fade (the fade looked broken). Out here they always produce the real backdrop.
                         readonly property rect spCapLocal: Qt.rect(spot.x - 128, spot.y - 128, spot.width + 256, 684)
-                        readonly property real spCapS: barCtx.barPopupScale
+                        readonly property real spCapS: spot.uiS
                         readonly property rect spCapScreen: {
                             var cx = spot.x + spot.width / 2, cy = spot.y + spot.height / 2, k = spCapS, l = spCapLocal;
                             return Qt.rect(cx + (l.x - cx) * k, cy + (l.y - cy) * k, l.width * k, l.height * k);
@@ -379,7 +380,16 @@ Item {
                             onVisChanged: if (vis <= 0.001 && uiCtx.pop !== "spot") uiCtx.spResetClosed()
                             opacity: vis
                             visible: vis > 0.001
-                            readonly property real uiS: barCtx.barPopupScale      // Settings → Menu Bar → UI scale
+                            // Settings → Menu Bar → UI scale, bounded by the viewport so at TV scale the pill/results
+                            // (top-origin) and full panels (centre-origin) never cross the screen edges.
+                            readonly property real fitScale: {
+                                var base = barCtx.barPopupScale;
+                                var W = spotRoot.width, H = spotRoot.height;
+                                if (!(W > 0 && H > 0)) return base;
+                                return uiCtx.spFull ? TvMode.fitCenteredScale(base, width, height, H * 0.4, W, H)
+                                                    : TvMode.fitPopupScale(base, width, height, y, W, H);
+                            }
+                            readonly property real uiS: fitScale
                             scale: uiS * (uiCtx.spCalm ? 0.98 : 0.97)
                             // search view scales from the top: with a UI scale != 1 a centre origin would push the pill up and
                             // down as the results panel under it grows and shrinks

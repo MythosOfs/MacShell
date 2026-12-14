@@ -358,6 +358,7 @@ Also make sure **blur is enabled** in your Hyprland `decoration` settings, or th
 | `missioncontrol` | `toggle`, `open`, `close` (Mission Control overview & Spaces bar) |
 | `expose` | `toggle`, `open`, `close`, `app <class>` (App Exposé for the active or named app) |
 | `stagemanager` | `toggle`, `on`, `off` (Stage Manager left-edge strip) |
+| `tvmode` | `toggle`, `on`, `off`, `set true\|false` (2× TV mode: enlarged bar/popups and Dock) |
 | `tile` | `apply <preset>`, `left`, `right`, `top`, `bottom`, `topLeft`, `topRight`, `bottomLeft`, `bottomRight`, `fill`, `center`, `restore`, `arrangeLeftRight` |
 | `desktop` | `toggle`, `reveal`, `restore` (Show / Reveal Desktop) |
 | `quicknote` | `toggle`, `open`, `close` (floating Quick Note sheet) |

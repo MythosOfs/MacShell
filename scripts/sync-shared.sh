@@ -47,6 +47,7 @@ shared_files=(
     lyrics_fetcher.py
     lang/es.js
     lang/ru.js
+    lang/de.js
     fonts/OpenRunde-Regular.otf
     fonts/OpenRunde-Semibold.otf
     assets/macshell-logo.png

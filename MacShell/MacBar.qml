@@ -93,6 +93,7 @@ import "Spotlight.js" as Spotlight
 import "DesktopWidgets.js" as DesktopWidgets
 import "OsdKinds.js" as OsdKinds
 import "SettingsSig.js" as SettingsSig
+import "TvMode.js" as TvMode
 import "WindowMgmt.js" as WM
 import "shared"
 
@@ -158,7 +159,7 @@ Scope {
         for (var i = 0; i < sc.length; i++) if (sc[i].width * sc[i].height < s.width * s.height) s = sc[i];   // the smallest screen decides
         return Math.max(0.7, Math.min(1, Math.min(s.width / 1920, s.height / 1080)));
     }
-    readonly property real uiScale: Math.max(0.5, Math.min(1.25, (uiScaleAuto ? autoUiScale : 1) * uiScaleManual))
+    readonly property real uiScale: Math.max(0.5, Math.min(2.0, (uiScaleAuto ? autoUiScale : 1) * uiScaleManual))
     readonly property int barH: Math.max(14, Math.round(barHeight * uiScale))
     // Mission Control: the bar slides up as the overlay opens and back down as it closes, in step with its flight (MissionControl.qml
     // leaves the bar's strip open by the same amount, mcWin.barHole)
@@ -181,9 +182,9 @@ Scope {
     property string barLogoMode: "arch"       // "arch", "apple", or "custom"
     property string barCustomLogoPath: ""     // absolute path, ~/path, or file URL for the custom menu-bar logo
     // The bar-size slider scales its widget groups while the left/right groups stay pinned to their corners.
-    readonly property real barWidgetScale: Math.max(0.45, Math.min(1.55, barHeight / 28 * uiScale))
+    readonly property real barWidgetScale: Math.max(0.45, Math.min(2.0, barHeight / 28 * uiScale))
     // popovers and the Control Center scale with the same slider (smaller bar -> smaller panels, down to 70 %)
-    readonly property real barPopupScale: Math.max(0.5, Math.min(1.25, (1 + (barHeight - 28) / 60) * uiScale))
+    readonly property real barPopupScale: Math.max(0.5, Math.min(1.65, (1 + (barHeight - 28) / 60) * uiScale))
     property real glassOpacity: 0.42
     // macOS 27 Liquid Glass slider (Settings > Appearance, Clear .. Tinted) is glassOpacity; this is the same setting as a factor
     // (1 at the default 0.42) for the dark / frosted veils the glass panels lay over the shader
@@ -393,6 +394,14 @@ Scope {
     property bool gamingAutoActive: false
     readonly property bool gaming: gamingMode || gamingAutoActive
     property bool ccMigGame: false            // one-time: add the Game Mode tile to an existing Control Center layout
+    // ── TV mode: a one-switch jump to a living-room-sized bar, Dock and popups, with lossless restore ──
+    property bool tvMode: false
+    property real tvModeScale: 2.0            // 1.25..2.0 multiplier applied while TV mode is on
+    property int tvModeDockIconSize: 80        // Dock icon size while TV mode is on
+    property var tvModeSavedDesktop: null      // { barHeight, uiScaleAuto, uiScaleManual, dockIconSize } saved on the way in
+    property string tvModeOnCmd: ""            // optional user command run after TV mode turns on (monitor / audio hooks)
+    property string tvModeOffCmd: ""           // optional user command run after TV mode turns off
+    property bool ccMigTv: false               // one-time: add the TV Mode tile to an existing Control Center layout
     property bool barGlass: true              // the bar strip itself is Liquid Glass (needs barStyle "liquid")
     property real barBgOpacity: 0.10          // fill of the separate "macbarbg" layer (0 = layer hidden). Must stay above the layerrule's ignore_alpha (0.05) for Hyprland to blur it
     readonly property real barFillOpacity: reduceTransparency ? Math.max(0.85, barBgOpacity) : barBgOpacity   // Reduce transparency: an opaque bar strip
@@ -441,7 +450,7 @@ Scope {
     property string spotWant: "home"          // which Spotlight panel the next request opens: home | clip | emoji | apps
     property int nightTemp: 4000
     // Control Center: ids of the enabled controls, in order (edit with Control Center → Edit Controls)
-    property var ccControls: ["wifi", "nowplaying", "bluetooth", "airplane", "focus", "record", "nightshift", "keepawake", "display", "sound"]
+    property var ccControls: ["wifi", "nowplaying", "bluetooth", "airplane", "focus", "record", "nightshift", "keepawake", "tv", "display", "sound"]
     // Control Center: where each control sits, "id:col:row" strings (a string list so the settings signature notices changes). Controls
     // without an entry are placed first-fit; once the user edits the layout every control gets an entry, so nothing re-flows by itself.
     property var ccPos: []
@@ -511,6 +520,7 @@ Scope {
         nightshift: nightOn,
         keepawake: keepAwake,
         gaming: gaming,
+        tv: tvMode,
         record: recording || recRun,
         airdrop: airdropActive,
         kbbacklight: kbBrightness > 0
@@ -573,7 +583,7 @@ Scope {
         "barStyle", "barGlass", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "liveWallGlass", "glassDebug", "wallpaperPath", "use24h", "language", "showDate",
         "showSeconds", "showBattery", "showBatteryPercent", "showCpu", "showRam", "showGpu", "showDisk", "showTemp", "showNet", "showTray", "trayCollapse", "showSearch", "showAudioHub",
         "spotlightEnabled", "reduceMotion", "reduceTransparency", "showBorders", "increaseContrast", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
-        "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "ccUsage", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "iphoneControl", "gamingMode", "gamingAuto", "ccMigGame", "lockArtBackground",
+        "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "ccUsage", "ccMigTv", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "iphoneControl", "gamingMode", "gamingAuto", "ccMigGame", "tvMode", "tvModeScale", "tvModeDockIconSize", "tvModeSavedDesktop", "tvModeOnCmd", "tvModeOffCmd", "lockArtBackground",
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "lockClockScope", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
         "wallpaperAllSpaces", "wallpaperSpaces", "recordMicSource", "recordSystemAudio",
         "notifDnd", "dnd", "nightOn", "keepAwake",
@@ -619,6 +629,7 @@ Scope {
         { id: "nightshift", label: I18n.tr("Night Shift"),   glyph: "nightshift", w: 1, h: 1, sizes: ccBtnSizes },
         { id: "keepawake",  label: I18n.tr("Keep Awake"),    glyph: "coffee",     w: 1, h: 1, sizes: ccBtnSizes },
         { id: "gaming",     label: I18n.tr("Game Mode"),     glyph: "gamepad",    w: 2, h: 1, sizes: ccBtnSizes },
+        { id: "tv",         label: I18n.tr("TV Mode"),       glyph: "tv",         w: 2, h: 1, sizes: ccBtnSizes },
         { id: "record",     label: I18n.tr("Screen Recording"), glyph: "record",  w: 2, h: 1, sizes: ccBtnSizes },
         { id: "nowplaying", label: I18n.tr("Now Playing"),   glyph: "note",       w: 2, h: 2, sizes: [[2, 2], [4, 1], [4, 2]] },
         { id: "display",    label: I18n.tr("Display"),       glyph: "sun",        w: 4, h: 1, sizes: [[4, 1]] },
@@ -628,7 +639,7 @@ Scope {
         { id: "airdrop",    label: I18n.tr("AirDrop"),       glyph: "airdrop",    w: 1, h: 1, sizes: ccBtnSizes },
         { id: "stagemanager", label: I18n.tr("Stage Manager"), glyph: "stage",    w: 1, h: 1, sizes: ccBtnSizes }
     ]
-    readonly property var ccDefault: ["wifi", "nowplaying", "bluetooth", "airplane", "focus", "record", "nightshift", "keepawake", "display", "sound"]
+    readonly property var ccDefault: ["wifi", "nowplaying", "bluetooth", "airplane", "focus", "record", "nightshift", "keepawake", "tv", "display", "sound"]
     // the control's definition with the size picked for it (the default when none is saved, or when the saved one isn't allowed any more)
     function ccDef(id) {
         for (var i = 0; i < ccCatalog.length; i++) {
@@ -731,7 +742,7 @@ Scope {
         return c.slice(0, n).map(function (x) { return x.id; });
     }
     readonly property var ccBoost: ({ kbbacklight: kbBrightAvailable ? 3 : 0, mirroring: iphoneMirroring ? 3 : 0,
-                                      gaming: (gamingMode || gamingAutoActive) ? 3 : 0, record: recording ? 3 : 0,
+                                      gaming: (gamingMode || gamingAutoActive) ? 3 : 0, tv: tvMode ? 3 : 0, record: recording ? 3 : 0,
                                       keepawake: keepAwake ? 3 : 0, nightshift: nightOn ? 3 : 0,
                                       stagemanager: stageManagerOn ? 3 : 0 })
     readonly property var ccSuggested: ccSuggest(ccCatalog, ccControls, ccUsage, ccBoost, 4)
@@ -747,11 +758,46 @@ Scope {
         function onNightOnChanged() { root.ccNoteOutside("nightshift", root.nightOn); }
         function onKeepAwakeChanged() { root.ccNoteOutside("keepawake", root.keepAwake); }
         function onGamingModeChanged() { root.ccNoteOutside("gaming", root.gamingMode); }
+        function onTvModeChanged() { root.ccNoteOutside("tv", root.tvMode); }
         function onRecordingChanged() { root.ccNoteOutside("record", root.recording); }
         function onStageManagerOnChanged() { root.ccNoteOutside("stagemanager", root.stageManagerOn); }
     }
     readonly property bool stageManagerOn: !!(hub && hub.wm && hub.wm.stageManager)
     function toggleStageManager() { if (hub && hub.wm) hub.wm.stageManager = !hub.wm.stageManager; }
+    function tvDock() { return hub && hub.dock ? hub.dock : null; }
+    function setTvMode(on) {
+        on = !!on;
+        if (on === tvMode) return;
+        var patch;
+        if (on) {
+            var d = tvDock();
+            patch = TvMode.enter(tvModeSavedDesktop, {
+                barHeight: barHeight, uiScaleAuto: uiScaleAuto, uiScaleManual: uiScaleManual,
+                dockIconSize: d ? d.iconSize : 52
+            }, tvModeScale, tvModeDockIconSize);
+        } else {
+            patch = TvMode.exit(tvModeSavedDesktop);
+        }
+        tvModeSavedDesktop = patch.tvModeSavedDesktop;
+        if (patch.uiScaleAuto !== undefined) uiScaleAuto = patch.uiScaleAuto;
+        if (patch.uiScaleManual !== undefined) uiScaleManual = patch.uiScaleManual;
+        if (patch.barHeight !== undefined) barHeight = patch.barHeight;
+        if (patch.dockIconSize !== undefined) { var dd = tvDock(); if (dd) dd.iconSize = patch.dockIconSize; }
+        tvMode = patch.tvMode;
+        var hook = on ? tvModeOnCmd : tvModeOffCmd;
+        if (hook) sh(hook);
+    }
+    function toggleTvMode() { setTvMode(!tvMode); }
+    function ensureTvModeDock() {
+        if (!settingsReady || !tvMode) return;
+        var d = tvDock();
+        if (!d) { tvDockEnsure.restart(); return; }
+        if (d.settingsReady === false) { tvDockEnsure.restart(); return; }
+        if (d.iconSize !== tvModeDockIconSize) d.iconSize = tvModeDockIconSize;
+    }
+    Timer { id: tvDockEnsure; interval: 150; repeat: false; onTriggered: root.ensureTvModeDock() }
+    onTvModeScaleChanged: if (settingsReady && tvMode) uiScaleManual = TvMode.clampTvScale(tvModeScale);
+    onTvModeDockIconSizeChanged: if (settingsReady && tvMode) { var d = tvDock(); if (d) d.iconSize = TvMode.clampTvDockIconSize(tvModeDockIconSize); }
     function ccNoteOutside(id, on) { if (on && settingsReady && ccControls.indexOf(id) < 0) ccNoteUse(id); }
     function ccCanAdd(id) {
         if (ccControls.indexOf(id) >= 0) return false;
@@ -837,6 +883,18 @@ Scope {
     readonly property string configDir: Quickshell.env("HOME") + "/.config/macbar"
     readonly property string dockConfigDir: Quickshell.env("HOME") + "/.config/macdock"
     readonly property int popRoom: 900
+    // Viewport fit for panel content that is scaled by barPopupScale: the smallest screen and the popup layer's height
+    // both bound the effective scale, so doubled UI (TV mode) never pushes a panel past the bottom or side edge.
+    function fitPopupScale(w, h, top, cap) {
+        var sc = Quickshell.screens, sw = 1920, sh = 1080;
+        if (sc && sc.length > 0) {
+            var s = sc[0];
+            for (var i = 1; i < sc.length; i++) if (sc[i].width * sc[i].height < s.width * s.height) s = sc[i];
+            if (s.width > 0 && s.height > 0) { sw = s.width; sh = s.height; }
+        }
+        sh = Math.min(sh, barH + popRoom);
+        return TvMode.fitPopupScale(cap !== undefined ? cap : barPopupScale, w, h, top, sw, sh);
+    }
 
     function sh(cmd) { Quickshell.execDetached(["sh", "-c", cmd]); }
     // Log out of Hyprland. 0.55+ (Lua) takes a Lua expression; UWSM sessions are stopped through uwsm so the session ends cleanly.
@@ -3351,6 +3409,14 @@ Scope {
         function open(): void { root.ccRequest(true); }
         function close(): void { root.ccRequest(false); }
     }
+    // qs -c MacShell ipc call tvmode toggle | on | off | set true|false
+    IpcHandler {
+        target: "tvmode"
+        function toggle(): void { root.toggleTvMode(); }
+        function on(): void { root.setTvMode(true); }
+        function off(): void { root.setTvMode(false); }
+        function set(enabled: bool): void { root.setTvMode(enabled); }
+    }
     // Laptop / keyboard hardware keys (volume, mute, brightness). The compositor must bind the keys (the installer's
     // macshell.lua does); the shell then does the work itself, so the numbers, the on-screen display and the UI sounds
     // all stay in step.   qs -c MacShell ipc call hardware volumeUp | volumeDown | mute | micMute | brightnessUp | brightnessDown
@@ -3825,6 +3891,9 @@ Scope {
               run: function () { if (hub && hub.mc) hub.mc.toggleMission(""); } },
             { title: I18n.tr("Toggle Stage Manager"), aliases: ["stage", "stagemanager"], glyph: "layers",
               run: function () { root.toggleStageManager(); } },
+            { title: I18n.tr("TV Mode"), aliases: ["tv", "tv mode", "tv-modus", "tvmodus", "big screen"],
+              sub: root.tvMode ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
+              glyph: "tv", run: function () { root.toggleTvMode(); } },
             { title: I18n.tr("Show Desktop"), aliases: ["desktop"], glyph: "folder",
               run: function () { if (hub && hub.wm) hub.wm.toggleRevealDesktop(""); } },
             { title: I18n.tr("Window Left"), aliases: ["window left", "snap left", "left half", "tile left"], glyph: "chevron",
@@ -4985,6 +5054,7 @@ Scope {
         ccControls = ccDefault.slice(); ccPos = []; ccSizes = [];
         barItemModes = []; clockStyle = "digital"; clockFlashSep = false; clockAnnounce = "off"; trayBlocked = []; energyModeShow = "active";
         uiScaleAuto = true; uiScaleManual = 1.0;
+        tvMode = false; tvModeScale = 2.0; tvModeDockIconSize = 80; tvModeSavedDesktop = null; tvModeOnCmd = ""; tvModeOffCmd = "";
         btAudioAutoSwitch = true;
         // every remaining persisted key (item 24: reset must not leave old values behind)
         barHeight = 28; barGlass = true; glassRim = 0.45; glassGrain = 0.015; glassLiquid = 1.0; glassDebug = false;
@@ -5038,6 +5108,15 @@ Scope {
             var cl = root.ccControls.slice();
             if (cl.indexOf("record") < 0) { var fi = cl.indexOf("focus"); cl.splice(fi >= 0 ? fi + 1 : cl.length, 0, "record"); root.ccControls = cl; }
         }
+        if (!root.ccMigTv) {
+            root.ccMigTv = true;
+            var ct = root.ccControls.slice();
+            if (ct.indexOf("tv") < 0) { var gi = ct.indexOf("gaming"); ct.splice(gi >= 0 ? gi + 1 : ct.length, 0, "tv"); root.ccControls = ct; }
+        }
+        root.tvMode = root.tvMode === true || root.tvMode === "true";
+        root.tvModeScale = TvMode.clampTvScale(root.tvModeScale);
+        root.tvModeDockIconSize = TvMode.clampTvDockIconSize(root.tvModeDockIconSize);
+        root.tvModeSavedDesktop = TvMode.normalizeSaved(root.tvModeSavedDesktop);
         root.focusProfiles = FocusModes.normalizeProfiles(root.focusProfiles);
         root.barRightOrder = MenuBar.normalizeRightOrder(root.barRightOrder);
         if (!Array.isArray(root.barItemModes)) root.barItemModes = [];
@@ -5045,6 +5124,7 @@ Scope {
         if (root.notifDnd && root.focusActiveId === "") root.focusActiveId = "dnd";
         root.settingsReady = true;
         inputApplyT.restart();
+        if (root.tvMode) root.ensureTvModeDock();
         if (root.barStyle === "liquid") root.startGlass();
     }
     FileView {
@@ -7416,6 +7496,7 @@ Scope {
                             case "nightshift": root.nightOn = !root.nightOn; return;
                             case "keepawake": root.keepAwake = !root.keepAwake; return;
                             case "gaming": root.gamingMode = !root.gaming; return;
+                            case "tv": root.toggleTvMode(); return;
                             case "record": root.toggleRecording(); return;
                             case "airdrop": root.toggleAirDrop(); return;
                             case "timer": if (root.hub && root.hub.clock) root.hub.clock.open("timers"); return;

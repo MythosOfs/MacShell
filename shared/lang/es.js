@@ -791,5 +791,14 @@ var strings = {
     "Authentication error": "Error de autenticación",
     "Not started by greetd": "No iniciado por greetd",
     "No user to log in": "No hay usuario para iniciar sesión",
-    "H:mm": "H:mm"
+    "H:mm": "H:mm",
+    "TV Mode": "Modo TV",
+    "TV scale": "Escala TV",
+    "TV Dock icon size": "Tamaño de iconos del Dock en modo TV",
+    "Scale": "Escala",
+    "Switches the menu bar, menus, Spotlight, Control Center and Dock to living-room size, and restores the desktop values when turned off": "Cambia el menú, los menús, Spotlight, el Centro de control y el Dock a tamaño de salón y restaura los valores de escritorio al desactivarlo",
+    "Scale applied while TV mode is on (": "Escala aplicada mientras el modo TV está activo (",
+    "Dock icon size while TV mode is on (": "Tamaño de iconos del Dock mientras el modo TV está activo (",
+    "On – press Return to turn off": "Activado – pulsa Intro para desactivar",
+    "Off – press Return to turn on": "Desactivado – pulsa Intro para activar"
 };

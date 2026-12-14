@@ -48,6 +48,7 @@ var BAR_CONTROLS = [
     { id: "nightshift", def: "never" },
     { id: "keepawake", def: "never" },
     { id: "gaming", def: "never" },
+    { id: "tv", def: "never" },
     { id: "record", def: "never" },
     { id: "airdrop", def: "never" },
     { id: "kbbacklight", def: "never" }
