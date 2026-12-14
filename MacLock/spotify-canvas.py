@@ -16,6 +16,7 @@ import subprocess
 import time
 
 MAX_CANVAS_BYTES = 20 * 1024 * 1024
+MAX_CANVAZ_BYTES = 2 * 1024 * 1024     # the canvaz-cache reply is a small protobuf; never buffer an unbounded body
 ALLOWED_HOST_SUFFIXES = ("scdn.co", "spotifycdn.com", "spotify.com")
 
 
@@ -148,7 +149,10 @@ def fetch_canvas(track_id, cache_dir):
         req = urllib.request.Request("https://spclient.wg.spotify.com/canvaz-cache/v0/canvases",
                                      data=payload, headers=hdr, method="POST")
         with urllib.request.urlopen(req, timeout=8) as resp:
-            body = resp.read()
+            body = resp.read(MAX_CANVAZ_BYTES + 1)
+        if len(body) > MAX_CANVAZ_BYTES:
+            log_err(cache_dir, "canvaz metadata exceeded the size limit")
+            return None
         m = re.search(rb'https?://[a-zA-Z0-9\.\-\/_]+\.mp4', body)
         if m:
             canvas_url = m.group(0).decode("utf-8", "ignore")
