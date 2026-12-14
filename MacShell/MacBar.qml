@@ -3545,7 +3545,13 @@ Scope {
     function clipOpen(en) {
         var id = parseInt(en.id);
         if (isNaN(id)) return;
-        if (en.kind === "url") { Quickshell.execDetached(["xdg-open", /^www\./i.test(en.text) ? "https://" + en.text : en.text]); return; }
+        if (en.kind === "url") {
+            // A copied string is not trusted: xdg-open only gets http(s)/mailto, never file:/data:/javascript:
+            // or an app-registered URI handler (#379).
+            var u = FileUrl.safeOpenUrl(en.text);
+            if (u !== "") Quickshell.execDetached(["xdg-open", u]);
+            return;
+        }
         var ext = en.kind === "image" ? (/(png|jpe?g|webp|gif|bmp)/i.exec(en.label) || ["png"])[0].toLowerCase() : "txt";
         Quickshell.execDetached(["sh", "-c", 'd="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}/macshell-clip"; mkdir -p -m 700 "$d"; f="$d/clip-$1.$2"; cliphist decode "$1" > "$f" && exec xdg-open "$f"',
                                  "sh", String(id), ext]);
