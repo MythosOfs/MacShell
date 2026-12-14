@@ -121,7 +121,9 @@ class PolkitBruteForceTest(unittest.TestCase):
         # the auth timeout must stay separate from the privileged execution phase
         self.assertIn('["/usr/bin/sudo", "-n", "--"].concat(argv)', src)
         # a re-prompt during cooldown must not wipe the failure counter / backoff
-        self.assertIn("if (!backoff) resetAttempts();", src)
+        self.assertIn("maybeDecay()", src)
+        self.assertIn("backoffUntilMs", src)
+        self.assertIn("lastFailureMs", src)
 
 
 class UpdateRollbackBehaviorTest(unittest.TestCase):
