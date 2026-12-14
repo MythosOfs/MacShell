@@ -1625,20 +1625,6 @@
   },
   {
     "file": "MacShell/MacDock.qml",
-    "object_type": "Item",
-    "enclosing_scope": "bind:Component.onCompleted",
-    "scope_sha256": "4dd7e24ca8aa8dcd4347fdbc06ebab1b5ecbf83beb22e9bbc5afa3d5eff5fdbe",
-    "target_type": "Scope",
-    "kind": "COMP_ASSIGN",
-    "property": "m[win.modelData.name]",
-    "expr_sha256": "d3ef7de562f9a4a34a9a0b05a112955fdecdd0102c3faae5eeb03a195091a5e4",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "ui",
-    "reason": "non-plain-map computed write m[win.modelData.name] (Scope) in Item (bind:Component.onCompleted)"
-  },
-  {
-    "file": "MacShell/MacDock.qml",
     "object_type": "MouseArea",
     "enclosing_scope": "fn:<anon>(mouse)",
     "scope_sha256": "8f7d261d2aaa6866c501084e17ae92416d06a20d3874e892742cc8d1e9e7a01c",

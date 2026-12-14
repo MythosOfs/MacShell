@@ -247,6 +247,19 @@ function dockSurfaceRect(mon, surfaceW, surfaceH, position, marginTop) {
     if (pos === "right") return { x: m.x + m.width - w, y: m.y + top, w: w, h: h };
     return { x: m.x, y: m.y + m.height - h, w: w, h: h };
 }
+// The visible bar band (the glass strip carrying the icons), in global layout pixels: the only area the pointer must be in
+// to keep a hover-revealed Dock open. The PanelWindow surface also reserves magnification headroom above the bar; a pointer
+// resting in that empty headroom (e.g. at the very top edge of the expanded surface) must NOT pin the Dock open forever.
+// `barW`/`barH` are the scaled bar size in logical px, `margin` is the gap between the bar and the screen edge.
+function dockBarRect(mon, barW, barH, position, marginTop, margin) {
+    var m = mon || { x: 0, y: 0, width: 0, height: 0 };
+    var w = Number(barW) || 0, h = Number(barH) || 0, gap = Number(margin) || 0;
+    var top = Number(marginTop) || 0;
+    var pos = normalizePosition(position);
+    if (pos === "left") return { x: m.x, y: m.y + top + (m.height - top - h) / 2, w: gap + w, h: h };
+    if (pos === "right") return { x: m.x + m.width - gap - w, y: m.y + top + (m.height - top - h) / 2, w: gap + w, h: h };
+    return { x: m.x + (m.width - w) / 2, y: m.y + m.height - gap - h, w: w, h: gap + h };
+}
 // Only reconcile while the Dock is held open by pointer/popup state and no real interaction is in progress. A tucked Dock
 // is never polled, so auto-hide costs nothing in idle.
 function dockHealWanted(state) {

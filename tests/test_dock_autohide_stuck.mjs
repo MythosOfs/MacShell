@@ -11,7 +11,7 @@ function loadPragmaLib(relPath, exportsList) {
     return new Function(`${src}\nreturn { ${exportsList.join(", ")} };`)();
 }
 
-const DL = loadPragmaLib("MacShell/DockLogic.js", ["parseCursorPos", "pointInRect", "dockHealWanted", "dockSurfaceRect"]);
+const DL = loadPragmaLib("MacShell/DockLogic.js", ["parseCursorPos", "pointInRect", "dockHealWanted", "dockSurfaceRect", "dockBarRect"]);
 
 // hyprctl cursorpos output is "x, y" (sometimes with a trailing newline); anything else is unusable.
 assert.deepEqual(DL.parseCursorPos("3625, 913\n"), { x: 3625, y: 913 });
@@ -46,6 +46,25 @@ assert.deepEqual(DL.dockSurfaceRect(mon, 100, 50, "invalid", 28),
 assert.deepEqual(DL.dockSurfaceRect(null, 100, 50, "bottom"),
     { x: 0, y: -50, w: 100, h: 50 }, "missing monitor is defensive, not a crash");
 
+// The visible bar band is smaller than the PanelWindow surface on a bottom Dock: the headroom reserved for icon
+// magnification sits ABOVE the bar, so a pointer resting there must not keep the Dock open.
+const monBar = { x: 0, y: 0, width: 2560, height: 1440 };
+const bar = DL.dockBarRect(monBar, 800, 71, "bottom", 0, 6);
+assert.deepEqual(bar, { x: 880, y: 1363, w: 800, h: 77 }, "bottom bar: centered, sitting on the screen edge");
+const surface = DL.dockSurfaceRect(monBar, 2560, 184, "bottom", 0);
+assert.ok(bar.y > surface.y, "bar starts below the empty magnification headroom of the surface");
+assert.equal(DL.pointInRect(1200, 1256, bar, 6), false, "cursor at the top edge of the expanded surface is NOT over the bar");
+assert.equal(DL.pointInRect(1200, 1370, bar, 6), true, "cursor over the bar strip keeps the Dock open");
+// Vertical Dock: the bar is a strip at the given edge, vertically centred between the top margin and the bottom.
+assert.deepEqual(DL.dockBarRect({ x: 0, y: 0, width: 1000, height: 800 }, 60, 500, "left", 28, 6),
+    { x: 0, y: 164, w: 66, h: 500 }, "left bar: at the left edge, below the top margin");
+assert.deepEqual(DL.dockBarRect({ x: 0, y: 0, width: 1000, height: 800 }, 60, 500, "right", 28, 6),
+    { x: 934, y: 164, w: 66, h: 500 }, "right bar: at the right edge");
+assert.deepEqual(DL.dockBarRect({ x: 0, y: 0, width: 1000, height: 800 }, 60, 500, "invalid", 0, 0),
+    DL.dockBarRect({ x: 0, y: 0, width: 1000, height: 800 }, 60, 500, "bottom", 0, 0), "unknown position falls back to bottom");
+assert.deepEqual(DL.dockBarRect(null, 60, 50, "bottom", 0, 0),
+    { x: -30, y: -50, w: 60, h: 50 }, "missing monitor is defensive, not a crash");
+
 // Reconciliation only runs while the Dock is held open by hover/popup state, never during a real drag/tear,
 // and never while the Dock is tucked (that is the zero-idle-CPU guarantee).
 assert.equal(DL.dockHealWanted({ revealed: false, menuOpen: false, stackOpen: false }), false);
@@ -64,9 +83,11 @@ const occurrences = (needle) => dockQml.split(needle).length - 1;
 assert.ok(dockQml.includes('command: ["hyprctl", "cursorpos"]'), "heal must read the real cursor position");
 assert.ok(dockQml.includes("running: root.healWanted"), "heal timer must be gated on healWanted (no idle poll)");
 assert.ok(dockQml.includes("DockLogic.parseCursorPos(text)"), "cursor output must be parsed defensively");
-assert.ok(dockQml.includes("DockLogic.pointInRect(cx, cy, r, 0)"), "heal must compare against the real surface rect");
-assert.ok(dockQml.includes("DockLogic.dockSurfaceRect(win.modelData, win.width, win.height, root.dockPosition, win.margins.top)"),
-    "heal rect must follow the Dock position (bottom/left/right), never a hard-coded x");
+assert.ok(dockQml.includes("DockLogic.pointInRect(cx, cy, r, 0)"), "heal must compare against the real popup surface rect");
+assert.ok(dockQml.includes("DockLogic.dockBarRect(mon, dock.width * dock.scale, dock.height * dock.scale,"),
+    "hover heal must test the visible bar band, not the full PanelWindow surface");
+assert.ok(dockQml.includes("DockLogic.dockSurfaceRect(mon, win.width, win.height, root.dockPosition, win.margins.top)"),
+    "popup heal must still follow the full surface (bottom/left/right), never a hard-coded x");
 assert.ok(dockQml.includes("DockLogic.dockHealWanted("), "heal gate must come from DockLogic");
 
 // A stale hover is reconciled: outside the surface drops `revealed`, the context menu and the folder stack.
@@ -95,3 +116,22 @@ assert.ok(/onPointChanged:[\s\S]*?if \(!ui\.revealed\) \{ hideTimer\.stop\(\); u
 
 // Exactly one cursor process, at the root, shared by every screen's Dock surface.
 assert.equal(occurrences('command: ["hyprctl", "cursorpos"]'), 1, "one shared cursor check, not one per screen");
+
+// ── Item 506: the heal timer never ran at all ──
+// `trashProbes` used to be mutated in place and then re-assigned to the same object. QML does not emit a change for an
+// identical var value, so `root.healWanted` was evaluated once (on the empty map) and stayed false forever: the heal timer
+// was never armed, and a swallowed leave on any monitor left its Dock pinned open. Registration must replace the map.
+assert.equal(occurrences("for (var k in root.trashProbes) m[k] = root.trashProbes[k];"), 2,
+    "both registration and destruction must copy the probe map into a fresh object, never mutate it in place");
+assert.ok(!/var m = root\.trashProbes;\s*m\[/.test(dockQml),
+    "mutating the live probe map in place leaves the heal binding disarmed");
+assert.ok(/Component\.onCompleted:[\s\S]*?root\.trashProbes = m;/.test(dockQml), "a new surface must publish a new map");
+
+// A manual recovery path exists (safe for a running instance once the shell is restarted on this build).
+const shellQml = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
+assert.ok(/function unstick\(\): void \{ macDock\.unstickDocks\(\); \}/.test(shellQml),
+    "ipc dock unstick must reconcile the real cursor on demand");
+assert.ok(/function reset\(\): void \{ macDock\.resetDockLatches\(\); \}/.test(shellQml),
+    "ipc dock reset must be able to drop every latch as a last resort");
+assert.ok(dockQml.includes("function unstickDocks() { cursorProc.running = true; }"),
+    "unstick must reuse the shared cursor check");

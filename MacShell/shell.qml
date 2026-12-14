@@ -897,7 +897,7 @@ ShellRoot {
         }
         function resetOrder(): void { macBar.barRightOrder = []; }
     }
-    // qs -c MacShell ipc call dock position <bottom|left|right> | badge <app> <count> | addFolder <path>
+    // qs -c MacShell ipc call dock position <bottom|left|right> | badge <app> <count> | addFolder <path> | unstick | reset
     IpcHandler {
         target: "dock"
         function position(pos: string): void {
@@ -905,6 +905,8 @@ ShellRoot {
         }
         function badge(app: string, count: int): void { macDock.setBadgeOverride(app, count); }
         function addFolder(path: string): void { macDock.addDockFolder(path, "fan"); }
+        function unstick(): void { macDock.unstickDocks(); }
+        function reset(): void { macDock.resetDockLatches(); }
     }
     // qs -c MacShell ipc call quicklook open <path> | toggle <path> | close
     IpcHandler {

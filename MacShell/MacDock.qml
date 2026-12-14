@@ -1460,6 +1460,20 @@ Scope {
             if (u && typeof u.healFromCursor === "function") u.healFromCursor(x, y);
         }
     }
+    // Manual recovery (qs -c MacShell ipc call dock unstick): re-read the real cursor and reconcile every Dock right now,
+    // even if the automatic heal timer is not armed. Safe to call at any time; a genuinely hovered Dock stays open.
+    function unstickDocks() { cursorProc.running = true; }
+    // Drop every hover/popup latch on every screen. Last-resort reset if the cursor cannot decide (e.g. it rests exactly on a
+    // boundary): the next real pointer motion inside a Dock reveals it again.
+    function resetDockLatches() {
+        for (var nm in trashProbes) {
+            var u = trashProbes[nm];
+            if (!u) continue;
+            u.revealed = false;
+            if (u.menuOpen) u.menuItem = null;
+            if (u.stackOpen) root.closeFolderStack();
+        }
+    }
     Process {
         id: cursorProc
         command: ["hyprctl", "cursorpos"]
@@ -1761,8 +1775,21 @@ Scope {
                     }
                     return null;
                 }
-                Component.onCompleted: { var m = root.trashProbes; m[win.modelData.name] = ui; root.trashProbes = m; genieRectsTimer.restart(); }
-                Component.onDestruction: { var m = root.trashProbes; delete m[win.modelData.name]; root.trashProbes = m; }
+                // Replace the map (never mutate it in place): QML only re-evaluates bindings such as root.healWanted when the
+                // property value changes, so an in-place edit leaves the heal timer permanently disarmed.
+                Component.onCompleted: {
+                    var m = {};
+                    for (var k in root.trashProbes) m[k] = root.trashProbes[k];
+                    m[win.modelData.name] = ui;
+                    root.trashProbes = m;
+                    genieRectsTimer.restart();
+                }
+                Component.onDestruction: {
+                    var m = {};
+                    for (var k in root.trashProbes) m[k] = root.trashProbes[k];
+                    delete m[win.modelData.name];
+                    root.trashProbes = m;
+                }
 
                 // Optional genie minimize (see contrib/genie): where each app icon sits on screen (global logical px), so the
                 // genie can aim at the app's own icon on the window's monitor.
@@ -2192,10 +2219,21 @@ Scope {
                 // stale hover left behind (and revives the Dock if the enter event was the one that got lost).
                 function healFromCursor(cx, cy) {
                     if (ui.dragging || ui.tearing) return;
-                    var r = DockLogic.dockSurfaceRect(win.modelData, win.width, win.height, root.dockPosition, win.margins.top);
-                    if (DockLogic.pointInRect(cx, cy, r, 0)) {
+                    var mon = win.modelData;
+                    // Only the visible bar band keeps a hover-revealed Dock open. Using the whole PanelWindow surface would let
+                    // a pointer resting in the empty magnification headroom (the top edge of the expanded surface) pin the
+                    // Dock open forever — the "stuck at h=184" state seen on DP-3/DP-2.
+                    var bar = DockLogic.dockBarRect(mon, dock.width * dock.scale, dock.height * dock.scale,
+                                                    root.dockPosition, win.margins.top, root.margin);
+                    if (DockLogic.pointInRect(cx, cy, bar, 6)) {
                         if (!hh.hovered) { hideTimer.stop(); ui.revealed = true; }
                         return;
+                    }
+                    // A popup (context menu / folder stack) legitimately reaches above the bar: only drop it once the pointer
+                    // has left the whole popup surface.
+                    if (ui.menuOpen || ui.stackOpen) {
+                        var r = DockLogic.dockSurfaceRect(mon, win.width, win.height, root.dockPosition, win.margins.top);
+                        if (DockLogic.pointInRect(cx, cy, r, 0)) return;
                     }
                     ui.revealed = false;
                     // hideMode "never" keeps the Dock visible anyway: a popup there is only dismissed by an explicit click,
