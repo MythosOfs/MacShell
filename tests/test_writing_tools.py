@@ -109,7 +109,7 @@ class OutputCleaning(unittest.TestCase):
 class Configuration(unittest.TestCase):
     def test_default_model_never_hardcodes_a_user_name(self):
         path = mod.resolve_model("")
-        self.assertTrue(path.endswith("macshell-ai-bench/text/Qwen2.5-3B-Instruct-Q4_K_M.gguf"))
+        self.assertTrue(path.endswith("macshell-ai-bench/r2/text/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"))
         self.assertTrue(path.startswith(str(pathlib.Path.home())))
 
     def test_environment_and_explicit_model_overrides(self):
@@ -134,15 +134,29 @@ class Configuration(unittest.TestCase):
 
 class LlamaCommand(unittest.TestCase):
     def test_cpu_only_flags(self):
-        with tempfile.TemporaryDirectory() as td:
-            cmd = mod.build_llama_cmd("/m.gguf", 1234, pathlib.Path(td) / "k", server="/fake/llama", threads=4)
-        self.assertEqual(cmd[0], "/fake/llama")
-        self.assertIn("-ngl", cmd)
-        self.assertEqual(cmd[cmd.index("-ngl") + 1], "0")
-        self.assertNotIn("99", [cmd[cmd.index("-ngl") + 1]])
-        self.assertEqual(cmd[cmd.index("-t") + 1], "4")
-        self.assertEqual(cmd[cmd.index("--alias") + 1], "macshell-writing-tools")
-        self.assertIn("--api-key-file", cmd)
+        old_cfg = os_environ("MACSHELL_AI_CONFIG")
+        os_environ_set("MACSHELL_AI_CONFIG", "/nonexistent-ai-runtime-test")
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                cmd = mod.build_llama_cmd("/m.gguf", 1234, pathlib.Path(td) / "k", server="/fake/llama", threads=4)
+            self.assertEqual(cmd[0], "/fake/llama")
+            self.assertIn("-ngl", cmd)
+            self.assertEqual(cmd[cmd.index("-ngl") + 1], "0")
+            self.assertNotIn("99", [cmd[cmd.index("-ngl") + 1]])
+            self.assertEqual(cmd[cmd.index("-t") + 1], "4")
+            self.assertEqual(cmd[cmd.index("-tb") + 1], str(mod.AI_RUNTIME.batch_threads()))
+            self.assertIn("-nr", cmd)
+            self.assertEqual(cmd[cmd.index("-c") + 1], "4096")
+            self.assertIn("--cache-prompt", cmd)
+            self.assertEqual(cmd[cmd.index("--device") + 1], "none")
+            self.assertEqual(cmd[cmd.index("--alias") + 1], "macshell-writing-tools")
+            self.assertIn("--api-key-file", cmd)
+        finally:
+            import os
+            if old_cfg is None:
+                os.environ.pop("MACSHELL_AI_CONFIG", None)
+            else:
+                os.environ["MACSHELL_AI_CONFIG"] = old_cfg
 
 
 class Selection(unittest.TestCase):

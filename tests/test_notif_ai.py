@@ -71,6 +71,33 @@ class ModelResolutionTests(unittest.TestCase):
     def test_explicit_missing_path_is_empty(self):
         self.assertEqual(nai.resolve_model({"notifAiModel": "/does/not/exist.gguf"}, []), "")
 
+    def test_recommended_stage2_text_winner_wins_when_present(self):
+        with tempfile.TemporaryDirectory() as td:
+            winner = Path(td) / nai.AI_RUNTIME.DEFAULT_MODELS["text"]
+            winner.parent.mkdir(parents=True)
+            winner.write_bytes(b"GGUF")
+            old = os.environ.get("MACSHELL_MODELS_DIR")
+            os.environ["MACSHELL_MODELS_DIR"] = td
+            try:
+                self.assertEqual(nai.resolve_model({"notifAiModel": ""}), str(winner))
+            finally:
+                if old is None:
+                    os.environ.pop("MACSHELL_MODELS_DIR", None)
+                else:
+                    os.environ["MACSHELL_MODELS_DIR"] = old
+
+
+class LaunchCommandTests(unittest.TestCase):
+    def test_cmd_carries_stage3_cpu_flags(self):
+        with mock.patch.dict(os.environ, {"MACSHELL_AI_CONFIG": "/nonexistent-ai-runtime-test"}):
+            cmd = nai.build_cmd("/m.gguf", 1234, Path("/k"))
+        self.assertEqual(cmd[cmd.index("-ngl") + 1], "0")
+        self.assertEqual(cmd[cmd.index("-c") + 1], "4096")
+        self.assertIn("-nr", cmd)
+        self.assertIn("--cache-prompt", cmd)
+        self.assertEqual(cmd[cmd.index("-tb") + 1], str(nai.AI_RUNTIME.batch_threads()))
+        self.assertEqual(cmd[cmd.index("--device") + 1], "none")
+
 
 class FallbackTests(unittest.TestCase):
     def test_disabled_returns_disabled(self):

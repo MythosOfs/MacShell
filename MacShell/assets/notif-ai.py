@@ -31,10 +31,26 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
+
+def _load_ai_runtime():
+    spec = importlib.util.spec_from_file_location("macshell_ai_runtime", HERE / "ai_runtime.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeError("ai_runtime.py not found next to notif-ai.py")
+    mod = importlib.util.module_from_spec(spec)
+    old = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = old
+    return mod
+
+
+AI_RUNTIME = _load_ai_runtime()
+
 START_TIMEOUT = 90.0
 ASK_TIMEOUT = 60.0
 HEALTH_POLL_SEC = 0.02
-CTX = 1024
 SOCK_NAME = "macshell-notif-ai.sock"
 LOCK_NAME = "macshell-notif-ai.lock"
 KEY_NAME = "macshell-notif-ai.key"
@@ -48,7 +64,12 @@ def _load_shell_ai():
     if spec is None or spec.loader is None:
         raise RuntimeError("shell-ai.py not found next to notif-ai.py")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    old = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = old
     return mod
 
 
@@ -65,8 +86,14 @@ def enabled(cfg: dict | None = None) -> bool:
     return bool((cfg or config())["notifAiEnabled"])
 
 
+def _recommended_model() -> str:
+    """The Stage-2 text winner next to the other local models, or '' when the user does not have it."""
+    p = Path(AI_RUNTIME.default_model_path("text"))
+    return str(p) if p.is_file() and p.suffix.lower() == ".gguf" else ""
+
+
 def resolve_model(cfg: dict | None = None, models: list[dict] | None = None) -> str:
-    """notifAiModel (absolute/~/relative-to-home), else the fastest pick by name (LFM2-1.2B), else the smallest."""
+    """notifAiModel, else the Stage-2 text winner when present, else the fastest pick (LFM2), else the smallest."""
     cfg = cfg or config()
     raw = (cfg.get("notifAiModel") or os.environ.get("MACSHELL_NOTIF_AI_MODEL") or "").strip()
     if raw:
@@ -74,7 +101,13 @@ def resolve_model(cfg: dict | None = None, models: list[dict] | None = None) -> 
         if not p.is_absolute():
             p = Path.home() / p
         return str(p) if p.is_file() and p.suffix.lower() == ".gguf" else ""
-    items = sa.find_models() if models is None else models
+    if models is None:
+        recommended = _recommended_model()
+        if recommended:
+            return recommended
+        items = sa.find_models()
+    else:
+        items = models
     for m in items:
         if "lfm2" in str(m.get("name", "")).lower():
             return str(m["path"])
@@ -188,7 +221,7 @@ def _llama_prefix() -> list[str]:
 def build_cmd(model: str, port: int, keyfile: Path) -> list[str]:
     return [
         *_llama_prefix(), "-m", model, "--host", "127.0.0.1", "--port", str(port),
-        "-c", str(CTX), "-np", "1", "--no-warmup", "-ngl", "0", "-fa", "on", "--jinja",
+        "-np", "1", "--no-warmup", "-ngl", "0", *AI_RUNTIME.text_server_flags(cpu_only=True), "--jinja",
         "--no-webui", "--alias", "macshell-notif-ai", "--api-key-file", str(keyfile),
     ]
 

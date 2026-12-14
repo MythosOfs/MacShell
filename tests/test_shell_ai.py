@@ -276,6 +276,27 @@ class ModelDiscoveryAndMtp(unittest.TestCase):
                 else:
                     os.environ["MACSHELL_MODELS_DIR"] = old
 
+    def test_auto_prefers_the_stage2_text_winner_when_present(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            winner = root / mod.AI_RUNTIME.DEFAULT_MODELS["text"]
+            winner.parent.mkdir(parents=True)
+            winner.write_bytes(b"Q" * 100)
+            small = root / "tiny" / "small-Q4_K_M.gguf"
+            small.parent.mkdir()
+            small.write_bytes(b"S" * 10)
+            old = os.environ.get("MACSHELL_MODELS_DIR")
+            os.environ["MACSHELL_MODELS_DIR"] = str(root)
+            try:
+                self.assertEqual(mod.select_auto_model(), str(winner))
+                self.assertIn(str(winner), [m["path"] for m in mod.find_models()])
+                self.assertEqual(mod.recommended_text_model(), str(winner))
+            finally:
+                if old is None:
+                    os.environ.pop("MACSHELL_MODELS_DIR", None)
+                else:
+                    os.environ["MACSHELL_MODELS_DIR"] = old
+
     def test_mtp_family_match_without_quant_suffix_and_no_cross_model_pairing(self):
         with tempfile.TemporaryDirectory() as td:
             d = pathlib.Path(td)
@@ -297,13 +318,17 @@ class LlamaArgBuilder(unittest.TestCase):
             mtp = d / "mtp-gemma-4-E2B-it-Q4_0.gguf"
             gemma.write_bytes(b"G" * 100)
             mtp.write_bytes(b"M" * 10)
-            cmd = mod.build_llama_cmd(str(gemma), 12345, d / "k", server="/fake/llama")
+            with unittest.mock.patch.dict(os.environ, {"MACSHELL_AI_CONFIG": "/nonexistent-ai-runtime-test"}):
+                cmd = mod.build_llama_cmd(str(gemma), 12345, d / "k", server="/fake/llama")
             self.assertEqual(cmd[0], "/fake/llama")
-            for pair in (("-c", "1536"), ("-np", "1"), ("-fa", "on"), ("-ngl", "99"),
+            for pair in (("-c", "4096"), ("-np", "1"), ("-fa", "on"), ("-ngl", "99"),
+                         ("-tb", str(mod.AI_RUNTIME.batch_threads())),
                          ("--spec-type", "draft-mtp"), ("-md", str(mtp))):
                 i = cmd.index(pair[0])
                 self.assertEqual(cmd[i + 1], pair[1])
             self.assertIn("--no-warmup", cmd)
+            self.assertIn("-nr", cmd)
+            self.assertIn("--cache-prompt", cmd)
             self.assertIn("--jinja", cmd)
             self.assertIn("--no-webui", cmd)
 
@@ -415,7 +440,8 @@ class PersistentClientStreaming(unittest.TestCase):
             self.assertTrue(pw["warmed"])
             argv = json.loads(self.argsfile.read_text(encoding="utf-8"))
             self.assertIn("-c", argv)
-            self.assertEqual(argv[argv.index("-c") + 1], "1536")
+            self.assertEqual(argv[argv.index("-c") + 1], "4096")
+            self.assertIn("-nr", argv)
             self.assertIn("--spec-type", argv)
             self.assertEqual(argv[argv.index("-md") + 1], str(self.mtp))
 
@@ -668,11 +694,17 @@ class ScreenSelectionContext(unittest.TestCase):
         self.assertEqual(content[1]["image_url"]["url"], "data:image/png;base64,QUJD")
 
     def test_vision_cmd_is_cpu_only_with_mmproj(self):
-        cmd = mod.build_vision_cmd("/m.gguf", "/mm.gguf", 1234, pathlib.Path("/k"), server="/fake/llama")
+        with unittest.mock.patch.dict(os.environ, {"MACSHELL_AI_CONFIG": "/nonexistent-ai-runtime-test"}):
+            cmd = mod.build_vision_cmd("/m.gguf", "/mm.gguf", 1234, pathlib.Path("/k"), server="/fake/llama")
         self.assertEqual(cmd[0], "/fake/llama")
         self.assertEqual(cmd[cmd.index("-ngl") + 1], "0")
         self.assertEqual(cmd[cmd.index("--mmproj") + 1], "/mm.gguf")
+        self.assertEqual(cmd[cmd.index("--mmproj-device") + 1], "none")
         self.assertEqual(cmd[cmd.index("-m") + 1], "/m.gguf")
+        self.assertEqual(cmd[cmd.index("--image-max-tokens") + 1], str(mod.AI_RUNTIME.image_max_tokens()))
+        self.assertIn("-nr", cmd)
+        self.assertEqual(cmd[cmd.index("-c") + 1], "4096")
+        self.assertEqual(cmd[cmd.index("--device") + 1], "none")
         self.assertNotIn("--spec-type", cmd)
 
     def test_vision_model_resolution_uses_home_relative_default(self):

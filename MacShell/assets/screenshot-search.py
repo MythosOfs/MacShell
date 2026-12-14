@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Index saved screenshots and serve ranked Spotlight results as JSON."""
+"""Index saved screenshots and serve ranked Spotlight results as JSON.
+
+Image descriptions come from a local OpenAI-compatible vision server; the client only talks to
+127.0.0.1. The Stage-2/3 winner is Qwen3-VL-2B-Instruct Q4_K_M with its Q8_0 mmproj, started with
+--image-max-tokens 256 and -nr (see the vision example in README.md); this script never starts it.
+"""
 
 
 import errno

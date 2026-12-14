@@ -12,9 +12,10 @@ Nothing runs until the first rewrite. The daemon then starts llama-server CPU-on
 local OpenAI-compatible endpoint when one is configured, and exits after idleSec seconds without a request, taking
 llama-server with it. A missing model is a normal error the popover shows; it never breaks the shell.
 
-The model path defaults to $HOME/models/macshell-ai-bench/text/Qwen2.5-3B-Instruct-Q4_K_M.gguf (the Item 492
-benchmark winner) and can be overridden in the settings, with MACSHELL_WRITING_MODEL, or through the model directory
-MACSHELL_MODELS_DIR. No user name is baked in.
+The model path defaults to $HOME/models/macshell-ai-bench/r2/text/Qwen3-4B-Instruct-2507-Q4_K_M.gguf (the Stage-2
+winner) and can be overridden in the settings, with MACSHELL_WRITING_MODEL, or through the model directory
+MACSHELL_MODELS_DIR. The Stage-3 CPU flags (-nr, -t/-tb, -c 4096, warm prompt cache) come from ai_runtime.py and are
+configurable with MACSHELL_AI_* env vars or ~/.config/macbar/ai-runtime.json. No user name is baked in.
 """
 
 from __future__ import annotations
@@ -38,13 +39,31 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
+
+
+def _load_ai_runtime():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("macshell_ai_runtime", HERE / "ai_runtime.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeError("ai_runtime.py not found next to writing-tools.py")
+    mod = importlib.util.module_from_spec(spec)
+    old = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = old
+    return mod
+
+
+AI_RUNTIME = _load_ai_runtime()
 SOCKET_NAME = "macshell-writing-tools.sock"
 MAX_TEXT = 12000
 MAX_INSTRUCTION = 500
 START_TIMEOUT = 120.0
 REWRITE_TIMEOUT = 180.0
 HEALTH_POLL_SEC = 0.05
-DEFAULT_MODEL_REL = "macshell-ai-bench/text/Qwen2.5-3B-Instruct-Q4_K_M.gguf"
+DEFAULT_MODEL_REL = AI_RUNTIME.DEFAULT_MODELS["text"]
 
 
 def _http():
@@ -278,17 +297,15 @@ def build_llama_cmd(model: str, port: int, keyfile: Path, server: str | None = N
     """CPU-only llama-server for Writing Tools (-ngl 0, no GPU, 0 MB VRAM)."""
     override = server if server is not None else os.environ.get("MACSHELL_LLAMA_SERVER", "")
     prefix = [override] if override else ["llama-server"]
-    t = threads if threads is not None else max(1, min(8, (os.cpu_count() or 4) - 1))
     return [
         *prefix,
         "-m", model,
         "--host", "127.0.0.1",
         "--port", str(port),
-        "-c", "4096",
         "-np", "1",
         "--no-warmup",
         "-ngl", "0",
-        "-t", str(t),
+        *AI_RUNTIME.text_server_flags(threads=threads, cpu_only=True),
         "--jinja",
         "--no-webui",
         "--alias", "macshell-writing-tools",
