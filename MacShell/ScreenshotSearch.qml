@@ -92,7 +92,7 @@ Scope {
     }
     Process {
         id: indexer
-        command: ["python3", "-B", root.checkScript, "index", "--folder=" + root.folder,
+        command: ["python3", "-S", "-B", root.checkScript, "index", "--folder=" + root.folder,
                   "--rename-since-ms=" + root.renameSinceMs.toFixed(0)]
         onExited: (code, status) => {
             if (!root.enabled) return;
@@ -114,7 +114,7 @@ Scope {
     Process {
         id: lookup
         property string forRequest: ""
-        command: ["python3", "-B", root.script, "search", "--", forRequest.slice(4).trim()]
+        command: ["python3", "-S", "-B", root.script, "search", "--", forRequest.slice(4).trim()]
         stdout: StdioCollector { id: result }
         onExited: (code, status) => {
             if (!root.enabled) return;

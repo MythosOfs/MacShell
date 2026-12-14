@@ -69,14 +69,14 @@ Item {
         if (cfgQueue.length === 0) return;
         var kv = cfgQueue[0];
         cfgQueue = cfgQueue.slice(1);
-        cfgSet.command = ["python3", "-B", "-I", scriptPath, "config-set", kv[0], kv[1]];
+        cfgSet.command = ["python3", "-S", "-B", "-I", scriptPath, "config-set", kv[0], kv[1]];
         cfgSet.running = true;
     }
 
     Process {
         id: cfgProc
         running: false
-        command: ["python3", "-B", "-I", nai.scriptPath, "config"]
+        command: ["python3", "-S", "-B", "-I", nai.scriptPath, "config"]
         stdout: StdioCollector {
             onStreamFinished: {
                 var c = null;
@@ -155,7 +155,7 @@ Item {
     Process {
         id: aiClient
         running: false
-        command: ["python3", "-B", "-I", nai.scriptPath, "client"]
+        command: ["python3", "-S", "-B", "-I", nai.scriptPath, "client"]
         stdinEnabled: true
         stdout: SplitParser { onRead: line => nai.handleLine(line) }
         onExited: {

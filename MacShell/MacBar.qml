@@ -1899,7 +1899,7 @@ Scope {
     function refreshDiscord() { if (!hubDiscordProc.running) hubDiscordProc.running = true; }
     Process {
         id: hubDiscordProc
-        command: ["python3", root.discordCtlScript, "status"]
+        command: ["python3", "-S", root.discordCtlScript, "status"]
         stdout: StdioCollector {
             onStreamFinished: {
                 if (Date.now() - root.lastDiscordActMs < 1500) return;
@@ -1921,7 +1921,7 @@ Scope {
             if (root.micSource && root.micSource.audio) root.micSource.audio.muted = targetMute;
             var ins = root.discordInNodes;
             for (var i = 0; i < ins.length; i++) if (ins[i] && ins[i].audio) ins[i].audio.muted = targetMute;
-            Quickshell.execDetached(["python3", root.discordCtlScript, "toggle-mute", targetMute ? "1" : "0"]);
+            Quickshell.execDetached(["python3", "-S", root.discordCtlScript, "toggle-mute", targetMute ? "1" : "0"]);
             hubSyncT.restart();
             return;
         }
@@ -1933,11 +1933,11 @@ Scope {
             var outs = root.discordOutNodes;
             for (var j = 0; j < outs.length; j++) if (outs[j] && outs[j].audio) outs[j].audio.muted = targetDeaf;
             if (targetDeaf && root.micSource && root.micSource.audio) root.micSource.audio.muted = true;
-            Quickshell.execDetached(["python3", root.discordCtlScript, "toggle-deaf", targetDeaf ? "1" : "0"]);
+            Quickshell.execDetached(["python3", "-S", root.discordCtlScript, "toggle-deaf", targetDeaf ? "1" : "0"]);
             hubSyncT.restart();
             return;
         }
-        var cmd = ["python3", root.discordCtlScript, subcmd];
+        var cmd = ["python3", "-S", root.discordCtlScript, subcmd];
         if (arg !== undefined) cmd.push(String(arg));
         Quickshell.execDetached(cmd);
         hubSyncT.restart();
@@ -1962,7 +1962,7 @@ Scope {
     function refreshEarbuds() { if (!hubEarbudsProc.running) hubEarbudsProc.running = true; }
     Process {
         id: hubEarbudsProc
-        command: ["python3", root.earbudsCtlScript, "status"]
+        command: ["python3", "-S", root.earbudsCtlScript, "status"]
         stdout: StdioCollector {
             onStreamFinished: {
                 if (Date.now() - root.lastEarbudsActMs < 1500) return;
@@ -1979,14 +1979,14 @@ Scope {
         if (subcmd === "set-mode") {
             next.noiseControl = String(arg);
             root.earbudsState = next;
-            Quickshell.execDetached(["python3", root.earbudsCtlScript, "set-mode", String(arg)]);
+            Quickshell.execDetached(["python3", "-S", root.earbudsCtlScript, "set-mode", String(arg)]);
             hubSyncT.restart();
             return;
         }
         if (subcmd === "set-eq") {
             next.eqPreset = String(arg);
             root.earbudsState = next;
-            Quickshell.execDetached(["python3", root.earbudsCtlScript, "set-eq", String(arg)]);
+            Quickshell.execDetached(["python3", "-S", root.earbudsCtlScript, "set-eq", String(arg)]);
             hubSyncT.restart();
             return;
         }
@@ -1994,7 +1994,7 @@ Scope {
             var nextLock = !next.touchLock;
             next.touchLock = nextLock;
             root.earbudsState = next;
-            Quickshell.execDetached(["python3", root.earbudsCtlScript, "toggle-touch", nextLock ? "1" : "0"]);
+            Quickshell.execDetached(["python3", "-S", root.earbudsCtlScript, "toggle-touch", nextLock ? "1" : "0"]);
             hubSyncT.restart();
             return;
         }
@@ -2002,7 +2002,7 @@ Scope {
             var nextLat = !next.lowLatency;
             next.lowLatency = nextLat;
             root.earbudsState = next;
-            Quickshell.execDetached(["python3", root.earbudsCtlScript, "toggle-latency", nextLat ? "1" : "0"]);
+            Quickshell.execDetached(["python3", "-S", root.earbudsCtlScript, "toggle-latency", nextLat ? "1" : "0"]);
             hubSyncT.restart();
             return;
         }
@@ -2010,11 +2010,11 @@ Scope {
             var next360 = !next.spatial360;
             next.spatial360 = next360;
             root.earbudsState = next;
-            Quickshell.execDetached(["python3", root.earbudsCtlScript, "toggle-360", next360 ? "1" : "0"]);
+            Quickshell.execDetached(["python3", "-S", root.earbudsCtlScript, "toggle-360", next360 ? "1" : "0"]);
             hubSyncT.restart();
             return;
         }
-        var cmd = ["python3", root.earbudsCtlScript, subcmd];
+        var cmd = ["python3", "-S", root.earbudsCtlScript, subcmd];
         if (arg !== undefined) cmd.push(String(arg));
         hubEarbudsActProc.command = cmd;
         hubEarbudsActProc.running = true;
@@ -2879,7 +2879,7 @@ Scope {
     }
     function txRun(args) {
         if (txProcess.running) return false;
-        txProcess.command = ["python3", "-B", root.transcribeScript].concat(args);
+        txProcess.command = ["python3", "-S", "-B", root.transcribeScript].concat(args);
         txProcess.running = true;
         return true;
     }
@@ -2941,7 +2941,7 @@ Scope {
     readonly property string spotlightSearchScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-search.py")).replace(/^file:\/\//, ""))
     Process {
         id: fileSearchProc
-        command: ["python3", "-B", root.spotlightSearchScript, "search", root.fileSearchFor]
+        command: ["python3", "-S", "-B", root.spotlightSearchScript, "search", root.fileSearchFor]
         stdout: StdioCollector { onStreamFinished: {
             var a = Spotlight.parseSearchJson(text);
             if (root.fileQuery.length === 0) { root.fileHits = []; root.fileSearchPending = false; return; }
@@ -2975,7 +2975,7 @@ Scope {
     Process {
         id: spPreviewProc
         property string forPath: ""
-        command: ["python3", "-B", root.spotlightSearchScript, "preview", forPath]
+        command: ["python3", "-S", "-B", root.spotlightSearchScript, "preview", forPath]
         stdout: StdioCollector {
             onStreamFinished: {
                 if (spPreviewProc.forPath !== root.spPreviewPath) { root.requestSpotPreview(root.spPreviewPath); return; }
@@ -4365,7 +4365,7 @@ Scope {
         "      f=\"$stage\"",
         "    fi",
         "    if [ \"$f\" = \"$stage\" ]; then",
-        "      [ -n \"$ss\" ] && [ -n \"$wm\" ] && python3 -B \"$ss\" tag -- \"$stage\" \"$wm\" \"$wa\" \"$wb\" \"$wc\" 2>/dev/null || true",
+        "      [ -n \"$ss\" ] && [ -n \"$wm\" ] && python3 -S -B \"$ss\" tag -- \"$stage\" \"$wm\" \"$wa\" \"$wb\" \"$wc\" 2>/dev/null || true",
         "      if mv -f -- \"$stage\" \"$n\" && [ -s \"$n\" ] && [ ! -e \"$stage\" ]; then",
         "        f=\"$n\"",
         "      elif [ -s \"$stage\" ]; then",

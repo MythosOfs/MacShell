@@ -75,7 +75,7 @@ Scope {
     Process {
         id: qlProc
         property string targetPath: ""
-        command: ["python3", "-B", root.previewScript, "preview", targetPath]
+        command: ["python3", "-S", "-B", root.previewScript, "preview", targetPath]
         stdout: StdioCollector {
             onStreamFinished: {
                 root.loading = false;

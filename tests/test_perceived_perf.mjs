@@ -99,7 +99,7 @@ function extractFn(src, name) {
     assert.ok(pDeb && Number(pDeb[1]) <= 80, `SpotlightContent debounce (${pDeb && pDeb[1]}) should be <= 80 ms`);
     const fDeb = bar.match(/id: fileDebounce;\s*interval:\s*(\d+)/);
     assert.ok(fDeb && Number(fDeb[1]) <= 100, `MacBar fileDebounce (${fDeb && fDeb[1]}) should be <= 100 ms`);
-    assert.match(bar, /command: \["python3", "-B", root\.spotlightSearchScript, "search", root\.fileSearchFor\]/);
+    assert.match(bar, /command: \["python3", "-S", "-B", root\.spotlightSearchScript, "search", root\.fileSearchFor\]/);
 
     // Behavioral test: SpotlightContent.items() keeps stale prefix hits while next query runs, drops unrelated queries
     const itemsSpec = extractFn(spot, "items");

@@ -106,7 +106,7 @@ for (const q of misses) {
 const scQml = read("MacShell/SpotlightContent.qml");
 assert.match(scQml, /import\s+"ShellAiFastPath\.js"\s+as\s+FastPath/);
 assert.match(scQml, /FastPath\.parse\(qq\)/);
-assert.match(scQml, /command:\s*\["python3",\s*"-I",\s*sc\.aiScript,\s*"client"\]/);
+assert.match(scQml, /command:\s*\["python3",\s*"-S",\s*"-I",\s*sc\.aiScript,\s*"client"\]/);
 assert.match(scQml, /stdinEnabled:\s*true/);
 assert.match(scQml, /stdout:\s*SplitParser/);
 assert.match(scQml, /msg\.type\s*===\s*"delta"/);

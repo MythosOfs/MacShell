@@ -34,7 +34,7 @@ Scope {
     }
     Process {
         id: providerProc
-        command: ["python3", "-I", sc.providerScript, "search", sc.runFor]
+        command: ["python3", "-S", "-I", sc.providerScript, "search", sc.runFor]
         stdout: StdioCollector { onStreamFinished: {
             var a = [];
             try { a = JSON.parse(text); } catch (e) { a = []; }
@@ -141,7 +141,7 @@ Scope {
     }
     Process {
         id: semProc
-        command: ["python3", "-I", sc.semanticScript, "search", sc.semFor, "--limit", "12"]
+        command: ["python3", "-S", "-I", sc.semanticScript, "search", sc.semFor, "--limit", "12"]
         stdout: StdioCollector { onStreamFinished: {
             var a = [];
             try { a = JSON.parse(text); } catch (e) { a = []; }
@@ -402,7 +402,7 @@ Scope {
     }
     Process {
         id: aiClient
-        command: ["python3", "-I", sc.aiScript, "client"]
+        command: ["python3", "-S", "-I", sc.aiScript, "client"]
         stdinEnabled: true
         stdout: SplitParser { onRead: line => sc.handleClientLine(line) }
         onExited: (code) => {
@@ -499,7 +499,7 @@ Scope {
     Process {
         id: cfgProc
         running: false
-        command: ["python3", "-I", sc.aiScript, "config"]
+        command: ["python3", "-S", "-I", sc.aiScript, "config"]
         stdout: StdioCollector { onStreamFinished: {
             var c = null;
             try { c = JSON.parse(text); } catch (e) { c = null; }
@@ -536,7 +536,7 @@ Scope {
             clearStream();
             pendingClientMsgs = [];
             if (aiClient.running) aiClient.running = false;
-            Quickshell.execDetached(["python3", "-I", aiScript, "stop"]);
+            Quickshell.execDetached(["python3", "-S", "-I", aiScript, "stop"]);
         }
     }
     function cfgNext() {
@@ -548,7 +548,7 @@ Scope {
     Process {
         id: cfgSet
         property var kv: ["", ""]
-        command: ["python3", "-I", sc.aiScript, "config-set", kv[0], kv[1]]
+        command: ["python3", "-S", "-I", sc.aiScript, "config-set", kv[0], kv[1]]
         onExited: sc.cfgNext()
     }
 }

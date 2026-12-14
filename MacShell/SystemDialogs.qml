@@ -132,7 +132,7 @@ Scope {
     // every 2 s, so no new python3 process is spawned per update.
     Process {
         id: sumPoll
-        command: ["python3", "-I", "-B", root.sysmonScript, "--stream", "2"]
+        command: ["python3", "-S", "-I", "-B", root.sysmonScript, "--stream", "2"]
         running: root.activityOpen
         stdout: SplitParser {
             onRead: data => {

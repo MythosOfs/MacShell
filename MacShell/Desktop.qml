@@ -366,7 +366,7 @@ Scope {
             "stat -L --printf '%s\\t%W\\t%Y\\t%A\\t%U\\n' -- \"$1\" 2>/dev/null || stat --printf '%s\\t%W\\t%Y\\t%A\\t%U\\n' -- \"$1\"; "
             + "if [ -d \"$1\" ]; then ls -A -- \"$1\" 2>/dev/null | wc -l; else { file -b --mime-type -- \"$1\" 2>/dev/null || echo; }; fi; "
             + "if [ -L \"$1\" ]; then readlink -f -- \"$1\"; else echo; fi; "
-            + "if [ \"$2\" = 1 ]; then python3 -I \"$3\" \"$1\" 2>/dev/null; fi; true",
+            + "if [ \"$2\" = 1 ]; then python3 -S -I \"$3\" \"$1\" 2>/dev/null; fi; true",
             "sh", it.path, it.kind === "Image" ? "1" : "0", dimsScript];
         statProc.running = true;
     }

@@ -98,7 +98,7 @@ Item {
 
     Process {
         id: sysProc
-        command: ["python3", "-I", "-B", w.readerScript, "--stream", "3"]
+        command: ["python3", "-S", "-I", "-B", w.readerScript, "--stream", "3"]
         running: w.stats === null && w.visible && !w.occluded
         stdout: SplitParser {
             onRead: data => {

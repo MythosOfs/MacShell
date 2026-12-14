@@ -216,7 +216,7 @@ Scope {
 
     Process {
         id: client
-        command: ["python3", "-I", root.script, "client"]
+        command: ["python3", "-S", "-I", root.script, "client"]
         stdinEnabled: true
         stdout: SplitParser { onRead: line => root.handleLine(line) }
         onExited: {

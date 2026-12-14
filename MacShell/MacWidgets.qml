@@ -77,7 +77,7 @@ Scope {
     property string sysmonNet: "—"
     Process {
         id: sysmonSharedProc
-        command: ["python3", "-I", "-B", root.sysmonReaderScript, "--stream", "3"]
+        command: ["python3", "-S", "-I", "-B", root.sysmonReaderScript, "--stream", "3"]
         running: root.sysmonDemand > 0
         stdout: SplitParser {
             onRead: data => {
