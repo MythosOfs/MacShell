@@ -108,7 +108,7 @@ Item {
                         Item {
                             id: spPreviewPane
                             parent: resPanel
-                            visible: resPanel.showSplitPreview
+                            visible: resPanel.splitShown
                             x: Math.round((resPanel.width - 16) * 0.54) + 14
                             y: resPanel.listTop + 2
                             width: Math.max(0, resPanel.width - x - 10)
@@ -367,7 +367,7 @@ Item {
                             width: 640
                             readonly property var curPanel: uiCtx.spMode === "apps" ? appsPanel : (uiCtx.spMode === "clip" ? clipPanel : emojiPanel)
                             readonly property Item curInput: uiCtx.spMode === "apps" ? appsInput : (uiCtx.spMode === "clip" ? clipInput : (uiCtx.spMode === "emoji" ? emojiInput : spInput))
-                            height: uiCtx.spFull ? curPanel.height : (resPanel.visible ? resPanel.y + resPanel.height : spRow.height)
+                            height: uiCtx.spFull ? curPanel.height : (resPanel.visible ? resPanel.y + resPanel.height : (spotFooter.visible ? spotFooter.height + 10 : spRow.height))
                             x: Math.round((spotRoot.width - width) / 2)
                             // the search pill sits a little above the vertical centre of the screen (0.4 of the height; 0.5 = dead centre); the Applications panel centres itself instead
                             y: Math.round(spotRoot.height * 0.4 - (uiCtx.spFull ? curPanel.height / 2 : pillH / 2))
@@ -612,7 +612,12 @@ Item {
                                 width: spot.width
                                 readonly property var items: uiCtx.spFull ? [] : uiCtx.spResults      // clipboard / emoji / apps have their own panels
                                 readonly property var selectedItem: (items.length > 0 && selIdx >= 0 && selIdx < items.length) ? items[selIdx] : null
+                                // the selected row's own preview: an image, a card or data already read for this path (a plain row used to reserve the split for a still-loading preview)
+                                readonly property bool previewReady: !!(selectedItem && (selectedItem.preview || selectedItem.card
+                                    || (selectedItem.filePath && barCtx.spPreviewData && barCtx.spPreviewPath === String(selectedItem.filePath))))
                                 readonly property bool showSplitPreview: !uiCtx.spFull && selectedItem !== null && (!!selectedItem.filePath || !!selectedItem.card || !!selectedItem.preview)
+                                // while the file preview is still read, the side pane would only show an empty box: list rows stay narrow until it lands
+                                readonly property bool splitShown: showSplitPreview && previewReady
                                 onSelectedItemChanged: {
                                     if (selectedItem && selectedItem.filePath) barCtx.requestSpotPreview(selectedItem.filePath);
                                     else barCtx.requestSpotPreview("");
@@ -636,7 +641,7 @@ Item {
                                 height: resHS.value
                                 Spring {
                                     id: resHS
-                                    target: resPanel.listTop + Math.max(resPanel.showSplitPreview ? 230 : 0, Math.min(resPanel.items.length > 0 ? resPanel.items.length : resPanel.keep, resPanel.maxRows) * 46) + resPanel.pad
+                                    target: resPanel.listTop + Math.max(resPanel.splitShown ? 230 : 0, Math.min(resPanel.items.length > 0 ? resPanel.items.length : resPanel.keep, resPanel.maxRows) * 46) + resPanel.pad
                                     response: 0.22; epsilon: 0.25
                                     animated: !barCtx.reduceMotion
                                 }
@@ -653,7 +658,7 @@ Item {
                                 }
                                 Item {
                                     x: 8; y: resPanel.listTop
-                                    width: resPanel.showSplitPreview ? Math.round((parent.width - 16) * 0.54) : (parent.width - 16)
+                                    width: resPanel.splitShown ? Math.round((parent.width - 16) * 0.54) : (parent.width - 16)
                                     height: parent.height - resPanel.listTop - resPanel.pad
                                     clip: true
                                 Flickable {
@@ -752,10 +757,16 @@ Item {
                                             MouseArea {
                                                 anchors.fill: parent
                                                 hoverEnabled: true
+                                                acceptedButtons: Qt.LeftButton | Qt.RightButton
                                                 onEntered: { if (uiCtx.spSel !== rr.index) { uiCtx.spHover = true; uiCtx.spSel = rr.index; } }
                                                 onPositionChanged: (mouse) => shotPeek.hover(rr, mapToItem(spotRoot, mouse.x, mouse.y))
                                                 onExited: shotPeek.leave(rr)
-                                                onClicked: uiCtx.spActivate(rr.index)
+                                                onClicked: (mouse) => {
+                                                    if (mouse.button === Qt.RightButton) {
+                                                        if (uiCtx.spSel !== rr.index) uiCtx.spSel = rr.index;
+                                                        uiCtx.spOpenActions();
+                                                    } else uiCtx.spActivate(rr.index);
+                                                }
                                             }
                                         }
                                     }
@@ -962,7 +973,12 @@ Item {
                                             // the row vanished mid-drag (list refilled, Spotlight closed): stop the ghost's infinite wiggle
                                             onCanceled: if (dragged) { dragged = false; clipGhost.drop(false); }
                                             Component.onDestruction: if (dragged) clipGhost.drop(false);
-                                            onClicked: if (!dragged) uiCtx.spActivate(cr.index)
+                                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                            onClicked: (mouse) => {
+                                                if (dragged) return;
+                                                if (mouse.button === Qt.RightButton) { if (uiCtx.spSel !== cr.index) uiCtx.spSel = cr.index; uiCtx.spOpenActions(); }
+                                                else uiCtx.spActivate(cr.index);
+                                            }
                                         }
                                     }
                                 }
@@ -1174,6 +1190,7 @@ Item {
                                             opacity: ec.sel ? 1 : 0
                                         }
                                         Text {
+                                            id: emoGlyph
                                             anchors.centerIn: parent
                                             text: ec.modelData ? ec.modelData[0] : ""
                                             font.family: barCtx.emojiFont; font.pixelSize: 36
@@ -1182,7 +1199,11 @@ Item {
                                             anchors.fill: parent
                                             hoverEnabled: true
                                             onEntered: { if (uiCtx.spSel !== ec.index) { uiCtx.spHover = true; uiCtx.spSel = ec.index; } }
-                                            onClicked: { uiCtx.pop = ""; barCtx.emojiPick(ec.modelData); }
+                                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                            onClicked: (mouse) => {
+                                                if (mouse.button === Qt.RightButton) { if (uiCtx.spSel !== ec.index) uiCtx.spSel = ec.index; uiCtx.spEmojiForActions = ec.modelData; uiCtx.spOpenActions(); }
+                                                else { uiCtx.pop = ""; barCtx.emojiPick(ec.modelData); }
+                                            }
                                         }
                                     }
                                 }
@@ -1412,6 +1433,133 @@ Item {
                                             text: I18n.tr("No Results")
                                             color: panelPalCtx.fg2
                                             font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 14
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ── Action panel (Ctrl+K / Alt+Return / right click / Tab): Raycast-style actions for the selected row ──
+                            // Opens beside the results (right of them when there is room, else over them) and never changes the
+                            // search layout: the list below stays exactly where it was. Up/Down walk it, Return runs, Esc/Ctrl+K close.
+                            Item {
+                                id: actionPanel
+                                z: 30
+                                visible: opacity > 0
+                                opacity: uiCtx.spActionOpen ? 1 : 0
+                                Behavior on opacity { NumberAnimation { duration: barCtx.reduceMotion ? 0 : 120; easing.type: Easing.OutCubic } }
+                                readonly property var items: uiCtx.spActionItems
+                                readonly property int selIdx: Math.max(0, Math.min(uiCtx.spActionSel, items.length - 1))
+                                x: Math.max(8, spot.width - width - 30)          // inside the search column, over the right edge of the list
+                                // anchored on the selected row, kept inside the results card
+                                y: resPanel.y + Math.max(resPanel.listTop, Math.min(resPanel.listTop + resPanel.selIdx * 46 - resFlick.contentY,
+                                                                                          resPanel.height - height - 8))
+                                width: 252
+                                height: Math.min(Math.max(items.length, 1) * 38 + 52, 340)
+                                GGlass { anchors.fill: parent; gx: spg; cornerR: 18; thickness: 22; strengthMul: 1.0; shadowAmt: 0.24 }
+                                Rectangle {
+                                    anchors.fill: parent; radius: 18
+                                    color: barCtx.panelDarkMode ? Qt.rgba(0.07, 0.07, 0.09, 0.52) : Qt.rgba(0.98, 0.98, 1.0, 0.60)
+                                }
+                                MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 18; dark: barCtx.panelDarkMode; tint: barCtx.menuBorderColor }
+                                Text {
+                                    x: 14; y: 12
+                                    text: I18n.tr("Actions")
+                                    color: panelPalCtx.fg2
+                                    font.family: barCtx.fontForWeight(Font.DemiBold, panelPalCtx.fam); font.pixelSize: 11; font.weight: Font.DemiBold
+                                    font.letterSpacing: 0.6
+                                }
+                                Text {
+                                    anchors.right: parent.right; anchors.rightMargin: 14; y: 12
+                                    text: actionPanel.items.length > 0 ? (actionPanel.selIdx + 1) + "/" + actionPanel.items.length : ""
+                                    color: panelPalCtx.fg3
+                                    font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 11
+                                }
+                                Column {
+                                    id: actionCol
+                                    x: 6; y: 32
+                                    width: parent.width - 12
+                                    Repeater {
+                                        model: actionPanel.items
+                                        delegate: Item {
+                                            id: ar
+                                            required property var modelData
+                                            required property int index
+                                            readonly property bool sel: index === actionPanel.selIdx
+                                            readonly property bool armedNow: modelData.destructive === true && uiCtx.spActionArmed === modelData.id
+                                            width: actionCol.width; height: 38
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                anchors.topMargin: 1; anchors.bottomMargin: 1
+                                                radius: 12
+                                                color: ar.armedNow ? "#FF453A" : (ar.sel ? barCtx.accent : (arMa.containsMouse ? panelPalCtx.hover : "transparent"))
+                                                Behavior on color { ColorAnimation { duration: barCtx.reduceMotion ? 0 : 90 } }
+                                            }
+                                            Glyph {
+                                                x: 12
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: 17; height: 17
+                                                kind: ar.modelData.glyph || ""
+                                                color: (ar.sel || arMa.containsMouse) ? "white" : panelPalCtx.fg
+                                            }
+                                            Text {
+                                                x: 40
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: parent.width - 40 - 14
+                                                elide: Text.ElideRight
+                                                textFormat: Text.PlainText
+                                                text: ar.armedNow ? I18n.tr("Press Return again to confirm") : String(ar.modelData.label || "")
+                                                color: (ar.sel || arMa.containsMouse) ? "white" : (ar.modelData.destructive ? "#FF453A" : panelPalCtx.fg)
+                                                font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 13
+                                            }
+                                            MouseArea {
+                                                id: arMa
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onEntered: uiCtx.spActionSel = ar.index
+                                                onClicked: uiCtx.spRunAction(ar.index)
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    visible: actionPanel.items.length === 0
+                                    x: 14; y: 34
+                                    text: I18n.tr("No actions for this result")
+                                    color: panelPalCtx.fg2
+                                    font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
+                                }
+                            }
+
+                            // ── footer: the key hints of what is on screen (macOS Spotlight shows them under the field) ──
+                            Item {
+                                id: spotFooter
+                                width: spot.width
+                                height: 26
+                                y: resPanel.visible ? resPanel.y + resPanel.height + 10 : spRow.height + 10
+                                visible: spot.vis > 0.5 && !uiCtx.spFull
+                                readonly property var hints: uiCtx.spFooterHints
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 14
+                                    Repeater {
+                                        model: spotFooter.hints
+                                        delegate: Row {
+                                            required property var modelData
+                                            spacing: 5
+                                            Rectangle {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: keyT.implicitWidth + 10; height: 18; radius: 5
+                                                color: Qt.rgba(1, 1, 1, 0.12)
+                                                border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.10)
+                                                Text { id: keyT; anchors.centerIn: parent; text: modelData.k; color: Qt.rgba(1, 1, 1, 0.85); font.family: barCtx.fontForWeight(Font.Medium, panelPalCtx.fam); font.pixelSize: 10 }
+                                            }
+                                            Text {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: modelData.l
+                                                color: Qt.rgba(1, 1, 1, 0.5)
+                                                font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 11
+                                            }
                                         }
                                     }
                                 }

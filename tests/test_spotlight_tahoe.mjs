@@ -64,6 +64,6 @@ const bar = ["MacBar", "SpotlightPanel"].map((f) => readFileSync(new URL(`../Mac
 assert.ok(bar.includes("spotlight-search.py"), "Full-text spotlight-search.py missing");
 assert.ok(bar.includes("spPreviewPane"), "Quick Look split preview pane missing");
 assert.ok(bar.includes("spotlightActions"), "Custom Spotlight actions setting missing");
-assert.ok(bar.includes("Spotlight.parseCurrencyQuery") && bar.includes("Spotlight.parseQuickAction"), "Spotlight Knowledge Cards / Quick Keys missing");
+assert.ok(bar.includes("Spotlight.parseCalculator") && bar.includes("Spotlight.parseQuickAction"), "Spotlight Knowledge Cards / Quick Keys missing");
 
 console.log("ok");

@@ -26,7 +26,7 @@ assert.ok(dock.includes("badgePill") && dock.includes("recentApps") && dock.incl
 
 // 4. Spotlight Tahoe parity
 assert.ok(bar.includes("spotlight-search.py") && bar.includes("spPreviewPane"), "Spotlight full-text + split Quick Look pane missing");
-assert.ok(bar.includes("parseCurrencyQuery") && bar.includes("parseQuickAction"), "Spotlight currency/quick-keys/knowledge cards missing");
+assert.ok(bar.includes("parseCalculator") && bar.includes("parseQuickAction"), "Spotlight currency/quick-keys/knowledge cards missing");
 
 // 5. Notifications, Widgets & Desktop parity
 const desk = read("MacShell/Desktop.qml");

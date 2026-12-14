@@ -92,6 +92,7 @@ import "Spotlight.js" as Spotlight
 import "DesktopWidgets.js" as DesktopWidgets
 import "OsdKinds.js" as OsdKinds
 import "SettingsSig.js" as SettingsSig
+import "WindowMgmt.js" as WM
 import "shared"
 
 Scope {
@@ -517,6 +518,8 @@ Scope {
         : (PowerProfiles.profile === PowerProfile.Performance ? "performance" : "balanced")
     readonly property string energyBadge: MenuBar.energyBadge(energyModeShow, energyProfile)
     property var spotlightActions: []        // user-defined custom Spotlight actions: [{ title, cmd, key }]
+    property var spotlightQuicklinks: []      // user quicklinks (bang key -> site): [{ key, name, url }], defaults live in Spotlight.js
+    property var spotlightSnippets: []        // text snippets for "snip <name>": [{ name, text }]
     property string focusActiveId: ""        // "" = off, or profile id from focusProfiles
     property var focusProfiles: FocusModes.defaultProfiles()
     property string focusPrevWallpaper: ""
@@ -551,7 +554,7 @@ Scope {
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "lockClockScope", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
         "wallpaperAllSpaces", "wallpaperSpaces", "recordMicSource", "recordSystemAudio",
         "notifDnd", "dnd", "nightOn", "keepAwake",
-        "barAutoHide", "globalMenuEnabled", "liveActivities", "barRightOrder", "barItemModes", "clockStyle", "clockFlashSep", "clockAnnounce", "trayBlocked", "energyModeShow", "focusActiveId", "focusProfiles", "spotlightActions",
+        "barAutoHide", "globalMenuEnabled", "liveActivities", "barRightOrder", "barItemModes", "clockStyle", "clockFlashSep", "clockAnnounce", "trayBlocked", "energyModeShow", "focusActiveId", "focusProfiles", "spotlightActions", "spotlightQuicklinks", "spotlightSnippets",
         "kbRepeatRate", "kbRepeatDelay", "mouseSens", "mouseNatural", "tpNatural", "tpTap", "tpDwt", "tpScroll"]
     // Optional bar widgets; tray and Spotlight use their existing showTray/showSearch settings.
     property var barWidgets: ["appleMenu", "appMenus", "workspaces", "volume", "keyboard", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"]
@@ -2977,6 +2980,26 @@ Scope {
     }
     // folders open in the file manager, AppImages are made executable and started, everything else goes to its default app
     function openPath(p) { Quickshell.execDetached(["bash", openPathScript, p]); }
+    function revealPath(p) {
+        var s = String(p || ""); if (s === "") return;
+        var dir = s.substring(0, s.lastIndexOf("/")) || "/";
+        Quickshell.execDetached(["sh", "-c", "command -v xdg-open >/dev/null && exec xdg-open \"$1\"", "sh", dir]);
+    }
+    function openWithPath(p) { Quickshell.execDetached(["sh", "-c", "command -v xdg-open >/dev/null && exec xdg-open \"$1\"", "sh", String(p || "")]); }
+    function trashPath(p) {
+        if (hub && hub.desktop && typeof hub.desktop.trash === "function") { hub.desktop.trash(String(p)); return; }
+        Quickshell.execDetached(["sh", "-c", "command -v gio >/dev/null && exec gio trash \"$1\"", "sh", String(p || "")]);
+    }
+    function desktopFileFor(e) {
+        if (!e) return "";
+        var id = String(e.id || "");
+        return /\//.test(id) ? id : "/usr/share/applications/" + id;
+    }
+    // a short OSD instead of silence: the calculator's Return, copied actions, ...
+    function copyWithFeedback(text) {
+        Quickshell.execDetached(["sh", "-c", "printf %s \"$1\" | wl-copy", "sh", String(text)]);
+        showOsd("copy", 1);
+    }
     function relTime(t) {
         var d = Math.max(0, Math.round(Date.now() / 1000 - t));
         if (d < 90) return I18n.tr("Just now");
@@ -3085,6 +3108,30 @@ Scope {
     // Hyprland 0.55+ is configured and driven in Lua: `hyprctl dispatch` takes a Lua expression (the old "killactive" style strings fail).
     function hlx(expr) { Quickshell.execDetached(["hyprctl", "dispatch", expr]); }
     function disp(expr) { return function () { root.hlx(expr); }; }
+    // The focused monitor's usable area in Hyprland layout (logical) coordinates: Hyprland reports the monitor
+    // in physical pixels at its layout origin, so divide by scale and keep x/y (multi-monitor hosts otherwise
+    // snap windows onto the monitor at 0,0). WindowMgmt.usableArea applies the scale and the reserved insets.
+    function monitorSize() {
+        var fm = Hyprland.focusedMonitor;
+        if (fm && fm.width > 0 && fm.height > 0)
+            return WM.usableArea({ x: fm.x, y: fm.y, width: fm.width, height: fm.height, scale: fm.scale, reserved: fm.reserved }, {});
+        var sc = Quickshell.screens && Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
+        if (sc) return WM.usableArea({ x: sc.x, y: sc.y, width: sc.width, height: sc.height, scale: sc.devicePixelRatio || 1 }, {});
+        return WM.usableArea(null, {});
+    }
+    // Snap the focused window: left/right half, maximise (respects reserved areas) or centre.
+    function snapWindow(mode) {
+        if (mode === "max") { root.hlx('hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })'); return; }
+        var a = root.monitorSize(), w = Math.round(a.width), h = Math.round(a.height), x = Math.round(a.x), y = Math.round(a.y);
+        root.hlx('hl.dsp.window.float({ action = "enable" })');
+        root.hlx('hl.dsp.window.fullscreen({ mode = "maximized", action = "unset" })');
+        // Centre keeps the current window size: only centre it, never grow it to the full monitor first.
+        if (mode === "center") { root.hlx('hl.dsp.window.center()'); return; }
+        if (mode === "left") w = Math.round(a.width / 2);
+        else if (mode === "right") { w = Math.round(a.width / 2); x = Math.round(a.x + a.width - w); }
+        root.hlx('hl.dsp.window.resize({ x = ' + w + ', y = ' + h + ', "exact" })');
+        root.hlx('hl.dsp.window.move({ x = ' + x + ', y = ' + y + ', "exact" })');
+    }
     // Menu shortcuts go to the focused window via Hyprland's Lua send_shortcut; wtype is the fallback.
     function buildKeyCommand(mods, k, rawAddr) {
         var kNorm = String(k);
@@ -3375,7 +3422,9 @@ Scope {
     }
     function clipRunner(en) { return function () { root.clipPick(en, undefined); }; }
     function clipFiltered(q) {
-        return SearchCore.filterClip(clipEntries, q, 150, clipRunner);
+        var out = SearchCore.filterClip(clipEntries, q, 150, clipRunner);
+        for (var i = 0; i < out.length; i++) out[i].clip = true;      // the action panel treats them as clipboard entries
+        return out;
     }
     function clipPick(en, paste) {
         var id = parseInt(en.id);
@@ -3501,13 +3550,13 @@ Scope {
         for (i = 0; i < L.length; i++) if (L[i][3] === cat - 1) out.push(L[i]);
         return out;
     }
-    function emojiPick(en) {
+    function emojiPick(en, paste) {
         if (!en) return;
         var r = [en[0]];
         for (var i = 0; i < emojiRecent.length && r.length < 24; i++) if (emojiRecent[i] !== en[0]) r.push(emojiRecent[i]);
         emojiRecent = r;
         Quickshell.execDetached(["sh", "-c", "printf %s \"$1\" | wl-copy", "sh", en[0]]);
-        if (clipAutoPaste) pasteSoon();
+        if (paste === undefined ? clipAutoPaste : paste) pasteSoon();
     }
 
     // the MacShell logo: the icon of MacShell's own windows in the Alt+Tab switcher
@@ -3583,6 +3632,14 @@ Scope {
             hub.dock.notifyLaunching(e.id || e.name);
         runEntry(e);
     }
+    // the second instance: each desktop file's Exec line again, detached from the launcher's own process
+    function launchAppNew(e) {
+        if (!e) return;
+        var cmd = [];
+        try { cmd = e.command ? Array.prototype.slice.call(e.command) : []; } catch (err) { cmd = []; }
+        if (cmd.length > 0) Quickshell.execDetached(cmd);
+        else launchApp(e);
+    }
     // Quickshell's DesktopEntry.execute() ignores Terminal=true, so TUI apps (htop, btop, ncdu, ...) started and died at once.
     // Those entries are run inside the configured terminal instead ("$@" keeps every argument intact, no quoting issues).
     function runEntry(e) {
@@ -3606,7 +3663,7 @@ Scope {
         var r = searchApps(q), out = [];
         for (var i = 0; i < r.length && i < limit; i++)
             out.push({ title: r[i].name, sub: r[i].genericName || I18n.tr("Application"), icon: iconSrc(r[i].icon),
-                       glyph: "", confirm: false, run: appRunner(r[i]) });
+                       glyph: "", confirm: false, appEntry: r[i], run: appRunner(r[i]) });
         return out;
     }
     function settingsItems(q, limit) {
@@ -3655,6 +3712,14 @@ Scope {
               run: function () { root.toggleStageManager(); } },
             { title: I18n.tr("Show Desktop"), aliases: ["desktop"], glyph: "folder",
               run: function () { if (hub && hub.wm) hub.wm.toggleRevealDesktop(""); } },
+            { title: I18n.tr("Window Left"), aliases: ["window left", "snap left", "left half", "tile left"], glyph: "chevron",
+              run: function () { root.snapWindow("left"); } },
+            { title: I18n.tr("Window Right"), aliases: ["window right", "snap right", "right half", "tile right"], glyph: "chevron",
+              run: function () { root.snapWindow("right"); } },
+            { title: I18n.tr("Maximize Window"), aliases: ["maximize", "maximise", "zoom", "window max"], glyph: "monitor",
+              run: function () { root.snapWindow("max"); } },
+            { title: I18n.tr("Center Window"), aliases: ["center window", "centre window", "window center"], glyph: "layers",
+              run: function () { root.snapWindow("center"); } },
             { title: I18n.tr("New Quick Note"), aliases: ["quick note", "quicknote"], glyph: "doc",
               run: function () { if (hub && hub.wm) hub.wm.openQuickNote(); } },
             { title: I18n.tr("Open Clock & Timers"), aliases: ["clock", "alarm"], glyph: "clock",
@@ -3683,6 +3748,8 @@ Scope {
               run: function () { if (hub && hub.dialogs) hub.dialogs.openForceQuit(); } },
             { title: I18n.tr("Screenshot Selection\u2026"), aliases: ["screenshot", "capture"], glyph: "search",
               run: function () { root.shot("sel"); } },
+            { title: I18n.tr("Reload Hyprland Config"), aliases: ["reload", "reload config", "hyprland reload"], glyph: "restart",
+              run: function () { Quickshell.execDetached(["hyprctl", "reload"]); } },
             { title: root.recording ? I18n.tr("Stop Screen Recording") : I18n.tr("Start Screen Recording"), aliases: ["record", "recording"], glyph: "record",
               run: function () { root.toggleRecording(); } },
             { title: I18n.tr("Empty Trash"), aliases: ["trash"], glyph: "close", confirm: true,
@@ -3724,26 +3791,6 @@ Scope {
             else out.push(item);
         }
         return out;
-    }
-    function calcValue(expr) {
-        var t=String(expr || "").replace(/[xX×]/g, "*").replace(/÷/g, "/");
-        if (!/^[0-9+\-*/%.()\s]+$/.test(t) || !/[0-9]/.test(t)) return null;
-        var i=0;
-        function ws(){ while(i<t.length && /\s/.test(t[i])) i++; }
-        function atom(){ ws(); if(t[i]==="+"){i++;return atom();} if(t[i]==="-"){i++;return -atom();} if(t[i]==="("){i++;var v=sum();ws();if(t[i]!==")")throw 0;i++;return v;} var m=t.substring(i).match(/^(?:\d+(?:\.\d*)?|\.\d+)/);if(!m)throw 0;i+=m[0].length;return Number(m[0]); }
-        function term(){ var v=atom(); for(;;){ws();var op=t[i];if(op!=="*"&&op!=="/"&&op!=="%")break;i++;var r=atom();if((op==="/"||op==="%")&&r===0)throw 0;v=op==="*"?v*r:(op==="/"?v/r:v%r);}return v; }
-        function sum(){var v=term();for(;;){ws();var op=t[i];if(op!=="+"&&op!=="-")break;i++;var r=term();v=op==="+"?v+r:v-r;}return v;}
-        try { var v=sum(); ws(); return i===t.length && isFinite(v) ? v : null; } catch(e){ return null; }
-    }
-    function conversion(q) {
-        var m=(q||"").trim().match(/^(-?\d+(?:\.\d+)?)\s*([a-z°]+)\s+(?:to|in)\s+([a-z°]+)$/i); if(!m)return null;
-        var val=Number(m[1]), a=m[2].toLowerCase(), b=m[3].toLowerCase();
-        var units={mm:["len",.001],cm:["len",.01],m:["len",1],km:["len",1000],in:["len",.0254],ft:["len",.3048],mi:["len",1609.344],g:["mass",.001],kg:["mass",1],lb:["mass",.45359237],oz:["mass",.0283495],ml:["vol",.001],l:["vol",1],gal:["vol",3.78541],ms:["time",.001],s:["time",1],min:["time",60],h:["time",3600],c:["temp",1],"°c":["temp",1],f:["temp",1],"°f":["temp",1]};
-        if(!units[a]||!units[b]||units[a][0]!==units[b][0])return null;
-        var result;
-        if(units[a][0]==="temp") result=(a==="f"||a==="°f")?(val-32)*5/9:val, result=(b==="f"||b==="°f")?result*9/5+32:result;
-        else result=val*units[a][1]/units[b][1];
-        return {title:Number(result.toPrecision(7))+" "+b,sub:I18n.tr("Unit conversion"),glyph:"link",run:function(){Quickshell.execDetached(["wl-copy",String(result)]);}};
     }
     function windowItems(q) {
         var out=[], s=(q||"").trim().toLowerCase(); if(!s)return out;
@@ -3812,11 +3859,11 @@ Scope {
     // Spotlight hot words: "apps " / "app ", "files " / "file ", "actions " / "action ", "clip " / "clipboard ", "emoji " / "emojis "
     // at the start of the home field switch to that mode (any case); returns { mode, rest } with the typed filter after the word, or null
     function spHotWord(text) {
-        var m = /^(apps?|files?|actions?|clip(?:board)?|emojis?)\s+/i.exec(text || "");
+        var m = /^(apps?|files?|actions?|clip(?:board)?|cb|emojis?|:(?:emoji)?)\s+/i.exec(text || "");
         if (!m) return null;
         var w = m[1].toLowerCase();
         return { mode: w.indexOf("app") === 0 ? "apps" : w.indexOf("file") === 0 ? "files" : w.indexOf("action") === 0 ? "actions"
-                     : w.indexOf("clip") === 0 ? "clip" : "emoji", rest: text.slice(m[0].length) };
+                     : (w.indexOf("clip") === 0 || w === "cb") ? "clip" : "emoji", rest: text.slice(m[0].length) };
     }
     // Spotlight results for one scope chip. "all" (or a typed "file " prefix) is the mixed home list; the other chips list only
     // their kind, with a "No Results" row so the panel and its chips stay on screen when a scope has nothing.
@@ -3842,16 +3889,42 @@ Scope {
             return out;
         }
         if(s.length>0) out=appItems(q,4);
-        // Inline currency conversion knowledge card
-        var fx = (typeof Spotlight !== "undefined") ? Spotlight.parseCurrencyQuery(q, typeof fxRates !== "undefined" ? fxRates : null) : null;
-        if (fx) {
-            if (typeof ensureFxRates === "function") ensureFxRates();
+        // Inline calculator card (currency, units, dimensions, percent, plain math) from the one shared parser.
+        // Its row carries the split-view card so the preview pane shows the result while the list keeps its width for rows.
+        var calc = (typeof Spotlight !== "undefined") ? Spotlight.parseCalculator(q, typeof fxRates !== "undefined" ? fxRates : null) : null;
+        if (calc) {
+            if (calc.kind === "currency" && typeof ensureFxRates === "function") ensureFxRates();
             out.unshift({
-                title: fx.formatted,
-                sub: I18n.tr("Currency") + " \u00b7 " + fx.rateText + (fx.live ? "" : " (est.)"),
-                glyph: "link",
-                card: { kind: "currency", title: fx.formatted, subtitle: fx.amount + " " + fx.from + " \u2192 " + fx.to, body: fx.rateText + (fx.live ? "\nLive ECB/FX rate" : "\nFallback rate (fetching live\u2026)") },
-                run: (function (val) { return function () { Quickshell.execDetached(["wl-copy", val]); }; })(fx.formatted)
+                title: calc.valueText,
+                sub: I18n.tr("Calculator") + " \u00b7 " + calc.detail + " \u00b7 " + I18n.tr("Return copies"),
+                glyph: calc.kind === "unit" || calc.kind === "currency" ? "link" : "search",
+                card: calc.card,
+                actionValue: calc.copy,
+                run: (function (val) { return function () { root.copyWithFeedback(val); }; })(calc.copy)
+            });
+        }
+        // Snippets: "snip signature" expands a saved text snippet; Return copies it, the action panel pastes it
+        var snip = (typeof Spotlight !== "undefined") ? Spotlight.findSnippet(q, spotlightSnippets) : null;
+        if (snip) {
+            out.unshift({
+                title: snip.name + " \u2014 " + snip.text.replace(/\s+/g, " ").substring(0, 80),
+                sub: I18n.tr("Snippet") + " \u00b7 " + I18n.tr("Return copies"),
+                glyph: "doc",
+                snippetText: snip.text,
+                card: { kind: "snippet", title: snip.name, subtitle: "Snippet", body: snip.text },
+                actionValue: snip.text,
+                run: (function (t) { return function () { root.copyWithFeedback(t); }; })(snip.text)
+            });
+        }
+        // Quicklinks / bangs: "g cats" opens the search, "gh <repo>" GitHub, ... a bare key shows what it would open
+        var ql = (typeof Spotlight !== "undefined") ? Spotlight.parseQuicklink(q, spotlightQuicklinks) : null;
+        if (ql && (ql.ready || out.length === 0)) {
+            out.unshift({
+                title: ql.ready ? (I18n.tr("Search") + " " + ql.name + ": " + ql.query) : (ql.name + (ql.query === "" ? "" : ": " + ql.query)),
+                sub: ql.ready ? ql.url : I18n.tr("Quicklink") + " \u00b7 " + I18n.tr("type a query after the key"),
+                glyph: "globe",
+                quicklink: ql,
+                run: (function (u) { return function () { if (u !== "") Quickshell.execDetached(["xdg-open", u]); }; })(ql.url)
             });
         }
         // Spotlight Quick Keys & Inline Knowledge Cards (timer, note, remind, focus, define, weather, stock)
@@ -3944,8 +4017,6 @@ Scope {
                 });
             }
         }
-        var cv=conversion(s); if(cv) out.unshift(cv);
-        else { var expr=s.replace(/^=\s*/,""); var v=calcValue(expr); if(v!==null && (s.charAt(0)==="=" || /[+*/%xX×÷()-]/.test(s))) out.unshift({title:String(Number(v.toPrecision(10))),sub:I18n.tr("Calculator · Return to copy"),glyph:"search",run:function(){Quickshell.execDetached(["wl-copy",String(v)]);}}); }
         var acts=actionItems(q,true);
         if(acts.length>0 && acts[0].preferred) out.unshift(acts.shift());
         var wins=windowItems(q); for(var j=0;j<wins.length&&out.length<6;j++)out.push(wins[j]);
@@ -4813,7 +4884,7 @@ Scope {
         lockClockMaterial = "glass"; lockClockIntensity = 0.6; lockClockTint = "#FFFFFF"; lockClockDate = "long"; lockClockScope = "both";
         autoContrast = true; recordMicSource = ""; recordSystemAudio = false;
         notifDnd = false; dnd = false; nightOn = false; keepAwake = false;
-        focusActiveId = ""; focusProfiles = FocusModes.defaultProfiles(); spotlightActions = [];
+        focusActiveId = ""; focusProfiles = FocusModes.defaultProfiles(); spotlightActions = []; spotlightQuicklinks = []; spotlightSnippets = [];
         kbRepeatRate = 35; kbRepeatDelay = 250; mouseSens = 0; mouseNatural = false; tpNatural = true; tpTap = true; tpDwt = true; tpScroll = 0.7;
     }
 
@@ -6229,6 +6300,37 @@ Scope {
                 readonly property string spScopeEff: /^(file|find)\s/i.test(spQuery) ? "files" : spScope
                 // category chips of the Applications panel: "" = every section
                 property string spAppCat: ""
+                // action panel (Ctrl+K / Alt+Return / right click / Tab): actions for the selected result, walked with Up/Down
+                property bool spActionOpen: false
+                property var spEmojiForActions: null    // the emoji grid row a right click asked actions for
+                property int spActionSel: 0
+                property string spActionArmed: ""      // id of a destructive action waiting for a second Return
+                readonly property var spActionItems: {
+                    if (!spActionOpen) return [];
+                    var it = spResults[Math.min(spSel, Math.max(0, spResults.length - 1))];
+                    if (spMode === "emoji") it = spEmojiForActions;
+                    return spotActionsFor(it);
+                }
+                // footer hints: what the keys do right now
+                readonly property var spFooterHints: {
+                    var has = spResults.length > 0;
+                    if (spActionOpen) return [
+                        { k: "\u2191\u2193", l: I18n.tr("Choose") },
+                        { k: "\u21b5", l: I18n.tr("Run Action") },
+                        { k: "Esc", l: I18n.tr("Close Actions") }
+                    ];
+                    var out = [{ k: "\u21b5", l: has ? I18n.tr("Run") : I18n.tr("Search") }];
+                    if (has) {
+                        out.push({ k: "Ctrl+K", l: I18n.tr("Actions") });
+                        if (resPreviewable) out.push({ k: "Tab", l: I18n.tr("Preview/Actions") });
+                    }
+                    out.push({ k: "Esc", l: spQuery !== "" ? I18n.tr("Clear") : I18n.tr("Close") });
+                    return out;
+                }
+                readonly property bool resPreviewable: {
+                    var it = spResults.length > 0 ? spResults[Math.min(spSel, spResults.length - 1)] : null;
+                    return !!(it && (it.filePath || it.card || it.preview));
+                }
                 property var spResults: spMode === "actions" ? root.actionItems(spQuery)
                                         : spMode === "files" ? root.homeItems("file " + spQuery)
                                         : (spMode === "clip" ? root.clipFiltered(spQuery)
@@ -6244,6 +6346,7 @@ Scope {
 
                 function spSetMode(m) {
                     spMode = m; spQuery = ""; spSel = 0; armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
+                    spCloseActions();
                     if (spotUi.item) spotUi.item.clearSearchInputs();
                     if (m === "clip") root.clipRefresh();
                     if (m === "files") root.loadRecents();
@@ -6255,10 +6358,12 @@ Scope {
                 function spResetClosed() {
                     if (spMode === "home" && spQuery === "" && (spotUi.item ? spotUi.item.searchTextEmpty() : true) && !clipMenu && armed === "" && spScope === "all" && spAppCat === "") return;
                     spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
+                    spCloseActions();
                     if (spotUi.item) spotUi.item.clearSearchInputs();
                 }
                 function spEscape() {
                     if (typeof spotContent !== "undefined" && spotContent && spotContent.asking) spotContent.cancelAsk();
+                    if (spActionOpen) { spCloseActions(); return; }
                     if (clipMenu) clipMenu = false;
                     else if (spQuery !== "") { if (spotUi.item) spotUi.item.clearSearchInputs(); spQuery = ""; }
                     else if (spMode !== "home") spSetMode("home");
@@ -6267,6 +6372,7 @@ Scope {
                 function spMove(d) {
                     var n = spResults.length;
                     if (n > 0) spSel = (Math.min(spSel, n - 1) + d + n) % n;
+                    if (spActionOpen) { spActionSel = 0; spActionArmed = ""; }
                 }
                 function spActivate(i) {
                     var it = spResults[i];
@@ -6274,6 +6380,46 @@ Scope {
                     if (it.confirm === true && armed !== it.title) { armed = it.title; return; }
                     if (it.keepOpen !== true) pop = "";
                     it.run();
+                }
+
+                // ── action panel ──
+                // Platform callbacks for Spotlight.js's pure actionsFor(): the panel itself only knows labels and glyphs.
+                function spotActionsFor(it) {
+                    if (!it) return [];
+                    return Spotlight.actionsFor(it, {
+                        copy: function (t) { root.copyWithFeedback(String(t)); },
+                        paste: function (t) { Quickshell.execDetached(["sh", "-c", "printf %s \"$1\" | wl-copy", "sh", String(t)]); root.pasteSoon(); },
+                        openPath: function (p) { root.openPath(p); },
+                        revealPath: function (p) { root.revealPath(p); },
+                        openWith: function (p) { root.openWithPath(p); },
+                        trash: function (p) { root.trashPath(p); },
+                        launch: function (e) { root.launchApp(e); },
+                        launchNew: function (e) { root.launchAppNew(e); },
+                        copyAppPath: function (e) { root.copyWithFeedback(root.desktopFileFor(e)); },
+                        insertClip: function (en) { root.clipPick(en, undefined); },
+                        copyEmoji: function (ch) { Quickshell.execDetached(["sh", "-c", "printf %s \"$1\" | wl-copy", "sh", String(ch)]); }
+                    });
+                }
+                function spOpenActions() {
+                    if (spResults.length === 0) return;
+                    if (spMode === "emoji") spEmojiForActions = spResults[Math.min(spSel, spResults.length - 1)];
+                    spActionSel = 0; spActionArmed = ""; spActionOpen = true;
+                }
+                function spCloseActions() { spActionOpen = false; spActionSel = 0; spActionArmed = ""; }
+                function spToggleActions() { if (spActionOpen) spCloseActions(); else spOpenActions(); }
+                function spMoveAction(d) {
+                    var n = spActionItems.length;
+                    if (n === 0) return;
+                    spActionSel = (Math.max(0, Math.min(spActionSel, n - 1)) + d + n) % n;
+                    spActionArmed = "";
+                }
+                function spRunAction(i) {
+                    var a = spActionItems[i];
+                    if (!a) return;
+                    if (a.destructive === true && spActionArmed !== a.id) { spActionArmed = a.id; return; }   // second Return confirms
+                    spCloseActions();
+                    if (a.id !== "copy-path" && a.id !== "copy" && a.id !== "copy-value" && a.id !== "copy-all" && a.id !== "copy-title" && a.id !== "copy-sub" && a.id !== "copy-app-path") pop = "";
+                    a.run();
                 }
                 function spEnter() {
                     if (spMode === "apps") {
@@ -6286,7 +6432,19 @@ Scope {
                 }
                 function spKey(ev) {
                     var k = ev.key, n = spResults.length;
+                    // the action panel is modal while it is open: it takes the arrows, Return, Esc and Ctrl+K
+                    if (spActionOpen) {
+                        if (k === Qt.Key_Escape || ((ev.modifiers & Qt.ControlModifier) && k === Qt.Key_K)) { spCloseActions(); ev.accepted = true; }
+                        else if (k === Qt.Key_Down) { spMoveAction(1); ev.accepted = true; }
+                        else if (k === Qt.Key_Up) { spMoveAction(-1); ev.accepted = true; }
+                        else if (k === Qt.Key_Return || k === Qt.Key_Enter) { spRunAction(spActionSel); ev.accepted = true; }
+                        else if (k === Qt.Key_Tab || k === Qt.Key_Backtab) { spCloseActions(); ev.accepted = true; }
+                        return;
+                    }
                     if (k === Qt.Key_Escape) { spEscape(); ev.accepted = true; }
+                    else if ((ev.modifiers & Qt.ControlModifier) && k === Qt.Key_K) { spOpenActions(); ev.accepted = true; }
+                    else if (k === Qt.Key_Tab && !spFull && spResults.length > 0) { spOpenActions(); ev.accepted = true; }
+                    else if ((ev.modifiers & Qt.AltModifier) && (k === Qt.Key_Return || k === Qt.Key_Enter)) { spOpenActions(); ev.accepted = true; }
                     // Backspace in an empty hot-word mode goes back to the plain search
                     else if (k === Qt.Key_Backspace && spMode !== "home" && spQuery === "") { spSetMode("home"); ev.accepted = true; }
                     else if ((ev.modifiers & Qt.ControlModifier) && (k === Qt.Key_Left || k === Qt.Key_Right) && spChipStep(k === Qt.Key_Right ? 1 : -1)) ev.accepted = true;
@@ -6389,7 +6547,7 @@ Scope {
                     if (pop === "hub") { root.refreshHubAll(); }
                     if (pop === "spot") {
                         root.spotContent.ensureConfig();
-                        spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); clipMenu = false; spScope = "all"; spAppCat = "";
+                        spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); clipMenu = false; spScope = "all"; spAppCat = ""; spCloseActions();
                         if (spotUi.item) spotUi.item.clearSearchInputs();
                         if (spotUi.item) spotUi.item.focusSearch();
                     }

@@ -1,0 +1,225 @@
+// Spotlight Power-Upgrade: the pure calculators, quicklinks, snippets and action dispatch in Spotlight.js,
+// plus the hot-word prefixes and window-management wiring in MacBar.qml.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+function loadPragmaLib(relPath, exportsList) {
+    const src = readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8")
+        .replace(/^\s*\.pragma\s+library\s*/m, "");
+    return new Function(`${src}\nreturn { ${exportsList.join(", ")} };`)();
+}
+
+const SP = loadPragmaLib("MacShell/Spotlight.js", [
+    "parseCalculator", "evalMath", "evalPercent", "parseDimension", "convertUnit", "unitFamily",
+    "findSnippet", "parseQuicklink", "quicklinkTable", "DEFAULT_QUICKLINKS",
+    "actionsFor", "resultKind"
+]);
+
+// ── calculator: plain arithmetic ──
+assert.equal(SP.evalMath("24*60"), 1440);
+assert.equal(SP.evalMath("(128+64)/3"), 64);
+assert.equal(SP.evalMath("=2+2"), 4);
+assert.equal(SP.evalMath("2 + 3 * 4"), 14, "operator precedence");
+assert.equal(SP.evalMath("1/0"), null, "division by zero is not a result");
+assert.equal(SP.evalMath("hello"), null);
+assert.equal(SP.evalMath("5 % 2"), 1);
+assert.equal(SP.evalMath("1,5*2"), 3, "decimal comma");
+
+const math = SP.parseCalculator("24*60", null);
+assert.equal(math.kind, "math");
+assert.equal(math.valueText, "1440");
+assert.equal(math.copy, "1440");
+assert.ok(math.card && math.card.title === "1440");
+assert.equal(SP.parseCalculator("42", null), null, "a bare number is not a calculation");
+
+// ── percent ──
+assert.equal(SP.evalPercent("15% of 240").value, 36);
+assert.equal(SP.evalPercent("240 + 15%").value, 276);
+assert.equal(SP.evalPercent("240 - 15%").value, 204);
+assert.equal(SP.parseCalculator("15% of 240", null).valueText, "36");
+
+// ── units ──
+assert.ok(Math.abs(SP.convertUnit(45, "km", "mi") - 27.9617) < 0.001);
+assert.ok(Math.abs(SP.convertUnit(100, "c", "f") - 212) < 0.0001);
+assert.ok(Math.abs(SP.convertUnit(32, "f", "c") - 0) < 0.0001);
+assert.equal(SP.convertUnit(1, "kg", "km"), null, "different families never convert");
+assert.equal(SP.unitFamily("miles"), "len");
+const miles = SP.parseCalculator("45 km in miles", null);
+assert.equal(miles.kind, "unit");
+assert.ok(/^27\.96/.test(miles.valueText), `got ${miles.valueText}`);
+assert.equal(SP.parseCalculator("5 kg to lb", null).kind, "unit");
+
+// ── dimensions ──
+const dim = SP.parseDimension("1920x1080");
+assert.equal(dim.w, 1920);
+assert.equal(dim.h, 1080);
+assert.ok(dim.detail.includes("16:9"), dim.detail);
+assert.equal(SP.parseCalculator("1920x1080", null).kind, "dimension");
+assert.equal(SP.parseDimension("1920 x"), null);
+
+// ── base conversion ──
+assert.equal(SP.parseCalculator("0xff in dec", null).valueText, "255");
+assert.equal(SP.parseCalculator("0b1010 in dec", null).valueText, "10");
+assert.equal(SP.parseCalculator("255 in hex", null), null, "bare decimal heuristics stay conservative");
+
+// ── currency uses the existing parser ──
+const cur = SP.parseCalculator("50 eur in usd", { USD: 1.0, EUR: 0.9 });
+assert.equal(cur.kind, "currency");
+assert.ok(/USD/.test(cur.valueText), cur.valueText);
+
+// ── snippets ──
+const snippets = [{ name: "Signature", text: "Best regards,\nLeon" }, { name: "Address", text: "Main St 1" }];
+assert.equal(SP.findSnippet("snip sig", snippets).name, "Signature");
+assert.equal(SP.findSnippet("snippet sign", snippets).name, "Signature");
+assert.equal(SP.findSnippet("snip S", snippets).name, "Signature", "case-insensitive, first start match");
+assert.equal(SP.findSnippet("signature", snippets), null, "needs the snip prefix");
+assert.equal(SP.findSnippet("snip nothing", snippets), null);
+
+// ── quicklinks / bangs ──
+assert.equal(SP.parseQuicklink("g cats", []).name, "Google");
+assert.equal(SP.parseQuicklink("g cats", []).url, "https://www.google.com/search?q=cats");
+assert.equal(SP.parseQuicklink("gh", []).ready, false, "a bare key only suggests");
+assert.equal(SP.parseQuicklink("gh foo/bar baz", []).name, "GitHub");
+assert.ok(SP.parseQuicklink("gh foo/bar baz", []).url.includes("foo%2Fbar%20baz"));
+assert.equal(SP.parseQuicklink("aw pacman", []).name, "Arch Wiki");
+assert.equal(SP.parseQuicklink("zz something", []), null);
+const custom = SP.parseQuicklink("g cats", [{ key: "g", name: "Kagi", url: "https://kagi.com/search?q={query}" }]);
+assert.equal(custom.name, "Kagi", "a user quicklink replaces the same default key");
+assert.equal(SP.quicklinkTable([{ key: "x", name: "X", url: "https://x.test/?q={query}" }]).filter((l) => l.key === "x").length, 1);
+for (const key of ["g", "gh", "yt", "aw", "r"]) assert.ok(SP.DEFAULT_QUICKLINKS.some((l) => l.key === key), `default quicklink ${key}`);
+
+// ── action panel: pure actions and the platform callbacks they call ──
+function envSpy() {
+    const calls = [];
+    const rec = (name) => (...args) => calls.push([name, ...args]);
+    return {
+        calls,
+        env: { copy: rec("copy"), paste: rec("paste"), openPath: rec("openPath"), revealPath: rec("revealPath"),
+               openWith: rec("openWith"), trash: rec("trash"), launch: rec("launch"), launchNew: rec("launchNew"),
+               copyAppPath: rec("copyAppPath"), insertClip: rec("insertClip"), copyEmoji: rec("copyEmoji") }
+    };
+}
+
+assert.equal(SP.resultKind(null), "");
+assert.equal(SP.resultKind({ filePath: "/tmp/a", isDir: false }), "file");
+assert.equal(SP.resultKind({ filePath: "/tmp/a", isDir: true }), "dir");
+assert.equal(SP.resultKind({ appEntry: { id: "x.desktop" } }), "app");
+assert.equal(SP.resultKind({ clip: true }), "clip");
+assert.equal(SP.resultKind({ emoji: ["😀"] }), "emoji");
+assert.equal(SP.resultKind(["😀", "grinning"]), "emoji", "the emoji grid passes raw arrays");
+assert.equal(SP.resultKind({ snippetText: "hi" }), "snippet");
+assert.equal(SP.resultKind({ card: { title: "1" } }), "card");
+
+{
+    const { calls, env } = envSpy();
+    const acts = SP.actionsFor({ filePath: "/tmp/a.txt" }, env);
+    assert.deepEqual(acts.map((a) => a.id), ["open", "reveal", "copy-path", "open-with", "trash"]);
+    assert.equal(acts.find((a) => a.id === "trash").destructive, true);
+    acts.find((a) => a.id === "trash").run();
+    acts.find((a) => a.id === "copy-path").run();
+    assert.deepEqual(calls, [["trash", "/tmp/a.txt"], ["copy", "/tmp/a.txt"]]);
+}
+
+{
+    const { calls, env } = envSpy();
+    const e = { id: "firefox.desktop", command: ["firefox", "--new-window"] };
+    const acts = SP.actionsFor({ appEntry: e }, env);
+    assert.deepEqual(acts.map((a) => a.id), ["launch", "launch-new", "copy-app-path"]);
+    acts.find((a) => a.id === "launch-new").run();
+    acts.find((a) => a.id === "copy-app-path").run();
+    assert.deepEqual(calls, [["launchNew", e], ["copyAppPath", e]]);
+}
+
+{
+    const { calls, env } = envSpy();
+    const acts = SP.actionsFor({ snippetText: "hello" }, env);
+    assert.deepEqual(acts.map((a) => a.id), ["copy", "paste"]);
+    acts.find((a) => a.id === "paste").run();
+    assert.deepEqual(calls, [["paste", "hello"]]);
+}
+
+{
+    const { calls, env } = envSpy();
+    SP.actionsFor({ clip: true, text: "clip text" }, env).find((a) => a.id === "copy").run();
+    SP.actionsFor(["😀", "grinning"], env).find((a) => a.id === "copy").run();
+    assert.deepEqual(calls, [["copy", "clip text"], ["copyEmoji", "😀"]]);
+}
+
+{
+    const { calls, env } = envSpy();
+    const acts = SP.actionsFor({ card: { title: "90.00 EUR", subtitle: "100 USD → EUR", body: "rate" }, actionValue: "90.00 EUR" }, env);
+    assert.deepEqual(acts.map((a) => a.id), ["copy-value", "copy-all"]);
+    acts.find((a) => a.id === "copy-value").run();
+    acts.find((a) => a.id === "copy-all").run();
+    assert.deepEqual(calls, [["copy", "90.00 EUR"], ["copy", "90.00 EUR\n100 USD → EUR\nrate"]]);
+}
+
+{
+    const ran = [];
+    const acts = SP.actionsFor({ title: "Top", sub: "Sub", run: () => ran.push("run") }, envSpy().env);
+    assert.equal(acts.map((a) => a.id).join(","), "copy-title,copy-sub,run");
+    acts.find((a) => a.id === "run").run();
+    assert.deepEqual(ran, ["run"]);
+}
+
+assert.deepEqual(SP.actionsFor(null, envSpy().env), []);
+
+// ── MacBar wiring: hot-word prefixes, window actions, footer/action-panel keys ──
+const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+function qmlFunction(name) {
+    const start = bar.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `${name} missing`);
+    let i = bar.indexOf("{", start), depth = 0;
+    for (; i < bar.length; i++) {
+        if (bar[i] === "{") depth++;
+        else if (bar[i] === "}" && --depth === 0) break;
+    }
+    return bar.slice(start, i + 1);
+}
+const hot = new Function(`return (${qmlFunction("spHotWord")});`)();
+assert.deepEqual(hot("cb invoice"), { mode: "clip", rest: "invoice" });
+assert.deepEqual(hot(":emoji smile"), { mode: "emoji", rest: "smile" });
+assert.deepEqual(hot(": smile"), { mode: "emoji", rest: "smile" });
+assert.deepEqual(hot("apps code"), { mode: "apps", rest: "code" });
+assert.equal(hot("cats"), null);
+
+assert.ok(bar.includes("function snapWindow("), "window snap helper missing");
+assert.ok(bar.includes('root.snapWindow("left")') && bar.includes('root.snapWindow("right")'), "left/right window actions missing");
+assert.ok(bar.includes('root.snapWindow("max")') && bar.includes('root.snapWindow("center")'), "maximize/center window actions missing");
+
+// monitorSize/snapWindow: a focused secondary HiDPI monitor must keep its layout origin (never snap to 0,0),
+// and Centre Window must only centre, not resize the window to the full monitor first.
+const wmSrc = readFileSync(new URL("../MacShell/WindowMgmt.js", import.meta.url), "utf8")
+    .replace(/^\s*\.pragma\s+library\s*/m, "");
+const WM = new Function(`${wmSrc}\nreturn { usableArea };`)();
+function snapHarness(fm, screens) {
+    const calls = [];
+    const root = { hlx: (expr) => calls.push(expr) };
+    const api = new Function("WM", "Hyprland", "Quickshell", "root",
+        `${qmlFunction("monitorSize")}\n${qmlFunction("snapWindow")}\nreturn { monitorSize, snapWindow };`
+    )(WM, { focusedMonitor: fm }, { screens }, root);
+    root.monitorSize = () => api.monitorSize();
+    return { calls, api };
+}
+const hidpi = { x: 2560, y: 0, width: 3840, height: 2160, scale: 2, reserved: [0, 0, 0, 0] };
+{
+    const h = snapHarness(hidpi, []);
+    assert.deepEqual(h.api.monitorSize(), { x: 2560, y: 0, width: 1920, height: 1080, monX: 2560, monY: 0, monW: 1920, monH: 1080 });
+    h.api.snapWindow("right");
+    assert.ok(h.calls.includes('hl.dsp.window.resize({ x = 960, y = 1080, "exact" })'), h.calls.join(" | "));
+    assert.ok(h.calls.includes('hl.dsp.window.move({ x = 3520, y = 0, "exact" })'), `right half keeps the monitor origin: ${h.calls.join(" | ")}`);
+    h.api.snapWindow("left");
+    assert.ok(h.calls.includes('hl.dsp.window.move({ x = 2560, y = 0, "exact" })'), `left half keeps the monitor origin: ${h.calls.join(" | ")}`);
+}
+{
+    const h = snapHarness(hidpi, []);
+    h.api.snapWindow("center");
+    assert.ok(h.calls.includes("hl.dsp.window.center()"));
+    assert.ok(!h.calls.some((c) => c.includes("resize")), "center must not resize the window to the monitor first");
+}
+
+assert.ok(bar.includes("spOpenActions") && bar.includes("spRunAction") && bar.includes("spMoveAction"), "action panel handlers missing");
+assert.ok(bar.includes("spotActionsFor") && bar.includes("Spotlight.actionsFor"), "action dispatch wiring missing");
+assert.ok(!bar.includes("function calcValue(") && !bar.includes("function conversion("), "legacy calculator duplicate must be gone");
+
+console.log("ok");

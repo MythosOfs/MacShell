@@ -173,3 +173,295 @@ function parseDictionaryJson(text, word) {
         return null;
     }
 }
+
+// ── Calculator, units and dimensions ──────────────────────────────────────────────────────────────────────────────
+// One pure parser for the whole query field (never per result row), so typing stays O(length of the query).
+
+// length in metres, mass in kilograms, volume in litres, time in seconds; temperature is its own family
+var UNIT_TABLE = {
+    mm: ["len", 0.001], cm: ["len", 0.01], m: ["len", 1], km: ["len", 1000], in: ["len", 0.0254],
+    ft: ["len", 0.3048], yd: ["len", 0.9144], mi: ["len", 1609.344], nmi: ["len", 1852],
+    g: ["mass", 0.001], kg: ["mass", 1], t: ["mass", 1000], lb: ["mass", 0.45359237], oz: ["mass", 0.028349523125],
+    ml: ["vol", 0.001], l: ["vol", 1], gal: ["vol", 3.785411784], qt: ["vol", 0.946352946], pt: ["vol", 0.473176473],
+    ms: ["time", 0.001], s: ["time", 1], min: ["time", 60], h: ["time", 3600], day: ["time", 86400],
+    b: ["data", 1], kb: ["data", 1024], mb: ["data", 1048576], gb: ["data", 1073741824], tb: ["data", 1099511627776],
+    "°c": ["temp", 1], c: ["temp", 1], "°f": ["temp", 1], f: ["temp", 1], k: ["temp", 1]
+};
+
+// spelled-out units map onto the table keys
+var UNIT_ALIASES = {
+    inch: "in", inches: "in", foot: "ft", feet: "ft", yard: "yd", yards: "yd", mile: "mi", miles: "mi",
+    kilometer: "km", kilometers: "km", metre: "m", meter: "m", metres: "m", meters: "m", centimeter: "cm", centimeters: "cm",
+    millimeter: "mm", millimeters: "mm", gram: "g", grams: "g", kilogram: "kg", kilograms: "kg", pounds: "lb", pound: "lb",
+    lbs: "lb", ounces: "oz", ounce: "oz", liter: "l", liters: "l", litre: "l", litres: "l", gallons: "gal", gallon: "gal",
+    hours: "h", hour: "h", hr: "h", hrs: "h", minutes: "min", minute: "min", seconds: "s", second: "s", sec: "s", secs: "s",
+    days: "day", celsius: "°c", fahrenheit: "°f", kilobytes: "kb", megabytes: "mb", gigabytes: "gb", terabytes: "tb"
+};
+
+function unitKey(u) {
+    var k = String(u || "").toLowerCase();
+    return UNIT_ALIASES[k] || k;
+}
+
+function unitFamily(u) {
+    var e = UNIT_TABLE[unitKey(u)];
+    return e ? e[0] : "";
+}
+
+function convertUnit(val, from, to) {
+    from = unitKey(from); to = unitKey(to);
+    var a = UNIT_TABLE[from], b = UNIT_TABLE[to];
+    if (!a || !b || a[0] !== b[0]) return null;
+    if (a[0] === "temp") {
+        var c = (from === "f" || from === "°f") ? (val - 32) * 5 / 9 : (from === "k" ? val - 273.15 : val);
+        return (to === "f" || to === "°f") ? c * 9 / 5 + 32 : (to === "k" ? c + 273.15 : c);
+    }
+    return val * a[1] / b[1];
+}
+
+// 1920x1080 → dimensions (also 1920 x 1080 with spaces); "16:9 at 1920" → the missing side
+function parseDimension(q) {
+    var m = /^(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)$/i.exec(String(q || "").trim());
+    if (!m) return null;
+    var w = parseFloat(m[1]), h = parseFloat(m[2]);
+    if (!(w > 0 && h > 0)) return null;
+    var g = (function (a, b) { while (b) { var t = a % b; a = b; b = t; } return a; })(Math.round(w), Math.round(h));
+    var mp = w * h / 1e6;
+    return {
+        kind: "dimension", w: w, h: h,
+        valueText: w + " × " + h,
+        detail: m[0].trim() + " px · " + (mp >= 0.1 ? mp.toFixed(mp < 10 ? 2 : 1) + " MP" : (w * h) + " px") + " · " + (Math.round(w) / g) + ":" + (Math.round(h) / g)
+    };
+}
+
+// Arithmetic on numbers with + - * / % ( ) and a leading =; × ÷ and a decimal comma are accepted.
+function evalMath(expr) {
+    var t = String(expr || "").replace(/^=\s*/, "").replace(/[xX×]/g, "*").replace(/÷/g, "/").replace(/,(\d)/g, ".$1").trim();
+    if (!/^[0-9+\-*/%.()\s]+$/.test(t) || !/[0-9]/.test(t)) return null;
+    var i = 0;
+    function ws() { while (i < t.length && /\s/.test(t[i])) i++; }
+    function atom() {
+        ws();
+        if (t[i] === "+") { i++; return atom(); }
+        if (t[i] === "-") { i++; return -atom(); }
+        if (t[i] === "(") { i++; var v = sum(); ws(); if (t[i] !== ")") throw 0; i++; return v; }
+        var m = t.substring(i).match(/^(?:\d+(?:\.\d*)?|\.\d+)/);
+        if (!m) throw 0;
+        i += m[0].length;
+        return Number(m[0]);
+    }
+    function term() {
+        var v = atom();
+        for (;;) {
+            ws();
+            var op = t[i];
+            if (op !== "*" && op !== "/" && op !== "%") break;
+            i++;
+            var r = atom();
+            if ((op === "/" || op === "%") && r === 0) throw 0;
+            v = op === "*" ? v * r : (op === "/" ? v / r : v % r);
+        }
+        return v;
+    }
+    function sum() {
+        var v = term();
+        for (;;) {
+            ws();
+            var op = t[i];
+            if (op !== "+" && op !== "-") break;
+            i++;
+            var r = term();
+            v = op === "+" ? v + r : v - r;
+        }
+        return v;
+    }
+    try {
+        var v = sum();
+        ws();
+        return i === t.length && isFinite(v) ? v : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function fmtNumber(v) {
+    if (v === null || v === undefined || !isFinite(v)) return "";
+    var a = Math.abs(v);
+    if (a !== 0 && (a >= 1e12 || a < 1e-6)) return v.toExponential(4).replace(/\.?0+e/, "e");
+    var s = String(Number(v.toPrecision(12)));
+    return s;
+}
+
+// ── Snippets: "snip <name>" expands a saved text snippet ─────────────────────────────────────────────────────────
+// entries: [{ name, text }] (settings); matching is case-insensitive on the name and its start.
+function findSnippet(q, snippets) {
+    var m = /^(?:snip|snippet)\s+(.+)$/i.exec(String(q || "").trim());
+    if (!m) return null;
+    var want = m[1].trim().toLowerCase(), list = Array.isArray(snippets) ? snippets : [];
+    var best = null, bestScore = 0;
+    for (var i = 0; i < list.length; i++) {
+        var sn = list[i];
+        if (!sn || !sn.name || !sn.text) continue;
+        var n = String(sn.name).toLowerCase();
+        var sc = n === want ? 100 : (n.indexOf(want) === 0 ? 80 : (n.indexOf(want) >= 0 ? 50 : 0));
+        if (sc > bestScore) { bestScore = sc; best = { name: String(sn.name), text: String(sn.text), exact: sc === 100 }; }
+    }
+    return best;
+}
+
+// "15% of 240", "240 + 15%", "240 - 15%"
+function evalPercent(expr) {
+    var s = String(expr || "").trim();
+    var m = /^(\d+(?:\.\d+)?)\s*%\s*(?:of|von)\s*(\d+(?:\.\d+)?)$/i.exec(s);
+    if (m) return { value: parseFloat(m[1]) / 100 * parseFloat(m[2]), label: m[1] + "% of " + m[2] };
+    m = /^(\d+(?:\.\d+)?)\s*([+\-])\s*(\d+(?:\.\d+)?)\s*%$/.exec(s);
+    if (m) {
+        var base = parseFloat(m[1]), p = parseFloat(m[3]) / 100 * base;
+        return { value: m[2] === "+" ? base + p : base - p, label: m[1] + " " + m[2] + " " + m[3] + "%" };
+    }
+    return null;
+}
+
+// The inline calculator card for a query, or null. Returns
+//   { kind, valueText, detail, copy }   copy = what Return puts on the clipboard
+// Order: currency (needs its own parser, network rates) → dimensions → unit conversion → percent → plain math.
+function parseCalculator(q, liveRates) {
+    var s = String(q || "").trim();
+    if (!s || s.length > 80) return null;
+    var fx = parseCurrencyQuery(s, liveRates);
+    if (fx) return { kind: "currency", valueText: fx.formatted, detail: fx.rateText + (fx.live ? "" : " (est.)"), copy: fx.formatted, card: { kind: "currency", title: fx.formatted, subtitle: fx.amount + " " + fx.from + " → " + fx.to, body: fx.rateText + (fx.live ? "\nLive exchange rate" : "\nFallback rate (fetching live rate…)") } };
+    var dim = parseDimension(s);
+    if (dim) return { kind: "dimension", valueText: dim.valueText, detail: dim.detail, copy: dim.valueText, card: { kind: "dimension", title: dim.valueText, subtitle: "Resolution", body: dim.detail } };
+    var um = /^(-?\d+(?:[.,]\d+)?)\s*([a-z°]+)\s+(?:to|in|=)\s+([a-z°]+)$/i.exec(s);
+    if (um && unitFamily(um[2]) && unitFamily(um[3])) {
+        var val = parseFloat(um[1].replace(",", "."));
+        var r = convertUnit(val, um[2], um[3]);
+        if (r !== null && isFinite(r)) {
+            var to = um[3].toLowerCase(), txt = fmtNumber(Number(r.toPrecision(8))) + " " + to;
+            return { kind: "unit", valueText: txt, detail: um[1] + " " + um[2].toLowerCase() + " → " + to, copy: txt, card: { kind: "unit", title: txt, subtitle: "Unit conversion", body: um[1] + " " + um[2].toLowerCase() + " = " + txt } };
+        }
+    }
+    var hx = /^(0x[0-9a-f]+|0b[01]+|0o[0-7]+)\s+(?:in|to|as)\s+(dec|decimal|hex|bin|binary|oct|octal)$/i.exec(s);
+    if (hx) {
+        var n = parseInt(hx[1].toLowerCase().startsWith("0x") ? hx[1].substring(2) : hx[1].substring(2), hx[1].toLowerCase().startsWith("0b") ? 2 : (hx[1].toLowerCase().startsWith("0o") ? 8 : 16));
+        var want = hx[2].toLowerCase(), txt2;
+        if (want.indexOf("dec") === 0) txt2 = String(n);
+        else if (want.indexOf("hex") === 0) txt2 = "0x" + n.toString(16).toUpperCase();
+        else if (want.indexOf("oct") === 0) txt2 = "0o" + n.toString(8);
+        else txt2 = "0b" + n.toString(2);
+        return { kind: "number", valueText: txt2, detail: hx[1] + " → " + want, copy: txt2, card: { kind: "number", title: txt2, subtitle: "Base conversion", body: hx[1] + " = " + txt2 + "\nDec " + n + " · Hex 0x" + n.toString(16).toUpperCase() + " · Bin 0b" + n.toString(2) } };
+    }
+    var pc = evalPercent(s);
+    if (pc) return { kind: "percent", valueText: fmtNumber(pc.value), detail: pc.label, copy: fmtNumber(pc.value), card: { kind: "percent", title: fmtNumber(pc.value), subtitle: pc.label, body: pc.label + " = " + fmtNumber(pc.value) } };
+    if (!/[0-9]/.test(s)) return null;
+    var v = evalMath(s);
+    if (v === null) return null;
+    if (!/[+\-*/%()]/.test(s) && !/^=\s*/.test(s)) return null;      // a bare number is not a calculation
+    return { kind: "math", valueText: fmtNumber(v), detail: "= " + s.replace(/^=\s*/, ""), copy: fmtNumber(v), card: { kind: "math", title: fmtNumber(v), subtitle: "Calculator", body: s.replace(/^=\s*/, "") + " = " + fmtNumber(v) + "\nReturn copies the result" } };
+}
+
+// ── Quicklinks / bangs: "<word> <query>" opens a site; configured ones win over the defaults ────────────────────────
+var DEFAULT_QUICKLINKS = [
+    { key: "g", name: "Google", url: "https://www.google.com/search?q={query}" },
+    { key: "gh", name: "GitHub", url: "https://github.com/search?q={query}" },
+    { key: "yt", name: "YouTube", url: "https://www.youtube.com/results?search_query={query}" },
+    { key: "aw", name: "Arch Wiki", url: "https://wiki.archlinux.org/index.php?search={query}" },
+    { key: "r", name: "Reddit", url: "https://www.reddit.com/search/?q={query}" },
+    { key: "w", name: "Wikipedia", url: "https://en.wikipedia.org/w/index.php?search={query}" },
+    { key: "ddg", name: "DuckDuckGo", url: "https://duckduckgo.com/?q={query}" },
+    { key: "npm", name: "npm", url: "https://www.npmjs.com/search?q={query}" },
+    { key: "so", name: "Stack Overflow", url: "https://stackoverflow.com/search?q={query}" }
+];
+
+// user entries: [{ key, name, url }] (url with {query}); a user key replaces the default with the same key
+function quicklinkTable(userLinks) {
+    var out = [], seen = {}, i;
+    var user = Array.isArray(userLinks) ? userLinks : [];
+    for (i = 0; i < user.length; i++) {
+        var u = user[i];
+        if (!u || !u.key || !u.url) continue;
+        var k = String(u.key).toLowerCase();
+        if (seen[k]) continue;
+        seen[k] = true;
+        out.push({ key: k, name: String(u.name || k), url: String(u.url) });
+    }
+    for (i = 0; i < DEFAULT_QUICKLINKS.length; i++) {
+        var d = DEFAULT_QUICKLINKS[i];
+        if (!seen[d.key]) out.push(d);
+    }
+    return out;
+}
+
+// The quicklink a query triggers, or null. A bare key ("g") only suggests; "g cats" is a real search.
+function parseQuicklink(q, userLinks) {
+    var s = String(q || "").trim();
+    var m = /^([a-zA-Z][a-zA-Z0-9]{0,7})(?:\s+([\s\S]*))?$/.exec(s);
+    if (!m) return null;
+    var k = m[1].toLowerCase(), rest = String(m[2] || "").trim();
+    var table = quicklinkTable(userLinks);
+    for (var i = 0; i < table.length; i++) {
+        if (table[i].key !== k) continue;
+        return { key: k, name: table[i].name, query: rest, url: rest === "" ? "" : table[i].url.replace("{query}", encodeURIComponent(rest)), ready: rest !== "" };
+    }
+    return null;
+}
+
+// ── Action panel: the actions that apply to a Spotlight result ────────────────────────────────────────────────────
+// Every action is a plain { id, label, glyph, destructive, run } object; MacBar supplies the platform callbacks, so
+// this stays testable without a compositor. `env` = { copy(text), paste(text), openPath(p), revealPath(p),
+// openWith(p), trash(p), launch(app), launchNew(app), copyAppPath(app), insertClip(en) }.
+function resultKind(it) {
+    if (!it) return "";
+    if (Array.isArray(it)) return "emoji";      // emoji rows are [glyph, name, keywords, category, search]
+    if (it.card) return "card";
+    if (it.clip) return "clip";
+    if (it.emoji) return "emoji";
+    if (it.snippetText) return "snippet";
+    if (it.appEntry) return "app";
+    if (it.filePath) return it.isDir ? "dir" : "file";
+    if (it.ask) return "ask";
+    return "row";
+}
+
+function actionsFor(it, env) {
+    var out = [], kind = resultKind(it);
+    function add(id, label, glyph, run, destructive) {
+        out.push({ id: id, label: label, glyph: glyph || "", run: run, destructive: destructive === true });
+    }
+    if (!it) return out;
+    if (kind === "file" || kind === "dir") {
+        var p = String(it.filePath || "");
+        add("open", "Open", "return", function () { env.openPath(p); });
+        add("reveal", "Show in File Manager", "folder", function () { env.revealPath(p); });
+        add("copy-path", "Copy Path", "doc", function () { env.copy(p); });
+        add("open-with", "Open With…", "layers", function () { env.openWith(p); });
+        add("trash", "Move to Trash", "close", function () { env.trash(p); }, true);
+    } else if (kind === "app") {
+        var e = it.appEntry || null;
+        add("launch", "Launch", "return", function () { env.launch(e); });
+        if (e && e.command && e.command.length > 0) add("launch-new", "Launch as New Instance", "layers", function () { env.launchNew(e); });
+        add("copy-app-path", "Copy Desktop File Path", "doc", function () { env.copyAppPath(e); });
+    } else if (kind === "snippet") {
+        var st = String(it.snippetText || "");
+        add("copy", "Copy Snippet", "doc", function () { env.copy(st); });
+        add("paste", "Paste Snippet", "return", function () { env.paste(st); });
+    } else if (kind === "clip") {
+        add("copy", "Copy", "doc", function () { env.copy(String(it.text || "")); });
+        add("paste", "Paste", "return", function () { env.insertClip(it); });
+    } else if (kind === "emoji") {
+        // emoji rows are [glyph, name, keywords, category, search] arrays
+        var ch = Array.isArray(it) ? String(it[0] || "") : String((it.emoji ? it.emoji[0] : "") || it.glyphChar || it.title || "");
+        add("copy", "Copy Emoji", "doc", function () { env.copyEmoji(ch); });
+        add("paste", "Paste Emoji", "return", function () { env.paste(ch); });
+    } else if (kind === "card") {
+        var c = it.card || {};
+        var body = [c.title, c.subtitle, c.body].filter(function (x) { return x; }).join("\n");
+        add("copy-value", "Copy Result", "doc", function () { env.copy(String(it.actionValue !== undefined ? it.actionValue : (c.title || ""))); });
+        add("copy-all", "Copy Details", "doc", function () { env.copy(body); });
+    } else {
+        if (it.title) add("copy-title", "Copy", "doc", function () { env.copy(String(it.title)); });
+        if (it.sub) add("copy-sub", "Copy Subtitle", "doc", function () { env.copy(String(it.sub)); });
+        if (typeof it.run === "function" && !it.hint) add("run", "Run", "return", function () { it.run(); });
+    }
+    return out;
+}
