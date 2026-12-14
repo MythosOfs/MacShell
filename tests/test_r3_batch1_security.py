@@ -208,5 +208,68 @@ class AppMenuOwnershipTest(unittest.TestCase):
             os.environ["PATH"] = old or ""
 
 
+POLKIT = ROOT / "MacShell" / "PolkitAuth.qml"
+
+
+def _function_body(src, signature):
+    start = src.index(signature)
+    depth = 0
+    i = src.index("{", start)
+    begin = i
+    while i < len(src):
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[begin:i + 1]
+        i += 1
+    raise AssertionError(f"unbalanced braces around {signature!r}")
+
+
+def _strip_line_comments(body):
+    return "\n".join(line.split("//", 1)[0] for line in body.splitlines())
+
+
+class PolkitBackoffDurabilityTest(unittest.TestCase):
+    """Esc / idle close must not clear the brute-force brake (Item 503 regression)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = POLKIT.read_text(encoding="utf-8")
+
+    def test_close_does_not_reset_attempts(self):
+        body = _strip_line_comments(_function_body(self.src, "function close()"))
+        self.assertNotIn("resetAttempts", body)
+        self.assertIn("open = false", body)
+
+    def test_idle_timeout_uses_close(self):
+        body = _strip_line_comments(_function_body(self.src, "id: idleTimeout"))
+        self.assertIn("root.close()", body)
+        self.assertNotIn("resetAttempts", body)
+
+    def test_prompt_preserves_backoff_via_decay(self):
+        body = _strip_line_comments(_function_body(self.src, "function prompt(msg, cmd, action)"))
+        self.assertIn("maybeDecay()", body)
+        self.assertNotIn("if (!backoff) resetAttempts()", body)
+
+    def test_decay_keeps_counter_until_quiet_period(self):
+        body = _function_body(self.src, "function maybeDecay()")
+        self.assertIn("backoffDecayMs", body)
+        self.assertIn("backoffUntilMs", body)
+        self.assertIn("resetAttempts()", body)
+
+    def test_success_resets_attempts(self):
+        # Both the auth phase and the exec phase clear the brake only on exit code 0.
+        sig = "onExited: (code, status) =>"
+        self.assertEqual(sum(1 for i in range(len(self.src)) if self.src.startswith(sig, i)), 2)
+        self.assertGreaterEqual(self.src.count("root.resetAttempts()"), 2)
+
+    def test_failure_sets_durable_expiry(self):
+        body = _function_body(self.src, "function noteAuthFailure()")
+        self.assertIn("backoffUntilMs = Date.now() + delay", body)
+        self.assertIn("lastFailureMs = Date.now()", body)
+
+
 if __name__ == "__main__":
     unittest.main()

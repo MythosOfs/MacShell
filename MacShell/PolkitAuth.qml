@@ -26,8 +26,13 @@ Scope {
     property var pendingArgv: []
     property int authSeq: 0
     // Brute-force brake: every failed password raises the delay before the next attempt may be sent.
+    // The state lives on the Scope, not on the dialog, so Escape / the idle timeout / any re-prompt keeps
+    // the brake. Only a successful auth or a long quiet period (decay) resets the counter.
     property int failedAttempts: 0
     property bool backoff: false
+    property double backoffUntilMs: 0
+    property double lastFailureMs: 0
+    readonly property int backoffDecayMs: 300000
 
     // Fixed privileged actions the IPC surface may request. The IPC target never accepts a free-form
     // command line, only one of these IDs, so a same-process client cannot turn a prompt into root.
@@ -129,6 +134,8 @@ Scope {
     function noteAuthFailure() {
         failedAttempts += 1;
         var delay = Math.min(30000, 1000 * Math.pow(2, failedAttempts - 1));
+        backoffUntilMs = Date.now() + delay;
+        lastFailureMs = Date.now();
         backoff = true;
         backoffT.interval = delay;
         backoffT.restart();
@@ -139,7 +146,17 @@ Scope {
     function resetAttempts() {
         failedAttempts = 0;
         backoff = false;
+        backoffUntilMs = 0;
+        lastFailureMs = 0;
         if (backoffT.running) backoffT.stop();
+    }
+    // The brake is durable across Esc / idle close. Decay it only after a long quiet period without any new
+    // failure, so waiting out one delay still escalates the next one instead of clearing the whole counter.
+    function maybeDecay() {
+        if (failedAttempts <= 0) return;
+        var now = Date.now();
+        if (backoff && now >= backoffUntilMs) backoff = false;
+        if (now - lastFailureMs >= backoffDecayMs) resetAttempts();
     }
 
     function abortAuth() {
@@ -155,8 +172,9 @@ Scope {
         authSeq++;
         abortAuth();
         // Re-prompting inside an active cooldown must not clear the brake; otherwise a caller could retry
-        // instantly by opening a new prompt. The failure count and the running backoff timer are preserved.
-        if (!backoff) resetAttempts();
+        // instantly by opening a new prompt. The failure count and the running backoff timer are preserved,
+        // and only a long quiet period decays them (maybeDecay).
+        maybeDecay();
         message = String(msg || I18n.tr("Authentication is required to perform this action."));
         actionId = String(action || "");
         busy = false;
@@ -194,7 +212,9 @@ Scope {
     function close() {
         authSeq++;
         abortAuth();
-        resetAttempts();
+        // Deliberately do NOT reset the brute-force brake here: Esc, Cancel and the idle timeout all close the
+        // prompt, and resetting would let anyone bypass the backoff by closing and reopening. resetAttempts()
+        // is only called after a successful auth or by maybeDecay() after a long quiet period.
         open = false;
         busy = false;
         commandBlocked = false;
@@ -253,6 +273,7 @@ Scope {
             if (code === 0) {
                 // Auth succeeded. The execution phase is separate so the 30 s auth timeout can never
                 // abort a long but legitimate privileged command.
+                root.resetAttempts();
                 if (root.pendingArgv.length > 0) root.runExec();
                 else { root.busy = false; root.close(); }
             } else {
@@ -274,7 +295,7 @@ Scope {
         onExited: (code, status) => {
             if (runSeq !== root.authSeq) return;
             root.busy = false;
-            if (code === 0) root.close();
+            if (code === 0) { root.resetAttempts(); root.close(); }
             else root.errorText = root.classifySudoError(execErr.text, code, true);
         }
     }
@@ -309,7 +330,7 @@ Scope {
         if (!act) {
             authSeq++;
             abortAuth();
-            if (!backoff) resetAttempts();
+            maybeDecay();
             pendingArgv = [];
             commandBlocked = true;
             message = String(msg || I18n.tr("Authentication is required to perform this action."));
