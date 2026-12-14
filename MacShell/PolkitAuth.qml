@@ -25,6 +25,9 @@ Scope {
     property bool commandBlocked: false
     property var pendingArgv: []
     property int authSeq: 0
+    // Brute-force brake: every failed password raises the delay before the next attempt may be sent.
+    property int failedAttempts: 0
+    property bool backoff: false
 
     // Fixed privileged actions the IPC surface may request. The IPC target never accepts a free-form
     // command line, only one of these IDs, so a same-process client cannot turn a prompt into root.
@@ -120,6 +123,25 @@ Scope {
             : I18n.tr("Incorrect password. Please try again.");
     }
 
+    function noteActivity() {
+        if (open) idleTimeout.restart();
+    }
+    function noteAuthFailure() {
+        failedAttempts += 1;
+        var delay = Math.min(30000, 1000 * Math.pow(2, failedAttempts - 1));
+        backoff = true;
+        backoffT.interval = delay;
+        backoffT.restart();
+        var wait = Math.ceil(delay / 1000);
+        errorText = (errorText !== "" ? errorText + " " : "")
+            + I18n.tr("Too many attempts. Please wait before trying again.") + " (" + wait + " s)";
+    }
+    function resetAttempts() {
+        failedAttempts = 0;
+        backoff = false;
+        if (backoffT.running) backoffT.stop();
+    }
+
     function abortAuth() {
         authTimeout.stop();
         authProc.pw = "";
@@ -132,6 +154,7 @@ Scope {
     function prompt(msg, cmd, action) {
         authSeq++;
         abortAuth();
+        resetAttempts();
         message = String(msg || I18n.tr("Authentication is required to perform this action."));
         actionId = String(action || "");
         busy = false;
@@ -149,11 +172,27 @@ Scope {
         open = true;
     }
     // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
-    onOpenChanged: if (!open) keepT.restart()
+    onOpenChanged: {
+        if (open) idleTimeout.restart();
+        else { idleTimeout.stop(); keepT.restart(); }
+    }
     Timer { id: keepT; interval: 400 }
+    // A prompt left untouched must not keep a keyboard grab (and the auth path) alive forever.
+    Timer {
+        id: idleTimeout
+        interval: 120000
+        repeat: false
+        onTriggered: {
+            if (!root.open) return;
+            if (root.busy) { idleTimeout.restart(); return; }
+            root.close();
+        }
+    }
+    Timer { id: backoffT; interval: 1000; repeat: false; onTriggered: { root.backoff = false; } }
     function close() {
         authSeq++;
         abortAuth();
+        resetAttempts();
         open = false;
         busy = false;
         commandBlocked = false;
@@ -219,6 +258,7 @@ Scope {
                 failedSeq = runSeq;
                 failedCode = code;
                 root.errorText = root.classifySudoError(authErr.text, code, hasCommand);
+                root.noteAuthFailure();
             }
         }
     }
@@ -243,7 +283,8 @@ Scope {
         execProc.running = true;
     }
     function submitPassword(pw) {
-        if (!pw || busy || commandBlocked || authProc.running || execProc.running) return;
+        if (!pw || busy || backoff || commandBlocked || authProc.running || execProc.running) return;
+        noteActivity();
         // Only allowlisted binaries may be executed as root; a parse-valid but unknown argv0 is blocked.
         if (pendingArgv.length > 0 && !commandAllowed(pendingArgv)) {
             commandBlocked = true;
@@ -266,6 +307,7 @@ Scope {
         if (!act) {
             authSeq++;
             abortAuth();
+            resetAttempts();
             pendingArgv = [];
             commandBlocked = true;
             message = String(msg || I18n.tr("Authentication is required to perform this action."));
@@ -355,12 +397,15 @@ Scope {
                             Keys.onEscapePressed: root.close()
                             Keys.onReturnPressed: {
                                 // never clear the field for an attempt that will not be sent
-                                if (root.busy || root.commandBlocked) return;
+                                if (root.busy || root.backoff || root.commandBlocked) return;
                                 var p = text; text = ""; root.submitPassword(p);
                             }
+                            onTextChanged: root.noteActivity()
                             Connections {
                                 target: root
-                                function onErrorTextChanged() { if (root.errorText !== "") pkPw.forceActiveFocus(); }
+                                function onErrorTextChanged() {
+                                    if (root.errorText !== "") { pkPw.forceActiveFocus(); root.noteActivity(); }
+                                }
                             }
                         }
                         Text {
@@ -388,12 +433,12 @@ Scope {
                         }
                         Rectangle {
                             width: 120; height: 30; radius: 8; color: root.accent
-                            opacity: (root.busy || root.commandBlocked) ? 0.55 : 1
+                            opacity: (root.busy || root.backoff || root.commandBlocked) ? 0.55 : 1
                             Text { anchors.centerIn: parent; text: root.busy ? I18n.tr("Checking\u2026") : I18n.tr("Unlock"); color: "#FFFFFF"; font.pixelSize: 12; font.weight: Font.DemiBold }
                             MouseArea {
-                                anchors.fill: parent; enabled: !root.busy && !root.commandBlocked; cursorShape: Qt.PointingHandCursor
+                                anchors.fill: parent; enabled: !root.busy && !root.backoff && !root.commandBlocked; cursorShape: Qt.PointingHandCursor
                                 onClicked: {
-                                    if (root.busy || root.commandBlocked) return;
+                                    if (root.busy || root.backoff || root.commandBlocked) return;
                                     var p = pkPw.text; pkPw.text = ""; root.submitPassword(p);
                                 }
                             }
