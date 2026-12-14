@@ -56,7 +56,7 @@ function extractQmlFunction(src, fnName) {
         "PolkitAuth must not promise fingerprint auth without a real verify path");
     assert.ok(pk.includes("authSeq++") && pk.includes("runSeq !== root.authSeq"),
         "PolkitAuth must guard against prompt-race via authSeq/runSeq");
-    assert.ok(pk.includes("if (!pw || busy || commandBlocked || authProc.running || execProc.running) return;"),
+    assert.ok(/if \(!pw \|\| busy \|\| (?:backoff \|\| )?commandBlocked \|\| authProc\.running \|\| execProc\.running\) return;/.test(pk),
         "PolkitAuth submitPassword must reject concurrent or blocked runs");
 
     // Behavioral tests on extracted parseCommandArgv
