@@ -24,10 +24,13 @@ PRUNE=( \( -name '.*' -o -name node_modules -o -name __pycache__ \) -prune -o )
 
     xbel="${XDG_DATA_HOME:-$H/.local/share}/recently-used.xbel"
     if [ -r "$xbel" ]; then
-        grep -o '<bookmark href="file://[^"]*"[^>]*>' "$xbel" 2>/dev/null | tail -n 120 | while IFS= read -r line; do
+        # No fork per bookmark: the URL decode stays in the shell and one `date` converts every timestamp
+        # (a subshell plus a `date` for each of the 120 entries was three quarters of this script's runtime).
+        ps=(); tss=()
+        while IFS= read -r line; do
             href=${line#*href=\"}; href=${href%%\"*}
             p=${href#file://}
-            p=$(printf '%b' "${p//%/\\x}")
+            printf -v p '%b' "${p//%/\\x}"
             [ -e "$p" ] || continue
             # A crafted xbel entry must not inject extra TSV rows / newlines into the recents stream.
             case "$p" in *$'\n'*|*$'\r'*|*$'\t'*) continue ;; esac
@@ -35,9 +38,15 @@ PRUNE=( \( -name '.*' -o -name node_modules -o -name __pycache__ \) -prune -o )
             for key in visited modified added; do
                 if [[ $line == *" $key=\""* ]]; then ts=${line#* $key=\"}; ts=${ts%%\"*}; break; fi
             done
-            e=$(date -d "$ts" +%s 2>/dev/null) || continue
-            if [ -d "$p" ]; then k=d; else k=f; fi
-            printf '%s\t%s\t%s\t%s\n' "$e" "$e" "$k" "$p"
+            ps+=("$p"); tss+=("$ts")
+        done < <(grep -o '<bookmark href="file://[^"]*"[^>]*>' "$xbel" 2>/dev/null | tail -n 120)
+        es=()
+        [ "${#ps[@]}" -gt 0 ] && mapfile -t es < <(printf '%s\n' "${tss[@]}" | date -f - +%s 2>/dev/null)
+        for i in "${!ps[@]}"; do
+            # `date -f` prints nothing for a timestamp it rejects, so the lines no longer pair up: ask one by one then.
+            if [ "${#es[@]}" = "${#ps[@]}" ]; then e=${es[i]}; else e=$(date -d "${tss[i]}" +%s 2>/dev/null) || continue; fi
+            if [ -d "${ps[i]}" ]; then k=d; else k=f; fi
+            printf '%s\t%s\t%s\t%s\n' "$e" "$e" "$k" "${ps[i]}"
         done
     fi
 } | awk -F'\t' '

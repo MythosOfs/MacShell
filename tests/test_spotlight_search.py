@@ -1,6 +1,7 @@
 import importlib.util
 import os
 import pathlib
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -21,7 +22,7 @@ class SpotlightSearchTests(unittest.TestCase):
             hits_name = mod.search_files("roadmap", d)
             self.assertTrue(any(h["path"].endswith("roadmap-notes.md") for h in hits_name))
             hits_body = mod.search_files("UniqueTokenAlpha123", d)
-            if mod.shutil.which("rg"):
+            if shutil.which("rg"):
                 self.assertTrue(any("UniqueTokenAlpha123" in h["snippet"] for h in hits_body))
 
     def test_name_scan_stops_listing_below_depth_four(self):
@@ -43,6 +44,40 @@ class SpotlightSearchTests(unittest.TestCase):
             self.assertEqual(hits, {"zqxdeep-dir", "zqxdeep-file.txt"})
             self.assertNotIn(str(deep / "zqxdeep-dir"), scanned)
             self.assertIn(str(deep), scanned)
+
+    def test_a_linked_folder_is_found_by_name_but_never_entered(self):
+        with tempfile.TemporaryDirectory() as d:
+            docs = pathlib.Path(d) / "Documents"
+            (docs / "real").mkdir(parents=True)
+            (docs / "real" / "zqxlink-inside.txt").write_text("")
+            outside = pathlib.Path(d) / "outside"
+            outside.mkdir()
+            (outside / "zqxlink-secret.txt").write_text("")
+            (docs / "zqxlink-dir").symlink_to(outside, target_is_directory=True)
+            hits = {pathlib.Path(h["path"]).name: h["isDir"] for h in mod.search_files("zqxlink", d)}
+        self.assertEqual(hits, {"zqxlink-dir": True, "zqxlink-inside.txt": False})
+
+    def test_hidden_and_skipped_folders_stay_out_and_the_list_is_capped(self):
+        with tempfile.TemporaryDirectory() as d:
+            docs = pathlib.Path(d) / "Documents"
+            for sub in ("node_modules", ".git", "ok"):
+                (docs / sub).mkdir(parents=True)
+                (docs / sub / "zqxcap-in.txt").write_text("")
+            (docs / ".zqxcap-hidden.txt").write_text("")
+            for i in range(60):
+                (docs / f"zqxcap-{i:02}.txt").write_text("")
+            hits = mod.search_files("zqxcap", d)
+            self.assertEqual(len(hits), 40)
+            self.assertTrue(all(h["score"] == 95 for h in hits), "prefix matches rank first")
+            names = {os.path.relpath(h["path"], docs) for h in mod.search_files("zqxcap-in", d)}
+        self.assertEqual(names, {os.path.join("ok", "zqxcap-in.txt")})
+
+    def test_output_is_the_same_text_json_dumps_wrote(self):
+        import json
+        rows = [{"path": "/tmp/ä \"q\" \\ \n\t\x01 \U0001f600 \udcff", "isDir": False, "snippet": "L3: x", "size": 0,
+                 "mtime": 1767323045.25, "score": 95}, {"ok": True, "count": 3, "text": ""}]
+        self.assertEqual(mod.dumps(rows), json.dumps(rows, separators=(",", ":")))
+        self.assertEqual(mod.dumps([]), "[]")
 
     def test_read_preview_text_and_directory(self):
         with tempfile.TemporaryDirectory() as d:

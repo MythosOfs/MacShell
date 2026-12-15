@@ -143,6 +143,12 @@ assert.ok(barSrc.includes("d.iconSize = patch.dockIconSize") || barSrc.includes(
 assert.ok(barSrc.includes('target: "tvmode"'), "IPC target tvmode exists");
 assert.ok(barSrc.includes("function toggleTvMode()"), "toggleTvMode action exists");
 assert.ok(barSrc.includes("function setTvMode(on)"), "setTvMode action exists");
+{
+    // Item 523: a settings reset while TV mode is on used to clear the flag directly, so the off-command never ran.
+    const reset = barSrc.slice(barSrc.indexOf("function resetSettings()"), barSrc.indexOf("// inherit look from macdock first"));
+    const leave = reset.indexOf("setTvMode(false)");
+    assert.ok(leave >= 0 && leave < reset.indexOf('tvModeOffCmd = ""'), "reset leaves TV mode through setTvMode before it clears the hook commands");
+}
 assert.match(barSrc, /\{ id: "tv",\s+label: I18n\.tr\("TV Mode"\),\s+glyph: "tv"/, "Control Center catalog has the TV Mode tile");
 assert.ok(barSrc.includes('aliases: ["tv", "tv mode", "tv-modus", "tvmodus", "big screen"]'), "Spotlight TV mode action has English and German aliases");
 assert.ok(ccp.includes('case "tv": return cTv;') && ccp.includes("id: cTv"), "Control Center renders the TV Mode tile");

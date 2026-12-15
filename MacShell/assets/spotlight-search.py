@@ -3,15 +3,32 @@
 
 from __future__ import annotations
 
-import json
 import os
-import shutil
 import stat
-import subprocess
 import sys
 import time
-from pathlib import Path
-from typing import Any
+
+# This script starts once per debounced keystroke, so its start-up is search latency: pathlib, shutil and subprocess
+# load only where a command needs them, and the JSON output is written without `import json` (whose decoder
+# pulls in `re`). Together that was two thirds of the interpreter start.
+try:
+    from _json import encode_basestring_ascii as _quote
+except ImportError:                                       # no C accelerator: the plain encoder gives the same text
+    from json.encoder import py_encode_basestring_ascii as _quote
+
+
+def dumps(value) -> str:
+    """Compact JSON for the flat results of this script (str, bool, int, float, list, dict), like json.dumps."""
+    if isinstance(value, str):
+        return _quote(value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, dict):
+        return "{" + ",".join(_quote(k) + ":" + dumps(v) for k, v in value.items()) + "}"
+    return "[" + ",".join(dumps(v) for v in value) + "]"
+
 
 # Preview must never expose credential stores or system files, and must not follow symlinks.
 SENSITIVE_DIR_PARTS = {".ssh", ".gnupg", ".pki", ".aws", ".password-store", ".kube"}
@@ -20,6 +37,7 @@ SENSITIVE_SUBSTRINGS = ("/.local/share/keyrings", "/.mozilla/", "/.config/chromi
 
 
 def _safe_preview_path(p: Path) -> Path | None:
+    from pathlib import Path
     try:
         st = p.lstat()
     except OSError:
@@ -57,9 +75,9 @@ TEXT_EXTS = {
 }
 
 
-def safe_stat(p: Path) -> tuple[int, float]:
+def safe_stat(p) -> tuple[int, float]:
     try:
-        st = p.stat()
+        st = os.stat(p)
         return int(st.st_size), float(st.st_mtime)
     except OSError:
         return 0, 0.0
@@ -70,19 +88,19 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict[str, A
     if not q:
         return []
     ql = q.lower()
-    root = Path(root_dir).expanduser()
-    if not root.exists():
+    root = os.path.expanduser(root_dir)
+    if not os.path.exists(root):
         return []
 
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
+    cap = limit * 2                                       # hard global cap: a deep walk cannot grow unbounded
 
     def add_hit(path_str: str, is_dir: bool, snippet: str, score: int) -> None:
-        if path_str in seen or len(results) >= limit * 2:   # hard global cap: a deep walk cannot grow unbounded
+        if path_str in seen or len(results) >= cap:
             return
         seen.add(path_str)
-        p = Path(path_str)
-        sz, mt = safe_stat(p)
+        sz, mt = safe_stat(path_str)
         results.append({
             "path": path_str,
             "isDir": is_dir,
@@ -92,66 +110,84 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict[str, A
             "score": score,
         })
 
-    # 1. Fast filename/folder scan (prioritizes Desktop, Documents, Downloads, Notes, Projects)
-    priority_roots = [
-        root / name for name in ("Documents", "Desktop", "Downloads", "Pictures", "Notes", "Projects", "src")
-        if (root / name).is_dir()
-    ]
-    scan_roots = priority_roots if priority_roots else [root]
+    # Prioritizes Desktop, Documents, Downloads, Notes, Projects
+    scan_roots = [p for p in (os.path.join(root, name) for name in
+                              ("Documents", "Desktop", "Downloads", "Pictures", "Notes", "Projects", "src"))
+                  if os.path.isdir(p)] or [root]
 
-    deadline = time.monotonic() + 1.5      # watchdog: a huge/remote tree must not stall Spotlight
-    for base in scan_roots:
-        if time.monotonic() > deadline:
-            break
-        for dirpath, dirnames, filenames in os.walk(base):
-            if time.monotonic() > deadline:      # stop walking new directories, keep what we have
-                dirnames[:] = []
-                break
-            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in SKIP_DIRS]
-            rel_depth = len(Path(dirpath).relative_to(base).parts)
-            for d in dirnames:
-                if ql in d.lower():
-                    score = 100 if d.lower().startswith(ql) else 80
-                    add_hit(os.path.join(dirpath, d), True, "", score)
-            for fn in filenames:
-                if fn.startswith("."):
-                    continue
-                if ql in fn.lower():
-                    score = 95 if fn.lower().startswith(ql) else 75
-                    add_hit(os.path.join(dirpath, fn), False, "", score)
-            if rel_depth >= 4:
-                dirnames[:] = []  # depth-5 folders are matched by name above; never list their contents
-            if len(results) >= limit * 2:
-                break
-
-    # 2. Full-text content search via ripgrep (when installed and query >= 3 chars)
-    rg = shutil.which("rg")
-    if rg and len(q) >= 3 and len(results) < limit:
-        text_roots = [str(p) for p in scan_roots if p.is_dir()]
-        if text_roots:
-            cmd = [
-                rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case",
-                "--max-count", "1", "--max-filesize", "512K", "--max-depth", "4",
-                "--fixed-strings", "--", q,
-            ] + text_roots
+    # 2. Full-text content search via ripgrep (when installed and query >= 3 chars). It starts before the name scan
+    # and runs beside it; its output is only read when the names did not fill the list.
+    rg_proc = None
+    if len(q) >= 3 and os.path.isdir(root):
+        import shutil
+        import subprocess
+        rg = shutil.which("rg")
+        if rg:
             try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=2.0, check=False)
-                for line in proc.stdout.splitlines():
-                    parts = line.split(":", 2)
-                    if len(parts) < 3:
+                rg_proc = subprocess.Popen(
+                    [rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case",
+                     "--max-count", "1", "--max-filesize", "512K", "--max-depth", "4",
+                     "--fixed-strings", "--", q] + scan_roots,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            except OSError:
+                rg_proc = None
+    rg_deadline = time.monotonic() + 2.0
+
+    # 1. Fast filename/folder scan: depth-first in listing order, folders of a directory before its files.
+    deadline = time.monotonic() + 1.5      # watchdog: a huge/remote tree must not stall Spotlight
+    stack = [(base, 0) for base in reversed(scan_roots)]
+    while stack and len(results) < cap and time.monotonic() <= deadline:
+        dirpath, depth = stack.pop()
+        dirs, files, subdirs = [], [], []
+        try:
+            with os.scandir(dirpath) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith("."):
                         continue
-                    fpath, lineno, text_hit = parts[0], parts[1], parts[2].strip()
-                    add_hit(fpath, False, f"L{lineno}: {text_hit}", 60)
-                    if len(results) >= limit * 2:
-                        break
-            except Exception:
-                pass
+                    try:
+                        is_dir = entry.is_dir()
+                    except OSError:
+                        is_dir = False
+                    if not is_dir:
+                        files.append(name)
+                    elif name not in SKIP_DIRS:
+                        dirs.append(name)
+                        # depth-5 folders are matched by name; their contents are never listed. Links are not followed.
+                        if depth < 4 and not entry.is_symlink():
+                            subdirs.append((entry.path, depth + 1))
+        except OSError:
+            continue
+        for names, is_dir, starts, contains in ((dirs, True, 100, 80), (files, False, 95, 75)):
+            for name in names:
+                low = name.lower()
+                if ql in low:
+                    add_hit(os.path.join(dirpath, name), is_dir, "", starts if low.startswith(ql) else contains)
+        stack.extend(reversed(subdirs))
+
+    if rg_proc is not None:
+        try:
+            if len(results) >= limit:
+                rg_proc.kill()
+            out, _ = rg_proc.communicate(timeout=max(0.05, rg_deadline - time.monotonic()))
+            for line in out.splitlines() if len(results) < limit else ():
+                parts = line.split(":", 2)
+                if len(parts) < 3:
+                    continue
+                fpath, lineno, text_hit = parts[0], parts[1], parts[2].strip()
+                add_hit(fpath, False, f"L{lineno}: {text_hit}", 60)
+                if len(results) >= cap:
+                    break
+        except Exception:
+            rg_proc.kill()
+            rg_proc.wait()
 
     results.sort(key=lambda r: (-int(r["score"]), -float(r["mtime"])))
     return results[:limit]
 
 
 def read_preview(path_str: str, max_chars: int = 2400) -> dict[str, Any]:
+    from pathlib import Path
     p = Path(path_str).expanduser()
     if not p.exists():
         return {"ok": False, "error": "missing"}
@@ -169,6 +205,8 @@ def read_preview(path_str: str, max_chars: int = 2400) -> dict[str, Any]:
 
     ext = p.suffix.lower()
     if ext == ".pdf":
+        import shutil
+        import subprocess
         pdftotext = shutil.which("pdftotext")
         if pdftotext:
             try:
@@ -196,10 +234,10 @@ def read_preview(path_str: str, max_chars: int = 2400) -> dict[str, Any]:
 def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[1] == "search":
         root_dir = argv[3] if len(argv) >= 4 else os.path.expanduser("~")
-        sys.stdout.write(json.dumps(search_files(argv[2], root_dir), separators=(",", ":")))
+        sys.stdout.write(dumps(search_files(argv[2], root_dir)))
         return 0
     if len(argv) >= 3 and argv[1] == "preview":
-        sys.stdout.write(json.dumps(read_preview(argv[2]), separators=(",", ":")))
+        sys.stdout.write(dumps(read_preview(argv[2])))
         return 0
     sys.stdout.write("[]")
     return 0

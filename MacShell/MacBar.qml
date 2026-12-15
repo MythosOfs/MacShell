@@ -5053,6 +5053,7 @@ Scope {
         }
     }
     function resetSettings() {
+        setTvMode(false);       // leave TV mode the normal way first: its off-command (monitor / audio hook) still has to run
         barEnabled = true;
         // stop a running animated wallpaper before clearing its keys, so mpvpaper does not survive the reset
         if (wallpaperVideo !== "")
