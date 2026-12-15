@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zlib
 from pathlib import Path
 
@@ -49,9 +50,20 @@ class ScreenshotSearchHttpClientTest(unittest.TestCase):
             closed_port = s.getsockname()[1]
             s.close()
 
-            with closing(sqlite3.connect(":memory:")) as db:
+            # Only the fixture folder: without this the pass also OCRs every screenshot on the developer's real Desktop.
+            calls = []
+            real_run = mod.subprocess.run
+
+            def spy(cmd, *args, **kwargs):
+                calls.append(os.path.basename(cmd[0]))
+                return real_run(cmd, *args, **kwargs)
+
+            with closing(sqlite3.connect(":memory:")) as db, \
+                    unittest.mock.patch.object(mod, "desktop_folder", return_value=folder), \
+                    unittest.mock.patch.object(mod.subprocess, "run", spy):
                 res = mod.index(db, str(folder), closed_port, 0)
             self.assertEqual(res["vision"], "unavailable")
+            self.assertNotIn("magick", calls, "an image was resized for a vision server that is not there")
 
 
 class ShellAiRuntimeDirHardeningTest(unittest.TestCase):

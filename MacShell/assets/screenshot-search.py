@@ -881,6 +881,11 @@ def rename_capture(path, stamp, title, since_ms):
 def describe(data, mime_type, port, window_app=""):
     import http.client
     import base64
+    # Direct loopback connection: no proxy or redirected uploads, and only to a listener that belongs to
+    # this user (a foreign process that grabbed the port must never receive the screenshot). Asked first:
+    # while the model server is down every index pass ends here, before it resizes an image for nobody.
+    if not _port_owned_by_current_uid(port):
+        raise OSError("vision port is not owned by the current user")
     magick = shutil.which("magick")
     if magick:
         codec = mime_type.split("/", 1)[1]
@@ -902,10 +907,6 @@ def describe(data, mime_type, port, window_app=""):
             {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{encoded}"}},
         ]}],
     }
-    # Direct loopback connection: no proxy or redirected uploads, and only to a listener that belongs to
-    # this user (a foreign process that grabbed the port must never receive the screenshot).
-    if not _port_owned_by_current_uid(port):
-        raise OSError("vision port is not owned by the current user")
     headers = {"Content-Type": "application/json"}
     token = vision_token()
     if token:

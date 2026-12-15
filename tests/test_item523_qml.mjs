@@ -35,4 +35,14 @@ assert.deepEqual(build("system", "dictation", "de", true, true),
 assert.deepEqual(build("$(reboot)", "--nano", "auto", true, false),
     ["start", "--source", "mic", "--mode", "note", "--language", "auto"], "unknown values fall back to the defaults");
 
+// Notification AI settings: "Local model found" is re-checked once a changed setting is on disk, and an answer
+// that was read before a queued write does not flip the switches back.
+const nai = read("MacShell/NotifAi.qml");
+const cfgSet = nai.slice(nai.indexOf("id: cfgSet"), nai.indexOf("// ── persistent client ──"));
+assert.match(cfgSet, /onExited: \{ if \(nai\.cfgQueue\.length > 0\) nai\.cfgNext\(\); else nai\.loadConfig\(\); \}/);
+const cfgProc = nai.slice(nai.indexOf("id: cfgProc"), nai.indexOf("id: cfgSet"));
+assert.ok(cfgProc.indexOf("if (cfgSet.running || nai.cfgQueue.length > 0) return;") >= 0 &&
+          cfgProc.indexOf("if (cfgSet.running || nai.cfgQueue.length > 0) return;") < cfgProc.indexOf("nai.applyConfig(c)"),
+    "a config read that raced a write is dropped");
+
 console.log("test_item523_qml: ok");

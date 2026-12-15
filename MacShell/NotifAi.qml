@@ -79,6 +79,7 @@ Item {
         command: ["python3", "-S", "-B", "-I", nai.scriptPath, "config"]
         stdout: StdioCollector {
             onStreamFinished: {
+                if (cfgSet.running || nai.cfgQueue.length > 0) return;     // a write is on its way: its exit asks again
                 var c = null;
                 try { c = JSON.parse(text); } catch (e) { c = null; }
                 nai.applyConfig(c);
@@ -89,7 +90,8 @@ Item {
     Process {
         id: cfgSet
         running: false
-        onExited: nai.cfgNext()
+        // all written: ask again, so "Local model found" follows a new model path instead of the one from shell start
+        onExited: { if (nai.cfgQueue.length > 0) nai.cfgNext(); else nai.loadConfig(); }
     }
 
     // ── persistent client ──
