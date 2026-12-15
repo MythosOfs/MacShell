@@ -1,14 +1,36 @@
 #!/usr/bin/env python3
-import glob
+# The stream mode lives as long as a System Monitor widget is on screen, so this file imports only what a sample
+# needs: glob, shutil, tempfile and pathlib cost about 2 MB of resident memory for one listdir, statvfs and rename.
 import json
 import os
-from pathlib import Path
-import shutil
-import tempfile
 import time
 
-STATE_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "macshell"
-STATE_FILE = STATE_DIR / "sysmon.json"
+STATE_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("XDG_CACHE_HOME")
+                         or os.path.join(os.path.expanduser("~"), ".cache"), "macshell")
+STATE_FILE = os.path.join(STATE_DIR, "sysmon.json")
+
+
+def _entries(directory, prefix):
+    """Paths in `directory` whose name starts with `prefix` (glob's "prefix*"), in listing order."""
+    try:
+        return [os.path.join(directory, n) for n in os.listdir(directory) if n.startswith(prefix)]
+    except OSError:
+        return []
+
+
+def _usage(now, idle, total, net, rc6, prev_time, prev_idle, prev_total, prev_net, prev_rc6):
+    """CPU %, network bytes/s and GPU % (from the rc6 idle counter) between two counter samples."""
+    dt = now - prev_time
+    d_total = total - prev_total
+    cpu_pct = round(max(0.0, min(100.0, (1.0 - (idle - prev_idle) / d_total) * 100))) if d_total > 0 else 0
+    net_bytes_sec = max(0, net - prev_net) / max(0.01, dt)
+    gpu_pct = 0
+    if rc6 >= 0 and prev_rc6 >= 0:
+        d_rc6 = rc6 - prev_rc6
+        dt_ms = dt * 1000
+        if dt_ms > 0 and d_rc6 >= 0:
+            gpu_pct = max(0, min(100, round(100 - (d_rc6 / dt_ms) * 100)))
+    return cpu_pct, net_bytes_sec, gpu_pct
 
 def get_current_counters():
     # CPU
@@ -56,70 +78,38 @@ def get_sysmon():
         except:
             pass
 
-    gpu_pct = 0
-    if prev_state and "time" in prev_state:
-        dt = now - prev_state["time"]
-        if 0.5 <= dt <= 10.0:
-            d_total = curr_total - prev_state["total"]
-            d_idle = curr_idle - prev_state["idle"]
-            if d_total > 0:
-                cpu_pct = round(max(0.0, min(100.0, (1.0 - d_idle / d_total) * 100)))
-            else:
-                cpu_pct = 0
-
-            d_net = max(0, curr_net - prev_state["net"])
-            net_bytes_sec = d_net / dt
-
-            prev_rc6 = prev_state.get("gpu_rc6", -1)
-            if curr_gpu_rc6 >= 0 and prev_rc6 >= 0:
-                d_rc6 = curr_gpu_rc6 - prev_rc6
-                dt_ms = dt * 1000
-                if dt_ms > 0 and d_rc6 >= 0:
-                    gpu_pct = max(0, min(100, round(100 - (d_rc6 / dt_ms) * 100)))
-        else:
-            time.sleep(0.05)
-            now2, curr_idle2, curr_total2, curr_net2, curr_gpu_rc6_2 = get_current_counters()
-            dt = now2 - now
-            d_total = curr_total2 - curr_total
-            d_idle = curr_idle2 - curr_idle
-            cpu_pct = round(max(0.0, min(100.0, (1.0 - d_idle / d_total) * 100))) if d_total > 0 else 0
-            net_bytes_sec = max(0, curr_net2 - curr_net) / max(0.01, dt)
-            if curr_gpu_rc6_2 >= 0 and curr_gpu_rc6 >= 0:
-                d_rc6 = curr_gpu_rc6_2 - curr_gpu_rc6
-                dt_ms = dt * 1000
-                if dt_ms > 0 and d_rc6 >= 0:
-                    gpu_pct = max(0, min(100, round(100 - (d_rc6 / dt_ms) * 100)))
+    try:
+        prev = (prev_state["time"], prev_state["idle"], prev_state["total"], prev_state["net"],
+                prev_state.get("gpu_rc6", -1))
+        usable = 0.5 <= now - prev[0] <= 10.0
+    except (KeyError, TypeError, AttributeError):       # no state yet, or not ours: it must not stop the reader
+        usable = False
+    if usable:
+        cpu_pct, net_bytes_sec, gpu_pct = _usage(now, curr_idle, curr_total, curr_net, curr_gpu_rc6, *prev)
     else:
-        # First sample fallback
+        # No sample to compare with (first run), or one that is too fresh or too old: measure over 50 ms.
         time.sleep(0.05)
-        now2, curr_idle2, curr_total2, curr_net2, curr_gpu_rc6_2 = get_current_counters()
-        dt = now2 - now
-        d_total = curr_total2 - curr_total
-        d_idle = curr_idle2 - curr_idle
-        cpu_pct = round(max(0.0, min(100.0, (1.0 - d_idle / d_total) * 100))) if d_total > 0 else 0
-        net_bytes_sec = max(0, curr_net2 - curr_net) / max(0.01, dt)
-        if curr_gpu_rc6_2 >= 0 and curr_gpu_rc6 >= 0:
-            d_rc6 = curr_gpu_rc6_2 - curr_gpu_rc6
-            dt_ms = dt * 1000
-            if dt_ms > 0 and d_rc6 >= 0:
-                gpu_pct = max(0, min(100, round(100 - (d_rc6 / dt_ms) * 100)))
+        cpu_pct, net_bytes_sec, gpu_pct = _usage(*get_current_counters(), now, curr_idle, curr_total, curr_net,
+                                                 curr_gpu_rc6)
 
     # Other widgets and screens can sample at the same time.
+    tmp_path = f"{os.fspath(STATE_FILE)}.{os.getpid()}.tmp"
     try:
-        STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w", dir=STATE_DIR, delete=False) as f:
-            temp_path = Path(f.name)
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as f:
             json.dump({"time": now, "idle": curr_idle, "total": curr_total, "net": curr_net, "gpu_rc6": curr_gpu_rc6}, f)
-        try:
-            temp_path.replace(STATE_FILE)
-        finally:
-            temp_path.unlink(missing_ok=True)
+        os.replace(tmp_path, STATE_FILE)
     except OSError:
-        pass
-
-    for path in Path("/sys/class/drm").glob("card*/device/gpu_busy_percent"):
         try:
-            gpu_pct = max(0, min(100, int(path.read_text())))
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+    for card in _entries("/sys/class/drm", "card"):
+        try:
+            with open(os.path.join(card, "device", "gpu_busy_percent")) as f:
+                gpu_pct = max(0, min(100, int(f.read())))
             break
         except (OSError, ValueError):
             continue
@@ -150,11 +140,12 @@ def get_sysmon():
 
     # Disk
     try:
-        du = shutil.disk_usage('/')
-        disk_pct = round((du.used / du.total) * 100)
-        disk_used_gb = round(du.used / (1024**3), 1)
-        disk_free_gb = round(du.free / (1024**3), 1)
-        disk_total_gb = round(du.total / (1024**3), 1)
+        st = os.statvfs('/')
+        du_total, du_used, du_free = st.f_blocks * st.f_frsize, (st.f_blocks - st.f_bfree) * st.f_frsize, st.f_bavail * st.f_frsize
+        disk_pct = round((du_used / du_total) * 100)
+        disk_used_gb = round(du_used / (1024**3), 1)
+        disk_free_gb = round(du_free / (1024**3), 1)
+        disk_total_gb = round(du_total / (1024**3), 1)
     except:
         disk_pct, disk_used_gb, disk_free_gb, disk_total_gb = 0, 0, 0, 0
 
@@ -162,7 +153,7 @@ def get_sysmon():
     temp_c = 0
     try:
         temps = []
-        for p in glob.glob('/sys/class/thermal/thermal_zone*/temp'):
+        for p in (os.path.join(z, 'temp') for z in _entries('/sys/class/thermal', 'thermal_zone')):
             try:
                 with open(p) as f:
                     v = int(f.read().strip())
@@ -174,7 +165,7 @@ def get_sysmon():
         if temps:
             temp_c = round(sum(temps) / len(temps))
         else:
-            for p in glob.glob('/sys/class/hwmon/hwmon*/temp*_input'):
+            for p in (t for h in _entries('/sys/class/hwmon', 'hwmon') for t in _entries(h, 'temp') if t.endswith('_input')):
                 try:
                     with open(p) as f:
                         v = int(f.read().strip()) / 1000

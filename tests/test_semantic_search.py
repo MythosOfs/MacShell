@@ -3,8 +3,12 @@ import importlib.util
 import json
 import os
 import pathlib
+import socket
 import sqlite3
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
 
@@ -152,6 +156,41 @@ class FallbackAndClient(Base):
     def test_xerj_client_rejects_malformed_payload(self):
         with unittest.mock.patch.object(mod, "_http_json", return_value={"hits": {"hits": "nope"}}):
             self.assertEqual(mod.xerj_search("q", 3), [])
+
+    def test_no_node_is_noticed_without_loading_the_http_client(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            closed_port = probe.getsockname()[1]
+        code = ("import importlib.util as u, sys; s = u.spec_from_file_location('sem', sys.argv[1]); "
+                "m = u.module_from_spec(s); s.loader.exec_module(m); "
+                "print(m.xerj_available(sys.argv[2]), 'http.client' in sys.modules)")
+        out = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(SCRIPT), f"http://127.0.0.1:{closed_port}"],
+                             capture_output=True, text=True, timeout=30, check=True).stdout.split()
+        self.assertEqual(out, ["False", "False"])
+
+    def test_a_running_node_is_still_asked_over_http(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Ok(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200 if self.server.healthy else 503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv = HTTPServer(("127.0.0.1", 0), Ok)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}"
+            srv.healthy = True
+            self.assertTrue(mod.xerj_available(url, timeout=2))
+            srv.healthy = False
+            self.assertFalse(mod.xerj_available(url, timeout=2))
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
     def test_available_probe_never_raises(self):
         with unittest.mock.patch.object(mod.http.client, "HTTPConnection", side_effect=OSError("down")):

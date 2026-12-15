@@ -316,8 +316,24 @@ def load_snapshot() -> dict:
     return {d["id"]: d for d in docs if isinstance(d, dict) and isinstance(d.get("id"), str)}
 
 
+def _listening(target: str, timeout: float) -> bool:
+    """A plain connect first: "no xerj node here" is the usual answer on every Spotlight query, and it must not
+    cost the http.client import (16 ms of a 55 ms search)."""
+    host = target.split("://", 1)[-1].split("/", 1)[0]
+    name, _, port = host.rpartition(":")
+    if not port.isdigit():
+        name, port = host, "443" if target.startswith("https://") else "80"
+    try:
+        _lazy("socket").create_connection((name.strip("[]"), int(port)), timeout).close()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def xerj_available(url: str | None = None, timeout: float = 0.3) -> bool:
     target = (url or xerj_url())
+    if not _listening(target, timeout):
+        return False
     try:
         parts = _http().HTTPSConnection if target.startswith("https://") else _http().HTTPConnection
         host = target.split("://", 1)[-1]
@@ -447,7 +463,7 @@ def run_autoindex(url: str | None = None) -> str:
 def index(force: bool = False, url: str | None = None) -> dict:
     docs = collect_documents()
     result = materialize(docs, force=force)
-    by_file = result.pop("by_file", {})
+    result.pop("by_file", None)
     result.pop("by_id", None)
     if result["changed"] or force:
         result["xerj"] = run_autoindex(url) if xerj_available(url) else "offline"

@@ -72,6 +72,30 @@ class SysmonPersistentTests(unittest.TestCase):
                                        capture_output=True, text=True).stdout.split()
             self.assertEqual(leftovers, [], "orphan/child left after stop")
 
+    def test_a_foreign_state_file_does_not_stop_the_reader(self):
+        """Item 523: a state file with a `time` but nothing else (or not an object) used to end every run in a traceback."""
+        for bad in ('{"time": 1}', '"time-string"', '{"time": "x", "idle": 0, "total": 0, "net": 0}', "[]", "{"):
+            with tempfile.TemporaryDirectory() as d:
+                state = pathlib.Path(d) / "macshell"
+                state.mkdir()
+                (state / "sysmon.json").write_text(bad, encoding="utf-8")
+                out = subprocess.run(["python3", "-I", "-B", str(SCRIPT)], env=self._env(d),
+                                     capture_output=True, text=True, timeout=30)
+                self.assertEqual(out.returncode, 0, bad + "\n" + out.stderr)
+                self.assertTrue(0 <= json.loads(out.stdout)["cpu"] <= 100)
+                self.assertIn("idle", json.loads((state / "sysmon.json").read_text(encoding="utf-8")))
+                self.assertEqual(os.listdir(state), ["sysmon.json"])
+
+    def test_the_long_lived_reader_loads_no_heavy_modules(self):
+        """The stream process stays resident with the widget; glob/shutil/tempfile/pathlib were 2 MB of it."""
+        code = ("import importlib.util as u, sys; s = u.spec_from_file_location('sm', sys.argv[1]); "
+                "m = u.module_from_spec(s); s.loader.exec_module(m); m.get_sysmon(); "
+                "print(sorted({'glob', 'shutil', 'tempfile', 'pathlib', 'subprocess'} & set(sys.modules)))")
+        with tempfile.TemporaryDirectory() as d:
+            out = subprocess.run(["python3", "-S", "-I", "-B", "-c", code, str(SCRIPT)], env=self._env(d),
+                                 capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+        self.assertEqual(out, "[]")
+
     def test_qml_passes_seconds_to_stream(self):
         """The interval the QML actually passes must be seconds, and the reader must honour it."""
         cases = {"MacShell/SystemDialogs.qml": 2.0, "MacShell/SystemMonitorWidget.qml": 3.0}

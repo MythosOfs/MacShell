@@ -21,22 +21,34 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-_UTIL = __import__("importlib.util", fromlist=["*"])
-_spec = _UTIL.spec_from_file_location("macshell_ai_core", os.path.join(HERE, "ai_core.py"))
-if _spec is None or _spec.loader is None:
-    raise RuntimeError("ai_core.py not found next to live-transcribe.py")
-_core = _UTIL.module_from_spec(_spec)
-_old_dwb = sys.dont_write_bytecode
-sys.dont_write_bytecode = True
-try:
-    _spec.loader.exec_module(_core)
-finally:
-    sys.dont_write_bytecode = _old_dwb
-AI_RUNTIME = _core.load_runtime(HERE, "live-transcribe.py")
+_MODS = {}
+
+
+def _load(stem):
+    """Load a sibling module (ai_runtime, ai_core) once, without writing bytecode."""
+    mod = _MODS.get(stem)
+    if mod is None:
+        util = __import__("importlib.util", fromlist=["*"])
+        spec = util.spec_from_file_location("macshell_" + stem, os.path.join(HERE, stem + ".py"))
+        if spec is None or spec.loader is None:
+            raise RuntimeError(stem + ".py not found next to live-transcribe.py")
+        mod = util.module_from_spec(spec)
+        old = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(mod)
+        finally:
+            sys.dont_write_bytecode = old
+        _MODS[stem] = mod
+    return mod
+
+
+AI_RUNTIME = _load("ai_runtime")
 
 HOME = os.environ.get("HOME", os.path.expanduser("~"))
 # Never a shared /tmp directory: without XDG_RUNTIME_DIR another user could own it, and with it the socket and lock.
-RUNTIME_DIR = os.path.join(_core.runtime_dir(), "macshell")
+# (ai_core is only loaded for that fallback and by the daemon: `status` runs once a second while recording.)
+RUNTIME_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or _load("ai_core").runtime_dir(), "macshell")
 DATA_HOME = os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share"))
 TRANSCRIPT_DIR = os.environ.get("MACSHELL_TRANSCRIBE_DIR", os.path.join(DATA_HOME, "macshell", "transcripts"))
 SOCKET_PATH = os.environ.get("MACSHELL_TRANSCRIBE_SOCKET", os.path.join(RUNTIME_DIR, "live-transcribe.sock"))
@@ -93,7 +105,13 @@ SAMPLE_FORMAT = "s16"
 
 
 def _which(name: str) -> str:
-    return _shutil().which(name) or ""
+    """Full path of a command on PATH, or ''. `status` runs once a second while recording and looks up three
+    commands at import: a plain PATH scan instead of the shutil import (6 ms of its 27 ms)."""
+    for d in (os.environ.get("PATH") or os.defpath).split(os.pathsep):
+        p = os.path.join(d, name)
+        if d and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return ""
 
 
 def _first_existing(*candidates: str) -> str:
@@ -196,11 +214,11 @@ def audio_command(
     dev = device or (monitor if target == "system" else "")
     rec = recorder
     if rec == "auto":
-        if target == "system" and _shutil().which("parec"):
+        if target == "system" and _which("parec"):
             rec = "parec"
-        elif _shutil().which("pw-record"):
+        elif _which("pw-record"):
             rec = "pw-record"
-        elif _shutil().which("parec"):
+        elif _which("parec"):
             rec = "parec"
         else:
             rec = "pw-record"
@@ -376,7 +394,7 @@ def write_transcript(text: str, when: float | None = None, mode: str = "note",
 
 
 def copy_to_clipboard(text: str) -> bool:
-    if not str(text or "").strip() or not _shutil().which("wl-copy"):
+    if not str(text or "").strip() or not _which("wl-copy"):
         return False
     try:
         _subprocess().run(["wl-copy", text], check=False, timeout=5)
@@ -390,10 +408,10 @@ def paste_text(text: str) -> bool:
     if not str(text or "").strip():
         return False
     try:
-        if _shutil().which("wtype"):
+        if _which("wtype"):
             _subprocess().run(["wtype", "--", text], check=False, timeout=30)
             return True
-        if _shutil().which("ydotool"):
+        if _which("ydotool"):
             _subprocess().run(["ydotool", "type", "--file", "-"], input=text,
                            text=True, check=False, timeout=30)
             return True
@@ -650,7 +668,7 @@ def _recv_line(sock: _socket().socket, limit: int = 1 << 20) -> str:
 
 def request(payload: dict[str, Any], timeout: float = 5.0) -> dict[str, Any] | None:
     """Send one request to a running daemon; None when it is not running."""
-    if not _Path(SOCKET_PATH).exists():
+    if not os.path.exists(SOCKET_PATH):
         return None
     try:
         with _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM) as sock:
@@ -731,11 +749,11 @@ def _handle(daemon: Daemon, req: dict[str, Any]) -> dict[str, Any]:
 
 def serve() -> int:
     if os.path.dirname(SOCKET_PATH) == RUNTIME_DIR:
-        _core.ensure_runtime_dir(RUNTIME_DIR)             # 0700, ours, not a symlink
+        _load("ai_core").ensure_runtime_dir(RUNTIME_DIR)  # 0700, ours, not a symlink
     else:
         _Path(SOCKET_PATH).parent.mkdir(parents=True, exist_ok=True)      # MACSHELL_TRANSCRIBE_SOCKET override
     fcntl = _lazy("fcntl")
-    lock_file = os.fdopen(_core.open_secure_file(LOCK_PATH, os.O_WRONLY | os.O_CREAT, 0o600), "w")
+    lock_file = os.fdopen(_load("ai_core").open_secure_file(LOCK_PATH, os.O_WRONLY | os.O_CREAT, 0o600), "w")
     try:
         fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:

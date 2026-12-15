@@ -13,18 +13,15 @@ import json
 import math
 import os
 import re
-import shutil
 import signal
-import socket
-import sqlite3
 import stat
-import struct
 import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
-from urllib.parse import quote, urlsplit
+
+# One start per Spotlight keystroke: sqlite3, socket and urllib.parse load inside the providers that need them
+# (no Helium profile, no tab bridge: never), and `which` below replaces the shutil import.
 
 PROVIDER_BUDGET = 0.15          # seconds per provider (they run in parallel)
 CHILD_TIMEOUT = 0.13            # child processes must end before the budget so none outlives the script
@@ -51,6 +48,15 @@ def _kill_tree(proc: subprocess.Popen) -> bytes:
         return out or b""
     except (subprocess.TimeoutExpired, OSError, ValueError):
         return b""
+
+
+def which(name: str) -> str:
+    """Full path of a command on PATH, or ''."""
+    for d in (os.environ.get("PATH") or os.defpath).split(os.pathsep):
+        p = os.path.join(d, name)
+        if d and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return ""
 
 
 def run_child(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> str:
@@ -108,6 +114,7 @@ def match_score(query: str, *fields: str) -> int:
 
 def web_url(url: str) -> str:
     """Only http(s) URLs are offered; javascript:, file:, chrome:// and friends are dropped."""
+    from urllib.parse import urlsplit
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -117,22 +124,27 @@ def web_url(url: str) -> str:
 
 # ── Helium (Chromium) ────────────────────────────────────────────────────────
 
-def helium_dir() -> Path:
+def config_home() -> str:
+    return os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+
+
+def helium_dir() -> str:
     env = os.environ.get("MACSHELL_HELIUM_PROFILE")
     if env:
-        return Path(env).expanduser()
-    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return base / "net.imput.helium" / "Default"
+        return os.path.expanduser(env)
+    return os.path.join(config_home(), "net.imput.helium", "Default")
 
 
 def provide_bookmarks(query: str, deadline: float) -> list[dict]:
-    path = helium_dir() / "Bookmarks"
+    path = os.path.join(helium_dir(), "Bookmarks")
     try:
-        if path.stat().st_size > 32 * 1024 * 1024:
+        if os.stat(path).st_size > 32 * 1024 * 1024:
             return []
-        data = json.loads(path.read_text(encoding="utf-8"))
+        with open(path, encoding="utf-8") as f:
+            data = json.loads(f.read())
     except (OSError, ValueError):
         return []
+    from urllib.parse import urlsplit
     hits: list[dict] = []
     stack = [r for r in (data.get("roots") or {}).values() if isinstance(r, dict)]
     while stack and time.monotonic() < deadline:
@@ -151,19 +163,22 @@ def provide_bookmarks(query: str, deadline: float) -> list[dict]:
     return hits
 
 
-def history_db_uri(path: Path) -> str:
+def history_db_uri(path: str) -> str:
     # immutable=1: no locks, no journal/WAL reads, so a running Helium (which keeps History locked) never blocks us
     # and we never touch its files. A page the browser is writing at this instant may be missing; that is fine here.
+    from urllib.parse import quote
     return "file:" + quote(str(path)) + "?mode=ro&immutable=1"
 
 
 def provide_history(query: str, deadline: float) -> list[dict]:
-    path = helium_dir() / "History"
-    if not path.is_file():
+    path = os.path.join(helium_dir(), "History")
+    if not os.path.isfile(path):
         return []
     q = query.strip()
     if len(q) < 2:
         return []
+    import sqlite3
+    from urllib.parse import urlsplit
     like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     try:
         con = sqlite3.connect(history_db_uri(path), uri=True, timeout=0, check_same_thread=False)
@@ -195,6 +210,8 @@ def provide_history(query: str, deadline: float) -> list[dict]:
 
 def _unix_peer_ok(sock: socket.socket) -> bool:
     """Only talk to a same-uid peer (SO_PEERCRED), so a foreign socket cannot feed us fake tabs/actions."""
+    import socket
+    import struct
     if not hasattr(socket, "SO_PEERCRED"):
         return True
     try:
@@ -216,6 +233,7 @@ def provide_tabs(query: str, deadline: float) -> list[dict]:
         return []
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
         return []
+    import socket
     buf = b""
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
@@ -248,7 +266,7 @@ def provide_tabs(query: str, deadline: float) -> list[dict]:
 # ── Hyprland windows ─────────────────────────────────────────────────────────
 
 def provide_windows(query: str, deadline: float) -> list[dict]:
-    hyprctl = shutil.which("hyprctl")
+    hyprctl = which("hyprctl")
     if not hyprctl:
         return []
     try:
@@ -278,7 +296,7 @@ MEDIA_WORDS = ("media", "music", "musik", "playing", "now playing", "player", "p
 
 
 def provide_media(query: str, deadline: float) -> list[dict]:
-    playerctl = shutil.which("playerctl")
+    playerctl = which("playerctl")
     if not playerctl:
         return []
     out = run_child([playerctl, "-a", "metadata", "--format",
@@ -308,9 +326,9 @@ def provide_media(query: str, deadline: float) -> list[dict]:
 
 def configured_dirs() -> list[str]:
     """contentDirs from ~/.config/macbar/spotlight-content.json (written by shell-ai.py config-set)."""
-    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     try:
-        dirs = json.loads((base / "macbar" / "spotlight-content.json").read_text(encoding="utf-8")).get("contentDirs")
+        with open(os.path.join(config_home(), "macbar", "spotlight-content.json"), encoding="utf-8") as f:
+            dirs = json.loads(f.read()).get("contentDirs")
     except (OSError, ValueError, AttributeError):
         return []
     return [d for d in dirs if isinstance(d, str)] if isinstance(dirs, list) else []
@@ -331,7 +349,7 @@ def content_dirs() -> list[str]:
 
 def provide_content(query: str, deadline: float) -> list[dict]:
     q = query.strip()
-    rg = shutil.which("rg")
+    rg = which("rg")
     dirs = content_dirs()
     if not rg or not dirs or len(q) < 3:
         return []
