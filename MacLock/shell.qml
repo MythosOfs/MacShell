@@ -32,6 +32,7 @@ ShellRoot {
     // Generation of the current unlock animation: a lock() arriving while the 430 ms unlock timer is armed bumps
     // this so the stale timer no longer drops the new lock request (the old code cleared lockRequested unconditionally).
     property int unlockGen: 0
+    function screenName(s) { return s ? s.name : ""; }
     function requestLock() {
         if (preview) return;
         // Re-read the user's settings on every lock: in daemon mode this process can live for
@@ -431,7 +432,7 @@ ShellRoot {
             LockScreen {
                 anchors.fill: parent
                 st: lockState
-                isPrimary: root.primary === "" || (surf.screen !== null && surf.screen.name === root.primary)
+                isPrimary: root.primary === "" || screenName(surf.screen) === root.primary
             }
         }
     }

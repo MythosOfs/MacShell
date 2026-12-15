@@ -352,6 +352,7 @@ Item {
                                 }
                                 // Mini Weather card
                                 Rectangle {
+                                    id: wxCard
                                     readonly property var wgt: barCtx.hub ? barCtx.hub.widgets : null
                                     width: Math.floor((parent.width - 8) / 2); height: 78; radius: 14
                                     color: palCtx.tile; border.width: 1; border.color: Qt.rgba(palCtx.tileBorder.r, palCtx.tileBorder.g, palCtx.tileBorder.b, palCtx.tileBorder.a * 0.4)
@@ -359,16 +360,16 @@ Item {
                                         anchors.fill: parent; anchors.margins: 10; spacing: 2
                                         Text {
                                             width: parent.width; elide: Text.ElideRight
-                                            text: (parent.parent.wgt && parent.parent.wgt.wxReady) ? parent.parent.wgt.wxCity : I18n.tr("Weather")
+                                            text: (wxCard.wgt && wxCard.wgt.wxReady) ? wxCard.wgt.wxCity : I18n.tr("Weather")
                                             color: palCtx.fg2; font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 11; font.weight: Font.DemiBold
                                         }
                                         Text {
-                                            text: (parent.parent.wgt && parent.parent.wgt.wxReady) ? (Math.round(parent.parent.wgt.wxTemp) + "\u00b0") : "\u2014"
+                                            text: (wxCard.wgt && wxCard.wgt.wxReady) ? (Math.round(wxCard.wgt.wxTemp) + "\u00b0") : "\u2014"
                                             color: palCtx.fg; font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 22; font.weight: Font.DemiBold
                                         }
                                         Text {
                                             width: parent.width; elide: Text.ElideRight
-                                            text: (parent.parent.wgt && parent.parent.wgt.wxReady && parent.parent.wgt.wxInfo) ? parent.parent.wgt.wxInfo.t : I18n.tr("No location data")
+                                            text: (wxCard.wgt && wxCard.wgt.wxReady && wxCard.wgt.wxInfo) ? wxCard.wgt.wxInfo.t : I18n.tr("No location data")
                                             color: palCtx.fg2; font.family: barCtx.fontForWeight(Font.Normal, palCtx.fam); font.pixelSize: 10
                                         }
                                     }

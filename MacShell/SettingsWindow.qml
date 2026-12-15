@@ -23,6 +23,9 @@ Window {
     required property var dock
     readonly property var root: dock
     readonly property bool glassGeoOk: prefsGlassGeo.ok   // read by MacDock (winGlassBg)
+    function omValues(m) { return m ? m.values : []; }
+    function hasCursorVisible(item) { return !!(item && item.cursorVisible !== undefined); }
+    function loaderFlag(ld, name) { return !!(ld && ld.item && ld.item[name]); }
 
     // ═════════════════════════════════════════════════════════════════
     //  SETTINGS UI  —  macOS "System Settings" look
@@ -74,7 +77,7 @@ Window {
         }
         Image {
             id: ic
-            visible: r.iconSource != ""
+            visible: r.iconSource !== ""
             source: r.iconSource
             x: 14
             width: 28; height: 28
@@ -154,6 +157,7 @@ Window {
 
     // slider: identical to the Control Center sliders (thin bar, knob on hover, Liquid Glass knob while held; see GlassSlider.qml)
     component SSlider: GlassSlider {
+        id: sld
         required property var t
         fg: t.text
         fillColor: t.accent
@@ -192,9 +196,9 @@ Window {
             font.pixelSize: 11
             MouseArea {
                 anchors.fill: parent; anchors.margins: -5
-                enabled: parent.parent.canReset
+                enabled: sld.canReset
                 cursorShape: Qt.PointingHandCursor
-                onClicked: parent.parent.moved(Number(parent.parent.resetValue))
+                onClicked: sld.moved(Number(sld.resetValue))
             }
         }
     }
@@ -587,7 +591,7 @@ Window {
 
     // System Settings keys: Cmd+F search, Cmd+[ / Cmd+] (and Alt+arrows) back / forward.
     // Suppressed while a text field is focused so typing (Ctrl+W word delete, Alt+arrow word jumps) is not stolen.
-    readonly property bool textInputFocused: { var af = activeFocusItem; return !!(af && af.cursorVisible !== undefined); }
+    readonly property bool textInputFocused: { var af = activeFocusItem; return hasCursorVisible(af); }
     Shortcut { sequences: ["Ctrl+F"]; enabled: !prefsWindow.textInputFocused; onActivated: { searchInput.forceActiveFocus(); searchInput.selectAll(); } }
     Shortcut { sequences: ["Ctrl+[", "Alt+Left"]; enabled: !prefsWindow.textInputFocused; onActivated: prefsWindow.back() }
     Shortcut { sequences: ["Ctrl+]", "Alt+Right"]; enabled: !prefsWindow.textInputFocused; onActivated: prefsWindow.forward() }
@@ -739,7 +743,7 @@ Window {
         // then modal update dialog -> search query -> inline TextInput blur -> close window.
         Keys.onEscapePressed: ev => {
             var af = prefsWindow.activeFocusItem;
-            var inlineEditing = !!(af && af !== windowFrame && af !== searchInput && af.cursorVisible !== undefined);
+            var inlineEditing = !!(af && af !== windowFrame && af !== searchInput && hasCursorVisible(af));
             var act = Nav.escapeAction({
                 updateDialogOpen: !!(root.bar && root.bar.updateDialogOpen),
                 searchQuery: searchInput.text !== "",
@@ -837,7 +841,7 @@ Window {
             x: 1; y: 1; z: -1
             width: sidebar.edge + 23; height: windowFrame.height - 2
             active: prefsWindow.visible && root.liquidActive && prefsGlassGeo.ok && root.wallpaperFor(prefsGlassGeo.mon) !== ""
-            readonly property bool on: status === Loader.Ready && !!item && item.ready
+            readonly property bool on: status === Loader.Ready && loaderFlag(sbGlass, "ready")
             sourceComponent: Item {
                 id: sgl
                 readonly property real m: 64            // backdrop margin (room for the blur and the refraction)
@@ -2048,7 +2052,7 @@ Window {
                 t: pal
                 // running status-notifier apps plus the ones already kept out, so a blocked app that quit can be re-allowed
                 readonly property var apps: {
-                    var out = [], seen = {}, v = SystemTray.items.values;
+                    var out = [], seen = {}, v = omValues(SystemTray.items);
                     for (var i = 0; i < v.length; i++) {
                         var id = String(v[i].id || "");
                         if (id === "" || seen[id]) continue;
@@ -4964,8 +4968,8 @@ Window {
         Column {
             id: sndPane
             spacing: 10
-            readonly property var outs: Pipewire.nodes.values.filter(function (n) { return n.isSink && !n.isStream && n.audio; })
-            readonly property var ins: Pipewire.nodes.values.filter(function (n) { return !n.isSink && !n.isStream && n.audio && (n.name || "").indexOf("monitor") < 0; })
+            readonly property var outs: omValues(Pipewire.nodes).filter(function (n) { return n.isSink && !n.isStream && n.audio; })
+            readonly property var ins: omValues(Pipewire.nodes).filter(function (n) { return !n.isSink && !n.isStream && n.audio && (n.name || "").indexOf("monitor") < 0; })
             readonly property var src: Pipewire.defaultAudioSource
             PwObjectTracker { objects: [Pipewire.defaultAudioSink, Pipewire.defaultAudioSource] }
             SCard {

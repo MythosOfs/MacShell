@@ -11,7 +11,7 @@ import "shared/LiquidGlass.js" as LiquidGlass
 Item {
     id: g
 
-    property Item widget: null
+    property var widget: null
     property Item glassSource: null
 
     property real shadowAmt: 0
@@ -23,6 +23,8 @@ Item {
 
     readonly property real padPx: LiquidGlass.SHADER_PAD
 
+    function glassProp(name, fallback) { return g.glassSource ? (g.glassSource[name] !== undefined ? g.glassSource[name] : fallback) : fallback; }
+
     x: -padPx
     y: -padPx
     width: (widget ? widget.width : 0) + 2 * padPx
@@ -33,11 +35,10 @@ Item {
         fragmentShader: g.widget ? g.widget.shaderUrl : ""
         onStatusChanged: if (status === ShaderEffect.Error) g.failed()
 
-        property variant src: g.glassSource ? g.glassSource.texture : null
+        property variant src: g.glassProp("texture", null)
         property vector2d itemSize: Qt.vector2d(width, height)
         property vector2d glassSize: Qt.vector2d(g.widget ? g.widget.width : 0, g.widget ? g.widget.height : 0)
-        property vector2d srcSize: Qt.vector2d(g.glassSource ? g.glassSource.texW : 1,
-                                              g.glassSource ? g.glassSource.texH : 1)
+        property vector2d srcSize: Qt.vector2d(g.glassProp("texW", 1), g.glassProp("texH", 1))
         property vector2d srcOffset: Qt.vector2d(g.widget ? LiquidGlass.srcOffsetX(g.widget.screenX, 0, g.padPx) : 0,
                                                  g.widget ? LiquidGlass.srcOffsetY(g.widget.screenY, 0, g.padPx) : 0)
 

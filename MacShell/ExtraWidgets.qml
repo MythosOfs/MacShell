@@ -22,9 +22,10 @@ Item {
     readonly property bool editing: host ? host.editing : false
     readonly property color accent: hub && hub.dock ? hub.dock.accent : "#0A84FF"
     readonly property string cfgDir: host ? host.configDir : Quickshell.env("HOME") + "/.config/macwidgets"
-    Process { command: ["mkdir", "-p", root.cfgDir]; running: true }
     property bool typing: false
     signal cancelTypingRequested()
+    function omValues(m) { return m ? m.values : []; }
+    function parentCtx(p) { return p ? p.ctx : null; }
     function cancelTyping() {
         typing = false;
         cancelTypingRequested();
@@ -162,7 +163,7 @@ Item {
 
     // batteries: this Mac + anything UPower knows about (headsets, mice, keyboards…)
     readonly property var batteries: {
-        var out = [], ds = UPower.devices.values;
+        var out = [], ds = omValues(UPower.devices);
         for (var i = 0; i < ds.length; i++) {
             var d = ds[i];
             if (!d.isPresent && !d.isLaptopBattery) continue;
@@ -248,7 +249,7 @@ Item {
     Component {
         id: cBatteries
         Item {
-            readonly property var ctx: parent ? parent.ctx : null
+            readonly property var ctx: root.parentCtx(parent)
             readonly property bool med: ctx && ctx.size !== "s"
             readonly property var list: root.batteries
             function ringColor(b) { return ctx && ctx.mono ? ctx.fg : (b.pct <= 20 && !b.charging ? "#FF453A" : "#30D158"); }
@@ -323,7 +324,7 @@ Item {
     Component {
         id: cNotes
         Item {
-            readonly property var ctx: parent ? parent.ctx : null
+            readonly property var ctx: root.parentCtx(parent)
             Row {
                 id: nHead
                 spacing: 6
@@ -345,7 +346,7 @@ Item {
     Component {
         id: cPhotos
         Item {
-            readonly property var ctx: parent ? parent.ctx : null
+            readonly property var ctx: root.parentCtx(parent)
             // full bleed: the photo fills the widget (the Loader for photos has no margins)
             Item { id: pMask; anchors.fill: parent; visible: false; layer.enabled: true; Rectangle { anchors.fill: parent; radius: 28; color: "black" } }
             Item {
@@ -381,7 +382,7 @@ Item {
         Item {
             id: remRoot
             anchors.fill: parent
-            readonly property var ctx: parent ? parent.ctx : null
+            readonly property var ctx: root.parentCtx(parent)
             readonly property var open: root.reminders.filter(function (r) { return !r.done; })
             readonly property color blue: ctx && ctx.mono ? ctx.fg : "#0A84FF"
             Item {
@@ -681,7 +682,7 @@ Item {
         id: cAlarms
         Item {
             id: ca
-            readonly property var ctx: parent ? parent.ctx : null
+            readonly property var ctx: root.parentCtx(parent)
             readonly property var ck: root.hub ? root.hub.clock : null
             readonly property string size: ctx ? ctx.size : "s"
             readonly property color fg: ctx ? ctx.fg : "white"
@@ -701,6 +702,7 @@ Item {
                 height: ca.size === "s" ? parent.height : (ca.size === "m" ? parent.height : 132)
                 // timer
                 Item {
+                    id: timerBox
                     visible: ca.hasTimer
                     anchors.fill: parent
                     readonly property real remain: ca.ck ? ca.ck.timerLeft() : 0
@@ -728,7 +730,7 @@ Item {
                         Column {
                             anchors.centerIn: parent
                             spacing: 0
-                            Text { anchors.horizontalCenter: parent.horizontalCenter; text: ca.ck ? ca.ck.fmtDur(parent.parent.parent.remain) : ""; color: ca.fg; font.family: root.fam; font.pixelSize: tring.width * 0.2; font.weight: Font.Medium; font.features: { "tnum": 1 } }
+                            Text { anchors.horizontalCenter: parent.horizontalCenter; text: ca.ck ? ca.ck.fmtDur(timerBox.remain) : ""; color: ca.fg; font.family: root.fam; font.pixelSize: tring.width * 0.2; font.weight: Font.Medium; font.features: { "tnum": 1 } }
                             Text { anchors.horizontalCenter: parent.horizontalCenter; text: ca.ck ? (ca.ck.timer.state === "paused" ? I18n.tr("Paused") : (ca.ck.timer.label || I18n.tr("Timer"))) : ""; color: ca.fg2; font.family: root.fam; font.pixelSize: Math.max(10, tring.width * 0.085) }
                         }
                     }
@@ -831,7 +833,8 @@ Item {
     Component {
         id: cStocks
         Item {
-            readonly property var ctx: parent ? parent.ctx : null
+            id: stkRoot
+            readonly property var ctx: root.parentCtx(parent)
             readonly property bool med: ctx && ctx.size !== "s"
             readonly property var syms: root.stockSymbols
             function chg(q) { return q && q.pc ? (q.p - q.pc) / q.pc * 100 : 0; }
@@ -844,9 +847,9 @@ Item {
                 readonly property var q: root.stocks[syms[0]]
                 Text { text: syms[0]; color: ctx ? ctx.fg : "white"; font.family: Fonts.forWeight(Font.Bold, root.fam); font.pixelSize: 16; font.weight: Font.Bold }
                 Text { width: parent.width; elide: Text.ElideRight; text: parent.q ? parent.q.name : I18n.tr("Loading…"); color: ctx ? ctx.fg2 : "white"; font.family: root.fam; font.pixelSize: 11 }
-                Spark { width: parent.width; height: 52; values: parent.q ? parent.q.c : []; base: parent.q ? parent.q.pc : 0; color: parent.parent.col(parent.q) }
+                Spark { width: parent.width; height: 52; values: parent.q ? parent.q.c : []; base: parent.q ? parent.q.pc : 0; color: stkRoot.col(parent.q) }
                 Text { text: parent.q ? parent.q.p.toFixed(2) : "--"; color: ctx ? ctx.fg : "white"; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 18; font.weight: Font.DemiBold }
-                Text { text: parent.q ? (parent.parent.chg(parent.q) >= 0 ? "+" : "") + parent.parent.chg(parent.q).toFixed(2) + "%" : ""; color: parent.parent.col(parent.q); font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 12; font.weight: Font.DemiBold }
+                Text { text: parent.q ? (stkRoot.chg(parent.q) >= 0 ? "+" : "") + stkRoot.chg(parent.q).toFixed(2) + "%" : ""; color: stkRoot.col(parent.q); font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 12; font.weight: Font.DemiBold }
             }
             // medium: watchlist
             Column {

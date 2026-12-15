@@ -44,9 +44,20 @@ Scope {
         else if (dock) darkMode = dock.darkMode;
     }
 
-    function open() { syncTheme(); win.visible = true; win.raise(); win.requestActivate(); }
-    function close() { win.visible = false; }
-    function toggle() { if (win.visible) close(); else open(); }
+    property bool winEver: false
+    function winItem() { return winLoader.item; }
+    function winShow(w) { if (!w) return; w.visible = true; w.raise(); w.requestActivate(); }
+    function winHide(w) { if (w) w.visible = false; }
+    function winIsVisible(w) { return !!(w && w.visible); }
+    function open() {
+        syncTheme();
+        var w = winLoader.item;
+        if (w) { winShow(w); return; }
+        winEver = true;
+        Qt.callLater(function () { winShow(winLoader.item); });
+    }
+    function close() { winHide(winLoader.item); }
+    function toggle() { if (winIsVisible(winLoader.item)) close(); else open(); }
 
     function parse(text) {
         var o = {}, ls = text.split("\n");
@@ -91,7 +102,7 @@ Scope {
         }
     }
     // keep the value current while the window stays open
-    Timer { interval: 60000; repeat: true; running: win.visible; onTriggered: root.refreshUptime() }
+    Timer { interval: 60000; repeat: true; running: winIsVisible(winLoader.item); onTriggered: root.refreshUptime() }
 
     // the spec rows: [label, value, small grey line under it]
     readonly property var rows: {
@@ -118,7 +129,10 @@ Scope {
         return "";
     }
 
-    Window {
+    Loader {
+        id: winLoader
+        active: root.winEver
+        sourceComponent: Window {
         id: win
         title: "About This Linux"
         readonly property real uiS: root.bar ? root.bar.uiScale : 1      // UI scale (Settings → Menu Bar)
@@ -383,6 +397,7 @@ Scope {
                     lineHeight: 1.1
                 }
             }
+        }
         }
     }
 }

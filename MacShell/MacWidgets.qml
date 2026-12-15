@@ -484,10 +484,12 @@ Scope {
     }
     Timer { id: saveTimer; interval: 400; onTriggered: root.saveSettings() }
 
+    function omValues(m) { return m ? m.values : []; }
+
     // ───────────── music player (MPRIS) ─────────────
     // the player that is playing, otherwise the first one (same rule as the Menu Bar's media widget)
     readonly property var player: {
-        var ps = Mpris.players.values, best = null;
+        var ps = omValues(Mpris.players), best = null;
         for (var i = 0; i < ps.length; i++) {
             if (ps[i].isPlaying) return ps[i];
             if (!best) best = ps[i];

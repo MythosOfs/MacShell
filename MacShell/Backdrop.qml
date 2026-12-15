@@ -252,10 +252,11 @@ import Quickshell
                         property int settleN: 0
                         // off unless MACSHELL_BURST=1 is set in the environment: the extra rebuilds / frames right after a layout change are experimental
                         function burst() { if (Quickshell.env("MACSHELL_BURST") !== "1" || !bd.hostShown || !flatRoot.needed || barRef.captureHeld) return; settleN = 0; glassSettle.restart(); }
+                        function repItem(rep, i) { return rep ? rep.itemAt(i) : null; }
                         function rearm() {
                             if (barRef.captureHeld || barRef.backdropDraining) return;
                             for (var q = 0; q < wrep.count; q++) {
-                                var it = wrep.itemAt(q);
+                                var it = repItem(wrep, q);
                                 if (it && it.cap && !it.gone && it.captureActive) { it.cap.kick(); it.cap.snap(); }
                             }
                         }
@@ -271,7 +272,7 @@ import Quickshell
                             onTriggered: {
                                 var out = [];
                                 for (var q = 0; q < wrep.count; q++) {
-                                    var it = wrep.itemAt(q), c = it ? it.cap : null;
+                                    var it = repItem(wrep, q), c = it ? it.cap : null;
                                     if (!it || !c) continue;
                                     out.push(String(it.addr).slice(-5) + " " + Math.round(it.width) + "x" + Math.round(it.height)
                                              + " tl=" + (it.tl ? "y" : "NULL") + " held=" + (c.held ? "y" : "n") + " pic=" + (c.hasContent ? "y" : "n")
@@ -284,7 +285,7 @@ import Quickshell
                         // take a brand-new frame of every window (after the bar changed size and the windows moved / resized)
                         function recapture() {
                             for (var q = 0; q < wrep.count; q++) {
-                                var it = wrep.itemAt(q);
+                                var it = repItem(wrep, q);
                                 if (it && it.cap) it.cap.snap();
                             }
                         }
@@ -330,7 +331,7 @@ import Quickshell
                                 var retry = false;
                                 for (var q = wm.count - 1; q >= 0; q--) {
                                     if (!wm.get(q).gone) continue;
-                                    var it = wrep.itemAt(q);
+                                    var it = repItem(wrep, q);
                                     if (it && it.cap && it.cap.held !== null) { retry = true; continue; }
                                     wm.remove(q);
                                 }

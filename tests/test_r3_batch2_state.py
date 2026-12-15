@@ -38,7 +38,7 @@ class MacLockStateTest(unittest.TestCase):
 
     def test_null_surface_is_not_primary(self) -> None:
         self.assertNotRegex(MACLOCK, r"surf\.screen === null\s*\|\|")
-        self.assertIn("surf.screen !== null && surf.screen.name === root.primary", MACLOCK)
+        self.assertIn("screenName(surf.screen) === root.primary", MACLOCK)
 
     def test_canvas_mode_default_is_off_everywhere(self) -> None:
         # only the canvasMode defaults/fallbacks, not the valid "both" fetcher mode in LockScreen

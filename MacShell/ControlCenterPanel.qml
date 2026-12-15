@@ -15,6 +15,8 @@ Item {
     property var hostLoader: null
     property var wifiContentComp: null
     property var btContentComp: null
+    function loaderItem(ld) { return ld ? ld.item : null; }
+    function loaderProp(ld, name) { return ld && ld.item ? ld.item[name] : undefined; }
 
                         id: cc
                         z: 10
@@ -645,7 +647,7 @@ Item {
                                 x: 12; y: 12
                                 width: parent.width - 24
                                 sourceComponent: wifiContentComp
-                                onLoaded: { item.pp = ccPalCtx; item.showBack = true; item.back.connect(function () { uiCtx.ccPage = ""; }); }
+                                onLoaded: { var w = loaderItem(wifiPageLoad); w.pp = ccPalCtx; w.showBack = true; w.back.connect(function () { uiCtx.ccPage = ""; }); }
                             }
                         }
 
@@ -667,7 +669,7 @@ Item {
                                 x: 12; y: 12
                                 width: parent.width - 24
                                 sourceComponent: btContentComp
-                                onLoaded: { item.pp = ccPalCtx; item.showBack = true; item.back.connect(function () { uiCtx.ccPage = ""; }); }
+                                onLoaded: { var w = loaderItem(btPageLoad); w.pp = ccPalCtx; w.showBack = true; w.back.connect(function () { uiCtx.ccPage = ""; }); }
                             }
                         }
 
@@ -1052,14 +1054,14 @@ Item {
                                         }
                                         Connections {
                                             target: uiCtx
-                                            function onCcKbFireChanged() { if (ct.kbFocus && ctLoader.item && typeof ctLoader.item.clicked === "function") ctLoader.item.clicked(); }
+                                            function onCcKbFireChanged() { var it = loaderItem(ctLoader); if (ct.kbFocus && it && typeof it.clicked === "function") it.clicked(); }
                                         }
                                         Rectangle {
                                             visible: ct.kbFocus
                                             z: 80
                                             anchors.centerIn: ctLoader
                                             width: ctLoader.width + 7; height: ctLoader.height + 7
-                                            radius: 3.5 + (ct.small ? 31.5 : Math.min((ctLoader.item && ctLoader.item.radius !== undefined) ? ctLoader.item.radius : 34, ctLoader.width / 2, ctLoader.height / 2))
+                                            radius: 3.5 + (ct.small ? 31.5 : Math.min((loaderProp(ctLoader, "radius") !== undefined) ? loaderProp(ctLoader, "radius") : 34, ctLoader.width / 2, ctLoader.height / 2))
                                             color: "transparent"
                                             border.width: 3
                                             border.color: Qt.rgba(barCtx.accent.r, barCtx.accent.g, barCtx.accent.b, 0.75)
@@ -1080,7 +1082,7 @@ Item {
                                                 tightHit: true              // the clickable area is just the drawn knob
                                                 hitInset: 4                 // ...and a little smaller than it (the stroke's padding + 1px)
                                                 cornerR: ct.small ? 31.5
-                                                         : Math.min((ctLoader.item && ctLoader.item.radius !== undefined) ? ctLoader.item.radius : 34, ctShape.width / 2, ctShape.height / 2)
+                                                         : Math.min((loaderProp(ctLoader, "radius") !== undefined) ? loaderProp(ctLoader, "radius") : 34, ctShape.width / 2, ctShape.height / 2)
                                                 inset: ct.small ? 1.5 : 1
                                                 property real p0x: 0
                                                 property real p0y: 0

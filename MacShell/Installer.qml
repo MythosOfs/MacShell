@@ -270,6 +270,7 @@ Scope {
                             Repeater {
                                 model: root.groups
                                 delegate: Column {
+                                    id: grpCol
                                     required property var modelData
                                     width: compCol.width
                                     spacing: 4
@@ -279,7 +280,7 @@ Scope {
                                         width: parent.width
                                         spacing: 6
                                         Repeater {
-                                            model: parent.parent.modelData.pkgs
+                                            model: grpCol.modelData.pkgs
                                             delegate: Rectangle {
                                                 required property string modelData
                                                 readonly property string st: root.stateOf(modelData)

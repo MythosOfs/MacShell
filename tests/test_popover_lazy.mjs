@@ -44,7 +44,7 @@ assert.match(spotPanel, /Component\.onCompleted: if \(uiCtx\.pop === "spot"\) sp
 assertSealed(spot, ["spotRoot", "spot", "spInput", "appsInput", "clipInput", "emojiInput", "spFocusTimer", "clipGhost"]);
 for (const fn of ["clearSearchInputs", "focusSearch", "searchTextEmpty"]) {
     assert.match(spotPanel, new RegExp(`function ${fn}\\(`), `spotRoot.${fn} missing`);
-    assert.match(bar.slice(0, spot.open), new RegExp(`spotUi\\.item\\.${fn}\\(`), `${fn} is not called through spotUi.item`);
+    assert.match(bar.slice(0, spot.open), new RegExp(`(?:spotUi\\.item|su)\\.${fn}\\(`), `${fn} is not called through spotUi.item`);
 }
 
 // ── R3-K1: Hub, Control Center and Notification Centre are external files; the smaller popovers stay inline ──

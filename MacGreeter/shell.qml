@@ -334,7 +334,8 @@ ShellRoot {
 
             LockScreen {
                 id: ls
-                anchors.fill: parent
+                x: 0; y: 0
+                width: win.width; height: win.height
                 st: gs
                 isPrimary: win.primary
             }

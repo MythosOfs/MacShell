@@ -67,10 +67,10 @@ function extractFn(src, name) {
 
     // Overlay backdrops in MacBar stay detached while hidden and only capture overlapping windows
     assert.match(barQml, /id:\s*spotBackdrop[\s\S]{0,500}spotWin\.openish && !root\.gaming/);
-    assert.match(barQml, /id:\s*spotBackdrop[\s\S]{0,500}item\.regionOnly = true/);
-    assert.match(barQml, /id:\s*swBackdrop[\s\S]{0,500}item\.regionOnly = true/);
-    assert.match(barQml, /id:\s*wpBackdrop[\s\S]{0,500}item\.regionOnly = true/);
-    assert.match(barQml, /id:\s*osdBackdrop[\s\S]{0,500}item\.regionOnly = true/);
+    assert.match(barQml, /id:\s*spotBackdrop[\s\S]{0,500}(?:item|it)\.regionOnly = true/);
+    assert.match(barQml, /id:\s*swBackdrop[\s\S]{0,500}(?:item|it)\.regionOnly = true/);
+    assert.match(barQml, /id:\s*wpBackdrop[\s\S]{0,500}(?:item|it)\.regionOnly = true/);
+    assert.match(barQml, /id:\s*osdBackdrop[\s\S]{0,500}(?:item|it)\.regionOnly = true/);
 
     // MacBar burst() typo fixed (opt-in with === "1", not running by default via === "0")
     assert.match(backdropQml, /function burst\(\)\s*\{\s*if \(Quickshell\.env\("MACSHELL_BURST"\) !== "1"/);

@@ -106,6 +106,15 @@ Scope {
     readonly property bool captureQuiet: hub ? hub.captureQuiet : recording
     // windows opening / closing: the glass's live captures pause (it keeps its last frame; the source stays attached) - see shell.qml: hub.glassHold
     readonly property bool captureHeld: hub ? hub.barHold : false
+    function omValues(m) { return m ? m.values : []; }
+    function loaderItem(ld) { return ld ? ld.item : null; }
+    function loaderProp(ld, name) { return ld && ld.item ? ld.item[name] : undefined; }
+    function loaderHeight(ld, fallback) { var it = loaderItem(ld); return it ? it.height : fallback; }
+    function repItem(rep, i) { return rep ? rep.itemAt(i) : null; }
+    function ticked(tick, value) { return value; }
+    function reloadFileView(fv) { fv.reload(); return fv.text(); }
+    function adapterEnabled(bt) { var a = bt ? bt.defaultAdapter : null; return a ? !!a.enabled : false; }
+    readonly property var pipewireNodesModel: Pipewire.nodes
 
     // ───────────── CONFIG (all persisted to settings.json) ─────────────
     property bool barEnabled: true           // the menu bar strip itself
@@ -543,7 +552,7 @@ Scope {
         trayBlocked = next;
     }
     readonly property int trayAllowedCount: {
-        var n = 0, v = SystemTray.items.values;
+        var n = 0, v = omValues(SystemTray.items);
         for (var i = 0; i < v.length; i++) if (trayAllowed(v[i])) n++;
         return n;
     }
@@ -1379,9 +1388,9 @@ Scope {
     function setMicVolume(v) { if (micSource && micSource.audio) { micSource.audio.muted = false; micSource.audio.volume = Math.max(0, Math.min(1, v)); } }
 
     // Device lists come straight from the PipeWire graph, so plugging in headphones / a headset updates the picker at once.
-    PwObjectTracker { objects: Pipewire.nodes.values }
+    PwObjectTracker { objects: omValues(Pipewire.nodes) }
     function audioDevices(wantOutput) {
-        var ns = Pipewire.nodes.values, out = [];
+        var ns = omValues(Pipewire.nodes), out = [];
         for (var i = 0; i < ns.length; i++) {
             var n = ns[i];
             if (!n || !n.audio || n.isStream) continue;
@@ -1444,7 +1453,7 @@ Scope {
     }
     function audioApps() {
         var tick = audioTick;
-        return audioAppsFromNodes(Pipewire.nodes.values);
+        return audioAppsFromNodes(omValues(Pipewire.nodes));
     }
     readonly property var appAudioStreams: audioApps()
     // The list of apps the sliders are built from only changes when an app appears or goes away. appAudioStreams is rebuilt on
@@ -1636,13 +1645,13 @@ Scope {
         running: true
         onTriggered: {
             if (!Pipewire.ready) return;      // onReadyChanged restarts us
-            var r = root.btSinkScan(Pipewire.nodes.values, Date.now());
+            var r = root.btSinkScan(omValues(Pipewire.nodes), Date.now());
             if (r.retry) restart();
             if (r.node && root.btAudioAutoSwitch) root.chooseAudio(r.node);
         }
     }
     Connections { target: Pipewire; function onReadyChanged() { btSinkTimer.restart(); } }
-    Connections { target: Pipewire.nodes; function onValuesChanged() { btSinkTimer.restart(); } }
+    Connections { target: root.pipewireNodesModel; function onValuesChanged() { btSinkTimer.restart(); } }
 
     // cpu, memory, gpu, disk, temperature and network monitor
     property int cpuUsage: 0
@@ -1687,9 +1696,7 @@ Scope {
         for (var i = 0; i < mem.length; i++) if (/^(MemTotal|MemAvailable):/.test(mem[i])) out.push(mem[i]);
         var t = 0, lost = false;
         for (var z = 0; z < tempFiles.count; z++) {
-            var tf = tempFiles.objectAt(z);
-            tf.reload();
-            var tv = parseInt(tf.text());
+            var tv = parseInt(reloadFileView(tempFiles.objectAt(z)));
             if (isNaN(tv)) lost = true;
             t = Math.max(t, tv || 0);
         }
@@ -1895,7 +1902,7 @@ Scope {
 
     // media
     readonly property var player: {
-        var ps = Mpris.players.values, best = null;
+        var ps = omValues(Mpris.players), best = null;
         for (var i = 0; i < ps.length; i++) {
             if (ps[i].isPlaying) return ps[i];
             if (!best) best = ps[i];
@@ -1911,7 +1918,7 @@ Scope {
     // Native in-process PipeWire stream tracking for Discord / Vesktop (0 ms mute / deafen)
     property double lastDiscordActMs: 0
     readonly property var discordOutNodes: {
-        var tick = audioTick, ns = Pipewire.nodes.values, out = [];
+        var tick = audioTick, ns = omValues(Pipewire.nodes), out = [];
         var re = /vesktop|discord|equibop|legcord|webcord|armcord/i;
         for (var i = 0; i < ns.length; i++) {
             var n = ns[i];
@@ -1930,7 +1937,7 @@ Scope {
         return out;
     }
     readonly property var discordInNodes: {
-        var tick = audioTick, ns = Pipewire.nodes.values, out = [];
+        var tick = audioTick, ns = omValues(Pipewire.nodes), out = [];
         var re = /vesktop|discord|equibop|legcord|webcord|armcord/i;
         for (var i = 0; i < ns.length; i++) {
             var n = ns[i];
@@ -2124,7 +2131,7 @@ Scope {
     // wifi status comes from Quickshell's NetworkManager binding (D-Bus signals), so the bar updates on
     // changes instead of polling nmcli every 20 s. The popover's network list is still read on demand.
     readonly property var wifiDevice: {
-        var ds = Networking.devices.values || [];
+        var ds = omValues(Networking.devices);
         for (var i = 0; i < ds.length; i++) if (ds[i].type === DeviceType.Wifi) return ds[i];
         return null;
     }
@@ -2149,7 +2156,7 @@ Scope {
     property int wifiSignal: wifiNetwork && wifiNetwork.signalStrength !== undefined ? Math.round(wifiNetwork.signalStrength) : 0
     property string wifiIp: wifiDevice ? String(wifiDevice.address || "") : ""
     property bool ethernetUp: {                // a wired connection is up (shown with Apple's <···> symbol when Wi-Fi isn't in use)
-        var ds = Networking.devices.values || [];
+        var ds = omValues(Networking.devices);
         for (var i = 0; i < ds.length; i++) if (ds[i].type === DeviceType.Wired && ds[i].connected) return true;
         return false;
     }
@@ -2325,7 +2332,7 @@ Scope {
 
     // ═════════════ BLUETOOTH ═════════════
     // Bluetooth status comes from Quickshell's BlueZ binding (D-Bus signals), no busctl poll.
-    readonly property bool btActual: Bluetooth.defaultAdapter ? Bluetooth.defaultAdapter.enabled : false
+    readonly property bool btActual: adapterEnabled(Bluetooth)
     property int btOpt: -1                     // optimistic state: -1 = follow BlueZ, 0 = off, 1 = on
     property int btOptSeq: 0
     readonly property bool btOn: btOpt >= 0 ? (btOpt === 1) : btActual
@@ -2336,11 +2343,11 @@ Scope {
         property int seq: 0
         onExited: (code) => { if (code !== 0 && seq === root.btOptSeq) { root.btOpt = -1; btOptTimer.stop(); } }
     }
-    readonly property int btConnected: BluetoothModel.connectedCount(Bluetooth.devices.values || [])
-    readonly property int btConnectedAudio: BluetoothModel.connectedAudioCount(Bluetooth.devices.values || [])
-    readonly property string btConnectedName: BluetoothModel.connectedName(Bluetooth.devices.values || [], I18n.tr)
+    readonly property int btConnected: BluetoothModel.connectedCount(omValues(Bluetooth.devices))
+    readonly property int btConnectedAudio: BluetoothModel.connectedAudioCount(omValues(Bluetooth.devices))
+    readonly property string btConnectedName: BluetoothModel.connectedName(omValues(Bluetooth.devices), I18n.tr)
     property bool btScanning: false
-    readonly property var btDevices: BluetoothModel.entries(Bluetooth.devices.values || [], root.btIconFor)
+    readonly property var btDevices: BluetoothModel.entries(omValues(Bluetooth.devices), root.btIconFor)
     property string btBusy: ""             // mac of device currently connecting/disconnecting
     property string btError: ""
 
@@ -2816,9 +2823,9 @@ Scope {
     // ═════════════ PRIVACY INDICATORS ═════════════
     // Computed from the live PipeWire graph: a link only counts while it is Active, so the dots appear the moment an app starts
     // using the microphone / a camera / a screen-share and vanish as soon as it stops. No polling, no pw-dump.
-    PwObjectTracker { objects: Pipewire.linkGroups.values }
+    PwObjectTracker { objects: omValues(Pipewire.linkGroups) }
     function computePrivacy() {
-        var mic = [], cam = [], share = [], L = Pipewire.linkGroups.values;
+        var mic = [], cam = [], share = [], L = omValues(Pipewire.linkGroups);
         function add(list, name) { if (list.indexOf(name) < 0) list.push(name); }
         for (var i = 0; i < L.length; i++) {
             var g = L[i];
@@ -3450,8 +3457,14 @@ Scope {
     readonly property string clipDir: Quickshell.env("HOME") + "/.cache/macbar"
     // the system's default colour emoji font (asked from fontconfig); Noto Color Emoji until that answers
     property string emojiFont: "Noto Color Emoji"
+    property bool emojiFontTried: false
+    function ensureEmojiFont() {
+        if (emojiFontTried) return;
+        emojiFontTried = true;
+        emojiFontProc.running = true;
+    }
     Process {
-        running: true
+        id: emojiFontProc
         command: ["sh", "-c", "fc-match -f '%{family[0]}|%{color}' emoji 2>/dev/null"]
         stdout: StdioCollector {
             onStreamFinished: {
@@ -3653,6 +3666,7 @@ Scope {
         return m;
     }
     function emojiEnsure() {
+        root.ensureEmojiFont();
         if (emojiTried) return;
         emojiTried = true;
         emojiLoadProc.running = true;
@@ -5877,7 +5891,7 @@ Scope {
         while (d.length > 1 && d.charAt(d.length - 1) === "/") d = d.substring(0, d.length - 1);
         return d;
     }
-    readonly property string wpDirEff: { root.wallpaperDir; return root.wpResolveDir(); }
+    readonly property string wpDirEff: { void root.wallpaperDir; return root.wpResolveDir(); }
     function wpName(path) {
         var n = path.substring(path.lastIndexOf("/") + 1);
         var k = n.lastIndexOf(".");
@@ -6697,25 +6711,27 @@ Scope {
                 function spSetMode(m) {
                     spMode = m; spQuery = ""; spSel = 0; armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
                     spCloseActions();
-                    if (spotUi.item) spotUi.item.clearSearchInputs();
+                    var su = loaderItem(spotUi);
+                    if (su) su.clearSearchInputs();
                     if (m === "clip") root.clipRefresh();
                     if (m === "files") root.loadRecents();
                     if (m === "emoji") { root.emojiEnsure(); emCat = root.emojiRecent.length > 0 ? 0 : 1; }
-                    if (spotUi.item) spotUi.item.focusSearch();
+                    if (su) su.focusSearch();
                 }
                 // Back to the plain search pill with nothing typed, without grabbing focus (used once Spotlight has finished closing,
                 // so the next open starts from the home layout instead of collapsing the Apps / Clipboard / Emoji panel while it fades in)
                 function spResetClosed() {
-                    if (spMode === "home" && spQuery === "" && (spotUi.item ? spotUi.item.searchTextEmpty() : true) && !clipMenu && armed === "" && spScope === "all" && spAppCat === "") return;
+                    var su = loaderItem(spotUi);
+                    if (spMode === "home" && spQuery === "" && (su ? su.searchTextEmpty() : true) && !clipMenu && armed === "" && spScope === "all" && spAppCat === "") return;
                     spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
                     spCloseActions();
-                    if (spotUi.item) spotUi.item.clearSearchInputs();
+                    if (su) su.clearSearchInputs();
                 }
                 function spEscape() {
                     if (typeof spotContent !== "undefined" && spotContent && spotContent.asking) spotContent.cancelAsk();
                     if (spActionOpen) { spCloseActions(); return; }
                     if (clipMenu) clipMenu = false;
-                    else if (spQuery !== "") { if (spotUi.item) spotUi.item.clearSearchInputs(); spQuery = ""; }
+                    else if (spQuery !== "") { var su = loaderItem(spotUi); if (su) su.clearSearchInputs(); spQuery = ""; }
                     else if (spMode !== "home") spSetMode("home");
                     else pop = "";
                 }
@@ -6827,7 +6843,8 @@ Scope {
                 function spChipStep(d) {
                     if (spMode === "home" && spQuery.trim() !== "") {
                         var i = spScopes.indexOf(spScopeEff), j = Math.max(0, Math.min(spScopes.length - 1, i + d));
-                        if (j !== i && spotUi.item) spotUi.item.setScope(spScopes[j]);
+                        var su = loaderItem(spotUi);
+                        if (j !== i && su) su.setScope(spScopes[j]);
                         return true;
                     }
                     if (spMode === "apps" && spQuery.trim() === "") {
@@ -6865,11 +6882,11 @@ Scope {
                     return any ? Qt.rect(x0 - 64, y0 - 64, x1 - x0 + 128, y1 - y0 + 128) : Qt.rect(0, 0, 0, 0);
                 }
                 readonly property bool isMenu: root.isMenuPopId(pop)
-                readonly property bool anyVisible: menuPop.visible || !!(ccL.item && ccL.item.visible) || cal.visible || !!(wifiPopL.item && wifiPopL.item.visible) || !!(btPopL.item && btPopL.item.visible) || trayPop.visible || overflowPop.visible || !!(notifPopL.item && notifPopL.item.visible) || toastArea.visible || !!(volPopL.item && volPopL.item.visible) || !!(batPopL.item && batPopL.item.visible) || !!(wxPopL.item && wxPopL.item.visible) || kbPop.visible || !!(hubPopL.item && hubPopL.item.visible) || sysPop.visible
+                readonly property bool anyVisible: menuPop.visible || !!loaderProp(ccL, "visible") || cal.visible || !!loaderProp(wifiPopL, "visible") || !!loaderProp(btPopL, "visible") || trayPop.visible || overflowPop.visible || !!loaderProp(notifPopL, "visible") || toastArea.visible || !!loaderProp(volPopL, "visible") || !!loaderProp(batPopL, "visible") || !!loaderProp(wxPopL, "visible") || kbPop.visible || !!loaderProp(hubPopL, "visible") || sysPop.visible
                 onAnyVisibleChanged: root.popCount = Math.max(0, root.popCount + (anyVisible ? 1 : -1))
                 Component.onDestruction: { if (anyVisible) root.popCount = Math.max(0, root.popCount - 1); if (hubVisible) root.hubOpenCount = Math.max(0, root.hubOpenCount - 1); }
                 // only the audio hub needs the 3-s Discord/earbuds live poll; other popovers keep the 15-s background poll
-                readonly property bool hubVisible: !!(hubPopL.item && hubPopL.item.visible)
+                readonly property bool hubVisible: !!loaderProp(hubPopL, "visible")
                 onHubVisibleChanged: root.hubOpenCount = Math.max(0, root.hubOpenCount + (hubVisible ? 1 : -1))
                 onPopChanged: {
                     if (pop !== "") tipDismiss();
@@ -6898,8 +6915,9 @@ Scope {
                     if (pop === "spot") {
                         root.spotContent.ensureConfig();
                         spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); clipMenu = false; spScope = "all"; spAppCat = ""; spCloseActions();
-                        if (spotUi.item) spotUi.item.clearSearchInputs();
-                        if (spotUi.item) spotUi.item.focusSearch();
+                        var su = loaderItem(spotUi);
+                        if (su) su.clearSearchInputs();
+                        if (su) su.focusSearch();
                     }
                 }
                 // grim + ImageMagick are started 330 ms after Spotlight opens, not at the first frame: spawning them in the middle of the pop
@@ -6937,7 +6955,7 @@ Scope {
                         if (fm && fm.name !== win.modelData.name && Quickshell.screens.length > 1) return;
                         if (ui.isMenu) { ui.pop = ""; return; }
                         for (var i = 0; i < menuTitleRep.count; i++) {
-                            var t = menuTitleRep.itemAt(i);
+                            var t = repItem(menuTitleRep, i);
                             if (t.modelData.id !== "hub") { ui.openPop(t.modelData.id, t.mapToItem(ui, 0, 0).x); return; }
                         }
                     }
@@ -7007,9 +7025,9 @@ Scope {
                 }
                 function menuSwitch(d) {
                     var ids = [];
-                    for (var i = 0; i < menuTitleRep.count; i++) ids.push(menuTitleRep.itemAt(i).modelData.id);
+                    for (var i = 0; i < menuTitleRep.count; i++) ids.push(repItem(menuTitleRep, i).modelData.id);
                     var to = ids.indexOf(MenuBar.adjacentMenuTitle(ids, pop, d));
-                    if (to >= 0) hoverPop(ids[to], menuTitleRep.itemAt(to).mapToItem(ui, 0, 0).x);
+                    if (to >= 0) hoverPop(ids[to], repItem(menuTitleRep, to).mapToItem(ui, 0, 0).x);
                 }
                 function popKey(ev) {
                     var k = ev.key;
@@ -7078,7 +7096,7 @@ Scope {
                 }
                 // depends on the day, not every clock tick: a new array makes the Repeater rebuild all 42 cells
                 readonly property string calDay: Qt.formatDate(clock.date, "yyyyMMdd")
-                readonly property var calData: { calDay; return calCells(); }
+                readonly property var calData: { void calDay; return calCells(); }
 
                 // ── Liquid Glass backdrop: wallpaper + live windows behind the popovers, in screen coordinates ──
                 // The backdrop (wallpaper + one capture per window) used to be built from scratch every time a popover opened,
@@ -7089,10 +7107,11 @@ Scope {
                     active: root.backdropLoaded
                     sourceComponent: backdropComp
                     onLoaded: {
-                        item.region = Qt.binding(function () { return ui.glassRect; });
-                        item.needed = Qt.binding(function () { return ui.anyVisible || root.barGlass || ui.pop !== ""; });
-                        item.hostShown = Qt.binding(function () { return !(root.screenFullscreen[win.modelData.name] === true) || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown; });
-                        item.captureDemand = Qt.binding(function () { return root.glassRealtime || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown || ui.barCaptureWarm; });
+                        var it = loaderItem(glassBackdrop);
+                        it.region = Qt.binding(function () { return ui.glassRect; });
+                        it.needed = Qt.binding(function () { return ui.anyVisible || root.barGlass || ui.pop !== ""; });
+                        it.hostShown = Qt.binding(function () { return !(root.screenFullscreen[win.modelData.name] === true) || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown; });
+                        it.captureDemand = Qt.binding(function () { return root.glassRealtime || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown || ui.barCaptureWarm; });
                     }
                 }
                 // ── Layered glass, cheaply: one snapshot of the WHOLE screen (wallpaper, widgets, every window and layer) ──
@@ -7139,7 +7158,7 @@ Scope {
                 }
                 // The live backdrop (wallpaper + desktop widgets + live window captures) is always the source, so a window dragged
                 // under an open menu keeps moving. The one-shot screen snapshot is only a fallback while the backdrop is not up.
-                readonly property Item glassSrc: glassBackdrop.item ? glassBackdrop.item : ((snapFresh && screenSnap.hasContent === true && screenSnap.held === screenSnap.want) ? screenSnap : null)
+                readonly property Item glassSrc: loaderItem(glassBackdrop) ? loaderItem(glassBackdrop) : ((snapFresh && screenSnap.hasContent === true && screenSnap.held === screenSnap.want) ? screenSnap : null)
                 property bool barCaptureWarm: false
                 Timer { id: barCaptureWarmT; interval: 5000; onTriggered: if (!barHover.hovered) ui.barCaptureWarm = false }
                 HoverHandler {
@@ -7163,9 +7182,9 @@ Scope {
 
                 // keeps the (otherwise unseen) backdrop rendering so its window captures stay valid; draws one 1%-opaque pixel
                 ShaderEffectSource {
-                    sourceItem: glassBackdrop.item
+                    sourceItem: loaderItem(glassBackdrop)
                     hideSource: true
-                    live: !!(glassBackdrop.item && glassBackdrop.item.needed)
+                    live: !!loaderProp(glassBackdrop, "needed")
                     width: 1; height: 1
                     opacity: 0.01
                     sourceRect: Qt.rect(0, 0, 1, 1)
@@ -7723,9 +7742,9 @@ Scope {
                                 transcribeIdle: root.txEnabled,
                                 ringing: clk ? clk.ringing : null,
                                 timerState: clk && clk.timer ? clk.timer.state : "idle",
-                                timerLeftMs: clk && clk.timerLeft ? (clk.nowMs, clk.timerLeft()) : 0,
+                                timerLeftMs: clk && clk.timerLeft ? ticked(clk.nowMs, clk.timerLeft()) : 0,
                                 stopwatchRunning: !!(clk && clk.sw && clk.sw.running),
-                                stopwatchMs: clk && clk.swElapsed ? (clk.nowMs, clk.swElapsed()) : 0,
+                                stopwatchMs: clk && clk.swElapsed ? ticked(clk.nowMs, clk.swElapsed()) : 0,
                                 clockWinVisible: !!(clk && clk.winVisible),
                                 discordInCall: !!(root.discordState && root.discordState.inCall),
                                 discordMuted: !!(root.discordState && root.discordState.muted),
@@ -8675,7 +8694,7 @@ Scope {
                         // back into the icon and blurs it out again.
                         readonly property real ps: root.barPopupScale
                         readonly property real fullW: 320
-                        readonly property real fullH: (wifiLoad.item ? wifiLoad.item.height : 120) + 24
+                        readonly property real fullH: root.loaderHeight(wifiLoad, 120) + 24
                         readonly property bool fromCC: wifiPop.mx >= ui.width - 1
                         // the rectangle it grows from (in screen px)
                         readonly property real srcW: fromCC ? 44 : 26
@@ -8768,7 +8787,7 @@ Scope {
                         // as it opens; closing folds it back into the icon.
         readonly property real ps: root.barPopupScale
                         readonly property real fullW: 320
-                        readonly property real fullH: (btLoad.item ? btLoad.item.height : 120) + 24
+                        readonly property real fullH: root.loaderHeight(btLoad, 120) + 24
                         // the rectangle it grows from (the bar icon, in screen px) and the one it grows into
                         readonly property real srcW: 26
                         readonly property real srcH: 22
@@ -8912,10 +8931,10 @@ Scope {
                     id: swBackdrop
                     active: root.backdropLoaded
                     sourceComponent: backdropComp
-                    onLoaded: { item.hostShown = Qt.binding(function () { return swWin.visible; });
-                                item.needed = Qt.binding(function () { return swWin.visible; });
-                                item.regionOnly = true;
-                                item.region = Qt.binding(function () { return Qt.rect(swPanel.x - 96, swPanel.y - 96, swPanel.width + 192, swPanel.height + 192); }); }
+                    onLoaded: { var it = loaderItem(swBackdrop); it.regionOnly = true;
+                                it.hostShown = Qt.binding(function () { return swWin.visible; });
+                                it.needed = Qt.binding(function () { return swWin.visible; });
+                                it.region = Qt.binding(function () { return Qt.rect(swPanel.x - 96, swPanel.y - 96, swPanel.width + 192, swPanel.height + 192); }); }
                 }
                 MouseArea { anchors.fill: parent; onPressed: root.swCommit() }      // a click anywhere switches to the selected app
 
@@ -8976,10 +8995,10 @@ Scope {
                     id: wpBackdrop
                     active: root.backdropLoaded
                     sourceComponent: backdropComp
-                    onLoaded: { item.hostShown = Qt.binding(function () { return wpWin.visible; });
-                                item.needed = Qt.binding(function () { return wpWin.visible; });
-                                item.regionOnly = true;
-                                item.region = Qt.binding(function () { return Qt.rect(wpPanel.x - 96, wpPanel.y - 96, wpPanel.width + 192, wpPanel.height + 192); }); }
+                    onLoaded: { var it = loaderItem(wpBackdrop); it.regionOnly = true;
+                                it.hostShown = Qt.binding(function () { return wpWin.visible; });
+                                it.needed = Qt.binding(function () { return wpWin.visible; });
+                                it.region = Qt.binding(function () { return Qt.rect(wpPanel.x - 96, wpPanel.y - 96, wpPanel.width + 192, wpPanel.height + 192); }); }
                 }
                 MouseArea { anchors.fill: parent; onPressed: root.wpOpen = false }      // click outside closes
 
@@ -9000,7 +9019,7 @@ Scope {
                     LGlass {
                         barCtx: root
                         anchors.fill: parent
-                        backdrop: wpBackdrop.item
+                        backdrop: loaderItem(wpBackdrop)
                         shaderUrl: root.glassShaderUrl
                         liquid: root.liquidActive
                         dark: root.effDark
@@ -9411,10 +9430,10 @@ Scope {
                     id: osdBackdrop
                     active: root.backdropLoaded
                     sourceComponent: backdropComp
-                    onLoaded: { item.hostShown = Qt.binding(function () { return osdWin.visible; });
-                                item.needed = Qt.binding(function () { return osdWin.visible; });
-                                item.regionOnly = true;
-                                item.region = Qt.binding(function () { return Qt.rect(levelOsd.x - 96, levelOsd.y - 96, levelOsd.width + 192, levelOsd.height + 192); }); }
+                    onLoaded: { var it = loaderItem(osdBackdrop); it.regionOnly = true;
+                                it.hostShown = Qt.binding(function () { return osdWin.visible; });
+                                it.needed = Qt.binding(function () { return osdWin.visible; });
+                                it.region = Qt.binding(function () { return Qt.rect(levelOsd.x - 96, levelOsd.y - 96, levelOsd.width + 192, levelOsd.height + 192); }); }
                 }
 
                 Item {
@@ -9434,7 +9453,7 @@ Scope {
                     LGlass {
                         barCtx: root
                         anchors.fill: parent
-                        backdrop: osdBackdrop.item
+                        backdrop: loaderItem(osdBackdrop)
                         shaderUrl: root.glassShaderUrl
                         liquid: root.liquidActive
                         dark: root.effDark
@@ -9540,7 +9559,8 @@ Scope {
             // below stays warm (hostShown is not tied to this window), so it still opens on ready-made frames. If the layer fade
             // looks off:  layerrule = noanim, macspot
             visible: root.spotlightEnabled && openish
-            readonly property bool openish: ui.pop === "spot" || (spotUi.item !== null && spotUi.item.spotItem.vis > 0)
+            function spotItem() { var su = loaderItem(spotUi); return su ? su.spotItem : null; }
+            readonly property bool openish: ui.pop === "spot" || (spotItem() !== null && spotItem().vis > 0)
             // set on the first open: the Spotlight UI (spotUi below) is built then and kept from that point on
             property bool spotEver: false
             onOpenishChanged: { root.popCount += (openish ? 1 : -1); if (!openish) glassGo = false; else spotEver = true; }     // keeps the window-geometry poller running while Spotlight is open
@@ -9555,7 +9575,7 @@ Scope {
             // re-measured, so opening / closing / switching apps behind it flips it light <-> dark. Windows opening or closing
             // trigger a measurement at once; otherwise it polls.
             function panelRect() {
-                if (ui.pop === "spot") { var s = spotUi.item ? spotUi.item.spotItem : null; return s ? Qt.rect(perScreen.modelData.x + s.x, perScreen.modelData.y + s.y, s.width, s.height) : null; }
+                if (ui.pop === "spot") { var s = spotWin.spotItem(); return s ? Qt.rect(perScreen.modelData.x + s.x, perScreen.modelData.y + s.y, s.width, s.height) : null; }
                 var r = ui.glassRect;
                 if (r.width <= 128) return null;
                 return Qt.rect(perScreen.modelData.x + r.x + 64, perScreen.modelData.y + r.y + 64, r.width - 128, r.height - 128);
@@ -9584,11 +9604,11 @@ Scope {
                     id: spotBackdrop
                     active: root.backdropLoaded
                     sourceComponent: backdropComp
-                    onLoaded: { item.hostShown = Qt.binding(function () { return spotWin.openish && !root.gaming; });
-                                item.needed = Qt.binding(function () { return spotWin.openish; });
-                                item.streamOk = Qt.binding(function () { return spotWin.glassGo; });
-                                item.regionOnly = true;
-                                item.region = Qt.binding(function () { var s = spotUi.item ? spotUi.item.spotItem : null; return s ? Qt.rect(s.x - 128, s.y - 128, s.width + 256, s.height + 256) : Qt.rect(0, 0, 0, 0); }); }
+                    onLoaded: { var it = loaderItem(spotBackdrop); it.regionOnly = true;
+                                it.hostShown = Qt.binding(function () { return spotWin.openish && !root.gaming; });
+                                it.needed = Qt.binding(function () { return spotWin.openish; });
+                                it.streamOk = Qt.binding(function () { return spotWin.glassGo; });
+                                it.region = Qt.binding(function () { var s = spotWin.spotItem(); return s ? Qt.rect(s.x - 128, s.y - 128, s.width + 256, s.height + 256) : Qt.rect(0, 0, 0, 0); }); }
                 }
 
                 // The Spotlight UI itself is built on its first open on this screen and then kept (startup cost: R4-1). Only the

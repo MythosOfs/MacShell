@@ -38,6 +38,8 @@ Scope {
 
     // shared helpers from shell.qml (window geometry poller, wallpaper lookup)
     property var hub: null
+    function marginTopOf(w) { var m = w ? w.margins : null; return m ? Number(m.top || 0) : 0; }
+    function loaderItem(ld) { return ld ? ld.item : null; }
     property bool dockEnabled: true      // false = no Dock at all (settings window stays available)
     property bool settingsEnabled: true  // false = keep the System Settings window closed
     property bool desktopIcons: true     // show files, folders and .desktop shortcuts from the XDG Desktop directory
@@ -53,6 +55,12 @@ Scope {
         }
     }
     property string userName: Quickshell.env("USER") || ""
+    property bool userNameTried: false
+    function ensureUserName() {
+        if (userNameTried) return;
+        userNameTried = true;
+        userNameProc.running = true;
+    }
 
     function openTerminalCommand(command) {
         var preferred = bar && bar.terminal ? bar.terminal : "kitty";
@@ -304,7 +312,7 @@ Scope {
         saveDisplays();
     }
     Process {
-        running: true
+        id: userNameProc
         command: ["sh", "-c", "n=$(getent passwd \"$USER\" | cut -d: -f5 | cut -d, -f1); printf '%s' \"${n:-$USER}\""]
         stdout: StdioCollector { onStreamFinished: if (text.trim() !== "") root.userName = text.trim() }
     }
@@ -622,6 +630,7 @@ Scope {
     // ───────────── LOGIC ─────────────
     function openPrefs(pane) {
         if (!settingsEnabled) return;
+        root.ensureUserName();
         prefsLoader.active = true;
         if (!prefsWindow) return;
         if (bar) {
@@ -1575,7 +1584,7 @@ Scope {
                 top: root.isVertical
                 bottom: true
             }
-            margins.top: (root.isVertical && root.bar && root.bar.barEnabled) ? root.bar.barH : 0
+            Binding { target: win; property: "margins.top"; value: (root.isVertical && root.bar && root.bar.barEnabled) ? root.bar.barH : 0 }
             readonly property bool popupOpen: ui.menuOpen || menu.visible || ui.stackOpen
             readonly property bool tuckedCollapsed: ui.tucked && !popupOpen && (root.isVertical
                 ? Math.abs(dock.tuckOffX) >= dock.width + root.margin + 5
@@ -1588,7 +1597,7 @@ Scope {
             Timer { id: tuckShrinkT; interval: 350; onTriggered: if (win.tuckedCollapsed) win.tuckedSmall = true }
             readonly property int effDepth: popupOpen ? root.windowHeight : (tuckedSmall ? 4 : root.dockHeight)
             implicitWidth: root.isVertical ? effDepth : modelData.width
-            implicitHeight: root.isVertical ? Math.max(100, modelData.height - margins.top) : effDepth
+            implicitHeight: root.isVertical ? Math.max(100, modelData.height - root.marginTopOf(win)) : effDepth
             color: "transparent"
 
             exclusionMode: ExclusionMode.Normal
@@ -1718,13 +1727,14 @@ Scope {
                 // Is the screen point (sx, sy) over this Dock's Trash cell? (the Dock's surface only covers the bottom of the screen,
                 // so the point is turned into this surface's own coordinates first)
                 property string dropAppKey: ""
+                function dockItemAt(i) { return rep ? dockItemAt(i) : null; }
                 // the untucked Dock in monitor-local logical pixels, stretched to its screen edge (smart hide for floating windows);
                 // null while this screen shows no Dock
                 function dockZone() {
                     if (!win.visible) return null;
                     var sw = win.modelData.width, sh = win.modelData.height, w = dock.width * dock.scale, h = dock.height * dock.scale;
-                    if (root.dockPosition === "left") return { x: 0, y: win.margins.top + (sh - win.margins.top - h) / 2, w: root.margin + w, h: h };
-                    if (root.dockPosition === "right") return { x: sw - root.margin - w, y: win.margins.top + (sh - win.margins.top - h) / 2, w: root.margin + w, h: h };
+                    if (root.dockPosition === "left") return { x: 0, y: root.marginTopOf(win) + (sh - root.marginTopOf(win) - h) / 2, w: root.margin + w, h: h };
+                    if (root.dockPosition === "right") return { x: sw - root.margin - w, y: root.marginTopOf(win) + (sh - root.marginTopOf(win) - h) / 2, w: root.margin + w, h: h };
                     return { x: (sw - w) / 2, y: sh - root.margin - h, w: w, h: root.margin + h };
                 }
                 function screenToUi(sx, sy) {
@@ -1736,7 +1746,7 @@ Scope {
                     if (!root.showTrash || tucked) return false;
                     var pt = screenToUi(sx, sy);
                     for (var i = 0; i < rep.count; i++) {
-                        var c = rep.itemAt(i);
+                        var c = dockItemAt(i);
                         if (!c || !c.modelData || c.modelData.special !== "trash") continue;
                         var p = c.mapToItem(ui, 0, 0), pad = 18;
                         return pt.x >= p.x - pad && pt.x <= p.x + c.width + pad && pt.y >= p.y - 44 && pt.y <= p.y + c.height + pad;
@@ -1747,7 +1757,7 @@ Scope {
                     if (tucked) return "";
                     var pt = screenToUi(sx, sy);
                     for (var i = 0; i < rep.count; i++) {
-                        var c = rep.itemAt(i);
+                        var c = dockItemAt(i);
                         if (!c || c.isSep || !c.modelData) continue;
                         if (c.modelData.special === "trash" || c.modelData.special === "apps" || c.modelData.kind === "win") continue;
                         var p = c.mapToItem(ui, 0, 0), pad = 10;
@@ -1765,7 +1775,7 @@ Scope {
                 }
                 function trashCenter() {
                     for (var i = 0; i < rep.count; i++) {
-                        var c = rep.itemAt(i);
+                        var c = dockItemAt(i);
                         if (!c || !c.modelData || c.modelData.special !== "trash") continue;
                         var p = c.mapToItem(ui, c.width / 2, c.height / 2);
                         // undo screenToUi: a right-anchored dock offsets x by the panel width, vertical docks never offset y
@@ -1808,7 +1818,7 @@ Scope {
                     var wantKey = want !== "" ? root.keyOf(appId) : "";
                     var top = win.modelData.y + win.modelData.height - win.height;
                     for (var i = 0; i < rep.count; i++) {
-                        var c = rep.itemAt(i);
+                        var c = dockItemAt(i);
                         if (!c || c.isSep || c.modelData.kind !== "app") continue;
                         var k = String(c.modelData.key || "").toLowerCase();
                         var aid = String(c.modelData.appId || "").toLowerCase();
@@ -1829,7 +1839,7 @@ Scope {
                 function winRect(addr) {
                     var want = String(addr || "").replace(/^0x/i, "").trim().toLowerCase();
                     for (var i = 0; i < rep.count; i++) {
-                        var c = rep.itemAt(i);
+                        var c = dockItemAt(i);
                         if (c && !c.isSep && c.modelData.kind === "win" && !c.leavingCell && c.winAddr === want && c.iconImg.width > 1) return cellRect(c);
                     }
                     return null;
@@ -1838,7 +1848,7 @@ Scope {
                 function slotRect() {
                     var last = null;
                     for (var i = 0; i < rep.count; i++) {
-                        var c = rep.itemAt(i);
+                        var c = dockItemAt(i);
                         if (!c || c.isSep) continue;
                         if (c.modelData.special === "apps" || c.modelData.special === "folder" || c.modelData.special === "trash") {
                             var r = cellRect(c);
@@ -1855,7 +1865,7 @@ Scope {
                     var map = {};
                     var top = win.modelData.y + win.modelData.height - win.height;
                     for (var i = 0; i < rep.count; i++) {
-                        var c = rep.itemAt(i);
+                        var c = dockItemAt(i);
                         if (!c || c.isSep || c.modelData.kind !== "app") continue;
                         var icon = c.iconImg;
                         var p = icon.mapToItem(null, 0, 0);
@@ -1906,12 +1916,13 @@ Scope {
                 // way the hover label does, as the icons magnify and the Dock widens / narrows
                 property Item menuCell: null
                 property real menuIconTop: -1
+                function cellIcon(c) { return c ? c.iconImg : null; }
                 function syncMenu() {
-                    var c = menuCell;
-                    if (!c || !c.iconImg) return;
+                    var c = menuCell, icon = cellIcon(c);
+                    if (!c || !icon) return;
                     var p = c.mapToItem(ui, c.width / 2, 0);
                     if (Math.abs(p.x - menuCx) > 0.05) menuCx = p.x;
-                    var t = c.iconImg.mapToItem(ui, 0, 0).y;
+                    var t = icon.mapToItem(ui, 0, 0).y;
                     if (Math.abs(t - menuIconTop) > 0.05) menuIconTop = t;
                     if (menuTailX < 0) updateMenuTail();
                 }
@@ -2085,7 +2096,7 @@ Scope {
                     return n;
                 }
                 function naturalCenter(i) {
-                    var c = rep.itemAt(i);
+                    var c = dockItemAt(i);
                     if (!c) return 0;
                     return root.isVertical ? row.mapToItem(ui, 0, c.y + c.height / 2).y
                                            : row.mapToItem(ui, c.x + c.width / 2, 0).x;
@@ -2225,7 +2236,7 @@ Scope {
                     // full (taller/wider) popup surface.
                     var keepOpen = DockLogic.dockHoldsOpen(win.modelData, cx, cy, {
                         position: root.dockPosition,
-                        marginTop: win.margins.top,
+                        marginTop: root.marginTopOf(win),
                         margin: root.margin,
                         barW: dock.width * dock.scale,
                         barH: dock.height * dock.scale,
@@ -2405,9 +2416,10 @@ Scope {
                         property int settleN: 0
                         // off unless MACSHELL_BURST=1 is set in the environment: the extra rebuilds / frames right after a layout change are experimental
                         function burst() { if (Quickshell.env("MACSHELL_BURST") !== "1") return; settleN = 0; glassSettle.restart(); }
+                        function wrepItem(i) { return wrep ? wrep.itemAt(i) : null; }
                         function rearm() {
                             for (var q = 0; q < wrep.count; q++) {
-                                var it = wrep.itemAt(q);
+                                var it = wrepItem(q);
                                 if (!it || !it.cap || it.gone || !it.cap.canRun) continue;
                                 it.cap.kick();
                                 if (!it.cap.wantLive) it.cap.snap();
@@ -2456,7 +2468,7 @@ Scope {
                                 var retry = false;
                                 for (var q = wm.count - 1; q >= 0; q--) {
                                     if (!wm.get(q).gone) continue;
-                                    var it = wrep.itemAt(q);
+                                    var it = wrepItem(q);
                                     if (it && it.cap && it.cap.held !== null) { retry = true; continue; }
                                     wm.remove(q);
                                 }
@@ -2478,7 +2490,7 @@ Scope {
                 // Second hider for the Liquid Glass backdrop: bsrc unloads with glassLayer when Liquid Glass turns off (Game Mode),
                 // but the backdrop stays loaded 450 ms to drain its captures and was drawn as gray window placeholders.
                 ShaderEffectSource {
-                    sourceItem: glassBackdrop.item
+                    sourceItem: root.loaderItem(glassBackdrop)
                     hideSource: true
                     live: false
                     width: 1; height: 1

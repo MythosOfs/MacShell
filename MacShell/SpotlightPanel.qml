@@ -367,7 +367,7 @@ Item {
                             z: 10
                             width: 640
                             readonly property var curPanel: uiCtx.spMode === "apps" ? appsPanel : (uiCtx.spMode === "clip" ? clipPanel : emojiPanel)
-                            readonly property Item curInput: uiCtx.spMode === "apps" ? appsInput : (uiCtx.spMode === "clip" ? clipInput : (uiCtx.spMode === "emoji" ? emojiInput : spInput))
+                            readonly property TextInput curInput: uiCtx.spMode === "apps" ? appsInput : (uiCtx.spMode === "clip" ? clipInput : (uiCtx.spMode === "emoji" ? emojiInput : spInput))
                             height: uiCtx.spFull ? curPanel.height : (resPanel.visible ? resPanel.y + resPanel.height : (spotFooter.visible ? spotFooter.height + 10 : spRow.height))
                             x: Math.round((spotRoot.width - width) / 2)
                             // the search pill sits a little above the vertical centre of the screen (0.4 of the height; 0.5 = dead centre); the Applications panel centres itself instead
@@ -397,7 +397,7 @@ Item {
                             states: State {
                                 name: "open"
                                 when: uiCtx.pop === "spot"
-                                PropertyChanges { target: spot; vis: 1; scale: spot.uiS }
+                                PropertyChanges { spot.vis: 1; spot.scale: spot.uiS }
                             }
                             transitions: [
                                 Transition {

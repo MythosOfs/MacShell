@@ -18,13 +18,14 @@ Item {
         flip = !flip;
         morph.stop(); morph.inG = incoming; morph.outG = outgoing; morph.start();
     }
+    function blurOf(item) { return item ? item.bl : 0; }
     component G: Item {
         property alias kind: gl.kind
         property real bl: 0
         anchors.fill: parent
         WGlyph { id: gl; anchors.fill: parent; color: mg.color }
         layer.enabled: bl > 0.001
-        layer.effect: MultiEffect { blurEnabled: true; blurMax: 16; blur: parent ? parent.bl : 0; autoPaddingEnabled: true }
+        layer.effect: MultiEffect { blurEnabled: true; blurMax: 16; blur: mg.blurOf(parent); autoPaddingEnabled: true }
     }
     G { id: ga; opacity: 1 }
     G { id: gb; opacity: 0 }
