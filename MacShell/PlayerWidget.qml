@@ -139,7 +139,7 @@ Item {
            * (isSmall ? 168 / 158 : (isMedium ? 358 / 338 : 1.0))
     height: (isLarge ? 354 : 168) * scaleF
 
-    readonly property bool glassOn: style === "liquid" && glassReady && !preview && wallUrl != ""
+    readonly property bool glassOn: style === "liquid" && glassReady && !preview && wallUrl !== ""
     readonly property bool dark: style === "dark" || (style === "liquid" && darkGlass)
     readonly property real tint: Math.min(0.92, dark ? 0.06 + glassOpacity * 0.5 : 0.45 + glassOpacity * 0.9)
 
@@ -172,8 +172,8 @@ Item {
         // A new cover always starts from scratch: the previous colour is dropped at once (never kept for the next song),
         // the previous image is unloaded, and a cover that is not on disk / downloaded yet is retried a few times.
         function startLoad() {
-            if (loaded != "") { try { unloadImage(loaded); } catch (e) {} loaded = ""; }
-            if (want == "") { w.tintKnown = false; retry.stop(); return; }
+            if (String(loaded) !== "") { try { unloadImage(loaded); } catch (e) {} loaded = ""; }
+            if (String(want) === "") { w.tintKnown = false; retry.stop(); return; }
             loaded = want;
             if (isImageLoaded(want)) requestPaint(); else { loadImage(want); retry.restart(); }
         }
@@ -184,10 +184,10 @@ Item {
             id: retry
             interval: 600
             // Canvas has no "load failed" signal: if the cover still is not loaded, try again (up to 8 times)
-            onTriggered: { if (tintSampler.loaded != "" && !tintSampler.isImageLoaded(tintSampler.loaded) && ++tintSampler.tries <= 8) tintSampler.startLoad(); }
+            onTriggered: { if (String(tintSampler.loaded) !== "" && !tintSampler.isImageLoaded(tintSampler.loaded) && ++tintSampler.tries <= 8) tintSampler.startLoad(); }
         }
         onPaint: {
-            if (want == "" || loaded != want || !isImageLoaded(want)) return;
+            if (String(want) === "" || String(loaded) !== String(want) || !isImageLoaded(want)) return;
             var ctx = getContext("2d");
             ctx.clearRect(0, 0, 16, 16);
             ctx.drawImage(want, 0, 0, 16, 16);

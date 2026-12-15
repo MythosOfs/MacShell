@@ -124,7 +124,10 @@ Scope {
         onFinished: fx.finish()
     }
 
-    Variants {
+    Loader {
+        id: minimizeOverlay
+        active: fx.job !== null
+        sourceComponent: Variants {
         model: Quickshell.screens
         PanelWindow {
             id: ow
@@ -218,6 +221,7 @@ Scope {
                 scale: 1 - 0.08 * fx.progress
                 ShaderEffectSource { id: fadeTex; anchors.fill: parent; sourceItem: (ow.mine && fx.effect === "fade") ? cap : null; hideSource: true; live: false }
             }
+        }
         }
     }
 }

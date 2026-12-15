@@ -129,7 +129,7 @@ Item {
             width: 1
             height: Math.round(g.height * 0.5)
             y: Math.round((g.height - height) / 2)
-            x: { g.geoTick; return Math.round(g.segX(index) + g.segW(index)); }
+            x: { void g.geoTick; return Math.round(g.segX(index) + g.segW(index)); }
             color: g.dividerColor
             opacity: (index === g.tgtIdx || index + 1 === g.tgtIdx) ? 0 : 1
             Behavior on opacity { NumberAnimation { duration: 200 } }
@@ -198,7 +198,7 @@ Item {
             delegate: Text {
                 required property var modelData
                 required property int index
-                x: { g.geoTick; return g.m + g.segX(index) + (g.segW(index) - implicitWidth) / 2; }
+                x: { void g.geoTick; return g.m + g.segX(index) + (g.segW(index) - implicitWidth) / 2; }
                 y: g.m + (g.height - implicitHeight) / 2
                 text: I18n.tr(modelData)
                 color: g.textColor

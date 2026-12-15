@@ -47,7 +47,7 @@ Item {
     readonly property real radiusPx: 28 * s
 
     readonly property bool dark: style === "dark" || (style === "liquid" && darkGlass)
-    readonly property bool glassOn: style === "liquid" && glassReady && wallUrl != ""
+    readonly property bool glassOn: style === "liquid" && glassReady && wallUrl !== ""
 
     width: (isSmall ? 158 : (isLarge ? 358 : 338)) * s
     height: (isLarge ? 354 : 168) * scaleF

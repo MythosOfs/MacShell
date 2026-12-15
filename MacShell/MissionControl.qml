@@ -659,14 +659,14 @@ Scope {
                 }
                 // open: start moving once every window flying out of its real place has its snapshot and the wallpaper is decoded
                 property int snapTick: 0
+                function repHasFlag(rep, i, name) { var it = rep ? rep.itemAt(i) : null; return !!(it && it[name]); }
                 readonly property bool ready: {
                     var _t = snapTick;
                     if (!root.geo) return false;
                     if (wpUrl !== "" && wpImg.status !== Image.Ready && wpImg.status !== Image.Error) return false;
                     if (cards.length === 0 && spreadRaw.length > 0) return false;     // not laid out yet (window still 0 px wide)
                     for (var i = 0; i < cardRep.count; i++) {
-                        var it = cardRep.itemAt(i);
-                        if (!it || !it.snapped) return false;
+                        if (!repHasFlag(cardRep, i, "snapped")) return false;
                     }
                     return cardRep.count === cards.length;
                 }
@@ -675,8 +675,7 @@ Scope {
                     var _t = snapTick;
                     if (!root.capLog || !root.geo || (cards.length === 0 && spreadRaw.length > 0) || cardRep.count !== cards.length) return false;
                     for (var i = 0; i < cardRep.count; i++) {
-                        var it = cardRep.itemAt(i);
-                        if (!it || !it.pic) return false;
+                        if (!repHasFlag(cardRep, i, "pic")) return false;
                     }
                     return true;
                 }

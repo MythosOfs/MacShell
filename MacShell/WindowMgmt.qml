@@ -17,6 +17,7 @@ Scope {
     readonly property color accent: dock ? dock.accent : "#0A84FF"
     readonly property string fam: dock ? dock.fontFamily : "Open Runde"
     readonly property string home: Quickshell.env("HOME")
+    function screenProp(s, name) { return s ? Number(s[name] || 0) : 0; }
 
     // ── persisted settings (~/.config/macbar/windowmgmt.json) ──
     property bool snapToEdges: true
@@ -1026,7 +1027,8 @@ Scope {
             visible: root.quickNoteOpen
             contentItem.opacity: qnGlass.ready ? 1 : 0
             anchors { bottom: true; right: true }
-            margins { bottom: 96; right: 24 }
+            Binding { target: qnWin; property: "margins.bottom"; value: 96 }
+            Binding { target: qnWin; property: "margins.right"; value: 24 }
             implicitWidth: 340
             implicitHeight: 280
             exclusionMode: ExclusionMode.Ignore
@@ -1043,7 +1045,7 @@ Scope {
                     anchors.fill: parent
                     bar: root.bar; screen: qnWin.screen; dark: root.darkMode; cornerR: 18
                     veil: root.darkMode ? 1.4 : 0      // no scrim around the note: a denser dark layer keeps it readable over a bright wallpaper
-                    origin: qnWin.screen ? Qt.point(qnWin.screen.width - qnWin.width - 24, qnWin.screen.height - qnWin.height - 96) : Qt.point(0, 0)
+                    origin: qnWin.screen ? Qt.point(root.screenProp(qnWin.screen, "width") - qnWin.width - 24, root.screenProp(qnWin.screen, "height") - qnWin.height - 96) : Qt.point(0, 0)
                 }
 
                 Rectangle {

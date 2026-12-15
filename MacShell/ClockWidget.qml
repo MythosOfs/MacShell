@@ -61,7 +61,7 @@ Item {
         style === "dark" || (style === "liquid" && darkGlass)
 
     readonly property bool glassOn:
-        style === "liquid" && glassReady && !preview && wallUrl != ""
+        style === "liquid" && glassReady && !preview && wallUrl !== ""
 
     readonly property real tint:
         Math.min(0.92,

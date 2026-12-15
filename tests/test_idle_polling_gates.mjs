@@ -113,7 +113,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     assert.doesNotMatch(readFn, /nvidiaProc\.running = true/, "the 2 s tick must not start nvidia-smi");
     // MAC-043: the calendar grid depends on the day, not on every clock tick
     assert.match(bar, /calDay: Qt\.formatDate\(clock\.date, "yyyyMMdd"\)/);
-    assert.match(bar, /calData: \{ calDay; return calCells\(\); \}/);
+    assert.match(bar, /calData: \{ (?:void )?calDay; return calCells\(\); \}/);
     assert.doesNotMatch(bar, /calData: \{ clock\.date;/);
     // MAC-044 + Item 408: emoji catalog strictly lazy — only loaded when the Emoji panel is opened (saves RAM & Spotlight first-open CPU)
     assert.doesNotMatch(bar, /onSettingsReadyChanged: \{[^}]*emojiEnsure/, "emoji catalog must not load at settingsReady");

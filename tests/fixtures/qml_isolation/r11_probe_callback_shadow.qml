@@ -5,7 +5,7 @@ Item {
   StackView { id: r11st; Item { id: r11kid } }
   function f() {
     var out = [];
-    [1].forEach(function () { var out = r11kid.parent; out.push(r11u); });
+    [1].forEach(function () { var out = r11kid.parent.valueOf(); out.push(r11u); });
     return out;
   }
 }

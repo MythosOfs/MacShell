@@ -298,7 +298,8 @@ Scope {
         }
         visible: root.appEnabled && (root.ringing !== null || bannerCard.opacity > 0.01)
         anchors { top: true; right: true }
-        margins { top: 38; right: 12 }
+        Binding { target: banner; property: "margins.top"; value: 38 }
+        Binding { target: banner; property: "margins.right"; value: 12 }
         implicitWidth: 372; implicitHeight: 96
         exclusionMode: ExclusionMode.Ignore
         color: "transparent"
@@ -314,7 +315,7 @@ Scope {
             Behavior on opacity { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
             color: root.darkMode ? Qt.rgba(0.17, 0.17, 0.18, 0.92) : Qt.rgba(0.97, 0.97, 0.98, 0.94)
             border.width: 1; border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.10)
-            layer.enabled: true
+            layer.enabled: bannerCard.opacity > 0.001
             layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.8; shadowOpacity: 0.35; shadowVerticalOffset: 6 }
             readonly property color fg: root.darkMode ? "white" : "#1D1D1F"
             readonly property color fg2: root.darkMode ? Qt.rgba(1, 1, 1, 0.6) : Qt.rgba(0, 0, 0, 0.55)
@@ -812,6 +813,7 @@ Scope {
                 property var parts: [0, 5, 0]
 
                 Item {
+                    id: ringWrap
                     anchors.fill: parent
                     opacity: root.timerActive ? 1 : 0
                     scale: root.timerActive ? 1 : 0.94
@@ -826,15 +828,15 @@ Scope {
                         y: 22
                         width: Math.min(300, parent.height - 140); height: width
                         Ring { anchors.fill: parent; frac: 1; ink: Qt.rgba(0.5, 0.5, 0.5, 0.22); lineW: 9 }
-                        Ring { anchors.fill: parent; frac: parent.parent.frac; ink: root.orange; lineW: 9; smoothFrac: root.timer.state === "running" }
+                        Ring { anchors.fill: parent; frac: ringWrap.frac; ink: root.orange; lineW: 9; smoothFrac: root.timer.state === "running" }
                         Column {
                             anchors.centerIn: parent
                             spacing: 4
                             Text { anchors.horizontalCenter: parent.horizontalCenter; text: root.timer.label || ""; visible: text !== ""; color: pal.text2; font.family: root.fam; font.pixelSize: 15 }
-                            Text { anchors.horizontalCenter: parent.horizontalCenter; text: root.fmtDur(parent.parent.parent.remain); color: pal.text; font.family: root.fam; font.pixelSize: ring.width / 5; font.weight: Font.Light; font.features: { "tnum": 1 } }
+                            Text { anchors.horizontalCenter: parent.horizontalCenter; text: root.fmtDur(ringWrap.remain); color: pal.text; font.family: root.fam; font.pixelSize: ring.width / 5; font.weight: Font.Light; font.features: { "tnum": 1 } }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                readonly property var end: new Date(root.nowMs + parent.parent.parent.remain)
+                                readonly property var end: new Date(root.nowMs + ringWrap.remain)
                                 text: "🔔 " + root.fmtHM(end.getHours(), end.getMinutes()) + (root.use24h ? "" : " " + root.ampm(end.getHours()))
                                 color: root.timer.state === "paused" ? pal.text3 : pal.text2
                                 font.family: root.fam; font.pixelSize: 14

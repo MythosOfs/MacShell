@@ -6,8 +6,8 @@ import QtQuick
 
 ShaderEffectSource {
     id: crop
-    property Item wall: null
-    property Item counted: null         // the wall this crop is registered with (QML clears it if that wall is destroyed)
+    property var wall: null
+    property var counted: null         // the wall this crop is registered with (QML clears it if that wall is destroyed)
     function track() {
         if (counted) counted.users--;
         counted = wall;

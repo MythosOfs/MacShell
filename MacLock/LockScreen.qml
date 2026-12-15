@@ -22,6 +22,10 @@ Item {
     readonly property string famDisplay: fam
     readonly property bool leaving: st.unlocking
 
+    function omValues(m) { return m ? m.values : []; }
+    function loaderProp(ld, name) { return ld && ld.item ? ld.item[name] : undefined; }
+    function itemStatus(it) { return it ? it.status : 0; }
+
     focus: true
 
     // ── entrance: start once the wallpaper is decoded (or after a short timeout), so it never fades in from black
@@ -119,7 +123,7 @@ Item {
                     brightness: -0.16
                     // new: fades in with the hand-over; old: only there while it's being covered
                     opacity: index === 1 ? ls.bgProg : (ls.bgProg < 1 ? 1 : 0)
-                    visible: img.status === Image.Ready && opacity > 0.003
+                    visible: ls.itemStatus(img) === Image.Ready && opacity > 0.003
                     z: index
                 }
             }
@@ -129,7 +133,7 @@ Item {
             id: canvasBgLoader
             anchors.fill: parent
             active: ls.st.artBg && ls.canvasVideo !== "" && ls.artT > 0.005
-            opacity: item && item.playing ? artBg.opacity : 0
+            opacity: loaderProp(canvasBgLoader, "playing") ? artBg.opacity : 0
             Behavior on opacity { NumberAnimation { duration: 550; easing.type: Easing.OutCubic } }
             sourceComponent: Item {
                 readonly property bool playing: bgMp.hasVideo && bgMp.playbackState === MediaPlayer.PlayingState
@@ -253,6 +257,7 @@ Item {
             color: "white"
         }
         Row {
+            id: batRow
             visible: UPower.displayDevice && UPower.displayDevice.isPresent
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6 * ls.u
@@ -281,9 +286,9 @@ Item {
                     Rectangle {
                         x: 2 * ls.u; y: 2 * ls.u
                         height: parent.height - 4 * ls.u
-                        width: Math.max(2, (parent.width - 4 * ls.u) * parent.parent.parent.pct / 100)
+                        width: Math.max(2, (parent.width - 4 * ls.u) * batRow.pct / 100)
                         radius: 2 * ls.u
-                        color: parent.parent.parent.charging ? "#34c759" : (parent.parent.parent.pct <= 20 ? "#ff453a" : "white")
+                        color: batRow.charging ? "#34c759" : (batRow.pct <= 20 ? "#ff453a" : "white")
                     }
                 }
                 Rectangle {
@@ -608,7 +613,7 @@ Item {
                 font.letterSpacing: (ls.ckWeight < 330 ? 0 : -1.5) * ls.u
                 renderType: Text.QtRendering
                 // Primary uses the glass FBO pipeline below (hidden via hideSource); secondary monitors render MorphText directly with 0 FBOs.
-                visible: !ls.isPrimary || !timeGlassLoader.active || (timeGlassLoader.item !== null && timeGlassLoader.item.shaderError)
+                visible: !ls.isPrimary || !timeGlassLoader.active || !!loaderProp(timeGlassLoader, "shaderError")
             }
             Loader {
                 id: timeGlassLoader
@@ -659,7 +664,10 @@ Item {
                         width: timeMaskFx.width; height: timeMaskFx.height
                         fragmentShader: Qt.resolvedUrl("glasstext.frag.qsb")
                         // where the glass really is on screen (follows the clock's animations)
-                        readonly property point fp: { ls.clockPx; clock.y; clock.x; timeItem.x; timeTxt.x; timeTxt.width; return timeGlass.mapToItem(ls, 0, 0); }
+                        readonly property point fp: {
+                            void ls.clockPx; void clock.y; void clock.x; void timeItem.x; void timeTxt.x; void timeTxt.width;
+                            return timeGlass.mapToItem(ls, 0, 0);
+                        }
                         property variant src: glassTex
                         property variant mask: timeMask
                         property variant hmap: timeHeight
@@ -734,7 +742,7 @@ Item {
 
     // ═════════════ NOW PLAYING ═════════════
     readonly property var player: {
-        var ps = Mpris.players.values, best = null;
+        var ps = omValues(Mpris.players), best = null;
         for (var i = 0; i < ps.length; i++) {
             if (ps[i].isPlaying) return ps[i];
             if (!best && ps[i].trackTitle) best = ps[i];
@@ -948,7 +956,7 @@ Item {
             }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
             Glyph {
-                visible: artImg.status !== Image.Ready
+                visible: artImg.artStatus !== Image.Ready
                 anchors.centerIn: parent; width: 24 * ls.u; height: 24 * ls.u
                 kind: "note"; color: Qt.rgba(1, 1, 1, 0.6)
             }
@@ -966,7 +974,7 @@ Item {
             }
             Connections {
                 target: ls.coverNew
-                function onStatusChanged() { if (ls.isPrimary && ls.coverNew.status === Image.Ready) covNewSrc.scheduleUpdate(); }
+                function onStatusChanged() { if (ls.isPrimary && ls.itemStatus(ls.coverNew) === Image.Ready) covNewSrc.scheduleUpdate(); }
             }
             Connections {
                 target: ls
@@ -975,9 +983,9 @@ Item {
             ShaderEffect {
                 id: artImg
                 anchors.fill: parent
-                readonly property int status: ls.coverNew.status
+                readonly property int artStatus: ls.itemStatus(ls.coverNew)
                 visible: ls.coverUrl !== ""
-                opacity: ls.coverNew.status === Image.Ready ? 1 : 0
+                opacity: ls.itemStatus(ls.coverNew) === Image.Ready ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 400; easing.type: Easing.OutQuint } }
                 fragmentShader: Qt.resolvedUrl("shared/burn.frag.qsb")
                 property variant oldTex: covOldSrc
