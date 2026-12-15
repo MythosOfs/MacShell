@@ -240,52 +240,194 @@ def socket_request(sock_path: str, payload: bytes, timeout: float) -> bytes:
         s.close()
 
 
-def request_unix(sock_path: str, req: dict, timeout: float, default=None):
+def request_unix(sock_path: str, req: dict, timeout: float):
     json = lazy("json")
     buf = socket_request(sock_path, json.dumps(req, separators=(",", ":")).encode() + b"\n", timeout)
-    return json.loads(buf.split(b"\n", 1)[0] or b"null") if default is None else default
+    return json.loads(buf.split(b"\n", 1)[0] or b"null")
 
 
-def request_stream_unix(sock_path: str, req: dict, timeout: float, on_event=None):
-    json = lazy("json")
-    payload = json.dumps(req, separators=(",", ":")).encode() + b"\n"
+def open_unix(sock_path: str, req: dict, timeout: float):
+    """Connect and send one request line; the caller reads the reply lines and closes the socket."""
     socket = lazy("socket")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         s.settimeout(timeout)
         s.connect(sock_path)
-        s.sendall(payload)
-        buf = b""
-        last = None
-        while True:
-            chunk = s.recv(65536)
-            if not chunk:
-                break
-            buf += chunk
-            while b"\n" in buf:
-                line, buf = buf.split(b"\n", 1)
-                if not line:
-                    continue
-                obj = json.loads(line)
-                last = obj
-                if on_event is not None:
-                    on_event(obj)
-                if isinstance(obj, dict) and obj.get("type") == "done":
-                    return obj
-        if buf.strip():
-            obj = json.loads(buf)
-            last = obj
-            if on_event is not None:
-                on_event(obj)
-        return last
-    finally:
+        s.sendall(lazy("json").dumps(req, separators=(",", ":")).encode() + b"\n")
+    except BaseException:
         s.close()
+        raise
+    return s
+
+
+_DAEMONS: list = []
 
 
 def spawn_daemon(argv: list[str], preexec=None) -> None:
+    """Start a detached helper daemon. A persistent client keeps the handles and reaps daemons that idled out."""
+    _DAEMONS[:] = [p for p in _DAEMONS if p.poll() is None]
     subprocess = lazy("subprocess")
-    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True, preexec_fn=preexec)
+    _DAEMONS.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=preexec))
+
+
+def with_daemon(call, spawn, wait: float = 3.0):
+    """Run call(); when no daemon listens yet, spawn() one and retry until it accepts."""
+    try:
+        return call()
+    except (ConnectionRefusedError, FileNotFoundError):
+        pass
+    spawn()
+    end = time.monotonic() + wait
+    delay = 0.002
+    while time.monotonic() < end:
+        try:
+            return call()
+        except (ConnectionRefusedError, FileNotFoundError):
+            time.sleep(delay)
+            if delay < 0.02:
+                delay *= 2
+    raise ConnectionRefusedError("daemon did not start")
+
+
+def terminate_group(proc) -> None:
+    """SIGTERM a model server's process group, SIGKILL it when it does not exit. Safe on None and exited."""
+    if proc is None or proc.poll() is not None:
+        return
+    signal = lazy("signal")
+    subprocess = lazy("subprocess")
+    for sig, grace, direct in ((signal.SIGTERM, 10, proc.terminate), (signal.SIGKILL, 5, proc.kill)):
+        try:
+            os.killpg(proc.pid, sig)
+        except OSError:
+            direct()
+        try:
+            proc.wait(grace)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+
+
+class CancelGate:
+    """Decides which queued generation may still run.
+
+    A cancel, or a request that supersedes the ones before it, outdates every ticket handed out earlier and stops
+    the running generation through `event`. Clearing the event and checking the ticket happen under one lock, so
+    a cancel that arrives while a job is being picked up is never lost.
+    """
+
+    def __init__(self) -> None:
+        threading = lazy("threading")
+        self._lock = threading.Lock()
+        self._seq = 0
+        self.event = threading.Event()
+
+    def ticket(self) -> int:
+        return self._seq
+
+    def supersede(self) -> int:
+        with self._lock:
+            self._seq += 1
+            self.event.set()
+            return self._seq
+
+    def begin(self, ticket: int) -> bool:
+        with self._lock:
+            if ticket != self._seq:
+                return False
+            self.event.clear()
+            return True
+
+
+class NdjsonClient:
+    """Persistent stdin/stdout NDJSON bridge between a QML Process and a helper daemon.
+
+    One select() loop watches stdin and every open daemon connection, so a request line (a cancel, a newer
+    question) is handled while an answer is still streaming. A blocking read per request used to queue it behind
+    the running generation, which made cancel and "the new request wins" dead on arrival.
+    """
+
+    def __init__(self) -> None:
+        self._streams: dict = {}       # socket -> [buffer, request id, final type, failure reply, timeout, deadline]
+
+    def write(self, obj: dict) -> None:
+        sys.stdout.write(lazy("json").dumps(obj, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+
+    def open(self, connect, req_id, final: str, failure: dict, timeout: float) -> None:
+        """Forward the reply lines of connect()'s socket: typed lines as they are, the last one as `final`."""
+        try:
+            sock = connect()
+        except (OSError, ValueError):
+            self.write({"type": final, "id": req_id, **failure})
+            return
+        self._streams[sock] = [b"", req_id, final, failure, timeout, time.monotonic() + timeout]
+
+    def drop(self, final: str) -> bool:
+        """Close the open streams of one kind without an answer (their request was superseded)."""
+        gone = [s for s, st in self._streams.items() if st[2] == final]
+        for s in gone:
+            del self._streams[s]
+            s.close()
+        return bool(gone)
+
+    def _finish(self, sock, reply) -> None:
+        st = self._streams.pop(sock)
+        sock.close()
+        self.write({"type": st[2], "id": st[1], **(reply if isinstance(reply, dict) else st[3])})
+
+    def _pump(self, sock) -> None:
+        st = self._streams[sock]
+        try:
+            chunk = sock.recv(65536)
+        except OSError:
+            chunk = b""
+        st[0] += chunk
+        st[5] = time.monotonic() + st[4]
+        while b"\n" in st[0]:
+            line, st[0] = st[0].split(b"\n", 1)
+            if not line.strip():
+                continue
+            try:
+                obj = lazy("json").loads(line)
+            except ValueError:
+                obj = None
+            if isinstance(obj, dict) and obj.get("type") not in (None, "done"):
+                self.write({"id": st[1], **obj})
+                continue
+            self._finish(sock, obj)
+            return
+        if not chunk:
+            self._finish(sock, None)
+
+    def run(self, handle) -> int:
+        """handle(request, client) answers one stdin line; it may open() daemon streams. Returns at stdin EOF."""
+        sys.stdout.write('{"type":"ready"}\n')
+        sys.stdout.flush()
+        select = lazy("select")
+        pending = b""
+        while True:
+            now = time.monotonic()
+            for sock in [s for s, st in self._streams.items() if now >= st[5]]:
+                self._finish(sock, None)
+            wait = min((st[5] for st in self._streams.values()), default=None)
+            ready, _, _ = select.select([0, *self._streams], [], [], None if wait is None else max(0.0, wait - now))
+            for src in ready:
+                if src != 0:
+                    if src in self._streams:        # a request handled in this round may have dropped it
+                        self._pump(src)
+                    continue
+                data = os.read(0, 65536)
+                if not data:
+                    return 0
+                *lines, pending = (pending + data).split(b"\n")
+                for line in lines:
+                    try:
+                        req = lazy("json").loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(req, dict):
+                        handle(req, self)
 
 
 # ── shared shell-config + small-model discovery ─────────────────────────────

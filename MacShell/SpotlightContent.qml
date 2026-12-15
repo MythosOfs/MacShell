@@ -235,6 +235,7 @@ Scope {
         clearStream();
         feedback = I18n.tr("Cancelled");
         reply = null;
+        sendClient({ op: "cancel", id: 0 });     // stop the generation too; the client reads stdin while an answer streams
     }
 
     function prewarm() {
@@ -374,7 +375,7 @@ Scope {
         if (asking && askQ === qq && askContext === mode) return;   // same question already running
         var fast = mode ? null : FastPath.parse(qq);
         if (fast) {
-            if (asking) { askTimeout.stop(); asking = false; }   // a fast path answer supersedes a running request
+            if (asking) { askTimeout.stop(); asking = false; sendClient({ op: "cancel", id: 0 }); }   // a fast path answer supersedes a running request
             askQ = qq; askContext = ""; clearStream();
             feedback = runAction(fast);
             reply = { ok: true, answer: "", action: fast, fastPath: true };

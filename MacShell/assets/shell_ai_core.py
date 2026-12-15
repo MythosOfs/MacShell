@@ -278,7 +278,7 @@ def validate_action(name, args) -> dict | None:
     return {"tool": name, "args": out}
 
 
-# ── tiny CPU tool-router wire format (mirrors tools/shell-ai-tiny/wi_re().py) ───
+# ── tiny CPU tool-router wire format (mirrors tools/shell-ai-tiny/wire.py) ───
 # One action per line, at most three, or the single token `chat`. Each line is
 # `tool key=value[, key=value]`; strings are double-quoted with \" and \\ escapes.
 
@@ -432,7 +432,6 @@ def parse_wire(text: str) -> dict:
 
 def _model_family_base(stem: str) -> str:
     """Strip common quant/QAT suffixes so mtp-<family>.gguf can pair with <family>-<quant>.gguf."""
-    re = _re()
     s = stem.lower()
     s = _re().sub(r"^(?:mtp)[-_]+", "", s)
     s = _re().sub(r"[-_](?:ud[-_])?(?:i?q\d[a-z0-9_]*|bf16|f16|f32)$", "", s)
@@ -451,7 +450,6 @@ def find_mtp_draft(model_path: str) -> str:
     stem = os.path.splitext(os.path.basename(mp))[0]
     exact_names = {f"mtp-{stem}.gguf".lower(), f"mtp_{stem}.gguf".lower()}
     target_base = _model_family_base(stem)
-    re = _re()
     candidates = []
     try:
         for name in os.listdir(parent):
@@ -508,9 +506,9 @@ def resolve_llama_prefix(server_override: str | None = None,
     if gj is None:
         gj = _shutil().which("gpu-job")
         if not gj:
-            cand = ".local/bin/gpu-job"
-            if cand.is_file() and os.access(cand, os.X_OK):
-                gj = str(cand)
+            cand = os.path.join(_core.home(), ".local", "bin", "gpu-job")
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                gj = cand
     if gj and os.path.isfile(system_llama) and os.access(system_llama, os.X_OK):
         return [gj, "--shared", system_llama]
     return ["llama-server"]
@@ -999,7 +997,10 @@ class Daemon:
         self.vkey = ""
         self.last = time.monotonic()
         self._stop = False
-        self._cancel = _c("threading").Event()
+        self._stopping = False      # set before `stop` waits for the lock, so a queued ask does not run in front of it
+        self._conns: set = set()    # accepted and not yet answered: the idle timeout must not fire under them
+        self._gate = _core.CancelGate()
+        self._cancel = self._gate.event
         self._gen_lock = _c("threading").Lock()
         self._jobs: _c("queue").Queue = _c("queue").Queue()
         self.idle = _h("load_config")()["aiIdleSec"]
@@ -1012,22 +1013,7 @@ class Daemon:
 
     def stop_llama(self) -> None:
         p, self.proc = self.proc, None
-        if p and p.poll() is None:
-            try:
-                os.killpg(p.pid, _signal().SIGTERM)
-            except OSError:
-                p.terminate()
-            try:
-                p.wait(10)
-            except _subprocess().TimeoutExpired:
-                try:
-                    os.killpg(p.pid, _signal().SIGKILL)
-                except OSError:
-                    p.kill()
-                try:
-                    p.wait(5)
-                except _subprocess().TimeoutExpired:
-                    pass
+        _core.terminate_group(p)
         self.model = ""
         self.draft = ""
         self.tiny = False
@@ -1036,22 +1022,7 @@ class Daemon:
 
     def stop_vision(self) -> None:
         p, self.vproc = self.vproc, None
-        if p and p.poll() is None:
-            try:
-                os.killpg(p.pid, _signal().SIGTERM)
-            except OSError:
-                p.terminate()
-            try:
-                p.wait(10)
-            except _subprocess().TimeoutExpired:
-                try:
-                    os.killpg(p.pid, _signal().SIGKILL)
-                except OSError:
-                    p.kill()
-                try:
-                    p.wait(5)
-                except _subprocess().TimeoutExpired:
-                    pass
+        _core.terminate_group(p)
         self.vmodel = ""
         self.vmmproj = ""
         self._vverified = False
@@ -1091,7 +1062,7 @@ class Daemon:
         self.vmmproj = mmproj
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
-            if self._cancel.is_set():
+            if self._stopping:
                 self.stop_vision()
                 return "cancelled"
             if self.vproc.poll() is not None:
@@ -1161,7 +1132,7 @@ class Daemon:
         self.tiny = tiny
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
-            if self._cancel.is_set():
+            if self._stopping:             # a cancelled question keeps the model loading for the next one
                 self.stop_llama()
                 return "cancelled"
             if self.proc.poll() is not None:
@@ -1266,7 +1237,7 @@ class Daemon:
         self.warmed = True
         return self.finish(parse_reply(data))
 
-    def _answer_tiny(self, question: str, host: str, port: int, key: str, on_delta=None) -> dict:
+    def _answer_tiny(self, question: str, host: str, port: int, key: str, on_delta=None, cancel=None) -> dict:
         body = {"model": "macshell-shell-ai-tiny", "temperature": 0.0, "max_tokens": TINY_MAX_TOKENS,
                 "messages": [{"role": "system", "content": TINY_SYSTEM_PROMPT},
                              {"role": "user", "content": question}]}
@@ -1290,7 +1261,7 @@ class Daemon:
             err_reply, backend = self._prepare_backend(force_chat=True)
             if err_reply or not backend:
                 return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
-            return self._answer_chat(question, backend[0], backend[1], backend[2], on_delta)
+            return self._answer_chat(question, backend[0], backend[1], backend[2], on_delta, cancel)
         return self.finish({"actions": parsed["actions"], "answer": ""})
 
     @staticmethod
@@ -1384,7 +1355,7 @@ class Daemon:
             return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
         host, port, key = backend
         if self.tiny:
-            return self._answer_tiny(question, host, port, key, on_delta)
+            return self._answer_tiny(question, host, port, key, on_delta, cancel)
         return self._answer_chat(question, host, port, key, on_delta, cancel)
 
     def finish(self, reply: dict) -> dict:
@@ -1438,8 +1409,9 @@ class Daemon:
         _signal().signal(_signal().SIGTERM, exit_on_signal)
         try:
             while not self._stop:
-                # Do not exit for idle time while a generation is in flight; stop/prewarm/status arrive in parallel threads.
-                if not self._gen_lock.locked() and time.monotonic() - self.last >= self.idle:
+                # Do not exit for idle time under an open request: one that was accepted just before the timeout would
+                # lose its answer between accept and the generation lock. stop/prewarm/status arrive in parallel threads.
+                if not self._conns and time.monotonic() - self.last >= self.idle:
                     break
                 try:
                     conn, _ = srv.accept()
@@ -1449,6 +1421,7 @@ class Daemon:
                     if self.vproc and self.vproc.poll() is not None:
                         self.vproc, self.vmodel, self.vmmproj, self._vverified = None, "", "", False
                     continue
+                self._conns.add(conn)
                 _c("threading").Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
         finally:
             self.stop_llama()
@@ -1470,17 +1443,21 @@ class Daemon:
             job = self._jobs.get()
             if job is None:
                 return
-            conn, req, q = job
+            conn, req, q, ticket = job
             try:
-                self._run_generation(conn, req, q)
+                self._run_generation(conn, req, q, ticket)
             except Exception:
                 pass
             finally:
                 self.last = time.monotonic()          # idle timeout counts from the end of the last generation
-                try:
-                    conn.close()
-                except OSError:
-                    pass
+                self._close(conn)
+
+    def _close(self, conn) -> None:
+        self._conns.discard(conn)
+        try:
+            conn.close()
+        except OSError:
+            pass
 
     def _send(self, conn: _socket().socket, reply: dict) -> None:
         try:
@@ -1489,9 +1466,12 @@ class Daemon:
         except OSError:
             pass
 
-    def _run_generation(self, conn: _socket().socket, req: dict, q: str | None) -> None:
+    def _run_generation(self, conn: _socket().socket, req: dict, q: str | None, ticket: int) -> None:
         with self._gen_lock:
-            self._cancel.clear()
+            # A prewarm (q None) is never outdated by a cancel: the model it loads serves the next question.
+            if self._stopping or (q is not None and not self._gate.begin(ticket)):
+                self._send(conn, {"type": "done", "ok": False, "error": "cancelled", "answer": ""})
+                return
             if q is None:
                 reply = self.prewarm()
             elif req.get("stream"):
@@ -1514,15 +1494,14 @@ class Daemon:
         self._send(conn, reply)
 
     def _serve_conn(self, conn: _socket().socket) -> None:
+        close_conn = True               # False: the generation worker owns the connection and closes it
         try:
             close_conn = self.handle(conn)
         except OSError:
-            close_conn = True
-        if close_conn:
-            try:
-                conn.close()
-            except OSError:
-                pass
+            pass
+        finally:
+            if close_conn:
+                self._close(conn)
 
     def handle(self, conn: _socket().socket) -> bool:
         conn.settimeout(5)
@@ -1543,6 +1522,7 @@ class Daemon:
         if op == "stop":
             # Abort a running generation first (the ask thread holds _gen_lock and returns on the cancel flag), then
             # take the lock to stop llama-server without racing the request. stop is never queued behind the model.
+            self._stopping = True
             self._cancel.set()
             with self._gen_lock:
                 self.stop_llama()
@@ -1552,12 +1532,16 @@ class Daemon:
         elif op == "status":
             reply, keep = {"ok": True, "llama": bool(self.proc and self.proc.poll() is None),
                            "model": self.model, "draft": self.draft, "warmed": self.warmed}, True
+        elif op == "cancel":
+            # The client dropped its question (Escape, or a newer one): stop generating and skip what is queued.
+            self._gate.supersede()
+            reply, keep = {"ok": True}, True
         elif op == "prewarm":
-            self._jobs.put((conn, req, None))     # generation worker owns and closes the connection
+            self._jobs.put((conn, req, None, 0))     # generation worker owns and closes the connection
             return False
         elif op == "ask" and isinstance(req.get("q"), str) and req["q"].strip():
             q = clean_text(req["q"], MAX_QUESTION)
-            self._jobs.put((conn, req, q))
+            self._jobs.put((conn, req, q, self._gate.ticket()))
             return False
         else:
             reply, keep = {"ok": False, "error": "bad request"}, True
@@ -1608,7 +1592,7 @@ def content_search(query: str) -> list[dict]:
     global _PROVIDERS_MOD
     if _PROVIDERS_MOD is None:
         sys.dont_write_bytecode = True       # no __pycache__ next to the installed assets
-        spec = _importlib_util().spec_from_file_location("spotlight_providers", HERE / "spotlight-providers.py")
+        spec = _importlib_util().spec_from_file_location("spotlight_providers", os.path.join(HERE, "spotlight-providers.py"))
         mod = _importlib_util().module_from_spec(spec)
         spec.loader.exec_module(mod)
         _PROVIDERS_MOD = mod
@@ -1627,11 +1611,6 @@ def recent_reminders() -> str:
     except OSError:
         lines = []
     return "\n".join("• " + clean_text(l, 160) for l in lines[-5:]) if lines else "No reminders saved yet."
-
-
-# ── client ───────────────────────────────────────────────────────────────────
-
-_DAEMON_PROCS: list[_subprocess().Popen] = []
 
 
 def serve_main() -> int:

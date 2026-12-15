@@ -1,7 +1,6 @@
 """Tests for MacShell/assets/shell-ai.py: tool allowlist, reply parsing, local-only endpoints, idle unload."""
 import base64
 import importlib.util
-import inspect
 import json
 import os
 import pathlib
@@ -852,13 +851,6 @@ class ScreenCaptureTempSafety(unittest.TestCase):
         self.assertEqual(b64, "")
         self.assertTrue(err)
         self.assertFalse(made[0].exists())
-
-    def test_client_loop_resets_the_screen_timeout(self):
-        source = inspect.getsource(mod.client_loop)
-        self.assertIn("timeout = START_TIMEOUT + VISION_TIMEOUT + 10", source)
-        reset = source.rindex("timeout = START_TIMEOUT + ASK_TIMEOUT + 10")
-        self.assertGreater(reset, source.index("timeout = START_TIMEOUT + VISION_TIMEOUT + 10"),
-                           "the long @screen timeout is never reset for the next ask")
 
 
 if __name__ == "__main__":

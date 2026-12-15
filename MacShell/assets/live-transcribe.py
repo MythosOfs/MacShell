@@ -20,14 +20,27 @@ import os
 import sys
 import time
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+_UTIL = __import__("importlib.util", fromlist=["*"])
+_spec = _UTIL.spec_from_file_location("macshell_ai_core", os.path.join(HERE, "ai_core.py"))
+if _spec is None or _spec.loader is None:
+    raise RuntimeError("ai_core.py not found next to live-transcribe.py")
+_core = _UTIL.module_from_spec(_spec)
+_old_dwb = sys.dont_write_bytecode
+sys.dont_write_bytecode = True
+try:
+    _spec.loader.exec_module(_core)
+finally:
+    sys.dont_write_bytecode = _old_dwb
+AI_RUNTIME = _core.load_runtime(HERE, "live-transcribe.py")
+
 HOME = os.environ.get("HOME", os.path.expanduser("~"))
-RUNTIME_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("TMPDIR") or "/tmp", "macshell")
+# Never a shared /tmp directory: without XDG_RUNTIME_DIR another user could own it, and with it the socket and lock.
+RUNTIME_DIR = os.path.join(_core.runtime_dir(), "macshell")
 DATA_HOME = os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share"))
 TRANSCRIPT_DIR = os.environ.get("MACSHELL_TRANSCRIBE_DIR", os.path.join(DATA_HOME, "macshell", "transcripts"))
 SOCKET_PATH = os.environ.get("MACSHELL_TRANSCRIBE_SOCKET", os.path.join(RUNTIME_DIR, "live-transcribe.sock"))
 LOCK_PATH = os.path.splitext(SOCKET_PATH)[0] + ".lock"
-PID_PATH = os.path.splitext(SOCKET_PATH)[0] + ".pid"
-HERE = os.path.dirname(os.path.abspath(__file__))
 _L = {}
 
 
@@ -74,23 +87,6 @@ def _threading():
 def _tempfile():
     return _lazy("tempfile")
 
-
-def _load_ai_runtime():
-    util = _lazy("importlib.util")
-    spec = util.spec_from_file_location("macshell_ai_runtime", os.path.join(HERE, "ai_runtime.py"))
-    if spec is None or spec.loader is None:
-        raise RuntimeError("ai_runtime.py not found next to live-transcribe.py")
-    mod = util.module_from_spec(spec)
-    old = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec.loader.exec_module(mod)
-    finally:
-        sys.dont_write_bytecode = old
-    return mod
-
-
-AI_RUNTIME = _load_ai_runtime()
 
 SAMPLE_RATE = 16000
 SAMPLE_FORMAT = "s16"
@@ -673,7 +669,7 @@ def request(payload: dict[str, Any], timeout: float = 5.0) -> dict[str, Any] | N
 def _spawn_daemon() -> bool:
     try:
         _subprocess().Popen(
-            [sys.executable, str(_Path(__file__).resolve()), "serve"],
+            [sys.executable, "-S", "-I", "-B", str(_Path(__file__).resolve()), "serve"],
             stdout=_subprocess().DEVNULL,
             stderr=_subprocess().DEVNULL,
             stdin=_subprocess().DEVNULL,
@@ -734,17 +730,16 @@ def _handle(daemon: Daemon, req: dict[str, Any]) -> dict[str, Any]:
 
 
 def serve() -> int:
-    _Path(RUNTIME_DIR).mkdir(parents=True, exist_ok=True)
-    _Path(SOCKET_PATH).parent.mkdir(parents=True, exist_ok=True)
-    lock_file = None
+    if os.path.dirname(SOCKET_PATH) == RUNTIME_DIR:
+        _core.ensure_runtime_dir(RUNTIME_DIR)             # 0700, ours, not a symlink
+    else:
+        _Path(SOCKET_PATH).parent.mkdir(parents=True, exist_ok=True)      # MACSHELL_TRANSCRIBE_SOCKET override
+    fcntl = _lazy("fcntl")
+    lock_file = os.fdopen(_core.open_secure_file(LOCK_PATH, os.O_WRONLY | os.O_CREAT, 0o600), "w")
     try:
-        import fcntl
-
-        lock_file = open(LOCK_PATH, "w")
         fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except ImportError:
-        lock_file = None
     except OSError:
+        lock_file.close()
         return 0  # another daemon already owns the socket
     try:
         if _Path(SOCKET_PATH).exists():
@@ -763,11 +758,10 @@ def serve() -> int:
             server.close()
         except OSError:
             pass
-        for path in (SOCKET_PATH, PID_PATH):
-            try:
-                _Path(path).unlink()
-            except OSError:
-                pass
+        try:
+            _Path(SOCKET_PATH).unlink()
+        except OSError:
+            pass
 
     _lazy("atexit").register(cleanup)
 
@@ -777,10 +771,12 @@ def serve() -> int:
     _signal().signal(_signal().SIGTERM, on_signal)
     _signal().signal(_signal().SIGINT, on_signal)
 
-    server.bind(str(SOCKET_PATH))
-    os.chmod(SOCKET_PATH, 0o600)
+    old_umask = os.umask(0o177)                           # the socket is 0600 from the moment it exists
+    try:
+        server.bind(str(SOCKET_PATH))
+    finally:
+        os.umask(old_umask)
     server.listen(8)
-    _Path(PID_PATH).write_text(str(os.getpid()), encoding="utf-8")
     try:
         while not stop_event.is_set():
             try:
@@ -810,13 +806,11 @@ def serve() -> int:
             server.close()
         except OSError:
             pass
-        for path in (SOCKET_PATH, PID_PATH):
-            try:
-                _Path(path).unlink()
-            except OSError:
-                pass
-        if lock_file is not None:
-            lock_file.close()
+        try:
+            _Path(SOCKET_PATH).unlink()
+        except OSError:
+            pass
+        lock_file.close()
     return 0
 
 

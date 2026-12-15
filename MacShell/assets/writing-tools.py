@@ -15,7 +15,7 @@ llama-server with it. A missing model is a normal error the popover shows; it ne
 The model path defaults to $HOME/models/macshell-ai-bench/r2/text/Qwen3-4B-Instruct-2507-Q4_K_M.gguf (the Stage-2
 winner) and can be overridden in the settings, with MACSHELL_WRITING_MODEL, or through the model directory
 MACSHELL_MODELS_DIR. The Stage-3 CPU flags (-nr, -t/-tb, -c 4096, warm prompt cache) come from ai_runtime.py and are
-configurable with MACSHELL_AI_* env vars or ~/.config/macbar/ai-runtime._json(). No user name is baked in.
+configurable with MACSHELL_AI_* env vars or ~/.config/macbar/ai-runtime.json. No user name is baked in.
 """
 
 from __future__ import annotations
@@ -58,10 +58,6 @@ def _json():
 
 def _re():
     return _lazy("re")
-
-
-def _http():
-    return _lazy("http.client")
 
 
 def _subprocess():
@@ -373,6 +369,10 @@ def free_port() -> int:
     return _core.free_port()
 
 
+def _port_owned_by_process_group(port: int, pid: int) -> bool:
+    return _core.port_owned_by_process_group(port, pid)
+
+
 def http_json(host: str, port: int, method: str, path: str, body: dict | None, key: str,
               timeout: float) -> tuple[int, dict]:
     return _core.http_json(host, port, method, path, body, key, timeout)
@@ -443,7 +443,10 @@ class Daemon:
         self._verified = False
         self.last = time.monotonic()
         self._stop = False
-        self._cancel = _lazy("threading").Event()
+        self._stopping = False      # set before `stop` waits for the lock, so a queued rewrite does not run in front of it
+        self._conns: set = set()    # accepted and not yet answered: the idle timeout must not fire under them
+        self._gate = _core.CancelGate()
+        self._cancel = self._gate.event
         self._gen_lock = _lazy("threading").Lock()
         self._jobs: _lazy("queue").Queue = _lazy("queue").Queue()
         self.idle = load_config()["idleSec"]
@@ -453,36 +456,14 @@ class Daemon:
 
     def stop_llama(self) -> None:
         p, self.proc = self.proc, None
-        if p and p.poll() is None:
-            try:
-                os.killpg(p.pid, _lazy("signal").SIGTERM)
-            except OSError:
-                p.terminate()
-            try:
-                p.wait(10)
-            except _subprocess().TimeoutExpired:
-                try:
-                    os.killpg(p.pid, _lazy("signal").SIGKILL)
-                except OSError:
-                    p.kill()
-                try:
-                    p.wait(5)
-                except _subprocess().TimeoutExpired:
-                    pass
+        _core.terminate_group(p)
         self.model = ""
         self._verified = False
 
     def ensure_llama(self, model: str) -> str:
         if self.proc and self.proc.poll() is None and self.model == model:
-            if getattr(self, "_verified", False):
+            if self._verified or (self._ours() and self._healthy()):
                 return ""
-            try:
-                status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
-                if status == 200:
-                    self._verified = True
-                    return ""
-            except (OSError, _http().HTTPException):
-                pass
         self.stop_llama()
         import secrets
         self.port, self.key = free_port(), secrets.token_hex(16)
@@ -504,23 +485,35 @@ class Daemon:
         self.model = model
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
-            if self._cancel.is_set():
+            if self._stopping:             # a superseded rewrite keeps the model loading for the next one
                 self.stop_llama()
                 return "cancelled"
             if self.proc.poll() is not None:
                 self.proc = None
                 self.model = ""
                 return "llama-server exited (see ~/.cache/macshell/writing-tools-llama.log)"
-            try:
-                status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
-                if status == 200:
-                    self._verified = True
+            if _core.listening_inodes(self.port):
+                if not self._ours():
+                    self.stop_llama()
+                    return "the local model port was taken by another process"
+                if self._healthy():
                     return ""
-            except (OSError, _http().HTTPException):
-                pass
             time.sleep(HEALTH_POLL_SEC)
         self.stop_llama()
         return "the model did not start in time"
+
+    def _ours(self) -> bool:
+        """/health carries the Bearer key and every rewrite the selected text, so the listener must be ours:
+        a process that raced llama-server to the port would otherwise receive both."""
+        return _port_owned_by_process_group(self.port, self.proc.pid)
+
+    def _healthy(self) -> bool:
+        try:
+            status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
+        except (OSError, _http().HTTPException):
+            return False
+        self._verified = status == 200
+        return self._verified
 
     def backend(self):
         cfg = load_config()
@@ -595,7 +588,8 @@ class Daemon:
         _lazy("signal").signal(_lazy("signal").SIGTERM, exit_on_signal)
         try:
             while not self._stop:
-                if not self._gen_lock.locked() and time.monotonic() - self.last >= self.idle:
+                # An open request holds the daemon: one accepted just before the timeout would lose its answer.
+                if not self._conns and time.monotonic() - self.last >= self.idle:
                     break
                 try:
                     conn, _ = srv.accept()
@@ -603,6 +597,7 @@ class Daemon:
                     if self.proc and self.proc.poll() is not None:
                         self.proc, self.model, self._verified = None, "", False
                     continue
+                self._conns.add(conn)
                 _lazy("threading").Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
         finally:
             self.stop_llama()
@@ -622,17 +617,21 @@ class Daemon:
             job = self._jobs.get()
             if job is None:
                 return
-            conn, req = job
+            conn, req, ticket = job
             try:
-                self._run_generation(conn, req)
+                self._run_generation(conn, req, ticket)
             except Exception:
                 pass
             finally:
                 self.last = time.monotonic()
-                try:
-                    conn.close()
-                except OSError:
-                    pass
+                self._close(conn)
+
+    def _close(self, conn) -> None:
+        self._conns.discard(conn)
+        try:
+            conn.close()
+        except OSError:
+            pass
 
     def _send(self, conn: _lazy("socket").socket, reply: dict) -> None:
         try:
@@ -641,12 +640,11 @@ class Daemon:
         except OSError:
             pass
 
-    def _run_generation(self, conn: _lazy("socket").socket, req: dict) -> None:
+    def _run_generation(self, conn: _lazy("socket").socket, req: dict, ticket: int) -> None:
         with self._gen_lock:
-            if self._stop:
+            if self._stopping or not self._gate.begin(ticket):     # stopped, cancelled or outdated by a newer rewrite
                 self._send(conn, {"type": "done", "ok": False, "error": "cancelled", "text": ""})
                 return
-            self._cancel.clear()        # a new request cancels the previous one; this one starts clean
             mode = req.get("mode") if isinstance(req.get("mode"), str) else "concise"
             text = clean_text(req.get("text"), MAX_TEXT)
             instruction = clean_text(req.get("instruction"), MAX_INSTRUCTION)
@@ -667,15 +665,14 @@ class Daemon:
         self._send(conn, reply)
 
     def _serve_conn(self, conn: _lazy("socket").socket) -> None:
+        close_conn = True               # False: the generation worker owns the connection and closes it
         try:
             close_conn = self.handle(conn)
         except OSError:
-            close_conn = True
-        if close_conn:
-            try:
-                conn.close()
-            except OSError:
-                pass
+            pass
+        finally:
+            if close_conn:
+                self._close(conn)
 
     def handle(self, conn: _lazy("socket").socket) -> bool:
         conn.settimeout(5)
@@ -694,20 +691,21 @@ class Daemon:
             return True
         op = req.get("op") if isinstance(req, dict) else None
         if op == "stop":
+            self._stopping = True
             self._cancel.set()
             with self._gen_lock:
                 self.stop_llama()
             self._stop = True
             reply, keep = {"ok": True}, True
         elif op == "cancel":
-            self._cancel.set()
+            self._gate.supersede()
             reply, keep = {"ok": True}, True
         elif op == "status":
             reply, keep = {"ok": True, "llama": bool(self.proc and self.proc.poll() is None),
                            "model": self.model}, True
         elif op == "rewrite" and isinstance(req.get("text"), str) and req["text"].strip():
-            self._cancel.set()      # a new mode click cancels the running generation before this one is queued
-            self._jobs.put((conn, req))
+            # a new mode click stops the running generation and outdates the queued ones before this one is queued
+            self._jobs.put((conn, req, self._gate.supersede()))
             return False
         else:
             reply, keep = {"ok": False, "error": "bad request"}, True
@@ -717,79 +715,16 @@ class Daemon:
 
 # ── client ───────────────────────────────────────────────────────────────────
 
-_DAEMON_PROCS: list[_subprocess().Popen] = []
-
-
-def _reap_daemons() -> None:
-    for proc in list(_DAEMON_PROCS):
-        if proc.poll() is not None:
-            _DAEMON_PROCS.remove(proc)
-
-
 def _spawn_daemon() -> None:
-    _reap_daemons()
-    proc = _subprocess().Popen([sys.executable, "-S", "-B", "-I", os.path.abspath(__file__), "serve"], stdin=_subprocess().DEVNULL,
-                            stdout=_subprocess().DEVNULL, stderr=_subprocess().DEVNULL, start_new_session=True)
-    _DAEMON_PROCS.append(proc)
+    _core.spawn_daemon([sys.executable, "-S", "-B", "-I", os.path.abspath(__file__), "serve"])
 
 
 def request(req: dict, timeout: float) -> dict | None:
-    with _lazy("contextlib").closing(_lazy("socket").socket(_lazy("socket").AF_UNIX, _lazy("socket").SOCK_STREAM)) as s:
-        s.settimeout(timeout)
-        s.connect(str(sock_path()))
-        s.sendall(_json().dumps(req, separators=(",", ":")).encode() + b"\n")
-        buf = b""
-        while b"\n" not in buf:
-            chunk = s.recv(65536)
-            if not chunk:
-                break
-            buf += chunk
-    return _json().loads(buf.split(b"\n", 1)[0] or b"null")
-
-
-def request_stream(req: dict, timeout: float, on_event) -> dict | None:
-    with _lazy("contextlib").closing(_lazy("socket").socket(_lazy("socket").AF_UNIX, _lazy("socket").SOCK_STREAM)) as s:
-        s.settimeout(timeout)
-        s.connect(str(sock_path()))
-        s.sendall(_json().dumps(req, separators=(",", ":")).encode() + b"\n")
-        buf = b""
-        last = None
-        while True:
-            chunk = s.recv(65536)
-            if not chunk:
-                break
-            buf += chunk
-            while b"\n" in buf:
-                line, buf = buf.split(b"\n", 1)
-                if not line:
-                    continue
-                obj = _json().loads(line)
-                last = obj
-                if on_event is not None:
-                    on_event(obj)
-                if isinstance(obj, dict) and obj.get("type") == "done":
-                    return obj
-        if buf.strip():
-            obj = _json().loads(buf)
-            last = obj
-            if on_event is not None:
-                on_event(obj)
-    return last
+    return _core.request_unix(str(sock_path()), req, timeout)
 
 
 def _with_daemon(call_fn):
-    try:
-        return call_fn()
-    except (ConnectionRefusedError, FileNotFoundError):
-        pass
-    _spawn_daemon()
-    end = time.monotonic() + 3.0
-    while time.monotonic() < end:
-        try:
-            return call_fn()
-        except (ConnectionRefusedError, FileNotFoundError):
-            time.sleep(0.02)
-    raise ConnectionRefusedError("daemon did not start")
+    return _core.with_daemon(call_fn, _spawn_daemon)
 
 
 def rewrite(mode: str, text: str, instruction: str = "") -> dict:
@@ -807,85 +742,44 @@ def rewrite(mode: str, text: str, instruction: str = "") -> dict:
         return {"ok": False, "error": "request", "text": "", "message": "Writing Tools haben nicht geantwortet."}
 
 
-def _write_ndjson(obj: dict) -> None:
-    sys.stdout.write(_json().dumps(obj, separators=(",", ":")) + "\n")
-    sys.stdout.flush()
+def _client_request(req: dict, client) -> None:
+    op = req.get("op")
+    req_id = req.get("id", 0)
+    if op == "selection":
+        client.write({"type": "selection", "id": req_id, **read_selection()})
+    elif op in ("cancel", "stop"):
+        if op == "cancel":
+            client.drop("done")         # the popover closed: its preview has no reader any more
+        try:
+            request({"op": op}, 5 if op == "cancel" else 15)
+        except (OSError, ValueError):
+            pass
+        client.write({"type": op, "id": req_id, "ok": True})
+    elif op == "rewrite":
+        mode = req.get("mode") if isinstance(req.get("mode"), str) else "concise"
+        text = clean_text(req.get("text"), MAX_TEXT)
+        instruction = clean_text(req.get("instruction"), MAX_INSTRUCTION)
+        try:
+            build_messages(mode, text, instruction)
+        except RewriteError as e:
+            client.write({"type": "done", "id": req_id, "ok": False, "error": "input", "text": "", "message": str(e)})
+            return
+        if not load_config()["enabled"]:
+            client.write({"type": "done", "id": req_id, "ok": False, "error": "disabled", "text": "",
+                          "message": "Writing Tools sind ausgeschaltet."})
+            return
+        client.drop("done")             # the daemon stops the previous rewrite when this one arrives
+        body = {"op": "rewrite", "mode": mode, "text": text, "instruction": instruction,
+                "stream": bool(req.get("stream", True))}
+        timeout = START_TIMEOUT + REWRITE_TIMEOUT + 10
+        client.open(lambda: _with_daemon(lambda: _core.open_unix(str(sock_path()), body, timeout)), req_id, "done",
+                    {"ok": False, "error": "request", "text": "", "message": "Writing Tools haben nicht geantwortet."},
+                    timeout)
 
 
 def client_loop() -> int:
     """Persistent stdin/stdout NDJSON client for WritingTools.qml (streaming, no per-request spawn)."""
-    _write_ndjson({"type": "ready"})
-    timeout = START_TIMEOUT + REWRITE_TIMEOUT + 10
-    for raw in sys.stdin:
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            req = _json().loads(line)
-        except ValueError:
-            continue
-        if not isinstance(req, dict):
-            continue
-        op = req.get("op")
-        req_id = req.get("id", 0)
-        if op == "selection":
-            _write_ndjson({"type": "selection", "id": req_id, **read_selection()})
-        elif op == "cancel":
-            try:
-                request({"op": "cancel"}, 5)
-            except (OSError, ValueError):
-                pass
-            _write_ndjson({"type": "cancel", "id": req_id, "ok": True})
-        elif op == "stop":
-            try:
-                request({"op": "stop"}, 15)
-            except (OSError, ValueError):
-                pass
-            _write_ndjson({"type": "stop", "id": req_id, "ok": True})
-        elif op == "rewrite":
-            mode = req.get("mode") if isinstance(req.get("mode"), str) else "concise"
-            text = clean_text(req.get("text"), MAX_TEXT)
-            instruction = clean_text(req.get("instruction"), MAX_INSTRUCTION)
-            try:
-                build_messages(mode, text, instruction)
-            except RewriteError as e:
-                _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "input", "text": "",
-                               "message": str(e)})
-                continue
-            if not load_config()["enabled"]:
-                _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "disabled", "text": "",
-                               "message": "Writing Tools sind ausgeschaltet."})
-                continue
-            stream = bool(req.get("stream", True))
-            done_sent = False
-            try:
-                if stream:
-                    def forward(ev: dict) -> None:
-                        nonlocal done_sent
-                        if isinstance(ev, dict):
-                            if ev.get("type") == "done":
-                                done_sent = True
-                            _write_ndjson({"id": req_id, **ev})
-                    res = _with_daemon(lambda: request_stream(
-                        {"op": "rewrite", "mode": mode, "text": text, "instruction": instruction, "stream": True},
-                        timeout, forward))
-                    if not done_sent:
-                        if isinstance(res, dict):
-                            _write_ndjson({"type": "done", "id": req_id, **res})
-                        else:
-                            _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "request", "text": ""})
-                else:
-                    res = _with_daemon(lambda: request(
-                        {"op": "rewrite", "mode": mode, "text": text, "instruction": instruction}, timeout))
-                    if isinstance(res, dict):
-                        _write_ndjson({"type": "done", "id": req_id, **res})
-                    else:
-                        _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "request", "text": ""})
-            except (OSError, ValueError):
-                if not done_sent:
-                    _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "request", "text": "",
-                                   "message": "Writing Tools haben nicht geantwortet."})
-    return 0
+    return _core.NdjsonClient().run(_client_request)
 
 
 def main(argv: list[str]) -> int:

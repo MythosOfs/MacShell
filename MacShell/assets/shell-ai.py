@@ -58,9 +58,8 @@ DISABLED_REPLY = {"ok": False, "error": "disabled",
 TINY_DEFAULT_MODEL = "models/shell-ai-tiny/phase2d_orpo-Q4_K_M.gguf"
 SMALL_MODEL_MAX = 5 * 1024 ** 3
 
-_CORE = None
-_AC = None
 _LAZY = {}
+_MODS = {}
 
 
 def _lazy(name):
@@ -71,14 +70,14 @@ def _lazy(name):
     return mod
 
 
-def _core():
-    global _CORE
-    if _CORE is None:
+def _load(stem):
+    """Load a sibling module (ai_core, ai_runtime, shell_ai_core) once, without writing bytecode."""
+    mod = _MODS.get(stem)
+    if mod is None:
         util = _lazy("importlib.util")
-        here = os.path.dirname(os.path.abspath(__file__))
-        spec = util.spec_from_file_location("macshell_shell_ai_core", os.path.join(here, "shell_ai_core.py"))
+        spec = util.spec_from_file_location("macshell_" + stem, os.path.join(HERE, stem + ".py"))
         if spec is None or spec.loader is None:
-            raise RuntimeError("shell_ai_core.py not found next to shell-ai.py")
+            raise RuntimeError(stem + ".py not found next to shell-ai.py")
         mod = util.module_from_spec(spec)
         old = sys.dont_write_bytecode
         sys.dont_write_bytecode = True
@@ -86,50 +85,22 @@ def _core():
             spec.loader.exec_module(mod)
         finally:
             sys.dont_write_bytecode = old
-        mod.bind(globals())
-        _CORE = mod
-    return _CORE
+        _MODS[stem] = mod
+    return mod
 
 
-_RUNTIME = None
+def _core():
+    mod = _load("shell_ai_core")
+    mod.bind(globals())
+    return mod
 
 
 def _runtime():
-    global _RUNTIME
-    if _RUNTIME is None:
-        util = _lazy("importlib.util")
-        here = os.path.dirname(os.path.abspath(__file__))
-        spec = util.spec_from_file_location("macshell_ai_runtime", os.path.join(here, "ai_runtime.py"))
-        if spec is None or spec.loader is None:
-            raise RuntimeError("ai_runtime.py not found next to shell-ai.py")
-        mod = util.module_from_spec(spec)
-        old = sys.dont_write_bytecode
-        sys.dont_write_bytecode = True
-        try:
-            spec.loader.exec_module(mod)
-        finally:
-            sys.dont_write_bytecode = old
-        _RUNTIME = mod
-    return _RUNTIME
+    return _load("ai_runtime")
 
 
 def _ac():
-    global _AC
-    if _AC is None:
-        util = _lazy("importlib.util")
-        here = os.path.dirname(os.path.abspath(__file__))
-        spec = util.spec_from_file_location("macshell_ai_core", os.path.join(here, "ai_core.py"))
-        if spec is None or spec.loader is None:
-            raise RuntimeError("ai_core.py not found next to shell-ai.py")
-        mod = util.module_from_spec(spec)
-        old = sys.dont_write_bytecode
-        sys.dont_write_bytecode = True
-        try:
-            spec.loader.exec_module(mod)
-        finally:
-            sys.dont_write_bytecode = old
-        _AC = mod
-    return _AC
+    return _load("ai_core")
 
 
 def __getattr__(name):
@@ -259,46 +230,16 @@ def _sock_path() -> str:
     return os.path.join(ac.ensure_runtime_dir(), "macshell-shell-ai.sock")
 
 
-_DAEMON_PROCS: list = []
-
-
 def _spawn_daemon() -> None:
-    for proc in list(_DAEMON_PROCS):
-        if proc.poll() is not None:
-            _DAEMON_PROCS.remove(proc)
-    ac = _ac()
-    subprocess = ac.lazy("subprocess")
-    here = os.path.dirname(os.path.abspath(__file__))
-    proc = subprocess.Popen([sys.executable, "-S", "-I", "-B", os.path.join(here, "shell-ai.py"), "serve"],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, start_new_session=True)
-    _DAEMON_PROCS.append(proc)
+    _ac().spawn_daemon([sys.executable, "-S", "-I", "-B", os.path.join(HERE, "shell-ai.py"), "serve"])
 
 
 def request(req: dict, timeout: float) -> dict | None:
     return _ac().request_unix(_sock_path(), req, timeout)
 
 
-def request_stream(req: dict, timeout: float, on_event) -> dict | None:
-    return _ac().request_stream_unix(_sock_path(), req, timeout, on_event)
-
-
 def _with_daemon(call_fn):
-    try:
-        return call_fn()
-    except (ConnectionRefusedError, FileNotFoundError):
-        pass
-    _spawn_daemon()
-    end = _lazy("time").monotonic() + 3.0
-    delay = 0.002
-    while _lazy("time").monotonic() < end:
-        try:
-            return call_fn()
-        except (ConnectionRefusedError, FileNotFoundError):
-            _lazy("time").sleep(delay)
-            if delay < 0.02:
-                delay *= 2
-    raise ConnectionRefusedError("daemon did not start")
+    return _ac().with_daemon(call_fn, _spawn_daemon)
 
 
 def prewarm() -> dict:
@@ -311,6 +252,10 @@ def prewarm() -> dict:
         return {"ok": False, "error": "request"}
 
 
+def ask_timeout(mode: str) -> float:
+    return START_TIMEOUT + (VISION_TIMEOUT if mode == "screen" else ASK_TIMEOUT) + 10
+
+
 def ask(question: str) -> dict:
     mode, rest = parse_context_prefix(question)
     question = context_question(mode, rest) if mode else clean_text(rest, MAX_QUESTION)
@@ -321,98 +266,68 @@ def ask(question: str) -> dict:
     req = {"op": "ask", "q": question}
     if mode:
         req["context"] = {"mode": mode}
-    timeout = START_TIMEOUT + (VISION_TIMEOUT if mode == "screen" else ASK_TIMEOUT) + 10
     try:
-        return _with_daemon(lambda: request(req, timeout)) or {"ok": False, "answer": "No reply."}
+        return _with_daemon(lambda: request(req, ask_timeout(mode))) or {"ok": False, "answer": "No reply."}
     except (OSError, ValueError):
         return {"ok": False, "error": "request", "answer": "Shell AI did not answer in time."}
 
 
-def _write_ndjson(obj: dict) -> None:
-    sys.stdout.write(_dumps(obj) + "\n")
-    sys.stdout.flush()
+def _cancel_asks(client) -> None:
+    """Drop the answers still on their way and stop their generation: only the newest question counts."""
+    if client.drop("done"):
+        try:
+            request({"op": "cancel"}, 5)
+        except (OSError, ValueError):
+            pass
+
+
+def _client_request(req: dict, client) -> None:
+    op = req.get("op")
+    req_id = req.get("id", 0)
+    if op == "prewarm":
+        if not load_config()["aiEnabled"]:
+            client.write({"type": "prewarm", "id": req_id, **DISABLED_REPLY})
+            return
+        timeout = START_TIMEOUT + 20.0
+        client.open(lambda: _with_daemon(lambda: _ac().open_unix(_sock_path(), {"op": "prewarm"}, timeout)),
+                    req_id, "prewarm", {"ok": False, "error": "request"}, timeout)
+    elif op == "cancel":
+        _cancel_asks(client)
+    elif op == "stop":
+        try:
+            request({"op": "stop"}, 15)
+        except (OSError, ValueError):
+            pass
+        client.write({"type": "stop", "id": req_id, "ok": True})
+    elif op == "ask":
+        mode, rest = parse_context_prefix(str(req.get("q") or ""))
+        ctx = dict(req["context"]) if isinstance(req.get("context"), dict) else {}
+        if ctx.get("mode") not in ("screen", "sel"):
+            ctx["mode"] = mode
+        mode = ctx["mode"]
+        if mode == "sel":
+            if not isinstance(ctx.get("selection"), str):
+                ctx["selection"] = _get("harvest_selection")()
+            if not isinstance(ctx.get("window"), dict):
+                ctx["window"] = _get("harvest_active_window")()
+        q = context_question(mode, rest) if mode else clean_text(rest, MAX_QUESTION)
+        if not q:
+            client.write({"type": "done", "id": req_id, "ok": False, "error": "empty", "answer": ""})
+            return
+        if not load_config()["aiEnabled"]:
+            client.write({"type": "done", "id": req_id, **DISABLED_REPLY})
+            return
+        _cancel_asks(client)
+        body = {"op": "ask", "q": q, "stream": bool(req.get("stream", True)) and mode != "screen",
+                "context": ctx if mode else None}
+        timeout = ask_timeout(mode)
+        client.open(lambda: _with_daemon(lambda: _ac().open_unix(_sock_path(), body, timeout)), req_id, "done",
+                    {"ok": False, "error": "request", "answer": "Shell AI did not answer in time."}, timeout)
 
 
 def client_loop() -> int:
     """Persistent stdin/stdout NDJSON client for SpotlightContent.qml (0 idle CPU, streaming, no per-ask spawn)."""
-    sys.stdout.write('{"type":"ready"}\n')
-    sys.stdout.flush()
-    timeout = START_TIMEOUT + ASK_TIMEOUT + 10
-    for raw in sys.stdin:
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            req = _lazy("json").loads(line)
-        except ValueError:
-            continue
-        if not isinstance(req, dict):
-            continue
-        op = req.get("op")
-        req_id = req.get("id", 0)
-        if op == "prewarm":
-            res = prewarm()
-            _write_ndjson({"type": "prewarm", "id": req_id, **res})
-        elif op == "stop":
-            try:
-                request({"op": "stop"}, 15)
-            except (OSError, ValueError):
-                pass
-            _write_ndjson({"type": "stop", "id": req_id, "ok": True})
-        elif op == "ask":
-            mode, rest = parse_context_prefix(str(req.get("q") or ""))
-            ctx = req.get("context") if isinstance(req.get("context"), dict) else {}
-            ctx = dict(ctx)
-            if mode and not ctx.get("mode"):
-                ctx["mode"] = mode
-            if ctx.get("mode") == "sel":
-                if not isinstance(ctx.get("selection"), str):
-                    ctx["selection"] = _get("harvest_selection")()
-                if not isinstance(ctx.get("window"), dict):
-                    ctx["window"] = _get("harvest_active_window")()
-            q = context_question(ctx.get("mode", ""), rest) if ctx.get("mode") else clean_text(rest, MAX_QUESTION)
-            if not q:
-                _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "empty", "answer": ""})
-                continue
-            if not load_config()["aiEnabled"]:
-                _write_ndjson({"type": "done", "id": req_id, **DISABLED_REPLY})
-                continue
-            if ctx:
-                req = {**req, "context": ctx}
-            stream = bool(req.get("stream", True)) and ctx.get("mode") != "screen"
-            if ctx.get("mode") == "screen":
-                timeout = START_TIMEOUT + VISION_TIMEOUT + 10
-            done_sent = False
-            try:
-                if stream:
-                    def forward(ev: dict) -> None:
-                        nonlocal done_sent
-                        if isinstance(ev, dict):
-                            if ev.get("type") == "done":
-                                done_sent = True
-                            _write_ndjson({"id": req_id, **ev})
-                    res = _with_daemon(lambda: request_stream({"op": "ask", "q": q, "stream": True,
-                                                               "context": req.get("context")}, timeout, forward))
-                    if not done_sent:
-                        if isinstance(res, dict):
-                            _write_ndjson({"type": "done", "id": req_id, **res})
-                        else:
-                            _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "request",
-                                           "answer": "Shell AI did not answer in time."})
-                else:
-                    res = _with_daemon(lambda: request({"op": "ask", "q": q,
-                                                            "context": req.get("context")}, timeout))
-                    if isinstance(res, dict):
-                        _write_ndjson({"type": "done", "id": req_id, **res})
-                    else:
-                        _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "request",
-                                       "answer": "No reply."})
-            except (OSError, ValueError):
-                if not done_sent:
-                    _write_ndjson({"type": "done", "id": req_id, "ok": False, "error": "request",
-                                   "answer": "Shell AI did not answer in time."})
-            timeout = START_TIMEOUT + ASK_TIMEOUT + 10
-    return 0
+    return _ac().NdjsonClient().run(_client_request)
 
 
 def main(argv: list[str]) -> int:

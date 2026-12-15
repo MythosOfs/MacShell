@@ -222,22 +222,7 @@ class NotifDaemon:
 
     def stop_llama(self) -> None:
         p, self.proc = self.proc, None
-        if p and p.poll() is None:
-            try:
-                os.killpg(p.pid, _lazy("signal").SIGTERM)
-            except OSError:
-                p.terminate()
-            try:
-                p.wait(10)
-            except _lazy("subprocess").TimeoutExpired:
-                try:
-                    os.killpg(p.pid, _lazy("signal").SIGKILL)
-                except OSError:
-                    p.kill()
-                try:
-                    p.wait(5)
-                except _lazy("subprocess").TimeoutExpired:
-                    pass
+        _core.terminate_group(p)
         self.model = ""
         self._verified = False
 
@@ -431,22 +416,8 @@ class NotifDaemon:
 
 # ── client ───────────────────────────────────────────────────────────────────
 
-_DAEMON_PROCS: list = []
-
-
-def _reap_daemons() -> None:
-    for proc in list(_DAEMON_PROCS):
-        if proc.poll() is not None:
-            _DAEMON_PROCS.remove(proc)
-
-
 def _spawn_daemon() -> None:
-    _reap_daemons()
-    subprocess = _lazy("subprocess")
-    proc = subprocess.Popen([sys.executable, "-S", "-B", "-I", os.path.abspath(__file__), "serve"],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True, preexec_fn=_core.set_pdeathsig)
-    _DAEMON_PROCS.append(proc)
+    _core.spawn_daemon([sys.executable, "-S", "-B", "-I", os.path.abspath(__file__), "serve"], _core.set_pdeathsig)
 
 
 def _sock_path() -> str:
@@ -454,26 +425,14 @@ def _sock_path() -> str:
 
 
 def _request(req: dict, timeout: float) -> dict:
-    buf = _core.socket_request(_sock_path(), _lazy("json").dumps(req, separators=(",", ":")).encode() + b"\n", timeout)
-    return _lazy("json").loads(buf.split(b"\n", 1)[0] or b"{}")
+    return _core.request_unix(_sock_path(), req, timeout) or {}
 
 
 def _with_daemon(req: dict) -> dict:
     try:
-        return _request(req, START_TIMEOUT + ASK_TIMEOUT + 10)
-    except (ConnectionRefusedError, FileNotFoundError):
-        pass
-    _spawn_daemon()
-    end = time.monotonic() + 3.0
-    delay = 0.002
-    while time.monotonic() < end:
-        try:
-            return _request(req, START_TIMEOUT + ASK_TIMEOUT + 10)
-        except (ConnectionRefusedError, FileNotFoundError):
-            time.sleep(delay)
-            if delay < 0.02:
-                delay *= 2
-    return {"ok": False, "error": "no-daemon"}
+        return _core.with_daemon(lambda: _request(req, START_TIMEOUT + ASK_TIMEOUT + 10), _spawn_daemon)
+    except ConnectionRefusedError:
+        return {"ok": False, "error": "no-daemon"}
 
 
 def _write(obj: dict) -> None:
