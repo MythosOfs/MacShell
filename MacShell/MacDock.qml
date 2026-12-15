@@ -1729,7 +1729,7 @@ Scope {
                 // Is the screen point (sx, sy) over this Dock's Trash cell? (the Dock's surface only covers the bottom of the screen,
                 // so the point is turned into this surface's own coordinates first)
                 property string dropAppKey: ""
-                function dockItemAt(i) { return rep ? dockItemAt(i) : null; }
+                function dockItemAt(i) { return rep ? rep.itemAt(i) : null; }
                 // the untucked Dock in monitor-local logical pixels, stretched to its screen edge (smart hide for floating windows);
                 // null while this screen shows no Dock
                 function dockZone() {
@@ -2467,7 +2467,7 @@ Scope {
                                 var retry = false;
                                 for (var q = wm.count - 1; q >= 0; q--) {
                                     if (!wm.get(q).gone) continue;
-                                    var it = wrepItem(q);
+                                    var it = bd.wrepItem(q);
                                     if (it && it.cap && it.cap.held !== null) { retry = true; continue; }
                                     wm.remove(q);
                                 }
