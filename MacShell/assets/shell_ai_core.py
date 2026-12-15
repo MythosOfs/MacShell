@@ -962,7 +962,16 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
         return 200, acc.to_message_data()
 
 
-class Daemon:
+class LlamaSlot:
+    """One llama-server child: start it, prove that its port is ours, keep its key.
+
+    The chat model and the tiny router each own a slot. They used to share one, so every free question unloaded
+    the router to load the chat model, and the next question unloaded the chat model again to route.
+    """
+    key_name = "macshell-shell-ai.key"
+    log_name = "shell-ai-llama.log"
+    _stopping = False               # the daemon is shutting down: a model that is still loading is given up
+
     def __init__(self) -> None:
         self.proc: _subprocess().Popen | None = None
         self.model = ""
@@ -972,6 +981,104 @@ class Daemon:
         self.key = ""
         self.warmed = False
         self._verified = False
+
+    def stop_llama(self) -> None:
+        p, self.proc = self.proc, None
+        _core.terminate_group(p)
+        self.model = ""
+        self.draft = ""
+        self.tiny = False
+        self.warmed = False
+        self._verified = False
+
+    def reap(self) -> None:
+        """The server died by itself: forget it, the next question starts a new one."""
+        if self.proc and self.proc.poll() is not None:
+            self.proc, self.model, self.draft, self.warmed, self._verified = None, "", "", False, False
+
+    def ensure_llama(self, model: str, tiny: bool = False) -> str:
+        draft = "" if tiny else _h("find_mtp_draft")(model)
+        if (self.proc and self.proc.poll() is None and self.model == model and self.draft == draft
+                and getattr(self, "tiny", False) == tiny):
+            # Ownership was proven at start while this listener held the port; as long as the same
+            # process is alive nothing else can bind it, so the per-ask /proc scan + health round-trip
+            # is only paid again after a failed verification or restart.
+            if getattr(self, "_verified", False):
+                return ""
+            # Ownership MUST be proven before any request carries the Bearer key: a port racer would
+            # otherwise capture it from the Authorization header. Only probe when the listener is ours.
+            if _h("_port_owned_by_process_group")(self.port, self.proc.pid):
+                try:
+                    status, _ = _h("http_json")("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
+                    if status == 200:
+                        self._verified = True
+                        return ""
+                except (OSError, _http().HTTPException):
+                    pass
+            self.stop_llama()
+        self.stop_llama()
+        self.port, self.key = _h("free_port")(), _secrets().token_hex(16)
+        rd = ensure_runtime_dir()
+        keyfile = rd / self.key_name
+        fd = _open_secure_file(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(self.key + "\n")
+        log = _Path(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")) / "macshell" / self.log_name
+        log.parent.mkdir(parents=True, exist_ok=True)
+        if tiny:
+            cmd = build_tiny_cmd(model, self.port, keyfile)
+        else:
+            cmd = build_llama_cmd(model, self.port, keyfile, draft=draft)
+        try:
+            # 0600 + O_NOFOLLOW: the log can contain prompt fragments and must not be written through
+            # a symlink planted in ~/.cache.
+            log_fd = _open_secure_file(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(log_fd, "wb") as lf:
+                self.proc = _subprocess().Popen(cmd, stdin=_subprocess().DEVNULL, stdout=lf, stderr=_subprocess().STDOUT,
+                                             start_new_session=True, preexec_fn=set_pdeathsig)
+        except OSError as e:
+            return f"could not start llama-server: {e.strerror}"
+        self.model = model
+        self.draft = draft
+        self.tiny = tiny
+        end = time.monotonic() + START_TIMEOUT
+        while time.monotonic() < end:
+            if self._stopping:             # a cancelled question keeps the model loading for the next one
+                self.stop_llama()
+                return "cancelled"
+            if self.proc.poll() is not None:
+                self.proc = None
+                self.model = ""
+                self.draft = ""
+                self.tiny = False
+                return f"llama-server exited (see ~/.cache/macshell/{self.log_name})"
+            # Check ownership strictly BEFORE the health request that carries the Bearer key. When no
+            # listener exists yet the model is still loading; when one exists but is not ours, fail closed.
+            if _listening_inodes(self.port):
+                if not _h("_port_owned_by_process_group")(self.port, self.proc.pid):
+                    self.stop_llama()
+                    return "the local model port was taken by another process"
+                try:
+                    status, _ = _h("http_json")("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
+                    if status == 200:
+                        self._verified = True
+                        return ""
+                except (OSError, _http().HTTPException):
+                    pass
+            time.sleep(HEALTH_POLL_SEC)
+        self.stop_llama()
+        return "the model did not start in time (GPU busy?)"
+
+
+class Daemon(LlamaSlot):
+    """The socket daemon. It is the chat model's slot itself; `router` is the tiny CPU router's."""
+    _routed = False                 # the backend handed out last is the router, not the chat model
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.router = LlamaSlot()
+        self.router.key_name = "macshell-shell-ai-tiny.key"
+        self.router.log_name = "shell-ai-tiny.log"
         self._vverified = False
         self.vproc: _subprocess().Popen | None = None
         self.vmodel = ""
@@ -993,15 +1100,6 @@ class Daemon:
         # PR_SET_PDEATHSIG is tied to the spawning thread: a short-lived per-connection thread would kill the
         # model as soon as the ask finished. A persistent thread keeps the parent-death link valid.
         _c("threading").Thread(target=self._gen_worker, daemon=True).start()
-
-    def stop_llama(self) -> None:
-        p, self.proc = self.proc, None
-        _core.terminate_group(p)
-        self.model = ""
-        self.draft = ""
-        self.tiny = False
-        self.warmed = False
-        self._verified = False
 
     def stop_vision(self) -> None:
         p, self.vproc = self.vproc, None
@@ -1068,79 +1166,6 @@ class Daemon:
         self.stop_vision()
         return "the vision model did not start in time"
 
-    def ensure_llama(self, model: str, tiny: bool = False) -> str:
-        draft = "" if tiny else _h("find_mtp_draft")(model)
-        if (self.proc and self.proc.poll() is None and self.model == model and self.draft == draft
-                and getattr(self, "tiny", False) == tiny):
-            # Ownership was proven at start while this listener held the port; as long as the same
-            # process is alive nothing else can bind it, so the per-ask /proc scan + health round-trip
-            # is only paid again after a failed verification or restart.
-            if getattr(self, "_verified", False):
-                return ""
-            # Ownership MUST be proven before any request carries the Bearer key: a port racer would
-            # otherwise capture it from the Authorization header. Only probe when the listener is ours.
-            if _h("_port_owned_by_process_group")(self.port, self.proc.pid):
-                try:
-                    status, _ = _h("http_json")("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
-                    if status == 200:
-                        self._verified = True
-                        return ""
-                except (OSError, _http().HTTPException):
-                    pass
-            self.stop_llama()
-        self.stop_llama()
-        self.port, self.key = _h("free_port")(), _secrets().token_hex(16)
-        rd = ensure_runtime_dir()
-        keyfile = rd / "macshell-shell-ai.key"
-        fd = _open_secure_file(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(self.key + "\n")
-        log = _Path(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")) / "macshell" / "shell-ai-llama.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        if tiny:
-            cmd = build_tiny_cmd(model, self.port, keyfile)
-        else:
-            cmd = build_llama_cmd(model, self.port, keyfile, draft=draft)
-        try:
-            # 0600 + O_NOFOLLOW: the log can contain prompt fragments and must not be written through
-            # a symlink planted in ~/.cache.
-            log_fd = _open_secure_file(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(log_fd, "wb") as lf:
-                self.proc = _subprocess().Popen(cmd, stdin=_subprocess().DEVNULL, stdout=lf, stderr=_subprocess().STDOUT,
-                                             start_new_session=True, preexec_fn=set_pdeathsig)
-        except OSError as e:
-            return f"could not start llama-server: {e.strerror}"
-        self.model = model
-        self.draft = draft
-        self.tiny = tiny
-        end = time.monotonic() + START_TIMEOUT
-        while time.monotonic() < end:
-            if self._stopping:             # a cancelled question keeps the model loading for the next one
-                self.stop_llama()
-                return "cancelled"
-            if self.proc.poll() is not None:
-                self.proc = None
-                self.model = ""
-                self.draft = ""
-                self.tiny = False
-                return "llama-server exited (see ~/.cache/macshell/shell-ai-llama.log)"
-            # Check ownership strictly BEFORE the health request that carries the Bearer key. When no
-            # listener exists yet the model is still loading; when one exists but is not ours, fail closed.
-            if _listening_inodes(self.port):
-                if not _h("_port_owned_by_process_group")(self.port, self.proc.pid):
-                    self.stop_llama()
-                    return "the local model port was taken by another process"
-                try:
-                    status, _ = _h("http_json")("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
-                    if status == 200:
-                        self._verified = True
-                        return ""
-                except (OSError, _http().HTTPException):
-                    pass
-            time.sleep(HEALTH_POLL_SEC)
-        self.stop_llama()
-        return "the model did not start in time (GPU busy?)"
-
     def _prepare_backend(self, force_chat: bool = False):
         cfg = _h("load_config")()
         if not cfg["aiEnabled"]:
@@ -1149,18 +1174,23 @@ class Daemon:
         if cfg["aiEndpoint"] and not endpoint:
             return {"ok": False, "error": "endpoint",
                     "answer": "Shell AI only talks to a local endpoint (http://127.0.0.1:PORT)."}, None
+        self._routed = False
         if endpoint:
             self.stop_llama()
+            self.router.stop_llama()
             return None, (endpoint[0], endpoint[1], "")
         # Tiny CPU router first when enabled: it fills the action slots and hands `chat` to the chat model.
         # A missing GGUF on another system is not an error: we fall back to the normal chat model.
         if cfg["aiTinyEnabled"] and not force_chat:
             tiny_model = resolve_tiny_model(cfg["aiTinyModel"])
             if tiny_model:
-                err = self.ensure_llama(tiny_model, tiny=True)
+                err = self.router.ensure_llama(tiny_model, tiny=True)
                 if err:
                     return {"ok": False, "error": "server", "answer": "Shell AI could not start: " + err}, None
-                return None, ("127.0.0.1", self.port, self.key)
+                self._routed = True
+                return None, ("127.0.0.1", self.router.port, self.router.key)
+        if not force_chat:
+            self.router.stop_llama()        # the router was switched off or its file is gone: give its memory back
         # aiModel "" = Auto (System Settings): MTP-paired model (e.g. Gemma 4 E2B + MTP) if present, else smallest
         model = os.path.expanduser(cfg["aiModel"]) or select_auto_model()
         if not model or not model.endswith(".gguf") or not os.path.isfile(model):
@@ -1176,8 +1206,9 @@ class Daemon:
         if err_reply or not backend:
             return err_reply or {"ok": False, "error": "server"}
         host, port, key = backend
-        if not self.warmed:
-            if self.tiny:
+        slot = self.router if self._routed else self
+        if not slot.warmed:
+            if self._routed:
                 warm_body = {"model": "macshell-shell-ai-tiny", "temperature": 0.0, "max_tokens": 1,
                              "messages": [{"role": "system", "content": TINY_SYSTEM_PROMPT},
                                           {"role": "user", "content": "hallo"}]}
@@ -1192,10 +1223,10 @@ class Daemon:
             try:
                 status, _ = _h("http_json")(host, port, "POST", "/v1/chat/completions", warm_body, key, 15.0)
                 if status == 200:
-                    self.warmed = True
+                    slot.warmed = True
             except (OSError, _http().HTTPException):
                 pass
-        return {"ok": True, "warmed": self.warmed, "model": self.model, "draft": self.draft, "tiny": self.tiny}
+        return {"ok": True, "warmed": slot.warmed, "model": slot.model, "draft": slot.draft, "tiny": self._routed}
 
     def _answer_chat(self, question: str, host: str, port: int, key: str, on_delta=None, cancel=None) -> dict:
         body = {"model": "macshell-shell-ai", "temperature": 0.2, "max_tokens": 400,
@@ -1230,7 +1261,7 @@ class Daemon:
             return {"ok": False, "error": "request", "answer": f"The model did not answer ({e.__class__.__name__})."}
         if status != 200:
             return {"ok": False, "error": "request", "answer": f"The model returned HTTP {status}."}
-        self.warmed = True
+        self.router.warmed = True
         try:
             msg = data["choices"][0]["message"]
             content = msg.get("content") if isinstance(msg, dict) else ""
@@ -1337,7 +1368,7 @@ class Daemon:
         if err_reply or not backend:
             return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
         host, port, key = backend
-        if self.tiny:
+        if self._routed:
             return self._answer_tiny(question, host, port, key, on_delta, cancel)
         return self._answer_chat(question, host, port, key, on_delta, cancel)
 
@@ -1399,8 +1430,8 @@ class Daemon:
                 try:
                     conn, _ = srv.accept()
                 except _socket().timeout:
-                    if self.proc and self.proc.poll() is not None:
-                        self.proc, self.model, self.draft, self.warmed, self._verified = None, "", "", False, False
+                    self.reap()
+                    self.router.reap()
                     if self.vproc and self.vproc.poll() is not None:
                         self.vproc, self.vmodel, self.vmmproj, self._vverified = None, "", "", False
                     continue
@@ -1408,13 +1439,14 @@ class Daemon:
                 _c("threading").Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
         finally:
             self.stop_llama()
+            self.router.stop_llama()
             self.stop_vision()
             srv.close()
             try:
                 path.unlink()
             except FileNotFoundError:
                 pass
-            for name in ("macshell-shell-ai.key", "macshell-shell-ai-vision.key"):
+            for name in (self.key_name, self.router.key_name, "macshell-shell-ai-vision.key"):
                 try:
                     (rd / name).unlink()
                 except FileNotFoundError:
@@ -1505,10 +1537,11 @@ class Daemon:
         if op == "stop":
             # Abort a running generation first (the ask thread holds _gen_lock and returns on the cancel flag), then
             # take the lock to stop llama-server without racing the request. stop is never queued behind the model.
-            self._stopping = True
+            self._stopping = self.router._stopping = True
             self._cancel.set()
             with self._gen_lock:
                 self.stop_llama()
+                self.router.stop_llama()
                 self.stop_vision()
             self._stop = True
             reply, keep = {"ok": True}, True

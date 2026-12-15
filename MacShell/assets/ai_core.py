@@ -419,9 +419,13 @@ class NdjsonClient:
             now = time.monotonic()
             for sock in [s for s, st in self._streams.items() if now >= st[5]]:
                 self._finish(sock, None)
-            wake = min((st[5] for st in self._streams.values()), default=quiet_since + idle)
-            if not self._streams and now >= wake:
-                return 0
+            if self._streams:
+                quiet_since = now                   # an open answer is not quiet, however long it takes
+                wake = min(st[5] for st in self._streams.values())
+            else:
+                wake = quiet_since + idle
+                if now >= wake:
+                    return 0
             ready, _, _ = select.select([0, *self._streams], [], [], max(0.0, wake - now))
             if ready:
                 quiet_since = time.monotonic()

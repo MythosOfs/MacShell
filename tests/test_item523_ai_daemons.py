@@ -52,6 +52,9 @@ class H(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != "Bearer " + key:
             return self.reply(401, {})
         q = body["messages"][-1]["content"]
+        if str(body.get("model", "")).endswith("-tiny"):      # the router: an action line, or `chat`
+            wire = "set_volume percent=30" if "volume" in q.lower() else "chat"
+            return self.reply(200, {"choices": [{"message": {"content": wire}}]})
         if not body.get("stream"):
             return self.reply(200, {"choices": [{"message": {"content": "ok"}}]})
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
@@ -264,6 +267,46 @@ class ShellAiClient(Sandbox):
         with a, b:
             d._run_generation(a, {"op": "ask", "q": "x"}, "x", 0)
             self.assertEqual(json.loads(b.recv(4096))["error"], "cancelled")
+
+
+class ShellAiRouterSlot(Sandbox):
+    """The tiny router and the chat model each keep their own llama-server."""
+    script = ASSETS / "shell-ai.py"
+    idle_var = "MACSHELL_SHELL_AI_IDLE"
+
+    def setUp(self):
+        super().setUp()
+        router = self.t / "models" / "shell-ai-tiny" / "phase2d_orpo-Q4_K_M.gguf"
+        router.parent.mkdir(parents=True)
+        router.write_bytes(b"GGUF" * 8)
+        (self.t / "cfg" / "macbar" / "spotlight-content.json").write_text(
+            json.dumps({"aiEnabled": True, "aiModel": str(self.model)}), encoding="utf-8")
+
+    def ask(self, question):
+        out = subprocess.run([sys.executable, "-I", str(self.script), "ask", question], env=self.env,
+                             capture_output=True, text=True, timeout=60, check=True).stdout
+        return json.loads(out)
+
+    def test_routing_a_question_does_not_reload_either_model(self):
+        self.assertEqual(self.ask("Was ist ein Thread?")["answer"], "ok")
+        self.assertEqual(self.ask("volume 30")["action"], {"tool": "set_volume", "args": {"percent": 30}})
+        self.assertEqual(self.ask("Und ein Prozess?")["answer"], "ok")
+        self.assertEqual(len(self.starts.read_text().split()), 2,
+                         "a model was unloaded and started again between questions")
+        self.assertEqual({p.name for p in (self.t / "run").glob("*.key")},
+                         {"macshell-shell-ai.key", "macshell-shell-ai-tiny.key"})
+
+    def test_stop_takes_both_servers_and_their_keys(self):
+        self.ask("Was ist ein Thread?")
+        pids = [int(x) for x in self.starts.read_text().split()]
+        self.assertEqual(len(pids), 2)
+        subprocess.run([sys.executable, "-I", str(self.script), "stop"], env=self.env, capture_output=True, timeout=30)
+        end = time.monotonic() + 15
+        while time.monotonic() < end and (any(os.path.exists(f"/proc/{p}") for p in pids)
+                                          or list((self.t / "run").glob("*.key"))):
+            time.sleep(0.05)
+        self.assertFalse([p for p in pids if os.path.exists(f"/proc/{p}")], "a model server survived stop")
+        self.assertEqual(list((self.t / "run").glob("*.key")), [])
 
 
 class WritingToolsClient(Sandbox):
