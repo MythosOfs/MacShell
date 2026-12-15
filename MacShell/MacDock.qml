@@ -1396,11 +1396,13 @@ Scope {
         monProc.running = true;
     }
 
-    // floating windows count only where they reach into a shown Dock's zone (trashProbes holds each screen's Dock surface)
+    // floating windows count only where they reach into a shown Dock's zone (trashProbes holds each screen's Dock surface).
+    // A dead probe left over from a vanished screen is dropped here instead of throwing: a throw kept busyMonitors frozen
+    // forever, so Docks stayed open over windows on some monitors (Item 525).
     function computeBusy(clients) {
-        var rects = {};
-        for (var nm in trashProbes) { var u = trashProbes[nm]; if (u) rects[nm] = u.dockZone(); }
-        busyMonitors = DockLogic.computeBusyMonitors(monData, clients, rects);
+        var z = DockLogic.collectDockZones(trashProbes);
+        if (z.dead.length > 0) trashProbes = DockLogic.dropProbes(trashProbes, null);
+        busyMonitors = DockLogic.computeBusyMonitors(monData, clients, z.rects);
     }
 
     Process {
@@ -1731,7 +1733,7 @@ Scope {
                 // the untucked Dock in monitor-local logical pixels, stretched to its screen edge (smart hide for floating windows);
                 // null while this screen shows no Dock
                 function dockZone() {
-                    if (!win.visible) return null;
+                    if (!win.visible || !win.modelData) return null;     // the screen is gone (hotplug): no zone
                     var sw = win.modelData.width, sh = win.modelData.height, w = dock.width * dock.scale, h = dock.height * dock.scale;
                     if (root.dockPosition === "left") return { x: 0, y: root.marginTopOf(win) + (sh - root.marginTopOf(win) - h) / 2, w: root.margin + w, h: h };
                     if (root.dockPosition === "right") return { x: sw - root.margin - w, y: root.marginTopOf(win) + (sh - root.marginTopOf(win) - h) / 2, w: root.margin + w, h: h };
@@ -1794,12 +1796,9 @@ Scope {
                     root.trashProbes = m;
                     genieRectsTimer.restart();
                 }
-                Component.onDestruction: {
-                    var m = {};
-                    for (var k in root.trashProbes) m[k] = root.trashProbes[k];
-                    delete m[win.modelData.name];
-                    root.trashProbes = m;
-                }
+                // By identity: on hotplug the screen (win.modelData) is already null here, and a name lookup threw and left
+                // this probe behind as a dead entry (Item 525).
+                Component.onDestruction: root.trashProbes = DockLogic.dropProbes(root.trashProbes, ui)
 
                 // Optional genie minimize (see contrib/genie): where each app icon sits on screen (global logical px), so the
                 // genie can aim at the app's own icon on the window's monitor.

@@ -222,6 +222,35 @@ function computeBusyMonitors(monitors, clients, dockRects) {
     return busy;
 }
 
+// Each screen's Dock registers its `ui` item in a name → probe map. A probe whose QML object was destroyed without being
+// unregistered (a screen vanished on hotplug / output loss, so the window's modelData was already null when it tried to
+// remove itself) stays in the map as an empty wrapper: its functions read as undefined and stringifying it throws.
+function probeAlive(u) {
+    try { return !!u && typeof u.dockZone === "function"; } catch (err) { return false; }
+}
+// The Dock zone of every live probe (monitor name → rect) and the names of the dead ones. One bad probe must never abort
+// the rest: a single throw used to freeze smart hide's busy map for every monitor until the shell restarted (Item 525).
+function collectDockZones(probes) {
+    var rects = {}, dead = [];
+    for (var nm in probes) {
+        var u = probes[nm];
+        if (!probeAlive(u)) { dead.push(nm); continue; }
+        try { var r = u.dockZone(); if (r) rects[nm] = r; } catch (err) { }
+    }
+    return { rects: rects, dead: dead };
+}
+// A fresh copy of the probe map without `gone` (by identity, not by screen name: the screen may already be gone) and
+// without dead probes. Always a new object, so bindings over the map re-evaluate.
+function dropProbes(probes, gone) {
+    var m = {};
+    for (var k in probes) {
+        var u = probes[k];
+        if ((gone && u === gone) || !probeAlive(u)) continue;
+        m[k] = u;
+    }
+    return m;
+}
+
 // Auto-hide reconciliation. Wayland does not guarantee a pointer leave event (a popup grabs the pointer, the layer's input
 // region shrinks, the pointer jumps to another monitor), and a HoverHandler that missed it stays hovered forever: the Dock
 // then never tucks. The shell re-checks the REAL cursor position while something is held open, so it can heal that state.

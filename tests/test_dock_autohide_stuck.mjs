@@ -159,8 +159,12 @@ assert.equal(occurrences('command: ["hyprctl", "cursorpos"]'), 1, "one shared cu
 // `trashProbes` used to be mutated in place and then re-assigned to the same object. QML does not emit a change for an
 // identical var value, so `root.healWanted` was evaluated once (on the empty map) and stayed false forever: the heal timer
 // was never armed, and a swallowed leave on any monitor left its Dock pinned open. Registration must replace the map.
-assert.equal(occurrences("for (var k in root.trashProbes) m[k] = root.trashProbes[k];"), 2,
-    "both registration and destruction must copy the probe map into a fresh object, never mutate it in place");
+// Registration copies the map; destruction goes through DockLogic.dropProbes, which always returns a fresh object
+// (covered in test_dock_dead_probe.mjs, Item 525).
+assert.equal(occurrences("for (var k in root.trashProbes) m[k] = root.trashProbes[k];"), 1,
+    "registration must copy the probe map into a fresh object, never mutate it in place");
+assert.equal(occurrences("Component.onDestruction: root.trashProbes = DockLogic.dropProbes(root.trashProbes, ui)"), 1,
+    "destruction must publish a fresh map without this probe");
 assert.ok(!/var m = root\.trashProbes;\s*m\[/.test(dockQml),
     "mutating the live probe map in place leaves the heal binding disarmed");
 assert.ok(/Component\.onCompleted:[\s\S]*?root\.trashProbes = m;/.test(dockQml), "a new surface must publish a new map");
