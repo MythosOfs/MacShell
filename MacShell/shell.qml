@@ -776,8 +776,9 @@ ShellRoot {
         function stop(): void { macBar.txStop(); }
         function summary(): void { macBar.txSummarize(); }
         function open(): void { macBar.txOpen(); }
-        function source(name: string): void { if (macBar.txState !== "recording") macBar.txSource = name; }
-        function mode(name: string): void { if (macBar.txState !== "recording") macBar.txMode = name; }
+        // only the values the helper accepts: anything else is saved with the settings and makes every start fail
+        function source(name: string): void { if (macBar.txState !== "recording" && (name === "mic" || name === "system")) macBar.txSource = name; }
+        function mode(name: string): void { if (macBar.txState !== "recording" && (name === "note" || name === "dictation")) macBar.txMode = name; }
     }
     // qs -c MacShell ipc call about open | close | toggle      (the Apple menu's "About This Linux")
     IpcHandler {

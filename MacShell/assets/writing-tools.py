@@ -182,10 +182,6 @@ def clean_output(value: object) -> str:
     return s.strip()[:2 * MAX_TEXT]
 
 
-def config_path():
-    return _lazy("pathlib").Path(_config_file())
-
-
 def _config_file() -> str:
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
     return os.path.join(base, "macbar", "writing-tools.json")
@@ -203,10 +199,6 @@ def load_config() -> dict:
     return cfg
 
 
-def _atomic_write_json(path, obj: dict) -> None:
-    _core.atomic_write_private(os.fspath(path), obj)
-
-
 def save_config_key(key: str, value: str) -> dict:
     if key not in CONFIG_KEYS:
         raise SystemExit("unknown key")
@@ -222,11 +214,6 @@ def save_config_key(key: str, value: str) -> dict:
         v = value.strip()[:1024]
     _core.locked_update_json(_config_file(), lambda raw: raw.__setitem__(key, v))
     return load_config()
-
-
-def model_root():
-    root = os.environ.get("MACSHELL_MODELS_DIR") or os.path.join(os.path.expanduser("~"), "models")
-    return _lazy("pathlib").Path(root)
 
 
 def resolve_model(configured: str = "") -> str:

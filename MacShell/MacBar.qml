@@ -2952,7 +2952,8 @@ Scope {
         if (!txProcess.running) txRun(["status"]);
     }
     function txStartArgs() {
-        var a = ["start", "--source", txSource, "--mode", txMode, "--language", txLanguage];
+        // an unknown source / mode (hand-edited settings) falls back instead of the helper refusing to start
+        var a = ["start", "--source", txSource === "system" ? "system" : "mic", "--mode", txMode === "dictation" ? "dictation" : "note", "--language", txLanguage];
         if (txMode === "dictation" && txAutoPaste) a.push("--auto-paste");
         if (txNano) a.push("--nano");
         return a;

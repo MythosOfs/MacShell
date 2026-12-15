@@ -35,16 +35,6 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG_KEYS = {"aiEnabled": bool, "aiModel": str, "aiEndpoint": str, "aiIdleSec": int, "contentDirs": list,
-               "aiTinyEnabled": bool, "aiTinyModel": str, "aiVisionEnabled": bool, "aiVisionModel": str,
-               "aiVisionMmproj": str, "aiVisionEndpoint": str,
-               "notifAiEnabled": bool, "notifAiSummary": bool, "notifAiPriority": bool, "notifAiReplies": bool,
-               "notifAiModel": str, "notifAiIdleSec": int}
-DEFAULTS = {"aiEnabled": False, "aiModel": "", "aiEndpoint": "", "aiIdleSec": 300, "contentDirs": [],
-            "aiTinyEnabled": True, "aiTinyModel": "", "aiVisionEnabled": True, "aiVisionModel": "",
-            "aiVisionMmproj": "", "aiVisionEndpoint": "",
-            "notifAiEnabled": False, "notifAiSummary": True, "notifAiPriority": False, "notifAiReplies": True,
-            "notifAiModel": "", "notifAiIdleSec": 120}
 MAX_QUESTION = 500
 START_TIMEOUT = 90.0
 ASK_TIMEOUT = 60.0
@@ -55,8 +45,6 @@ CONTEXT_DEFAULT_QUESTION = {
 }
 DISABLED_REPLY = {"ok": False, "error": "disabled",
                   "answer": "Shell AI is off. Turn it on in System Settings → Spotlight."}
-TINY_DEFAULT_MODEL = "models/shell-ai-tiny/phase2d_orpo-Q4_K_M.gguf"
-SMALL_MODEL_MAX = 5 * 1024 ** 3
 
 _LAZY = {}
 _MODS = {}
@@ -197,21 +185,12 @@ def context_question(mode: str, question: str) -> str:
 
 # ── settings & model discovery (hot path: no re/pathlib/json unless needed) ───
 
-def config_path():
-    pathlib = _lazy("pathlib")
-    return pathlib.Path(_ac().shell_config_path())
-
-
 def load_config() -> dict:
     return _ac().load_shell_config()
 
 
 def save_config_key(key: str, value: str) -> dict:
     return _ac().save_shell_config_key(key, value)
-
-
-def is_aux_gguf(filename: str) -> bool:
-    return _ac()._is_aux_gguf(filename)
 
 
 def recommended_text_model() -> str:

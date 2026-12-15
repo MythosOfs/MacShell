@@ -80,10 +80,6 @@ def _fcntl():
     return _c("fcntl")
 
 
-def _stat():
-    return _c("stat")
-
-
 def _struct():
     return _c("struct")
 
@@ -102,10 +98,6 @@ def _importlib_util():
 
 def _secrets():
     return _c("secrets")
-
-
-def _ctypes():
-    return _c("ctypes")
 
 
 def _base64():
@@ -142,7 +134,6 @@ def __getattr__(name):
 
 VISION_DEFAULT_MODEL = "models/" + AI_RUNTIME.DEFAULT_MODELS["vision"]
 VISION_DEFAULT_MMPROJ = "models/" + AI_RUNTIME.DEFAULT_MODELS["vision_mmproj"]
-CONTEXT_MODES = {"@screen": "screen", "@sel": "sel"}
 CONTEXT_DEFAULT_QUESTION = {
     "screen": "Beschreibe kurz, was auf diesem Bildschirm zu sehen ist.",
     "sel": "Fasse die markierte Auswahl kurz zusammen.",
@@ -893,14 +884,6 @@ def ensure_runtime_dir(path=None):
 
 def _open_secure_file(path, flags: int, mode: int = 0o600) -> int:
     return _core.open_secure_file(path, flags, mode)
-
-
-def sock_path_str() -> str:
-    return os.path.join(_core.ensure_runtime_dir(), "macshell-shell-ai.sock")
-
-
-def sock_path():
-    return _Path(sock_path_str())
 
 
 def _listening_inodes(port: int) -> set[str]:
