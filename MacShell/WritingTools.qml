@@ -84,7 +84,7 @@ Scope {
         open = false;
         busy = false;
         activeId = 0;
-        sendClient({ op: "cancel", id: ++reqSeq });
+        if (client.running) sendClient({ op: "cancel", id: ++reqSeq });     // a client that already left has nothing to cancel
     }
 
     function togglePanel() { open ? closePanel() : openPanel(); }

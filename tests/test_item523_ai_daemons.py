@@ -299,6 +299,42 @@ class WritingToolsClient(Sandbox):
         self.held_open_request_survives_idle("macshell-writing-tools.sock")
 
 
+class ClientIdleExit(Sandbox):
+    """A persistent client is only a pipe to its daemon: quiet for CLIENT_IDLE it exits (it used to stay resident
+    until the shell quit), but never under an answer that is still on its way."""
+    script = ASSETS / "writing-tools.py"
+    idle_var = "MACSHELL_WRITING_IDLE"
+
+    def setUp(self):
+        super().setUp()
+        self.env["MACSHELL_CLIENT_IDLE"] = "0.6"
+        (self.t / "cfg" / "macbar" / "writing-tools.json").write_text(json.dumps({"model": str(self.model)}),
+                                                                      encoding="utf-8")
+
+    def test_every_quiet_client_exits_by_itself(self):
+        for name in ("shell-ai.py", "writing-tools.py", "notif-ai.py"):
+            p = subprocess.Popen([sys.executable, "-I", str(ASSETS / name), "client"], env=self.env,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(json.loads(p.stdout.readline())["type"], "ready")
+                self.assertEqual(p.wait(timeout=10), 0, name)
+            finally:
+                p.kill()
+                p.wait()
+                p.stdin.close()
+                p.stdout.close()
+
+    def test_a_client_with_an_answer_on_its_way_stays(self):
+        p, lines = self.client()
+        self.send(p, op="rewrite", id=1, mode="concise", text="slow text")
+        self.wait_for(lines, lambda e: e.get("id") == 1 and e["type"] == "delta", 30)
+        time.sleep(1.5)                                   # well past the idle time, the answer still streams
+        self.assertIsNone(p.poll(), "the client left under a streaming answer")
+        self.wait_for(lines, lambda e: e.get("id") == 1 and e["type"] == "delta", 5)
+        self.send(p, op="cancel", id=2)
+        self.assertEqual(p.wait(timeout=10), 0)           # nothing open any more: now it may go
+
+
 class WritingToolsBearerOrder(unittest.TestCase):
     """The Bearer key and the selected text must never reach a port whose listener is not our llama-server."""
 

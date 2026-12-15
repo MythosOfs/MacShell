@@ -435,38 +435,26 @@ def _with_daemon(req: dict) -> dict:
         return {"ok": False, "error": "no-daemon"}
 
 
-def _write(obj: dict) -> None:
-    sys.stdout.write(_lazy("json").dumps(obj, separators=(",", ":")) + "\n")
-    sys.stdout.flush()
+def _client_request(req: dict, client) -> None:
+    req_id = req.get("id", 0)
+    if req.get("op") == "stop":
+        try:
+            _request({"op": "stop"}, 5)         # no daemon: nothing to stop, and none is started for it
+        except (OSError, ValueError):
+            pass
+        client.write({"type": "done", "id": req_id, "ok": True})
+        return
+    try:
+        res = _with_daemon(req)
+    except (OSError, ValueError) as e:
+        res = {"ok": False, "error": "request", "detail": e.__class__.__name__}
+    client.write({"type": "done", "id": req_id, **res})
 
 
 def client_loop() -> int:
-    _write({"type": "ready"})
-    for raw in sys.stdin:
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            req = _lazy("json").loads(line)
-        except ValueError:
-            continue
-        if not isinstance(req, dict):
-            continue
-        req_id = req.get("id", 0)
-        op = req.get("op")
-        if op == "stop":
-            try:
-                _with_daemon({"op": "stop"})
-            except (OSError, ValueError):
-                pass
-            _write({"type": "done", "id": req_id, "ok": True})
-            continue
-        try:
-            res = _with_daemon(req)
-        except (OSError, ValueError) as e:
-            res = {"ok": False, "error": "request", "detail": e.__class__.__name__}
-        _write({"type": "done", "id": req_id, **res})
-    return 0
+    # The daemon is this client's child and dies with it (PDEATHSIG), so the client must outlive the longest
+    # notifAiIdleSec (3600 s): leaving earlier would unload a model the user asked to keep warm.
+    return _core.NdjsonClient().run(_client_request, idle=3660.0)
 
 
 def main(argv: list[str]) -> int:

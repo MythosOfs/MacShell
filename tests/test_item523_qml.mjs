@@ -45,4 +45,8 @@ assert.ok(cfgProc.indexOf("if (cfgSet.running || nai.cfgQueue.length > 0) return
           cfgProc.indexOf("if (cfgSet.running || nai.cfgQueue.length > 0) return;") < cfgProc.indexOf("nai.applyConfig(c)"),
     "a config read that raced a write is dropped");
 
+// Writing Tools: closing the popover cancels through a running client only (an idle client exits by itself and
+// must not be started again just to cancel nothing).
+assert.match(fn(read("MacShell/WritingTools.qml"), "closePanel"), /if \(client\.running\) sendClient\(\{ op: "cancel"/);
+
 console.log("test_item523_qml: ok");

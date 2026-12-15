@@ -339,12 +339,18 @@ class CancelGate:
             return True
 
 
+CLIENT_IDLE = 600.0
+
+
 class NdjsonClient:
     """Persistent stdin/stdout NDJSON bridge between a QML Process and a helper daemon.
 
     One select() loop watches stdin and every open daemon connection, so a request line (a cancel, a newer
     question) is handled while an answer is still streaming. A blocking read per request used to queue it behind
     the running generation, which made cancel and "the new request wins" dead on arrival.
+
+    A client with nothing open for CLIENT_IDLE seconds exits: it is only a pipe, but it stayed resident (14 MB)
+    from the first use until the shell quit. The shell starts it again with the next request.
     """
 
     def __init__(self) -> None:
@@ -400,18 +406,25 @@ class NdjsonClient:
         if not chunk:
             self._finish(sock, None)
 
-    def run(self, handle) -> int:
-        """handle(request, client) answers one stdin line; it may open() daemon streams. Returns at stdin EOF."""
+    def run(self, handle, idle: float = CLIENT_IDLE) -> int:
+        """handle(request, client) answers one stdin line; it may open() daemon streams. Returns at stdin EOF, or
+        after `idle` seconds with nothing open."""
         sys.stdout.write('{"type":"ready"}\n')
         sys.stdout.flush()
         select = lazy("select")
+        idle = float(os.environ.get("MACSHELL_CLIENT_IDLE") or idle)
         pending = b""
+        quiet_since = time.monotonic()
         while True:
             now = time.monotonic()
             for sock in [s for s, st in self._streams.items() if now >= st[5]]:
                 self._finish(sock, None)
-            wait = min((st[5] for st in self._streams.values()), default=None)
-            ready, _, _ = select.select([0, *self._streams], [], [], None if wait is None else max(0.0, wait - now))
+            wake = min((st[5] for st in self._streams.values()), default=quiet_since + idle)
+            if not self._streams and now >= wake:
+                return 0
+            ready, _, _ = select.select([0, *self._streams], [], [], max(0.0, wake - now))
+            if ready:
+                quiet_since = time.monotonic()
             for src in ready:
                 if src != 0:
                     if src in self._streams:        # a request handled in this round may have dropped it
