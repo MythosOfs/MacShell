@@ -31,7 +31,8 @@ require_tool() {
     fi
 }
 list_file=$(mktemp)
-trap '[ -e "$list_file" ] && rm "$list_file"' EXIT
+smoke_dir=$(mktemp -d)
+trap '[ -e "$list_file" ] && rm "$list_file"; [ -d "$smoke_dir" ] && rm -r -- "$smoke_dir"' EXIT
 
 step "python syntax"
 # Tracked + untracked *.py, plus extensionless helpers that carry a python shebang (e.g. mac-*-ctl),
@@ -193,6 +194,21 @@ if [ -n "$qmllint" ]; then
     fi
 else
     require_tool qmllint
+fi
+
+step "qml runtime smoke (headless)"
+qml_rt=""
+if command -v qml6 >/dev/null 2>&1; then
+    qml_rt=$(command -v qml6)
+elif [ -x /usr/lib/qt6/bin/qml ]; then
+    qml_rt=/usr/lib/qt6/bin/qml
+elif command -v qml >/dev/null 2>&1; then
+    qml_rt=$(command -v qml)
+fi
+if [ -n "$qml_rt" ]; then
+    run timeout 30 python3 -B tests/qml_runtime_smoke.py --qml "$qml_rt" --tmp "$smoke_dir"
+else
+    require_tool qml6
 fi
 
 step "js syntax"

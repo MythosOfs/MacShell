@@ -1,0 +1,2 @@
+import QtQuick
+QtObject { property string path: ""; property bool blockLoading: false; property bool preload: false; property bool atomicWrites: true; property bool watchChanges: false; property bool printErrors: true; property bool adapter: false; property string text: ""; signal loaded(); signal loadFailed(); signal fileChanged(); function writeAtomically(s) {} function reload() {} function setText(s) { text = s } }

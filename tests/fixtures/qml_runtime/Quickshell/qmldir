@@ -1,0 +1,13 @@
+module Quickshell
+singleton Quickshell 1.0 Quickshell.qml
+Scope 1.0 Scope.qml
+Variants 1.0 Variants.qml
+ShellRoot 1.0 ShellRoot.qml
+PanelWindow 1.0 PanelWindow.qml
+LazyLoader 1.0 LazyLoader.qml
+singleton DesktopEntries 1.0 DesktopEntries.qml
+singleton ToplevelManager 1.0 ToplevelManager.qml
+singleton ExclusionMode 1.0 ExclusionMode.qml
+ProxyWindow 1.0 ProxyWindow.qml
+PopupWindow 1.0 PopupWindow.qml
+Region 1.0 Region.qml

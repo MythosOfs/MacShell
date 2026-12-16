@@ -1,0 +1,2 @@
+import QtQuick
+QtObject { property var command: []; property bool running: false; property string workingDirectory: ""; property var environment: ({}); property bool manageLifetime: true; property var stdout: null; property var stderr: null; property int exitCode: 0; property bool hasExited: false; property string processId: ""; signal exited(int exitCode, int exitStatus); function start() {} function stop() {} function kill() {} function signal(n) {} function write(s) {} function closeStdin() {} }

@@ -1,0 +1,5 @@
+module Quickshell.Services.UPower
+singleton UPower 1.0 UPower.qml
+UPowerDevice 1.0 UPowerDevice.qml
+UPowerDeviceState 1.0 UPowerDeviceState.qml
+UPowerDeviceType 1.0 UPowerDeviceType.qml
