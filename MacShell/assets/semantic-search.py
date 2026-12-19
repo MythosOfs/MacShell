@@ -4,6 +4,7 @@
   semantic-search.py search QUERY [--limit N]   query the xerj node, or the local fallback when it is down
   semantic-search.py index [--force]            incremental re-index (autoindex via xerj when reachable)
   semantic-search.py status                     what the index currently holds
+  semantic-search.py client                     NDJSON request/response loop on stdin/stdout (0 forks per query)
 
 The indexer materialises one small text file per document under ~/.cache/macbar/semantic-index/docs so `xerj
 autoindex` can embed it with the node's EmbeddingGemma backend. Only changed documents are rewritten; an unchanged
@@ -344,15 +345,32 @@ def materialize(docs: list[dict], force: bool = False) -> dict:
             "by_file": by_file, "by_id": {d["id"]: d for d in docs}}
 
 
+# The snapshot is read once per (inode, size, mtime) and kept as plain dicts in RAM: a 2,4 MB snapshot.json used
+# to be parsed on every query (AI2-PERF-005). materialize() replaces the file atomically, so the stamp is reliable.
+_SNAPSHOT_CACHE = {"key": None, "docs": None, "lock": threading.Lock()}
+
+
 def load_snapshot() -> dict:
+    path = snapshot_path()
     try:
-        raw = _json().loads(snapshot_path().read_text(encoding="utf-8"))
+        st = os.stat(path)
+    except OSError:
+        return {}
+    key = (str(path), st.st_ino, st.st_size, st.st_mtime_ns)
+    cache = _SNAPSHOT_CACHE
+    if cache["key"] == key and cache["docs"] is not None:
+        return cache["docs"]
+    try:
+        raw = _json().loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     docs = raw.get("docs") if isinstance(raw, dict) else None
     if not isinstance(docs, list):
         return {}
-    return {d["id"]: d for d in docs if isinstance(d, dict) and isinstance(d.get("id"), str)}
+    loaded = {d["id"]: d for d in docs if isinstance(d, dict) and isinstance(d.get("id"), str)}
+    with cache["lock"]:
+        cache["key"], cache["docs"] = key, loaded
+    return loaded
 
 
 def _snapshot_stamp() -> str:
@@ -662,19 +680,122 @@ def _embed_endpoint_from_env() -> str:
     return _embed_env_state()[0]
 
 
+_AI_CORE = {"mod": None}
+
+
+def _ai_core():
+    """ai_core.py, loaded lazily: cpu_llama_prefix keeps the gpu-job PATH wrapper out (AI2-BUG-001), plus
+    terminate_group() and port_owned_by_process_group() for the CPU-only embedding server."""
+    if _AI_CORE["mod"] is None:
+        try:
+            import importlib.util
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai_core.py")
+            spec = importlib.util.spec_from_file_location("macshell_ai_core_semantic", path)
+            module = importlib.util.module_from_spec(spec)
+            old = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec.loader.exec_module(module)
+            finally:
+                sys.dont_write_bytecode = old
+            _AI_CORE["mod"] = module
+        except Exception:
+            _AI_CORE["mod"] = False
+    return _AI_CORE["mod"] or None
+
+
+def _cpu_server_prefix() -> list[str]:
+    """The CPU-only llama-server binary; a bare PATH name (Leons gpu-job wrapper) is refused outright."""
+    ai = _ai_core()
+    override = (os.environ.get("MACSHELL_LLAMA_SERVER") or "").strip()
+    prefix = ai.cpu_llama_prefix(override or None) if ai is not None else [override or "/usr/bin/llama-server"]
+    binary = prefix[0] if prefix else ""
+    if not binary or not os.path.isabs(binary) or not os.path.isfile(binary) or not os.access(binary, os.X_OK):
+        return []
+    return list(prefix)
+
+
+def _embed_server_argv(prefix, model, flags, port, key_file) -> list[str]:
+    """`-ngl 0 --device none`: a CPU-only embedding server never claims the GPU lock nor a GPU device."""
+    cleaned: list[str] = []
+    skip = False
+    for index, flag in enumerate(flags):
+        if skip:
+            skip = False
+            continue
+        if flag in ("--device", "-ngl") and index + 1 < len(flags):
+            skip = True
+            continue
+        cleaned.append(flag)
+    argv = [*prefix, "-m", model, *cleaned, "-ngl", "0", "--device", "none",
+            "--host", "127.0.0.1", "--port", str(port), "--no-webui"]
+    if key_file:
+        argv.extend(["--api-key-file", key_file])
+    return argv
+
+
+def _embed_api_key(create: bool = False) -> str:
+    """The 0600 key file of the auto-started embedding server; empty when it is missing or not private."""
+    path = cache_root() / "embed.api-key"
+    raw = ""
+    try:
+        info = os.stat(path)
+        if (info.st_mode & 0o777) == 0o600 and info.st_uid == os.getuid():
+            raw = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        raw = ""
+    if raw and len(raw) >= 16:
+        return raw
+    if not create:
+        return ""
+    try:
+        cache_root().mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(cache_root(), 0o700)
+        except OSError:
+            pass
+        token = _lazy("secrets").token_hex(24)
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, token.encode("ascii"))
+        finally:
+            os.close(fd)
+        return token
+    except OSError:
+        return ""
+
+
+def _embed_health(port: int, timeout: float) -> bool:
+    key = _embed_api_key(create=False)
+    request = b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n"
+    if key:
+        request += b"Authorization: Bearer " + key.encode("ascii") + b"\r\n"
+    try:
+        with _lazy("socket").create_connection(("127.0.0.1", port), timeout=timeout) as s:
+            s.sendall(request + b"\r\n")
+            data = s.recv(256)
+    except OSError:
+        return False
+    return b" 200 " in data
+
+
 def _stop_local_embedding_locked() -> None:
     proc = _EMBED.get("proc")
     _EMBED.update(proc=None, url="", key="")
     if proc is not None and proc.poll() is None:
-        try:
-            proc.terminate()
-            proc.wait(timeout=5)
-        except Exception:
+        ai = _ai_core()
+        if ai is not None:
+            ai.terminate_group(proc)            # the whole process group, never just the parent process
+        else:
             try:
-                proc.kill()
-                proc.wait(timeout=3)
+                proc.terminate()
+                proc.wait(timeout=5)
             except Exception:
-                pass
+                try:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                except Exception:
+                    pass
 
 
 def _stop_local_embedding() -> None:
@@ -714,8 +835,8 @@ def _start_local_embedding_locked() -> str:
         return ""
     if not model or not os.path.isfile(model):
         return ""
-    binary = (os.environ.get("MACSHELL_LLAMA_SERVER") or "").strip() or _shutil().which("llama-server")
-    if not binary or not os.path.isfile(binary) or not os.access(binary, os.X_OK):
+    prefix = _cpu_server_prefix()
+    if not prefix:
         return ""
     try:
         st = os.stat(model)
@@ -732,10 +853,10 @@ def _start_local_embedding_locked() -> str:
         sock.close()
     import subprocess
     env = dict(os.environ)
+    argv = _embed_server_argv(prefix, model, flags, port, _embed_api_key(create=True))
     try:
-        proc = subprocess.Popen([binary, "-m", model, *flags, "--host", "127.0.0.1", "--port", str(port), "--no-webui"],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                env=env, start_new_session=True, close_fds=True)
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, env=env, start_new_session=True, close_fds=True)
     except OSError:
         return ""
     url = f"http://127.0.0.1:{port}/v1/embeddings"
@@ -749,22 +870,21 @@ def _start_local_embedding_locked() -> str:
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 return ""
-            try:
-                with _lazy("socket").create_connection(
-                        ("127.0.0.1", port), timeout=min(0.2, max(0.05, deadline - time.monotonic()))) as s:
-                    s.sendall(b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
-                    data = s.recv(256)
-                if b" 200 " in data:
-                    _EMBED.update(proc=proc, url=url, key=key)
-                    registered = True
-                    return url
-            except OSError:
-                pass
+            if _embed_health(port, min(0.2, max(0.05, deadline - time.monotonic()))):
+                ai = _ai_core()
+                if ai is not None and not ai.port_owned_by_process_group(port, proc.pid):
+                    break                       # a foreign process answers on our port: never adopt that server
+                _EMBED.update(proc=proc, url=url, key=key)
+                registered = True
+                return url
             time.sleep(0.05)
         return ""
     finally:
         if not registered:
-            if proc.poll() is None:
+            ai = _ai_core()
+            if ai is not None:
+                ai.terminate_group(proc)
+            elif proc.poll() is None:
                 try:
                     proc.terminate()
                     proc.wait(timeout=2)
@@ -782,8 +902,12 @@ def _start_local_embedding() -> str:
         return _start_local_embedding_locked()
 
 
-def embedding_url() -> tuple[str, str]:
-    """(endpoint, cache key). Empty endpoint disables the embedding fallback."""
+def embedding_url(start_local: bool = True) -> tuple[str, str]:
+    """(endpoint, cache key). Empty endpoint disables the embedding fallback.
+
+    start_local=False never blocks a search on starting a server (that takes seconds): the caller answers from the
+    lexical index immediately and lets _schedule_background_embed() warm the vectors up.
+    """
     with _EMBED["lock"]:
         endpoint, disabled = _embed_env_state()
         if disabled:
@@ -792,8 +916,11 @@ def embedding_url() -> tuple[str, str]:
             return endpoint, endpoint
         if _EMBED.get("proc") is not None and _EMBED["proc"].poll() is None:
             return _EMBED["url"], _EMBED["key"]
+        if not start_local:
+            return "", ""
         url = _start_local_embedding_locked()
         return (url, _EMBED["key"]) if url else ("", "")
+
 
 def _embed_post(url: str, texts: list[str], timeout: float = 30.0) -> list[list[float]] | None:
     safe_url = _loopback_endpoint(url)
@@ -803,10 +930,15 @@ def _embed_post(url: str, texts: list[str], timeout: float = 30.0) -> list[list[
     hostport, _, path = rest.partition("/")
     path = "/" + path
     body = _json().dumps({"input": texts}).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if url == _EMBED.get("url"):
+        api_key = _embed_api_key(create=False)
+        if api_key:
+            headers["Authorization"] = "Bearer " + api_key
     try:
         http = _lazy("http.client")
         with _lazy("contextlib").closing(http.HTTPConnection(hostport, timeout=timeout)) as conn:
-            conn.request("POST", path, body, {"Content-Type": "application/json"})
+            conn.request("POST", path, body, headers)
             response = conn.getresponse()
             raw = response.read(32 * 1024 * 1024)
             if response.status != 200:
@@ -839,94 +971,253 @@ def _embed_cache_path():
     return cache_root() / "embeddings.sqlite3"
 
 
-def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict] | None:
-    snapshot = load_snapshot()
-    if not snapshot:
-        return None
-    qvecs = _embed_post(endpoint, [query], timeout=10.0)
-    if not qvecs:
-        return None
-    qvec = qvecs[0]
-    sqlite3 = _sqlite3()
-    cache = _embed_cache_path()
+def _max_docs() -> int:
     try:
-        cache.parent.mkdir(parents=True, exist_ok=True)
+        return max(1, int(os.environ.get("MACSHELL_SEMANTIC_EMBED_MAX_DOCS") or 400))
+    except ValueError:
+        return 400
+
+
+def _embed_sync_max() -> int:
+    """How many missing vectors one request may still embed itself (small deltas); bigger gaps go async."""
+    try:
+        return max(0, int(os.environ.get("MACSHELL_SEMANTIC_EMBED_SYNC_MAX") or 64))
+    except ValueError:
+        return 64
+
+
+def _doc_input(doc: dict) -> str:
+    return str(doc.get("title") or "") + "\n" + str(doc.get("text") or "")[:2000]
+
+
+def _ranked_docs(snapshot: dict, query: str) -> list[dict]:
+    """The documents the vector ranking covers (capped, lexically prioritised for huge snapshots)."""
+    docs = list(snapshot.values())
+    limit = _max_docs()
+    if len(docs) <= limit:
+        return docs
+    terms = _token_re().findall(query.lower())[:12]
+
+    def priority(doc):
+        hay = (str(doc.get("title") or "") + "\n" + str(doc.get("text") or "")).lower()
+        lexical = sum(1 for t in terms if t in hay)
+        return (-lexical, -float(doc.get("mtime") or 0))
+
+    return sorted(docs, key=priority)[:limit]
+
+
+# Normalised float32 vectors and query vectors in RAM: a warm search does 0 SQLite reads and 0 SHA-256 calls.
+_VECTORS = {"key": None, "vectors": {}, "queries": {}, "lock": threading.Lock()}
+_STATE = {"daemon": False, "bg": None, "bg_lock": threading.Lock()}
+# Online queries win over the background embedding: the daemon yields between batches while a search is running.
+_QUERIES = {"active": 0, "lock": threading.Lock()}
+
+
+def _read_vectors(key: str) -> dict[str, tuple[str, bytes]]:
+    sqlite3 = _sqlite3()
+    path = _embed_cache_path()
+    out: dict[str, tuple[str, bytes]] = {}
+    if not os.path.isfile(path):
+        return out
+    try:
+        with _lazy("contextlib").closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+            for ident, digest, raw in db.execute("SELECT id, digest, vec FROM embeddings WHERE model=?", (key,)):
+                if isinstance(raw, (bytes, bytearray)) and len(raw) >= 4 and len(raw) % 4 == 0:
+                    out[str(ident)] = (str(digest), bytes(raw))
+    except (sqlite3.Error, OSError):
+        return {}
+    return out
+
+
+def _vectors(key: str) -> dict[str, tuple[str, bytes]]:
+    cache = _VECTORS
+    with cache["lock"]:
+        if cache["key"] != key:
+            cache["key"], cache["vectors"], cache["queries"] = key, _read_vectors(key), {}
+        return cache["vectors"]
+
+
+def _store_vectors(key: str, rows: list[tuple[str, str, bytes]]) -> None:
+    """Persist new vectors in embeddings.sqlite3 (0600) and put them into the RAM cache as well."""
+    if not rows:
+        return
+    _daemon_results_clear()
+    sqlite3 = _sqlite3()
+    path = _embed_cache_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            os.chmod(cache.parent, 0o700)
+            os.chmod(path.parent, 0o700)
         except OSError:
             pass
-        with _lazy("contextlib").closing(sqlite3.connect(str(cache), timeout=5)) as db:
+        with _lazy("contextlib").closing(sqlite3.connect(str(path), timeout=5)) as db:
             try:
-                os.chmod(cache, 0o600)
+                os.chmod(path, 0o600)
             except OSError:
                 pass
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("CREATE TABLE IF NOT EXISTS embeddings("
                        "id TEXT NOT NULL, model TEXT NOT NULL, digest TEXT NOT NULL, vec BLOB NOT NULL, "
                        "PRIMARY KEY(id, model))")
-            docs = list(snapshot.values())
-            try:
-                max_docs = max(1, int(os.environ.get("MACSHELL_SEMANTIC_EMBED_MAX_DOCS") or 400))
-            except ValueError:
-                max_docs = 400
-            if len(docs) > max_docs:
-                terms = _token_re().findall(query.lower())[:12]
-                def priority(doc):
-                    hay = (str(doc.get("title") or "") + "\n" + str(doc.get("text") or "")).lower()
-                    lexical = sum(1 for t in terms if t in hay)
-                    return (-lexical, -float(doc.get("mtime") or 0))
-                docs = sorted(docs, key=priority)[:max_docs]
-            digests = {}
-            for doc in docs:
-                ident = str(doc.get("id") or "")
-                digests[ident] = _digest(_doc_content(doc))
-            cached: dict[str, tuple[bytes, int]] = {}
-            for ident, dig in digests.items():
-                row = db.execute("SELECT digest, vec FROM embeddings WHERE id=? AND model=?",
-                                 (ident, key)).fetchone()
-                if row and row[0] == dig and isinstance(row[1], (bytes, bytearray)) and len(row[1]) >= 4 and len(row[1]) % 4 == 0:
-                    cached[ident] = (bytes(row[1]), len(row[1]) // 4)
-            missing = [doc for doc in docs if str(doc.get("id") or "") not in cached]
-            changed = False
-            batch_size = 32
-            for start in range(0, len(missing), batch_size):
-                batch = missing[start:start + batch_size]
-                inputs = [str(doc.get("title") or "") + "\n" + str(doc.get("text") or "")[:2000] for doc in batch]
-                vectors = _embed_post(endpoint, inputs, timeout=60.0)
-                if not vectors:
+            db.executemany("INSERT OR REPLACE INTO embeddings(id, model, digest, vec) VALUES (?,?,?,?)",
+                           [(ident, key, digest, raw) for ident, digest, raw in rows])
+            db.commit()
+    except (OSError, sqlite3.Error):
+        pass
+    with _VECTORS["lock"]:
+        if _VECTORS["key"] == key:
+            for ident, digest, raw in rows:
+                _VECTORS["vectors"][ident] = (digest, raw)
+
+
+def _query_vector(endpoint: str, query: str) -> list[float] | None:
+    """The query embedding; inside the daemon a small LRU keeps repeat searches at 0 HTTP round trips."""
+    cache = _VECTORS
+    if _STATE["daemon"]:
+        with cache["lock"]:
+            hit = cache["queries"].get((endpoint, query))
+        if hit is not None:
+            return hit
+    qvecs = _embed_post(endpoint, [query], timeout=10.0)
+    if not qvecs:
+        return None
+    qvec = qvecs[0]
+    if _STATE["daemon"]:
+        with cache["lock"]:
+            if len(cache["queries"]) >= 256:
+                cache["queries"].clear()
+            cache["queries"][(endpoint, query)] = qvec
+    return qvec
+
+
+def _background_enabled() -> bool:
+    return (os.environ.get("MACSHELL_SEMANTIC_EMBED_ASYNC") or "").strip().lower() not in _DISABLE_VALUES
+
+
+def _embedding_possible() -> bool:
+    endpoint, disabled = _embed_env_state()
+    if disabled:
+        return False
+    if endpoint:
+        return True
+    if _EMBED.get("proc") is not None and _EMBED["proc"].poll() is None:
+        return True
+    runtime = _embedding_runtime()
+    if not runtime:
+        return False
+    try:
+        model = (os.environ.get("MACSHELL_EMBED_MODEL") or "").strip() or runtime[0].default_model_path("embedding")
+    except Exception:
+        return False
+    return bool(model) and os.path.isfile(os.path.expanduser(model)) and bool(_cpu_server_prefix())
+
+
+def _schedule_background_embed() -> bool:
+    """Warm the missing document vectors on a daemon thread, never on the request path (AI2-BUG-004).
+
+    A one-shot CLI process has no lifetime to warm anything up and must not spawn a model server of its own, so only
+    the persistent daemon (which the QML client talks to) does the embedding; `embed-bg` is the explicit manual run.
+    """
+    if not _background_enabled() or not _embedding_possible():
+        return False
+    if not _STATE["daemon"]:
+        return False
+    with _STATE["bg_lock"]:
+        thread = _STATE["bg"]
+        if thread is not None and thread.is_alive():
+            return False
+        thread = threading.Thread(target=_background_embed_loop, name="semantic-embed", daemon=True)
+        _STATE["bg"] = thread
+        thread.start()
+        return True
+
+
+def _background_embed_loop() -> None:
+    """Embed the missing documents in throttled 32-batches until every document has a vector (AI2-BUG-004)."""
+    try:
+        budget = float(os.environ.get("MACSHELL_SEMANTIC_EMBED_BUDGET") or 300.0)
+    except ValueError:
+        budget = 300.0
+    try:
+        endpoint, key = embedding_url()
+        if not endpoint:
+            return
+        deadline = time.monotonic() + max(5.0, budget)
+        limit = _max_docs()
+        while time.monotonic() < deadline:
+            snapshot = load_snapshot()
+            if not snapshot:
+                return
+            vectors = _vectors(key)
+            missing = [doc for doc in snapshot.values() if str(doc.get("id") or "") not in vectors]
+            if not missing:
+                return
+            batch = missing[:min(8, limit)]
+            got = _embed_post(endpoint, [_doc_input(doc) for doc in batch], timeout=60.0)
+            if not got:
+                return
+            rows = [(str(doc.get("id") or ""), _digest(_doc_content(doc)),
+                     _lazy("array").array("f", vec).tobytes()) for doc, vec in zip(batch, got)]
+            _store_vectors(key, rows)
+            while time.monotonic() < deadline:
+                with _QUERIES["lock"]:
+                    busy = _QUERIES["active"] > 0
+                if not busy:
                     break
-                for doc, vec in zip(batch, vectors):
-                    ident = str(doc.get("id") or "")
-                    raw = _lazy("array").array("f", vec).tobytes()
-                    db.execute("INSERT OR REPLACE INTO embeddings(id, model, digest, vec) VALUES (?,?,?,?)",
-                               (ident, key, digests[ident], raw))
-                    cached[ident] = (raw, len(vec))
-                changed = True
-            if changed:
-                db.commit()
-    except (OSError, UnicodeError, sqlite3.Error, ValueError):
+                time.sleep(0.01)
+    finally:
+        if not _STATE["daemon"]:
+            _stop_local_embedding()
+
+
+def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict] | None:
+    """Cosine ranking over the in-RAM vectors. None means "vectors not ready": the caller ranks lexically now."""
+    snapshot = load_snapshot()
+    if not snapshot:
         return None
-    scored = []
-    for doc in docs:
-        ident = str(doc.get("id") or "")
-        entry = cached.get(ident)
-        if not entry:
-            continue
-        raw, dim = entry
-        if dim != len(qvec):
-            continue
-        arr = _lazy("array").array("f")
-        arr.frombytes(raw)
-        if len(arr) != dim:
-            continue
-        score = sum(a * b for a, b in zip(arr, qvec))
-        title = str(doc.get("title") or "")
-        snippet = str(doc.get("text") or "").strip().replace("\n", " ")
-        scored.append((score, {"id": ident, "kind": doc.get("kind", "file"), "title": _clean(title, 120),
-                               "sub": _clean(snippet, 160), "path": doc.get("path", ""),
-                               "score": round(float(score) * 100.0, 2)}))
-    if not scored:
+    docs = _ranked_docs(snapshot, query)
+    missing = [doc for doc in docs if str(doc.get("id") or "") not in _vectors(key)]
+    if missing and len(missing) <= _embed_sync_max():
+        while missing:
+            batch = missing[:32]
+            got = _embed_post(endpoint, [_doc_input(doc) for doc in batch], timeout=60.0)
+            if not got:
+                break
+            _store_vectors(key, [(str(doc.get("id") or ""), _digest(_doc_content(doc)),
+                                  _lazy("array").array("f", vec).tobytes()) for doc, vec in zip(batch, got)])
+            missing = missing[len(batch):]
+        vectors = _vectors(key)
+        missing = [doc for doc in docs if str(doc.get("id") or "") not in vectors]
+    if missing:
+        _schedule_background_embed()      # never time out on a cold embedding index: FTS5 answers meanwhile
         return None
+    with _QUERIES["lock"]:
+        _QUERIES["active"] += 1
+    try:
+        qvec = _query_vector(endpoint, query)   # the background embedder yields while a query runs
+        if not qvec:
+            return None
+        vectors = _vectors(key)
+        dim = len(qvec)
+        scored = []
+        for doc in docs:
+            entry = vectors.get(str(doc.get("id") or ""))
+            if not entry:
+                continue
+            raw = entry[1]
+            if len(raw) != dim * 4:
+                continue
+            arr = _lazy("array").array("f")
+            arr.frombytes(raw)
+            score = sum(a * b for a, b in zip(arr, qvec))
+            title = str(doc.get("title") or "")
+            snippet = str(doc.get("text") or "").strip().replace("\n", " ")
+            scored.append((score, {"id": str(doc.get("id") or ""), "kind": doc.get("kind", "file"),
+                                   "title": _clean(title, 120), "sub": _clean(snippet, 160),
+                                   "path": doc.get("path", ""), "score": round(float(score) * 100.0, 2)}))
+    finally:
+        with _QUERIES["lock"]:
+            _QUERIES["active"] -= 1
     scored.sort(key=lambda r: -r[0])
     return [hit for _, hit in scored[:limit]]
 
@@ -943,11 +1234,12 @@ def search(query: str, limit: int = 8, url: str | None = None, force_fallback: b
             pass
     if not force_fallback:
         try:
-            endpoint, key = embedding_url()
+            endpoint, key = embedding_url(start_local=False)
             if endpoint:
                 hits = _embed_search(str(query), limit, endpoint, key)
                 if hits:
                     return hits
+            _schedule_background_embed()
         except Exception:
             pass
     return fallback_search(query, limit)
@@ -974,6 +1266,7 @@ def index(force: bool = False, url: str | None = None) -> dict:
     result.pop("by_id", None)
     if result["changed"] or force:
         result["xerj"] = run_autoindex(url) if xerj_available(url) else "offline"
+        _schedule_background_embed()       # warm the document vectors while the user keeps typing
     else:
         result["xerj"] = "unchanged"
     result["prefix"] = PREFIX
@@ -1019,61 +1312,130 @@ def _daemon_idle() -> float:
     return 60.0
 
 
-def _daemon_call(req: dict, timeout: float = 30.0):
-    import socket
-    path = _daemon_socket_path()
-
-    def attempt():
+def _daemon_connect(path: str, timeout: float = 10.0, wait: float = 0.0):
+    """Connect to the daemon socket. A starting daemon publishes its socket only after listen(), so a refused
+    connect (socket exists, no listener yet) is retried; a missing socket only during the auto-start grace."""
+    errno = _lazy("errno")
+    socket = _lazy("socket")
+    start = time.monotonic()
+    delay = 0.002
+    while True:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(timeout)
         try:
             s.connect(path)
-            s.sendall(_json().dumps(req, separators=(",", ":")).encode("utf-8") + b"\n")
-            buf = b""
-            while b"\n" not in buf and len(buf) < 4 * 1024 * 1024:
-                chunk = s.recv(65536)
-                if not chunk:
-                    break
-                buf += chunk
-            if not buf:
-                raise OSError("empty daemon response")
-            resp = _json().loads(buf.split(b"\n", 1)[0].decode("utf-8", errors="replace"))
-            if not isinstance(resp, dict) or not resp.get("ok"):
-                raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
-            return resp.get("result")
-        finally:
+            return s
+        except OSError as error:
             try:
                 s.close()
             except OSError:
                 pass
+            waited = time.monotonic() - start
+            missing = error.errno in (errno.ENOENT, errno.ENOTDIR)
+            if waited >= wait + (0.0 if missing else 1.5):
+                raise
+            time.sleep(min(0.02, delay))
+            delay = min(0.05, delay * 1.5)
 
+
+def _payload(req: dict) -> bytes:
+    return _json().dumps(req, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+def _daemon_send(conn, payload: bytes, timeout: float) -> dict:
+    conn.settimeout(timeout)
+    conn.sendall(payload)
+    buf = b""
+    while b"\n" not in buf and len(buf) < 4 * 1024 * 1024:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+    if not buf:
+        raise OSError("empty daemon response")
+    resp = _json().loads(buf.split(b"\n", 1)[0].decode("utf-8", errors="replace"))
+    if not isinstance(resp, dict) or not resp.get("ok"):
+        raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
+    return resp
+
+
+def _ensure_daemon(timeout: float = 30.0):
+    """A connected socket to the daemon; auto-starts it under the shared lock when it is not running."""
+    path = _daemon_socket_path()
     try:
-        return attempt()
-    except (OSError, ValueError):
+        return _daemon_connect(path, timeout)
+    except OSError:
         pass
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    import fcntl
-    import subprocess
+    fcntl = _lazy("fcntl")
+    subprocess = _subprocess()
     with open(path + ".lock", "a+", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
-            return attempt()
-        except (OSError, ValueError):
+            return _daemon_connect(path, timeout)
+        except OSError:
             pass
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         subprocess.Popen([sys.executable, "-B", os.path.abspath(__file__), "serve"], env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True, close_fds=True)
-        deadline = time.monotonic() + 5.0
-        last_error = None
-        while time.monotonic() < deadline:
+        return _daemon_connect(path, timeout, wait=5.0)
+
+
+def _daemon_call(req: dict, timeout: float = 30.0):
+    payload = _payload(req)
+    last_error = None
+    for _attempt in range(3):
+        try:
+            conn = _ensure_daemon(timeout)
+        except OSError as error:
+            last_error = error
+            continue
+        try:
+            return _daemon_send(conn, payload, timeout)["result"]
+        except (OSError, ValueError) as error:
+            last_error = error
             try:
-                return attempt()
-            except (OSError, ValueError) as error:
-                last_error = error
-                time.sleep(0.01)
-        raise OSError(f"semantic daemon did not start: {last_error}")
+                conn.close()
+            except OSError:
+                pass
+    raise OSError(f"semantic daemon unavailable: {last_error}")
+
+
+# In-RAM answer cache of the daemon: a repeated query (backspace, the same word twice) costs no ranking at all.
+# It is dropped whenever the snapshot or a batch of new vectors changes the ranking.
+_RESULTS = {"stamp": None, "items": {}, "lock": threading.Lock()}
+
+
+def _daemon_results_clear() -> None:
+    with _RESULTS["lock"]:
+        _RESULTS["stamp"], _RESULTS["items"] = None, {}
+
+
+def _daemon_search(query: str, limit: int, dirs) -> list[dict]:
+    try:
+        stamp = _snapshot_stamp()
+    except OSError:
+        stamp = ""
+    key = (query, limit, tuple(dirs) if dirs else ())
+    with _RESULTS["lock"]:
+        if _RESULTS["stamp"] != stamp:
+            _RESULTS["stamp"], _RESULTS["items"] = stamp, {}
+        hit = _RESULTS["items"].get(key)
+    if hit is not None:
+        return list(hit)
+    hits = search(query, limit)
+    if dirs:
+        prefixes = tuple(os.path.expanduser(str(d)).rstrip("/") + "/" for d in dirs if str(d).strip())
+        if prefixes:
+            hits = [hit for hit in hits if str(hit.get("path") or "").startswith(prefixes)]
+    with _RESULTS["lock"]:
+        if _RESULTS["stamp"] == stamp:
+            if len(_RESULTS["items"]) >= 512:
+                _RESULTS["items"].clear()
+            _RESULTS["items"][key] = list(hits)
+    return hits
 
 
 def _daemon_dispatch(req: dict) -> dict:
@@ -1084,7 +1446,14 @@ def _daemon_dispatch(req: dict) -> dict:
             limit = max(1, min(40, int(req.get("limit", 8))))
         except (TypeError, ValueError):
             limit = 8
-        return {"ok": True, "result": search(query, limit)}
+        dirs = req.get("dirs")
+        if not isinstance(dirs, list):
+            dirs = []
+        else:
+            dirs = [str(d) for d in dirs if str(d).strip()]
+        return {"ok": True, "result": _daemon_search(query, limit, dirs)}
+    if op in ("ping", "health"):
+        return {"ok": True, "result": {"pong": True, "pid": os.getpid(), "socket": _daemon_socket_path()}}
     if op == "status":
         return {"ok": True, "result": status()}
     if op == "snapshot":
@@ -1124,8 +1493,9 @@ def serve() -> int:
             probe.close()
     old_umask = os.umask(0o177)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    tmp_path = f"{path}.{os.getpid()}.tmp"
     try:
-        srv.bind(path)
+        srv.bind(tmp_path)
     except OSError:
         os.umask(old_umask)
         srv.close()
@@ -1133,13 +1503,19 @@ def serve() -> int:
     finally:
         os.umask(old_umask)
     try:
-        os.chmod(path, 0o600)
-        bound_inode = os.lstat(path).st_ino
-        srv.listen(64)
+        os.chmod(tmp_path, 0o600)
+        srv.listen(64)                    # listen() before the path appears: a client can never connect too early
         srv.setblocking(False)
+        os.replace(tmp_path, path)
+        bound_inode = os.lstat(path).st_ino
     except OSError:
         srv.close()
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
         return 1
+    _STATE["daemon"] = True
     idle = _daemon_idle()
     stop = _lazy("threading").Event()
     active = [0]
@@ -1152,8 +1528,17 @@ def serve() -> int:
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
+    workers = []
+
     def handle(conn) -> None:
         try:
+            try:
+                uid = _lazy("struct").unpack(
+                    "3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+            except (OSError, AttributeError):
+                return
+            if uid != os.getuid():
+                return
             conn.settimeout(max(1.0, min(60.0, idle + 5.0)))
             buf = b""
             while not stop.is_set():
@@ -1172,6 +1557,7 @@ def serve() -> int:
                     line, buf = buf.split(b"\n", 1)
                     if not line.strip():
                         continue
+                    shutdown = False
                     try:
                         req = _json().loads(line.decode("utf-8", errors="replace"))
                     except ValueError:
@@ -1181,7 +1567,7 @@ def serve() -> int:
                         op = req.get("op") or req.get("cmd")
                         if op in ("stop", "shutdown"):
                             resp = {"ok": True, "result": {"stopped": True}}
-                            stop.set()
+                            shutdown = True
                         else:
                             try:
                                 resp = _daemon_dispatch(req)
@@ -1191,6 +1577,8 @@ def serve() -> int:
                         conn.sendall(_json().dumps(resp, separators=(",", ":")).encode("utf-8") + b"\n")
                     except OSError:
                         return
+                    if shutdown:
+                        stop.set()      # only after the reply is on the wire, otherwise the client sees EOF
                     last[0] = time.monotonic()
         finally:
             try:
@@ -1225,7 +1613,11 @@ def serve() -> int:
         with active_lock:
             active[0] += 1
             last[0] = time.monotonic()
-        _lazy("threading").Thread(target=handle, args=(conn,), daemon=True).start()
+        worker = _lazy("threading").Thread(target=handle, args=(conn,), daemon=True)
+        worker.start()
+        workers.append(worker)
+    for worker in list(workers):
+        worker.join(timeout=1.0)          # let an in-flight reply finish before the process exits
     _stop_local_embedding()
     try:
         srv.close()
@@ -1258,10 +1650,78 @@ def _daemon_stop() -> None:
         pass
 
 
+def client() -> int:
+    """NDJSON request/response loop on stdin/stdout over the persistent 0600 socket: 0 Python forks per keystroke.
+
+    Request line:  {"id": 1, "op": "search", "query": "...", "dirs": ["..."], "limit": 10}
+                   also {"id": 2, "op": "ping"} / {"op": "status"}
+    Reply line:    {"id": 1, "ok": true, "results": [...]}  or  {"id": 1, "ok": false, "error": "..."}
+    """
+    out = sys.stdout
+    conn = None
+    timeout = 30.0
+    while True:
+        try:
+            line = sys.stdin.readline()
+        except (KeyboardInterrupt, OSError):
+            break
+        if not line:
+            break
+        line = line.strip()
+        if not line:
+            continue
+        ident = None
+        req: dict = {}
+        try:
+            parsed = _json().loads(line)
+            if not isinstance(parsed, dict):
+                raise ValueError("request must be a JSON object")
+            req = parsed
+            ident = req.get("id")
+            payload = _payload(req)
+        except ValueError:
+            reply = {"id": None, "ok": False, "error": "bad request"}
+            out.write(_json().dumps(reply, separators=(",", ":")) + "\n")
+            out.flush()
+            continue
+        try:
+            if conn is None:
+                conn = _ensure_daemon(timeout)
+            result = _daemon_send(conn, payload, timeout).get("result")
+            if (req.get("op") or req.get("cmd")) == "search":
+                reply = {"id": ident, "ok": True, "results": result if isinstance(result, list) else []}
+            else:
+                reply = {"id": ident, "ok": True, "result": result}
+        except Exception as error:
+            reply = {"id": ident, "ok": False, "error": str(error) or error.__class__.__name__}
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                conn = None
+        try:
+            out.write(_json().dumps(reply, ensure_ascii=False, separators=(",", ":")) + "\n")
+            out.flush()
+        except OSError:
+            break
+    if conn is not None:
+        try:
+            conn.close()
+        except OSError:
+            pass
+    return 0
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "serve":
         return serve()
+    if cmd in ("client", "ndjson"):
+        return client()
+    if cmd == "embed-bg":
+        _background_embed_loop()
+        return 0
     if cmd == "stop":
         _daemon_stop()
         return 0

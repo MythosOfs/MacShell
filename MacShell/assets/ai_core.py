@@ -644,6 +644,10 @@ def port_owned_by_process_group(port: int, pid: int) -> bool:
     new session (own pgid) as their child, so the process group alone rejects every server they run. A listener of
     any other process fails the check.
     """
+    # os.getpgid(0) returns the caller's own process group instead of raising, so pid=0 must be rejected here
+    # (AI2-BUG-008). The same holds for a negative pid or a bool accidentally passed as int.
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
     inodes = listening_inodes(port)
     if not inodes:
         return False
