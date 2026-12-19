@@ -14,12 +14,13 @@ const mc = read("MacShell/MissionControl.qml");
 // ── 1. Tone caching ──
 {
     assert.match(bar, /property var toneCache: \[\]/, "tone results must be cached");
-    assert.match(bar, /if \(fresh === true\) \{[\s\S]{0,180}toneCache\[i\]\.key === key[\s\S]{0,120}return; \}/,
+    // BUG-022 (Item 546): the cache is an LRU list (MenuBar.lruGet / lruPut, capped at 64), still keyed by region
+    assert.match(bar, /if \(fresh === true\) \{\s*var hit = MenuBar\.lruGet\(toneCache, key\);\s*if \(hit\) \{[^\n]*return; \}/,
         "a cached region must reuse its measured value instead of spawning grim+magick");
-    assert.match(bar, /panelToneProc\.fresh && panelToneProc\.key !== ""[^\n]*toneCache\.push/,
+    assert.match(bar, /panelToneProc\.fresh && panelToneProc\.key !== ""[^\n]*root\.toneCache = MenuBar\.lruPut\(root\.toneCache, \{ key: panelToneProc\.key/,
         "only one-shot (open) measurements may feed the cache, not the live poll");
     assert.match(bar, /property string key: ""/, "the running tone process must remember its cache key");
-    assert.match(bar, /root\.toneCache\.push\(\{ key: panelToneProc\.key, v: v, sd:/,
+    assert.match(bar, /root\.toneCache = MenuBar\.lruPut\(root\.toneCache, \{ key: panelToneProc\.key, v: v, sd:/,
         "a finished measurement must be stored in the cache");
     assert.match(bar, /function onWallpaperPathChanged\(\) \{ root\.toneCache = \[\]; \}/,
         "the cache must be invalidated when the wallpaper path changes");

@@ -68,7 +68,10 @@ const bar = read("MacShell/MacBar.qml");
 {
     assert.match(bar, /onNightTempChanged: nightTempApply\.restart\(\)/);
     const t = between(bar, "id: nightTempApply", "}\n");
-    assert.ok(t.includes("root.nightRestart = true; root.nightRestart = false;"), "restart must keep nightProc's running binding");
+    // BUG-017 (Item 546): the restart flag is dropped once the old hyprsunset has exited, not in the same breath
+    assert.ok(t.includes("root.nightRestart = true"), "restart must keep nightProc's running binding");
+    assert.match(bar, /id: nightProc;[^\n]*running: root\.nightOn && !root\.nightRestart\s*\n\s*onExited: root\.nightRestart = false/,
+        "nightProc starts again only after the old process exited");
     assert.match(bar, /running: root\.nightOn && !root\.nightRestart/);
 }
 

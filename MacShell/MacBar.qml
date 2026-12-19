@@ -299,7 +299,8 @@ Scope {
     property var tonePending: null
     property int toneGen: 0                 // only the newest measurement may overwrite panelTone
     // Measured tone values keyed by wallpaper + region (args). Opening the same popup again reuses the
-    // result instead of spawning grim + ImageMagick; cleared whenever the wallpaper changes.
+    // result instead of spawning grim + ImageMagick; cleared whenever the wallpaper or the Space in front changes (other
+    // windows behind the panel), and capped at the 64 most recently used areas (BUG-022).
     property var toneCache: []
     // measure a screen rect (logical coords, in a screen scr); inner (optional) = the panel's own rect, left out of the measurement.
     function measureTone(sx, sy, sw, sh) { measureArea(null, Qt.rect(sx, sy, sw, sh), null, true); }
@@ -317,9 +318,8 @@ Scope {
         // Only the one-shot measurement when a panel opens is cached; the live poll while it stays open must keep
         // re-reading (windows moving behind it) and never feed the cache.
         if (fresh === true) {
-            for (var i = 0; i < toneCache.length; i++) {
-                if (toneCache[i].key === key) { panelTone = pickTone(panelTone, toneCache[i].v, toneCache[i].sd, true); return; }
-            }
+            var hit = MenuBar.lruGet(toneCache, key);
+            if (hit) { panelTone = pickTone(panelTone, hit.v, hit.sd, true); return; }
         }
         var req = { args: args, fresh: fresh === true, gen: ++toneGen, key: key };
         if (panelToneProc.running) { tonePending = req; return; }
@@ -348,7 +348,7 @@ Scope {
                 var p = text.trim().split(/\s+/);
                 var v = parseFloat(p[0]), sd = parseFloat(p[1]);
                 if (isNaN(v)) return;
-                if (panelToneProc.fresh && panelToneProc.key !== "") root.toneCache.push({ key: panelToneProc.key, v: v, sd: isNaN(sd) ? 0 : sd });
+                if (panelToneProc.fresh && panelToneProc.key !== "") root.toneCache = MenuBar.lruPut(root.toneCache, { key: panelToneProc.key, v: v, sd: isNaN(sd) ? 0 : sd }, 64);
                 root.panelTone = root.pickTone(root.panelTone, v, isNaN(sd) ? 0 : sd, panelToneProc.fresh);
             }
         }
@@ -360,6 +360,7 @@ Scope {
         function onAutoContrastChanged() { if (!root.autoContrast) { root.barTone = 0; root.panelTone = 0; } }
         function onWallpaperPathChanged() { root.toneCache = []; }
         function onWallpaperVideoChanged() { root.toneCache = []; }
+        function onFocusedWsIdChanged() { root.toneCache = []; }
     }
     property bool lockArtBackground: true     // lock screen: blurred album art as the background while the cover is enlarged
     // lock screen clock (Settings → Lock Screen → Clock); MacLock reads these when it starts
@@ -1157,9 +1158,19 @@ Scope {
         var e = lookup(activeAppId);
         return e ? e.name : activeAppId;
     }
-    // Hyprland's view of the focused window (floating / fullscreen / pinned / pid ...), refreshed when a menu opens
+    // Hyprland's view of the focused window (floating / fullscreen / pinned / pid ...), refreshed when a menu opens and on
+    // focus changes. Read from Quickshell's Hyprland IPC (refreshToplevels over the socket, then the focused window's
+    // lastIpcObject) like the Game Mode probe; hyprctl is forked only while the IPC data cannot answer (PERF-008).
     property var activeWin: null
-    function refreshActive() { if (!awProc.running) awProc.running = true; }
+    function refreshActive() { try { Hyprland.refreshToplevels(); } catch (err) { } awRead.restart(); }
+    Timer { id: awRead; interval: 40; onTriggered: root.readActive() }
+    function readActive() {
+        var w = null;
+        try { w = MenuBar.ipcActiveWindow(Hyprland.toplevels.values, root.gameActiveAddr); } catch (err) { w = null; }
+        if (w === null) { if (!awProc.running) awProc.running = true; return; }
+        root.activeWin = w.address ? w : null;
+        root.queryAppMenu();
+    }
     onActiveTlChanged: { refreshActive(); swTrack(); if (activeAppId) clearNotifAppBadge(activeAppId); }      // swTrack = window-switcher recent-app order
     Process {
         id: awProc
@@ -1388,7 +1399,9 @@ Scope {
     function setMicVolume(v) { if (micSource && micSource.audio) { micSource.audio.muted = false; micSource.audio.volume = Math.max(0, Math.min(1, v)); } }
 
     // Device lists come straight from the PipeWire graph, so plugging in headphones / a headset updates the picker at once.
-    PwObjectTracker { objects: omValues(Pipewire.nodes) }
+    // Every node is bound only while something reads their properties: an open popover (pickers, mixer) or the audio hub's
+    // Discord call detection outside Game Mode. Bound, each stream's volume/property updates wake the shell (PERF-017).
+    PwObjectTracker { objects: root.popCount > 0 || (root.showAudioHub && !root.gaming) ? omValues(Pipewire.nodes) : [] }
     function audioDevices(wantOutput) {
         var ns = omValues(Pipewire.nodes), out = [];
         for (var i = 0; i < ns.length; i++) {
@@ -1681,7 +1694,7 @@ Scope {
         id: sysResTimer
         interval: 2000
         repeat: true
-        running: root.barEnabled && root.barWidgetEnabled("cpuRam")
+        running: root.barEnabled && root.barWidgetEnabled("cpuRam") && !root.gaming     // no CPU/RAM reads under a fullscreen game (PERF-014)
         triggeredOnStart: true
         onTriggered: {
             if (root._sysResSrc) root.readSysRes();
@@ -2118,7 +2131,10 @@ Scope {
     Timer {
         interval: root.hubOpenCount > 0 ? 3000 : 15000
         repeat: true
+        // only while one of the two helpers has something to report (PERF-014): no 15-s wake-ups with no call and no audio device
         running: root.barEnabled && root.showAudioHub && !root.gaming
+                 && (root.shouldPollDiscord(root.hubOpenCount > 0, root.discordInNodes.length > 0 || root.discordOutNodes.length > 0, !!root.discordState.inCall)
+                     || root.shouldPollEarbuds(root.hubOpenCount > 0, root.btOn, root.btConnectedAudio, !!root.earbudsState.connected))
         triggeredOnStart: true
         onTriggered: {
             var popOpen = root.hubOpenCount > 0;
@@ -2623,18 +2639,28 @@ Scope {
     property string mirrorSource: ""
     property string mirrorDest: ""
     readonly property bool mirroringActive: mirrorSource !== "" && mirrorDest !== ""
+    // the mirrored output's mode/position/scale before mirroring, restored by stopMirroring (BUG-013; Hyprland 0.55+ Lua rules)
+    property var mirrorPrevMon: null
     function mirrorMonitors(srcName, dstName) {
         if (!srcName || !dstName || srcName === dstName) return;
+        if (mirrorDest !== "" && mirrorDest !== dstName) stopMirroring();
+        if (mirrorDest !== dstName) {
+            var ms = Hyprland.monitors.values, prev = null;
+            for (var i = 0; i < ms.length; i++) if (ms[i].name === dstName) prev = ms[i].lastIpcObject || null;
+            mirrorPrevMon = prev ? { width: prev.width, height: prev.height, refreshRate: prev.refreshRate, x: prev.x, y: prev.y,
+                                     scale: prev.scale, transform: prev.transform } : null;
+        }
         mirrorSource = srcName;
         mirrorDest = dstName;
-        Quickshell.execDetached(["hyprctl", "keyword", "monitor", dstName + ",preferred,auto,1,mirror," + srcName]);
+        Quickshell.execDetached(["hyprctl", "eval", MenuBar.monitorRuleLua(dstName, null, srcName)]);
     }
     function stopMirroring() {
         if (mirrorDest !== "") {
-            Quickshell.execDetached(["hyprctl", "keyword", "monitor", mirrorDest + ",preferred,auto,1"]);
+            Quickshell.execDetached(["hyprctl", "eval", MenuBar.monitorRuleLua(mirrorDest, mirrorPrevMon, "")]);
         }
         mirrorSource = "";
         mirrorDest = "";
+        mirrorPrevMon = null;
     }
     function launchCastTool(tool) {
         if (tool === "wl-mirror") {
@@ -2655,8 +2681,8 @@ Scope {
         id: airdropProbe
         command: ["sh", "-c",
             "t=''; for c in localsend localsend_app kdeconnect-cli warpinator; do command -v \"$c\" >/dev/null 2>&1 && { t=\"$c\"; break; }; done; " +
-            "on=0; if [ \"$t\" = localsend ] || [ \"$t\" = localsend_app ]; then pgrep -f localsend >/dev/null 2>&1 && on=1; " +
-            "elif [ \"$t\" = kdeconnect-cli ]; then pgrep -f kdeconnectd >/dev/null 2>&1 && on=1; " +
+            "on=0; if [ \"$t\" = localsend ] || [ \"$t\" = localsend_app ]; then { pgrep -x localsend || pgrep -x localsend_app; } >/dev/null 2>&1 && on=1; " +
+            "elif [ \"$t\" = kdeconnect-cli ]; then pgrep -x kdeconnectd >/dev/null 2>&1 && on=1; " +
             "elif [ \"$t\" = warpinator ]; then pgrep -f warpinator >/dev/null 2>&1 && on=1; fi; " +
             "printf '%s\\t%s\\n' \"$t\" \"$on\""]
         stdout: StdioCollector {
@@ -2668,22 +2694,27 @@ Scope {
         }
     }
     // No start-up probe: Control Center and the Hub refresh this the first time they become visible (see `cc` / `hubPop`).
+    Timer { id: airdropRecheck; interval: 2000; onTriggered: root.refreshAirDrop() }      // the daemon's real state after a toggle
     function toggleAirDrop() {
         if (airdropTool === "") {
             Quickshell.execDetached(["notify-send", "AirDrop", "Install LocalSend, KDE Connect, or Warpinator for nearby file sharing"]);
             return;
         }
+        // stop only the app itself by its process name, not every process whose command line mentions it (BUG-023)
         if (airdropTool === "localsend" || airdropTool === "localsend_app") {
             if (airdropActive) {
-                Quickshell.execDetached(["pkill", "-f", "localsend"]);
+                Quickshell.execDetached(["pkill", "-x", "localsend|localsend_app"]);
                 airdropActive = false;
             } else {
                 Quickshell.execDetached([airdropTool]);
                 airdropActive = true;
             }
         } else if (airdropTool === "kdeconnect-cli") {
-            Quickshell.execDetached(["kdeconnect-cli", "--refresh"]);
+            // the switch is the KDE Connect daemon: off stops it, on starts it (D-Bus activation through kdeconnect-cli) (BUG-024)
+            if (airdropActive) Quickshell.execDetached(["pkill", "-x", "kdeconnectd"]);
+            else Quickshell.execDetached(["kdeconnect-cli", "--refresh"]);
             airdropActive = !airdropActive;
+            airdropRecheck.restart();
         } else if (airdropTool === "warpinator") {
             if (airdropActive) { Quickshell.execDetached(["pkill", "-f", "warpinator"]); airdropActive = false; }
             else { Quickshell.execDetached(["warpinator"]); airdropActive = true; }
@@ -2908,10 +2939,12 @@ Scope {
     }
     Timer { id: recKill; interval: 10000; onTriggered: root.recRun = false }      // it did not finish by itself: stop the process
     Timer { interval: 1000; repeat: true; running: root.recRun; onTriggered: root.recSecs++ }
-    // recorders orphaned by an earlier crash of this shell (their parent is gone) would keep recording: finish them once at start-up
+    // A recorder orphaned by an earlier crash of this shell would keep recording: finish it once at start-up. Only our own
+    // recorder (the pid record.sh wrote, still a wf-recorder), never another wf-recorder that happens to be re-parented (BUG-004).
     Process {
         running: true
-        command: ["sh", "-c", "for p in $(pgrep -x wf-recorder); do pp=$(ps -o ppid= -p \"$p\" | tr -d ' '); c=$(cat /proc/$pp/comm 2>/dev/null); case \"$c\" in systemd|init) kill -INT \"$p\";; esac; done; sh \"$1\" --cleanup; exit 0", "sh", root.recordScript]
+        command: ["sh", "-c", "run=\"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}\"; p=$(cat \"$run/macbar-recorder.pid\" 2>/dev/null); "
+            + "case \"$p\" in ''|*[!0-9]*) ;; *) [ \"$(cat \"/proc/$p/comm\" 2>/dev/null)\" = wf-recorder ] && kill -INT \"$p\";; esac; sh \"$1\" --cleanup; exit 0", "sh", root.recordScript]
     }
     function recTime() {
         var m = Math.floor(recSecs / 60), r = recSecs % 60;
@@ -3041,12 +3074,21 @@ Scope {
     Process {
         id: spPreviewProc
         property string forPath: ""
+        property int openParts: 0       // output and exit both still to come for the current run
         command: ["python3", "-S", "-B", root.spotlightSearchScript, "preview", forPath]
         stdout: StdioCollector {
             onStreamFinished: {
-                if (spPreviewProc.forPath !== root.spPreviewPath) { root.requestSpotPreview(root.spPreviewPath); return; }
-                try { root.spPreviewData = JSON.parse(text); } catch (e) { root.spPreviewData = null; }
+                if (spPreviewProc.forPath === root.spPreviewPath) {
+                    try { root.spPreviewData = JSON.parse(text); } catch (e) { root.spPreviewData = null; }
+                }
+                spPreviewProc.settle();
             }
+        }
+        onExited: settle()
+        // The selection moved while the reader ran (requestSpotPreview found it busy): once this run is over (its output
+        // read, the process gone) the current file is read (BUG-016).
+        function settle() {
+            if (--openParts === 0 && forPath !== root.spPreviewPath) Qt.callLater(function () { root.requestSpotPreview(root.spPreviewPath); });
         }
     }
     function requestSpotPreview(p) {
@@ -3057,6 +3099,7 @@ Scope {
         if (k === "image") { spPreviewData = { ok: true, kind: "image", text: "" }; return; }
         if (spPreviewProc.running) return;
         spPreviewProc.forPath = clean;
+        spPreviewProc.openParts = 2;
         spPreviewProc.running = true;
     }
 
@@ -3074,6 +3117,8 @@ Scope {
                 } catch (e) {}
             }
         }
+        // a failed fetch (offline, timeout, bad answer) may be retried by the next currency query (BUG-025)
+        onExited: if (!root.fxRates) root.fxRequested = false
     }
     function ensureFxRates() {
         if (fxRates || fxRequested || fxProc.running) return;
@@ -3084,18 +3129,24 @@ Scope {
     property string dictQuery: ""
     property var dictResult: null
     property bool dictPending: false
+    property string dictDoneWord: ""          // the word whose lookup finished (found or not): it is not fetched again
     Process {
         id: dictProc
         property string word: ""
         command: ["sh", "-c", "curl -fsS --max-time 4 \"https://api.dictionaryapi.dev/api/v2/entries/en/$1\" 2>/dev/null || true", "sh", word]
         stdout: StdioCollector {
             onStreamFinished: {
-                if (dictProc.word !== root.dictQuery) { root.lookupWord(root.dictQuery); return; }
+                if (dictProc.word !== root.dictQuery) return;
                 root.dictResult = Spotlight.parseDictionaryJson(text, dictProc.word);
+                root.dictDoneWord = dictProc.word;
                 root.dictPending = false;
             }
         }
-        onExited: if (dictProc.word === root.dictQuery) root.dictPending = false
+        // the query changed while curl ran (the debounce found the process busy): look up the current word now (BUG-006)
+        onExited: {
+            if (dictProc.word === root.dictQuery) { root.dictDoneWord = dictProc.word; root.dictPending = false; }
+            else if (root.dictQuery !== "") dictDebounce.restart();
+        }
     }
     Timer {
         id: dictDebounce
@@ -3109,7 +3160,7 @@ Scope {
     }
     function lookupWord(w) {
         var clean = String(w || "").trim().toLowerCase();
-        if (clean === dictQuery && (dictResult || dictPending)) return;
+        if (clean === dictQuery && (dictPending || clean === dictDoneWord)) return;
         dictQuery = clean;
         dictResult = null;
         if (!clean) { dictPending = false; return; }
@@ -3201,8 +3252,7 @@ Scope {
         root.wallpaperVideo = "";
         root.wallpaperPath = p;
         try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = p; } catch (e) {}
-        wpApplyProc.command = ["sh", "-c", root.awwwScript, "sh", p];
-        wpApplyProc.running = true;
+        root.wpRun(["sh", "-c", root.awwwScript, "sh", p]);
     }
     function setFocusMode(id, isAuto) {
         var nextId = String(id || "");
@@ -3260,13 +3310,16 @@ Scope {
     }
     property bool nightOn: false
     property bool nightRestart: false
-    Process { id: nightProc; command: ["hyprsunset", "-t", String(root.nightTemp)]; running: root.nightOn && !root.nightRestart }
+    // nightRestart stops hyprsunset; it starts again with the new temperature once the old one has exited (BUG-017: dropped
+    // and set again in one go, the start came while the old process was still stopping and was lost)
+    Process { id: nightProc; command: ["hyprsunset", "-t", String(root.nightTemp)]; running: root.nightOn && !root.nightRestart
+              onExited: root.nightRestart = false }
     // a new command only applies to the next start: restart hyprsunset once the Colour Temperature slider settles
     onNightTempChanged: nightTempApply.restart()
     Timer {
         id: nightTempApply
         interval: 250
-        onTriggered: if (nightProc.running) { root.nightRestart = true; root.nightRestart = false; }
+        onTriggered: if (nightProc.running) root.nightRestart = true
     }
     property bool keepAwake: false
     Process {
@@ -3392,7 +3445,9 @@ Scope {
         var c = (id || "").toLowerCase().replace(/[^a-z0-9._+-]/g, "");
         if (c === "") return;
         var q = encodeURIComponent(n + " linux help").replace(/'/g, "%27");
-        sh("if man -w " + c + " >/dev/null 2>&1; then " + terminal + " -e man " + c + "; else xdg-open 'https://duckduckgo.com/?q=" + q + "'; fi");
+        // the Terminal setting is an argument, split into words but never run as shell code (BUG-028)
+        Quickshell.execDetached(["sh", "-c", "set -f; if man -w \"$2\" >/dev/null 2>&1; then exec $1 -e man \"$2\"; else exec xdg-open \"https://duckduckgo.com/?q=$3\"; fi",
+                                 "sh", terminal || "kitty", c, q]);
     }
     function emoji() {
         sh("for c in emote bemoji smile rofimoji wofi-emoji; do command -v $c >/dev/null 2>&1 && exec $c; done");
@@ -3480,17 +3535,24 @@ Scope {
         }
     }
 
-    readonly property string clipStoreCmd: "cliphist store; id=$(cliphist list | head -n1 | cut -f1); t=\"$HOME/.cache/macbar/clip-times\"; "
-        + "[ -n \"$id\" ] && [ \"$id\" != \"$(tail -n1 \"$t\" 2>/dev/null | cut -f1)\" ] && printf '%s\\t%s\\n' \"$id\" \"$(date +%s)\" >> \"$t\""
+    // Per copy: the newest id is read by the shell itself (no head/cut forks, PERF-015); the append holds the clip-times lock
+    // the list refresh takes for its trim, so neither loses the other's line (BUG-026).
+    readonly property string clipStoreCmd: "cliphist store; id=$(cliphist list | { IFS= read -r l; printf '%s' \"${l%%\t*}\"; }); t=\"$HOME/.cache/macbar/clip-times\"; "
+        + "[ -n \"$id\" ] || exit 0; { command -v flock >/dev/null 2>&1 && flock -w 2 9; l=$(tail -n1 \"$t\" 2>/dev/null); "
+        + "[ \"$id\" != \"${l%%\t*}\" ] && printf '%s\\t%s\\n' \"$id\" \"$(date +%s)\" >> \"$t\"; } 9>>\"$t.lock\""
     readonly property string clipListCmd: [
         "if ! command -v cliphist >/dev/null 2>&1; then echo '@@MISSING@@'; exit 0; fi",
         "d=\"$HOME/.cache/macbar\"; mkdir -p \"$d/clip\"; t=\"$d/clip-times\"; touch \"$t\"",
-        "l=$(mktemp); cliphist list 2>/dev/null | head -n 300 > \"$l\"",
+        // the temp list goes away however the script ends; the clip-times update holds the lock the store command takes (BUG-026)
+        "l=$(mktemp) || exit 1; trap 'rm -f \"$l\" \"$t.tmp.$$\"' EXIT; trap 'exit 1' INT TERM HUP",
+        "cliphist list 2>/dev/null | head -n 300 > \"$l\"",
+        "exec 9>>\"$t.lock\"; command -v flock >/dev/null 2>&1 && flock -w 2 9",
         "awk -F'\\t' -v now=\"$(date +%s)\" 'FILENAME==ARGV[1]{s[$1]=1;next} !($1 in s){print $1\"\\t\"now}' \"$t\" \"$l\" >> \"$t\"",
-        "tail -n 3000 \"$t\" > \"$t.tmp\" && mv \"$t.tmp\" \"$t\"",
+        "tail -n 3000 \"$t\" > \"$t.tmp.$$\" && mv \"$t.tmp.$$\" \"$t\"",
+        "exec 9>&-",
         "awk -F'\\t' '$2 ~ /^\\[\\[ binary data/ {print $1}' \"$l\" | head -n 30 | while read -r id; do [ -s \"$d/clip/$id.img\" ] || cliphist decode \"$id\" > \"$d/clip/$id.img\" 2>/dev/null; done",
         "find \"$d/clip\" -type f -mtime +3 -delete 2>/dev/null",
-        "cat \"$l\"; echo '@@TIMES@@'; cat \"$t\"; rm -f \"$l\""
+        "cat \"$l\"; echo '@@TIMES@@'; cat \"$t\""
     ].join("\n")
 
     function clipStart() {
@@ -3571,9 +3633,9 @@ Scope {
         var tm = Qt.formatDateTime(d, root.use24h ? "HH:mm" : "h:mm ap");
         var today = new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime();
         var day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-        if (day === today) return "Copied " + tm;
-        if (day === today - 86400000) return "Copied Yesterday, " + tm;
-        return I18n.tr("Copied ") + I18n.locale().toString(d, "d MMM") + ", " + tm;
+        if (day === today) return I18n.tr("Copied %1").arg(tm);
+        if (day === today - 86400000) return I18n.tr("Copied Yesterday, %1").arg(tm);
+        return I18n.tr("Copied %1").arg(I18n.locale().toString(d, "d MMM") + ", " + tm);
     }
     function clipEntry(id, txt, ts) {
         var en = { id: id, text: txt, kind: "text", title: txt, label: I18n.tr("Text"), host: "", thumb: "", color: "" };
@@ -4083,6 +4145,23 @@ Scope {
               : scope === "settings" ? settingsItems(q, 12) : actionItems(q);
         return r.length > 0 ? r : [{ title: I18n.tr("No Results"), sub: "", glyph: "search", hint: true, run: function () {} }];
     }
+    // Side effects of a Spotlight home query (file search, dictionary lookup, FX rates). They run when the query changes,
+    // never from the homeItems result binding: a fetch started there re-ran on every re-evaluation (an endless curl loop
+    // for a word without definition, BUG-003; a file search per binding pass, BUG-015).
+    function homeQueryEffects(q) {
+        if (q === null || q === undefined) return;
+        q = String(q);
+        if (isScreenshotQuery(q) || (typeof spotContent !== "undefined" && spotContent && spotContent.isAsk(q))) return;
+        if (/^(file|find)\s+/i.test(q)) {
+            var fq = q.trim().toLowerCase().replace(/^(file|find)\s+/, "").trim();
+            if (fq !== "") updateFileSearch(fq);
+            return;
+        }
+        var calc = Spotlight.parseCalculator(q, fxRates);
+        if (calc && calc.kind === "currency") ensureFxRates();
+        var qa = Spotlight.parseQuickAction(q);
+        if (qa && qa.kind === "define") lookupWord(qa.word);
+    }
     function homeItems(q) {
         var out = [], s = (q || "").trim().toLowerCase();
         if (isScreenshotQuery(q)) return screenshotItems(q);
@@ -4094,7 +4173,6 @@ Scope {
                 if (out.length === 0) out.push({title:recentLoading?I18n.tr("Loading recent files…"):I18n.tr("No recent files"),sub:I18n.tr("Files"),glyph:"folder",hint:true,run:function(){}});
                 return out;
             }
-            if(fileQuery!==fq) updateFileSearch(fq);
             out=fileItems(fq); if(out.length===0) out.push({title:fileSearchPending?I18n.tr("Searching files…"):I18n.tr("No matching files"),sub:I18n.tr("Files"),glyph:"folder",hint:true,run:function(){}});
             return out;
         }
@@ -4103,7 +4181,6 @@ Scope {
         // Its row carries the split-view card so the preview pane shows the result while the list keeps its width for rows.
         var calc = (typeof Spotlight !== "undefined") ? Spotlight.parseCalculator(q, typeof fxRates !== "undefined" ? fxRates : null) : null;
         if (calc) {
-            if (calc.kind === "currency" && typeof ensureFxRates === "function") ensureFxRates();
             out.unshift({
                 title: calc.valueText,
                 sub: I18n.tr("Calculator") + " \u00b7 " + calc.detail + " \u00b7 " + I18n.tr("Return copies"),
@@ -4189,7 +4266,6 @@ Scope {
                     }
                 }
             } else if (qa.kind === "define") {
-                lookupWord(qa.word);
                 var dr = dictResult;
                 var defBody = dr ? dr.defs.map(function (d) { return (d.pos ? ("(" + d.pos + ") ") : "") + d.text; }).join("\n\n")
                                  : (dictPending ? I18n.tr("Looking up definition\u2026") : I18n.tr("No definition found"));
@@ -4448,7 +4524,8 @@ Scope {
         "  [ -z \"$d\" ] && d=\"$(xdg-user-dir DESKTOP 2>/dev/null)\"",
         "  { [ -z \"$d\" ] || [ \"$d\" = \"$HOME\" ]; } && d=\"$HOME/Desktop\"",
         "  case \"$d\" in '~') d=\"$HOME\";; '~/'*) d=\"$HOME/${d#'~/'}\";; esac",
-        "  n=\"$d/Screenshot-$(date +%F_%H-%M-%S).png\"",
+        "  b=\"$d/Screenshot-$(date +%F_%H-%M-%S)\"; n=\"$b.png\"; i=2",
+        "  while [ -e \"$n\" ] && [ \"$i\" -lt 100 ]; do n=\"$b-$i.png\"; i=$((i + 1)); done",
         "  stage=\"$d/.macshot-$$.png.part\"",
         "  if mkdir -p -- \"$d\"; then",
         "    if mv -f -- \"$tmp\" \"$stage\" && [ -s \"$stage\" ] && [ ! -e \"$tmp\" ]; then",
@@ -4483,6 +4560,14 @@ Scope {
         "fi",
         "true"
     ].join("\n")
+    // One save at a time, in order: a second shot while the first is still saving waits in shotQueue instead of killing the
+    // running script (which lost the first capture, BUG-002).
+    property var shotQueue: []
+    function shotRunNext() {
+        if (shotSaveProc.running || shotQueue.length === 0) return;
+        shotSaveProc.command = shotQueue.shift();
+        shotSaveProc.running = true;
+    }
     Process {
         id: shotSaveProc
         stdout: StdioCollector {
@@ -4491,6 +4576,7 @@ Scope {
                 if (m && m[1] && root.hub && root.hub.capture) root.hub.capture.showThumbnail(m[1].trim());
             }
         }
+        onExited: Qt.callLater(root.shotRunNext)
     }
     // geom: "" = whole screen, "x,y WxH" = that area, "@" = `tmpPath` already holds the finished PNG (from the picker)
     function shotFinish(geom, tmpPath, meta) {
@@ -4501,11 +4587,10 @@ Scope {
         var wa = meta && meta.arg1 !== undefined ? String(meta.arg1) : (wm === "geom" ? String(geom) : "");
         var wb = meta && meta.arg2 !== undefined ? String(meta.arg2) : "";
         var wc = meta && meta.arg3 !== undefined ? String(meta.arg3) : "";
-        shotSaveProc.running = false;
-        shotSaveProc.command = ["sh", "-c", shotFinishScript, "sh", screenshotDir, save ? "1" : "0", screenshotClipboard ? "1" : "0",
-                                screenshotNotify ? "1" : "0", tmp, geom, screenshotDesktop ? "1" : "0",
-                                screenshotSearch.script, wm, wa, wb, wc];
-        shotSaveProc.running = true;
+        shotQueue.push(["sh", "-c", shotFinishScript, "sh", screenshotDir, save ? "1" : "0", screenshotClipboard ? "1" : "0",
+                        screenshotNotify ? "1" : "0", tmp, geom, screenshotDesktop ? "1" : "0",
+                        screenshotSearch.script, wm, wa, wb, wc]);
+        shotRunNext();
     }
     function shotStart() {
         if (shotOpen) { shotClose(); return; }
@@ -4814,9 +4899,11 @@ Scope {
             'v="$1"; w="$2"; f="$3"',
             'command -v ffmpeg >/dev/null 2>&1 || exit 1',
             'd="$HOME/.cache/macshell/glass"; mkdir -p "$d"',
-            'find "$d" -name "*.mp4" -mtime +60 -delete 2>/dev/null',
             'k="$(printf "%s:%s:%s:%s" "$v" "$(stat -c %Y "$v" 2>/dev/null)" "$w" "$f" | md5sum | cut -c1-16)"',
             'o="$d/$k.mp4"',
+            // a copy in use is refreshed and never pruned; only copies unused for 60 days go (BUG-018)
+            'touch -c -- "$o" 2>/dev/null',
+            'find "$d" -name "*.mp4" ! -path "$o" -mtime +60 -delete 2>/dev/null',
             'if [ ! -s "$o" ]; then',
             '  t="$d/$k.part.mp4"',
             '  nice -n 15 ffmpeg -loglevel error -y -i "$v" -an -sn -dn -vf "fps=$f,scale=\'min($w,iw)\':-2" -c:v libx264 -preset veryfast -crf 30 -pix_fmt yuv420p -g 60 -movflags +faststart -f mp4 "$t" </dev/null >/dev/null 2>&1 \\',
@@ -4867,6 +4954,7 @@ Scope {
     // The focused window comes from Quickshell's Hyprland IPC (the address of the last activewindowv2 event, its fresh
     // lastIpcObject); hyprctl only until the first focus event or while that window has no IPC object.
     property var gameActiveAddr: null        // "" = nothing focused, null = no activewindowv2 seen yet
+    property string lastWindowAddr: ""       // last real (non-blank) activewindowv2 address; a menu's origin (E2E-BUG-004)
     function probeGame() {
         var w = null;
         try { w = MenuBar.ipcActiveWindow(Hyprland.toplevels.values, gameActiveAddr); } catch (err) { w = null; }
@@ -4891,7 +4979,8 @@ Scope {
         target: Hyprland
         function onRawEvent(event) {
             var n = event.name;
-            if (n === "activewindowv2") root.gameActiveAddr = String(event.data || "");
+            if (n === "activewindowv2") { root.gameActiveAddr = String(event.data || ""); root.refreshActive(); }
+            if (n === "activewindowv2" && MenuBar.normalizeAddr(event.data) !== "") root.lastWindowAddr = String(event.data);
             if (n === "fullscreen" || n === "activewindowv2" || n === "closewindow" || n === "workspacev2") gameProbeDelay.restart();
         }
     }
@@ -5761,8 +5850,24 @@ Scope {
             var r = notifHist.get(i);
             out.push({ id: r.nid, app: r.app || "Notification", icon: appIconFor(r.app), time: r.time });
         }
-        Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.cache/macshell\" && printf '%s\\n' \"$1\" > \"$HOME/.cache/macshell/lock-notifs.json.tmp\" && mv -f \"$HOME/.cache/macshell/lock-notifs.json.tmp\" \"$HOME/.cache/macshell/lock-notifs.json\"",
-            "sh", JSON.stringify(out)]);
+        lockNotifRun(JSON.stringify(out) + "\n");
+    }
+    // One writer at a time, through its own temp file renamed over the target: MacLock never reads half a file, two writes
+    // never share a temp file or land out of order, and a burst of notifications coalesces into one more write with the
+    // newest list (BUG-029, PERF-019).
+    property string lockNotifPending: ""
+    function lockNotifRun(text) {
+        if (lockNotifProc.running) { lockNotifPending = text; return; }
+        lockNotifProc.command = ["sh", "-c", "f=\"$HOME/.cache/macshell/lock-notifs.json\"; mkdir -p \"${f%/*}\" && t=$(mktemp \"$f.XXXXXX\") && { printf '%s' \"$1\" > \"$t\" && mv -f \"$t\" \"$f\" || rm -f \"$t\"; }",
+            "sh", text];
+        lockNotifProc.running = true;
+    }
+    Process {
+        id: lockNotifProc
+        onExited: {
+            var next = root.lockNotifPending;
+            if (next !== "") { root.lockNotifPending = ""; Qt.callLater(root.lockNotifRun, next); }
+        }
     }
 
     property bool notifOpen: false
@@ -5939,13 +6044,15 @@ Scope {
         for (var j = 0; j < dir.length; j++) if (root.wpIsVideo(dir[j])) videos.push(dir[j]);
         if (videos.length && !wpThumbBuild.running) {
             var script = [
-                'tc="$HOME/.cache/macshell/thumbs"; mkdir -p "$tc"',
+                'tc="$HOME/.cache/macshell/thumbs"; mkdir -p "$tc"; sw="$HOME/.config/hypr-macshell/scripts/macshell-setwall.sh"; pq=""',
                 'for v do',
                 '  t="$tc/$(printf "%s:%s" "$v" "$(stat -c %Y "$v" 2>/dev/null)" | md5sum | cut -c1-16).jpg"',
                 '  if [ ! -s "$t" ]; then ffmpeg -loglevel error -y -ss 1 -i "$v" -frames:v 1 -vf "scale=360:-2" "$t" </dev/null >/dev/null 2>&1; fi',
                 '  [ -s "$t" ] && printf "T:%s\\t%s\\n" "$v" "$t"',
-                '  w="${t%.jpg}.webp"; if [ ! -s "$w" ] && [ -x "$HOME/.config/hypr-macshell/scripts/macshell-setwall.sh" ]; then setsid nice -n 15 "$HOME/.config/hypr-macshell/scripts/macshell-setwall.sh" --prepare "$v" >/dev/null 2>&1 </dev/null & fi',
-                'done'
+                '  w="${t%.jpg}.webp"; [ -s "$w" ] || pq="$pq$v' + "\n" + '"',
+                'done',
+                // the still frames for the glass: at most two ffmpeg --prepare jobs at a time, not one per video at once (PERF-013)
+                'if [ -n "$pq" ] && [ -x "$sw" ]; then printf "%s" "$pq" | setsid nice -n 15 xargs -d "\\n" -P 2 -n 1 "$sw" --prepare >/dev/null 2>&1 & fi'
             ].join("\n");
             wpThumbBuild.command = ["sh", "-c", script, "sh"].concat(videos);
             wpThumbBuild.running = true;
@@ -6055,8 +6162,7 @@ Scope {
         try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = p; } catch (e) {}
         if (p === root.wpAppliedPair) return;                         // already on screen
         root.wpAppliedPair = p;
-        wpApplyProc.command = ["sh", "-c", root.awwwScript, "sh", p];  // the real desktop wallpaper, through awww
-        wpApplyProc.running = true;
+        root.wpRun(["sh", "-c", root.awwwScript, "sh", p]);  // the real desktop wallpaper, through awww
     }
     onWallpaperAppearanceChanged: wpApplyAppearance()
     onDarkModeChanged: if (wallpaperAppearance === "auto") wpApplyAppearance()
@@ -6093,8 +6199,7 @@ Scope {
         try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = path; } catch (e) {}
         var cmd = (root.wallpaperCmd || "").trim();
         var script = cmd !== "" ? root.stopVideoScript + "\n" + cmd.split("{}").join('"$1"') : root.awwwScript;
-        wpApplyProc.command = ["sh", "-c", script, "sh", path];
-        wpApplyProc.running = true;
+        root.wpRun(["sh", "-c", script, "sh", path]);
     }
 
     // ── Wallpaper per Space (Settings › Wallpaper › "Show on all Spaces" off) ──
@@ -6160,8 +6265,7 @@ Scope {
         var cmd = (wallpaperCmd || "").trim();
         var script = cmd !== "" ? '[ -f "$1" ] || exit 0\n' + root.stopVideoScript + "\n" + cmd.split("{}").join('"$1"')
                                 : '[ -f "$1" ] || exit 0\nif command -v awww >/dev/null 2>&1 && awww query 2>/dev/null | grep -qF -- "$1"; then exit 0; fi\n' + root.awwwScript;
-        wpApplyProc.command = ["sh", "-c", script, "sh", p];
-        wpApplyProc.running = true;
+        root.wpRun(["sh", "-c", script, "sh", p]);
     }
     Timer { interval: 3500; running: true; onTriggered: root.wpRestore() }
     Process {
@@ -6179,9 +6283,21 @@ Scope {
         }
         stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[wallpaper] error:", text.trim()) }
     }
+    // One wallpaper apply at a time: a command that arrives while one runs waits in wpApplyPending (the newest wins) and
+    // starts when that one exits. Setting command/running on a running Process dropped the new wallpaper (BUG-005).
+    property var wpApplyPending: null
+    function wpRun(cmd) {
+        if (wpApplyProc.running) { wpApplyPending = cmd; return; }
+        wpApplyProc.command = cmd;
+        wpApplyProc.running = true;
+    }
     Process {
         id: wpApplyProc
-        onExited: { root.wallpaperSampleForce = true; wallpaperColorTimer.restart(); if (root.hub && root.hub.refreshWallpaper) root.hub.refreshWallpaper(); }
+        onExited: {
+            var next = root.wpApplyPending;
+            if (next) { root.wpApplyPending = null; Qt.callLater(root.wpRun, next); return; }
+            root.wallpaperSampleForce = true; wallpaperColorTimer.restart(); if (root.hub && root.hub.refreshWallpaper) root.hub.refreshWallpaper();
+        }
         stdout: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[wallpaper]", text.trim()) }
         stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[wallpaper] error:", text.trim()) }
     }
@@ -6209,7 +6325,7 @@ Scope {
         stdout: StdioCollector {
             onStreamFinished: {
                 var r = text.trim();
-                if (r === "!nopicker") root.wpStatus = "No folder dialog found (install zenity or kdialog) - type the path instead.";
+                if (r === "!nopicker") root.wpStatus = I18n.tr("No folder dialog found (install zenity or kdialog) - type the path instead.");
                 else if (r !== "") root.wpSetDir(r);
                 root.wpOpen = true;
                 root.wpRefresh();
@@ -6228,20 +6344,14 @@ Scope {
     }
 
     // ═════════════ WORKSPACES (centre of the bar) ═════════════
-    function hlWorkspace(sel) {      // Hyprland 0.55+ (Lua) workspace switch
-        Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"" + sel + "\" })"]);
+    function hlWorkspace(sel) {      // Hyprland 0.55+ (Lua) workspace switch; the selector is a quoted Lua string (BUG-030)
+        Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = " + MenuBar.luaString(sel) + " })"]);
     }
     // The counter shows the workspaces Hyprland really has (0.55+ creates and destroys them on demand), nothing more.
     // Set wsMin above 0 only if you want workspaces 1..wsMin to be shown even when they do not exist.
+    // Quickshell's Hyprland module keeps Hyprland.workspaces current from the workspace events itself (PERF-016: no second
+    // j/workspaces request per event from here).
     property int wsMin: 0
-    Connections {
-        target: Hyprland
-        function onRawEvent(event) {
-            var n = event.name;
-            if (n === "createworkspacev2" || n === "destroyworkspacev2" || n === "workspacev2" || n === "moveworkspacev2" || n === "renameworkspace")
-                Hyprland.refreshWorkspaces();
-        }
-    }
     readonly property var wsIds: {
         var ids = [], vals = Hyprland.workspaces.values;
         for (var i = 1; i <= root.wsMin; i++) ids.push(i);
@@ -6270,6 +6380,7 @@ Scope {
     // Layer namespace: "macswitch" (only needed for a blur layerrule if you are NOT using the Liquid Glass style).
     property real switcherBlur: 15           // blur of the switcher glass (smooth Gaussian; less than Spotlight / notifications)
     property string switcherStyle: "glass"   // glass (Liquid Glass) | frosted | opaque — Settings → Desktop & Dock
+    readonly property bool debugLog: !!Quickshell.env("MACSHELL_DEBUG")     // MACSHELL_DEBUG=1: verbose diagnostics (BUG-034)
     property bool swOpen: false
     property bool swEver: false              // the window switcher window is created on use and unloaded after 30 s idle
     Timer { id: swHideT; interval: root.overlayUnloadMs; onTriggered: if (!root.swOpen) root.swEver = false }
@@ -6358,7 +6469,7 @@ Scope {
             // Hyprland 0.55+ is Lua: `hyprctl dispatch` takes a Lua expression, the old "focuswindow ..." strings fail.
             var lua = root.buildFocusLua(t);
             if (lua === "") return;
-            console.log("[switcher] hyprctl eval '" + lua + "'");
+            if (root.debugLog) console.log("[switcher] hyprctl eval '" + lua + "'");
             Quickshell.execDetached(["hyprctl", "eval", lua]);
         }
     }
@@ -6474,14 +6585,19 @@ Scope {
             // Hyprland sizes a layer to a new set_size with the very commit that carries it, and that commit still holds the old
             // buffer, which it stretches over the new box for a frame (the grey bar on the first toast). A commit without layer
             // state takes the buffer's own size. So the buffer changes first (the Qt window is resized, no set_size yet) and
-            // set_size follows two presented frames later, when the layer already has that size: nothing is stretched or hidden.
+            // set_size follows once the layer already has that size: nothing is stretched or hidden. A shrink waits two presented
+            // frames; a grow sends set_size with the frame after the first big one (every older small frame is swapped by then),
+            // because until set_size arrives any layer-state commit (the bar taking the keyboard) makes Hyprland re-arrange the
+            // layer to the old 28 px size for a frame (E2E-BUG-004).
             property int layerH: root.barH
             implicitHeight: layerH
             property int layerLag: 0
+            readonly property int lagFrames: wantH > layerH ? 1 : 3
             onWantHChanged: {
                 layerH = layerH;     // drop the start-up binding: from here layerH only follows wantH through the lag
                 if (!ui.Window.window) { layerH = wantH; return; }
-                layerLag = 3;
+                if (wantH < layerH) pointerRefocus = true;
+                layerLag = lagFrames;
                 ui.Window.window.update();
             }
             Connections {
@@ -6490,14 +6606,37 @@ Scope {
                 // render thread can start its frame with the new buffer size but the old scene size: a 28 px buffer then shows the
                 // empty bottom of the 928 px scene, a frame without the bar.
                 // The frames are counted here too, not in frameSwapped: that one is emitted on the render thread and its QML
-                // handler would run there. When the third frame after the resize is synced, the first two have been swapped.
+                // handler would run there. When a frame is synced, every frame before it has been swapped.
                 function onAfterAnimating() {
                     var w = ui.Window.window;
-                    if (w.height !== win.wantH) { w.height = win.wantH; win.layerLag = 3; }     // also when a configure with the old size won
-                    else if (--win.layerLag === 0) { win.layerH = win.wantH; return; }
+                    if (win.layerLag <= 0) return;     // a late call after the last step: below 0 no resize logic would run at all
+                    if (w.height !== win.wantH) { w.height = win.wantH; win.layerLag = win.lagFrames; }     // also when a configure with the old size won
+                    else if (--win.layerLag === 0) {
+                        win.layerH = win.wantH;
+                        if (win.pointerRefocus) { win.pointerRefocus = false; if (!ui.modalOpen) Hyprland.dispatch(MenuBar.POINTER_REFOCUS_DISPATCH); }
+                    }
+                    w.update();     // also after the last step: the frame commits the new layer size right away
+                }
+            }
+            // A configure with an older size can still arrive after the lag ended (Hyprland re-arranges the layers on any layer-state
+            // commit, e.g. a keyboard focus change): Qt shrank the open Control Center's window to the 28 px strip and it flickered for ~200 ms
+            // (E2E-BUG-004). Any size other than wantH outside the lag is undone at once, before a frame with it is rendered
+            // (Hyprland would size the layer to that 28 px buffer), and the resize steps run again.
+            Connections {
+                target: win.layerLag === 0 ? ui.Window.window : null
+                function onHeightChanged() {
+                    var w = ui.Window.window;
+                    if (w.height === win.wantH) return;
+                    win.layerLag = win.lagFrames;
+                    w.height = win.wantH;
                     w.update();
                 }
             }
+            // Set when the layer shrinks (a menu/popover or toast closed). Hyprland picks the surface under a resting pointer
+            // only on the next pointer motion, so after the shrink the pointer still belonged to the layer and the next click at
+            // the same spot was lost (E2E-BUG-003). Once the shrink has been committed the cursor is moved onto its own
+            // position, which makes Hyprland hand the pointer to the window below.
+            property bool pointerRefocus: false
 
             exclusionMode: ExclusionMode.Ignore
 
@@ -6524,6 +6663,7 @@ Scope {
                 transform: Translate { y: -root.barH * root.mcSlide }
 
                 property string pop: ""          // "", apple, app, file, edit, view, window, help, cc, cal
+                property string popOrigin: ""    // window focused when pop last opened (MenuBar.isFocusReturn)
                 property real menuX: 0
                 // anchors that only the dropdown menus / the tray menu write, so opening another popover (which overwrites menuX)
                 // can't move a menu that is still fading out
@@ -6706,12 +6846,14 @@ Scope {
                                         : (spMode === "emoji" ? root.emojiItems(spQuery, emCat)
                                         : (spQuery.trim() === "" ? [] : root.scopedItems(spQuery, spScope))))
                 onSpQueryChanged: {
+                    root.homeQueryEffects(MenuBar.spotHomeQuery(spMode, spQuery, spScope));
                     if (spMode === "home") {
                         screenshotSearch.request = root.isScreenshotQuery(spQuery) ? spQuery : "";
                         if (typeof spotContent !== "undefined" && spotContent) spotContent.maybePrewarm(spQuery);
                     }
                 }
-                onSpModeChanged: if (spMode !== "home") screenshotSearch.request = ""
+                onSpModeChanged: { root.homeQueryEffects(MenuBar.spotHomeQuery(spMode, spQuery, spScope)); if (spMode !== "home") screenshotSearch.request = ""; }
+                onSpScopeChanged: root.homeQueryEffects(MenuBar.spotHomeQuery(spMode, spQuery, spScope))
 
                 function spSetMode(m) {
                     spMode = m; spQuery = ""; spSel = 0; armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
@@ -6898,6 +7040,7 @@ Scope {
                 onHubVisibleChanged: root.hubOpenCount = Math.max(0, root.hubOpenCount + (hubVisible ? 1 : -1))
                 onPopChanged: {
                     if (pop !== "") tipDismiss();
+                    if (pop !== "") popOrigin = root.lastWindowAddr;
                     if (pop !== "" && pop !== "spot") toneT.restart();
                     if (pop === "spot" && ui.toastScreen) spotToneT.restart();      // measured once the open animation is over (see spotToneT)
                     armed = "";
@@ -7296,7 +7439,8 @@ Scope {
                     target: Hyprland
                     function onRawEvent(event) {
                         if (!ui.modalOpen) return;
-                        if (MenuBar.shouldDismissOnHyprEvent(event ? event.name : "", event ? event.data : "")) ui.pop = "";
+                        if (MenuBar.shouldDismissOnHyprEvent(event ? event.name : "", event ? event.data : "")
+                            && !MenuBar.isFocusReturn(event ? event.name : "", event ? event.data : "", ui.popOrigin)) ui.pop = "";
                     }
                 }
 
@@ -8231,7 +8375,7 @@ Scope {
                                 onClicked: mouse => {
                                     if (mouse.button === Qt.RightButton) {
                                         if (root.hub && root.hub.dialogs) root.hub.dialogs.openActivity();
-                                        else Quickshell.execDetached(["sh", "-c", "flatpak run org.gnome.SystemMonitor 2>/dev/null || gnome-system-monitor 2>/dev/null || btop 2>/dev/null || htop 2>/dev/null || " + (root.terminal || "kitty") + " -e btop || " + (root.terminal || "kitty") + " -e htop"]);
+                                        else Quickshell.execDetached(["sh", "-c", "set -f; flatpak run org.gnome.SystemMonitor 2>/dev/null || gnome-system-monitor 2>/dev/null || btop 2>/dev/null || htop 2>/dev/null || $1 -e btop || $1 -e htop", "sh", root.terminal || "kitty"]);
                                     } else {
                                         ui.openPop("sys", sysResBtn.mapToItem(ui, 0, 0).x + sysResBtn.width / 2);
                                     }
@@ -9161,9 +9305,9 @@ Scope {
                         verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight
                         text: root.wpStatus !== "" ? root.wpStatus
-                              : (root.wpShown.length + (root.wpShown.length === 1 ? " image" : " images")
-                                 + ((root.wallpaperFavs || []).length > 0 ? "  \u00b7  \u2605 first" : "")
-                                 + "  \u00b7  Type to search, Enter apply, Space favourite")
+                              : ((root.wpShown.length === 1 ? I18n.tr("%1 image") : I18n.tr("%1 images")).arg(root.wpShown.length)
+                                 + ((root.wallpaperFavs || []).length > 0 ? "  \u00b7  " + I18n.tr("\u2605 first") : "")
+                                 + "  \u00b7  " + I18n.tr("Type to search, Enter apply, Space favourite"))
                         color: pal.fg3
                         font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11
                     }

@@ -188,6 +188,10 @@ function dismissMaskHeight(modalOpen, surfaceH, barH, barShown, autoHidden) {
     return autoHidden ? 3 : 0;
 }
 
+// Moves the cursor onto its own position in one compositor-side step (no read-then-warp race with a moving mouse). Hyprland
+// re-picks the surface under the pointer only on motion; this is that motion, without moving the cursor.
+var POINTER_REFOCUS_DISPATCH = "hl.dsp.cursor.move({ x = hl.get_cursor_pos().x, y = hl.get_cursor_pos().y })";
+
 // Hyprland raw events that dismiss an open menu/popover on the monitor that owns it.
 // `activewindowv2` carries the address of the newly focused window; a layer surface that only grabs the keyboard (the short
 // Exclusive grab an opened menu takes, kbGrab) emits the same event with an EMPTY address. Dismissing on that would close every
@@ -196,6 +200,63 @@ function dismissMaskHeight(modalOpen, surfaceH, barH, barShown, autoHidden) {
 function shouldDismissOnHyprEvent(name, data) {
     if (name === "activewindowv2") return String(data === undefined || data === null ? "" : data).trim().length > 0;
     return name === "focusedmonv2" || name === "workspacev2";
+}
+
+// An `activewindowv2` back to the window that was focused when the menu/popover opened is the focus returning from a layer
+// that just let go of the keyboard (Spotlight closing because the Control Center replaced it), not a click into a window:
+// it must not close the menu that just opened (E2E-BUG-004). Addresses compare without a 0x prefix, case-insensitive.
+function normalizeAddr(a) {
+    return String(a === undefined || a === null ? "" : a).replace(/^\s*0x/i, "").trim().toLowerCase();
+}
+function isFocusReturn(name, data, originAddr) {
+    if (name !== "activewindowv2") return false;
+    var a = normalizeAddr(data);
+    return a !== "" && a === normalizeAddr(originAddr);
+}
+
+// The query the Spotlight result binding hands to homeItems for this mode/query/scope (null: homeItems is not used), so the
+// query-change handler can run homeItems' side effects for exactly that query. Mirrors ui.spResults and scopedItems.
+function spotHomeQuery(mode, query, scope) {
+    var q = String(query === undefined || query === null ? "" : query);
+    if (mode === "files") return "file " + q;
+    if (mode === "actions" || mode === "clip" || mode === "emoji" || q.trim() === "") return null;
+    if (scope === "all" || /^(file|find)\s/i.test(q)) return q;
+    if (scope === "files") return "file " + q;
+    return null;
+}
+
+// Lua for `hyprctl eval` that sets a monitor rule (Hyprland 0.55+ hl.monitor). mirrorOf: mirror that output onto `output`.
+// Otherwise `mon` (Hyprland's monitor JSON: width, height, refreshRate, x, y, scale, transform) is put back as it was;
+// without one the output gets the preferred mode, as before mirroring was ever used.
+function monitorRuleLua(output, mon, mirrorOf) {
+    var parts = ["output = " + JSON.stringify(String(output || ""))];
+    if (mirrorOf) {
+        parts.push('mode = "preferred"', 'position = "auto"', "scale = 1", "mirror = " + JSON.stringify(String(mirrorOf)));
+    } else if (mon && Number(mon.width) > 0 && Number(mon.height) > 0) {
+        var hz = Number(mon.refreshRate) > 0 ? "@" + Number(mon.refreshRate).toFixed(3) : "";
+        parts.push("mode = " + JSON.stringify(Math.round(mon.width) + "x" + Math.round(mon.height) + hz));
+        parts.push("position = " + JSON.stringify(Math.round(Number(mon.x) || 0) + "x" + Math.round(Number(mon.y) || 0)));
+        parts.push("scale = " + (Number(mon.scale) > 0 ? Number(mon.scale) : 1));
+        if (Number(mon.transform) > 0) parts.push("transform = " + Math.round(Number(mon.transform)));
+    } else {
+        parts.push('mode = "preferred"', 'position = "auto"', "scale = 1");
+    }
+    return "hl.monitor({ " + parts.join(", ") + " })";
+}
+
+// A Lua string literal for any text: quote and backslash escaped, everything outside printable ASCII written as its UTF-8
+// bytes in Lua's \ddd form, so no value can end the string or the expression around it.
+function luaString(v) {
+    var s;
+    try { s = unescape(encodeURIComponent(String(v === undefined || v === null ? "" : v))); } catch (e) { s = ""; }
+    var out = '"';
+    for (var i = 0; i < s.length; i++) {
+        var c = s.charCodeAt(i);
+        if (c === 34 || c === 92) out += "\\" + s.charAt(i);
+        else if (c < 32 || c >= 127) out += "\\" + ("00" + c).slice(-3);
+        else out += s.charAt(i);
+    }
+    return out + '"';
 }
 
 // split an `nmcli -t` line on unescaped colons (and unescape \: and \\)
@@ -541,4 +602,23 @@ function popEscapeAction(st) {
     if (s.isMenu && (s.menuSubDepth || 0) > 0) return "popMenuSub";
     if (s.pop === "tray" && (s.trayDepth || 0) > 0) return "popTraySub";
     return "closePop";
+}
+
+// Small most-recently-used cache as an array of { key, ... } entries, oldest first (BUG-022: the auto-contrast tone cache
+// grew by one entry per popup position forever). lruGet moves a hit to the end; lruPut replaces the key's entry and drops
+// the oldest entries beyond max.
+function lruGet(list, key) {
+    for (var i = 0; i < (list ? list.length : 0); i++) {
+        if (list[i].key !== key) continue;
+        var e = list[i];
+        list.splice(i, 1);
+        list.push(e);
+        return e;
+    }
+    return null;
+}
+function lruPut(list, entry, max) {
+    var out = (list || []).filter(function (e) { return e.key !== entry.key; });
+    out.push(entry);
+    return out.length > max ? out.slice(out.length - max) : out;
 }
