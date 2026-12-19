@@ -492,7 +492,7 @@ def _prewarm_summary_once() -> bool:
             s.settimeout(0.75)
             s.connect(sock)
             # shell_ai_core supports op="prewarm" (a "warm" alias is not part of its protocol).
-            s.sendall((_json().dumps({"op": "prewarm", "source": "live-transcribe"}) + "\n").encode())
+            s.sendall((_json().dumps({"op": "prewarm", "source": "live-transcribe"}, allow_nan=False) + "\n").encode())
         finally:
             s.close()
         return True
@@ -768,6 +768,7 @@ def resolve_stt_models(
                 "finalModel": target,
                 "finalNano": is_nano,
                 "hybrid": False,
+                **({} if (nano_ok or q4_ok) else {"available": False, "missing": ["q4", "nano"]}),
             }
         return {
             "profile": "quality",
@@ -776,8 +777,18 @@ def resolve_stt_models(
             "finalModel": q4,
             "finalNano": False,
             "hybrid": False,
+            **({} if q4_ok else {"available": False, "missing": ["q4", "nano"]}),
         }
     if prof == "quality":
+        if not q4_ok and nano_ok:
+            return {
+                "profile": "stt_stream_fast",
+                "partialModel": nano_m,
+                "partialNano": True,
+                "finalModel": nano_m,
+                "finalNano": True,
+                "hybrid": False,
+            }
         return {
             "profile": "quality",
             "partialModel": q4,
@@ -785,6 +796,7 @@ def resolve_stt_models(
             "finalModel": q4,
             "finalNano": False,
             "hybrid": False,
+            **({} if q4_ok else {"available": False, "missing": ["q4"] + ([] if nano_ok else ["nano"])}),
         }
     # Default hybrid mode: Nano Q8 (<50 ms at t=12) for live partials, Q4 for final quality (no Denglisch cliff).
     if nano_ok and q4_ok and native_ok:
@@ -796,13 +808,37 @@ def resolve_stt_models(
             "finalNano": False,
             "hybrid": True,
         }
+    # AI5-BUG-016: if Q4 is missing but Nano Q8 is present, never fall back to a nonexistent Q4 path.
+    if nano_ok and not q4_ok:
+        return {
+            "profile": "stt_stream_fast",
+            "partialModel": nano_m,
+            "partialNano": True,
+            "finalModel": nano_m,
+            "finalNano": True,
+            "hybrid": False,
+        }
+    if q4_ok:
+        return {
+            "profile": "quality",
+            "partialModel": q4,
+            "partialNano": False,
+            "finalModel": q4,
+            "finalNano": False,
+            "hybrid": False,
+        }
+    # Neither model exists: deterministic reporting (no crash, both paths reported as missing).
+    target = nano_m if (nano_ok and nano_m) else q4
+    is_nano = bool(target == nano_m and nano_m)
     return {
-        "profile": "quality",
-        "partialModel": q4,
-        "partialNano": False,
-        "finalModel": q4,
-        "finalNano": False,
+        "profile": "stt_stream_fast" if is_nano else "quality",
+        "partialModel": target,
+        "partialNano": is_nano,
+        "finalModel": target,
+        "finalNano": is_nano,
         "hybrid": False,
+        "available": False,
+        "missing": ["q4", "nano"],
     }
 
 
@@ -1712,28 +1748,52 @@ def worker_serve(
     stop_event = _threading().Event()
     server = _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM)
     wake_r, wake_w = _make_wake_pipe()
+    wake_lock = _threading().RLock()
+    wake_closed = [False]
+    conns: set = set()
+    conns_lock = _threading().Lock()
+    conn_sem = _threading().BoundedSemaphore(32)
+    workers: list[Any] = []
+    bound_inode: int | None = None
 
     def wake() -> None:
-        try:
-            os.write(wake_w, b"x")
-        except OSError:
-            pass
+        with wake_lock:
+            if wake_closed[0]:
+                return
+            try:
+                os.write(wake_w, b"x")
+            except OSError:
+                pass
+
+    def close_wake() -> None:
+        with wake_lock:
+            if wake_closed[0]:
+                return
+            wake_closed[0] = True
+            for fd in (wake_r, wake_w):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    def close_client_sockets() -> None:
+        with conns_lock:
+            open_conns = list(conns)
+        for c in open_conns:
+            _shutdown_socket(c)
 
     def cleanup() -> None:
-        w.cleanup()
+        try:
+            w.cleanup()
+        except (OSError, RuntimeError, ValueError):
+            pass
+        close_client_sockets()
         try:
             server.close()
         except OSError:
             pass
-        try:
-            _Path(sock_path).unlink()
-        except OSError:
-            pass
-        for fd in (wake_r, wake_w):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+        _unlink_socket_if_inode(sock_path, bound_inode)
+        close_wake()
 
     atexit = _lazy("atexit")
     atexit.register(cleanup)
@@ -1749,48 +1809,60 @@ def worker_serve(
     old_umask = os.umask(0o177)  # socket is 0600 from creation
     try:
         server.bind(str(sock_path))
+        server.listen(64)
     finally:
         os.umask(old_umask)
-    server.listen(8)
+    bound_inode = _socket_inode(sock_path)
 
     select = _lazy("select")
     struct = _lazy("struct")
     my_uid = os.getuid()
     active_lock = _threading().Lock()
     active = [0]
-    workers: list[Any] = []
 
     def handle_conn(conn: Any) -> None:
         try:
-            with conn:
+            try:
+                conn.settimeout(5.0)
+                uid = struct.unpack("3i", conn.getsockopt(_socket().SOL_SOCKET, _socket().SO_PEERCRED, 12))[1]
+                if uid != my_uid:
+                    return
+                raw = _recv_line(conn, limit=MAX_DAEMON_LINE)
+                req = _json().loads(raw) if raw else {}
+                if not isinstance(req, dict):
+                    req = {}
+                resp, should_stop = w.handle(req)
+                conn.sendall((_json().dumps(resp, ensure_ascii=False, allow_nan=False) + "\n").encode())
+                if should_stop:
+                    stop_event.set()
+                    wake()
+            except (OSError, ValueError, RecursionError, struct.error) as err:
                 try:
-                    conn.settimeout(5.0)
-                    uid = struct.unpack("3i", conn.getsockopt(_socket().SOL_SOCKET, _socket().SO_PEERCRED, 12))[1]
-                    if uid != my_uid:
-                        return
-                    raw = _recv_line(conn, limit=MAX_DAEMON_LINE)
-                    req = _json().loads(raw) if raw else {}
-                    if not isinstance(req, dict):
-                        req = {}
-                    resp, should_stop = w.handle(req)
-                    conn.sendall((_json().dumps(resp, ensure_ascii=False) + "\n").encode())
-                    if should_stop:
-                        stop_event.set()
-                        wake()
-                except (OSError, ValueError, struct.error) as err:
-                    try:
-                        conn.sendall((_json().dumps({"ok": False, "error": str(err)}) + "\n").encode())
-                    except OSError:
-                        pass
+                    conn.sendall((_json().dumps({"ok": False, "error": str(err)}, allow_nan=False) + "\n").encode())
+                except (OSError, ValueError, RecursionError):
+                    pass
         finally:
+            with conns_lock:
+                conns.discard(conn)
+            try:
+                conn.close()
+            except OSError:
+                pass
             with active_lock:
                 active[0] -= 1
                 became_idle = (active[0] == 0)
             if became_idle:
                 wake()
+            try:
+                conn_sem.release()
+            except ValueError:
+                pass
 
     try:
         while not stop_event.is_set():
+            if _socket_inode(sock_path) != bound_inode:
+                stop_event.set()  # socket was unlinked/replaced externally: exit cleanly
+                break
             with active_lock:
                 n_active = active[0]
             if n_active == 0:
@@ -1819,19 +1891,48 @@ def worker_serve(
                 conn, _ = server.accept()
             except OSError:
                 break
+            if not conn_sem.acquire(blocking=False):
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                continue
+            with conns_lock:
+                conns.add(conn)
             with active_lock:
                 active[0] += 1
             th = _threading().Thread(target=handle_conn, args=(conn,), daemon=True)
             workers.append(th)
             workers[:] = [t for t in workers if t.is_alive()]
-            th.start()
-    finally:
-        cleanup()
-        for t in workers:
             try:
-                t.join(timeout=1.0)
+                th.start()
             except RuntimeError:
-                pass
+                with conns_lock:
+                    conns.discard(conn)
+                with active_lock:
+                    active[0] -= 1
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                try:
+                    conn_sem.release()
+                except ValueError:
+                    pass
+    finally:
+        stop_event.set()
+        try:
+            w.cleanup()
+        except (OSError, RuntimeError, ValueError):
+            pass
+        close_client_sockets()
+        try:
+            server.close()
+        except OSError:
+            pass
+        _join_threads_bounded(workers, 1.0)
+        _unlink_socket_if_inode(sock_path, bound_inode)
+        close_wake()
         try:
             atexit.unregister(cleanup)
         except (AttributeError, RuntimeError):
@@ -1859,13 +1960,13 @@ class SttWorkerClient:
             with _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM) as sock:
                 sock.settimeout(timeout)
                 sock.connect(str(self.socket_path))
-                sock.sendall((_json().dumps(payload, ensure_ascii=False) + "\n").encode())
+                sock.sendall((_json().dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode())
                 raw = _recv_line(sock)
             if not raw:
                 return None
             data = _json().loads(raw)
             return data if isinstance(data, dict) else None
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
 
     def ping(self, timeout: float = 0.4) -> dict[str, Any] | None:
@@ -2616,50 +2717,127 @@ class Daemon:
 
 MAX_CLIENT_LINE = 1 << 20   # 1 MiB hard cap (AI4-BUG-011)
 MAX_DAEMON_LINE = 4 << 20   # 4 MiB hard cap (AI4-BUG-011)
+REQUEST_READ_TIMEOUT = 5.0  # AI5-BUG-015: monotonic request-read deadline (subscribe streams stay persistent)
+ACCEPT_BACKLOG = 64         # AI5-BUG-015: listen backlog (was 8/16)
+MAX_CONCURRENT_CONNS = 32   # AI5-BUG-015: bounded connection worker pool
+_DEFAULT_READ_TIMEOUT = object()
+
+
+def _shutdown_socket(sock: Any) -> None:
+    """Wake and close one client socket; safe if the handler thread already closed it."""
+    try:
+        sock.shutdown(_socket().SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+
+def _socket_inode(path: str) -> int | None:
+    try:
+        return os.stat(path).st_ino
+    except OSError:
+        return None
+
+
+def _unlink_socket_if_inode(path: str, bound_inode: int | None) -> None:
+    """Unlink only our own bound socket inode (never a replacement created after an external unlink)."""
+    if bound_inode is None:
+        return
+    if _socket_inode(path) != bound_inode:
+        return
+    try:
+        _Path(path).unlink()
+    except OSError:
+        pass
+
+
+def _join_threads_bounded(threads: list[Any], budget: float = 1.0) -> None:
+    """Join all handler threads under one shared monotonic budget (never N × timeout)."""
+    deadline = time.monotonic() + max(0.0, float(budget))
+    for t in list(threads):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            t.join(timeout=remaining)
+        except RuntimeError:
+            pass
 
 
 class _LineReader:
-    """Buffered single-line socket reader that splits at the first \\n and keeps pipelined data."""
+    """Buffered single-line socket reader that splits at the first \\n and keeps pipelined data.
 
-    def __init__(self, limit: int = MAX_CLIENT_LINE) -> None:
+    Normal request reads enforce one monotonic deadline across partial chunks (AI5-BUG-015) so a
+    slowloris client cannot pin a handler thread forever. Pass ``read_timeout=None`` for persistent
+    streams (they are still woken/closed by the server SHUT_RDWR on shutdown).
+    """
+
+    def __init__(self, limit: int = MAX_CLIENT_LINE, read_timeout: Any = _DEFAULT_READ_TIMEOUT) -> None:
         self.limit = max(1, int(limit))
+        self.read_timeout = REQUEST_READ_TIMEOUT if read_timeout is _DEFAULT_READ_TIMEOUT else read_timeout
         self._buf = bytearray()
 
-    def read_line(self, sock: Any) -> str:
-        while True:
-            nl = self._buf.find(b"\n")
-            if nl != -1:
-                line = bytes(self._buf[:nl])
-                del self._buf[: nl + 1]
-                if len(line) > self.limit:
+    def read_line(self, sock: Any, read_timeout: float | None = None) -> str:
+        timeout = self.read_timeout if read_timeout is None else read_timeout
+        deadline = (time.monotonic() + max(0.001, float(timeout))) if timeout is not None else None
+        try:
+            orig_timeout = sock.gettimeout()
+        except (AttributeError, OSError):
+            orig_timeout = None
+        try:
+            while True:
+                nl = self._buf.find(b"\n")
+                if nl != -1:
+                    line = bytes(self._buf[:nl])
+                    del self._buf[: nl + 1]
+                    if len(line) > self.limit:
+                        raise ValueError("line exceeds maximum length")
+                    return line.decode("utf-8", "replace").strip()
+                if len(self._buf) >= self.limit:
+                    self._buf.clear()
                     raise ValueError("line exceeds maximum length")
-                return line.decode("utf-8", "replace").strip()
-            if len(self._buf) >= self.limit:
-                self._buf.clear()
-                raise ValueError("line exceeds maximum length")
-            remaining = self.limit - len(self._buf)
-            part = sock.recv(min(65536, remaining + 1))
-            if not part:
-                if not self._buf:
-                    return ""
-                line = bytes(self._buf)
-                self._buf.clear()
-                if len(line) > self.limit:
+                remaining = self.limit - len(self._buf)
+                if deadline is not None:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise TimeoutError("request read deadline exceeded")
+                    if orig_timeout is not None and orig_timeout > 0:
+                        left = min(left, orig_timeout)
+                    try:
+                        sock.settimeout(left)
+                    except (AttributeError, OSError):
+                        pass
+                part = sock.recv(min(65536, remaining + 1))
+                if not part:
+                    if not self._buf:
+                        return ""
+                    line = bytes(self._buf)
+                    self._buf.clear()
+                    if len(line) > self.limit:
+                        raise ValueError("line exceeds maximum length")
+                    return line.decode("utf-8", "replace").strip()
+                self._buf.extend(part)
+                if len(self._buf) > self.limit and b"\n" not in part:
+                    self._buf.clear()
                     raise ValueError("line exceeds maximum length")
-                return line.decode("utf-8", "replace").strip()
-            self._buf.extend(part)
-            if len(self._buf) > self.limit and b"\n" not in part:
-                self._buf.clear()
-                raise ValueError("line exceeds maximum length")
+        finally:
+            try:
+                sock.settimeout(orig_timeout)
+            except (AttributeError, OSError):
+                pass
 
 
 def _recv_line(
     sock: _socket().socket,
     limit: int = MAX_CLIENT_LINE,
     buf: bytearray | None = None,
+    read_timeout: Any = _DEFAULT_READ_TIMEOUT,
 ) -> str:
     """Read one newline-delimited line up to `limit` bytes; keeps pipelined remainder in `buf` if provided."""
-    reader = _LineReader(limit=limit)
+    reader = _LineReader(limit=limit, read_timeout=read_timeout)
     if buf is not None:
         reader._buf = buf
     return reader.read_line(sock)
@@ -2673,13 +2851,13 @@ def request(payload: dict[str, Any], timeout: float = 5.0) -> dict[str, Any] | N
         with _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM) as sock:
             sock.settimeout(timeout)
             sock.connect(str(SOCKET_PATH))
-            sock.sendall((_json().dumps(payload) + "\n").encode())
+            sock.sendall((_json().dumps(payload, allow_nan=False) + "\n").encode())
             raw = _recv_line(sock)
         if not raw:
             return None
         data = _json().loads(raw)
         return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
 
 
@@ -2806,43 +2984,57 @@ def serve() -> int:
     json_mod = _json()
     my_uid = os.getuid()
     wake_r, wake_w = _make_wake_pipe()
+    wake_lock = _threading().RLock()
+    wake_closed = [False]
     conns: set = set()
     conns_lock = _threading().Lock()
+    conn_sem = _threading().BoundedSemaphore(32)
     active_lock = _threading().Lock()
     active = [0]
     workers: list[Any] = []
+    bound_inode: int | None = None
 
-    def cleanup() -> None:
-        daemon.cleanup()
+    def close_wake() -> None:
+        with wake_lock:
+            if wake_closed[0]:
+                return
+            wake_closed[0] = True
+            for fd in (wake_r, wake_w):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    def close_client_sockets() -> None:
         with conns_lock:
             open_conns = list(conns)
         for c in open_conns:
-            try:
-                c.close()
-            except OSError:
-                pass
+            _shutdown_socket(c)
+
+    def cleanup() -> None:
+        try:
+            daemon.cleanup()
+        except (OSError, RuntimeError, ValueError):
+            pass
+        close_client_sockets()
         try:
             server.close()
         except OSError:
             pass
-        try:
-            _Path(sock_path).unlink()
-        except OSError:
-            pass
-        for fd in (wake_r, wake_w):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+        _unlink_socket_if_inode(sock_path, bound_inode)
+        close_wake()
 
     atexit = _lazy("atexit")
     atexit.register(cleanup)
 
     def wake() -> None:
-        try:
-            os.write(wake_w, b"x")
-        except OSError:
-            pass
+        with wake_lock:
+            if wake_closed[0]:
+                return
+            try:
+                os.write(wake_w, b"x")
+            except OSError:
+                pass
 
     def wake_all_events() -> None:
         with daemon._event_cond:
@@ -2862,12 +3054,13 @@ def serve() -> int:
     old_umask = os.umask(0o177)                           # the socket is 0600 from the moment it exists
     try:
         server.bind(str(sock_path))
+        server.listen(64)
     finally:
         os.umask(old_umask)
-    server.listen(16)
+    bound_inode = _socket_inode(sock_path)
 
     def send_line(conn: Any, obj: dict[str, Any]) -> None:
-        conn.sendall((json_mod.dumps(obj, ensure_ascii=False) + "\n").encode())
+        conn.sendall((json_mod.dumps(obj, ensure_ascii=False, allow_nan=False) + "\n").encode())
 
     def push_events(conn: Any) -> None:
         """Push status events over one long-lived connection (0-Hz idle wait, instant shutdown wake)."""
@@ -2920,7 +3113,11 @@ def serve() -> int:
                 if uid != my_uid:
                     return
                 raw = _recv_line(conn, limit=MAX_DAEMON_LINE)
-                req = json_mod.loads(raw) if raw else {}
+                try:
+                    req = json_mod.loads(raw) if raw else {}
+                except (ValueError, RecursionError) as err:
+                    send_line(conn, {"ok": False, "error": str(err)})
+                    return
                 if not isinstance(req, dict):
                     req = {}
                 cmd = str(req.get("cmd", ""))
@@ -2933,28 +3130,35 @@ def serve() -> int:
                     stop_event.set()
                     wake_all_events()
                     wake()
-            except (OSError, ValueError, json_mod.JSONDecodeError, struct.error) as err:
+            except (OSError, ValueError, RecursionError, struct.error) as err:
                 try:
                     send_line(conn, {"ok": False, "error": str(err)})
-                except OSError:
+                except (OSError, ValueError, RecursionError):
                     pass
         finally:
             with conns_lock:
                 conns.discard(conn)
+            try:
+                conn.close()
+            except OSError:
+                pass
             with active_lock:
                 active[0] -= 1
                 became_idle = (active[0] == 0)
             if became_idle:
                 wake()
             try:
-                conn.close()
-            except OSError:
+                conn_sem.release()
+            except ValueError:
                 pass
 
     last_activity = [time.monotonic()]
     last_state = ["idle"]
     try:
         while not stop_event.is_set():
+            if _socket_inode(sock_path) != bound_inode:
+                stop_event.set()  # socket was unlinked/replaced externally: exit cleanly
+                break
             now = time.monotonic()
             with daemon.lock:
                 state = daemon.state
@@ -2985,6 +3189,12 @@ def serve() -> int:
                     conn, _ = server.accept()
                 except OSError:
                     break
+                if not conn_sem.acquire(blocking=False):
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                    continue
                 last_activity[0] = time.monotonic()
                 with conns_lock:
                     conns.add(conn)
@@ -2993,19 +3203,41 @@ def serve() -> int:
                 th = _threading().Thread(target=handle_conn, args=(conn,), daemon=True)
                 workers.append(th)
                 workers[:] = [t for t in workers if t.is_alive()]
-                th.start()
+                try:
+                    th.start()
+                except RuntimeError:
+                    with conns_lock:
+                        conns.discard(conn)
+                    with active_lock:
+                        active[0] -= 1
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                    try:
+                        conn_sem.release()
+                    except ValueError:
+                        pass
             if stop_event.is_set():
                 break
     finally:
         stop_event.set()
-        wake_all_events()
-        daemon.cleanup()
-        for t in workers:
-            try:
-                t.join(timeout=1.0)
-            except RuntimeError:
-                pass
-        cleanup()
+        try:
+            wake_all_events()
+        except (OSError, RuntimeError, ValueError):
+            pass
+        try:
+            daemon.cleanup()
+        except (OSError, RuntimeError, ValueError):
+            pass
+        close_client_sockets()
+        try:
+            server.close()
+        except OSError:
+            pass
+        _join_threads_bounded(workers, 1.0)
+        _unlink_socket_if_inode(sock_path, bound_inode)
+        close_wake()
         try:
             atexit.unregister(cleanup)
         except (AttributeError, RuntimeError):
@@ -3024,7 +3256,7 @@ def _client_with_daemon(req: dict[str, Any], timeout: float) -> dict[str, Any]:
     try:
         out = ac.with_daemon(lambda: ac.request_unix(SOCKET_PATH, req, timeout), _spawn_daemon)
         return out if isinstance(out, dict) else {"ok": False, "error": "bad-reply"}
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError, RecursionError):
         return {"ok": False, "error": "no-daemon"}
 
 
@@ -3075,7 +3307,7 @@ def _client_request(req: dict[str, Any], client: Any) -> None:
         return
     try:
         resp = ac.request_unix(SOCKET_PATH, payload, timeout) if os.path.exists(SOCKET_PATH) else None
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError, RecursionError):
         resp = None
     if not isinstance(resp, dict):
         resp = {"ok": False, "error": "no-daemon"}
@@ -3087,7 +3319,7 @@ def client_loop() -> int:
     return _load("ndjson_client").NdjsonClient().run(_client_request, idle=3660.0)
 
 def _print(payload: dict[str, Any]) -> None:
-    print(_json().dumps(payload, ensure_ascii=False))
+    print(_json().dumps(payload, ensure_ascii=False, allow_nan=False))
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -21,6 +21,17 @@ def _load_module(name, path, filename):
     return ns
 
 
+def _broken_pipe_exit() -> int:
+    """A closed consumer pipe is a normal EOF for a helper, not an error (silence shutdown flush too)."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "client":
     _ncl = _load_module("macshell_ndjson_client", os.path.join(HERE, "ndjson_client.py"), __file__)
     _core_mods = []
@@ -34,7 +45,11 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "client":
             ))
         _core_mods[0]["_client_request"](req, client)
 
-    raise SystemExit(_ncl["NdjsonClient"]().run(_handle, idle=3660.0))
+    try:
+        _rc = _ncl["NdjsonClient"]().run(_handle, idle=3660.0)
+    except BrokenPipeError:
+        _rc = _broken_pipe_exit()
+    raise SystemExit(_rc)
 
 
 def _load_core():
@@ -58,4 +73,9 @@ def __getattr__(name):
 
 if __name__ == "__main__":
     _load_core()
-    raise SystemExit(main(sys.argv[1:]))
+    try:
+        _rc = main(sys.argv[1:])
+        sys.stdout.flush()
+    except BrokenPipeError:
+        _rc = _broken_pipe_exit()
+    raise SystemExit(_rc)

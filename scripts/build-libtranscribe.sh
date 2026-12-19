@@ -62,6 +62,7 @@ else
     BUILD_DIR="$(cd "$BUILD_DIR" && pwd -P)"
 fi
 LIBDIR="$PREFIX"
+STAGE_DIR="$(mktemp -d "$PREFIX/.libtranscribe-stage.XXXXXX")"
 
 LOCK_FILE="${TMPDIR:-/tmp}/macshell-libtranscribe-build.lock"
 mkdir -p "$(dirname "$LOCK_FILE")"
@@ -77,8 +78,9 @@ cleanup() {
     if [[ "$AUTO_BUILD_DIR" -eq 1 && -n "$BUILD_DIR" && -d "$BUILD_DIR" ]]; then
         rm -rf "$BUILD_DIR"
     fi
-    if [[ -f "$LOCK_FILE" ]]; then
-        rm -f "$LOCK_FILE" 2>/dev/null || true
+    # AI5-BUG-017: NEVER unlink LOCK_FILE here; removing a flock lock file opens an inode race with concurrent builds.
+    if [[ -n "$STAGE_DIR" && -d "$STAGE_DIR" ]]; then
+        rm -rf "$STAGE_DIR"
     fi
     return "$rc"
 }
@@ -108,7 +110,16 @@ cmake -S "$SRC" -B "$BUILD_DIR" "${GEN_ARGS[@]}" \
     -DGGML_METAL=OFF
 
 cmake --build "$BUILD_DIR" --target transcribe ggml ggml-base --parallel "$JOBS"
-cmake --install "$BUILD_DIR" --prefix "$PREFIX"
+# AI5-BUG-017: stage-install first, then atomically rename each shared library into $PREFIX so an active
+# daemon never sees a truncated/overwritten .so (SIGBUS-free live updates).
+cmake --install "$BUILD_DIR" --prefix "$STAGE_DIR"
+shopt -s nullglob
+STAGE_SOS=("$STAGE_DIR"/lib*.so*)
+shopt -u nullglob
+[[ "${#STAGE_SOS[@]}" -gt 0 ]] || { echo "error: no shared libraries staged in $STAGE_DIR" >&2; exit 4; }
+for so in "${STAGE_SOS[@]}"; do
+    mv -f "$so" "$PREFIX/$(basename "$so")"
+done
 
 TRANSCRIBE_SO="$LIBDIR/libtranscribe.so"
 [[ -e "$TRANSCRIBE_SO" ]] || { echo "error: $TRANSCRIBE_SO was not installed" >&2; exit 4; }
@@ -118,7 +129,7 @@ shopt -s nullglob
 SO_FILES=("$LIBDIR"/lib*.so*)
 shopt -u nullglob
 [[ "${#SO_FILES[@]}" -gt 0 ]] || { echo "error: no shared libraries installed in $LIBDIR" >&2; exit 4; }
-FORBIDDEN_RE='libggml-vulkan|libggml-cuda|libggml-hip|libvulkan|libcuda|libhip|libamdhip|librocblas|libvulkan_lvp'
+FORBIDDEN_RE='libggml-vulkan|libggml-cuda|libggml-hip|libvulkan|libcuda|libcudart|libhip|libamdhip|librocblas|libvulkan_lvp|libOpenCL'
 for so in "${SO_FILES[@]}"; do
     [[ -e "$so" ]] || continue
     if ! LDD_OUT="$(ldd "$so" 2>&1)"; then
