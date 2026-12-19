@@ -97,24 +97,86 @@ class CompactWritingPrompt(unittest.TestCase):
         self.assertIn("Zielsprache: Englisch", de[1]["content"])
         self.assertIn("Zielsprache: Deutsch", en[1]["content"])
 
-    def test_id_slot_one_is_sent_when_the_lease_provides_a_slot(self):
+    def test_lease_slot_contract_never_invents_a_slot(self):
+        self.assertEqual(writing._lease_slot(("127.0.0.1", 9, "k", 0)), 0)
         self.assertEqual(writing._lease_slot(("127.0.0.1", 9, "k", 1)), 1)
         self.assertEqual(writing._lease_slot({"slot": 1}), 1)
-        self.assertEqual(writing._lease_slot(("127.0.0.1", 9, "k")), 1)
-        body = writing.build_chat_body(writing.build_messages("concise", SAMPLE), True, 1)
-        self.assertEqual(body["id_slot"], 1)
-        self.assertIs(body["cache_prompt"], True)
+        self.assertIsNone(writing._lease_slot(("127.0.0.1", 9, "k")))
+        for slot in (0, 1):
+            body = writing.build_chat_body(writing.build_messages("concise", SAMPLE), True, slot)
+            self.assertEqual(body["id_slot"], slot)
+            self.assertIs(body["cache_prompt"], True)
         self.assertNotIn("id_slot", writing.build_chat_body(writing.build_messages("concise", SAMPLE), True))
 
-        seen = []
+    class SlotCore:
+        def __init__(self, slot):
+            self.slot = slot
+            self.role = None
+            self.legacy_called = False
+
+        def lease_shared_text_with_slot(self, model, role=""):
+            self.role = role
+            self.model = model
+            return ("127.0.0.1", 9, "shared-key", self.slot)
+
+        def drop_shared_lease(self):
+            pass
+
+    class LegacyCore:
+        def __init__(self):
+            self.calls = 0
+
+        def lease_shared_text(self, model):
+            self.calls += 1
+            return ("127.0.0.1", 9, "shared-key")
+
+        def drop_shared_lease(self):
+            pass
+
+    def backend_for_slot(self, core, model):
         d = writing.Daemon()
-        d.shared_model = "m.gguf"
-        with mock.patch.object(d, "backend", lambda: (None, ("127.0.0.1", 9, "k", 1))), \
-                mock.patch.object(writing, "http_chat_stream",
-                                  lambda h, p, b, k, t, od, c: seen.append(b) or (200, "Kurz.")):
-            res = d.rewrite("concise", SAMPLE, "")
-        self.assertTrue(res["ok"], res)
-        self.assertEqual(seen[0]["id_slot"], 1)
+        d.stop_llama = lambda: None
+        cfg = {"enabled": True, "model": model, "endpoint": "", "idleSec": 180}
+        with mock.patch.object(writing, "load_config", lambda: cfg), \
+                mock.patch.object(writing, "resolve_model", lambda _c: model), \
+                mock.patch.object(writing, "_shared_core", lambda: core):
+            err, backend = d.backend()
+        self.assertIsNone(err)
+        return d, backend
+
+    def test_shared_lease_with_slot_sets_id_slot_zero_or_one_and_role_writing(self):
+        with tempfile.TemporaryDirectory() as td:
+            model = str(pathlib.Path(td) / "m.gguf")
+            pathlib.Path(model).write_bytes(b"GGUF")
+            for slot in (0, 1):
+                with self.subTest(slot=slot):
+                    core = self.SlotCore(slot)
+                    d, backend = self.backend_for_slot(core, model)
+                    self.assertEqual(core.role, "writing")
+                    self.assertEqual(backend[3], slot)
+                    seen = []
+                    with mock.patch.object(d, "backend", lambda b=backend: (None, b)), \
+                            mock.patch.object(writing, "http_chat_stream",
+                                              lambda h, p, b, k, t, od, c: seen.append(b) or (200, "Kurz.")):
+                        res = d.rewrite("concise", SAMPLE, "")
+                    self.assertTrue(res["ok"], res)
+                    self.assertEqual(seen[0]["id_slot"], slot)
+
+    def test_legacy_three_tuple_lease_omits_id_slot(self):
+        with tempfile.TemporaryDirectory() as td:
+            model = str(pathlib.Path(td) / "m.gguf")
+            pathlib.Path(model).write_bytes(b"GGUF")
+            core = self.LegacyCore()
+            d, backend = self.backend_for_slot(core, model)
+            self.assertEqual(core.calls, 1)
+            self.assertIsNone(backend[3])
+            seen = []
+            with mock.patch.object(d, "backend", lambda b=backend: (None, b)), \
+                    mock.patch.object(writing, "http_chat_stream",
+                                      lambda h, p, b, k, t, od, c: seen.append(b) or (200, "Kurz.")):
+                res = d.rewrite("concise", SAMPLE, "")
+            self.assertTrue(res["ok"], res)
+            self.assertNotIn("id_slot", seen[0])
 
 
 class NotifPromptsAndBatch(unittest.TestCase):
@@ -235,30 +297,61 @@ class NotifPromptsAndBatch(unittest.TestCase):
             res = d.handle({"op": "triage", "app": "Signal", "summary": "Hi", "body": "Bitte"})
         self.assertEqual(res, {"ok": True, "level": "urgent"})
 
-    def test_shared_request_uses_id_slot_two_from_the_lease(self):
-        self.assertEqual(notif._lease_slot(("127.0.0.1", 9, "k", 2), 2), 2)
+    def test_shared_request_uses_lease_slot_zero_two_and_role_notif(self):
+        self.assertEqual(notif._lease_slot(("127.0.0.1", 9, "k", 0)), 0)
+        self.assertEqual(notif._lease_slot(("127.0.0.1", 9, "k", 2)), 2)
         self.assertEqual(notif._lease_slot({"slot": 2}), 2)
-        self.assertEqual(notif._lease_slot(("127.0.0.1", 9, "k")), 2)
+        self.assertIsNone(notif._lease_slot(("127.0.0.1", 9, "k")))
 
         class FakeShared:
+            def __init__(self, slot):
+                self.slot = slot
+                self.dropped = 0
+                self.role = None
+
+            def lease_shared_text_with_slot(self, model, role=""):
+                self.role = role
+                return ("127.0.0.1", 11, "k", self.slot)
+
+            def drop_shared_lease(self):
+                self.dropped += 1
+
+        for slot in (0, 2):
+            with self.subTest(slot=slot):
+                seen = []
+                d = notif.NotifDaemon()
+                fake = FakeShared(slot)
+                with mock.patch.object(notif, "_shared_core", lambda f=fake: f), \
+                        mock.patch.object(notif._core, "http_json",
+                                          lambda h, p, m, path, body, key, t: seen.append(body) or (200, {})):
+                    out = d._complete("m.gguf", {"messages": []})
+                self.assertEqual(out, (200, {}))
+                self.assertEqual(fake.role, "notif")
+                self.assertEqual(seen[0]["id_slot"], slot)
+
+    def test_legacy_three_tuple_lease_omits_id_slot(self):
+        class LegacyShared:
             def __init__(self):
+                self.calls = 0
                 self.dropped = 0
 
             def lease_shared_text(self, model):
-                return ("127.0.0.1", 9, "k")
+                self.calls += 1
+                return ("127.0.0.1", 11, "k")
 
             def drop_shared_lease(self):
                 self.dropped += 1
 
         seen = []
         d = notif.NotifDaemon()
-        fake = FakeShared()
+        fake = LegacyShared()
         with mock.patch.object(notif, "_shared_core", lambda: fake), \
                 mock.patch.object(notif._core, "http_json",
                                   lambda h, p, m, path, body, key, t: seen.append(body) or (200, {})):
             out = d._complete("m.gguf", {"messages": []})
         self.assertEqual(out, (200, {}))
-        self.assertEqual(seen[0]["id_slot"], 2)
+        self.assertEqual(fake.calls, 1)
+        self.assertNotIn("id_slot", seen[0])
 
 
 class TransparentCpuFallback(unittest.TestCase):
@@ -270,6 +363,9 @@ class TransparentCpuFallback(unittest.TestCase):
 
         def lease_shared_text(self, model):
             return ("127.0.0.1", 9, "k")
+
+        def lease_shared_text_with_slot(self, model, role=""):
+            return ("127.0.0.1", 9, "k", 2 if role == "notif" else 1)
 
         def drop_shared_lease(self):
             self.dropped += 1

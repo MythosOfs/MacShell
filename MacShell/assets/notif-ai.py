@@ -85,8 +85,9 @@ def _port_accepts(port: int) -> bool:
         s.close()
 
 
-def _lease_slot(shared, default: int = 2) -> int:
-    """AI2-PERF-010: Notif AI owns slot 2 (or the slot the lease hands out)."""
+def _lease_slot(shared, default=None):
+    """AI2-PERF-010: use the lease's id_slot when provided (0 for -np 1, 2 for -np 3); None (omit id_slot) for a
+    legacy 3-tuple lease. Never hardcode slot 2: a single-slot llama-server rejects or defers unknown slots."""
     slot = None
     if isinstance(shared, dict):
         slot = shared.get("slot", shared.get("id_slot"))
@@ -97,6 +98,16 @@ def _lease_slot(shared, default: int = 2) -> int:
     except (TypeError, ValueError):
         slot = None
     return slot if slot is not None and slot >= 0 else default
+
+
+def _lease_shared(core, model: str):
+    """AI2-PERF-010 contract: lease_shared_text_with_slot(model, role=...) returns (host, port, key, slot).
+
+    Older shell_ai_core builds only know lease_shared_text(model) with a 3-tuple: in that case no slot is sent.
+    """
+    if hasattr(core, "lease_shared_text_with_slot"):
+        return core.lease_shared_text_with_slot(model, role="notif")
+    return core.lease_shared_text(model)
 
 
 # ── settings ─────────────────────────────────────────────────────────────────
@@ -402,11 +413,12 @@ class NotifDaemon:
         return str(content or "")
 
     def _complete(self, model: str, body: dict):
-        shared = _shared_core().lease_shared_text(model)     # AI-PERF-003: Shell AI's GPU server, same GGUF
+        core = _shared_core()
+        shared = _lease_shared(core, model)                  # AI-PERF-003: Shell AI's GPU server, same GGUF
         if shared:
             self.stop_llama()
-            slot = _lease_slot(shared, 2)
-            shared_body = {**body, "id_slot": slot}
+            slot = _lease_slot(shared)
+            shared_body = {**body, "id_slot": slot} if slot is not None else dict(body)
             if isinstance(shared, dict):
                 host, port, key = shared.get("host", "127.0.0.1"), shared["port"], shared.get("key", "")
             else:
@@ -420,7 +432,7 @@ class NotifDaemon:
             # AI2-BUG-014: gone / 5xx / 408 falls back once, transparently, to the local CPU server; the stale
             # lease is dropped for 408/5xx too instead of being retried against the same dead slot.
             if failure is not None or status == 408 or (isinstance(status, int) and status >= 500):
-                _shared_core().drop_shared_lease()
+                core.drop_shared_lease()
                 err = self.ensure_llama(model)
                 if err:
                     return {"ok": False, "error": "server", "detail": err}

@@ -395,8 +395,9 @@ def _port_accepts(port: int) -> bool:
         s.close()
 
 
-def _lease_slot(shared, default: int = 1) -> int:
-    """The shared server's slot for this feature: from the lease when it carries one, else its fixed slot."""
+def _lease_slot(shared, default=None):
+    """The shared server's id_slot when the lease carries one; None (omit id_slot) for a 3-tuple / -np 1 legacy
+    lease. Never invent slot 1/2: a single-slot llama-server rejects or defers unknown slots."""
     slot = None
     if isinstance(shared, dict):
         slot = shared.get("slot", shared.get("id_slot"))
@@ -407,6 +408,16 @@ def _lease_slot(shared, default: int = 1) -> int:
     except (TypeError, ValueError):
         slot = None
     return slot if slot is not None and slot >= 0 else default
+
+
+def _lease_shared(core, model: str):
+    """AI2-PERF-010 contract: lease_shared_text_with_slot(model, role=...) returns (host, port, key, slot).
+
+    Older shell_ai_core builds only know lease_shared_text(model) with a 3-tuple: in that case no slot is sent.
+    """
+    if hasattr(core, "lease_shared_text_with_slot"):
+        return core.lease_shared_text_with_slot(model, role="writing")
+    return core.lease_shared_text(model)
 
 
 def http_json(host: str, port: int, method: str, path: str, body: dict | None, key: str,
@@ -602,11 +613,11 @@ class Daemon:
             return {"ok": False, "error": "no-model", "text": "",
                     "message": "Kein Modell gefunden. Lege " + DEFAULT_MODEL_REL + " unter ~/models ab oder wähle "
                                "in den Einstellungen ein GGUF."}, None
-        shared = _shared_core().lease_shared_text(model)
+        shared = _lease_shared(_shared_core(), model)
         if shared:
             self.stop_llama()           # the GPU server answers: give the CPU copy's RAM back
             self.shared_model = model
-            self._shared_slot = _lease_slot(shared, 1)
+            self._shared_slot = _lease_slot(shared)
             if isinstance(shared, dict):
                 return None, (shared.get("host", "127.0.0.1"), shared["port"], shared.get("key", ""),
                               self._shared_slot)
