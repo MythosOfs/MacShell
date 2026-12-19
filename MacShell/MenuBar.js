@@ -192,6 +192,18 @@ function dismissMaskHeight(modalOpen, surfaceH, barH, barShown, autoHidden) {
 // re-picks the surface under the pointer only on motion; this is that motion, without moving the cursor.
 var POINTER_REFOCUS_DISPATCH = "hl.dsp.cursor.move({ x = hl.get_cursor_pos().x, y = hl.get_cursor_pos().y })";
 
+// R2-BUG-010 (E2E-BUG-003): the post-commit pointer refocus follow-up fires once after the shrunk layer's
+// frame has been committed, and only if no modal re-opened and no resize lag is still active.
+function shouldDispatchPostCommitRefocus(pending, modalOpen, layerLag, layerH, wantH) {
+    return !!pending && !modalOpen && Number(layerLag) === 0 && Number(layerH) === Number(wantH);
+}
+
+// R2-BUG-014 / R2-PERF-008: fingerprint of the startup settings inputs so mergeSettings never repeats work
+// for an identical initial load.
+function settingsMergeSig(dockText, barText, barFailed) {
+    return (barFailed ? "1" : "0") + "\u0000" + String(dockText || "") + "\u0000" + String(barText || "");
+}
+
 // Hyprland raw events that dismiss an open menu/popover on the monitor that owns it.
 // `activewindowv2` carries the address of the newly focused window; a layer surface that only grabs the keyboard (the short
 // Exclusive grab an opened menu takes, kbGrab) emits the same event with an EMPTY address. Dismissing on that would close every

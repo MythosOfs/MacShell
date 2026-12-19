@@ -102,6 +102,10 @@ Scope {
 
     // shared helpers from shell.qml (window geometry poller, wallpaper lookup)
     property var hub: null
+    // R2-PERF-005: true when shell.qml's central pre-filtered Hyprland event hub is attached.
+    // All MacBar Hyprland event consumers attach to root.hub so our own screencast/screencastv2 events never wake
+    // MacBar in idle; a standalone fallback keeps Hyprland.onRawEvent working when hub is null.
+    readonly property bool hasHyprHub: !!(hub && hub.hyprRawEvent)
     // true while a screen recording / screen share runs: the glass's live window captures sit out (see shell.qml: hub.captureQuiet)
     readonly property bool captureQuiet: hub ? hub.captureQuiet : recording
     // windows opening / closing: the glass's live captures pause (it keeps its last frame; the source stays attached) - see shell.qml: hub.glassHold
@@ -3147,19 +3151,27 @@ Scope {
         kbEventRefresh.restart();
     }
     function cycleKeyboardLayout(step) { switchKeyboardLayout(kbIndex + (step === undefined ? 1 : step)); }
+    function handleKbHyprEvent(name, data) {
+        if (name === "activelayout") {
+            var d = String(data || ""), c = d.indexOf(",");
+            if (c < 0) return;
+            var lay = d.substring(c + 1).trim();
+            root.kbSetActive(lay, undefined);
+            kbEventRefresh.restart();
+        } else if (name === "configreloaded") {
+            root.refreshKeyboardLayout();
+            barRuleReload.restart();
+        }
+    }
     Connections {
-        target: Hyprland
+        target: root.hasHyprHub ? root.hub : null
+        function onHyprRawEvent(name, data) { root.handleKbHyprEvent(name, data); }
+    }
+    Connections {
+        target: root.hasHyprHub ? null : Hyprland
         function onRawEvent(event) {
-            if (event.name === "activelayout") {
-                var d = String(event.data), c = d.indexOf(",");
-                if (c < 0) return;
-                var lay = d.substring(c + 1).trim();
-                root.kbSetActive(lay, undefined);
-                kbEventRefresh.restart();
-            } else if (event.name === "configreloaded") {
-                root.refreshKeyboardLayout();
-                barRuleReload.restart();
-            }
+            if (!event || event.name === "screencast" || event.name === "screencastv2") return;
+            root.handleKbHyprEvent(event.name, event.data);
         }
     }
 
@@ -5785,12 +5797,20 @@ Scope {
     Timer { id: coverDelay; interval: 300; onTriggered: root.refreshCoverage() }
     Timer { interval: 1500; running: true; onTriggered: coverDelay.restart() }      // first check after start-up
     onVideoWallChanged: { wallPaused = ({}); if (videoWall) coverDelay.restart(); }
+    function handleCoverHyprEvent(name) {
+        if (name === "openwindow" || name === "closewindow" || name === "movewindowv2" || name === "workspacev2" || name === "fullscreen"
+            || name === "changefloatingmode" || name === "focusedmonv2" || name === "activespecialv2") coverDelay.restart();
+    }
     Connections {
-        target: Hyprland
+        target: root.hasHyprHub ? root.hub : null
+        function onHyprWindowEvent(name, data) { root.handleCoverHyprEvent(name); }
+        function onHyprWorkspaceEvent(name, data) { root.handleCoverHyprEvent(name); }
+    }
+    Connections {
+        target: root.hasHyprHub ? null : Hyprland
         function onRawEvent(event) {
-            var n = event.name;
-            if (n === "openwindow" || n === "closewindow" || n === "movewindowv2" || n === "workspacev2" || n === "fullscreen"
-                || n === "changefloatingmode" || n === "focusedmonv2" || n === "activespecialv2") coverDelay.restart();
+            if (!event || event.name === "screencast" || event.name === "screencastv2") return;
+            root.handleCoverHyprEvent(event.name);
         }
     }
 
@@ -5895,13 +5915,20 @@ Scope {
     // 250 ms after the last event: refresh the window list over the IPC socket, read it once the answer is in
     Timer { id: gameProbeDelay; interval: 250; onTriggered: { try { Hyprland.refreshToplevels(); } catch (err) { } gameRead.restart(); } }
     Timer { id: gameRead; interval: 40; onTriggered: root.probeGame() }
+    function handleGameHyprEvent(name, data) {
+        if (name === "activewindowv2") { root.gameActiveAddr = String(data || ""); root.refreshActive(); }
+        if (name === "activewindowv2" && MenuBar.normalizeAddr(data) !== "") root.lastWindowAddr = String(data);
+        if (name === "fullscreen" || name === "activewindowv2" || name === "closewindow" || name === "workspacev2") gameProbeDelay.restart();
+    }
     Connections {
-        target: Hyprland
+        target: root.hasHyprHub ? root.hub : null
+        function onHyprRawEvent(name, data) { root.handleGameHyprEvent(name, data); }
+    }
+    Connections {
+        target: root.hasHyprHub ? null : Hyprland
         function onRawEvent(event) {
-            var n = event.name;
-            if (n === "activewindowv2") { root.gameActiveAddr = String(event.data || ""); root.refreshActive(); }
-            if (n === "activewindowv2" && MenuBar.normalizeAddr(event.data) !== "") root.lastWindowAddr = String(event.data);
-            if (n === "fullscreen" || n === "activewindowv2" || n === "closewindow" || n === "workspacev2") gameProbeDelay.restart();
+            if (!event || event.name === "screencast" || event.name === "screencastv2") return;
+            root.handleGameHyprEvent(event.name, event.data);
         }
     }
     onGamingAutoChanged: { gamingAutoSuppressed = false; if (!gamingAuto) gamingAutoActive = false; else gameProbeDelay.restart(); }
@@ -6048,6 +6075,37 @@ Scope {
     onSettingsSigChanged: if (settingsReady) saveTimer.restart()
     Timer { id: saveTimer; interval: 400; onTriggered: root.saveSettings() }
 
+    // R2-BUG-014 / R2-PERF-008: coalesce rapid FileView writes through Qt.callLater and serialize against an
+    // in-flight store.setText() (completed by onSaved / onSaveFailed) so Quickshell's FileView never drops an
+    // active write operation ("got operation finished from dropped operation").
+    property string storeWritePending: ""
+    property bool storeWriteScheduled: false
+    property bool storeWriteInFlight: false
+    function queueSettingsWrite(s) {
+        storeWritePending = s;
+        if (storeWriteInFlight || storeWriteScheduled) return;
+        storeWriteScheduled = true;
+        Qt.callLater(root.flushSettingsWrite);
+    }
+    function flushSettingsWrite() {
+        storeWriteScheduled = false;
+        if (storeWriteInFlight || storeWritePending === "") return;
+        var next = storeWritePending;
+        storeWritePending = "";
+        storeWriteInFlight = true;
+        storeWriteGuardT.restart();
+        store.setText(next);
+    }
+    function finishSettingsWrite() {
+        storeWriteGuardT.stop();
+        storeWriteInFlight = false;
+        if (storeWritePending !== "" && !storeWriteScheduled) {
+            storeWriteScheduled = true;
+            Qt.callLater(root.flushSettingsWrite);
+        }
+    }
+    Timer { id: storeWriteGuardT; interval: 2000; onTriggered: root.finishSettingsWrite() }
+
     function saveSettings() {
         var o = {};
         for (var i = 0; i < settingKeys.length; i++) {
@@ -6057,7 +6115,8 @@ Scope {
         var s = JSON.stringify(o, null, 2);
         if (s === lastSavedSettings) return;
         lastSavedSettings = s;
-        store.setText(s);
+        if (typeof root.queueSettingsWrite === "function") root.queueSettingsWrite(s);
+        else store.setText(s);
     }
     function applySettings(o, keysToApply) {
         if (!o || typeof o !== "object") return;
@@ -6118,13 +6177,21 @@ Scope {
     property bool barSettingsDone: false
     property bool barSettingsFailed: false
     property bool settingsMerged: false
+    property string settingsMergeSig: ""
+    property int settingsMergeCount: 0
     function mergeSettings() {
         if (settingsMerged || !dockLookDone || !barSettingsDone) return;
+        var sig = MenuBar.settingsMergeSig(dockLookText, barSettingsText, barSettingsFailed);
+        if (sig === settingsMergeSig) { settingsMerged = true; return; }
+        settingsMergeSig = sig;
         settingsMerged = true;
+        settingsMergeCount++;
+        var barObj = null;
+        if (!barSettingsFailed) { try { barObj = JSON.parse(barSettingsText); } catch (err) { barObj = null; } }
         try {
             var o = JSON.parse(dockLookText);
-            root.applySettings(o, ["darkMode", "appearanceMode", "accent", "fontFamily", "glassOpacity", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "wallpaperPath"]);
-            if (o.dockStyle !== undefined) root.barStyle = (o.dockStyle === "liquid") ? "liquid" : "blur";
+            root.applySettings(o, ["darkMode", "appearanceMode", "accent", "fontFamily", "glassOpacity", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "wallpaperPath"].filter(function (k) { return !barObj || barObj[k] === undefined; }));
+            if (o.dockStyle !== undefined && (!barObj || barObj.barStyle === undefined)) root.barStyle = (o.dockStyle === "liquid") ? "liquid" : "blur";
         } catch (err) { }
         if (barSettingsFailed) { root.ccMigRec = true; root.settingsReady = true; if (root.barStyle === "liquid") root.startGlass(); return; }
         try { root.applySettings(JSON.parse(barSettingsText), root.settingKeys); } catch (err) { }
@@ -6167,9 +6234,12 @@ Scope {
     FileView {
         id: store
         path: root.configDir + "/settings.json"
+        atomicWrites: true
         printErrors: false
         onLoaded: { root.barSettingsText = text(); root.lastSavedSettings = text(); root.barSettingsDone = true; root.mergeSettings(); }
         onLoadFailed: { root.barSettingsFailed = true; root.barSettingsDone = true; root.mergeSettings(); }
+        onSaved: root.finishSettingsWrite()
+        onSaveFailed: root.finishSettingsWrite()
     }
 
     // ═════════════ LIQUID GLASS BACKEND (same pipeline as macdock) ═════════════
@@ -7532,8 +7602,10 @@ Scope {
             readonly property int lagFrames: wantH > layerH ? 1 : 3
             onWantHChanged: {
                 layerH = layerH;     // drop the start-up binding: from here layerH only follows wantH through the lag
+                cancelPointerRefocusPostCommit();
                 if (!ui.Window.window) { layerH = wantH; return; }
                 if (wantH < layerH) pointerRefocus = true;
+                else pointerRefocus = false;
                 layerLag = lagFrames;
                 ui.Window.window.update();
             }
@@ -7549,8 +7621,10 @@ Scope {
                     if (win.layerLag <= 0) return;     // a late call after the last step: below 0 no resize logic would run at all
                     if (w.height !== win.wantH) { w.height = win.wantH; win.layerLag = win.lagFrames; }     // also when a configure with the old size won
                     else if (--win.layerLag === 0) {
+                        var armPostCommit = win.pointerRefocus && !ui.modalOpen;
                         win.layerH = win.wantH;
                         if (win.pointerRefocus) { win.pointerRefocus = false; if (!ui.modalOpen) Hyprland.dispatch(MenuBar.POINTER_REFOCUS_DISPATCH); }
+                        if (armPostCommit) win.armPointerRefocusPostCommit();
                     }
                     w.update();     // also after the last step: the frame commits the new layer size right away
                 }
@@ -7574,6 +7648,44 @@ Scope {
             // the same spot was lost (E2E-BUG-003). Once the shrink has been committed the cursor is moved onto its own
             // position, which makes Hyprland hand the pointer to the window below.
             property bool pointerRefocus: false
+            // R2-BUG-010 (E2E-BUG-003): the dispatch in onAfterAnimating runs right before w.update() commits the
+            // shrunk set_size, so Hyprland can receive the IPC before the Wayland commit lands. A single follow-up
+            // dispatch waits for frameSwapped (the committed frame) + a 1-frame settle, and cancels immediately if
+            // a modal re-opens or another resize starts (never calls w.update(), so no render loop).
+            property bool pointerRefocusWaitingSwap: false
+            property bool pointerRefocusPending: false
+            function armPointerRefocusPostCommit() {
+                pointerRefocusPending = true;
+                pointerRefocusWaitingSwap = true;
+                pointerRefocusSettleT.stop();
+                pointerRefocusFallbackT.restart();
+            }
+            function cancelPointerRefocusPostCommit() {
+                pointerRefocusWaitingSwap = false;
+                pointerRefocusPending = false;
+                pointerRefocusSettleT.stop();
+                pointerRefocusFallbackT.stop();
+            }
+            function flushPointerRefocusPostCommit() {
+                var ok = MenuBar.shouldDispatchPostCommitRefocus(pointerRefocusPending, ui.modalOpen, layerLag, layerH, wantH);
+                cancelPointerRefocusPostCommit();
+                if (ok) Hyprland.dispatch(MenuBar.POINTER_REFOCUS_DISPATCH);
+            }
+            Timer { id: pointerRefocusSettleT; interval: 16; onTriggered: win.flushPointerRefocusPostCommit() }
+            Timer { id: pointerRefocusFallbackT; interval: 80; onTriggered: win.flushPointerRefocusPostCommit() }
+            Connections {
+                target: win.pointerRefocusWaitingSwap ? ui.Window.window : null
+                function onFrameSwapped() {
+                    if (!win.pointerRefocusWaitingSwap) return;
+                    win.pointerRefocusWaitingSwap = false;
+                    pointerRefocusFallbackT.stop();
+                    if (!win.pointerRefocusPending || ui.modalOpen || win.layerLag > 0 || win.layerH !== win.wantH) {
+                        win.cancelPointerRefocusPostCommit();
+                        return;
+                    }
+                    pointerRefocusSettleT.restart();
+                }
+            }
 
             exclusionMode: ExclusionMode.Ignore
 
@@ -7990,6 +8102,7 @@ Scope {
                 readonly property bool modalVisible: menuPop.visible || !!loaderProp(ccL, "visible") || cal.visible || !!loaderProp(wifiPopL, "visible") || !!loaderProp(btPopL, "visible") || trayPop.visible || overflowPop.visible || !!loaderProp(notifPopL, "visible") || !!loaderProp(volPopL, "visible") || !!loaderProp(batPopL, "visible") || !!loaderProp(wxPopL, "visible") || kbPop.visible || !!loaderProp(hubPopL, "visible") || sysPop.visible || txPop.visible
                 readonly property bool anyVisible: modalVisible || toastArea.visible
                 readonly property bool modalOpen: (pop !== "" && pop !== "spot") || modalVisible
+                onModalOpenChanged: if (modalOpen) win.cancelPointerRefocusPostCommit()
                 onAnyVisibleChanged: root.popCount = Math.max(0, root.popCount + (anyVisible ? 1 : -1))
                 Component.onDestruction: { if (anyVisible) root.popCount = Math.max(0, root.popCount - 1); if (hubVisible) root.hubOpenCount = Math.max(0, root.hubOpenCount - 1); }
                 // only the audio hub needs the 3-s Discord/earbuds live poll; other popovers keep the 15-s background poll
@@ -8402,8 +8515,19 @@ Scope {
                 // full-height mask only exists on the monitor that owns the menu). Raw events keep this free of polling.
                 // MenuBar.shouldDismissOnHyprEvent ignores the empty activewindowv2 that Hyprland emits for the menu's own
                 // keyboard grab (it would otherwise close every menu ~120 ms after opening).
+                // R2-PERF-005: consume the pre-filtered central hub (and disconnect completely when no modal is open);
+                // fall back to Hyprland directly only when MacBar is loaded standalone without shell.qml's hub.
+                function handleDismissHyprEvent(name, data) {
+                    if (!ui.modalOpen) return;
+                    if (MenuBar.shouldDismissOnHyprEvent(name, data)
+                        && !MenuBar.isFocusReturn(name, data, ui.popOrigin)) ui.pop = "";
+                }
                 Connections {
-                    target: Hyprland
+                    target: (ui.modalOpen && root.hasHyprHub) ? root.hub : null
+                    function onHyprRawEvent(name, data) { ui.handleDismissHyprEvent(name, data); }
+                }
+                Connections {
+                    target: (ui.modalOpen && !root.hasHyprHub) ? Hyprland : null
                     function onRawEvent(event) {
                         if (!ui.modalOpen) return;
                         if (MenuBar.shouldDismissOnHyprEvent(event ? event.name : "", event ? event.data : "")
@@ -8908,6 +9032,9 @@ Scope {
                                         required property bool actPulse
                                         required property string actAction
                                         required property string actStop
+                                        // R2-PERF-004: only animate while this pill is actually visible on screen (not hidden,
+                                        // not auto-hidden, not tucked in a closed overflow shelf, not in Game Mode).
+                                        readonly property bool animActive: visible && liveActBtn.visible && win.visible && win.barShown && (!rightRow.over.liveActivity || overflowPop.shown) && actPulse && !root.reduceMotion && !root.gaming
                                         height: 20; radius: 10
                                         width: actContent.implicitWidth + 14
                                         color: Qt.rgba(Qt.color(actColor).r, Qt.color(actColor).g, Qt.color(actColor).b, 0.24)
@@ -8918,12 +9045,14 @@ Scope {
                                             anchors.centerIn: parent
                                             spacing: 5
                                             Row {
+                                                id: actWaveRow
                                                 visible: actPill.actKind === "wave"
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 spacing: 2
                                                 Repeater {
                                                     model: [7, 12, 8]
                                                     Rectangle {
+                                                        id: actWaveBar
                                                         required property int modelData
                                                         required property int index
                                                         width: 2; radius: 1
@@ -8931,7 +9060,7 @@ Scope {
                                                         anchors.verticalCenter: parent.verticalCenter
                                                         color: actPill.actColor
                                                         SequentialAnimation on height {
-                                                            running: actPill.actPulse && !root.reduceMotion && win.barShown
+                                                            running: actWaveBar.visible && actWaveRow.visible && actPill.animActive
                                                             loops: Animation.Infinite
                                                             NumberAnimation { from: 4; to: 12; duration: 380 + index * 90 }
                                                             NumberAnimation { from: 12; to: 5; duration: 420 + index * 70 }
@@ -8940,12 +9069,13 @@ Scope {
                                                 }
                                             }
                                             Rectangle {
+                                                id: actPulseDot
                                                 visible: actPill.actKind !== "wave"
                                                 width: 6; height: 6; radius: 3
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 color: actPill.actColor
                                                 SequentialAnimation on opacity {
-                                                    running: actPill.actPulse && !root.reduceMotion && win.barShown
+                                                    running: actPulseDot.visible && actPill.animActive
                                                     loops: Animation.Infinite
                                                     NumberAnimation { from: 1.0; to: 0.35; duration: 700 }
                                                     NumberAnimation { from: 0.35; to: 1.0; duration: 700 }

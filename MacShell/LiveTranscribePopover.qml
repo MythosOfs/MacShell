@@ -91,6 +91,7 @@ Item {
                     Repeater {
                         model: [8, 14, 10]
                         Rectangle {
+                            id: txBar
                             required property int modelData
                             required property int index
                             width: 2.5; radius: 1.25
@@ -98,7 +99,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             color: txPop.tint
                             SequentialAnimation on height {
-                                running: txPop.recording && txPop.latchOn && !barRef.reduceMotion
+                                running: txPop.recording && txPop.latchOn && !barRef.reduceMotion && txBar.visible && txPop.visible && !barRef.gaming
                                 loops: Animation.Infinite
                                 NumberAnimation { from: 4; to: 15; duration: 360 + index * 80 }
                                 NumberAnimation { from: 15; to: 5; duration: 400 + index * 70 }
