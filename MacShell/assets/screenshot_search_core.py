@@ -1025,23 +1025,46 @@ def vision_timeout(prompt_text: str = "", max_tokens: int = 512) -> float:
     return min(VISION_TIMEOUT_MAX, max(60.0, 10.0 + prompt_tokens / 20.0 + max_tokens / 4.0))
 
 
-def describe(data, mime_type, port, window_app=""):
+def _sniff_image_codec(data: bytes) -> str:
+    """AI6-Wave5: trust image magic bytes, never the file extension alone."""
+    head = bytes(data[:32])
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if head.startswith(b"BM"):
+        return "bmp"
+    if head.startswith((b"II*\x00", b"MM\x00*")):
+        return "tiff"
+    return ""
+
+
+def describe(data, mime_type, port, window_app="", *, connection=None, owner_ok=None):
     import http.client
     import base64
     json_mod = _mod("json")
     # Direct loopback connection: no proxy or redirected uploads, and only to a listener that belongs to
     # this user (a foreign process that grabbed the port must never receive the screenshot). Asked first:
     # while the model server is down every index pass ends here, before it resizes an image for nobody.
-    if not _h("_port_owned_by_current_uid")(port):
+    # AI6-Wave5: a batch checks ownership once and passes owner_ok=True for every image.
+    if owner_ok is None and not _h("_port_owned_by_current_uid")(port):
+        raise OSError("vision port is not owned by the current user")
+    if owner_ok is False:
         raise OSError("vision port is not owned by the current user")
     magick = _mod("shutil").which("magick")
     if magick:
-        codec = mime_type.split("/", 1)[1]
+        # AI6-Wave5: pick the decoder from the actual bytes (fall back to auto-detection).
+        codec = _sniff_image_codec(data)
+        input_spec = f"{codec}:-[0]" if codec else "-[0]"
         # Limit visual tokens without touching the original or lowering OCR resolution.
         resized = _mod("subprocess").run([magick, "-limit", "thread", "2", "-limit", "width", "16384",
                                           "-limit", "height", "16384", "-limit", "memory", "384MiB",
                                           "-limit", "map", "768MiB", "-limit", "disk", "0",
-                                          f"{codec}:-[0]", "-resize", f"{VISION_MAX_SIDE}x{VISION_MAX_SIDE}>",
+                                          input_spec, "-resize", f"{VISION_MAX_SIDE}x{VISION_MAX_SIDE}>",
                                           "-background", "white", "-alpha", "remove", "-strip", "-quality", "88", "jpeg:-"],
                                          input=data, capture_output=True, timeout=20, check=True)
         data, mime_type = resized.stdout, "image/jpeg"
@@ -1059,17 +1082,41 @@ def describe(data, mime_type, port, window_app=""):
     token = _h("vision_token")()
     if token:
         headers["Authorization"] = "Bearer " + token
+    timeout = _h("vision_timeout")(prompt, 512)
+    shared = connection is not None
+    conn = connection if shared else http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    if shared:
+        try:
+            conn.timeout = timeout
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
+        except (OSError, AttributeError):
+            pass
     try:
-        with _closing(http.client.HTTPConnection("127.0.0.1", port, timeout=_h("vision_timeout")(prompt, 512))) as conn:
+        try:
             conn.request("POST", "/v1/chat/completions", json_mod.dumps(request, allow_nan=False), headers)
             response = conn.getresponse()
             if response.status in (400, 413, 422):
+                try:
+                    response.read(128 * 1024)
+                except Exception:
+                    pass
                 raise ImageRejected
             if response.status != 200:
+                try:
+                    response.read(128 * 1024)
+                except Exception:
+                    pass
                 raise OSError(f"vision server HTTP {response.status}")
             text = json_mod.loads(response.read(128 * 1024))["choices"][0]["message"]["content"]
-    except http.client.HTTPException as error:
-        raise OSError(str(error)) from error
+        except http.client.HTTPException as error:
+            raise OSError(str(error)) from error
+    finally:
+        if not shared:
+            try:
+                conn.close()
+            except Exception:
+                pass
     result = json_mod.loads(text)
     title = clean_text(result["title"], 120)
     # Window metadata wins over model guesses; fall back to the model's app field only when absent.
@@ -1093,13 +1140,40 @@ def _ocr_workers() -> int:
 
 
 def _ocr_pending(pending, languages):
-    """OCR up to 24 screenshots with a bounded worker pool; same text per image as the serial path."""
+    """OCR up to 24 screenshots with a bounded worker pool and byte budget; same text per image as serial."""
     sub = _mod("subprocess")
     rec_fn = _h("recognize")
     read_fn = _h("read_image")
+    threading_mod = _mod("threading")
+    budget = MAX_IMAGE_BYTES
+    used = [0]
+    cond = threading_mod.Condition()
+
+    def reserve(path):
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_IMAGE_BYTES:
+            return None
+        need = int(info.st_size)
+        with cond:
+            # AI6-Wave5: bound concurrent image bytes (e.g. 8 x 16 MiB) to the byte budget.
+            while used[0] + need > budget:
+                cond.wait()
+            used[0] += need
+        return need
+
+    def release(need):
+        with cond:
+            used[0] -= need
+            cond.notify_all()
 
     def one(row):
         rowid, path, stamp = row
+        need = reserve(path)
+        if need is None:
+            return rowid, None
         try:
             return rowid, rec_fn(read_fn(path, stamp), languages)
         except (OSError, ImageChanged):
@@ -1110,6 +1184,8 @@ def _ocr_pending(pending, languages):
             return rowid, None
         except Exception:
             return rowid, None
+        finally:
+            release(need)
     workers = min(_h("_ocr_workers")(), len(pending))
     if workers <= 1:
         return [one(row) for row in pending]
@@ -1452,6 +1528,7 @@ def _make_inotify_state(key, folder):
         "home_dir": str(home),
         "languages": "",
         "languages_known": False,
+        "languages_next_check": 0.0,
         "last_port": None,
         "pending": False,
         "last_result": None,
@@ -1534,6 +1611,34 @@ def _compute_languages(db) -> str:
     return ""
 
 
+def _languages_recheck_interval() -> float:
+    raw = os.environ.get("MACSHELL_SCREENSHOT_LANGUAGES_RECHECK")
+    if raw:
+        try:
+            return max(0.0, min(3600.0, float(raw)))
+        except ValueError:
+            pass
+    return 30.0
+
+
+def _refresh_languages_if_due(db, state) -> str:
+    """AI6-Wave5: detect tesseract installed after daemon start without spawning on every fast path."""
+    languages = state.get("languages", "")
+    if languages:
+        return languages
+    # Cheap PATH probe on every fast path; only a present binary may pay for --list-langs (cooldown).
+    if _mod("shutil").which("tesseract") is None:
+        return ""
+    if time.monotonic() < state.get("languages_next_check", 0.0):
+        return ""
+    computed = _h("_compute_languages")(db)
+    state["languages_next_check"] = time.monotonic() + _languages_recheck_interval()
+    state["languages_known"] = True
+    if computed:
+        state["languages"] = computed
+    return computed
+
+
 def _process_media(db, port, rename_since_ms, languages):
     sub = _mod("subprocess")
     if languages:
@@ -1554,35 +1659,55 @@ def _process_media(db, port, rename_since_ms, languages):
         vision = "on"
         pending = db.execute("""SELECT id, path, stamp FROM shots_meta
             WHERE vision_done IS NULL ORDER BY modified DESC LIMIT 8""").fetchall()
-        for rowid, path, stamp in pending:
-            try:
-                data = _h("read_image")(path, stamp)
-            except (OSError, ImageChanged):
-                continue
-            window_class, window_title = _h("read_window_xattrs")(path)
-            window_app = _h("app_prefix_from_window")(window_class, window_title)
-            try:
-                ext = os.path.splitext(path)[1].lower()
-                metadata = _h("describe")(data, IMAGE_TYPES[ext], port, window_app=window_app)
-            except ImageRejected:
-                with db:
-                    db.execute("UPDATE shots_meta SET vision_done=-1 WHERE id=?", (rowid,))
-                continue  # A permanently rejected image must not block the queue. OCR remains searchable.
-            except (KeyError, IndexError, TypeError, ValueError, sub.SubprocessError):
-                continue  # Bad/incomplete vision result: leave vision_done NULL so it is retried next pass.
-            except TimeoutError:
-                break  # Give the local model time to finish before requesting the next image; retry next pass.
-            except (OSError, http.client.HTTPException):
+        if pending:
+            # AI6-Wave5: one /proc ownership check and one keep-alive HTTP connection per batch.
+            owner_ok = _h("_port_owned_by_current_uid")(port)
+            if not owner_ok:
                 vision = "unavailable"
-                break  # Retry next pass. OCR runs independently of the server.
-            try:
-                path, stamp = _h("rename_capture")(path, stamp, metadata[0], rename_since_ms)
-            except OSError as error:
-                print(f"Screenshot search: could not rename capture ({error.strerror})", file=sys.stderr)
-            with db:
-                db.execute("""UPDATE shots_meta SET title=?, description=?, tags=?, vision_done=1,
-                    path=?, name=?, stamp=? WHERE id=?""",
-                           (*metadata, path, os.path.basename(path), stamp, rowid))
+                pending = []
+                conn = None
+            else:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=_h("vision_timeout")())
+        else:
+            owner_ok = None
+            conn = None
+        try:
+            for rowid, path, stamp in pending:
+                try:
+                    data = _h("read_image")(path, stamp)
+                except (OSError, ImageChanged):
+                    continue
+                window_class, window_title = _h("read_window_xattrs")(path)
+                window_app = _h("app_prefix_from_window")(window_class, window_title)
+                try:
+                    ext = os.path.splitext(path)[1].lower()
+                    metadata = _h("describe")(data, IMAGE_TYPES[ext], port, window_app=window_app,
+                                               connection=conn, owner_ok=owner_ok)
+                except ImageRejected:
+                    with db:
+                        db.execute("UPDATE shots_meta SET vision_done=-1 WHERE id=?", (rowid,))
+                    continue  # A permanently rejected image must not block the queue. OCR remains searchable.
+                except (KeyError, IndexError, TypeError, ValueError, sub.SubprocessError):
+                    continue  # Bad/incomplete vision result: leave vision_done NULL so it is retried next pass.
+                except TimeoutError:
+                    break  # Give the local model time to finish before requesting the next image; retry next pass.
+                except (OSError, http.client.HTTPException):
+                    vision = "unavailable"
+                    break  # Retry next pass. OCR runs independently of the server.
+                try:
+                    path, stamp = _h("rename_capture")(path, stamp, metadata[0], rename_since_ms)
+                except OSError as error:
+                    print(f"Screenshot search: could not rename capture ({error.strerror})", file=sys.stderr)
+                with db:
+                    db.execute("""UPDATE shots_meta SET title=?, description=?, tags=?, vision_done=1,
+                        path=?, name=?, stamp=? WHERE id=?""",
+                               (*metadata, path, os.path.basename(path), stamp, rowid))
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
     pending = False
     if languages and db.execute("SELECT 1 FROM shots_meta WHERE ocr_lang IS NULL OR ocr_lang <> ? LIMIT 1",
                                 (languages,)).fetchone():
@@ -1634,10 +1759,12 @@ def index(db, folder, port, rename_since_ms):
             if events is not None and not any(mask & _IN_REBUILD_MASK for _wd, mask, _name in events):
                 if not events:
                     # AI5-PERF-005 no-op fast path: zero events + unchanged dirs -> skip 10k lstat/FTS scan.
+                    old_languages = state.get("languages", "")
+                    languages = old_languages or _h("_refresh_languages_if_due")(db, state)
                     if (state.get("languages_known") and state.get("last_port") == port
-                            and not state.get("pending") and state.get("last_result") is not None):
+                            and not state.get("pending") and state.get("last_result") is not None
+                            and not (languages and not old_languages)):
                         return dict(state["last_result"])
-                    languages = state.get("languages", "")
                     vision, pending = _process_media(db, port, rename_since_ms, languages)
                     result = {"ocr": bool(languages), "vision": vision, "pending": pending}
                     state["last_result"] = dict(result)
@@ -1645,7 +1772,7 @@ def index(db, folder, port, rename_since_ms):
                     state["pending"] = bool(pending)
                     return result
                 if _apply_inotify_events(db, state, events):
-                    languages = state.get("languages", "")
+                    languages = state.get("languages", "") or _h("_refresh_languages_if_due")(db, state)
                     vision, pending = _process_media(db, port, rename_since_ms, languages)
                     result = {"ocr": bool(languages), "vision": vision, "pending": pending}
                     state["last_result"] = dict(result)
@@ -1663,6 +1790,7 @@ def index(db, folder, port, rename_since_ms):
     if state is not None:
         state["languages"] = languages
         state["languages_known"] = True
+        state["languages_next_check"] = 0.0
         state["last_result"] = dict(result)
         state["last_port"] = port
         state["pending"] = bool(result.get("pending"))
@@ -1753,22 +1881,23 @@ def _open_search_db(db_path: str):
 
 
 def _build_search_sql(match: str, has_meta: bool):
+    # AI6-Wave5: no hard LIMIT here; search() fetches in cursor batches so dead entries cannot starve results.
     if has_meta:
         if match:
             return (
                 "SELECT m.path, m.title, m.description, m.tags "
                 "FROM shots JOIN shots_meta m ON m.id = shots.rowid "
-                "WHERE shots MATCH ? ORDER BY bm25(shots, 1, 4, 2, 3, 1), m.modified DESC LIMIT 60",
+                "WHERE shots MATCH ? ORDER BY bm25(shots, 1, 4, 2, 3, 1), m.modified DESC",
                 (match,),
             )
-        return "SELECT path, title, description, tags FROM shots_meta ORDER BY modified DESC LIMIT 60", ()
+        return "SELECT path, title, description, tags FROM shots_meta ORDER BY modified DESC", ()
     if match:
         return (
             "SELECT path, title, description, tags FROM shots "
-            "WHERE shots MATCH ? ORDER BY bm25(shots, 1, 4, 2, 3, 1), modified DESC LIMIT 60",
+            "WHERE shots MATCH ? ORDER BY bm25(shots, 1, 4, 2, 3, 1), modified DESC",
             (match,),
         )
-    return "SELECT path, title, description, tags FROM shots ORDER BY modified DESC LIMIT 60", ()
+    return "SELECT path, title, description, tags FROM shots ORDER BY modified DESC", ()
 
 
 def search(query, limit: int = 60):
@@ -1828,8 +1957,31 @@ def search(query, limit: int = 60):
             _register_db_atexit()
         has_meta = _DB_HAS_META.get(db_path, False)
         sql, args = _build_search_sql(match, has_meta)
+
+        def collect(connection, sql_text, sql_args):
+            found = []
+            cursor = connection.execute(sql_text, sql_args)
+            try:
+                batch_size = max(64, limit)
+                while len(found) < limit:
+                    batch = cursor.fetchmany(batch_size)
+                    if not batch:
+                        break
+                    for path, title, desc, tags in batch:
+                        if _is_regular_non_symlink(path):
+                            found.append({"path": path, "title": title or "", "description": desc or "",
+                                          "tags": tags.splitlines() if tags else []})
+                            if len(found) >= limit:
+                                break
+            finally:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
+            return found
+
         try:
-            rows = db.execute(sql, args).fetchall()
+            out = collect(db, sql, args)
         except sqlite.OperationalError:
             # Connection may have hit a read-only FS or WAL recovery error: reopen via fallback once.
             _DB_CACHE.pop(db_path, None)
@@ -1846,14 +1998,7 @@ def search(query, limit: int = 60):
             _DB_HAS_META[db_path] = has_meta
             _register_db_atexit()
             sql, args = _build_search_sql(match, has_meta)
-            rows = db.execute(sql, args).fetchall()
-    out = []
-    for path, title, desc, tags in rows:
-        if _is_regular_non_symlink(path):
-            out.append({"path": path, "title": title or "", "description": desc or "",
-                        "tags": tags.splitlines() if tags else []})
-            if len(out) >= limit:
-                break
+            out = collect(db, sql, args)
     return out
 
 
@@ -2106,8 +2251,8 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
             except Exception:
                 try:
                     out = _h("search")(query, limit=limit)
-                except Exception as err:
-                    emit({"id": req_id, "ok": False, "error": str(err)})
+                except Exception:
+                    emit({"id": req_id, "ok": False, "error": "search failed"})
                     return
             emit({"id": req_id, "ok": True, "result": out if isinstance(out, list) else []})
         else:
@@ -2180,8 +2325,8 @@ def _daemon_index_request(req: dict) -> dict:
         if isinstance(raw_rename, bool):
             raise ValueError("invalid rename_since_ms")
         rename_since_ms = int(raw_rename)
-    except (TypeError, ValueError, OverflowError) as error:
-        return {"ok": False, "error": str(error)}
+    except (TypeError, ValueError, OverflowError):
+        return {"ok": False, "error": "invalid request"}
     try:
         directory = _h("storage")()
         directory.mkdir(parents=True, exist_ok=True)
@@ -2194,8 +2339,8 @@ def _daemon_index_request(req: dict) -> dict:
             with _closing(_h("open_index_db")(directory / "index.sqlite3", timeout=2)) as db:
                 result = _h("index")(db, folder, port, rename_since_ms)
         return {"ok": True, "result": result}
-    except Exception as error:
-        return {"ok": False, "error": str(error)}
+    except Exception:
+        return {"ok": False, "error": "index failed"}
 
 
 def _make_wake_pipe() -> tuple[int, int]:
@@ -2296,18 +2441,41 @@ def serve() -> int:
 
     wake_closed = [False]
     sem = threading_mod.BoundedSemaphore(32)
+    # AI6-Wave5: RLock so a signal arriving while the main loop holds active_lock can still wake().
+    active_lock = threading_mod.RLock()
 
     def wake() -> None:
-        if wake_closed[0]:
-            return
+        with active_lock:
+            if wake_closed[0]:
+                return
+            try:
+                os.write(wake_w, b"\x01")
+            except OSError:
+                pass
+
+    # AI6-Wave5: watch the socket's directory so an external unlink/replace ends the daemon promptly.
+    sock_watch_fd = -1
+    socket_name = os.fsencode(os.path.basename(path))
+    if bound_inode is not None:
+        cand_fd = _h("_inotify_init")()
+        if cand_fd >= 0:
+            if _h("_inotify_add_watch")(cand_fd, directory) >= 0:
+                sock_watch_fd = cand_fd
+            else:
+                try:
+                    os.close(cand_fd)
+                except OSError:
+                    pass
+
+    def socket_lost() -> bool:
         try:
-            os.write(wake_w, b"\x01")
+            info = os.lstat(path)
         except OSError:
-            pass
+            return True
+        return not stat.S_ISSOCK(info.st_mode) or info.st_ino != bound_inode
 
     in_flight = [0]
     need_wake = [False]
-    active_lock = threading_mod.Lock()
     conns: set = set()
     threads: set = set()
     last = [time.monotonic()]
@@ -2374,8 +2542,8 @@ def serve() -> int:
                                 limit = _safe_limit(req.get("limit", 60))
                                 try:
                                     resp = {"ok": True, "result": _h("search")(str(req.get("query") or "")[:400], limit=limit)}
-                                except Exception as error:
-                                    resp = {"ok": False, "error": str(error)}
+                                except Exception:
+                                    resp = {"ok": False, "error": "search failed"}
                             elif op == "index":
                                 resp = _h("_daemon_index_request")(req)
                             else:
@@ -2424,6 +2592,9 @@ def serve() -> int:
         # AI4-PERF-006: 0-Hz idle select() — block for the full remaining idle timeout (or indefinitely while busy)
         # until an accept(), stop/signal wake-pipe event, or actual idle expiration.
         while not stop.is_set():
+            if bound_inode is not None and socket_lost():
+                stop.set()
+                break
             with active_lock:
                 busy = in_flight[0] > 0
                 remaining = idle - (time.monotonic() - last[0])
@@ -2435,8 +2606,11 @@ def serve() -> int:
                 else:
                     need_wake[0] = False
                     timeout = remaining
+            watch_fds = [srv, wake_r]
+            if sock_watch_fd >= 0:
+                watch_fds.append(sock_watch_fd)
             try:
-                ready, _, _ = select.select([srv, wake_r], [], [], timeout)
+                ready, _, _ = select.select(watch_fds, [], [], timeout)
             except InterruptedError:
                 continue
             except (OSError, ValueError):
@@ -2452,6 +2626,27 @@ def serve() -> int:
                         break
                 if stop.is_set():
                     break
+            if sock_watch_fd >= 0 and sock_watch_fd in ready:
+                events = _h("_inotify_drain")(sock_watch_fd)
+                if events is None:
+                    try:
+                        os.close(sock_watch_fd)
+                    except OSError:
+                        pass
+                    sock_watch_fd = -1
+                else:
+                    lost = False
+                    for _wd, mask, name in events:
+                        if mask & (_IN_Q_OVERFLOW | _IN_DELETE_SELF | _IN_MOVE_SELF | _IN_UNMOUNT | _IN_IGNORED):
+                            lost = True
+                            break
+                        if name == socket_name and mask & (_IN_DELETE | _IN_MOVED_FROM | _IN_CREATE | _IN_MOVED_TO):
+                            if socket_lost():
+                                lost = True
+                                break
+                    if lost or socket_lost():
+                        stop.set()
+                        break
             if srv not in ready:
                 continue
             try:
@@ -2495,6 +2690,12 @@ def serve() -> int:
                     pass
     finally:
         stop.set()
+        if sock_watch_fd >= 0:
+            try:
+                os.close(sock_watch_fd)
+            except OSError:
+                pass
+            sock_watch_fd = -1
         try:
             srv.close()
         except OSError:
