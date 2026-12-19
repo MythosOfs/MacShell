@@ -28,6 +28,7 @@ VISION_TIMEOUT = 180.0
 HEALTH_POLL_SEC = 0.02
 MTP_DRAFT_MAX = 512 * 1024 ** 2
 MAX_SELECTION = 4000
+MAX_REQUEST_BYTES = 64 * 1024
 _HOST = None
 
 
@@ -388,11 +389,38 @@ def slots_verbatim(question: str, actions: list[dict]) -> bool:
     return True
 
 def clean_text(s: str, limit: int) -> str:
-    return _h("clean_text")(s, limit)
+    out = []
+    ctrl = False
+    for ch in s:
+        o = ord(ch)
+        if o < 32 or o == 127:
+            if not ctrl:
+                out.append(" ")
+                ctrl = True
+        else:
+            out.append(ch)
+            ctrl = False
+    return "".join(out).strip()[:limit]
+
+
+def parse_context_prefix(text: str) -> tuple[str, str]:
+    s = str(text or "").strip()
+    low = s.lower()
+    for tag in ("screen", "sel"):
+        head = "@" + tag
+        if low.startswith(head):
+            j = len(head)
+            if j == len(s) or not (s[j].isalnum() or s[j] == "_"):
+                k = j
+                while k < len(s) and s[k] in ":,+\t\r\n ":
+                    k += 1
+                return tag, s[k:].strip()
+    return "", s
 
 
 def context_question(mode: str, question: str) -> str:
-    return _h("context_question")(mode, question)
+    q = clean_text(question, MAX_QUESTION)
+    return q or CONTEXT_DEFAULT_QUESTION.get(mode, "")
 
 
 def openai_tools() -> list[dict]:
@@ -2131,7 +2159,10 @@ class Daemon(LlamaSlot):
         finally:
             os.umask(old)
         srv.listen(4)
-        _signal().signal(_signal().SIGTERM, exit_on_signal)
+        _sig = _signal()
+        _sig.signal(_sig.SIGTERM, exit_on_signal)
+        if hasattr(_sig, "SIGINT"):
+            _sig.signal(_sig.SIGINT, exit_on_signal)
         # No accept() timeout: it woke the daemon twice a second for its whole idle life. The loop sleeps in select()
         # until a client connects, the idle time is up, or _wake() says a request ended or `stop` arrived.
         self._wake_r, self._wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
@@ -2176,6 +2207,14 @@ class Daemon(LlamaSlot):
             fds, (self._wake_r, self._wake_w) = (self._wake_r, self._wake_w), (-1, -1)
             for fd in fds:
                 os.close(fd)
+            try:
+                _fcntl().flock(lock, _fcntl().LOCK_UN)
+            except OSError:
+                pass
+            try:
+                lock.close()
+            except OSError:
+                pass
         return 0
 
     def _wake(self) -> None:
@@ -2259,16 +2298,25 @@ class Daemon(LlamaSlot):
             if uid != os.getuid():
                 return True
             buf = b""
-            while b"\n" not in buf and len(buf) < 16384:
+            while b"\n" not in buf:
+                if len(buf) > MAX_REQUEST_BYTES:
+                    self._send(conn, {"ok": False, "error": "request too large"})
+                    return True
                 chunk = conn.recv(4096)
                 if not chunk:
                     break
                 buf += chunk
-            req = _json().loads(buf.split(b"\n", 1)[0] or b"{}")
+            line = buf.split(b"\n", 1)[0]
+            if len(line) > MAX_REQUEST_BYTES:
+                self._send(conn, {"ok": False, "error": "request too large"})
+                return True
+            req = _json().loads(line or b"{}")
         except (OSError, ValueError, _struct().error):
             return True
         op = req.get("op") if isinstance(req, dict) else None
         if op == "stop":
+            # The ack always goes out before _stop wakes the accept loop, so the client never reads EOF instead.
+            self._send(conn, {"ok": True})
             # Abort a running generation first (the ask thread holds _gen_lock and returns on the cancel flag), then
             # take the lock to stop llama-server without racing the request. stop is never queued behind the model.
             self._stopping = self.router._stopping = True
@@ -2279,7 +2327,7 @@ class Daemon(LlamaSlot):
                 self.stop_vision()
             self._stop = True
             self._wake()
-            reply, keep = {"ok": True}, True
+            return True
         elif op == "status":
             p = self.proc
             reply, keep = {"ok": True, "llama": bool(p and p.poll() is None),
@@ -2428,6 +2476,168 @@ def recent_reminders() -> str:
     except OSError:
         lines = []
     return "\n".join("• " + clean_text(l, 160) for l in lines[-5:]) if lines else "No reminders saved yet."
+
+
+# ── host helpers (formerly in shell-ai.py; host globals still win through _h) ────────────────────────────
+
+def load_config() -> dict:
+    return _core.load_shell_config()
+
+
+def save_config_key(key: str, value: str) -> dict:
+    return _core.save_shell_config_key(key, value)
+
+
+def recommended_text_model() -> str:
+    rel = AI_RUNTIME.DEFAULT_MODELS["text"]
+    p = os.path.join(_core.model_root(), rel)
+    return p if os.path.isfile(p) and p.lower().endswith(".gguf") else ""
+
+
+def find_models() -> list[dict]:
+    return _core.find_models(AI_RUNTIME)
+
+
+def _ac():
+    return _core
+
+
+def _sock_path() -> str:
+    return os.path.join(_core.ensure_runtime_dir(), "macshell-shell-ai.sock")
+
+
+def _spawn_daemon() -> None:
+    _core.spawn_daemon([sys.executable, "-S", "-I", "-B", os.path.join(HERE, "shell-ai.py"), "serve"])
+
+
+def request(req: dict, timeout: float) -> dict | None:
+    return _core.request_unix(_sock_path(), req, timeout)
+
+
+def _with_daemon(call_fn):
+    return _core.with_daemon(call_fn, _spawn_daemon)
+
+
+def prewarm() -> dict:
+    if not _h("load_config")()["aiEnabled"]:
+        return DISABLED_REPLY
+    timeout = START_TIMEOUT + 20.0
+    try:
+        return _with_daemon(lambda: request({"op": "prewarm"}, timeout)) or {"ok": False, "error": "request"}
+    except (OSError, ValueError):
+        return {"ok": False, "error": "request"}
+
+
+def ask_timeout(mode: str) -> float:
+    return START_TIMEOUT + (VISION_TIMEOUT if mode == "screen" else ASK_TIMEOUT) + 10
+
+
+def ask(question: str) -> dict:
+    mode, rest = parse_context_prefix(question)
+    question = context_question(mode, rest) if mode else clean_text(rest, MAX_QUESTION)
+    if not question:
+        return {"ok": False, "error": "empty", "answer": ""}
+    if not _h("load_config")()["aiEnabled"]:
+        return DISABLED_REPLY
+    if not mode:
+        fast = server_fast_path(question)
+        if fast is not None:
+            d = Daemon.__new__(Daemon)
+            res = d.finish({"actions": [fast], "answer": ""})
+            res["fastPath"] = True
+            return res
+    req = {"op": "ask", "q": question}
+    if mode:
+        req["context"] = {"mode": mode}
+    try:
+        return _with_daemon(lambda: request(req, ask_timeout(mode))) or {"ok": False, "answer": "No reply."}
+    except (OSError, ValueError):
+        return {"ok": False, "error": "request", "answer": "Shell AI did not answer in time."}
+
+
+def _cancel_asks(client) -> None:
+    """Drop the answers still on their way and stop their generation: only the newest question counts."""
+    if client.drop("done"):
+        try:
+            request({"op": "cancel"}, 5)
+        except (OSError, ValueError):
+            pass
+
+
+def _client_request(req: dict, client) -> None:
+    op = req.get("op")
+    req_id = req.get("id", 0)
+    if op == "prewarm":
+        if not _h("load_config")()["aiEnabled"]:
+            client.write({"type": "prewarm", "id": req_id, **DISABLED_REPLY})
+            return
+        timeout = START_TIMEOUT + 20.0
+        client.open(lambda: _with_daemon(lambda: _h("_ac")().open_unix(_sock_path(), {"op": "prewarm"}, timeout)),
+                    req_id, "prewarm", {"ok": False, "error": "request"}, timeout)
+    elif op == "cancel":
+        _cancel_asks(client)
+    elif op == "stop":
+        try:
+            request({"op": "stop"}, 15)
+        except (OSError, ValueError):
+            pass
+        client.write({"type": "stop", "id": req_id, "ok": True})
+    elif op == "ask":
+        mode, rest = parse_context_prefix(str(req.get("q") or ""))
+        ctx = dict(req["context"]) if isinstance(req.get("context"), dict) else {}
+        if ctx.get("mode") not in ("screen", "sel"):
+            ctx["mode"] = mode
+        mode = ctx["mode"]
+        if mode == "sel":
+            if not isinstance(ctx.get("selection"), str):
+                ctx["selection"] = _h("harvest_selection")()
+            if not isinstance(ctx.get("window"), dict):
+                ctx["window"] = _h("harvest_active_window")()
+        q = context_question(mode, rest) if mode else clean_text(rest, MAX_QUESTION)
+        if not q:
+            client.write({"type": "done", "id": req_id, "ok": False, "error": "empty", "answer": ""})
+            return
+        if not _h("load_config")()["aiEnabled"]:
+            client.write({"type": "done", "id": req_id, **DISABLED_REPLY})
+            return
+        _cancel_asks(client)
+        # AI2-PERF-009: allow streaming for mode === "screen" too (SpotlightContent.qml shows deltas immediately).
+        body = {"op": "ask", "q": q, "stream": bool(req.get("stream", True)),
+                "context": ctx if mode else None}
+        timeout = ask_timeout(mode)
+        client.open(lambda: _with_daemon(lambda: _h("_ac")().open_unix(_sock_path(), body, timeout)), req_id, "done",
+                    {"ok": False, "error": "request", "answer": "Shell AI did not answer in time."}, timeout)
+
+
+def client_loop() -> int:
+    """Persistent stdin/stdout NDJSON client for SpotlightContent.qml (0 idle CPU, streaming, no per-ask spawn)."""
+    return _core.NdjsonClient().run(_client_request)
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "ask" and len(argv) >= 3:
+        out = ask(argv[2])
+    elif cmd == "prewarm":
+        out = prewarm()
+    elif cmd == "client":
+        return client_loop()
+    elif cmd == "serve":
+        return serve_main()
+    elif cmd in ("stop", "status"):
+        try:
+            out = request({"op": cmd}, 15) or {}
+        except (OSError, ValueError):
+            out = {"ok": True, "running": False}
+    elif cmd == "config":
+        out = {**load_config(), "models": find_models()}
+    elif cmd == "config-set" and len(argv) >= 4:
+        out = save_config_key(argv[2], argv[3])
+    else:
+        sys.stderr.write(__doc__ or "")
+        return 2
+    sys.stdout.write(_c("json").dumps(out, separators=(",", ":")))
+    return 0
 
 
 def serve_main() -> int:

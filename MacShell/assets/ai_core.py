@@ -340,6 +340,7 @@ class CancelGate:
 
 
 CLIENT_IDLE = 600.0
+NDJSON_MAX_LINE = 1024 * 1024
 
 
 class NdjsonClient:
@@ -392,6 +393,9 @@ class NdjsonClient:
         st[5] = time.monotonic() + st[4]
         while b"\n" in st[0]:
             line, st[0] = st[0].split(b"\n", 1)
+            if len(line) > NDJSON_MAX_LINE:
+                self._finish(sock, None)
+                return
             if not line.strip():
                 continue
             try:
@@ -402,6 +406,9 @@ class NdjsonClient:
                 self.write({"id": st[1], **obj})
                 continue
             self._finish(sock, obj)
+            return
+        if len(st[0]) > NDJSON_MAX_LINE:
+            self._finish(sock, None)
             return
         if not chunk:
             self._finish(sock, None)
@@ -437,8 +444,15 @@ class NdjsonClient:
                 data = os.read(0, 65536)
                 if not data:
                     return 0
-                *lines, pending = (pending + data).split(b"\n")
+                combined = pending + data
+                if len(combined) > NDJSON_MAX_LINE and b"\n" not in combined:
+                    return 0                    # abort an incomplete line at the cap instead of growing forever
+                *lines, pending = combined.split(b"\n")
+                if len(pending) > NDJSON_MAX_LINE:
+                    return 0
                 for line in lines:
+                    if len(line) > NDJSON_MAX_LINE:
+                        return 0
                     try:
                         req = lazy("json").loads(line)
                     except ValueError:
