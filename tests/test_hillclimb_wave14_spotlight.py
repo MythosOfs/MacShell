@@ -577,5 +577,24 @@ class HeadlessQsProviderProcTest(unittest.TestCase):
         self.assertEqual(count, 1, f"expected 1 spawn on bad JSON, got {count}:\n{out}")
 
 
+class Bug150AiCoreContentDirsTest(unittest.TestCase):
+    def test_save_shell_config_key_preserves_colons_and_splits_comma_crlf(self):
+        mod = _load("ai_core_w14", ASSETS / "ai_core.py")
+        with tempfile.TemporaryDirectory() as d:
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            os.environ["XDG_CONFIG_HOME"] = d
+            try:
+                cfg = mod.save_shell_config_key("contentDirs", "~/2026:Notes, ~/Work:A\r\n~/Docs")
+                expected = ["~/2026:Notes", "~/Work:A", "~/Docs"]
+                self.assertEqual(cfg["contentDirs"], expected)
+                saved = json.loads((pathlib.Path(d) / "macbar" / "spotlight-content.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["contentDirs"], expected)
+            finally:
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+
 if __name__ == "__main__":
     unittest.main()

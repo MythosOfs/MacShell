@@ -497,7 +497,7 @@ def save_shell_config_key(key: str, value: str) -> dict:
     elif typ is list:
         parts, cur = [], []
         for ch in value:
-            if ch in ",:\n":
+            if ch in ",\r\n":
                 parts.append("".join(cur).strip())
                 cur = []
             else:
