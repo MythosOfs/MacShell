@@ -9,14 +9,38 @@ import sys
 import os
 import re
 import json
+import stat
 import hashlib
 import tempfile
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
 
 VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+MAX_JSON_BYTES = 2 * 1024 * 1024
+MAX_HTML_BYTES = 4 * 1024 * 1024
+MAX_LYRICS_FILES = 256
+ALLOWED_HOST_SUFFIXES = ("genius.com",)
+
+
+def _host_allowed(host):
+    host = (host or "").lower().rstrip(".")
+    return bool(host) and any(host == s or host.endswith("." + s) for s in ALLOWED_HOST_SUFFIXES)
+
+
+class _AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects that leave genius.com (no cookie/auth leak to a third-party host)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlsplit(newurl)
+        if target.scheme != "https" or not _host_allowed(target.hostname):
+            raise urllib.error.HTTPError(newurl, code, "redirect to a host outside the allowlist", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+urllib.request.install_opener(urllib.request.build_opener(_AllowedRedirectHandler()))
 
 class GeniusLyricsParser(HTMLParser):
     def __init__(self):
@@ -100,9 +124,38 @@ def write_cache_atomic(cache_file, result):
             tmp_path = f.name
             json.dump(result, f, ensure_ascii=False)
         os.replace(tmp_path, cache_file)
+        tmp_path = None
     finally:
-        if tmp_path and os.path.exists(tmp_path):
-            os.unlink(tmp_path)
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def prune_lyrics_cache(cache_dir, limit=MAX_LYRICS_FILES):
+    """Keep the newest lyrics cache files so an endless stream of tracks cannot fill the disk."""
+    try:
+        entries = []
+        for name in os.listdir(cache_dir):
+            if not (name.startswith("genius_") and name.endswith(".json")):
+                continue
+            path = os.path.join(cache_dir, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            entries.append((st.st_mtime, path))
+        entries.sort(key=lambda e: e[0], reverse=True)
+        for _, path in entries[limit:]:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 ARTIST_SPLIT = re.compile(r"\s*(?:,|&|;|/|\+|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b)\s*", re.IGNORECASE)
 
@@ -150,7 +203,10 @@ def fetch_genius_lyrics(artist, title, cache_dir):
     try:
         req = urllib.request.Request(search_url, headers=headers)
         with urllib.request.urlopen(req, timeout=7) as resp:
-            data = json.loads(resp.read().decode("utf-8", "ignore"))
+            raw_json = resp.read(MAX_JSON_BYTES + 1)
+        if len(raw_json) > MAX_JSON_BYTES:
+            return None
+        data = json.loads(raw_json.decode("utf-8", "ignore"))
 
         song_path = None
         sections = data.get("response", {}).get("sections", [])
@@ -170,7 +226,10 @@ def fetch_genius_lyrics(artist, title, cache_dir):
         song_url = f"https://genius.com{song_path}"
         req_page = urllib.request.Request(song_url, headers=headers)
         with urllib.request.urlopen(req_page, timeout=8) as page_resp:
-            html = page_resp.read().decode("utf-8", "ignore")
+            raw_html = page_resp.read(MAX_HTML_BYTES + 1)
+        if len(raw_html) > MAX_HTML_BYTES:
+            return None
+        html = raw_html.decode("utf-8", "ignore")
 
         parser = GeniusLyricsParser()
         parser.feed(html)
@@ -198,6 +257,7 @@ def fetch_genius_lyrics(artist, title, cache_dir):
                 "source": "genius"
             }
             write_cache_atomic(cache_file, result)
+            prune_lyrics_cache(cache_dir)
             return result
     except Exception as e:
         pass

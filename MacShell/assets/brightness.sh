@@ -18,7 +18,13 @@ ddc_displays() {
     d=$(ddcutil detect --brief 2>/dev/null | sed -n 's/^Display \([0-9][0-9]*\).*/\1/p')
     if [ -n "$d" ]; then
         if [ -z "${XDG_RUNTIME_DIR:-}" ]; then mkdir -p "$run" && chmod 700 "$run"; fi
-        printf '%s\n' "$d" | tee "$cache"
+        tmp="$cache.tmp.$$"
+        if printf '%s\n' "$d" > "$tmp" 2>/dev/null && mv -f -- "$tmp" "$cache" 2>/dev/null; then
+            cat "$cache"
+        else
+            rm -f -- "$tmp" 2>/dev/null
+            printf '%s\n' "$d"
+        fi
     fi
 }
 
@@ -56,11 +62,16 @@ set)
     if has_bl; then
         brightnessctl -q -c backlight set "${v}%"
     elif has_ddc; then
+        fail=0
+        pids=""
         for n in $(ddc_displays); do
             ddcutil --display "$n" setvcp 10 "$v" --noverify --sleep-multiplier .1 >/dev/null 2>&1 &
+            pids="$pids $!"
         done
-        wait
-        rm -f "$cache"
+        for pid in $pids; do
+            wait "$pid" || fail=1
+        done
+        if [ "$fail" -ne 0 ]; then rm -f -- "$cache"; fi
     fi
     ;;
 *) echo "usage: $0 get | set <1-100>" >&2; exit 2 ;;

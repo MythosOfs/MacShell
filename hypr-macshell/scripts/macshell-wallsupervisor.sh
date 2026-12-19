@@ -43,7 +43,7 @@ spawn_out() {
         fails=0; delay=1
         while state_ok; do
             t=$(date +%s)
-            mpvpaper -o "$opts input-ipc-server=$run/macshell-mpv-$out.sock" "$out" "$play" >/dev/null 2>&1 </dev/null &
+            mpvpaper -o "$opts input-ipc-server=\"$run/macshell-mpv-$out.sock\"" "$out" "$play" >/dev/null 2>&1 </dev/null &
             mpid=$!
             # re-apply the pause state MacShell set before this (re)start, once the IPC socket answers
             i=0
@@ -112,7 +112,7 @@ reconcile() {
                     ''|*[!0-9]*) : ;;
                     *) pkill -TERM -P "$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null ;;
                 esac
-                rm -f "$pf" "$run/macshell-mpv-$o.sock" "$run/macshell-mpv-$o.gaveup"
+                rm -f "$pf" "$run/macshell-mpv-$o.sock" "$run/macshell-mpv-$o.gaveup" "$run/macshell-mpv-$o.paused"
                 ;;
         esac
     done
@@ -150,6 +150,7 @@ connect_once() { # connect_once <fifo> — returns when the connection ends
     else
         python3 - "$sock2" "$1" >/dev/null 2>&1 <<'PY'
 import socket, sys
+MAX_EVENT_LINE = 65536
 sock, fifo = sys.argv[1], sys.argv[2]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.connect(sock)
@@ -162,7 +163,9 @@ with open(fifo, "a", buffering=1) as out:
         buf += data
         while b"\n" in buf:
             line, buf = buf.split(b"\n", 1)
-            out.write(line.decode("utf-8", "replace") + "\n")
+            out.write(line[:MAX_EVENT_LINE].decode("utf-8", "replace") + "\n")
+        if len(buf) > MAX_EVENT_LINE:
+            buf = buf[-MAX_EVENT_LINE:]
 PY
     fi
 }

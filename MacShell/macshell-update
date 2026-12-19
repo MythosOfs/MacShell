@@ -89,18 +89,18 @@ atomic_restore_dir() { # atomic_restore_dir <backup-src> <dest> <var-name>
     fi
 }
 
-gh_api() { # keep GITHUB_TOKEN out of argv: curl reads the header from a 0600 file
-    local accept="$1" url="$2" hdr rc
+gh_api() { # keep GITHUB_TOKEN out of argv and off disk: curl reads the header from a pipe fd
+    local accept="$1" url="$2"
     if [ -n "${GITHUB_TOKEN:-}" ]; then
-        hdr=$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/macshell-gh.XXXXXX") || return 1
-        chmod 600 "$hdr" 2>/dev/null || true
-        printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" > "$hdr"
-        curl -fsSL --max-time 15 -H "@$hdr" -H "Accept: $accept" "$url"
-        rc=$?
-        rm -f -- "$hdr"
-        return "$rc"
+        curl -fsSL --max-time 15 -H @<(printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN") -H "Accept: $accept" "$url"
+        return
     fi
     curl -fsSL --max-time 15 -H "Accept: $accept" "$url"
+}
+_UPDATE_TMP=""
+drop_update_tmp() {
+    if [ -n "${_UPDATE_TMP:-}" ]; then rm -rf -- "$_UPDATE_TMP"; _UPDATE_TMP=""; fi
+    trap - EXIT INT TERM
 }
 latest_release() {
     gh_api application/vnd.github+json "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
@@ -246,13 +246,15 @@ cmd_update() {
     fi
     safe_dest "$DEST" MACSHELL_DEST || return 1
     tmp=$(mktemp -d) || return 1
-    # shellcheck disable=SC2064
-    trap "rm -rf -- '$tmp'" EXIT INT TERM
+    _UPDATE_TMP="$tmp"
+    trap 'rm -rf -- "$_UPDATE_TMP"; _UPDATE_TMP=""' EXIT
+    trap 'rm -rf -- "$_UPDATE_TMP"; _UPDATE_TMP=""; trap - EXIT INT TERM; exit 130' INT
+    trap 'rm -rf -- "$_UPDATE_TMP"; _UPDATE_TMP=""; trap - EXIT INT TERM; exit 143' TERM
     mkdir -p "$tmp/src"
     echo "Downloading $REPO ($(short "$id"))..."
     local archive="$tmp/archive.tar.gz" expected="${SHA256_EXPECTED:-}" actual
     curl -fsSL --max-time 180 -o "$archive" "https://github.com/$REPO/archive/$id.tar.gz" \
-        || { echo "Download failed." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1; }
+        || { echo "Download failed." >&2; drop_update_tmp; return 1; }
     # Checksum discovery (only when the caller did not pin one): SHA256SUMS / SHA256SUMS.txt /
     # <archive>.sha256 release assets. A found checksum is always enforced; a mismatch is fatal.
     if [ -z "$expected" ] && [ "$type" = release ]; then
@@ -268,22 +270,22 @@ cmd_update() {
     fi
     if [ -n "$expected" ]; then
         case "$expected" in
-            *[!0-9a-fA-F]*|"") echo "Invalid SHA-256 checksum value." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1 ;;
+            *[!0-9a-fA-F]*|"") echo "Invalid SHA-256 checksum value." >&2; drop_update_tmp; return 1 ;;
         esac
-        [ "${#expected}" -eq 64 ] || { echo "Invalid SHA-256 checksum length." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1; }
+        [ "${#expected}" -eq 64 ] || { echo "Invalid SHA-256 checksum length." >&2; drop_update_tmp; return 1; }
         if ! command -v sha256sum >/dev/null 2>&1; then
             echo "sha256sum is required to verify the update." >&2
-            rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+            drop_update_tmp; return 1
         fi
         actual=$(sha256sum -- "$archive" | awk '{ print tolower($1) }')
         if [ "$actual" != "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" ]; then
             echo "Checksum mismatch for the downloaded archive; refusing to install." >&2
-            rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+            drop_update_tmp; return 1
         fi
         echo "Verified SHA-256 of the downloaded archive."
     elif [ "$REQUIRE_SHA256" = 1 ]; then
         echo "Refusing update: no SHA-256 checksum available and --require-sha256/MACSHELL_REQUIRE_SHA256=1 is set." >&2
-        rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+        drop_update_tmp; return 1
     else
         # Upstream (commit refs, releases without a checksum asset) gives us nothing to pin against.
         # Never pipe into tar: keep the HTTPS download in a temp file and validate the archive layout
@@ -292,7 +294,7 @@ cmd_update() {
     fi
     if ! command -v python3 >/dev/null 2>&1; then
         echo "python3 is required for safe archive extraction." >&2
-        rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+        drop_update_tmp; return 1
     fi
     if ! python3 -I - "$archive" "$tmp/src" <<'PY'
 import os
@@ -356,14 +358,13 @@ with tf:
 PY
     then
         echo "Unsafe or corrupt archive; refusing to extract." >&2
-        rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1
+        drop_update_tmp; return 1
     fi
-    if [ ! -f "$tmp/src/install.sh" ]; then echo "install.sh is missing in that version." >&2; rm -rf -- "$tmp"; trap - EXIT INT TERM; return 1; fi
+    if [ ! -f "$tmp/src/install.sh" ]; then echo "install.sh is missing in that version." >&2; drop_update_tmp; return 1; fi
     local rc=0
     MACSHELL_REPO="$REPO" MACSHELL_BRANCH="$BRANCH" MACSHELL_DEST="$DEST" \
         bash "$tmp/src/install.sh" --update --yes --from-dir "$tmp/src" --resolved-id "$id" --resolved-type "$type" || rc=$?
-    rm -rf -- "$tmp"
-    trap - EXIT INT TERM
+    drop_update_tmp
     if [ "$rc" -eq 0 ] && [ "$NOTIFY" = 1 ] && command -v notify-send >/dev/null 2>&1; then
         notify-send "MacShell" "Updated to $(short "$id")" 2>/dev/null || true
     fi

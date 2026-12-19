@@ -20,12 +20,19 @@ else
     mkdir -p "$run" && chmod 700 "$run" || exit 1
 fi
 pf="$run/macbar-recorder.pid"; log="$run/macbar-recorder.log"
-mkdir -p "$(dirname "$f")"
+[ -n "$f" ] || exit 1
+mkdir -p "$(dirname -- "$f")"
 # one recorder only: hold an exclusive lock on the pidfile for the whole recording process (R4-BUG-028)
 exec 9>>"$pf"
 if command -v flock >/dev/null 2>&1 && ! flock -n 9; then exit 0; fi
 # a recorder left behind by an earlier crash would record forever: finish it first
-if [ -f "$pf" ]; then op=$(cat "$pf" 2>/dev/null); if [ -n "$op" ] && [ "$(cat "/proc/$op/comm" 2>/dev/null)" = wf-recorder ]; then kill -INT "$op" 2>/dev/null; sleep 0.6; fi; fi
+if [ -f "$pf" ]; then
+    op=$(cat "$pf" 2>/dev/null)
+    case "$op" in
+        ''|*[!0-9]*) : ;;
+        *) if [ "$(cat "/proc/$op/comm" 2>/dev/null)" = wf-recorder ]; then kill -INT "$op" 2>/dev/null; sleep 0.6; fi ;;
+    esac
+fi
 echo $$ > "$pf"
 exec 2>"$log" </dev/null
 set -- -f "$f" -p preset=veryfast -p crf=20

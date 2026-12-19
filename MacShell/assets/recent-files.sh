@@ -17,8 +17,9 @@ mapfile -t dirs < <(printf '%s\n' "${dirs[@]}" | awk 'NF && !s[$0]++')
 PRUNE=( \( -name '.*' -o -name node_modules -o -name __pycache__ -o -name $'*\n*' -o -name $'*\t*' \) -prune -o )
 {
     for d in "${dirs[@]}"; do
-        find "$d" -maxdepth 3 "${PRUNE[@]}" -type f -printf '%T@\t%C@\tf\t%p\n' 2>/dev/null
-        find "$d" -mindepth 1 -maxdepth 2 "${PRUNE[@]}" -type d -printf '%T@\t%C@\td\t%p\n' 2>/dev/null
+        find "$d" -maxdepth 3 "${PRUNE[@]}" \( \
+            -type f -printf '%T@\t%C@\tf\t%p\t%d\n' -o \
+            -type d -printf '%T@\t%C@\td\t%p\t%d\n' \) 2>/dev/null
     done
     find "$H" -mindepth 1 -maxdepth 1 "${PRUNE[@]}" \( -type f -o -type d \) -printf '%T@\t%C@\t%y\t%p\n' 2>/dev/null
 
@@ -30,6 +31,14 @@ PRUNE=( \( -name '.*' -o -name node_modules -o -name __pycache__ -o -name $'*\n*
         while IFS= read -r line; do
             href=${line#*href=\"}; href=${href%%\"*}
             p=${href#file://}
+            # XML attribute entities first (amp last so "&amp;lt;" stays "&lt;"), then URL-decode.
+            p=${p//&lt;/<}
+            p=${p//&gt;/>}
+            p=${p//&quot;/\"}
+            p=${p//&apos;/\'}
+            p=${p//&amp;/&}
+            # Escape literal backslashes so printf %b only decodes the %xx escapes we added.
+            p=${p//\\/\\\\}
             printf -v p '%b' "${p//%/\\x}"
             [ -e "$p" ] || continue
             # A crafted xbel entry must not inject extra TSV rows / newlines into the recents stream.
@@ -51,6 +60,7 @@ PRUNE=( \( -name '.*' -o -name node_modules -o -name __pycache__ -o -name $'*\n*
     fi
 } | awk -F'\t' '
     $3 != "f" && $3 != "d" { next }
+    $3 == "d" && $5 != "" && ($5 + 0 < 1 || $5 + 0 > 2) { next }
     { t = ($1 + 0 > $2 + 0) ? $1 : $2 }
     $4 ~ /\.(part|crdownload|tmp|swp)$/ { next }
     $4 ~ /\/(\.cache|\.local\/share\/Trash)\// { next }

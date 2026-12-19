@@ -11,8 +11,8 @@ if [ ! -e "$p" ]; then note "Can't open" "$p no longer exists"; exit 1; fi
 lower=$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]')
 
 open_default() {
-    if command -v xdg-open >/dev/null 2>&1 && xdg-open "$1" >/dev/null 2>&1; then return 0; fi
-    if command -v gio >/dev/null 2>&1 && gio open "$1" >/dev/null 2>&1; then return 0; fi
+    if command -v xdg-open >/dev/null 2>&1 && xdg-open -- "$1" >/dev/null 2>&1; then return 0; fi
+    if command -v gio >/dev/null 2>&1 && gio open -- "$1" >/dev/null 2>&1; then return 0; fi
     return 1
 }
 
@@ -33,7 +33,7 @@ trusted_path() {
 }
 confirm_run() {
     if command -v zenity >/dev/null 2>&1; then
-        zenity --question --title="Run untrusted file?" \
+        zenity --question --no-markup --title="Run untrusted file?" \
             --text="This file is outside your application folders:\n$1\n\nRun it anyway?" 2>/dev/null
         return $?
     fi
@@ -56,7 +56,7 @@ case "$lower" in
         fi
         if [ ! -x "$p" ] && ! chmod u+x -- "$p" 2>/dev/null; then note "Can't run AppImage" "$p is not executable and its permissions could not be changed"; exit 1; fi
         if ! command -v fusermount3 >/dev/null 2>&1 && ! command -v fusermount >/dev/null 2>&1; then export APPIMAGE_EXTRACT_AND_RUN=1; fi
-        cd -- "$(dirname -- "$p")" 2>/dev/null
+        cd -- "$(dirname -- "$p")" 2>/dev/null || exit 1
         setsid -f -- "$p" >/dev/null 2>&1 < /dev/null
         exit 0
         ;;
@@ -64,7 +64,7 @@ case "$lower" in
         if ! trusted_path "$p" && ! confirm_run "$p"; then
             note "Launcher blocked" "$p is outside the trusted application folders"; exit 1
         fi
-        if command -v gio >/dev/null 2>&1 && gio launch "$p" >/dev/null 2>&1; then exit 0; fi
+        if command -v gio >/dev/null 2>&1 && gio launch -- "$p" >/dev/null 2>&1; then exit 0; fi
         ;;
 esac
 

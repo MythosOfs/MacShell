@@ -16,19 +16,64 @@ HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 ROOT=$(dirname "$HERE")
 STATE="${XDG_DATA_HOME:-$HOME/.local/share}/macshell/state.env"
 
-is_ver() { printf '%s' "$1" | grep -Eq '^v?[0-9]+(\.[0-9]+)*$'; }
+is_ver() { printf '%s' "$1" | grep -Eq '^v?[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.+-]+)?$'; }
+strip0() {
+    _s="${1#"${1%%[!0]*}"}"
+    [ -n "$_s" ] || _s=0
+    printf '%s' "$_s"
+}
+# ver_gt A B: true (0) if semver A is strictly newer than B; pre-release sorts before its release (1.0.0-rc1 < 1.0.0).
+ver_gt() {
+    _a=${1#v}; _b=${2#v}
+    _ca=${_a%%[-+]*}; _cb=${_b%%[-+]*}
+    case "$_a" in *-*) _pa=${_a#*-}; _pa=${_pa%%+*} ;; *) _pa="" ;; esac
+    case "$_b" in *-*) _pb=${_b#*-}; _pb=${_pb%%+*} ;; *) _pb="" ;; esac
+    while [ -n "$_ca" ] || [ -n "$_cb" ]; do
+        _x=${_ca%%.*}; if [ "$_x" = "$_ca" ]; then _ca=""; else _ca=${_ca#*.}; fi
+        _y=${_cb%%.*}; if [ "$_y" = "$_cb" ]; then _cb=""; else _cb=${_cb#*.}; fi
+        case "$_x" in ''|*[!0-9]*) _x=0 ;; esac
+        case "$_y" in ''|*[!0-9]*) _y=0 ;; esac
+        _x=$(strip0 "$_x"); _y=$(strip0 "$_y")
+        [ "$_x" -gt "$_y" ] && return 0
+        [ "$_x" -lt "$_y" ] && return 1
+    done
+    [ -z "$_pa" ] && [ -z "$_pb" ] && return 1
+    [ -z "$_pa" ] && return 0
+    [ -z "$_pb" ] && return 1
+    while :; do
+        [ -z "$_pa" ] && [ -z "$_pb" ] && return 1
+        [ -z "$_pa" ] && return 1
+        [ -z "$_pb" ] && return 0
+        _x=${_pa%%.*}; if [ "$_x" = "$_pa" ]; then _pa=""; else _pa=${_pa#*.}; fi
+        _y=${_pb%%.*}; if [ "$_y" = "$_pb" ]; then _pb=""; else _pb=${_pb#*.}; fi
+        [ "$_x" = "$_y" ] && continue
+        _xn=0; _yn=0
+        case "$_x" in ''|*[!0-9]*) ;; *) _xn=1 ;; esac
+        case "$_y" in ''|*[!0-9]*) ;; *) _yn=1 ;; esac
+        if [ "$_xn" = 1 ] && [ "$_yn" = 1 ]; then
+            [ "$(strip0 "$_x")" -gt "$(strip0 "$_y")" ] && return 0
+            return 1
+        fi
+        [ "$_xn" = 1 ] && return 1
+        [ "$_yn" = 1 ] && return 0
+        if LC_ALL=C awk -v a="$_x" -v b="$_y" 'BEGIN { exit (a < b) ? 0 : 1 }'; then return 1; else return 0; fi
+    done
+}
 # the highest valid version among the arguments (the VERSION file is easy to forget: AboutApp.qml also carries "MacShell x.y.z")
 max_ver() {
     best=""
     for v in "$@"; do
         is_ver "$v" || continue
         v="${v#v}"
-        if [ -z "$best" ] || [ "$(printf '%s\n%s\n' "$best" "$v" | sort -V | tail -n1)" != "$best" ]; then best="$v"; fi
+        if [ -z "$best" ] || ver_gt "$v" "$best"; then best="$v"; fi
     done
     printf '%s' "$best"
 }
 about_ver() { grep -oE 'MacShell [0-9]+(\.[0-9]+)+' | head -n1 | cut -d' ' -f2; }
-out() { printf '{"status":"%s","latest":"%s","current":"%s","url":"%s"}\n' "$1" "$2" "$3" "$4"; exit 0; }
+json_esc() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | LC_ALL=C tr -d '\000-\037'
+}
+out() { printf '{"status":"%s","latest":"%s","current":"%s","url":"%s"}\n' "$(json_esc "$1")" "$(json_esc "$2")" "$(json_esc "$3")" "$(json_esc "$4")"; exit 0; }
 
 command -v curl >/dev/null 2>&1 || out error "" "" "https://github.com/$REPO"
 CURL="curl -fsSL --retry 2 --retry-delay 1 --max-time 15"
@@ -68,6 +113,5 @@ is_ver "$latest" || out error "" "$cur" "$url"
 latest="${latest#v}"
 
 if [ -z "$cur" ]; then out available "$latest" "" "$url"; fi
-newest=$(printf '%s\n%s\n' "$latest" "$cur" | sort -V | tail -n1)
-if [ "$latest" != "$cur" ] && [ "$newest" = "$latest" ]; then out available "$latest" "$cur" "$url"; fi
+if [ "$latest" != "$cur" ] && ver_gt "$latest" "$cur"; then out available "$latest" "$cur" "$url"; fi
 out uptodate "$latest" "$cur" "$url"

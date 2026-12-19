@@ -10,12 +10,14 @@ import os
 import re
 import json
 import stat
+import urllib.error
 import urllib.parse
 import urllib.request
 import subprocess
 import tempfile
 import time
 
+MAX_TOKEN_BYTES = 256 * 1024
 MAX_CANVAS_BYTES = 20 * 1024 * 1024
 MAX_CANVAZ_BYTES = 2 * 1024 * 1024     # the canvaz-cache reply is a small protobuf; never buffer an unbounded body
 MAX_CANVAS_FILES = 16
@@ -27,6 +29,19 @@ ALLOWED_HOST_SUFFIXES = ("scdn.co", "spotifycdn.com", "spotify.com")
 def _host_allowed(host):
     host = (host or "").lower().rstrip(".")
     return bool(host) and any(host == s or host.endswith("." + s) for s in ALLOWED_HOST_SUFFIXES)
+
+
+class _AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects that would carry Cookie/Authorization headers to an untrusted host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlsplit(newurl)
+        if target.scheme != "https" or not _host_allowed(target.hostname):
+            raise urllib.error.HTTPError(newurl, code, "redirect to a host outside the allowlist", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+urllib.request.install_opener(urllib.request.build_opener(_AllowedRedirectHandler()))
 
 def get_track_id(raw):
     raw = raw.strip()
@@ -175,10 +190,14 @@ def get_token(cache_dir, ua):
         try:
             req = urllib.request.Request(url, headers=hdr)
             with urllib.request.urlopen(req, timeout=8) as resp:
-                data = json.loads(resp.read().decode("utf-8", "ignore"))
-                if data.get("accessToken"):
-                    return data["accessToken"]
-                log_err(cache_dir, "token: no accessToken in response")
+                raw = resp.read(MAX_TOKEN_BYTES + 1)
+            if len(raw) > MAX_TOKEN_BYTES:
+                log_err(cache_dir, "token response exceeded the size limit")
+                return None
+            data = json.loads(raw.decode("utf-8", "ignore"))
+            if data.get("accessToken"):
+                return data["accessToken"]
+            log_err(cache_dir, "token: no accessToken in response")
         except Exception as e:
             log_err(cache_dir, "token request failed: %r (sp_dc %s)" % (e, "set" if sp_dc else "not set"))
     return None
