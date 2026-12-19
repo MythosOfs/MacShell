@@ -115,6 +115,7 @@ Scope {
     }
     function dismissThumbnail() {
         thumbOpen = false;
+        thumbHovered = false;
         thumbAutoHide.stop();
     }
     function openMarkup(path) {
@@ -232,7 +233,7 @@ Scope {
 
             Item {
                 anchors.fill: parent
-                focus: root.toolbarOpen
+                focus: root.toolbarOpen || root.countdown > 0
                 Keys.onEscapePressed: {
                     if (root.countdown > 0) root.cancelCountdown();
                     else if (root.optionsOpen) root.optionsOpen = false;

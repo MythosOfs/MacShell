@@ -237,7 +237,7 @@ Scope {
                         }
 
                         ScrollView {
-                            visible: root.fileKind !== "image" && root.previewData && root.previewData.text && root.previewData.text !== ""
+                            visible: root.fileKind !== "image" && !!(root.previewData && root.previewData.text && root.previewData.text !== "")
                             anchors.fill: parent
                             clip: true
                             TextArea {

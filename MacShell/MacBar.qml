@@ -943,7 +943,7 @@ Scope {
         var free = [];
         if (extra > 0)
             for (var fr = 0; fr < gridRows; fr++)
-                for (var fc = 0; fc < cols; fc++) if (!(occ[fr] && occ[fr][fc])) free.push({ col: fc, row: fr, y: ys[fr] });
+                for (var fc = 0; fc < cols; fc++) if (!occ[fr * 4096 + fc]) free.push({ col: fc, row: fr, y: ys[fr] });
         return { items: out, rows: rows, gridRows: gridRows, ys: ys, free: free, total: gridRows > 0 ? ys[gridRows - 1] + ccCellH : 0 };
     }
     readonly property real ccCellH: 66

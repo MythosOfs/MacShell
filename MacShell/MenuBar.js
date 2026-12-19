@@ -155,7 +155,7 @@ function hideableBarItem(id) {
         controlCenter: { kind: "barWidget", id: "controlCenter" },
         clock: { kind: "barWidget", id: "clock" }
     };
-    return map[id] || null;
+    return Object.prototype.hasOwnProperty.call(map, id) ? map[id] : null;
 }
 
 function shouldAutoHideBar(mode, isFullscreen) {

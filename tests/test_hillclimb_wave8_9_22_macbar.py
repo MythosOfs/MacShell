@@ -92,141 +92,159 @@ def _function(src: str, name: str) -> str:
     return src[a:src.index(")", a) + 1] + " " + _block(src[a:], f"function {name}(")
 
 
+GOLDEN_WALLS_A = [0, 1, 2, 3, 4, 5, 6, 7, 11, 12]
+GOLDEN_WALLS_B = [8, 9, 10, 13, 14, 15, 16, 17, 18, 19]
+
+
 class ToneProbeGoldenTest(unittest.TestCase):
-    """PERF-001: the in-process measurement matches tone.sh."""
+    """PERF-001: the in-process measurement matches tone.sh (wallpapers 1-8, 12-13)."""
 
-    def test_probe_matches_tone_sh_on_20_wallpapers(self):
-        qml, magick = _find_qml(), shutil.which("magick")
-        if not qml or not magick:
-            self.skipTest("qml runtime or ImageMagick missing")
-        bar = BAR.read_text(encoding="utf-8")
-        td = pathlib.Path(tempfile.mkdtemp(prefix="msh-w8tone-"))
-        self.addCleanup(shutil.rmtree, td, True)
-        (td / "bin").mkdir()
-        (td / "bin" / "grim").write_text(GRIM_STUB)
-        (td / "bin" / "grim").chmod(0o755)
-        walls = [td / f"w{i + 1:02d}.ppm" for i in range(len(WALLS))]
-        self.assertEqual(len(walls), 20)
+    def test_probe_matches_tone_sh_on_10_wallpapers(self):
+        _run_tone_probe_golden(self, GOLDEN_WALLS_A)
 
-        def gen(i: int) -> None:
-            subprocess.run([magick, *WALLS[i], "-depth", "8", f"ppm:{walls[i]}"], check=True, timeout=120,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
-            list(ex.map(gen, range(len(walls))))
+class ToneProbeGoldenSecondHalfTest(unittest.TestCase):
+    """PERF-001: the in-process measurement matches tone.sh (wallpapers 9-11, 14-20)."""
 
-        def tone(case: tuple[int, int]) -> tuple[float, float]:
-            wi, ai = case
-            (x, y, w, h), inner = AREAS[ai]
-            args = ["0.1", x, y, w, h] + (list(inner) if inner else [])
-            env = dict(os.environ, TONE_FIXTURE=str(walls[wi]), PATH=f"{td / 'bin'}:{os.environ.get('PATH', '/usr/bin')}",
-                       XDG_RUNTIME_DIR=str(td))
-            out = subprocess.run(["sh", str(TONE_SH), *map(str, args)], env=env, capture_output=True, text=True,
-                                 timeout=60).stdout.split()
-            return float(out[0]), float(out[1])
+    def test_probe_matches_tone_sh_on_other_10_wallpapers(self):
+        _run_tone_probe_golden(self, GOLDEN_WALLS_B)
 
-        cases = [(wi, ai) for wi in range(len(walls)) for ai in range(len(AREAS))]
-        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
-            ref = dict(zip(cases, ex.map(tone, cases)))
 
-        # the driver: MacBar's ToneProbe on a flattened texture laid out like Backdrop.qml's (an opacity-0 root holding
-        # a half-size ShaderEffectSource of the wallpaper), and MacBar's pickTone for the decisions
-        (td / "ToneProbe.qml").write_text("import QtQuick\nItem " + _block(bar, "component ToneProbe: Item"), encoding="utf-8")
-        areas = json.dumps([{"r": list(r), "i": list(i) if i else None} for r, i in AREAS])
-        (td / "main.qml").write_text(f"""import QtQuick
+def _run_tone_probe_golden(self, wall_indices):
+    """PERF-001: the in-process measurement matches tone.sh for the given wallpapers."""
+    qml, magick = _find_qml(), shutil.which("magick")
+    if not qml or not magick:
+        self.skipTest("qml runtime or ImageMagick missing")
+    bar = BAR.read_text(encoding="utf-8")
+    td = pathlib.Path(tempfile.mkdtemp(prefix="msh-w8tone-"))
+    self.addCleanup(shutil.rmtree, td, True)
+    (td / "bin").mkdir()
+    (td / "bin" / "grim").write_text(GRIM_STUB)
+    (td / "bin" / "grim").chmod(0o755)
+    walls = [td / f"w{i + 1:02d}.ppm" for i in wall_indices]
+    self.assertEqual(len(walls), len(wall_indices))
+
+    def gen(i: int) -> None:
+        subprocess.run([magick, *WALLS[wall_indices[i]], "-depth", "8", f"ppm:{walls[i]}"], check=True, timeout=120,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
+        list(ex.map(gen, range(len(walls))))
+
+    def tone(case: tuple[int, int]) -> tuple[float, float]:
+        wi, ai = case
+        (x, y, w, h), inner = AREAS[ai]
+        args = ["0.1", x, y, w, h] + (list(inner) if inner else [])
+        env = dict(os.environ, TONE_FIXTURE=str(walls[wi]), PATH=f"{td / 'bin'}:{os.environ.get('PATH', '/usr/bin')}",
+                   XDG_RUNTIME_DIR=str(td))
+        out = subprocess.run(["sh", str(TONE_SH), *map(str, args)], env=env, capture_output=True, text=True,
+                             timeout=60).stdout.split()
+        return float(out[0]), float(out[1])
+
+    cases = [(wi, ai) for wi in range(len(walls)) for ai in range(len(AREAS))]
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
+        ref = dict(zip(cases, ex.map(tone, cases)))
+
+    # the driver: MacBar's ToneProbe on a flattened texture laid out like Backdrop.qml's (an opacity-0 root holding
+    # a half-size ShaderEffectSource of the wallpaper), and MacBar's pickTone for the decisions
+    (td / "ToneProbe.qml").write_text("import QtQuick\nItem " + _block(bar, "component ToneProbe: Item"), encoding="utf-8")
+    areas = json.dumps([{"r": list(r), "i": list(i) if i else None} for r, i in AREAS])
+    (td / "main.qml").write_text(f"""import QtQuick
 Window {{
-    id: w
-    width: 1920; height: 1080; visible: true
-    property bool darkMode: false
-    property var walls: {json.dumps([str(p) for p in walls])}
-    property var areas: {areas}
-    property int wi: 0
-    property int ai: 0
-    {_function(bar, "pickTone")}
-    Item {{
-        opacity: 0; width: 1920; height: 1080
-        Rectangle {{ anchors.fill: parent; color: "black" }}
-        ShaderEffectSource {{ id: flat; anchors.fill: parent; sourceItem: bd; live: true; hideSource: false; textureSize: Qt.size(960, 540) }}
+id: w
+width: 1920; height: 1080; visible: true
+property bool darkMode: false
+property var walls: {json.dumps([str(p) for p in walls])}
+property var areas: {areas}
+property int wi: 0
+property int ai: 0
+{_function(bar, "pickTone")}
+Item {{
+    opacity: 0; width: 1920; height: 1080
+    Rectangle {{ anchors.fill: parent; color: "black" }}
+    ShaderEffectSource {{ id: flat; anchors.fill: parent; sourceItem: bd; live: true; hideSource: false; textureSize: Qt.size(960, 540) }}
+}}
+Item {{ id: bd; opacity: 0; width: 1920; height: 1080
+    Image {{ id: img; anchors.fill: parent; sourceSize.width: 960; asynchronous: false; onStatusChanged: if (status === Image.Ready) kick.restart() }}
+}}
+ToneProbe {{ id: probe; tex: flat; screen: ({{ x: 0, y: 0, width: 1920, height: 1080 }}) }}
+Timer {{ id: kick; interval: 50; onTriggered: w.next() }}
+function rect(a) {{ return a ? Qt.rect(a[0], a[1], a[2], a[3]) : null; }}
+function next() {{
+    if (ai >= areas.length) {{
+        ai = 0; wi++;
+        if (wi >= walls.length) {{ console.log("DONE " + probe.runs); Qt.quit(); return; }}
+        img.source = "file://" + walls[wi]; return;
     }}
-    Item {{ id: bd; opacity: 0; width: 1920; height: 1080
-        Image {{ id: img; anchors.fill: parent; sourceSize.width: 960; asynchronous: false; onStatusChanged: if (status === Image.Ready) kick.restart() }}
-    }}
-    ToneProbe {{ id: probe; tex: flat; screen: ({{ x: 0, y: 0, width: 1920, height: 1080 }}) }}
-    Timer {{ id: kick; interval: 50; onTriggered: w.next() }}
-    function rect(a) {{ return a ? Qt.rect(a[0], a[1], a[2], a[3]) : null; }}
-    function next() {{
-        if (ai >= areas.length) {{
-            ai = 0; wi++;
-            if (wi >= walls.length) {{ console.log("DONE " + probe.runs); Qt.quit(); return; }}
-            img.source = "file://" + walls[wi]; return;
-        }}
-        var t0 = Date.now();
-        if (!probe.measure(rect(areas[ai].r), rect(areas[ai].i), function (res) {{
-            console.log("RES " + JSON.stringify({{ w: wi, a: ai, v: res ? res.v : null, sd: res ? res.sd : null, ms: Date.now() - t0 }}));
-            ai++; kick.restart();
-        }})) {{ console.log("NOTREADY"); Qt.quit(); }}
-    }}
-    Component.onCompleted: img.source = "file://" + walls[0]
-    Timer {{ interval: 90000; running: true; onTriggered: {{ console.log("TIMEOUT"); Qt.quit(); }} }}
+    var t0 = Date.now();
+    if (!probe.measure(rect(areas[ai].r), rect(areas[ai].i), function (res) {{
+        console.log("RES " + JSON.stringify({{ w: wi, a: ai, v: res ? res.v : null, sd: res ? res.sd : null, ms: Date.now() - t0 }}));
+        ai++; kick.restart();
+    }})) {{ console.log("NOTREADY"); Qt.quit(); }}
+}}
+Component.onCompleted: img.source = "file://" + walls[0]
+Timer {{ interval: 90000; running: true; onTriggered: {{ console.log("TIMEOUT"); Qt.quit(); }} }}
 }}
 """, encoding="utf-8")
-        r = subprocess.run([qml, str(td / "main.qml")], cwd=td, env=_headless_env(), capture_output=True, text=True, timeout=180)
-        log = r.stdout + r.stderr
-        self.assertIn("DONE 60", log, log[-3000:])
-        got = {}
-        for m in re.finditer(r"RES (\{.*\})", log):
-            o = json.loads(m.group(1))
-            self.assertIsNotNone(o["v"], f"probe failed on w{o['w'] + 1:02d} a{o['a']}")
-            got[(o["w"], o["a"])] = (o["v"], o["sd"])
-        self.assertEqual(set(got), set(cases))
+    r = subprocess.run([qml, str(td / "main.qml")], cwd=td, env=_headless_env(), capture_output=True, text=True, timeout=180)
+    log = r.stdout + r.stderr
+    self.assertIn(f"DONE {len(cases)}", log, log[-3000:])
+    got = {}
+    for m in re.finditer(r"RES (\{.*\})", log):
+        o = json.loads(m.group(1))
+        self.assertIsNotNone(o["v"], f"probe failed on w{o['w'] + 1:02d} a{o['a']}")
+        got[(o["w"], o["a"])] = (o["v"], o["sd"])
+    self.assertEqual(set(got), set(cases))
 
-        # decisions with MacBar's pickTone, evaluated by a second tiny qml run over all numbers at once
-        def decide_all(pairs: list[tuple[float, float]]) -> list[list[int]]:
-            (td / "pick.qml").write_text(f"""import QtQuick
+    # decisions with MacBar's pickTone, evaluated by a second tiny qml run over all numbers at once
+    def decide_all(pairs: list[tuple[float, float]]) -> list[list[int]]:
+        (td / "pick.qml").write_text(f"""import QtQuick
 QtObject {{
-    property bool darkMode: false
-    {_function(bar, "pickTone")}
-    Component.onCompleted: {{
-        var pairs = {json.dumps(pairs)}, out = [];
-        for (var i = 0; i < pairs.length; i++) {{
-            var v = pairs[i][0], sd = pairs[i][1], d = [];
-            darkMode = false; d.push(pickTone(0, v, sd, true));
-            darkMode = true; d.push(pickTone(0, v, sd, true));
-            d.push(pickTone(1, v, sd, false)); d.push(pickTone(-1, v, sd, false));
-            out.push(d);
-        }}
-        console.log("PICK " + JSON.stringify(out));
-        Qt.quit();
+property bool darkMode: false
+{_function(bar, "pickTone")}
+Component.onCompleted: {{
+    var pairs = {json.dumps(pairs)}, out = [];
+    for (var i = 0; i < pairs.length; i++) {{
+        var v = pairs[i][0], sd = pairs[i][1], d = [];
+        darkMode = false; d.push(pickTone(0, v, sd, true));
+        darkMode = true; d.push(pickTone(0, v, sd, true));
+        d.push(pickTone(1, v, sd, false)); d.push(pickTone(-1, v, sd, false));
+        out.push(d);
     }}
+    console.log("PICK " + JSON.stringify(out));
+    Qt.quit();
+}}
 }}
 """, encoding="utf-8")
-            pr = subprocess.run([qml, str(td / "pick.qml")], cwd=td, env=_headless_env(), capture_output=True, text=True, timeout=60)
-            return json.loads(re.search(r"PICK (\[.*\])", pr.stdout + pr.stderr).group(1))
+        pr = subprocess.run([qml, str(td / "pick.qml")], cwd=td, env=_headless_env(), capture_output=True, text=True, timeout=60)
+        return json.loads(re.search(r"PICK (\[.*\])", pr.stdout + pr.stderr).group(1))
 
-        # a decision (fresh in light / dark mode, the two hysteresis directions) is compared wherever tone.sh's own
-        # decision does not flip within +-0.02 brightness / +-0.005 spread; the rest sits on pickTone's tie band
-        tol_v, tol_sd = 0.02, 0.005
-        probe_dec = decide_all([got[c] for c in cases])
-        sh_dec = decide_all([ref[c] for c in cases])
-        jitter = [(dv, ds) for dv in (-tol_v, 0, tol_v) for ds in (-tol_sd, 0, tol_sd)]
-        sh_jit = decide_all([(ref[c][0] + dv, max(0.0, ref[c][1] + ds)) for c in cases for dv, ds in jitter])
-        worst_v = worst_sd = 0.0
-        checked, knife = 0, []
-        for n, c in enumerate(cases):
-            (sv, ssd), (pv, psd) = ref[c], got[c]
-            worst_v, worst_sd = max(worst_v, abs(sv - pv)), max(worst_sd, abs(ssd - psd))
-            self.assertLessEqual(abs(sv - pv), tol_v, f"w{c[0] + 1:02d} a{c[1]}: tone.sh {sv:.4f} vs probe {pv:.4f}")
-            jit = sh_jit[n * len(jitter):(n + 1) * len(jitter)]
-            for k in range(4):
-                if all(d[k] == sh_dec[n][k] for d in jit):
-                    checked += 1
-                    self.assertEqual(probe_dec[n][k], sh_dec[n][k], f"w{c[0] + 1:02d} a{c[1]} variant {k}: decision differs "
-                                                                    f"(tone.sh {sv:.4f}/{ssd:.4f}, probe {pv:.4f}/{psd:.4f})")
-                else:
-                    knife.append(f"w{c[0] + 1:02d}a{c[1]}v{k}")
-        self.assertGreaterEqual(checked, 180, f"too few stable decisions to judge: knife-edge {knife}")
-        print(f"\n  ToneProbe vs tone.sh: 60 cases, max |dv| {worst_v:.4f}, max |dsd| {worst_sd:.4f}, "
-              f"{checked}/240 decisions compared and equal (on the tie band within the tolerance: {len(knife)})")
+    # a decision (fresh in light / dark mode, the two hysteresis directions) is compared wherever tone.sh's own
+    # decision does not flip within +-0.02 brightness / +-0.005 spread; the rest sits on pickTone's tie band
+    tol_v, tol_sd = 0.02, 0.005
+    probe_dec = decide_all([got[c] for c in cases])
+    sh_dec = decide_all([ref[c] for c in cases])
+    jitter = [(dv, ds) for dv in (-tol_v, 0, tol_v) for ds in (-tol_sd, 0, tol_sd)]
+    sh_jit = decide_all([(ref[c][0] + dv, max(0.0, ref[c][1] + ds)) for c in cases for dv, ds in jitter])
+    worst_v = worst_sd = 0.0
+    checked, knife = 0, []
+    for n, c in enumerate(cases):
+        (sv, ssd), (pv, psd) = ref[c], got[c]
+        worst_v, worst_sd = max(worst_v, abs(sv - pv)), max(worst_sd, abs(ssd - psd))
+        self.assertLessEqual(abs(sv - pv), tol_v, f"w{wall_indices[c[0]] + 1:02d} a{c[1]}: tone.sh {sv:.4f} vs probe {pv:.4f}")
+        jit = sh_jit[n * len(jitter):(n + 1) * len(jitter)]
+        for k in range(4):
+            if all(d[k] == sh_dec[n][k] for d in jit):
+                checked += 1
+                self.assertEqual(probe_dec[n][k], sh_dec[n][k], f"w{wall_indices[c[0]] + 1:02d} a{c[1]} variant {k}: decision differs "
+                                                                f"(tone.sh {sv:.4f}/{ssd:.4f}, probe {pv:.4f}/{psd:.4f})")
+            else:
+                knife.append(f"w{wall_indices[c[0]] + 1:02d}a{c[1]}v{k}")
+    self.assertGreaterEqual(checked, 90, f"too few stable decisions to judge: knife-edge {knife}")
+    print(f"\n  ToneProbe vs tone.sh: {len(cases)} cases, max |dv| {worst_v:.4f}, max |dsd| {worst_sd:.4f}, "
+          f"{checked}/{len(cases) * 4} decisions compared and equal (on the tie band within the tolerance: {len(knife)})")
+
+
 
 
 class ToneProbeHiDpiTest(unittest.TestCase):
