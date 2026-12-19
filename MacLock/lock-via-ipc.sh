@@ -4,9 +4,21 @@ set -u
 
 # Serialize concurrent locker invocations (idle + lid + before-suspend can fire at once): without a
 # lock two of them read "ready" and both start a daemon, leaving competing lock instances.
-lock_dir="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/maclock}"
-mkdir -p "$lock_dir" 2>/dev/null || lock_dir="${TMPDIR:-/tmp}"
-if command -v flock >/dev/null 2>&1 && ( : >>"$lock_dir/lock-via-ipc.lock" ) 2>/dev/null; then
+# Never fall back to a world-writable temporary-directory lock: a foreign flock there would silently disable locking.
+# Prefer the private runtime dir, then the user's state dir (0700); if neither is usable, skip the
+# lock and fail open into locking the session instead of exiting 0.
+lock_dir=""
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && mkdir -p "$XDG_RUNTIME_DIR/maclock" 2>/dev/null; then
+    lock_dir="$XDG_RUNTIME_DIR/maclock"
+    chmod 700 "$lock_dir" 2>/dev/null || true
+else
+    state_base="${XDG_STATE_HOME:-$HOME/.local/state}"
+    if mkdir -p "$state_base/maclock" 2>/dev/null; then
+        lock_dir="$state_base/maclock"
+        chmod 700 "$lock_dir" 2>/dev/null || true
+    fi
+fi
+if [ -n "$lock_dir" ] && command -v flock >/dev/null 2>&1 && ( : >>"$lock_dir/lock-via-ipc.lock" ) 2>/dev/null; then
     exec 9>>"$lock_dir/lock-via-ipc.lock"
     flock -n 9 || exit 0
 fi
@@ -54,7 +66,7 @@ start_daemon() {
     # Close the flock fd in the long-lived daemon: if it inherits fd 9 it would keep the lock
     # forever after this script exits, so every later lock attempt (and the relock path) would
     # silently do nothing and leave the session unlocked.
-    MACLOCK_DAEMON=1 qs -c MacLock 9>&- >/dev/null 2>&1 &
+    setsid env MACLOCK_DAEMON=1 qs -c MacLock 9>&- >/dev/null 2>&1 &
     daemon_pid=$!
 }
 start_daemon

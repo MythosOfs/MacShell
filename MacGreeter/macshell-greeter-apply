@@ -26,6 +26,14 @@ install)
     fi
 
     say "  copying the login screen to $SYS"
+    # The staging tree comes from an unprivileged user. Refuse symlinks anywhere inside it: a
+    # symlink planted there would be preserved by cp -a and then followed by chown/find/chmod as root.
+    if [ -L "$stage/sys" ] || find "$stage/sys" -type l -print -quit | grep -q .; then
+        die "the staging folder must not contain symlinks: $stage/sys"
+    fi
+    if [ -L "$stage/macshell-greeter" ] || [ ! -f "$stage/macshell-greeter" ]; then
+        die "the greeter launcher must be a regular file: $stage/macshell-greeter"
+    fi
     rm -rf "$SYS.new"; mkdir -p "$SYS.new"
     cp -a "$stage/sys/." "$SYS.new/"
     chown -R root:root "$SYS.new"

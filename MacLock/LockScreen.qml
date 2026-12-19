@@ -475,6 +475,7 @@ Item {
                     // apps without an icon (MacShell's own, notify-send…) get the system notifications icon
                     source: nc.icon && !iconFailed ? nc.icon : "image://icon/preferences-system-notifications"
                     sourceSize: Qt.size(96, 96)
+                    asynchronous: true
                     smooth: true; mipmap: true
                     // remember a broken icon instead of re-evaluating `status` in our own source binding
                     // (that oscillated Loading -> Error -> Loading forever)
@@ -622,10 +623,31 @@ Item {
                 anchors.fill: parent
                 active: ls.isPrimary && ls.bigT > 0
                 sourceComponent: Item {
+                    id: timeGlassRoot
                     readonly property bool shaderError: timeGlass.status === ShaderEffect.Error
+                    // Refresh the static clock FBO chain in dependency order: raw digits → blurred mask → height map.
+                    function scheduleTimeUpdates() {
+                        timeMaskRaw.scheduleUpdate();
+                        timeMask.scheduleUpdate();
+                        timeHeight.scheduleUpdate();
+                    }
+                    Component.onCompleted: scheduleTimeUpdates()
+                    Connections {
+                        target: ls
+                        function onTimeStrChanged() { timeGlassRoot.scheduleTimeUpdates(); }
+                        function onClockPxChanged() { timeGlassRoot.scheduleTimeUpdates(); }
+                        function onCkWeightChanged() { timeGlassRoot.scheduleTimeUpdates(); }
+                        function onClockWghtChanged() { timeGlassRoot.scheduleTimeUpdates(); }
+                    }
+                    Connections {
+                        target: timeTxt
+                        // while morphing the sources are live; once the morph settles (blur 0) take one final snapshot
+                        function onMorphBlurChanged() { if (timeTxt.morphBlur <= 0.001) timeGlassRoot.scheduleTimeUpdates(); }
+                    }
                     ShaderEffectSource {
                         id: timeMaskRaw
                         sourceItem: timeTxt; hideSource: !shaderError; visible: false; smooth: true
+                        live: timeTxt.morphBlur > 0.001
                         sourceRect: Qt.rect(-timeItem.mp, -timeItem.mp, timeTxt.width + 2 * timeItem.mp, timeTxt.height + 2 * timeItem.mp)
                     }
                     // … and the glass digits go soft and come back into focus while that happens (blur + morph)
@@ -637,7 +659,7 @@ Item {
                         autoPaddingEnabled: false
                         visible: false
                     }
-                    ShaderEffectSource { id: timeMask; sourceItem: timeMaskFx; visible: false; smooth: true }
+                    ShaderEffectSource { id: timeMask; sourceItem: timeMaskFx; visible: false; smooth: true; live: timeTxt.morphBlur > 0.001 }
                     // a LIGHTLY blurred copy of the digits: only used to find the thin glass rim along the edges
                     MultiEffect {
                         id: timeHeightFx
@@ -649,7 +671,7 @@ Item {
                         autoPaddingEnabled: false
                         visible: false
                     }
-                    ShaderEffectSource { id: timeHeight; sourceItem: timeHeightFx; visible: false; smooth: true }
+                    ShaderEffectSource { id: timeHeight; sourceItem: timeHeightFx; visible: false; smooth: true; live: timeTxt.morphBlur > 0.001 }
                     // soft shadow under the glass digits so they lift off light wallpapers too
                     MultiEffect {
                         x: timeTxt.x - timeItem.mp; y: timeTxt.y - timeItem.mp + 8 * ls.u
@@ -1562,7 +1584,7 @@ Item {
                                     color: "white"
                                     opacity: ln.cur ? 0.95 : 0.35
                                     SequentialAnimation on scale {
-                                        running: ln.cur; loops: Animation.Infinite
+                                        running: ls.onScreen && ls.lyricsMode && ln.gap && ln.cur; loops: Animation.Infinite
                                         PauseAnimation { duration: index * 160 }
                                         NumberAnimation { from: 0.7; to: 1.15; duration: 520; easing.type: Easing.InOutSine }
                                         NumberAnimation { from: 1.15; to: 0.7; duration: 520; easing.type: Easing.InOutSine }

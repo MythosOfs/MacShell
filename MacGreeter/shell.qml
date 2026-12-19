@@ -316,6 +316,7 @@ ShellRoot {
                 visible: chip.avatar !== ""
                 width: 24 * chip.u; height: width; anchors.verticalCenter: parent.verticalCenter
                 source: chip.avatar ? FileUrl.fromPath(chip.avatar) : ""
+                sourceSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
             }

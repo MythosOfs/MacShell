@@ -619,7 +619,21 @@ Scope {
         function go(i) { if (i === cur) return; backStack = backStack.concat([cur]); fwdStack = []; cur = i; root.confirmUninstall = false; }
         function back() { if (backStack.length === 0) return; var b = backStack.slice(); var p = b.pop(); fwdStack = fwdStack.concat([cur]); backStack = b; cur = p; }
         function forward() { if (fwdStack.length === 0) return; var f = fwdStack.slice(); var p = f.pop(); backStack = backStack.concat([cur]); fwdStack = f; cur = p; }
-        onCurChanged: flick.contentY = 0
+        // The < > glass pill reflects the scrolling content. Keep its capture sources frozen while idle and
+        // only let them run while the page scrolls or right after a content/layout change settles.
+        property bool pillSettle: false
+        function pokePill() {
+            if (!win.visible || !root.glassOk) return;
+            pillSettle = true;
+            pillSettleT.restart();
+        }
+        Timer {
+            id: pillSettleT
+            interval: 180; repeat: false
+            onTriggered: win.pillSettle = false
+        }
+        onVisibleChanged: if (visible) win.pokePill()
+        onCurChanged: { flick.contentY = 0; win.pokePill(); }
 
         Shortcut { sequences: ["Escape", "Ctrl+W"]; onActivated: { if (root.confirmUninstall) root.confirmUninstall = false; else Qt.quit(); } }
 
@@ -674,14 +688,32 @@ Scope {
                 Rectangle { x: 0; y: 0; width: Math.max(0, sidebar.x + sidebar.width - pillBack.x); height: parent.height; color: root.pal.sidebar }
                 Rectangle { x: Math.max(0, sidebar.x + sidebar.width - pillBack.x); y: 0; width: 1; height: parent.height; color: root.pal.sep }
                 ShaderEffectSource {
+                    id: pillBackSrc
                     x: flick.x - pillBack.x; y: flick.y - pillBack.y
                     width: Math.max(1, parent.width - x); height: Math.max(1, parent.height - y)
                     sourceItem: flick
                     sourceRect: Qt.rect(0, 0, width, height)
-                    live: true
+                    live: win.visible && root.glassOk && (flick.moving || win.pillSettle)
+                    onLiveChanged: if (live) scheduleUpdate()
                 }
             }
-            ShaderEffectSource { id: pillSes; sourceItem: pillBack; hideSource: true; live: true; mipmap: true; visible: false }
+            ShaderEffectSource {
+                id: pillSes
+                sourceItem: pillBack; hideSource: true
+                live: win.visible && root.glassOk && (flick.moving || win.pillSettle)
+                mipmap: true; visible: false
+                onLiveChanged: if (live) scheduleUpdate()
+            }
+            Connections {
+                target: flick
+                function onMovingChanged() { if (!flick.moving) win.pokePill(); }
+                function onContentYChanged() { if (!flick.moving) win.pokePill(); }
+                function onContentHeightChanged() { win.pokePill(); }
+            }
+            Connections {
+                target: root
+                function onGlassOkChanged() { if (root.glassOk) win.pokePill(); }
+            }
 
             // the uninstall confirmation: modal, like the "New update" sheet in Settings
             Item {
@@ -836,6 +868,7 @@ Scope {
                         source: Qt.resolvedUrl("shared/assets/macshell-logo.png")
                         sourceSize: Qt.size(96, 96)
                         fillMode: Image.PreserveAspectFit
+                        asynchronous: true
                         smooth: true; mipmap: true
                     }
                     Column {
@@ -1333,6 +1366,7 @@ Scope {
                             source: Qt.resolvedUrl("shared/assets/macshell-logo.png")
                             sourceSize: Qt.size(168, 168)
                             fillMode: Image.PreserveAspectFit
+                            asynchronous: true
                             smooth: true; mipmap: true
                         }
                         T { y: 106; width: parent.width; horizontalAlignment: Text.AlignHCenter; text: "MacShell Installer"; semi: true; font.pixelSize: 18 }

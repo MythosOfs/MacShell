@@ -16,8 +16,12 @@ umask 022
 if [ -e "$D" ]; then
     [ -d "$D" ] || { say "$D exists and is not a directory; refusing to write there"; exit 1; }
     [ "$(stat -c %U -- "$D" 2>/dev/null)" = "$U" ] || { say "$D is not owned by $U; refusing to write there"; exit 1; }
+    # Lock the directory down before anything is copied into it (owner traverse only).
+    chmod 711 "$D" 2>/dev/null || true
 else
     mkdir -p "$D" 2>/dev/null || { say "cannot write to $D"; exit 1; }
+    # Lock the directory down immediately after creation, before any copy runs.
+    chmod 711 "$D" 2>/dev/null || true
     # re-check after creation (a race could have planted a symlink in between)
     [ -L "$D" ] && { say "$D is a symlink; refusing to write there"; exit 1; }
     [ "$(stat -c %U -- "$D" 2>/dev/null)" = "$U" ] || { say "$D is not owned by $U; refusing to write there"; exit 1; }
@@ -26,10 +30,10 @@ S="$CFG/macbar/settings.json"; S2="$CFG/macdock/settings.json"
 
 # ── wallpaper: the same lookup order MacLock uses; a video wallpaper becomes its first frame ──
 p=$(jq -r '.wallpaperPath // empty' "$S" 2>/dev/null)
-[ -f "$p" ] || p=$(jq -r '.wallpaperPath // empty' "$S2" 2>/dev/null)
-[ -f "$p" ] || p=$(awww query 2>/dev/null | sed -n 's/.*image: //p' | head -n1)
+[ -f "$p" ] && [ ! -L "$p" ] || p=$(jq -r '.wallpaperPath // empty' "$S2" 2>/dev/null)
+[ -f "$p" ] && [ ! -L "$p" ] || p=$(awww query 2>/dev/null | sed -n 's/.*image: //p' | head -n1)
 wall=""
-if [ -f "$p" ]; then
+if [ -f "$p" ] && [ ! -L "$p" ]; then
     ext=$(printf '%s' "${p##*.}" | tr 'A-Z' 'a-z')
     case "$ext" in
         jpg|jpeg|png|webp|bmp|gif|avif)
@@ -38,8 +42,8 @@ if [ -f "$p" ]; then
 fi
 if [ -z "$wall" ]; then
     v=$(cat "$CFG/macshell/wallpaper-video" 2>/dev/null)
-    [ -f "$v" ] || v="$p"
-    if [ -f "$v" ] && command -v ffmpeg >/dev/null 2>&1; then
+    [ -f "$v" ] && [ ! -L "$v" ] || v="$p"
+    if [ -f "$v" ] && [ ! -L "$v" ] && command -v ffmpeg >/dev/null 2>&1; then
         ffmpeg -y -loglevel error -i "$v" -frames:v 1 "$D/wallpaper.jpg.new.jpg" 2>/dev/null && mv -f "$D/wallpaper.jpg.new.jpg" "$D/wallpaper.jpg" && wall="$D/wallpaper.jpg"
     fi
 fi
@@ -48,7 +52,7 @@ for f in "$D"/wallpaper.*; do [ -e "$f" ] || continue; [ "$f" = "$wall" ] || rm 
 # ── picture and name ──
 avatar=""
 for a in "$HOME/.face" "$HOME/.face.icon" "/var/lib/AccountsService/icons/$U"; do
-    [ -f "$a" ] && { cp -f "$a" "$D/avatar.new" && mv -f "$D/avatar.new" "$D/avatar" && avatar="$D/avatar"; break; }
+    [ -f "$a" ] && [ ! -L "$a" ] && { cp -f "$a" "$D/avatar.new" && mv -f "$D/avatar.new" "$D/avatar" && avatar="$D/avatar"; break; }
 done
 [ -n "$avatar" ] || rm -f "$D/avatar"
 name=$(getent passwd "$U" | cut -d: -f5 | cut -d, -f1); name="${name:-$U}"
@@ -70,5 +74,7 @@ jq -n --arg name "$name" --arg avatar "$avatar" --arg wallpaper "$wall" --argjso
     && mv -f "$D/profile.json.new" "$D/profile.json"
 # Owner-only write/read of the directory listing; the greeter account only needs to traverse (x)
 # and read the individual 0644 files by name. Other users can neither list nor write inside it.
-chmod 711 "$D" 2>/dev/null; chmod 644 "$D"/* 2>/dev/null
+chmod 711 "$D" 2>/dev/null || true
+# Only regular files get 0644: a symlink inside $D must never be dereferenced by chmod as the user.
+find "$D" -mindepth 1 -maxdepth 1 -type f -exec chmod 644 {} + 2>/dev/null || true
 say "Login screen data updated for $U ($D)"
