@@ -109,6 +109,7 @@ split_mods="test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillcl
 # AFTER all static checks and the main pool have finished, so CPU contention never causes timing flakes without relaxing any threshold.
 is_quiet_job() {
     case "$1" in
+        node-test_ai6_wave8_qml_clients.mjs|\
         node-test_hillclimb_wave16_eco_writing.mjs|\
         py-test_ai2_wave1_semantic.py|\
         py-test_ai2_wave2_shell_ai.py|\
@@ -130,6 +131,8 @@ is_quiet_job() {
         pym-test_ai_wave6_stt.RealFixtureEquivalenceAndLatencyTests|\
         py-test_ai_wave6_stt.py|\
         py-test_ai5_wave7_qml_e2e_full.py|\
+        py-test_ai6_wave1_notif_fifo.py|\
+        py-test_ai6_wave7_spotlight_perf.py|\
         py-test_r4_e2e_headless.py) return 0 ;;
     esac
     return 1
@@ -405,7 +408,7 @@ run_one_job() {
         echo "$rc" > "$work/jobs/$name.rc"
         echo "$start ${EPOCHREALTIME/[!0-9]/} $name" > "$work/jobs/$name.time"
         exit "$rc"
-    ' _ "$name" "$work" "$slot" "$policy" "$tree_roots" > "$work/jobs/$name.log" 2>&1 &
+    ' _ "$name" "$work" "$slot" "$policy" "$tree_roots" < /dev/null > "$work/jobs/$name.log" 2>&1 &
     printf '%s\n' "$!" >> "$work/jobpids"
     last_job_pid=$!
 }
@@ -422,6 +425,7 @@ FORCE_SOLO = {
     "test_hillclimb_wave5_desktop.mjs",
     "test_desktop_layout_equiv.mjs",
     "test_hillclimb_wave16_eco_writing.mjs",
+    "test_ai6_wave8_qml_clients.mjs",
 }
 SOLO_RE = re.compile(r"\b(?:process\.exit|globalThis\b|worker_threads)\b|[\"'\'']node:test[\"'\'']")
 solo, small = [], []
@@ -558,42 +562,54 @@ while IFS= read -r name; do
     fi
 done < "$work/cache_misses"
 # LPT ordering at t=0: longest recorded jobs (>5s) start first; built-in heavy-job weights cover cold runs with no times file.
-lpt_times=/dev/null
-[ -n "$times_file" ] && [ -r "$times_file" ] && lpt_times=$times_file
-LC_ALL=C awk '
-    BEGIN {
-        d["pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated"] = 21.0
-        d["py-test_ai4_wave2_spotlight_scale.py"] = 12.2
-        d["pym-test_shell_hardening.TerminalGlassInstallTest"] = 12.0
-        d["py-test_r3_wave1_wall_gaming.py"] = 11.2
-        d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cmake_plugin_build_when_hyprland_headers_present"] = 11.0
-        d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenTest"] = 10.0
-        d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenSecondHalfTest"] = 10.0
-        d["pym-test_repo_invariants.RepoInvariantsTest.test_qml_isolation_counterexample_corpus_and_positive_rule"] = 10.0
-        d["py-test_r2_wave10_allowlist_mutations.py"] = 8.5
-        d["pyb-test_screenshot_search-s2"] = 7.5
-        d["pym-test_hillclimb_wave19_glass_shaders.GlassRenderTests"] = 7.0
-        d["node-test_hillclimb_wave5_desktop.mjs"] = 6.0
-        d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cpp_damage_pixel_identity_and_regex_cache"] = 5.6
-        d["py-test_r2_wave6_termglass.py"] = 5.2
-        d["pyb-test_screenshot_search-s1"] = 5.0
-        d["node-test_desktop_layout_equiv.mjs"] = 5.0
-    }
-    NR == FNR { t[$2] = $1; next }
-    {
-        w = ($0 in t) ? t[$0] : (($0 in d) ? d[$0] : 4.0)
-        print w, $0
-    }
-' "$lpt_times" "$work/main_list" 2>/dev/null | LC_ALL=C sort -s -k1,1gr | cut -d' ' -f2- > "$work/order"
-[ -s "$work/order" ] || cp "$work/main_list" "$work/order"
+lpt_order_jobs() {
+    local times_path=$1 list_path=$2 out_path=$3
+    local lpt_times=""
+    [ -n "$times_path" ] && [ -r "$times_path" ] && [ -s "$times_path" ] && lpt_times=$times_path
+    LC_ALL=C awk -v times="$lpt_times" '
+        BEGIN {
+            d["pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated"] = 21.0
+            d["py-test_ai4_wave2_spotlight_scale.py"] = 12.2
+            d["pym-test_shell_hardening.TerminalGlassInstallTest"] = 12.0
+            d["py-test_r3_wave1_wall_gaming.py"] = 11.2
+            d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cmake_plugin_build_when_hyprland_headers_present"] = 11.0
+            d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenTest"] = 10.0
+            d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenSecondHalfTest"] = 10.0
+            d["pym-test_repo_invariants.RepoInvariantsTest.test_qml_isolation_counterexample_corpus_and_positive_rule"] = 10.0
+            d["py-test_r2_wave10_allowlist_mutations.py"] = 8.5
+            d["pyb-test_screenshot_search-s2"] = 7.5
+            d["pym-test_hillclimb_wave19_glass_shaders.GlassRenderTests"] = 7.0
+            d["node-test_hillclimb_wave5_desktop.mjs"] = 6.0
+            d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cpp_damage_pixel_identity_and_regex_cache"] = 5.6
+            d["py-test_r2_wave6_termglass.py"] = 5.2
+            d["pyb-test_screenshot_search-s1"] = 5.0
+            d["node-test_desktop_layout_equiv.mjs"] = 5.0
+            if (times != "") {
+                while ((getline line < times) > 0) {
+                    n = split(line, f)
+                    if (n >= 2) t[f[2]] = f[1]
+                }
+                close(times)
+            }
+        }
+        {
+            w = ($0 in t) ? t[$0] : (($0 in d) ? d[$0] : 4.0)
+            print w, $0
+        }
+    ' "$list_path" 2>/dev/null | LC_ALL=C sort -s -k1,1gr | cut -d' ' -f2- > "$out_path"
+    [ -s "$out_path" ] || cp "$list_path" "$out_path"
+}
+lpt_order_jobs "$times_file" "$work/main_list" "$work/order"
 # Start near-zero-CPU timer sleepers at t=0 so their wall clocks overlap the main pool and quiet tail.
 ln=0
-while IFS= read -r name; do
+low_jobs=()
+mapfile -t low_jobs < "$work/low_order"
+for name in "${low_jobs[@]}"; do
     [ -n "$name" ] || continue
     ln=$((ln + 1))
     run_one_job "$name" "l$ln"
     low_pids+=("$last_job_pid")
-done < "$work/low_order"
+done
 mkdir "$work/bg"
 # show_job <name> <label>: print a finished job's log; a non-zero or missing exit code fails the gate.
 show_job() {
@@ -1151,7 +1167,9 @@ bg_start js
 # - While sharded static checks run (~2-3 s), keep at least 4 main-pool slots (when njobs >= 8) so heavy LPT jobs
 #   start immediately at t=0 without waiting for static checks to drain.
 # - Once static checks finish, expand to full njobs; latency-sensitive (and 10-thread STT) jobs run alone afterwards.
-(
+# - Read the queue into memory via mapfile before spawning so no child job can ever inherit or drain the queue FD.
+run_main_pool() {
+    local order_file=$1
     bg_live() {
         local c=0 f
         for f in "$work"/bg/*.run; do [ -e "$f" ] && c=$((c + 1)); done
@@ -1172,24 +1190,27 @@ bg_start js
             echo "$njobs"
         fi
     }
-    n=0
-    while IFS= read -r name; do
+    local -a queue=()
+    mapfile -t queue < "$order_file"
+    local n=0 name cur cap
+    for name in "${queue[@]}"; do
         [ -n "$name" ] || continue
         while :; do
             cur=$(jobs -rp | wc -l)
             cap=$(cap_now)
             [ "$cur" -lt "$cap" ] && break
             if [ "$(jobs -rp | wc -l)" -gt 0 ]; then
-                wait -n
+                wait -n || true
             else
                 sleep 0.05
             fi
         done
         n=$((n + 1))
         run_one_job "$name" "m$n"
-    done < "$work/order"
-    wait
-) &
+    done
+    wait || true
+}
+( run_main_pool "$work/order" ) &
 sched=$!
 job_pids=("$sched")
 
@@ -1399,19 +1420,21 @@ bg_show js
 
 # The summed "Ran N" of all modules must equal what one discover loads, so no test is lost by the split.
 py_expected=$(python3 -B -c 'import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1]).countTestCases())' tests 2>&1)
-wait "$sched"
+wait "$sched" || true
 # Quiet tail: all static checks (qmllint, shellcheck, smoke, js, qsb) and the heavy parallel pool have finished;
 # run micro-latency-sensitive (and 10-thread STT) jobs strictly one at a time on an otherwise idle CPU.
 (
     qcap=1
     qn=0
-    while IFS= read -r name; do
+    quiet_jobs=()
+    mapfile -t quiet_jobs < "$work/quiet_order"
+    for name in "${quiet_jobs[@]}"; do
         [ -n "$name" ] || continue
-        while [ "$(jobs -rp | wc -l)" -ge "$qcap" ]; do wait -n; done
+        while [ "$(jobs -rp | wc -l)" -ge "$qcap" ]; do wait -n || true; done
         qn=$((qn + 1))
         run_one_job "$name" "q$qn"
-    done < "$work/quiet_order"
-    wait
+    done
+    wait || true
 )
 for pid in "${low_pids[@]}"; do
     wait "$pid" || true
@@ -1436,6 +1459,21 @@ with open(tmp, "w", encoding="utf-8") as fh:
 os.replace(tmp, tf)' "$times_file" "$work/jobs"
 fi
 
+# Parse NODE_BATCH_RAN even if a missing trailing newline or stderr/stdout interleaving spliced it onto a prefix.
+parse_node_batch_ran() {
+    local log_path=$1
+    [ -r "$log_path" ] || { echo 0; return 0; }
+    awk '
+        match($0, /NODE_BATCH_RAN [0-9]+ files[[:space:]]*$/) {
+            s = substr($0, RSTART, RLENGTH)
+            sub(/^NODE_BATCH_RAN /, "", s)
+            sub(/ files[[:space:]]*$/, "", s)
+            n = s + 0
+        }
+        END { print n + 0 }
+    ' "$log_path"
+}
+
 step "node tests"
 node_ran=0
 node_jobs=0
@@ -1457,7 +1495,7 @@ if command -v node >/dev/null; then
             nodeb-*)
                 node_jobs=$((node_jobs + 1))
                 show_job "$name" "node batch: $name"
-                batch_n=$(awk '/^NODE_BATCH_RAN [0-9]+ files$/ { n = $2 } END { print n + 0 }' "$work/jobs/$name.log")
+                batch_n=$(parse_node_batch_ran "$work/jobs/$name.log")
                 node_ran=$((node_ran + batch_n))
                 if [ -f "$work/jobs/$name.cached" ]; then
                     node_cached_jobs=$((node_cached_jobs + 1))

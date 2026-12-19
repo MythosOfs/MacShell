@@ -5,10 +5,21 @@ prevent (a missing tool reported as green, an untested .frag, no JS syntax gate,
 skipped without a trace) only ever reappear by editing scripts/check.sh.
 """
 from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
+
+
+def _extract_bash_function(src: str, name: str) -> str:
+    m = re.search(rf"^{re.escape(name)}\(\)\s*\{{.*?\n\}}", src, re.M | re.S)
+    if m is None:
+        raise AssertionError(f"could not locate bash function {name}() in scripts/check.sh")
+    return m.group(0)
 
 
 class CheckGateWiringTest(unittest.TestCase):
@@ -68,6 +79,245 @@ class CheckGateWiringTest(unittest.TestCase):
         self.assertIn("node test file count mismatch", CHECK)
         self.assertIn("python test count mismatch", CHECK)
         self.assertIn("cache summary:", CHECK)
+
+    def test_cold_lpt_orders_heavy_jobs_without_times_file(self):
+        fn = _extract_bash_function(CHECK, "lpt_order_jobs")
+        self.assertNotIn("NR == FNR", fn, "NR == FNR breaks when times file is empty or /dev/null")
+
+        jobs = [
+            "node-a_fast.mjs",
+            "node-test_hillclimb_wave5_desktop.mjs",
+            "py-a_fast.py",
+            "py-test_r2_wave10_allowlist_mutations.py",
+            "pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated",
+        ]
+        expected_cold_head = [
+            "pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated",
+            "py-test_r2_wave10_allowlist_mutations.py",
+            "node-test_hillclimb_wave5_desktop.mjs",
+        ]
+
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-lpt-") as td:
+            root = Path(td)
+            main_list = root / "main_list"
+            main_list.write_text("\n".join(jobs) + "\n", encoding="utf-8")
+            empty_times = root / "empty.times"
+            empty_times.write_text("", encoding="utf-8")
+            missing_times = root / "does_not_exist.times"
+
+            for label, tpath in (
+                ("devnull", "/dev/null"),
+                ("unset", ""),
+                ("empty", str(empty_times)),
+                ("missing", str(missing_times)),
+            ):
+                out_file = root / f"order_{label}"
+                r = subprocess.run(
+                    ["bash", "-c", f'{fn}\nlpt_order_jobs "$1" "$2" "$3"', "_", tpath, str(main_list), str(out_file)],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=10,
+                )
+                self.assertEqual(r.returncode, 0, r.stderr)
+                ordered = [ln for ln in out_file.read_text(encoding="utf-8").splitlines() if ln]
+                self.assertEqual(ordered[:3], expected_cold_head, f"cold LPT failed for {label}: {ordered}")
+                self.assertEqual(set(ordered), set(jobs))
+
+            warm_times = root / "warm.times"
+            warm_times.write_text("35.0 node-a_fast.mjs\n1.0 py-test_r2_wave10_allowlist_mutations.py\n", encoding="utf-8")
+            warm_out = root / "order_warm"
+            subprocess.run(
+                ["bash", "-c", f'{fn}\nlpt_order_jobs "$1" "$2" "$3"', "_", str(warm_times), str(main_list), str(warm_out)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+            )
+            warm_ordered = [ln for ln in warm_out.read_text(encoding="utf-8").splitlines() if ln]
+            self.assertEqual(warm_ordered[0], "node-a_fast.mjs")
+            self.assertEqual(
+                warm_ordered[1],
+                "pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated",
+            )
+            self.assertEqual(warm_ordered[-1], "py-test_r2_wave10_allowlist_mutations.py")
+
+    def test_parse_node_batch_ran_handles_missing_newline_and_splices(self):
+        fn = _extract_bash_function(CHECK, "parse_node_batch_ran")
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-nbr-") as td:
+            root = Path(td)
+            cases = [
+                ("clean", "ok\nNODE_BATCH_RAN 14 files\n", "14"),
+                ("no_newline_prefix", "AssertionError: expected x to equal yNODE_BATCH_RAN 7 files\n", "7"),
+                (
+                    "macbar_splice",
+                    "  '    readonly property bool capLNODE_BATCH_RAN 16 files\n"
+                    'og: Quickshell.env("MACSHELL_CAPLOG") === "1"\\n\' +\n',
+                    "16",
+                ),
+                ("multiple_takes_last", "NODE_BATCH_RAN 2 files\nerrNODE_BATCH_RAN 9 files\n", "9"),
+                ("missing_marker_fails_closed", "Fatal error: aborted mid-batch\n", "0"),
+            ]
+            for name, content, expected in cases:
+                p = root / f"{name}.log"
+                p.write_text(content, encoding="utf-8")
+                r = subprocess.run(
+                    ["bash", "-c", f'{fn}\nparse_node_batch_ran "$1"', "_", str(p)],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=10,
+                )
+                self.assertEqual(r.stdout.strip(), expected, f"case {name}: got {r.stdout!r} stderr={r.stderr!r}")
+
+            missing = root / "nonexistent.log"
+            r_miss = subprocess.run(
+                ["bash", "-c", f'{fn}\nparse_node_batch_ran "$1"', "_", str(missing)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+            )
+            self.assertEqual(r_miss.stdout.strip(), "0")
+            self.assertEqual(r_miss.stderr, "")
+
+    def test_scheduler_pool_completes_all_jobs_with_zero_exit_missing(self):
+        run_one = _extract_bash_function(CHECK, "run_one_job")
+        self.assertIn(
+            '< /dev/null > "$work/jobs/$name.log" 2>&1 &',
+            run_one,
+            "run_one_job must redirect stdin from /dev/null so jobs cannot drain scheduler FDs",
+        )
+        pool_fn = _extract_bash_function(CHECK, "run_main_pool")
+        self.assertIn("mapfile -t", pool_fn, "run_main_pool must load the queue before spawning jobs")
+        self.assertNotIn('done < "$work/order"', CHECK)
+        self.assertNotIn('done < "$work/low_order"', CHECK)
+        self.assertNotIn('done < "$work/quiet_order"', CHECK)
+
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-sched-") as td:
+            work = Path(td)
+            (work / "jobs").mkdir()
+            (work / "bg").mkdir()
+            (work / "bg" / "static.run").write_text("", encoding="utf-8")
+
+            # Mix passing, failing (rc=1/2/3), and stdin-draining jobs (reproducing the Block-1 abort).
+            job_specs = []
+            for i in range(1, 25):
+                if i % 6 == 0:
+                    job_specs.append((f"job-stdin-{i:02d}", 0))
+                elif i % 4 == 0:
+                    job_specs.append((f"job-fail-{i:02d}", (i % 3) + 1))
+                else:
+                    job_specs.append((f"job-ok-{i:02d}", 0))
+
+            order = work / "order"
+            order.write_text("\n".join(name for name, _ in job_specs) + "\n", encoding="utf-8")
+
+            harness = f"""
+work={str(work)!r}
+njobs=4
+{pool_fn}
+run_one_job() {{
+    local name=$1 slot=$2
+    mkdir "$work/$slot"
+    setsid bash -c '
+        name=$1; work=$2; pybin=$3
+        case "$name" in
+            job-stdin-*)
+                "$pybin" -B -I -c "import sys; data = sys.stdin.read(); sys.exit(0 if not data else 99)"
+                rc=$?
+                ;;
+            job-fail-*)
+                idx=${{name#job-fail-}}
+                rc=$(( (10#$idx % 3) + 1 ))
+                ;;
+            *)
+                rc=0
+                ;;
+        esac
+        echo "$rc" > "$work/jobs/$name.rc"
+        exit "$rc"
+    ' _ "$name" "$work" {sys.executable!r} < /dev/null > "$work/jobs/$name.log" 2>&1 &
+    printf '%s\\n' "$!" >> "$work/jobpids"
+    last_job_pid=$!
+}}
+(
+    sleep 0.05
+    rm -f -- "$work/bg/static.run"
+) &
+bg_cleaner=$!
+run_main_pool "$work/order"
+wait "$bg_cleaner" || true
+"""
+            r = subprocess.run(
+                ["bash", "-c", harness],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(r.returncode, 0, f"scheduler failed: stdout={r.stdout!r} stderr={r.stderr!r}")
+
+            missing = []
+            for name, expected_rc in job_specs:
+                rc_file = work / "jobs" / f"{name}.rc"
+                if not rc_file.is_file():
+                    missing.append(name)
+                    continue
+                got_rc = int(rc_file.read_text(encoding="utf-8").strip())
+                self.assertEqual(got_rc, expected_rc, f"{name}: expected rc={expected_rc}, got {got_rc}")
+            self.assertEqual(missing, [], f"scheduler left jobs unlaunched (exit missing): {missing}")
+
+    def test_quiet_tail_includes_load_sensitive_ai6_timing_jobs_and_solo_node_job(self):
+        quiet_fn = _extract_bash_function(CHECK, "is_quiet_job")
+        required_quiet = (
+            "py-test_ai6_wave7_spotlight_perf.py",
+            "py-test_ai6_wave1_notif_fifo.py",
+            "node-test_ai6_wave8_qml_clients.mjs",
+        )
+        for job in required_quiet:
+            r = subprocess.run(
+                ["bash", "-c", f'{quiet_fn}\nis_quiet_job "$1"', "_", job],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(r.returncode, 0, f"{job} must be classified as a quiet-tail job")
+
+        for non_quiet in ("py-test_check_gate.py", "nodeb-1"):
+            r = subprocess.run(
+                ["bash", "-c", f'{quiet_fn}\nis_quiet_job "$1"', "_", non_quiet],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertNotEqual(r.returncode, 0, f"{non_quiet} must not be classified as quiet")
+
+        m = re.search(r"python3 -B -c '(import hashlib, os, re, sys.*?)' \"\$work/args\"", CHECK, re.S)
+        self.assertIsNotNone(m, "could not locate nodeb batch snippet in scripts/check.sh")
+        assert m is not None
+        node_files = [str(p) for p in sorted((ROOT / "tests").glob("test_*.mjs"))]
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-nodeb-") as td:
+            r = subprocess.run(
+                [sys.executable, "-B", "-I", "-c", m.group(1), td, *node_files],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+            )
+            emitted = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+            self.assertIn(
+                "node-test_ai6_wave8_qml_clients.mjs",
+                emitted,
+                "test_ai6_wave8_qml_clients.mjs must be emitted as a solo named Node job",
+            )
+            for p in Path(td).glob("nodeb-*"):
+                contents = p.read_text(encoding="utf-8")
+                self.assertNotIn(
+                    "test_ai6_wave8_qml_clients.mjs",
+                    contents,
+                    f"test_ai6_wave8_qml_clients.mjs must not be placed in parallel bucket {p.name}",
+                )
 
 
 if __name__ == "__main__":
