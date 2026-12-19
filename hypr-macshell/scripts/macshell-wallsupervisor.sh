@@ -124,6 +124,8 @@ case "${HYPRLAND_INSTANCE_SIGNATURE:-}" in
         ;;
 esac
 evread() { # evread <fifo path> — follow the event socket into <fifo>; reconnects if Hyprland restarts
+    # Without socat and python3 there is nothing that could read the socket: report that through the fifo, so the main
+    # loop falls back to polling instead of blocking forever on a fifo that never gets a writer.
     if command -v socat >/dev/null 2>&1; then
         while :; do socat -u "UNIX-CONNECT:$sock2" "OPEN:$1,creat,append" >/dev/null 2>&1; sleep 1; done
     elif command -v python3 >/dev/null 2>&1; then
@@ -147,9 +149,14 @@ time.sleep(0.5)
 PY
             sleep 1
         done
+    else
+        printf 'event-fallback\n' > "$1" 2>/dev/null
     fi
 }
-if [ -n "$sock2" ]; then
+event_fallback=0
+# Only listen when something can read the socket: with neither socat nor python3 the read below would block forever
+# and the polling fallback at the end would never be reached.
+if [ -n "$sock2" ] && { command -v socat >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; }; then
     fifo="$run/macshell-wall-events.fifo"
     rm -f "$fifo"
     mkfifo "$fifo" 2>/dev/null || fifo=""
@@ -161,13 +168,17 @@ if [ -n "$sock2" ]; then
             line=""
             read -r line <&3
             case "$line" in
-                monitor*) reconcile ;;
+                # 3<&-: the players started from here must not inherit this fifo, or every mpvpaper keeps it open
+                monitor*) reconcile 3<&- ;;
+                event-fallback) event_fallback=1; break ;;
             esac
         done
-        kill "$evpid" 2>/dev/null
+        # stop the reader AND the socat/python3 it started: killing the wrapper alone left them orphaned
+        pkill -TERM -P "$evpid" 2>/dev/null
+        kill -TERM "$evpid" 2>/dev/null
         exec 3<&-
         rm -f "$fifo"
-        exit 0
+        [ "$event_fallback" = 1 ] || exit 0
     fi
 fi
 # no event socket (or neither socat nor python3): fall back to polling, slower than before because it is only

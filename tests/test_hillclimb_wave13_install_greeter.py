@@ -137,6 +137,10 @@ class UpdateVergleicheTest(InstallLibTest):
         ("v1.2.3", "1.2.3", True),
         ("1.0.0-rc2", "1.0.0-rc1", True),
         ("1.0.0-1", "1.0.0-rc1", False),
+        # more pre-release identifiers win, build metadata never decides
+        ("1.0.0-alpha.1", "1.0.0-alpha", True),
+        ("1.0.0-alpha", "1.0.0-alpha.1", False),
+        ("1.0.0-rc.1", "1.0.0-rc.1+build1", True),
     ]
 
     def _table_harness(self, prefix):
@@ -166,6 +170,19 @@ class UpdateVergleicheTest(InstallLibTest):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertNotIn("FAIL", proc.stdout, proc.stdout)
         self.assertNotIn("| sort -V |", UPDATE.read_text(encoding="utf-8"))
+
+    def test_is_ver_accepts_a_pre_release_like_macshell_update(self):
+        proc, _ = self.run_lib(
+            'for v in 1.0.0 v1.0.0 1.0.0-rc1 1.0.0-rc.1+build1; do\n'
+            '  if is_ver "$v"; then echo "ok=$v"; else echo "bad=$v"; fi\n'
+            'done\n'
+            'for v in "" local 1.0.0-; do\n'
+            '  if is_ver "$v"; then echo "unexpected=$v"; fi\n'
+            'done')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for v in ("1.0.0", "v1.0.0", "1.0.0-rc1", "1.0.0-rc.1+build1"):
+            self.assertIn(f"ok={v}", proc.stdout)
+        self.assertNotIn("unexpected=", proc.stdout)
 
     def test_rc_to_final_is_offered_as_an_update(self):
         """The real updater must not answer "up to date" for 1.0.0-rc1 -> 1.0.0."""
@@ -287,6 +304,42 @@ printf 'leftovers=%s\n' "$(find "$SB" -maxdepth 1 -name '*.macshell-old.*' -o -m
         self.assertIn("shared=shared-new", proc.stdout)
         self.assertIn("leftovers=0", proc.stdout)
 
+    def test_a_trailing_slash_on_the_destination_works(self):
+        """MACSHELL_DEST=".../MacShell/" must not stage inside the folder it is about to swap."""
+        body = r'''
+DEST="$SB/dest/"; mkdir -p "$DEST"
+printf 'old\n' > "$DEST/shell.qml"
+SRC="$SB/src"; mkdir -p "$SRC"; printf 'new\n' > "$SRC/shell.qml"
+HAVE_RSYNC=1
+have() { case "$1" in rsync) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+sync_files "$SRC" "$DEST" "$NAME"; echo "sync_files=$?"
+printf 'shell=%s\n' "$(cat "$SB/dest/shell.qml")"
+printf 'inside=%s\n' "$(find "$SB/dest" -maxdepth 1 -name '.macshell-old.*' -o -maxdepth 1 -name '*.macshell-old.*' | wc -l)"
+'''
+        proc, _ = self.run_lib('SB="$PWD"\n' + body)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("sync_files=0", proc.stdout)
+        self.assertIn("shell=new", proc.stdout)
+        self.assertIn("inside=0", proc.stdout)
+
+    def test_the_live_shared_folder_survives_the_no_rsync_swap(self):
+        """shared/ is synced separately: it must not vanish between sync_files and sync_shared (BUG-044)."""
+        body = r'''
+DEST="$SB/dest"; mkdir -p "$DEST/shared"
+printf 'shared-live\n' > "$DEST/shared/mod.qml"
+printf 'old\n' > "$DEST/shell.qml"
+SRC="$SB/src"; mkdir -p "$SRC"; printf 'new\n' > "$SRC/shell.qml"
+have() { case "$1" in rsync) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+sync_files "$SRC" "$DEST" "$NAME"
+printf 'shared_after_sync=%s\n' "$(cat "$DEST/shared/mod.qml" 2>/dev/null || echo missing)"
+'''
+        proc, _ = self.run_lib('SB="$PWD"\n' + body)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("shared_after_sync=shared-live", proc.stdout)
+        source = INSTALL.read_text(encoding="utf-8")
+        body = source[source.index("sync_files() {"):source.index("sync_shared() {")]
+        self.assertIn('$dest/shared', body)
+
     def test_no_in_place_delete_in_sync_files(self):
         source = INSTALL.read_text(encoding="utf-8")
         start = source.index("sync_files() {")
@@ -304,7 +357,7 @@ printf 'leftovers=%s\n' "$(find "$SB" -maxdepth 1 -name '*.macshell-old.*' -o -m
 class StartAndVerifyTest(InstallLibTest):
     """BUG-108: a reload that failed in the log must never count as a successful update."""
 
-    def _harness(self, start_body):
+    def _harness(self, start_body, prelude=""):
         root, home, stub_dir, tmp = self.sandbox()
         state = home / ".local/state/macshell"
         state.mkdir(parents=True)
@@ -323,6 +376,7 @@ class StartAndVerifyTest(InstallLibTest):
             "set +e\n"
             f'LINK_DIR={sh_quote(bindir)}\n'
             "NO_VERIFY=0\n"
+            + prelude +
             "if start_and_verify; then echo RESULT=0; else echo RESULT=1; fi\n",
             encoding="utf-8")
         env = self.env(root, home, stub_dir, tmp,
@@ -341,6 +395,39 @@ class StartAndVerifyTest(InstallLibTest):
         self.assertIn("RESULT=1", proc.stdout, proc.stdout)
         self.assertIn("did not load the new files", (proc.stdout + proc.stderr).replace("\u00a0", " "))
         self.assertLess(elapsed, 25, "a load error must be reported at once, not after the full wait")
+
+    def test_a_reload_error_before_macshell_start_is_caught(self):
+        """The live shell reloads and logs its error BEFORE macshell-start runs: the offset must be taken earlier."""
+        proc, elapsed = self._harness(
+            "#!/bin/sh\nexit 0\n",
+            prelude=("verify_log_mark\n"
+                     + r'''printf 'Failed to load configuration: no such file qrc:/shell.qml\n' >> "$STUB_START_LOG"'''
+                     + "\n"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("RESULT=1", proc.stdout, proc.stdout)
+        self.assertLess(elapsed, 25, "the error was already in the log: it must not need the full wait")
+
+    def test_a_rotated_log_is_read_from_the_start(self):
+        """macshell-start moves the log aside at 1 MiB: the old offset is then larger than the new file."""
+        proc, _ = self._harness(
+            "#!/bin/sh\nexit 0\n",
+            prelude=("head -c 5000 /dev/zero | tr '\\0' 'x' >> \"$STUB_START_LOG\"\n"
+                     "verify_log_mark\n"
+                     "# rotation: the file is replaced by a small new one\n"
+                     ": > \"$STUB_START_LOG\"\n"
+                     + r'''printf 'ReferenceError: rotated is not defined\n' >> "$STUB_START_LOG"'''
+                     + "\n"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("RESULT=1", proc.stdout, proc.stdout)
+
+    def test_an_old_error_before_the_mark_is_ignored(self):
+        proc, _ = self._harness(
+            "#!/bin/sh\n"
+            '"$STUB_QS" -c MacShell >/dev/null 2>&1 &\n'
+            "exit 0\n",
+            prelude="verify_log_mark\n")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("RESULT=0", proc.stdout, proc.stdout)
 
     def test_a_running_shell_without_errors_is_verified(self):
         proc, _ = self._harness(
@@ -382,11 +469,13 @@ cat "$HYPR_DIR/hypridle.conf"
         self.assertIn("on-timeout = hyprlock", conf)
 
     def test_a_shared_hook_keeps_its_other_command(self):
+        """enable-sleep-lock.sh appends with '; ': the user's own hook must survive verbatim."""
         body = r'''
 HYPR_DIR="$SB/hypr"; mkdir -p "$HYPR_DIR"
 cat > "$HYPR_DIR/hypridle.conf" <<'CONF'
 general {
-    before_sleep_cmd = loginctl lock-session, sh "/home/leon/.config/quickshell/MacLock/lock-via-ipc.sh"
+    before_sleep_cmd = loginctl lock-session; sh "/home/leon/.config/quickshell/MacLock/lock-via-ipc.sh"
+    inhibit_sleep = 3
 }
 CONF
 remove_sleep_lock_hook
@@ -394,8 +483,40 @@ cat "$HYPR_DIR/hypridle.conf"
 '''
         proc, _ = self.run_lib('SB="$PWD"\n' + body)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("loginctl lock-session", proc.stdout)
+        self.assertIn("before_sleep_cmd = loginctl lock-session", proc.stdout)
         self.assertNotIn("MacLock/lock-via-ipc", proc.stdout)
+        self.assertNotIn("inhibit_sleep", proc.stdout)
+
+    def test_a_quoted_semicolon_is_not_treated_as_a_separator(self):
+        body = r'''
+HYPR_DIR="$SB/hypr"; mkdir -p "$HYPR_DIR"
+cat > "$HYPR_DIR/hypridle.conf" <<'CONF'
+general {
+    before_sleep_cmd = sh -c "loginctl lock-session; true"; sh "/home/leon/.config/quickshell/MacLock/lock-via-ipc.sh"
+}
+CONF
+remove_sleep_lock_hook
+cat "$HYPR_DIR/hypridle.conf"
+'''
+        proc, _ = self.run_lib('SB="$PWD"\n' + body)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('before_sleep_cmd = sh -c "loginctl lock-session; true"', proc.stdout)
+        self.assertNotIn("MacLock/lock-via-ipc", proc.stdout)
+
+    def test_the_real_hook_format_from_enable_sleep_lock(self):
+        """The separator and the '=' must match what MacLock/enable-sleep-lock.sh writes."""
+        source = (ROOT / "MacLock" / "enable-sleep-lock.sh").read_text(encoding="utf-8")
+        self.assertIn('combined = f"{existing}; {lock_cmd}"', source)
+        body = r'''
+HYPR_DIR="$SB/hypr"; mkdir -p "$HYPR_DIR"
+printf 'general {\n    before_sleep_cmd = loginctl lock-session; sh "%s"\n}\n' "$LOCK" > "$HYPR_DIR/hypridle.conf"
+remove_sleep_lock_hook
+cat "$HYPR_DIR/hypridle.conf"
+'''
+        proc, root = self.run_lib('SB="$PWD"; LOCK="$SB/.config/quickshell/MacLock/lock-via-ipc.sh"\n' + body)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("MacLock/lock-via-ipc", proc.stdout)
+        self.assertIn("before_sleep_cmd = loginctl lock-session", proc.stdout)
 
     def test_uninstall_calls_the_hook_removal(self):
         source = INSTALL.read_text(encoding="utf-8")
@@ -452,6 +573,15 @@ class GreeterApplyRemoveTest(Sandbox):
             }
             self.assertIn(originals[name], text)
             text = text.replace(originals[name], f"{name}={value}")
+        # the display-manager symlink is read directly: point it into the sandbox too
+        dm_dir = root / "systemd"
+        dm_dir.mkdir()
+        for unit in ("sddm.service", "greetd.service"):
+            (dm_dir / unit).write_text("[Unit]\n", encoding="utf-8")
+        dm = dm_dir / "display-manager.service"
+        dm.symlink_to(dm_dir / "sddm.service")
+        self.assertIn("/etc/systemd/system/display-manager.service", text)
+        text = text.replace("/etc/systemd/system/display-manager.service", str(dm))
         script = root / "macshell-greeter-apply"
         script.write_text(text, encoding="utf-8")
         calls = root / "systemctl.log"
@@ -462,15 +592,46 @@ class GreeterApplyRemoveTest(Sandbox):
         stub(stub_dir, "pacman", "#!/bin/sh\nexit 0\n")
         stub(stub_dir, "useradd", "#!/bin/sh\nexit 0\n")
         stub(stub_dir, "chown", "#!/bin/sh\nexit 0\n")
+        stub(stub_dir, "qs", "#!/bin/sh\nexit 0\n")
+        stub(stub_dir, "Hyprland", "#!/bin/sh\nexit 0\n")
         stub(stub_dir, "install", '#!/bin/sh\nlast=""; prev=""\n'
                                   'for a in "$@"; do prev="$last"; last="$a"; done\n'
                                   'for a in "$@"; do [ "$a" = "-d" ] && { mkdir -p "$last"; exit 0; }; done\n'
                                   'if [ -n "$prev" ]; then mkdir -p "$(dirname "$last")"; cp -f "$prev" "$last"; fi\nexit 0\n')
         env = self.env(root, home, stub_dir, tmp)
-        return script, paths, calls, env
+        return script, paths, calls, env, dm
+
+    def _stage(self, root):
+        stage = root / "stage"
+        (stage / "sys").mkdir(parents=True)
+        (stage / "sys" / "shell.qml").write_text("// greeter\n", encoding="utf-8")
+        (stage / "sys" / "run-greeter.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (stage / "macshell-greeter").write_text("#!/bin/sh\n", encoding="utf-8")
+        return stage
+
+    def test_a_reinstall_keeps_the_saved_previous_display_manager(self):
+        """The second `install` (an update) sees greetd as display-manager: that must not overwrite sddm.service."""
+        script, paths, calls, env, dm = self._sandboxed_apply()
+        stage = self._stage(script.parent)
+        first = run(["sh", str(script), "install", str(stage), "leon"], env)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual((paths["VAR"] / "previous-dm").read_text(encoding="utf-8").strip(), "sddm.service")
+        # from now on greetd is the display manager (that is what a re-install sees)
+        dm.unlink()
+        dm.symlink_to(dm.parent / "greetd.service")
+        second = run(["sh", str(script), "install", str(stage), "leon"], env)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual((paths["VAR"] / "previous-dm").read_text(encoding="utf-8").strip(), "sddm.service",
+                         "the real previous display manager was overwritten with greetd")
+        # and removing the login screen restores sddm again
+        third = run(["sh", str(script), "remove"], env)
+        self.assertEqual(third.returncode, 0, third.stdout + third.stderr)
+        log = calls.read_text(encoding="utf-8")
+        self.assertIn("enable --force sddm.service", log)
+        self.assertNotIn("disable greetd.service", log)
 
     def test_remove_keeps_greetd_enabled_for_a_greetd_before(self):
-        script, paths, calls, env = self._sandboxed_apply()
+        script, paths, calls, env, _dm = self._sandboxed_apply()
         paths["VAR"].mkdir(parents=True)
         (paths["VAR"] / "previous-dm").write_text("greetd.service\n", encoding="utf-8")
         paths["CFG"].parent.mkdir(parents=True)
@@ -491,7 +652,7 @@ class GreeterApplyRemoveTest(Sandbox):
         self.assertFalse(paths["SYS"].exists())
 
     def test_remove_written_config_falls_back_to_the_text_login_and_keeps_greetd(self):
-        script, paths, calls, env = self._sandboxed_apply()
+        script, paths, calls, env, _dm = self._sandboxed_apply()
         paths["VAR"].mkdir(parents=True)
         paths["CFG"].parent.mkdir(parents=True)
         paths["CFG"].write_text('[default_session]\ncommand = "/usr/local/bin/macshell-greeter"\n'
@@ -579,9 +740,15 @@ class OpenTerminalTest(Sandbox):
         source = INSTALLER_QML.read_text(encoding="utf-8")
         body = source[source.index("function openTerminal("):]
         body = body[:body.index("function openPath(")].replace('\\"', '"')
-        # the wrapper only ever passes "$1" on; the command itself is never concatenated into it
-        self.assertIn('"$1"', body)
-        self.assertNotIn('" + cmd + "', body)
+        # the wrapper only ever passes "$1" on; the command itself (which goes into the temp file) is never
+        # concatenated into the wrapper string
+        wrapper = body[body.index("Quickshell.execDetached(["):body.index('"sh", body]')]
+        self.assertIn('"$1"', wrapper)
+        self.assertNotIn('cmd', wrapper)
+
+    def test_the_temp_script_deletes_itself(self):
+        source = INSTALLER_QML.read_text(encoding="utf-8").replace('\\"', '"')
+        self.assertIn("trap 'rm -f \"$0\"' EXIT", source)
 
 
 class LoginAfterFailureTest(Sandbox):
@@ -773,15 +940,18 @@ class SetwallKillScopeTest(Sandbox):
 class WallSupervisorEventTest(Sandbox):
     """PERF-121: follow Hyprland's socket2 instead of forking `hyprctl | jq` every 2 s."""
 
-    def test_idle_costs_no_forks_and_hotplug_is_handled(self):
+    def _setup(self, restricted=False, sockets=1):
         root, home, stub_dir, tmp = self.sandbox()
+        path = None
+        if restricted:
+            path = self._tool_path(root, stub_dir)
         runtime = root / "runtime"
         instance = runtime / "hypr" / "wave13"
         instance.mkdir(parents=True)
         socket_path = instance / ".socket2.sock"
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         server.bind(str(socket_path))
-        server.listen(1)
+        server.listen(sockets)
         server.settimeout(10)
         self.addCleanup(server.close)
         counter = root / "hyprctl.count"
@@ -794,36 +964,132 @@ class WallSupervisorEventTest(Sandbox):
         state.write_text("src.mp4\n", encoding="utf-8")
         run_dir = root / "run-dir"
         run_dir.mkdir()
-        log = cache / "wallsup.log"
-        supfile = cache / "wallsup.pid"
         env = self.env(root, home, stub_dir, tmp,
-                       extra={"HYPRLAND_INSTANCE_SIGNATURE": "wave13", "XDG_RUNTIME_DIR": str(runtime)})
+                       extra={"HYPRLAND_INSTANCE_SIGNATURE": "wave13", "XDG_RUNTIME_DIR": str(runtime)},
+                       path=path)
+        self.paths = {"root": root, "counter": counter, "state": state, "run": run_dir,
+                      "log": cache / "wallsup.log", "supfile": cache / "wallsup.pid", "socket": socket_path}
+        return env, server
+
+    def _start(self, env):
         proc = subprocess.Popen(
-            ["sh", str(WALLSUP), "src.mp4", "play.mp4", str(state), "no-audio", str(supfile), str(run_dir),
-             str(log), "eDP-1"],
+            ["sh", str(WALLSUP), "src.mp4", "play.mp4", str(self.paths["state"]), "no-audio",
+             str(self.paths["supfile"]), str(self.paths["run"]), str(self.paths["log"]), "eDP-1"],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True)
         self.addCleanup(self._stop, proc)
+        return proc
 
+    def _count(self):
+        counter = self.paths["counter"]
+        return len(counter.read_text(encoding="utf-8").split()) if counter.exists() else 0
+
+    def _wait(self, wanted, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while self._count() < wanted and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return self._count()
+
+    def _tool_path(self, root, stub_dir):
+        """A PATH with the script's tools and the stubs, but without socat or python3."""
+        tools = root / "tools"
+        tools.mkdir()
+        for name in ("sh", "cat", "rm", "sleep", "date", "tr", "mkfifo", "pgrep", "pkill", "jq",
+                     "timeout", "id", "wc", "grep", "sed", "awk", "printf", "dirname", "basename",
+                     "head", "cut", "chmod", "mv", "cp", "ls", "touch", "uname", "stat"):
+            real = shutil.which(name)
+            if real:
+                (tools / name).symlink_to(real)
+        path = f"{stub_dir}:{tools}"
+        self.assertIsNone(shutil.which("socat", path=path))
+        self.assertIsNone(shutil.which("python3", path=path))
+        return path
+
+    def test_idle_costs_no_forks_and_hotplug_is_handled(self):
+        env, server = self._setup()
+        self._start(env)
         conn, _ = server.accept()
         self.addCleanup(conn.close)
-
-        def count():
-            return len(counter.read_text(encoding="utf-8").split()) if counter.exists() else 0
-
-        deadline = time.monotonic() + 10
-        while count() < 1 and time.monotonic() < deadline:
-            time.sleep(0.1)
-        self.assertEqual(count(), 1, "the first monitor list was not read")
+        self.assertEqual(self._wait(1), 1, "the first monitor list was not read")
         time.sleep(3.0)
-        self.assertEqual(count(), 1, "the supervisor still polls `hyprctl -j monitors` while nothing happens")
+        self.assertEqual(self._count(), 1, "the supervisor still polls `hyprctl -j monitors` while nothing happens")
 
         began = time.monotonic()
         conn.sendall(b"monitoradded>>HDMI-A-1\n")
-        while count() < 2 and time.monotonic() - began < 3:
-            time.sleep(0.05)
-        self.assertEqual(count(), 2, "a hotplug event did not trigger a new monitor list")
+        self.assertEqual(self._wait(2, 3), 2, "a hotplug event did not trigger a new monitor list")
         self.assertLess(time.monotonic() - began, 1.0, "hotplug was not handled within a second")
+
+    def test_the_players_do_not_inherit_the_event_fifo(self):
+        """FD 3 must be closed for mpvpaper, or every player keeps the event fifo open."""
+        env, server = self._setup()
+        self._start(env)
+        conn, _ = server.accept()
+        self.addCleanup(conn.close)
+        self.assertEqual(self._wait(1), 1)
+        conn.sendall(b"monitoradded>>HDMI-A-1\n")
+        self.assertEqual(self._wait(2, 3), 2)
+        fifo = self.paths["run"] / "macshell-wall-events.fifo"
+        deadline = time.monotonic() + 5
+        leaked = []
+        while time.monotonic() < deadline:
+            leaked = []
+            for pid_dir in Path("/proc").iterdir():
+                if not pid_dir.name.isdigit():
+                    continue
+                try:
+                    cmdline = (pid_dir / "cmdline").read_bytes().replace(b"\x00", b" ")
+                except OSError:
+                    continue
+                if b"mpvpaper" not in cmdline or str(self.paths["root"]).encode() not in cmdline:
+                    continue
+                try:
+                    targets = [os.readlink(fd) for fd in (pid_dir / "fd").iterdir()]
+                except OSError:
+                    continue
+                if str(fifo) in targets:
+                    leaked.append(pid_dir.name)
+            if not leaked:
+                break
+            time.sleep(0.2)
+        self.assertEqual(leaked, [], "mpvpaper inherited the event fifo")
+
+    def test_without_socat_and_python3_it_falls_back_to_polling(self):
+        env, _server = self._setup(restricted=True)
+        self._start(env)
+        self.assertEqual(self._wait(1), 1, "the first monitor list was not read")
+        # the polling fallback runs every 5 s: it must still notice (no endless block on the fifo)
+        self.assertGreaterEqual(self._wait(2, 12), 2, "the supervisor hung instead of polling")
+
+    def test_leaving_the_loop_stops_the_socket_reader(self):
+        env, server = self._setup()
+        proc = self._start(env)
+        conn, _ = server.accept()
+        self.addCleanup(conn.close)
+        self.assertEqual(self._wait(1), 1)
+        self.paths["state"].write_text("another-video.mp4\n", encoding="utf-8")
+        conn.sendall(b"monitorremoved>>eDP-1\n")     # an event wakes the blocked read, then the loop sees the change
+        deadline = time.monotonic() + 10
+        while proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertIsNotNone(proc.poll(), "the supervisor did not stop after the wallpaper changed")
+        sock = str(self.paths["socket"]).encode()
+        deadline = time.monotonic() + 5
+        leftovers = []
+        while time.monotonic() < deadline:
+            leftovers = []
+            for pid_dir in Path("/proc").iterdir():
+                if not pid_dir.name.isdigit():
+                    continue
+                try:
+                    cmdline = (pid_dir / "cmdline").read_bytes()
+                except OSError:
+                    continue
+                if sock in cmdline:
+                    leftovers.append(pid_dir.name)
+            if not leftovers:
+                break
+            time.sleep(0.1)
+        self.assertEqual(leftovers, [], "socat/python3 kept running (and holding the socket) after the exit")
 
     @staticmethod
     def _stop(proc):

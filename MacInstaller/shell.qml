@@ -249,7 +249,8 @@ Scope {
     // into a nested "bash -c" string: it is written to a private temp file (chmod 700) and handed to the terminal as
     // a single argv element, so quoting inside the command cannot break out of it (BUG-043).
     function openTerminal(cmd) {
-        var body = cmd + "; echo; printf 'Done. Press Enter to close '; read -r _";
+        // the script deletes itself when the terminal window closes, so nothing is left behind in the temp folder
+        var body = "trap 'rm -f \"$0\"' EXIT\n" + cmd + "; echo; printf 'Done. Press Enter to close '; read -r _";
         Quickshell.execDetached(["sh", "-c",
             "f=$(mktemp) || exit 1; printf '%s\\n' \"$1\" > \"$f\" && chmod 700 \"$f\" || exit 1; " +
             "for t in kitty foot alacritty wezterm konsole xterm; do " +

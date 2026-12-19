@@ -175,16 +175,22 @@ sedi() { sed -i --follow-symlinks "$@" 2>/dev/null || sed -i "$@"; }
 # early and cmd is killed by SIGPIPE, which made the installer claim that installed fonts were missing.
 text_has() { grep -Eqi -- "$2" <<<"$1"; }
 same_version() { [ "${1#v}" = "${2#v}" ]; }
-# version helpers (0.3.7, v1.2 ...)
-is_ver() { [[ "${1:-}" =~ ^v?[0-9]+(\.[0-9]+)*$ ]]; }
+# version helpers (0.3.7, v1.2, 1.0.0-rc1 ...)
+is_ver() { [[ "${1:-}" =~ ^v?[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.+-]+)?$ ]]; }
 ver_ge() { # ver_ge A B: is A the same as, or newer than, B?
     # The numeric core is compared component by component and a pre-release is older than its release: "sort -V"
     # sorts 1.0.0-rc1 AFTER 1.0.0, so the rc -> final upgrade was never offered (BUG-132).
     local a b ca cb pa pb x y xn yn
     a=$(norm_ver "$1"); b=$(norm_ver "$2")
     ca=${a%%[-+]*}; cb=${b%%[-+]*}
-    case "$a" in *-*) pa=${a#*-} ;; *) pa="" ;; esac       # "+build" is metadata: it never decides
-    case "$b" in *-*) pb=${b#*-} ;; *) pb="" ;; esac
+    case "$a" in
+        *-*) pa=${a#*-}; pa=${pa%%+*} ;;             # pre-release; "+build" behind it is metadata
+        *) pa="" ;;
+    esac
+    case "$b" in
+        *-*) pb=${b#*-}; pb=${pb%%+*} ;;
+        *) pb="" ;;
+    esac
     while [ -n "$ca" ] || [ -n "$cb" ]; do
         x=${ca%%.*}; [ "$x" = "$ca" ] && ca="" || ca=${ca#*.}
         y=${cb%%.*}; [ "$y" = "$cb" ] && cb="" || cb=${cb#*.}
@@ -195,7 +201,11 @@ ver_ge() { # ver_ge A B: is A the same as, or newer than, B?
     done
     [ -z "$pa" ] && return 0                                # equal core, or a release against a pre-release
     [ -z "$pb" ] && return 1
-    while [ -n "$pa" ] || [ -n "$pb" ]; do
+    while :; do
+        # more pre-release identifiers win: 1.0.0-alpha.1 is newer than 1.0.0-alpha
+        [ -z "$pa" ] && [ -z "$pb" ] && return 0
+        [ -z "$pa" ] && return 1
+        [ -z "$pb" ] && return 0
         x=${pa%%.*}; [ "$x" = "$pa" ] && pa="" || pa=${pa#*.}
         y=${pb%%.*}; [ "$y" = "$pb" ] && pb="" || pb=${pb#*.}
         [ "$x" = "$y" ] && continue
@@ -211,7 +221,6 @@ ver_ge() { # ver_ge A B: is A the same as, or newer than, B?
         [ "$x" \< "$y" ] && return 1
         return 0
     done
-    return 0                                                # one pre-release is a prefix of the other: older
 }
 norm_ver() { printf '%s' "${1:-}" | sed 's/^[vV]//' | tr -d '[:space:]'; }
 
@@ -435,28 +444,51 @@ remove_sleep_lock_hook() { # take MacLock out of ~/.config/hypr/hypridle.conf ag
     if have python3; then
         if python3 - "$f" <<'PY'
 import os
+import re
 import sys
 
 path = sys.argv[1]
 ours = "MacLock/lock-via-ipc"
+HOOK = re.compile(r"^(\s*before_sleep_cmd\s*=\s*)(.*?)(\s+#.*)?$")
+
+
+def split_commands(value):
+    """Split a hook on ';' and ',' but never inside quotes: sh "a; b" stays one command."""
+    parts, current, quote = [], "", ""
+    for char in value:
+        if quote:
+            current += char
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+            current += char
+        elif char in ";,":
+            parts.append(current)
+            current = ""
+        else:
+            current += char
+    parts.append(current)
+    return parts
+
+
 with open(path, "r", encoding="utf-8") as handle:
     lines = handle.read().splitlines()
 kept = []
 changed = False
 for line in lines:
     stripped = line.strip()
-    # the hook we added: drop our entry, keep any other command of the same hook
-    if "before_sleep_cmd" in line and ours in line:
-        code, sep, comment = line.partition("#")
-        head, _eq, value = code.partition("=")
-        rest = [p.strip() for p in value.split(",") if p.strip() and ours not in p]
+    match = HOOK.match(line) if "before_sleep_cmd" in line else None
+    # the hook enable-sleep-lock.sh extended: drop our command, keep the user's own hook
+    if match and ours in match.group(2):
+        head, value, suffix = match.group(1), match.group(2), match.group(3) or ""
+        rest = [part.strip() for part in split_commands(value)]
+        rest = [part for part in rest if part and ours not in part]
         changed = True
-        if rest:
-            line = head.rstrip() + " " + ", ".join(rest)
-            if sep:
-                line = line + "  #" + comment
-        else:
+        if not rest:
             continue
+        separator = "; " if ";" in value else ", "
+        line = head + separator.join(rest) + suffix
     # inhibit_sleep = 3 only exists here to wait for our lock before suspending
     elif stripped.startswith("inhibit_sleep") and "=" in stripped:
         value = stripped.split("=", 1)[1].split("#", 1)[0].strip()
@@ -1167,11 +1199,30 @@ reload_failed() { # reload_failed <log text>
     text_has "$1" 'failed to load configuration|error loading qml|referenceerror|[a-z0-9_.-]+ is not installed|is not a type|type [a-z0-9_]+ unavailable|unexpected token|parse error|syntaxerror'
 }
 
+# Size of the start log, or nothing when it does not exist yet.
+log_bytes() { # log_bytes <path>
+    [ -f "$1" ] || { printf '0'; return 0; }
+    wc -c <"$1" 2>/dev/null | tr -d ' \n'
+}
+
+# Where the log stood before the files were replaced. The running Quickshell reloads (and may log a load error) as soon
+# as the new files land, so this has to be taken BEFORE sync_files/touch - otherwise the error is already behind the
+# offset and the update counts as verified even though it broke (BUG-108).
+VERIFY_LOG_BASE=""
+verify_log_mark() {
+    VERIFY_LOG_BASE=$(log_bytes "$(start_log)")
+}
+
 start_and_verify() {
     have qs || return 1
-    local log before=0 i up=0 gone=0 t="" bad=0
+    local log before=0 i up=0 gone=0 t="" bad=0 size=0
     log=$(start_log); mkdir -p "$(dirname "$log")" 2>/dev/null || true
-    if [ -f "$log" ]; then before=$(wc -c <"$log" | tr -d ' '); fi
+    if [ -n "$VERIFY_LOG_BASE" ]; then before="$VERIFY_LOG_BASE"; else before=$(log_bytes "$log"); fi
+    VERIFY_LOG_BASE=""
+    # macshell-start rotates the log at 1 MiB: after that everything in the new file is new (a stale offset would
+    # hide the reload errors instead)
+    size=$(log_bytes "$log")
+    [ "$size" -ge "$before" ] || before=0
     if have setsid; then setsid nohup sh "$LINK_DIR/macshell-start" >/dev/null 2>&1 &
     else nohup sh "$LINK_DIR/macshell-start" >/dev/null 2>&1 &
     fi
@@ -1179,6 +1230,8 @@ start_and_verify() {
     say "  starting MacShell (waiting a few seconds to see that it stays up) ..."
     for i in $(seq 1 50); do
         sleep 0.5
+        size=$(log_bytes "$log")
+        [ "$size" -ge "$before" ] || before=0
         # What the reload wrote since we started decides first: a qs that is still running the previous generation
         # would otherwise be counted as "verified", and the rollback would never fire.
         t=$(tail -c +$((before + 1)) "$log" 2>/dev/null || true)
@@ -1698,14 +1751,17 @@ restore_component() { # restore_component <dest> <name> — revert one component
     local dest="$1" name="$2"
     local src="$BACKUP_DIR/$BACKUP_TS/$name"
     [ -n "$BACKUP_TS" ] && [ -d "$src" ] || return 1
+    dest=$(dir_path "$dest")
     mkdir -p "$dest"
     if have rsync; then
         # --ignore-times: a same-size, same-mtime file must still be replaced, or a rollback can silently keep the file
         # of the version it was supposed to undo
         rsync -a --delete --ignore-times "$src"/ "$dest"/ || return 1
     else
-        find "$dest" -mindepth 1 -delete 2>/dev/null || true
-        cp -a "$src"/. "$dest"/ || return 1
+        # no rsync: stage the backup next to the live folder and swap it in (never empty the running config)
+        local stage; stage=$(mktemp -d "$dest.restore.XXXXXX") || return 1
+        if ! cp -a "$src"/. "$stage"/; then rm -rf "$stage"; return 1; fi
+        swap_tree "$stage" "$dest" || { rm -rf "$stage"; return 1; }
     fi
     ok "previous $name restored"
 }
@@ -1742,14 +1798,24 @@ safe_dest() { # safe_dest <path> <variable name>
     return 0
 }
 
+# dir_path <folder>: the path without trailing slashes, so "<dir>/" and "<dir>" behave the same. With a trailing
+# slash the staging folder below was created INSIDE the target and the swap could not move the folder at all.
+dir_path() {
+    local p="${1:-}"
+    while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+    printf '%s' "$p"
+}
+
 # swap_tree <staged folder> <dest folder>: replace <dest> with <staged> in one rename. Both live in the same parent,
 # so the rename is atomic and a running Quickshell never reloads a missing or half-filled folder.
 swap_tree() {
-    local stage="$1" dest="$2" old="$2.macshell-old.$$"
+    local stage dest old
+    stage=$(dir_path "$1"); dest=$(dir_path "$2")
+    old="$dest.macshell-old.$$"
     rm -rf "$old"
-    if [ -e "$dest" ] && ! mv "$dest" "$old"; then warn "could not move $dest aside"; return 1; fi
-    if ! mv "$stage" "$dest"; then
-        [ -e "$old" ] && mv "$old" "$dest"
+    if [ -e "$dest" ] && ! mv -T "$dest" "$old"; then warn "could not move $dest aside"; return 1; fi
+    if ! mv -T "$stage" "$dest"; then
+        [ -e "$old" ] && mv -T "$old" "$dest"
         warn "could not activate $dest"
         return 1
     fi
@@ -1758,7 +1824,9 @@ swap_tree() {
 }
 
 sync_files() { # sync_files <source-folder> <dest> <exclude>...
-    local qml_root="$1" dest="$2" e; shift 2
+    local qml_root="$1" e dest
+    dest=$(dir_path "$2")
+    shift 2
     mkdir -p "$dest"
     if have rsync; then
         local args=()
@@ -1776,6 +1844,11 @@ sync_files() { # sync_files <source-folder> <dest> <exclude>...
         if ! tar -C "$qml_root" "${targs[@]}" -cf - . | tar -C "$stage" -xf -; then
             rm -rf "$stage"; warn "could not copy $qml_root"; return 1
         fi
+        # shared/ is excluded above and synced separately: carry the live copy into the staged tree, or the swap would
+        # leave the config without shared/ until sync_shared runs (the reload would hit a broken config, BUG-044)
+        if [ -d "$dest/shared" ] && [ ! -e "$stage/shared" ]; then
+            cp -a "$dest/shared" "$stage/shared" || { rm -rf "$stage"; return 1; }
+        fi
         swap_tree "$stage" "$dest" || { rm -rf "$stage"; return 1; }
     fi
 }
@@ -1784,7 +1857,8 @@ sync_files() { # sync_files <source-folder> <dest> <exclude>...
 # config's `import "shared"` resolves at runtime (MacShell/MacLock under ~/.config/quickshell, MacInstaller
 # under ~/.local/share/macshell). The deployed copies are build output, never edited in the repository.
 sync_shared() { # sync_shared <component-root> <dest-config-dir>
-    local root="$1" dest="$2" s stage
+    local root="$1" dest s stage
+    dest=$(dir_path "$2")
     s="$(cd "$(dirname "$root")" && pwd)/shared"
     if [ -d "$s" ]; then
         mkdir -p "$dest"
@@ -2671,6 +2745,9 @@ fi
 # From here on a failure must not leave a half-updated mix: the EXIT trap rolls every touched component back
 # until the update sets UPDATE_OK=1.
 if [ "$UPDATE_MODE" = 1 ]; then UPDATE_IN_PROGRESS=1; UPDATE_OK=0; fi
+# Take the log offset before a single file is replaced: the running shell reloads and logs its errors as soon as the
+# new files land (BUG-108).
+verify_log_mark
 step "Installing MacShell to $DEST"
 backup_current "$DEST" "$NAME"
 sync_files "$QML_ROOT" "$DEST" "${EXCLUDES[@]}"

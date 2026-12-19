@@ -109,16 +109,24 @@ latest_release() {
 branch_sha() { gh_api application/vnd.github.sha "https://api.github.com/repos/$REPO/commits/$BRANCH" 2>/dev/null | head -c 40; }
 
 norm() { printf '%s' "$1" | sed 's/^[vV]\([0-9]\)/\1/' | tr -d '[:space:]'; }
-is_ver() { [[ "$(norm "$1")" =~ ^[0-9]+(\.[0-9]+)*([-+.][0-9A-Za-z.-]+)?$ ]]; }
+is_ver() { [[ "$(norm "$1")" =~ ^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.+-]+)?$ ]]; }
 # returns 0 if $1 is the same as or newer than $2.
 # The numeric core is compared component by component, and a pre-release is older than its release: "sort -V" sorts
 # 1.0.0-rc1 AFTER 1.0.0, which made the rc -> final upgrade report "up to date" and never happen (BUG-132).
-ver_ge() {
+ver_ge() { # ver_ge A B: is A the same as, or newer than, B?
+    # The numeric core is compared component by component and a pre-release is older than its release: "sort -V"
+    # sorts 1.0.0-rc1 AFTER 1.0.0, so the rc -> final upgrade was never offered (BUG-132).
     local a b ca cb pa pb x y xn yn
     a=$(norm "$1"); b=$(norm "$2")
     ca=${a%%[-+]*}; cb=${b%%[-+]*}
-    case "$a" in *-*) pa=${a#*-} ;; *) pa="" ;; esac       # "+build" is metadata: it never decides
-    case "$b" in *-*) pb=${b#*-} ;; *) pb="" ;; esac
+    case "$a" in
+        *-*) pa=${a#*-}; pa=${pa%%+*} ;;             # pre-release; "+build" behind it is metadata
+        *) pa="" ;;
+    esac
+    case "$b" in
+        *-*) pb=${b#*-}; pb=${pb%%+*} ;;
+        *) pb="" ;;
+    esac
     while [ -n "$ca" ] || [ -n "$cb" ]; do
         x=${ca%%.*}; [ "$x" = "$ca" ] && ca="" || ca=${ca#*.}
         y=${cb%%.*}; [ "$y" = "$cb" ] && cb="" || cb=${cb#*.}
@@ -129,7 +137,11 @@ ver_ge() {
     done
     [ -z "$pa" ] && return 0                                # equal core, or a release against a pre-release
     [ -z "$pb" ] && return 1
-    while [ -n "$pa" ] || [ -n "$pb" ]; do
+    while :; do
+        # more pre-release identifiers win: 1.0.0-alpha.1 is newer than 1.0.0-alpha
+        [ -z "$pa" ] && [ -z "$pb" ] && return 0
+        [ -z "$pa" ] && return 1
+        [ -z "$pb" ] && return 0
         x=${pa%%.*}; [ "$x" = "$pa" ] && pa="" || pa=${pa#*.}
         y=${pb%%.*}; [ "$y" = "$pb" ] && pb="" || pb=${pb#*.}
         [ "$x" = "$y" ] && continue
@@ -145,7 +157,6 @@ ver_ge() {
         [ "$x" \< "$y" ] && return 1
         return 0
     done
-    return 0                                                # one pre-release is a prefix of the other: older
 }
 branch_version() {
     local p v
@@ -331,7 +342,10 @@ with tf:
             target = member.linkname
             if not target or os.path.isabs(target):
                 die(f"unsafe link target: {member.name} -> {target}")
-            resolved = os.path.normpath(os.path.join(os.path.dirname(name), target))
+            # a symlink is resolved in its own folder, a hardlink relative to the extraction root (that is what
+            # tarfile does; checking it like a symlink would wave an escaping hardlink through on Python < 3.12)
+            base = os.path.dirname(name) if member.issym() else ""
+            resolved = os.path.normpath(os.path.join(base, target))
             if resolved == ".." or resolved.startswith("../") or os.path.isabs(resolved):
                 die(f"link escapes archive root: {member.name} -> {target}")
     os.makedirs(dest, exist_ok=True)
