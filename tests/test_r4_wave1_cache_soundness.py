@@ -344,6 +344,10 @@ class InProcessStatAndWhichTests(unittest.TestCase):
             counter = base / "count.txt"
             target_in_repo = repo / "data" / "flag.txt"
             target_outside = base / "external-flag.txt"
+            # Give the inner check-cache job its own ephemeral TMPDIR separate from target_outside
+            # (matching scripts/check.sh, where external probes live outside the job's own TMPDIR).
+            job_tmpdir = base / "job-tmp"
+            job_tmpdir.mkdir()
 
             (repo / "tests" / "test_exists.py").write_text(
                 "import os, unittest\n"
@@ -361,6 +365,7 @@ class InProcessStatAndWhichTests(unittest.TestCase):
                 "COUNTER_FILE": str(counter),
                 "FLAG_REPO": str(target_in_repo),
                 "FLAG_EXT": str(target_outside),
+                "TMPDIR": str(job_tmpdir),
             }
             uargs = ["discover", "-s", "tests", "-p", "test_exists.py", "-v"]
 

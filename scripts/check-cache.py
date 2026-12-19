@@ -1409,15 +1409,45 @@ def finalize_dependencies(
             tmp_candidates.append(os.path.abspath(v))
     tmp_prefixes = tuple(dict.fromkeys(tmp_candidates))
     _SYS_TMP_ROOTS = ("/", "/tmp", "/var", "/var/tmp", "/home", "/root")
+    # Match POSIX/Python tempfile precedence: use TMPDIR when set; only fall back to TMP/TEMP when unset.
+    # Otherwise an outer session TMP/TEMP (e.g. sandbox wrapper) swallows external probes outside job TMPDIR.
+    active_tmp_var = ""
+    for env_k in ("TMPDIR", "TMP", "TEMP"):
+        v = os.environ.get(env_k)
+        if v:
+            active_tmp_var = v
+            break
     ephemeral_tmp_prefixes_set: set[str] = set()
     ephemeral_tmp_exact: set[str] = set()
-    for tp in tmp_prefixes:
-        if tp and tp not in _SYS_TMP_ROOTS:
-            ephemeral_tmp_prefixes_set.add(tp)
-            parent = os.path.dirname(tp)
-            if parent and parent not in _SYS_TMP_ROOTS:
-                ephemeral_tmp_exact.add(parent)
+    if active_tmp_var:
+        for tp in (os.path.realpath(active_tmp_var), os.path.abspath(active_tmp_var)):
+            if tp and tp not in _SYS_TMP_ROOTS:
+                ephemeral_tmp_prefixes_set.add(tp)
+                parent = os.path.dirname(tp)
+                if parent and parent not in _SYS_TMP_ROOTS:
+                    ephemeral_tmp_exact.add(parent)
     ephemeral_tmp_prefixes = tuple(ephemeral_tmp_prefixes_set)
+
+    # Never ignore stat/which probes inside active PATH directories (even if under TMPDIR)
+    active_path_dirs_set: set[str] = set()
+    raw_path_strs: list[str] = []
+    if os.environ.get("PATH"):
+        raw_path_strs.append(os.environ["PATH"])
+    for sp in raw_subprocesses:
+        sp_path = sp.get("path")
+        if sp_path:
+            raw_path_strs.append(str(sp_path))
+    for path_str in raw_path_strs:
+        for entry in path_str.split(os.pathsep):
+            if not entry:
+                continue
+            abs_e = os.path.abspath(entry)
+            real_e = os.path.realpath(abs_e)
+            if abs_e not in ("/",):
+                active_path_dirs_set.add(abs_e)
+            if real_e not in ("/",):
+                active_path_dirs_set.add(real_e)
+    active_path_dirs = tuple(active_path_dirs_set)
 
     stat_extra_ignores: list[str] = list(extra_ignore_prefixes)
     for env_k in ("XDG_CACHE_HOME", "MACSHELL_DEPTRACE_DIR"):
@@ -1519,12 +1549,24 @@ def finalize_dependencies(
             if real_d.startswith(("/home/", "/opt/", "/usr/local/", "/var/")):
                 external_dirs[real_d] = listdir_sorted(real_d, dir_memo)
 
+    def _is_under_active_path(p: str) -> bool:
+        if not active_path_dirs:
+            return False
+        real_p = os.path.realpath(p)
+        return any(
+            p == pd or p.startswith(pd + "/") or real_p == pd or real_p.startswith(pd + "/")
+            for pd in active_path_dirs
+        )
+
     def _is_under_ephemeral_tmp(p: str) -> bool:
         if not ephemeral_tmp_prefixes and not ephemeral_tmp_exact:
             return False
         real_p = os.path.realpath(p)
+        # Only exact-match TMPDIR's parent dir (never swallow siblings under dirname(TMPDIR))
         if p in ephemeral_tmp_exact or real_p in ephemeral_tmp_exact:
             return True
+        if _is_under_active_path(p) or _is_under_active_path(real_p):
+            return False
         return any(
             p == tp or p.startswith(tp + "/") or real_p == tp or real_p.startswith(tp + "/")
             for tp in ephemeral_tmp_prefixes
@@ -1547,20 +1589,23 @@ def finalize_dependencies(
                 return
             repo_stat_deps[rel] = stat_dep_sig(full, check_exec=check_exec, memo=stat_dep_memo)
             return
-        # Ignore ephemeral per-job TMPDIR (and its non-system parent dir) so warm check.sh hits 100%
+        in_active_path = _is_under_active_path(abs_p) or _is_under_active_path(real_p)
+        # Ignore ephemeral per-job TMPDIR (and exact non-system parent dir) so warm check.sh hits 100%,
+        # while always preserving active PATH directories (e.g. shutil.which probes).
         if _is_under_ephemeral_tmp(abs_p) or _is_under_ephemeral_tmp(real_p):
             return
         if from_deptrace:
-            if _is_under_tmp(abs_p):
-                return
-            if not real_p.startswith(("/home/", "/opt/", "/usr/local/", "/var/", "/etc/", "/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/")):
-                return
+            if not in_active_path:
+                if _is_under_tmp(abs_p):
+                    return
+                if not real_p.startswith(("/home/", "/opt/", "/usr/local/", "/var/", "/etc/", "/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/")):
+                    return
             external_stat_deps[abs_p] = stat_dep_sig(abs_p, check_exec=False, memo=stat_dep_memo)
             return
         sig_now = stat_dep_sig(abs_p, check_exec=check_exec, memo=stat_dep_memo)
         # Skip ephemeral temp files created and torn down during the test run itself,
         # while always keeping persistent probes (e.g. missing which() candidates / exists() probes).
-        if _is_under_tmp(abs_p) and sig_at_call is not None and sig_now != sig_at_call:
+        if not in_active_path and _is_under_tmp(abs_p) and sig_at_call is not None and sig_now != sig_at_call:
             return
         external_stat_deps[abs_p] = sig_now
 
