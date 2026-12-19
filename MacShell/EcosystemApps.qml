@@ -258,10 +258,13 @@ Scope {
         id: tmRestoreProc
         property string destPath: ""
         property string finalPath: ""
-        stdout: StdioCollector { onStreamFinished: { root.tmRestoreFinal = text.trim(); tmRestoreProc.finalPath = root.tmRestoreFinal; } }
-        onExited: (code, status) => {
+        property bool exitedDone: false
+        property bool streamDone: false
+        property int exitCode: -1
+        function maybeFinish() {
+            if (!exitedDone || !streamDone) return;
             var shown = finalPath || root.tmRestoreFinal || destPath;
-            if (code === 0) {
+            if (exitCode === 0) {
                 root.tmStatusOk = true;
                 root.tmStatus = I18n.tr("Restored copy to ") + shown;
                 Quickshell.execDetached(["notify-send", "-a", "macbar", "Time Machine", "Restored to " + shown]);
@@ -270,12 +273,28 @@ Scope {
                 root.tmStatus = I18n.tr("Restore failed for ") + shown;
             }
         }
+        stdout: StdioCollector {
+            onStreamFinished: {
+                root.tmRestoreFinal = text.trim();
+                tmRestoreProc.finalPath = root.tmRestoreFinal;
+                tmRestoreProc.streamDone = true;
+                tmRestoreProc.maybeFinish();
+            }
+        }
+        onExited: (code, status) => {
+            tmRestoreProc.exitCode = code;
+            tmRestoreProc.exitedDone = true;
+            tmRestoreProc.maybeFinish();
+        }
     }
     function tmRestoreFile(snapFilePath, fileName) {
         if (tmRestoreProc.running) return;
         var dest = root.home + "/Desktop/" + fileName + ".restored";
         tmRestoreProc.destPath = dest;
         tmRestoreProc.finalPath = "";
+        tmRestoreProc.exitedDone = false;
+        tmRestoreProc.streamDone = false;
+        tmRestoreProc.exitCode = -1;
         root.tmRestoreFinal = "";
         root.tmStatusOk = true;
         // Unique, never overwriting target (BUG-165): cp -a sees a missing target, so a directory is not nested.
@@ -485,12 +504,45 @@ Scope {
     property var finderCurItems: []
     property var finderSelected: null
     property var finderTags: ({})
+    property var finderTagDirs: ({})
     property string finderTagFilter: ""
     property bool finderParentVisible: false   // Miller column 1 is only laid out at >= 540 px (#263)
     property var fnCurProc: null
     property var fnParProc: null
     property int fnCurToken: 0
     property int fnParToken: 0
+    function isKnownDir(path) {
+        if (finderTagDirs && finderTagDirs[path] !== undefined) return !!finderTagDirs[path];
+        for (var i = 0; i < finderCurItems.length; i++)
+            if (finderCurItems[i] && finderCurItems[i].path === path) return !!finderCurItems[i].isDir;
+        for (var j = 0; j < finderParentItems.length; j++)
+            if (finderParentItems[j] && finderParentItems[j].path === path) return !!finderParentItems[j].isDir;
+        return false;
+    }
+    function refreshFinderTagDirs() {
+        if (finderTagFilter === "") return;
+        var ps = Eco.taggedPaths(finderTags, finderTagFilter);
+        if (ps.length === 0 || finderTagDirProc.running) return;
+        finderTagDirProc.command = ["sh", "-c", "for p in \"$@\"; do if [ -d \"$p\" ]; then printf 'd\\t%s\\0' \"$p\"; else printf 'f\\t%s\\0' \"$p\"; fi; done", "sh"].concat(ps);
+        finderTagDirProc.running = true;
+    }
+    onFinderTagFilterChanged: refreshFinderTagDirs()
+    onFinderTagsChanged: if (finderTagFilter !== "") refreshFinderTagDirs()
+    Process {
+        id: finderTagDirProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var next = Object.assign({}, root.finderTagDirs);
+                var entries = text.split("\u0000");
+                for (var i = 0; i < entries.length; i++) {
+                    var e = entries[i];
+                    if (e.length < 3 || e.charAt(1) !== "\t") continue;
+                    next[e.substring(2)] = (e.charAt(0) === "d");
+                }
+                root.finderTagDirs = next;
+            }
+        }
+    }
 
     FileView {
         id: finderTagsStore
@@ -593,7 +645,8 @@ Scope {
                 var ps = Eco.taggedPaths(root.finderTags, root.finderTagFilter);
                 return ps.map(function (p) {
                     var nm = p.substring(p.lastIndexOf("/") + 1) || p;
-                    return { name: nm, path: p, isDir: false, isImage: Spotlight.fileKindFromPath(p, false) === "image" };
+                    var isDir = root.isKnownDir(p);
+                    return { name: nm, path: p, isDir: isDir, isImage: !isDir && Spotlight.fileKindFromPath(p, false) === "image" };
                 });
             }
 

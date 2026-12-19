@@ -13,6 +13,7 @@ import stat
 import urllib.parse
 import urllib.request
 import subprocess
+import tempfile
 import time
 
 MAX_CANVAS_BYTES = 20 * 1024 * 1024
@@ -60,6 +61,23 @@ def discover_spotify_track_id():
         pass
     return None
 
+def _atomic_write_bytes(target_path, data):
+    directory = os.path.dirname(os.path.abspath(target_path)) or "."
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".tmp-", delete=False) as f:
+            tmp_path = f.name
+            f.write(data)
+        os.replace(tmp_path, target_path)
+        tmp_path = None
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
 def log_err(cache_dir, msg):
     """Keep the last failure reason in <cache>/last-error.log so a missing Canvas can be diagnosed."""
     try:
@@ -76,10 +94,7 @@ def log_err(cache_dir, msg):
                 nl = tail.find(b"\n")
                 if nl >= 0:
                     tail = tail[nl + 1:]
-                tmp_path = path + ".tmp"
-                with open(tmp_path, "wb") as f:
-                    f.write(tail)
-                os.replace(tmp_path, path)
+                _atomic_write_bytes(path, tail)
         except OSError:
             pass
     except OSError:
@@ -225,10 +240,7 @@ def fetch_canvas(track_id, cache_dir):
             log_err(cache_dir, "canvas exceeded the size limit")
             return None
         if len(content) > 1000:
-            tmp_path = video_path + ".tmp"
-            with open(tmp_path, "wb") as f:
-                f.write(content)
-            os.replace(tmp_path, video_path)
+            _atomic_write_bytes(video_path, content)
             prune(cache_dir, MAX_CANVAS_FILES, MAX_CANVAS_CACHE_BYTES, min_age=60)
             return video_path
     except Exception as e:

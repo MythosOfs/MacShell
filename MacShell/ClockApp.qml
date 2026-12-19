@@ -97,7 +97,7 @@ Scope {
         onLoaded: {
             try {
                 var o = JSON.parse(text());
-                if (o.alarms) root.alarms = o.alarms;
+                if (Array.isArray(o.alarms)) root.alarms = o.alarms.map(function (a) { return a ? Object.assign({}, a, { days: Array.isArray(a.days) ? a.days : [] }) : a; });
                 if (o.cities) root.cities = o.cities;
                 if (o.timer) root.timer = o.timer;
                 if (o.sw) root.sw = o.sw;
@@ -155,7 +155,8 @@ Scope {
         for (var k = 0; k < 8; k++) {
             var t = new Date(d.getFullYear(), d.getMonth(), d.getDate() + k, a.h, a.m, 0);
             if (t.getTime() <= nowMs) continue;
-            if (a.days.length === 0 || a.days.indexOf(t.getDay()) >= 0) { best = t.getTime(); break; }
+            var days = Array.isArray(a && a.days) ? a.days : [];
+            if (days.length === 0 || days.indexOf(t.getDay()) >= 0) { best = t.getTime(); break; }
         }
         return best;
     }
@@ -179,10 +180,13 @@ Scope {
 
     // ── world clock: UTC offsets come from the system tz database (DST-correct), refreshed hourly ──
     property var tzOff: ({})
+    property bool tzRefreshPending: false
     readonly property int localOff: -new Date(nowMs).getTimezoneOffset()
     function refreshTz() {
         var z = cities.map(function (c) { return c.tz; });
-        if (z.length === 0 || tzProc.running) return;
+        if (z.length === 0) return;
+        if (tzProc.running) { tzRefreshPending = true; return; }
+        tzRefreshPending = false;
         tzProc.command = ["sh", "-c", "for z in \"$@\"; do printf '%s %s\\n' \"$z\" \"$(TZ=$z date +%z)\"; done", "sh"].concat(z);
         tzProc.running = true;
     }
@@ -197,6 +201,12 @@ Scope {
                     o[p[0]] = sg * (parseInt(s.substr(1, 2), 10) * 60 + parseInt(s.substr(3, 2), 10));
                 }
                 root.tzOff = o;
+            }
+        }
+        onExited: {
+            if (root.tzRefreshPending) {
+                root.tzRefreshPending = false;
+                root.refreshTz();
             }
         }
     }
@@ -245,12 +255,16 @@ Scope {
         onTriggered: { root.nowMs = Date.now(); root.check(); }
     }
     property string lastMinute: ""
+    property real lastCheckMs: 0
+    property var firedAlarms: ({})
     function check() {
         if (!loaded) return;
         var d = new Date(nowMs);
         if (timer.state === "running" && nowMs >= timer.endAt) {
+            var doneTotal = timer.total;
+            var doneLabel = timer.label || "";
             cancelTimer();
-            ring({ key: "timer", kind: "timer", label: timer.label || "Timer", time: fmtDur(timer.total) });
+            ring({ key: "timer", kind: "timer", label: doneLabel || "Timer", timerLabel: doneLabel, total: doneTotal, time: fmtDur(doneTotal) });
         }
         if (snoozes.length > 0) {
             var keep = [];
@@ -260,17 +274,50 @@ Scope {
             }
             if (keep.length !== snoozes.length) { snoozes = keep; save(); }
         }
-        var key = d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate() + " " + d.getHours() + ":" + d.getMinutes();
-        if (key === lastMinute) return;
-        lastMinute = key;
-        var once = [];
-        for (var i = 0; i < alarms.length; i++) {
-            var al = alarms[i];
-            if (!al.on || al.h !== d.getHours() || al.m !== d.getMinutes()) continue;
-            if (al.days.length > 0 && al.days.indexOf(d.getDay()) < 0) continue;
-            ring({ key: "alarm:" + al.id, kind: "alarm", label: al.label || "Alarm", time: fmtHM(al.h, al.m) + (ampm(al.h) ? " " + ampm(al.h) : "") });
-            if (al.days.length === 0) once.push(al.id);
+        var prevMs = lastCheckMs > 0 ? lastCheckMs : (nowMs - 1000);
+        if (nowMs < prevMs) {
+            lastCheckMs = nowMs;
+            return;
         }
+        if (nowMs - prevMs > 86400000) prevMs = nowMs - 86400000;
+        lastCheckMs = nowMs;
+        var prevD = new Date(prevMs);
+        var startDay = new Date(prevD.getFullYear(), prevD.getMonth(), prevD.getDate());
+        var endDay = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+        var prevYMD = prevD.getFullYear() + "-" + pad(prevD.getMonth() + 1) + "-" + pad(prevD.getDate());
+        var endYMD = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+        lastMinute = endYMD + " " + d.getHours() + ":" + d.getMinutes();
+        var fired = firedAlarms || ({});
+        var nextFired = {};
+        for (var fk in fired) {
+            var sep = fk.lastIndexOf("|");
+            if (sep > 0 && fk.substring(sep + 1) >= prevYMD) nextFired[fk] = true;
+        }
+        var once = [];
+        for (var cur = new Date(startDay.getTime()); cur.getTime() <= endDay.getTime(); cur.setDate(cur.getDate() + 1)) {
+            var cy = cur.getFullYear(), cm = cur.getMonth(), cd = cur.getDate();
+            var dateStr = cy + "-" + pad(cm + 1) + "-" + pad(cd);
+            var isStart = (cy === prevD.getFullYear() && cm === prevD.getMonth() && cd === prevD.getDate());
+            var isEnd = (cy === d.getFullYear() && cm === d.getMonth() && cd === d.getDate());
+            var loMin = isStart ? (prevD.getHours() * 60 + prevD.getMinutes()) : -1;
+            var hiMin = isEnd ? (d.getHours() * 60 + d.getMinutes()) : 1441;
+            if (hiMin < loMin) continue;
+            var dayNum = cur.getDay();
+            for (var i = 0; i < alarms.length; i++) {
+                var al = alarms[i];
+                if (!al || !al.on) continue;
+                var days = Array.isArray(al.days) ? al.days : [];
+                if (days.length > 0 && days.indexOf(dayNum) < 0) continue;
+                var targetMin = al.h * 60 + al.m;
+                if (!(loMin < targetMin && targetMin <= hiMin)) continue;
+                var fKey = al.id + "|" + dateStr;
+                if (nextFired[fKey]) continue;
+                nextFired[fKey] = true;
+                ring({ key: "alarm:" + al.id, kind: "alarm", label: al.label || "Alarm", time: fmtHM(al.h, al.m) + (ampm(al.h) ? " " + ampm(al.h) : "") });
+                if (days.length === 0) once.push(al.id);
+            }
+        }
+        firedAlarms = nextFired;
         for (var j = 0; j < once.length; j++) setAlarmOn(once[j], false);   // a one-shot alarm turns itself off
     }
     // A second ring (timer + alarm, or a snooze) queues behind the one on the banner instead of replacing it, so each
@@ -308,7 +355,13 @@ Scope {
         var s = snoozes.slice(); s.push({ at: Date.now() + 9 * 60000, label: ringing.label, key: ringing.key }); snoozes = s;
         stopRing();
     }
-    function repeatTimer() { var ms = timer.total; stopRing(); startTimer(ms, timer.label); }
+    function repeatTimer() {
+        var r = (ringing && ringing.kind === "timer") ? ringing : null;
+        var ms = (r && typeof r.total === "number" && r.total > 0) ? r.total : timer.total;
+        var lbl = (r && r.timerLabel !== undefined) ? r.timerLabel : ((r && r.label !== undefined) ? r.label : timer.label);
+        stopRing();
+        startTimer(ms, lbl);
+    }
     Process { id: ringProc }
     Timer { id: ringLimit; interval: 5 * 60000; onTriggered: root.stopRing() }
 
@@ -671,7 +724,7 @@ Scope {
                             }
                             Text {
                                 x: 13; y: 66
-                                text: (ar.modelData.label || "Alarm") + (ar.modelData.days.length ? ", " + root.repeatText(ar.modelData.days) : "")
+                                text: (ar.modelData.label || "Alarm") + (Array.isArray(ar.modelData.days) && ar.modelData.days.length ? ", " + root.repeatText(ar.modelData.days) : "")
                                 color: ar.modelData.on ? pal.text2 : pal.text3
                                 font.family: root.fam; font.pixelSize: 13
                             }
@@ -904,7 +957,7 @@ Scope {
                 layer.enabled: true
                 layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 1.0; shadowOpacity: 0.4; shadowVerticalOffset: 10 }
                 readonly property var ed: win.editing
-                property var days: ed ? ed.days.slice() : []
+                property var days: (ed && Array.isArray(ed.days)) ? ed.days.slice() : []
                 property bool pm: ed ? ed.h >= 12 : false
                 Text { x: 20; y: 16; text: sa.ed ? I18n.tr("Edit Alarm") : I18n.tr("Add Alarm"); color: pal.text; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 15; font.weight: Font.DemiBold }
                 Rectangle {

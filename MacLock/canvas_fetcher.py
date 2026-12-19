@@ -2,6 +2,7 @@
 """Resolve Apple Music Motion or Spotify Canvas for the current track."""
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -246,10 +247,12 @@ def main():
     parser.add_argument("is_spotify", choices=("yes", "no"))
     args = parser.parse_args()
 
+    err = ""
     try:
         art = local_art(args.art_url)
-    except (OSError, ValueError):
+    except (OSError, http.client.HTTPException, ValueError) as exc:
         art = ""
+        err = str(exc)
     if art:
         print(json.dumps({"localArt": art}), flush=True)
 
@@ -260,16 +263,19 @@ def main():
             video = apple_motion(args.title, args.artist, args.album, args.art_url)
             if video:
                 source = "applemusic"
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
+        except (OSError, http.client.HTTPException, ValueError, subprocess.SubprocessError) as exc:
+            err = err or str(exc)
     if not video and args.mode != "applemusic" and (args.track_id or args.is_spotify == "yes"):
         try:
             video = spotify_canvas(args.track_id, args.title)
             if video:
                 source = "spotify"
-        except (OSError, subprocess.SubprocessError):
-            pass
-    print(json.dumps({"videoPath": video, "source": source}), flush=True)
+        except (OSError, http.client.HTTPException, ValueError, subprocess.SubprocessError) as exc:
+            err = err or str(exc)
+    if err and not video:
+        print(json.dumps({"ok": False, "error": err, "videoPath": "", "source": ""}), flush=True)
+    else:
+        print(json.dumps({"videoPath": video, "source": source}), flush=True)
 
 
 if __name__ == "__main__":

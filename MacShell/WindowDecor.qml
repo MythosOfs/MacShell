@@ -47,6 +47,7 @@ Scope {
         id: store
         path: Quickshell.env("HOME") + "/.config/macbar/windecor.json"
         printErrors: false
+        atomicWrites: true
         onLoaded: {
             try {
                 var o = JSON.parse(text());
@@ -66,6 +67,7 @@ Scope {
     }
     onEnabledChanged: { if (ready) saveT.restart(); if (!enabled) restoreProps(); recompute(); }
     onShowTitleChanged: if (ready) saveT.restart()
+    onExcludeClassesChanged: { if (ready) saveT.restart(); recompute(); }
 
     // the window positions come from the shell's geometry feed, which only runs when something asks for it
     Binding { target: root.hub; property: "decorWantsGeo"; value: root.enabled; when: root.hub !== null }
@@ -119,7 +121,7 @@ Scope {
     function scheduleRecompute() { recomputeT.restart(); }
     onClientsChanged: { reconcileStartup(); pruneApplied(); scheduleRecompute(); }
     onMonsChanged: scheduleRecompute()
-    onRadiusChanged: { restoreProps(); recompute(); }
+    onRadiusChanged: { if (ready) saveT.restart(); restoreProps(); recompute(); }
     Component.onCompleted: recompute()
 
     function fullscreenOf(c) { return !!c && (c.fullscreen === true || (typeof c.fullscreen === "number" && (c.fullscreen & 2) !== 0)); }

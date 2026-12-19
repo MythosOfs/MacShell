@@ -59,6 +59,16 @@ Scope {
     function close() { winHide(winLoader.item); }
     function toggle() { if (winIsVisible(winLoader.item)) close(); else open(); }
 
+    function safeHomeUrl(url) {
+        var u = String(url || "").trim();
+        if (u === "") return "https://www.kernel.org";
+        return /^https?:\/\/\S+$/i.test(u) ? u : "";
+    }
+    function terminalLaunchArgv(terminal) {
+        var t = String(terminal || "kitty").trim() || "kitty";
+        return [t, "-e", "sh", "-c", "fastfetch || neofetch; echo; printf 'Press Enter'; read _"];
+    }
+
     function parse(text) {
         var o = {}, ls = text.split("\n");
         for (var i = 0; i < ls.length; i++) {
@@ -366,8 +376,7 @@ Scope {
                         MouseArea {
                             id: moreMa; anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                var cmd = (root.bar ? root.bar.terminal : "kitty") + " -e sh -c 'fastfetch || neofetch; echo; printf \"Press Enter\"; read _'";
-                                Quickshell.execDetached(["sh", "-c", cmd]);
+                                Quickshell.execDetached(root.terminalLaunchArgv(root.bar ? root.bar.terminal : "kitty"));
                             }
                         }
                     }
@@ -383,7 +392,13 @@ Scope {
                         text: (root.info.osname || "Linux") + " " + I18n.tr("Website")
                         color: pal.text2
                         font.family: root.fontForWeight(Font.Normal, root.fam); font.pixelSize: 11; font.underline: true
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Quickshell.execDetached(["xdg-open", root.info.home || "https://www.kernel.org"]) }
+                        MouseArea {
+                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                var url = root.safeHomeUrl(root.info.home);
+                                if (url !== "") Quickshell.execDetached(["xdg-open", url]);
+                            }
+                        }
                     }
                 }
                 Item { width: 1; height: 10 }

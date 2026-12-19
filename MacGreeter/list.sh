@@ -3,6 +3,9 @@
 # Users come from the data macshell-greeter-sync copied for the greeter; accounts that never synced are listed too (name only).
 R="${1:-/var/lib/macshell-greeter}"
 tab=$(printf '\t')
+print_default() {
+    jq -nc --arg u "$1" --arg n "${2:-$1}" '{user: $u, name: (if $n == "" then $u else $n end)}'
+}
 users=$(
     for d in "$R"/users/*/; do
         u=$(basename "$d")
@@ -13,14 +16,21 @@ users=$(
         [ "$(stat -c %U -- "${d%/}" 2>/dev/null)" = "$u" ] || continue
         [ -f "${d}profile.json" ] || continue
         # Copy only the known profile fields into the greeter JSON; a tampered profile.json must not inject
-        # arbitrary keys into what the greeter (and the QML) reads.
-        jq -c --arg u "$u" '{user: $u, name: (.name // ""), avatar: (.avatar // ""),
+        # arbitrary keys into what the greeter (and the QML) reads. Fall back to a default entry if jq fails.
+        if out=$(jq -c --arg u "$u" '{user: $u, name: (.name // ""), avatar: (.avatar // ""),
             wallpaper: (.wallpaper // ""), use24h: (if has("use24h") then .use24h else true end),
-            language: (.language // "auto"), clock: (.clock // {})}' "${d}profile.json" 2>/dev/null
+            language: (.language // "auto"), clock: (.clock // {})}' "${d}profile.json" 2>/dev/null) && [ -n "$out" ]; then
+            printf '%s\n' "$out"
+        else
+            print_default "$u"
+        fi
     done
     getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 && $7 !~ /(nologin|false)$/ { print $1 "\t" $5 }' | while IFS="$tab" read -r u n; do
-        [ -f "$R/users/$u/profile.json" ] && continue
-        jq -nc --arg u "$u" --arg n "${n%%,*}" '{user: $u, name: (if $n == "" then $u else $n end)}'
+        ud="$R/users/$u"
+        if [ -f "$ud/profile.json" ] && [ ! -L "$ud" ] && [ -d "$ud" ] && [ "$(stat -c %U -- "$ud" 2>/dev/null)" = "$u" ]; then
+            continue
+        fi
+        print_default "$u" "${n%%,*}"
     done
 )
 users=$(printf '%s\n' "$users" | jq -s -c '.' 2>/dev/null)
