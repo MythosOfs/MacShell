@@ -21,6 +21,9 @@ Scope {
     readonly property string home: Quickshell.env("HOME")
     readonly property string script: Quickshell.env("MACSHELL_INSTALL_SH") || (Quickshell.shellDir + "/../install.sh")
     readonly property string binDir: home + "/.local/bin"
+    // MacLock's folder: install.sh honours XDG_CONFIG_HOME and MACLOCK_DEST, so this must too (BUG-210)
+    readonly property string lockDir: Quickshell.env("MACLOCK_DEST")
+        || ((Quickshell.env("XDG_CONFIG_HOME") || (home + "/.config")) + "/quickshell/MacLock")
     readonly property string dataDir: (Quickshell.env("XDG_DATA_HOME") || (home + "/.local/share")) + "/macshell"
     readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || (home + "/.local/state")) + "/macshell"
     readonly property string projectUrl: "https://github.com/0-ss/MacShell"
@@ -242,14 +245,19 @@ Scope {
         if (optLow) a.push("--low-power");
         return a;
     }
-    // commands that need a password (or a terminal) open in a terminal emulator
+    // Commands that need a password (or a terminal) open in a terminal emulator. The command line is never pasted
+    // into a nested "bash -c" string: it is written to a private temp file (chmod 700) and handed to the terminal as
+    // a single argv element, so quoting inside the command cannot break out of it (BUG-043).
     function openTerminal(cmd) {
+        var body = cmd + "; echo; printf 'Done. Press Enter to close '; read -r _";
         Quickshell.execDetached(["sh", "-c",
-            "c=\"$1\"; for t in kitty foot alacritty wezterm konsole xterm; do " +
-            "if command -v $t >/dev/null 2>&1; then exec $t -e bash -c \"$c\"; fi; done; " +
-            "command -v gnome-terminal >/dev/null 2>&1 && exec gnome-terminal -- bash -c \"$c\"; " +
+            "f=$(mktemp) || exit 1; printf '%s\\n' \"$1\" > \"$f\" && chmod 700 \"$f\" || exit 1; " +
+            "for t in kitty foot alacritty wezterm konsole xterm; do " +
+            "if command -v $t >/dev/null 2>&1; then exec $t -e sh \"$f\"; fi; done; " +
+            "command -v gnome-terminal >/dev/null 2>&1 && exec gnome-terminal -- sh \"$f\"; " +
+            "rm -f \"$f\"; " +
             "notify-send 'MacShell Installer' 'No terminal emulator found: run the command yourself' 2>/dev/null",
-            "sh", cmd + "; echo; printf 'Done. Press Enter to close '; read -r _"]);
+            "sh", body]);
     }
     function openPath(p) { Quickshell.execDetached(["xdg-open", p]); }
     function shellDetached(cmd) { Quickshell.execDetached(["sh", "-c", cmd]); }
@@ -294,7 +302,9 @@ Scope {
         return "d=" + q(dir) + "; n=0; while [ \"$n\" -lt 60 ] && [ -n \"$(find -H \"$d\" -newerct '20 seconds ago' -print -quit 2>/dev/null)\" ]; do sleep 1; n=$((n + 1)); done; ";
     }
     readonly property string shellSettle: settleCmd((Quickshell.env("XDG_CONFIG_HOME") || (home + "/.config")) + "/quickshell/MacShell")
-    function stopShell() { shellDetached(shellSettle + "pkill -f 'macshell-start'; qs kill -c MacShell"); }
+    // The supervisor must not kill its own "sh": an unquoted pkill -f 'macshell-start' matched the shell that was
+    // running it (rc 143) and `qs kill` never ran. The bracket keeps the pattern out of its own command line (BUG-107).
+    function stopShell() { shellDetached(shellSettle + "qs kill -c MacShell >/dev/null 2>&1; pkill -f '[m]acshell-start'"); }
     function restartShell() { shellDetached(shellSettle + "qs kill -c MacShell >/dev/null 2>&1; sleep 1; setsid sh " + q(binDir + "/macshell-start") + " >/dev/null 2>&1 &"); }
 
     // ───────────── processes ─────────────
@@ -318,6 +328,8 @@ Scope {
                 root.runQuietCheck();
                 if (k === "install" || k === "update") root.runPlan();
                 if (k === "install" && code === 0 && root.loginAfter) { root.loginAfter = false; root.setupLogin(); }
+                // a failed install must not set up the login screen afterwards (BUG-210)
+                if (code !== 0) root.loginAfter = false;
             }
         }
     }
@@ -333,7 +345,10 @@ Scope {
         }
     }
     Timer { id: loginWaitStop; interval: 300000; onTriggered: root.loginWait = false }
-    Timer { interval: 4000; repeat: true; running: root.loginWait || win.panes[win.cur].id === "login"; onTriggered: root.runLoginStatus() }
+    // The status comes from `install.sh --login-status` (a bash start plus a few stat/systemctl calls). Polling it
+    // every 4 s forever was measurable CPU while the login pane was open (PERF-120): 30 s, and an immediate refresh
+    // after every action (root.runLoginStatus() in the install/login handlers) keeps the shown text identical.
+    Timer { interval: 30000; repeat: true; running: root.loginWait || win.panes[win.cur].id === "login"; onTriggered: root.runLoginStatus() }
     Process {
         id: planProc
         property string buf: ""
@@ -1259,7 +1274,7 @@ Scope {
                     SRow { title: "Start"; subtitle: "Runs the shell in your Hyprland session"; SButton { main: true; text: "Start"; onClicked: root.startShell() } }
                     SRow { title: "Restart"; subtitle: "Stops the shell and starts it again"; SButton { text: "Restart"; onClicked: root.restartShell() } }
                     SRow { title: "Stop"; subtitle: "Quits the running shell"; SButton { text: "Stop"; destructive: true; onClicked: root.stopShell() } }
-                    SRow { title: "Lock Screen"; subtitle: "Try MacLock"; SButton { text: "Lock Now"; onClicked: root.shellDetached("sh " + root.q(root.home + "/.config/quickshell/MacLock/lock-via-ipc.sh")) } }
+                    SRow { title: "Lock Screen"; subtitle: "Try MacLock"; SButton { text: "Lock Now"; onClicked: root.shellDetached("sh " + root.q(root.lockDir + "/lock-via-ipc.sh")) } }
                 }
                 SLabel { header: true; text: "Inside the shell" }
                 SCard {

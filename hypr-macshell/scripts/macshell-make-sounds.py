@@ -17,11 +17,21 @@ House style: nothing sharp. Every sound has a soft (raised-cosine) attack instea
 no glassy top end, decays slowly, and ends in a short room tail — deep and fluid rather than tick-y.
 """
 import os
+import sys
 import wave
-import numpy as np
+
+try:
+    import numpy as np
+except ImportError:                      # numpy is not a MacShell dependency: say what is missing, no traceback
+    sys.stderr.write("macshell-make-sounds: python-numpy is missing (install python-numpy for the synthesized UI sounds)\n")
+    raise SystemExit(3)
 
 SR = 48000
-OUT = os.path.expanduser("~/.local/share/sounds/macshell")
+_argv = [a for a in sys.argv[1:] if not a.startswith("-")]
+FORCE = "--force" in sys.argv[1:]
+# install.sh passes its target folder and honours XDG_DATA_HOME: never write to a hardcoded path (BUG-214)
+_data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+OUT = os.path.expanduser(_argv[0]) if _argv else os.path.join(_data_home, "sounds", "macshell")
 rng = np.random.default_rng(7)
 
 
@@ -90,13 +100,21 @@ def finish(x, peak_db=-9.0, tail=0.05):
 
 
 def write(name, x):
+    # Every install/update used to rewrite all ten WAVs, which clobbered sounds the user had replaced. A file that is
+    # already there is left alone unless --force is given (BUG-214).
+    path = os.path.join(OUT, name + ".wav")
+    if not FORCE and os.path.exists(path):
+        return False
     os.makedirs(OUT, exist_ok=True)
     data = (np.clip(x, -1, 1) * 32767).astype("<i2")
-    with wave.open(os.path.join(OUT, name + ".wav"), "wb") as w:
+    tmp = path + ".new"
+    with wave.open(tmp, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(SR)
         w.writeframes(data.tobytes())
+    os.replace(tmp, path)
+    return True
 
 
 # ── Pop: a drop falling into water. Pitch slides down two octaves, the body is all low mid, the "plip" on top is
@@ -197,4 +215,4 @@ for at, f in [(0.0, 784.0), (0.16, 987.8), (0.32, 1174.7)]:
     tdone[o: o + len(m)] += m[: max(0, min(len(m), len(tdone) - o))]
 write("timer", finish(verb(tdone, 0.3, 0.24), -9))
 
-print("wrote", ", ".join(sorted(os.listdir(OUT))), "to", OUT)
+print("wrote the UI sounds to", OUT)

@@ -56,7 +56,8 @@ name=$(getent passwd "$U" | cut -d: -f5 | cut -d, -f1); name="${name:-$U}"
 # ── look: the settings MacLock reads ──
 h=$(jq -r 'if .use24h == false then "false" else "true" end' "$S" 2>/dev/null); [ "$h" = false ] || h=true
 lang=$(jq -r '.language // "auto"' "$S" 2>/dev/null); lang="${lang:-auto}"
-clock=$(jq -c '{f: .lockClockFont, w: .lockClockWeight, m: .lockClockMaterial, d: .lockClockDate, i: .lockClockIntensity, c: .lockClockTint}' "$S" 2>/dev/null)
+# the lock-screen clock look; "s" is lockClockScope, so a clock set to "never" is hidden at login too (BUG-209)
+clock=$(jq -c '{f: .lockClockFont, w: .lockClockWeight, m: .lockClockMaterial, d: .lockClockDate, i: .lockClockIntensity, c: .lockClockTint, s: .lockClockScope}' "$S" 2>/dev/null)
 [ -n "$clock" ] || clock='{}'
 
 # ── keyboard layout of the running Hyprland (the greeter uses it, so the password is typed on the same layout) ──

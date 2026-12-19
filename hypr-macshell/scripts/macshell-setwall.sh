@@ -105,24 +105,35 @@ stop_video() {
     # the supervisor runs in its own process group (setsid): stop the whole group, nothing else.
     # The pidfile can be stale after a crash + PID reuse, so only kill it when it is a number and really our
     # supervisor (comm "sh") or still owns an mpvpaper; otherwise leave the unrelated group alone.
+    g=""
     if [ -f "$supfile" ]; then
         g=$(cat "$supfile" 2>/dev/null)
         case "$g" in
-            ''|*[!0-9]*) : ;;
+            ''|*[!0-9]*) g="" ;;
             *)
                 if { cat "/proc/$g/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'macshell-wallsupervisor\.sh'; } \
                     || pgrep -g "$g" -x mpvpaper >/dev/null 2>&1; then
                     kill -TERM -- "-$g" 2>/dev/null
+                else
+                    g=""
                 fi
                 ;;
         esac
         rm -f "$supfile"
     fi
-    # mpvpaper can ignore SIGTERM (and a Game Mode SIGSTOP blocks it): wake it, ask, then force it
-    pkill -CONT -x mpvpaper 2>/dev/null
-    pkill -TERM -x mpvpaper 2>/dev/null
-    for i in 1 2 3 4 5; do pgrep -x mpvpaper >/dev/null || break; sleep 0.1; done
-    pkill -KILL -x mpvpaper 2>/dev/null
+    [ -n "$g" ] || return 0
+    # mpvpaper can ignore SIGTERM (and a Game Mode SIGSTOP blocks it): wake it, ask, then force it — but only the
+    # players of OUR supervisor group. `pkill -x mpvpaper` also killed mpvpaper instances the user started
+    # themselves (BUG-216).
+    for p in $(pgrep -g "$g" -x mpvpaper 2>/dev/null); do
+        kill -CONT "$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null
+    done
+    for i in 1 2 3 4 5; do
+        [ -n "$(pgrep -g "$g" -x mpvpaper 2>/dev/null)" ] || break
+        sleep 0.1
+    done
+    for p in $(pgrep -g "$g" -x mpvpaper 2>/dev/null); do kill -KILL "$p" 2>/dev/null; done
+    return 0
 }
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)

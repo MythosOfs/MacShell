@@ -18,11 +18,29 @@ else
 fi
 # a Game Mode SIGSTOP blocks mpv from handling the IPC packet: wake it first
 pkill -CONT -x mpvpaper >/dev/null 2>&1
+
+# One JSON line to an mpv IPC socket. `nc -U -N` needs openbsd-netcat (not a dependency, and the pause then silently
+# did nothing): socat first, then python3, and netcat only as the last resort (BUG-215).
+ipc_send() { # ipc_send <socket> <json>
+    if command -v socat >/dev/null 2>&1; then
+        printf '%s\n' "$2" | timeout 1 socat - "UNIX-CONNECT:$1" >/dev/null 2>&1
+    elif command -v python3 >/dev/null 2>&1; then
+        printf '%s\n' "$2" | timeout 2 python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(1.0)
+s.connect(sys.argv[1])
+s.sendall(sys.stdin.buffer.read())
+s.shutdown(socket.SHUT_WR)' "$1" >/dev/null 2>&1
+    else
+        printf '%s\n' "$2" | timeout 1 nc -U -N "$1" >/dev/null 2>&1
+    fi
+}
+
 for s in "$run"/macshell-mpv-*.sock; do
     [ -S "$s" ] || continue
     o=${s##*/macshell-mpv-}; o=${o%.sock}
     case "$1" in all) ;; *) [ "$o" = "$1" ] || continue ;; esac
-    printf '{"command":["set_property","pause",%s]}\n' "$v" | timeout 1 nc -U -N "$s" >/dev/null 2>&1
+    ipc_send "$s" "$(printf '{"command":["set_property","pause",%s]}' "$v")"
     # remember the state so the supervisor re-applies it after restarting mpvpaper
     printf '%s\n' "$v" > "$run/macshell-mpv-$o.paused"
 done

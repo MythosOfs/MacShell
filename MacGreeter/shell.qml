@@ -54,9 +54,14 @@ ShellRoot {
     }    function launchSession() {
         var s = sessions.length > 0 ? sessions[Math.min(sessionIdx, sessions.length - 1)] : { name: "Hyprland", exec: "Hyprland" };
         var cmd = String(s.exec).replace(/%[a-zA-Z%]/g, "").trim();
-        // remember the choices for the next boot (detached: this process quits as the session starts)
-        Quickshell.execDetached(["sh", "-c", "d=\"$1/state\"; printf %s \"$2\" > \"$d/last-user\"; printf %s \"$3\" > \"$d/last-session\"",
-                                 "sh", stateRoot, loginUser, String(s.name)]);
+        // remember the choices for the next boot (detached: this process quits as the session starts).
+        // mkdir first (a fresh install may not have the state folder yet) and write a temp file that is renamed:
+        // a half-written last-user/last-session would preselect the wrong account at the next login (BUG-042).
+        Quickshell.execDetached(["sh", "-c",
+            "d=\"$1/state\"; mkdir -p \"$d\" 2>/dev/null || exit 0; [ -w \"$d\" ] || exit 0; " +
+            "printf %s \"$2\" > \"$d/.last-user.$$\" && mv -f \"$d/.last-user.$$\" \"$d/last-user\" || :; " +
+            "printf %s \"$3\" > \"$d/.last-session.$$\" && mv -f \"$d/.last-session.$$\" \"$d/last-session\" || exit 0",
+            "sh", stateRoot, loginUser, String(s.name)]);
         // greetd already runs this through "sh -c" (after sourcing the profile) with "exec" in front, so it must be a plain
         // command line, not wrapped in another sh -lc. Hyprland 0.53+ wants to be started through start-hyprland.
         cmd = cmd.replace(/^(\/usr\/bin\/)?Hyprland(\s|$)/, "start-hyprland$2");

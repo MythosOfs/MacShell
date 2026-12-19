@@ -8,6 +8,24 @@ printf '%s\n' "$$" > "$supfile"
 # a fresh supervisor (start_video already stopped the old group) must not trust stale per-output pidfiles
 rm -f "$run"/macshell-mpv-*.sup.pid
 
+# Send one JSON line to mpv's IPC socket. `nc -U -N` needs openbsd-netcat, which is not a dependency, so the video
+# wallpaper never paused on setups that only have busybox/traditional netcat (BUG-215). socat first, then python3
+# (a MacShell dependency), and only then netcat - if it supports -N at all.
+ipc_send() { # ipc_send <socket> <json>
+    if command -v socat >/dev/null 2>&1; then
+        printf '%s\n' "$2" | timeout 1 socat - "UNIX-CONNECT:$1" >/dev/null 2>&1
+    elif command -v python3 >/dev/null 2>&1; then
+        printf '%s\n' "$2" | timeout 2 python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(1.0)
+s.connect(sys.argv[1])
+s.sendall(sys.stdin.buffer.read())
+s.shutdown(socket.SHUT_WR)' "$1" >/dev/null 2>&1
+    else
+        printf '%s\n' "$2" | timeout 1 nc -U -N "$1" >/dev/null 2>&1
+    fi
+}
+
 spawn_out() {
     out="$1"
     (
@@ -24,7 +42,7 @@ spawn_out() {
                 i=$((i + 1)); sleep 0.1
             done
             if [ -S "$run/macshell-mpv-$out.sock" ] && [ "$(cat "$run/macshell-mpv-$out.paused" 2>/dev/null)" = true ]; then
-                printf '{"command":["set_property","pause",true]}\n' | timeout 1 nc -U -N "$run/macshell-mpv-$out.sock" >/dev/null 2>&1
+                ipc_send "$run/macshell-mpv-$out.sock" '{"command":["set_property","pause",true]}'
             fi
             wait "$mpid"
             [ "$(cat "$state" 2>/dev/null)" = "$src" ] || exit 0
@@ -51,10 +69,10 @@ for out in "$@"; do
 done
 
 # Follow the monitor list: start children for new outputs, stop and clean up children whose output is gone.
-while [ "$(cat "$state" 2>/dev/null)" = "$src" ]; do
-    sleep 2
+state_ok() { [ "$(cat "$state" 2>/dev/null)" = "$src" ]; }
+reconcile() {
     now=$(hyprctl -j monitors 2>/dev/null | jq -r '.[].name' 2>/dev/null)
-    [ -n "$now" ] || continue
+    [ -n "$now" ] || return 0
     now_flat=" $(printf '%s' "$now" | tr '\n' ' ') "
     for o in $now; do
         pf="$run/macshell-mpv-$o.sup.pid"
@@ -86,4 +104,75 @@ while [ "$(cat "$state" 2>/dev/null)" = "$src" ]; do
                 ;;
         esac
     done
+    return 0
+}
+
+reconcile
+
+# Hyprland announces hotplug on its event socket (.socket2.sock): listening there costs no forks while nothing
+# happens, and a new or removed monitor is handled as soon as the event arrives. The old loop forked
+# `hyprctl -j monitors | jq` every 2 s forever, i.e. 60 forks a minute while the user is idle (PERF-121).
+sock2=""
+case "${HYPRLAND_INSTANCE_SIGNATURE:-}" in
+    '') ;;
+    *)
+        for d in "${XDG_RUNTIME_DIR:-}" "/run/user/$(id -u)" "/tmp"; do
+            [ -n "$d" ] && [ -S "$d/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" ] || continue
+            sock2="$d/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock"
+            break
+        done
+        ;;
+esac
+evread() { # evread <fifo path> — follow the event socket into <fifo>; reconnects if Hyprland restarts
+    if command -v socat >/dev/null 2>&1; then
+        while :; do socat -u "UNIX-CONNECT:$sock2" "OPEN:$1,creat,append" >/dev/null 2>&1; sleep 1; done
+    elif command -v python3 >/dev/null 2>&1; then
+        while :; do
+            python3 - "$sock2" "$1" >/dev/null 2>&1 <<'PY'
+import socket, sys, time
+sock, fifo = sys.argv[1], sys.argv[2]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sock)
+with open(fifo, "a", buffering=1) as out:
+    buf = b""
+    while True:
+        data = s.recv(4096)
+        if not data:
+            break
+        buf += data
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            out.write(line.decode("utf-8", "replace") + "\n")
+time.sleep(0.5)
+PY
+            sleep 1
+        done
+    fi
+}
+if [ -n "$sock2" ]; then
+    fifo="$run/macshell-wall-events.fifo"
+    rm -f "$fifo"
+    mkfifo "$fifo" 2>/dev/null || fifo=""
+    if [ -n "$fifo" ]; then
+        evread "$fifo" &
+        evpid=$!
+        exec 3<>"$fifo"      # read+write, so a reconnect of the listener never looks like end of file
+        while state_ok; do
+            line=""
+            read -r line <&3
+            case "$line" in
+                monitor*) reconcile ;;
+            esac
+        done
+        kill "$evpid" 2>/dev/null
+        exec 3<&-
+        rm -f "$fifo"
+        exit 0
+    fi
+fi
+# no event socket (or neither socat nor python3): fall back to polling, slower than before because it is only
+# the fallback
+while state_ok; do
+    sleep 5
+    reconcile
 done

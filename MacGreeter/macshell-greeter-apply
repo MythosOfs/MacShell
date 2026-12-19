@@ -70,7 +70,8 @@ install)
     mkdir -p /etc/greetd
     # Rotate the backup: keep the most recent real (non-MacShell) config, never a stale first one.
     if [ -f "$CFG" ] && ! grep -q macshell-greeter "$CFG"; then cp -p "$CFG" "$CFG.macshell-backup"; fi
-    cat > "$CFG" <<TOML
+    # Written to a sibling file and renamed, so greetd never reads a half-written config.
+    cat > "$CFG.macshell-new" <<TOML
 # written by macshell-install --login-screen  (the previous file is saved as config.toml.macshell-backup)
 [terminal]
 vt = 1
@@ -79,11 +80,16 @@ vt = 1
 command = "$BIN"
 user = "greeter"
 TOML
+    chmod 644 "$CFG.macshell-new"
+    if ! mv -f "$CFG.macshell-new" "$CFG"; then rm -f "$CFG.macshell-new"; die "could not write $CFG"; fi
 
-    # remember which display manager was on, then switch to greetd (it takes effect at the next boot)
+    # remember which display manager was on, then switch to greetd (it takes effect at the next boot).
+    # greetd itself is recorded too: `remove` must then keep it enabled instead of leaving the machine without
+    # a graphical login (BUG-106).
     prev=$(basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || true)" 2>/dev/null || true)
     case "$prev" in
-        ""|greetd.service|display-manager.service) ;;
+        ""|display-manager.service) ;;
+        greetd.service) printf '%s\n' "$prev" > "$VAR/previous-dm" ;;
         *) printf '%s\n' "$prev" > "$VAR/previous-dm"; say "  the display manager that was on ($prev) is remembered and can be restored" ;;
     esac
     systemctl enable --force greetd.service
@@ -94,6 +100,7 @@ remove)
     # Restore a working display manager BEFORE deleting the restore data. If that fails, keep the
     # backup and previous-dm so a second `remove` can finish instead of leaving the machine with
     # no login manager.
+    prev=""
     if [ -f "$VAR/previous-dm" ]; then
         prev=$(head -n1 "$VAR/previous-dm")
         if [ -n "$prev" ]; then
@@ -102,14 +109,28 @@ remove)
         fi
     fi
     if [ -f "$CFG.macshell-backup" ]; then
-        cp -p "$CFG.macshell-backup" "$CFG" || die "could not restore $CFG; leaving the backup and files in place"
+        mkdir -p "$(dirname "$CFG")"
+        cp -p "$CFG.macshell-backup" "$CFG.macshell-restore"
+        mv -f "$CFG.macshell-restore" "$CFG" || die "could not restore $CFG; leaving the backup and files in place"
         rm -f "$CFG.macshell-backup"
         say "  restored $CFG"
     elif [ -f "$CFG" ] && grep -q macshell-greeter "$CFG"; then
-        printf '[terminal]\nvt = 1\n\n[default_session]\ncommand = "agreety --cmd /bin/sh"\nuser = "greeter"\n' > "$CFG"
+        mkdir -p "$(dirname "$CFG")"
+        printf '[terminal]\nvt = 1\n\n[default_session]\ncommand = "agreety --cmd /bin/sh"\nuser = "greeter"\n' \
+            > "$CFG.macshell-restore" && mv -f "$CFG.macshell-restore" "$CFG"
         say "  $CFG set back to greetd's text login"
     fi
-    systemctl disable greetd.service 2>/dev/null || true
+    # greetd must stay enabled. Either it was the display manager before MacShell (it is reinstalled and
+    # recorded as previous) or the old one was enabled again above; disabling greetd here booted the
+    # machine without any graphical login (BUG-106).
+    case "$prev" in
+        ""|greetd.service)
+            if command -v greetd >/dev/null 2>&1; then
+                systemctl enable --force greetd.service || die "could not keep greetd enabled; leaving the login screen files and backup in place"
+                say "  greetd stays enabled: it was your display manager before the login screen"
+            fi
+            ;;
+    esac
     rm -rf "$SYS" "$SYS.new" "$SYS.macshell-old" "$BIN" "$VAR"
     rm -f "$APPLY"
     say "  the login screen files were removed"

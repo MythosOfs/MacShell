@@ -178,9 +178,42 @@ same_version() { [ "${1#v}" = "${2#v}" ]; }
 # version helpers (0.3.7, v1.2 ...)
 is_ver() { [[ "${1:-}" =~ ^v?[0-9]+(\.[0-9]+)*$ ]]; }
 ver_ge() { # ver_ge A B: is A the same as, or newer than, B?
-    local a="${1#v}" b="${2#v}"
-    [ "$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n1)" = "$a" ]
+    # The numeric core is compared component by component and a pre-release is older than its release: "sort -V"
+    # sorts 1.0.0-rc1 AFTER 1.0.0, so the rc -> final upgrade was never offered (BUG-132).
+    local a b ca cb pa pb x y xn yn
+    a=$(norm_ver "$1"); b=$(norm_ver "$2")
+    ca=${a%%[-+]*}; cb=${b%%[-+]*}
+    case "$a" in *-*) pa=${a#*-} ;; *) pa="" ;; esac       # "+build" is metadata: it never decides
+    case "$b" in *-*) pb=${b#*-} ;; *) pb="" ;; esac
+    while [ -n "$ca" ] || [ -n "$cb" ]; do
+        x=${ca%%.*}; [ "$x" = "$ca" ] && ca="" || ca=${ca#*.}
+        y=${cb%%.*}; [ "$y" = "$cb" ] && cb="" || cb=${cb#*.}
+        case "$x" in ''|*[!0-9]*) x=0 ;; esac
+        case "$y" in ''|*[!0-9]*) y=0 ;; esac
+        [ "$((10#$x))" -gt "$((10#$y))" ] && return 0
+        [ "$((10#$x))" -lt "$((10#$y))" ] && return 1
+    done
+    [ -z "$pa" ] && return 0                                # equal core, or a release against a pre-release
+    [ -z "$pb" ] && return 1
+    while [ -n "$pa" ] || [ -n "$pb" ]; do
+        x=${pa%%.*}; [ "$x" = "$pa" ] && pa="" || pa=${pa#*.}
+        y=${pb%%.*}; [ "$y" = "$pb" ] && pb="" || pb=${pb#*.}
+        [ "$x" = "$y" ] && continue
+        xn=1; yn=1
+        case "$x" in ''|*[!0-9]*) xn=0 ;; esac             # numbers sort before words (semver)
+        case "$y" in ''|*[!0-9]*) yn=0 ;; esac
+        if [ "$xn" = 1 ] && [ "$yn" = 1 ]; then
+            [ "$((10#$x))" -gt "$((10#$y))" ] && return 0
+            return 1
+        fi
+        [ "$xn" = 1 ] && return 1
+        [ "$yn" = 1 ] && return 0
+        [ "$x" \< "$y" ] && return 1
+        return 0
+    done
+    return 0                                                # one pre-release is a prefix of the other: older
 }
+norm_ver() { printf '%s' "${1:-}" | sed 's/^[vV]//' | tr -d '[:space:]'; }
 
 # confirm "question" [default y|n]
 confirm() {
@@ -393,6 +426,62 @@ remove_glass_plugin() {
     ok "removed the glass plugin (a session that already loaded it keeps it until the next login)"
 }
 
+remove_sleep_lock_hook() { # take MacLock out of ~/.config/hypr/hypridle.conf again (BUG-211)
+    # Without this, uninstalling left  before_sleep_cmd = sh "…/MacLock/lock-via-ipc.sh"  and  inhibit_sleep = 3  in
+    # hypridle.conf pointing at the removed MacLock: every suspend was delayed 5 s and the session stayed unlocked.
+    local f="$HYPR_DIR/hypridle.conf"
+    [ -f "$f" ] || return 0
+    grep -q 'MacLock/lock-via-ipc' "$f" 2>/dev/null || return 0
+    if have python3; then
+        if python3 - "$f" <<'PY'
+import os
+import sys
+
+path = sys.argv[1]
+ours = "MacLock/lock-via-ipc"
+with open(path, "r", encoding="utf-8") as handle:
+    lines = handle.read().splitlines()
+kept = []
+changed = False
+for line in lines:
+    stripped = line.strip()
+    # the hook we added: drop our entry, keep any other command of the same hook
+    if "before_sleep_cmd" in line and ours in line:
+        code, sep, comment = line.partition("#")
+        head, _eq, value = code.partition("=")
+        rest = [p.strip() for p in value.split(",") if p.strip() and ours not in p]
+        changed = True
+        if rest:
+            line = head.rstrip() + " " + ", ".join(rest)
+            if sep:
+                line = line + "  #" + comment
+        else:
+            continue
+    # inhibit_sleep = 3 only exists here to wait for our lock before suspending
+    elif stripped.startswith("inhibit_sleep") and "=" in stripped:
+        value = stripped.split("=", 1)[1].split("#", 1)[0].strip()
+        if value == "3":
+            changed = True
+            continue
+    kept.append(line)
+if not changed:
+    raise SystemExit(0)
+tmp = path + ".macshell-new"
+with open(tmp, "w", encoding="utf-8") as handle:
+    handle.write("\n".join(kept) + "\n")
+if os.path.exists(path):
+    os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+os.replace(tmp, path)
+PY
+        then ok "removed MacLock's sleep hook from $f (suspend works as before)"
+        else warn "could not edit $f: remove the MacLock before_sleep_cmd hook and inhibit_sleep = 3 by hand"
+        fi
+    else
+        warn "python3 is missing: remove the MacLock before_sleep_cmd hook and inhibit_sleep = 3 from $f by hand"
+    fi
+    return 0
+}
+
 do_uninstall() {
     step "Uninstalling MacShell"
     if [ -d "$DEST" ]; then
@@ -407,6 +496,7 @@ do_uninstall() {
     fi
     remove_auto_update quiet
     remove_hypr_blocks
+    remove_sleep_lock_hook
     TERM_GLASS=0 terminal_glass_kitty
     remove_glass_plugin
     if [ -f "$GREETER_SYS/shell.qml" ]; then
@@ -1071,9 +1161,15 @@ diagnose_log() { # diagnose_log <log text>
 
 # Start MacShell and watch it for a few seconds. Quickshell refusing to load the config (a missing module, a bad graphics
 # driver) used to be invisible here: the installer printed "started" and the shell was already dead.
+# Log lines that mean a reloaded QML did not load (missing module, broken type, ReferenceError): while an update
+# runs, the OLD qs process is still up, so "something runs" is not proof that the new files are fine (BUG-108).
+reload_failed() { # reload_failed <log text>
+    text_has "$1" 'failed to load configuration|error loading qml|referenceerror|[a-z0-9_.-]+ is not installed|is not a type|type [a-z0-9_]+ unavailable|unexpected token|parse error|syntaxerror'
+}
+
 start_and_verify() {
     have qs || return 1
-    local log before=0 i up=0 gone=0 t
+    local log before=0 i up=0 gone=0 t="" bad=0
     log=$(start_log); mkdir -p "$(dirname "$log")" 2>/dev/null || true
     if [ -f "$log" ]; then before=$(wc -c <"$log" | tr -d ' '); fi
     if have setsid; then setsid nohup sh "$LINK_DIR/macshell-start" >/dev/null 2>&1 &
@@ -1083,14 +1179,22 @@ start_and_verify() {
     say "  starting MacShell (waiting a few seconds to see that it stays up) ..."
     for i in $(seq 1 50); do
         sleep 0.5
+        # What the reload wrote since we started decides first: a qs that is still running the previous generation
+        # would otherwise be counted as "verified", and the rollback would never fire.
+        t=$(tail -c +$((before + 1)) "$log" 2>/dev/null || true)
+        if reload_failed "$t"; then bad=1; break; fi
         if shell_running; then up=$((up + 1)); gone=0; else up=0; gone=$((gone + 1)); fi
         [ "$up" -ge 12 ] && break                      # alive for 6 seconds in a row
         # the start script gave up (it stops after repeated quick crashes) and nothing is running
         if [ "$gone" -ge 6 ] && ! pgrep -u "$(id -u)" -f 'sh .*macshell-start' >/dev/null 2>&1; then break; fi
     done
-    if [ "$up" -ge 12 ]; then ok "MacShell is running"; return 0; fi
-    warn "MacShell did not stay up. What it logged ($log):"
-    t=$(tail -c +$((before + 1)) "$log" 2>/dev/null | tail -n 40 || true)
+    if [ "$bad" = 0 ] && [ "$up" -ge 12 ]; then ok "MacShell is running"; return 0; fi
+    if [ "$bad" = 1 ]; then
+        warn "MacShell did not load the new files: the log shows a load error (an older instance may still be running)"
+        t=$(tail -c +$((before + 1)) "$log" 2>/dev/null | tail -n 40 || true)
+    else
+        warn "MacShell did not stay up. What it logged ($log):"
+    fi
     if [ -n "$t" ]; then printf '%s\n' "$t" | tail -n 15 | sed 's/^/      /'; fi
     diagnose_log "$t"
     say "  After fixing it:  sh $LINK_DIR/macshell-start      (or:  bash install.sh --doctor)"
@@ -1568,13 +1672,37 @@ backup_current() { # backup_current <dest> <name>
     ls -1dt "$BACKUP_DIR"/*/ 2>/dev/null | tail -n +4 | while read -r old; do rm -rf "$old"; done
 }
 
+backup_file() { # backup_file <name> <path>... — remember single installed files (the bin tools) for this run's rollback
+    local name="$1" f; shift
+    [ -n "$BACKUP_TS" ] || BACKUP_TS=$(date +%Y%m%d-%H%M%S)
+    for f in "$@"; do
+        [ -f "$f" ] || continue
+        mkdir -p "$BACKUP_DIR/$BACKUP_TS/$name"
+        cp -a "$f" "$BACKUP_DIR/$BACKUP_TS/$name/" 2>/dev/null || true
+    done
+}
+
+restore_file() { # restore_file <name> <dir> — put the backed-up single files back into <dir>
+    local name="$1" dir="$2" d f
+    [ -n "$BACKUP_TS" ] && [ -d "$BACKUP_DIR/$BACKUP_TS/$name" ] || return 1
+    d="$BACKUP_DIR/$BACKUP_TS/$name"
+    mkdir -p "$dir"
+    for f in "$d"/*; do
+        [ -f "$f" ] || continue
+        cp -a "$f" "$dir/$(basename -- "$f")" || return 1
+    done
+    return 0
+}
+
 restore_component() { # restore_component <dest> <name> — revert one component to this run's backup
     local dest="$1" name="$2"
     local src="$BACKUP_DIR/$BACKUP_TS/$name"
     [ -n "$BACKUP_TS" ] && [ -d "$src" ] || return 1
     mkdir -p "$dest"
     if have rsync; then
-        rsync -a --delete "$src"/ "$dest"/ || return 1
+        # --ignore-times: a same-size, same-mtime file must still be replaced, or a rollback can silently keep the file
+        # of the version it was supposed to undo
+        rsync -a --delete --ignore-times "$src"/ "$dest"/ || return 1
     else
         find "$dest" -mindepth 1 -delete 2>/dev/null || true
         cp -a "$src"/. "$dest"/ || return 1
@@ -1591,6 +1719,10 @@ update_rollback() { # revert every component this run backed up (no-op when noth
     restore_component "$DEST" "$NAME" || true
     [ -n "${LOCK_ROOT:-}" ] && { restore_component "$LOCK_DEST" "$LOCK_NAME" || true; }
     [ -n "${GREETER_ROOT:-}" ] && { restore_component "$GREETER_DEST" "$GREETER_NAME" || true; }
+    # The same run also replaced the helper tree and the bin tools (macshell-start/update); leaving those new
+    # kept the installation in a mixed state after a rollback (BUG-212).
+    [ -n "${HYPR_MAC_DIR:-}" ] && { restore_component "$HYPR_MAC_DIR" hypr-macshell || true; }
+    restore_file bin "$BIN_DIR" || true
     [ -d "$DEST" ] && touch "$DEST/shell.qml" 2>/dev/null || true
     return 0
 }
@@ -1610,6 +1742,21 @@ safe_dest() { # safe_dest <path> <variable name>
     return 0
 }
 
+# swap_tree <staged folder> <dest folder>: replace <dest> with <staged> in one rename. Both live in the same parent,
+# so the rename is atomic and a running Quickshell never reloads a missing or half-filled folder.
+swap_tree() {
+    local stage="$1" dest="$2" old="$2.macshell-old.$$"
+    rm -rf "$old"
+    if [ -e "$dest" ] && ! mv "$dest" "$old"; then warn "could not move $dest aside"; return 1; fi
+    if ! mv "$stage" "$dest"; then
+        [ -e "$old" ] && mv "$old" "$dest"
+        warn "could not activate $dest"
+        return 1
+    fi
+    rm -rf "$old"
+    return 0
+}
+
 sync_files() { # sync_files <source-folder> <dest> <exclude>...
     local qml_root="$1" dest="$2" e; shift 2
     mkdir -p "$dest"
@@ -1620,15 +1767,16 @@ sync_files() { # sync_files <source-folder> <dest> <exclude>...
         # --delay-updates: every file lands in place at the very end, so Quickshell never reloads a half-copied folder
         rsync -a --delete --delay-updates "${args[@]}" "$qml_root"/ "$dest"/
     else
-        # no rsync: copy into a sibling folder first, then move the files in
-        local stage; stage=$(mktemp -d "$dest.stage.XXXXXX")
+        # no rsync: build the complete tree next to the live folder, then swap it in with one rename. Emptying the
+        # live config first (find -delete) made a running Quickshell reload an empty or half-copied config (BUG-044).
+        local stage; stage=$(mktemp -d "$dest.new.XXXXXX") || return 1
         local targs=()
         for e in "$@"; do targs+=("--exclude=./$e"); done
         targs+=("--exclude=__pycache__" "--exclude=*.pyc" "--exclude=*.bak*")
-        tar -C "$qml_root" "${targs[@]}" -cf - . | tar -C "$stage" -xf -
-        find "$dest" -mindepth 1 -delete
-        cp -a "$stage"/. "$dest"/
-        rm -rf "$stage"
+        if ! tar -C "$qml_root" "${targs[@]}" -cf - . | tar -C "$stage" -xf -; then
+            rm -rf "$stage"; warn "could not copy $qml_root"; return 1
+        fi
+        swap_tree "$stage" "$dest" || { rm -rf "$stage"; return 1; }
     fi
 }
 
@@ -1636,12 +1784,19 @@ sync_files() { # sync_files <source-folder> <dest> <exclude>...
 # config's `import "shared"` resolves at runtime (MacShell/MacLock under ~/.config/quickshell, MacInstaller
 # under ~/.local/share/macshell). The deployed copies are build output, never edited in the repository.
 sync_shared() { # sync_shared <component-root> <dest-config-dir>
-    local root="$1" dest="$2" s
+    local root="$1" dest="$2" s stage
     s="$(cd "$(dirname "$root")" && pwd)/shared"
     if [ -d "$s" ]; then
-        rm -rf "$dest/shared"
-        mkdir -p "$dest/shared"
-        cp -a "$s"/. "$dest/shared"/ || return 1
+        mkdir -p "$dest"
+        if have rsync; then
+            # --delay-updates: the new shared/ appears in one go, so the file watcher cannot reload a partial tree
+            rsync -a --delete --delay-updates "$s"/ "$dest/shared"/ || return 1
+        else
+            # no rsync: staged copy + one rename, never "rm -rf shared" next to a running shell (BUG-213)
+            stage=$(mktemp -d "$(dirname "$dest")/.shared.new.XXXXXX") || return 1
+            if ! cp -a "$s"/. "$stage"/; then rm -rf "$stage"; return 1; fi
+            swap_tree "$stage" "$dest/shared" || { rm -rf "$stage"; return 1; }
+        fi
     else
         warn "shared/ not found next to $(basename "$root"): the config will not load"
     fi
@@ -1994,6 +2149,8 @@ install_extras() {
     fi
     # the update tool
     f=$(find "$root" -maxdepth 3 -type f -name macshell-update -not -path '*/.git/*' 2>/dev/null | head -n1 || true)
+    # remember what we are about to replace, so a failed update can put the tools back (BUG-212)
+    backup_file bin "$BIN_DIR/macshell-update" "$BIN_DIR/macshell-start" "$BIN_DIR/macshell-install"
     if [ -n "$f" ]; then
         mkdir -p "$BIN_DIR" "$LINK_DIR"
         cp -f "$f" "$BIN_DIR/.macshell-update.new" && chmod +x "$BIN_DIR/.macshell-update.new" && mv -f "$BIN_DIR/.macshell-update.new" "$BIN_DIR/macshell-update"
