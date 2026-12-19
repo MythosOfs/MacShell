@@ -438,10 +438,11 @@ class Recorder:
     """One running pw-record/parec process and its temporary WAV file."""
 
     def __init__(self, source: str, device: str = "", recorder: str = "auto",
-                 monitor: str = "") -> None:
+                 monitor: str | None = None) -> None:
         self.tmpdir = _tempfile().mkdtemp(prefix="macshell-transcribe-")
         self.path = str(_Path(self.tmpdir) / "recording.wav")
-        self.monitor = monitor or (system_monitor() if source == "system" else "")
+        # None = resolve here. A resolved "" (no monitor found) is kept: resolving again ran pactl twice more.
+        self.monitor = (system_monitor() if source == "system" else "") if monitor is None else monitor
         self.cmd = audio_command(source, self.path, device, recorder, self.monitor)
         self.proc: _subprocess().Popen[bytes] | None = None
         self.started_at = 0.0
@@ -450,7 +451,7 @@ class Recorder:
         self.proc = _subprocess().Popen(
             self.cmd,
             stdout=_subprocess().DEVNULL,
-            stderr=_subprocess().PIPE,
+            stderr=_subprocess().DEVNULL,           # a pipe nobody reads blocks the recorder once 64 KiB queue up
         )
         self.started_at = time.monotonic()
 
@@ -533,6 +534,9 @@ class Daemon:
 
     def start(self, source: str = "mic", mode: str = "note", language: str = "auto",
               device: str = "", auto_paste: bool = False, nano: bool = False) -> dict[str, Any]:
+        system = source in ("system", "monitor", "call")
+        # Two pactl calls (up to 5 s each) run before the lock, so a status query never waits for the sound server.
+        monitor = system_monitor() if system and self.state not in ("recording", "transcribing") else ""
         with self.lock:
             if self.state in ("recording", "transcribing"):
                 return self.status()
@@ -544,7 +548,7 @@ class Daemon:
                 )
                 self.state = "idle"
                 return self.status()
-            self.source = "system" if source in ("system", "monitor", "call") else "mic"
+            self.source = "system" if system else "mic"
             self.mode = "dictation" if mode == "dictation" else "note"
             self.language = language or "auto"
             self.device = device or ""
@@ -554,7 +558,7 @@ class Daemon:
             self.summary = ""
             self.error = ""
             self.seconds = 0
-            rec = Recorder(self.source, self.device, monitor=system_monitor() if self.source == "system" else "")
+            rec = Recorder(self.source, self.device, monitor=monitor)
             try:
                 rec.start()
             except OSError as err:
@@ -567,7 +571,9 @@ class Daemon:
             self.started_at = time.monotonic()
             return self.status()
 
-    def stop(self) -> dict[str, Any]:
+    def stop(self, background: bool = False) -> dict[str, Any]:
+        """background: answer at once with state "transcribing" and transcribe in a worker thread; the caller
+        polls status for the result. The socket loop uses it so status keeps answering during a long transcription."""
         with self.lock:
             if self.state != "recording" or not self.recorder:
                 if self.state != "transcribing":
@@ -579,6 +585,13 @@ class Daemon:
             self.recorder = None
             self.state = "transcribing"
             self.error = "" if code == 0 else f"recorder exited with {code}"
+        if background:
+            _threading().Thread(target=self._transcribe, args=(rec,), daemon=True).start()
+        else:
+            self._transcribe(rec)
+        return self.status()
+
+    def _transcribe(self, rec: Recorder) -> None:
         model = TRANSCRIBE_NANO_MODEL if self.nano else TRANSCRIBE_MODEL
         try:
             result = self.transcribe(rec.path, model=model, bin_path=TRANSCRIBE_BIN,
@@ -602,22 +615,30 @@ class Daemon:
             rec.cleanup()
             with self.lock:
                 self.state = "idle"
-        return self.status()
 
-    def toggle(self, **kwargs: Any) -> dict[str, Any]:
+    def toggle(self, background: bool = False, **kwargs: Any) -> dict[str, Any]:
         with self.lock:
             if self.state == "recording":
-                return self.stop()
+                return self.stop(background)
         return self.start(**kwargs)
 
-    def summarize_last(self, text: str = "") -> dict[str, Any]:
+    def summarize_last(self, text: str = "", background: bool = False) -> dict[str, Any]:
         with self.lock:
+            if self.state in ("transcribing", "summarizing"):
+                return self.status()            # a background job owns the state; it would be reset under it
             body = str(text or self.transcript or "").strip()
             if not body:
                 self.error = "no transcript to summarize"
                 return self.status()
             self.state = "summarizing"
             self.error = ""
+        if background:
+            _threading().Thread(target=self._summarize, args=(body,), daemon=True).start()
+        else:
+            self._summarize(body)
+        return self.status()
+
+    def _summarize(self, body: str) -> None:
         try:
             result = self.summarize(body)
             with self.lock:
@@ -627,8 +648,8 @@ class Daemon:
                 self.error = _text(err)
         finally:
             with self.lock:
-                self.state = "idle"
-        return self.status()
+                if self.state == "summarizing":     # a recording started meanwhile keeps its state
+                    self.state = "idle"
 
     def list_transcripts(self, limit: int = 12) -> list[dict[str, Any]]:
         tdir = _Path(TRANSCRIPT_DIR)
@@ -684,6 +705,18 @@ def request(payload: dict[str, Any], timeout: float = 5.0) -> dict[str, Any] | N
         return None
 
 
+def _await_idle(resp: dict[str, Any] | None, timeout: float = 300.0) -> dict[str, Any] | None:
+    """The daemon answers stop/summary at once and works in the background; the CLI still prints the result."""
+    end = time.monotonic() + timeout
+    while resp and resp.get("state") in ("transcribing", "summarizing") and time.monotonic() < end:
+        time.sleep(0.25)
+        nxt = request({"cmd": "status"})
+        if nxt is None:                 # the daemon went away: report its last answer
+            break
+        resp = nxt
+    return resp
+
+
 def _spawn_daemon() -> bool:
     try:
         _subprocess().Popen(
@@ -724,9 +757,10 @@ def _handle(daemon: Daemon, req: dict[str, Any]) -> dict[str, Any]:
             nano=bool(req.get("nano", False)),
         )
     if cmd == "stop":
-        return daemon.stop()
+        return daemon.stop(background=True)
     if cmd == "toggle":
         return daemon.toggle(
+            background=True,
             source=str(req.get("source", "mic")),
             mode=str(req.get("mode", "note")),
             language=str(req.get("language", "auto")),
@@ -735,7 +769,7 @@ def _handle(daemon: Daemon, req: dict[str, Any]) -> dict[str, Any]:
             nano=bool(req.get("nano", False)),
         )
     if cmd == "summary":
-        return daemon.summarize_last(str(req.get("text", "")))
+        return daemon.summarize_last(str(req.get("text", "")), background=True)
     if cmd == "list":
         return {"ok": True, "items": daemon.list_transcripts()}
     if cmd == "copy":
@@ -919,12 +953,13 @@ def main(argv: list[str] | None = None) -> int:
             "cmd": "toggle", "source": args.source, "mode": args.mode,
             "language": args.language, "device": args.device,
             "autoPaste": args.auto_paste, "nano": args.nano,
-        }, timeout=300)
+        }, timeout=8)
+        resp = _await_idle(resp)
         _print(resp or {"ok": False, "error": "daemon did not answer"})
         return 0 if resp and resp.get("ok") else 1
 
     if args.cmd == "stop":
-        resp = request({"cmd": "stop"}, timeout=300)
+        resp = _await_idle(request({"cmd": "stop"}, timeout=15))
         if resp is None:
             _print({"ok": False, "error": "not recording"})
             return 1
@@ -939,7 +974,7 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as err:  # noqa: BLE001
                 _print({"ok": False, "error": _text(err)})
                 return 1
-        resp = request({"cmd": "summary"}, timeout=300)
+        resp = _await_idle(request({"cmd": "summary"}, timeout=8))
         if resp is None:
             _print({"ok": False, "error": "transcription daemon is not running"})
             return 1

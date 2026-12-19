@@ -112,6 +112,10 @@ def snapshot_path() -> Path:
     return cache_root() / "snapshot.json"
 
 
+def search_db_path() -> Path:
+    return cache_root() / "snapshot.db"
+
+
 def xerj_url() -> str:
     return (os.environ.get("MACSHELL_XERJ_URL") or DEFAULT_URL).rstrip("/")
 
@@ -196,6 +200,37 @@ def screenshot_documents(limit: int = 500) -> list[dict]:
     return docs
 
 
+_SECRET_PATTERNS = (
+    r"PRIVATE KEY-----",
+    r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{20,}|sk-[\w-]{20,}|[sprk]k_(live|test)_\w{16,}"
+    r"|xox[abprs]-[\w-]{10,}|A[KS]IA[0-9A-Z]{16}|AIza[\w-]{35}|eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]*)",
+    r"(?i)\b(pass(word|wort)?|pwd|secret|token|api[_-]?key)\s*[:=]\s*\S",
+)
+
+
+def _char_classes(s: str) -> int:
+    return sum((any(c.islower() for c in s), any(c.isupper() for c in s), any(c.isdigit() for c in s),
+                any(not c.isalnum() for c in s)))
+
+
+def looks_secret(text: str) -> bool:
+    """A clipboard entry that is probably a password, key or token. The semantic index stores entries as plain
+    text, so these never reach it; a false positive only drops one entry from the search."""
+    s = str(text or "").strip()
+    if any(_re().search(p, s) for p in _SECRET_PATTERNS):
+        return True
+    tokens = s.split()
+    if len(tokens) == 1 and 8 <= len(s) <= 128 and _char_classes(s) >= 3 \
+            and not s.startswith(("/", "~/")) and "://" not in s:
+        return True                          # a lone mixed-class word (not a path or URL): a copied password
+    for tok in tokens:
+        tok = tok.strip("'\"`,;()[]{}<>").rpartition("=")[2]
+        if len(tok) >= 24 and not tok.startswith("/") and _re().fullmatch(r"[\w+/=-]+", tok) \
+                and _char_classes(tok.replace("_", "").replace("-", "")) >= 3:
+            return True                      # a long random-looking token inside a line (KEY=..., Bearer ...)
+    return False
+
+
 def clipboard_documents(limit: int = 200) -> list[dict]:
     if not _shutil().which("cliphist"):
         return []
@@ -203,7 +238,7 @@ def clipboard_documents(limit: int = 200) -> list[dict]:
     docs: list[dict] = []
     for line in lines:
         ident, _, text = line.partition("\t")
-        if not ident.strip() or not text.strip() or text.startswith("[[ binary data"):
+        if not ident.strip() or not text.strip() or text.startswith("[[ binary data") or looks_secret(text):
             continue
         docs.append({"id": "clip:" + ident.strip(), "kind": "clipboard", "title": text.strip()[:80],
                      "text": _clean(text), "path": "", "mtime": 0.0})
@@ -301,6 +336,9 @@ def materialize(docs: list[dict], force: bool = False) -> dict:
         old_snap = ""
     if force or snap_text != old_snap:
         _atomic_write(snapshot_path(), snap_text)
+        _write_search_db(snapshot["docs"])
+    elif _search_db_stamp() != _snapshot_stamp():
+        _write_search_db(snapshot["docs"])      # no db yet (first run after an update) or a failed earlier write
     return {"docs": len(docs), "changed": changed, "state_written": state_changed,
             "by_file": by_file, "by_id": {d["id"]: d for d in docs}}
 
@@ -314,6 +352,95 @@ def load_snapshot() -> dict:
     if not isinstance(docs, list):
         return {}
     return {d["id"]: d for d in docs if isinstance(d, dict) and isinstance(d.get("id"), str)}
+
+
+def _snapshot_stamp() -> str:
+    st = os.stat(snapshot_path())
+    return f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns}"
+
+
+def _search_db_stamp():
+    """The snapshot stamp the search db was built from, or None when there is no readable db."""
+    try:
+        with _lazy("contextlib").closing(_sqlite3().connect(f"file:{search_db_path()}?mode=ro", uri=True)) as db:
+            return db.execute("SELECT v FROM meta WHERE k='snapshot'").fetchone()[0]
+    except (_sqlite3().Error, TypeError):
+        return None
+
+
+def _write_search_db(docs: list) -> None:
+    """The snapshot as SQLite for fallback_search: an FTS5 trigram index over the lowercased haystack finds the
+    candidate documents, so a query no longer parses the whole snapshot.json (1500 docs x 4000 chars).
+    Same documents in the same order as load_snapshot(); stamped with the snapshot it was built from."""
+    sqlite3 = _sqlite3()
+    target = search_db_path()
+    fd, tmp = _tempfile().mkstemp(prefix=target.name + ".", suffix=".tmp", dir=str(target.parent))
+    os.close(fd)
+    os.chmod(tmp, 0o600)
+    try:
+        by_id = {d["id"]: d for d in docs if isinstance(d, dict) and isinstance(d.get("id"), str)}
+        with _lazy("contextlib").closing(sqlite3.connect(tmp)) as db:
+            db.execute("PRAGMA journal_mode=OFF")
+            db.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
+            db.execute("CREATE TABLE docs(pos INTEGER PRIMARY KEY, id TEXT, kind TEXT, title TEXT, text TEXT,"
+                       " path TEXT, hay TEXT)")
+            db.execute("CREATE VIRTUAL TABLE fts USING fts5(hay, content='docs', content_rowid='pos',"
+                       " tokenize='trigram case_sensitive 1')")
+            db.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?,?)", (
+                (pos, d.get("id"), d.get("kind", "file"), str(d.get("title") or ""), str(d.get("text") or ""),
+                 d.get("path", ""), (str(d.get("title") or "") + "\n" + str(d.get("text") or "")).lower())
+                for pos, d in enumerate(by_id.values())))
+            db.execute("INSERT INTO fts(fts) VALUES('rebuild')")
+            db.execute("INSERT INTO meta VALUES('snapshot', ?)", (_snapshot_stamp(),))
+            db.commit()
+        os.replace(tmp, target)
+    except (OSError, UnicodeError, sqlite3.Error):
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _db_search(q: str, terms: list[str], limit: int):
+    """fallback_search over the search db; None when the db is missing or older than snapshot.json."""
+    sqlite3 = _sqlite3()
+    try:
+        stamp = _snapshot_stamp()
+        with _lazy("contextlib").closing(sqlite3.connect(f"file:{search_db_path()}?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT v FROM meta WHERE k='snapshot'").fetchone()
+            if not row or row[0] != stamp:
+                return None
+            # Python's `term in hay` per term (duplicates count, as before) and the phrase bonus, in SQL.
+            cols = " + ".join("(instr(d.hay, ?) > 0)" for _ in terms)
+            sel = f"SELECT d.pos, instr(d.hay, ?) > 0, {cols} FROM docs d"
+            if all(len(t) >= 3 for t in terms):
+                # trigram: a quoted string matches exactly the documents that contain it as a substring
+                match = " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
+                rows = db.execute(sel + " JOIN fts ON fts.rowid = d.pos WHERE fts MATCH ? ORDER BY d.pos",
+                                  (q, *terms, match)).fetchall()
+            else:
+                rows = db.execute(sel + " ORDER BY d.pos", (q, *terms)).fetchall()
+            scored = []
+            for pos, phrase, matched in rows:
+                if not matched:
+                    continue
+                score = (20.0 if phrase else 0.0) + matched * 6.0 + min(len(terms), matched) / max(len(terms), 1) * 8.0
+                scored.append((pos, round(score, 2)))
+            scored.sort(key=lambda r: -r[1])
+            top = scored[:limit]
+            if not top:
+                return []
+            info = {r[0]: r[1:] for r in db.execute(
+                f"SELECT pos, id, kind, title, text, path FROM docs WHERE pos IN ({','.join('?' * len(top))})",
+                [pos for pos, _ in top])}
+    except (OSError, UnicodeError, sqlite3.Error):
+        return None
+    results = []
+    for pos, score in top:
+        ident, kind, title, text, path = info[pos]
+        results.append({"id": ident if ident is not None else "", "kind": kind, "title": _clean(title, 120),
+                        "sub": _clean(text.strip().replace("\n", " "), 160), "path": path, "score": score})
+    return results
 
 
 def _listening(target: str, timeout: float) -> bool:
@@ -408,11 +535,19 @@ def xerj_search(query: str, limit: int, url: str | None = None) -> list[dict]:
 
 def fallback_search(query: str, limit: int = 8, snapshot: dict | None = None) -> list[dict]:
     """Local token-overlap ranking; used when xerj is down or has no index yet."""
-    docs = snapshot if snapshot is not None else load_snapshot()
     q = str(query or "").strip().lower()
-    if not q or not docs:
+    if not q:
         return []
     terms = _token_re().findall(q)[:12]
+    if not terms:
+        return []                       # nothing can match a term
+    if snapshot is None:
+        hits = _db_search(q, terms, limit)
+        if hits is not None:
+            return hits
+    docs = snapshot if snapshot is not None else load_snapshot()
+    if not docs:
+        return []
     results = []
     for doc in docs.values():
         title = str(doc.get("title") or "")

@@ -52,7 +52,8 @@ def signature(home, folder):
             except OSError:
                 continue
             if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 16 * 1024 * 1024:
-                files.append([full, f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"])
+                # No ctime, like the indexer's file_stamp: tagging a capture with its window xattrs bumps ctime only.
+                files.append([full, f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"])
     tools = []
     for tool in ("tesseract", "/usr/share/tessdata", "/usr/local/share/tessdata"):
         if tool == "tesseract":

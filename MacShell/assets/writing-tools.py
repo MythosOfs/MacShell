@@ -365,59 +365,90 @@ def http_json(host: str, port: int, method: str, path: str, body: dict | None, k
     return _core.http_json(host, port, method, path, body, key, timeout)
 
 
+def stream_guard(sock, cancel, deadline: float):
+    """Shut `sock` down once `cancel` is set or the monotonic `deadline` passes; set the returned event when done.
+
+    The stream reads blocking: a short socket timeout marked the response unreadable after its first expiry, so every
+    rewrite whose prefill took longer than the slice failed and restarted the model (same guard as shell_ai_core).
+    """
+    done = _lazy("threading").Event()
+
+    def watch() -> None:
+        while not done.wait(0.05 if cancel is not None else max(0.0, deadline - time.monotonic())):
+            if (cancel is not None and cancel.is_set()) or time.monotonic() >= deadline:
+                try:
+                    sock.shutdown(_lazy("socket").SHUT_RDWR)
+                except OSError:
+                    pass
+                return
+
+    _lazy("threading").Thread(target=watch, daemon=True).start()
+    return done
+
+
 def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                      on_delta, cancel=None) -> tuple[int, str]:
     """POST a streaming completion, forwarding content deltas. Returns (status, accumulated text).
 
-    `timeout` is an overall deadline. 499 = cancelled, 408 = timed out.
+    `timeout` is an overall deadline. A set `cancel` stops it within ~50 ms. 499 = cancelled, 408 = timed out.
     """
     req_body = {**body, "stream": True}
     deadline = time.monotonic() + timeout
+    parts: list[str] = []
     with _lazy("contextlib").closing(_http().HTTPConnection(host, port, timeout=timeout)) as conn:
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if key:
             headers["Authorization"] = "Bearer " + key
-        conn.request("POST", "/v1/chat/completions", _json().dumps(req_body), headers)
-        r = conn.getresponse()
-        if r.status != 200:
-            r.read(64 * 1024)
-            return r.status, ""
-        ctype = (r.getheader("Content-Type") or "").lower()
-        if "text/event-stream" not in ctype:
-            data = r.read(256 * 1024)
-            try:
-                obj = _json().loads(data or b"{}")
-            except ValueError:
-                obj = {}
-            text = parse_reply(obj)
-            if text and on_delta is not None:
-                on_delta(text)
-            return r.status, text
-        if conn.sock is not None:
-            conn.sock.settimeout(1.0)
-        parts: list[str] = []
-        total = 0
-        while total < 512 * 1024:
+        conn.connect()
+        done = stream_guard(conn.sock, cancel, deadline)
+        try:
+            conn.request("POST", "/v1/chat/completions", _json().dumps(req_body), headers)
+            r = conn.getresponse()
+            if r.status != 200:
+                r.read(64 * 1024)
+                return r.status, ""
+            ctype = (r.getheader("Content-Type") or "").lower()
+            if "text/event-stream" not in ctype:
+                data = r.read(256 * 1024)
+                try:
+                    obj = _json().loads(data or b"{}")
+                except ValueError:
+                    obj = {}
+                text = parse_reply(obj)
+                if text and on_delta is not None:
+                    on_delta(text)
+                return r.status, text
+            total = 0
+            while total < 512 * 1024:
+                if cancel is not None and cancel.is_set():
+                    return 499, "".join(parts)
+                if time.monotonic() > deadline:
+                    return 408, "".join(parts)
+                raw = r.readline(65536)
+                if not raw:
+                    if cancel is not None and cancel.is_set():  # the guard's shutdown can also read as a clean EOF
+                        return 499, "".join(parts)
+                    if time.monotonic() >= deadline:
+                        return 408, "".join(parts)
+                    break
+                total += len(raw)
+                kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
+                if kind == "done":
+                    break
+                if kind == "data" and obj is not None:
+                    delta = sse_content(obj)
+                    if delta:
+                        parts.append(delta)
+                        if on_delta is not None:
+                            on_delta(delta)
+        except (OSError, ValueError, _http().HTTPException):
             if cancel is not None and cancel.is_set():
                 return 499, "".join(parts)
-            if time.monotonic() > deadline:
+            if time.monotonic() >= deadline:
                 return 408, "".join(parts)
-            try:
-                raw = r.readline(65536)
-            except _lazy("socket").timeout:
-                continue
-            if not raw:
-                break
-            total += len(raw)
-            kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
-            if kind == "done":
-                break
-            if kind == "data" and obj is not None:
-                delta = sse_content(obj)
-                if delta:
-                    parts.append(delta)
-                    if on_delta is not None:
-                        on_delta(delta)
+            raise
+        finally:
+            done.set()
         return 200, "".join(parts)
 
 

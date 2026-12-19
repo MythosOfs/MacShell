@@ -76,6 +76,10 @@ def _signal():
     return _c("signal")
 
 
+def _select():
+    return _c("select")
+
+
 def _fcntl():
     return _c("fcntl")
 
@@ -886,12 +890,21 @@ def _open_secure_file(path, flags: int, mode: int = 0o600) -> int:
     return _core.open_secure_file(path, flags, mode)
 
 
-def _listening_inodes(port: int) -> set[str]:
-    return _core.listening_inodes(port)
-
-
 def _port_owned_by_process_group(port: int, pid: int) -> bool:
     return _core.port_owned_by_process_group(port, pid)
+
+
+def _port_accepts(port: int) -> bool:
+    """Something listens on 127.0.0.1:port. A refused connect is one syscall; the /proc/net/tcp{,6} parse it replaces
+    ran every HEALTH_POLL_SEC for the whole model load (~4500 parses per cold start). Nothing is sent."""
+    s = _socket().socket(_socket().AF_INET, _socket().SOCK_STREAM)
+    try:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+    except OSError:
+        return False
+    finally:
+        s.close()
 
 
 def set_pdeathsig() -> None:
@@ -910,55 +923,88 @@ def http_json(host: str, port: int, method: str, path: str, body: dict | None, k
     return _core.http_json(host, port, method, path, body, key, timeout)
 
 
+def stream_guard(sock, cancel, deadline: float):
+    """Shut `sock` down once `cancel` is set or the monotonic `deadline` passes; set the returned event when done.
+
+    The stream itself reads blocking. A short socket timeout used to give the cancel check its slices, but the first
+    timeout marks the response unreadable for good ("cannot read from timed out object"), so every first token slower
+    than the slice killed the model. Shutting the socket down from here wakes the blocked read instead.
+    """
+    done = _c("threading").Event()
+
+    def watch() -> None:
+        while not done.wait(0.05 if cancel is not None else max(0.0, deadline - time.monotonic())):
+            if (cancel is not None and cancel.is_set()) or time.monotonic() >= deadline:
+                try:
+                    sock.shutdown(_socket().SHUT_RDWR)
+                except OSError:
+                    pass
+                return
+
+    _c("threading").Thread(target=watch, daemon=True).start()
+    return done
+
+
 def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                      on_delta, cancel=None) -> tuple[int, dict]:
     """POST /v1/chat/completions with stream=True; emits safe text deltas via on_delta and returns final message data.
 
     `timeout` is an overall deadline (monotonic), not a per-recv timeout: a slow-dripping server cannot stretch the
-    wait arbitrarily. When `cancel` is set the stream stops between reads. Status 499 means cancelled, 408 timed out.
+    wait arbitrarily. A set `cancel` stops the stream within ~50 ms, also while the first token is still being
+    computed. Status 499 means cancelled, 408 timed out.
     """
     req_body = {**body, "stream": True}
     deadline = time.monotonic() + timeout
+    acc = SSEAccumulator()
     with _c("contextlib").closing(_http().HTTPConnection(host, port, timeout=timeout)) as conn:
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if key:
             headers["Authorization"] = "Bearer " + key
-        conn.request("POST", "/v1/chat/completions", _json().dumps(req_body), headers)
-        r = conn.getresponse()
-        if r.status != 200:
-            r.read(64 * 1024)
-            return r.status, {}
-        ctype = (r.getheader("Content-Type") or "").lower()
-        if "text/event-stream" not in ctype:
-            # Server ignored stream=True and returned plain JSON (e.g. non-streaming local endpoint / test mock)
-            data = r.read(256 * 1024)
-            try:
-                return r.status, _json().loads(data or b"{}")
-            except ValueError:
+        conn.connect()
+        done = stream_guard(conn.sock, cancel, deadline)
+        try:
+            conn.request("POST", "/v1/chat/completions", _json().dumps(req_body), headers)
+            r = conn.getresponse()
+            if r.status != 200:
+                r.read(64 * 1024)
                 return r.status, {}
-        if conn.sock is not None:
-            conn.sock.settimeout(1.0)      # short slices so cancel/deadline are checked regularly
-        acc = SSEAccumulator()
-        total_bytes = 0
-        while total_bytes < 512 * 1024:
+            ctype = (r.getheader("Content-Type") or "").lower()
+            if "text/event-stream" not in ctype:
+                # Server ignored stream=True and returned plain JSON (e.g. non-streaming local endpoint / test mock)
+                data = r.read(256 * 1024)
+                try:
+                    return r.status, _json().loads(data or b"{}")
+                except ValueError:
+                    return r.status, {}
+            total_bytes = 0
+            while total_bytes < 512 * 1024:
+                if cancel is not None and cancel.is_set():
+                    return 499, acc.to_message_data()
+                if time.monotonic() > deadline:
+                    return 408, acc.to_message_data()
+                raw = r.readline(65536)
+                if not raw:
+                    if cancel is not None and cancel.is_set():  # the guard's shutdown can also read as a clean EOF
+                        return 499, acc.to_message_data()
+                    if time.monotonic() >= deadline:
+                        return 408, acc.to_message_data()
+                    break
+                total_bytes += len(raw)
+                kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
+                if kind == "done":
+                    break
+                if kind == "data" and obj is not None:
+                    delta = acc.feed(obj)
+                    if delta and on_delta is not None:
+                        on_delta(delta)
+        except (OSError, ValueError, _http().HTTPException):
             if cancel is not None and cancel.is_set():
                 return 499, acc.to_message_data()
-            if time.monotonic() > deadline:
+            if time.monotonic() >= deadline:
                 return 408, acc.to_message_data()
-            try:
-                raw = r.readline(65536)
-            except _socket().timeout:
-                continue
-            if not raw:
-                break
-            total_bytes += len(raw)
-            kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
-            if kind == "done":
-                break
-            if kind == "data" and obj is not None:
-                delta = acc.feed(obj)
-                if delta and on_delta is not None:
-                    on_delta(delta)
+            raise
+        finally:
+            done.set()
         return 200, acc.to_message_data()
 
 
@@ -1041,6 +1087,7 @@ class LlamaSlot:
         self.model = model
         self.draft = draft
         self.tiny = tiny
+        owned = False
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
             if self._stopping:             # a cancelled question keeps the model loading for the next one
@@ -1054,10 +1101,12 @@ class LlamaSlot:
                 return f"llama-server exited (see ~/.cache/macshell/{self.log_name})"
             # Check ownership strictly BEFORE the health request that carries the Bearer key. When no
             # listener exists yet the model is still loading; when one exists but is not ours, fail closed.
-            if _listening_inodes(self.port):
-                if not _h("_port_owned_by_process_group")(self.port, self.proc.pid):
+            # Proven once it stays proven: while this process lives nothing else can bind its port.
+            if owned or _h("_port_accepts")(self.port):
+                if not owned and not _h("_port_owned_by_process_group")(self.port, self.proc.pid):
                     self.stop_llama()
                     return "the local model port was taken by another process"
+                owned = True
                 try:
                     status, _ = _h("http_json")("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                     if status == 200:
@@ -1073,6 +1122,7 @@ class LlamaSlot:
 class Daemon(LlamaSlot):
     """The socket daemon. It is the chat model's slot itself; `router` is the tiny CPU router's."""
     _routed = False                 # the backend handed out last is the router, not the chat model
+    _wake_r = _wake_w = -1          # self-pipe of the accept loop while serve() runs
 
     def __init__(self) -> None:
         super().__init__()
@@ -1141,6 +1191,7 @@ class Daemon(LlamaSlot):
             return f"could not start vision model: {e.strerror}"
         self.vmodel = model
         self.vmmproj = mmproj
+        owned = False
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
             if self._stopping:
@@ -1151,10 +1202,11 @@ class Daemon(LlamaSlot):
                 self.vmodel = ""
                 self.vmmproj = ""
                 return "vision model exited (see ~/.cache/macshell/shell-ai-vision.log)"
-            if _listening_inodes(self.vport):
-                if not _h("_port_owned_by_process_group")(self.vport, self.vproc.pid):
+            if owned or _h("_port_accepts")(self.vport):
+                if not owned and not _h("_port_owned_by_process_group")(self.vport, self.vproc.pid):
                     self.stop_vision()
                     return "the local vision port was taken by another process"
+                owned = True
                 try:
                     status, _ = _h("http_json")("127.0.0.1", self.vport, "GET", "/health", None, self.vkey, 0.5)
                     if status == 200:
@@ -1258,6 +1310,8 @@ class Daemon(LlamaSlot):
         try:
             status, data = _h("http_json")(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
         except (OSError, _http().HTTPException) as e:
+            # A hung router is dropped like a hung chat model: kept "verified", it cost every later ask ASK_TIMEOUT
+            self.router.stop_llama()
             return {"ok": False, "error": "request", "answer": f"The model did not answer ({e.__class__.__name__})."}
         if status != 200:
             return {"ok": False, "error": "request", "answer": f"The model returned HTTP {status}."}
@@ -1296,7 +1350,16 @@ class Daemon(LlamaSlot):
             result["context"] = context
         return result
 
-    def answer_selection(self, question: str, selection: str | None = None, window: dict | None = None) -> dict:
+    @staticmethod
+    def _complete(host: str, port: int, body: dict, key: str, timeout: float, on_delta=None, cancel=None):
+        """One chat completion. From the daemon (cancel given) it streams, so a cancel stops it at once instead of
+        holding the single generation worker (and every later question) until the reply or the timeout."""
+        if on_delta is None and cancel is None:
+            return _h("http_json")(host, port, "POST", "/v1/chat/completions", body, key, timeout)
+        return _h("http_chat_stream")(host, port, body, key, timeout, on_delta, cancel=cancel)
+
+    def answer_selection(self, question: str, selection: str | None = None, window: dict | None = None,
+                         on_delta=None, cancel=None) -> dict:
         """Answer with selected text and active-window context (chat model, no tool routing)."""
         sel = harvest_selection() if selection is None else str(selection or "")
         win = _h("harvest_active_window")() if window is None else (window or {})
@@ -1311,16 +1374,21 @@ class Daemon(LlamaSlot):
                 "messages": build_selection_messages(question, sel, win),
                 "chat_template_kwargs": {"enable_thinking": False}}
         try:
-            status, data = _h("http_json")(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
+            status, data = self._complete(host, port, body, key, ASK_TIMEOUT, on_delta, cancel)
         except (OSError, _http().HTTPException) as e:
             self.stop_llama()
             return {"ok": False, "error": "request", "answer": f"The model did not answer ({e.__class__.__name__})."}
+        if status == 499:
+            return {"ok": False, "error": "cancelled", "answer": ""}
+        if status == 408:
+            self.stop_llama()
+            return {"ok": False, "error": "timeout", "answer": "The model did not answer in time."}
         if status != 200:
             return {"ok": False, "error": "request", "answer": f"The model returned HTTP {status}."}
         self.warmed = True
         return self._content_answer(data, context="selection")
 
-    def answer_screen(self, question: str) -> dict:
+    def answer_screen(self, question: str, on_delta=None, cancel=None) -> dict:
         """Capture the active window and ask the local vision model (CPU-only) or a loopback endpoint."""
         cfg = _h("load_config")()
         if not cfg["aiVisionEnabled"]:
@@ -1347,10 +1415,15 @@ class Daemon(LlamaSlot):
             host, port, key = "127.0.0.1", self.vport, self.vkey
         body = build_vision_body(question, image_b64, window=win)
         try:
-            status, data = _h("http_json")(host, port, "POST", "/v1/chat/completions", body, key, VISION_TIMEOUT)
+            status, data = self._complete(host, port, body, key, VISION_TIMEOUT, on_delta, cancel)
         except (OSError, _http().HTTPException) as e:
             self.stop_vision()
             return {"ok": False, "error": "request", "answer": f"The vision model did not answer ({e.__class__.__name__})."}
+        if status == 499:
+            return {"ok": False, "error": "cancelled", "answer": ""}
+        if status == 408:
+            self.stop_vision()
+            return {"ok": False, "error": "timeout", "answer": "The vision model did not answer in time."}
         if status != 200:
             return {"ok": False, "error": "request", "answer": f"The vision model returned HTTP {status}."}
         result = self._content_answer(data, context="screen")
@@ -1361,9 +1434,9 @@ class Daemon(LlamaSlot):
     def answer(self, question: str, on_delta=None, cancel=None, context: dict | None = None) -> dict:
         mode = context.get("mode") if isinstance(context, dict) else ""
         if mode == "screen":
-            return self.answer_screen(question)
+            return self.answer_screen(question, on_delta, cancel)
         if mode == "sel":
-            return self.answer_selection(question, context.get("selection"), context.get("window"))
+            return self.answer_selection(question, context.get("selection"), context.get("window"), on_delta, cancel)
         err_reply, backend = self._prepare_backend()
         if err_reply or not backend:
             return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
@@ -1419,22 +1492,30 @@ class Daemon(LlamaSlot):
         finally:
             os.umask(old)
         srv.listen(4)
-        srv.settimeout(0.5)
         _signal().signal(_signal().SIGTERM, exit_on_signal)
+        # No accept() timeout: it woke the daemon twice a second for its whole idle life. The loop sleeps in select()
+        # until a client connects, the idle time is up, or _wake() says a request ended or `stop` arrived.
+        self._wake_r, self._wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
         try:
             while not self._stop:
+                self.reap()
+                self.router.reap()
+                if self.vproc and self.vproc.poll() is not None:
+                    self.vproc, self.vmodel, self.vmmproj, self._vverified = None, "", "", False
                 # Do not exit for idle time under an open request: one that was accepted just before the timeout would
                 # lose its answer between accept and the generation lock. stop/prewarm/status arrive in parallel threads.
-                if not self._conns and time.monotonic() - self.last >= self.idle:
+                wait = None if self._conns else self.idle - (time.monotonic() - self.last)
+                if wait is not None and wait <= 0:
                     break
-                try:
-                    conn, _ = srv.accept()
-                except _socket().timeout:
-                    self.reap()
-                    self.router.reap()
-                    if self.vproc and self.vproc.poll() is not None:
-                        self.vproc, self.vmodel, self.vmmproj, self._vverified = None, "", "", False
+                ready = _select().select([srv, self._wake_r], [], [], wait)[0]
+                if self._wake_r in ready:
+                    try:
+                        os.read(self._wake_r, 4096)
+                    except BlockingIOError:
+                        pass
+                if srv not in ready:
                     continue
+                conn, _ = srv.accept()
                 self._conns.add(conn)
                 _c("threading").Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
         finally:
@@ -1451,7 +1532,18 @@ class Daemon(LlamaSlot):
                     (rd / name).unlink()
                 except FileNotFoundError:
                     pass
+            fds, (self._wake_r, self._wake_w) = (self._wake_r, self._wake_w), (-1, -1)
+            for fd in fds:
+                os.close(fd)
         return 0
+
+    def _wake(self) -> None:
+        """Let the accept loop re-check its exit conditions (a request ended, `stop` arrived)."""
+        if self._wake_w >= 0:
+            try:
+                os.write(self._wake_w, b"x")
+            except OSError:                 # pipe full: a wakeup is already pending
+                pass
 
     def _gen_worker(self) -> None:
         while True:
@@ -1473,6 +1565,7 @@ class Daemon(LlamaSlot):
             conn.close()
         except OSError:
             pass
+        self._wake()
 
     def _send(self, conn: _socket().socket, reply: dict) -> None:
         try:
@@ -1544,6 +1637,7 @@ class Daemon(LlamaSlot):
                 self.router.stop_llama()
                 self.stop_vision()
             self._stop = True
+            self._wake()
             reply, keep = {"ok": True}, True
         elif op == "status":
             reply, keep = {"ok": True, "llama": bool(self.proc and self.proc.poll() is None),

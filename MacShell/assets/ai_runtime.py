@@ -68,14 +68,28 @@ def _config_path() -> str:
     return os.path.join(base, "macbar", "ai-runtime.json")
 
 
+_SETTINGS: list = [None, {}]           # [(path, inode, size, mtime_ns) of the parsed file, its settings]
+
+
 def settings() -> dict:
+    """The parsed ai-runtime.json. One flag build reads ~7 values; a stat decides whether the file changed, so it is
+    opened and parsed once per change instead of once per value. Callers must not mutate the returned dict."""
+    path = _config_path()
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    key = (path, st.st_ino, st.st_size, st.st_mtime_ns)
+    if _SETTINGS[0] == key:
+        return _SETTINGS[1]
     try:
         import json
-        with open(_config_path(), "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
     except (OSError, ValueError):
         return {}
-    return raw if isinstance(raw, dict) else {}
+    _SETTINGS[:] = [key, raw if isinstance(raw, dict) else {}]
+    return _SETTINGS[1]
 
 
 def _value(key: str, env: str, default):

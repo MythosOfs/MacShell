@@ -217,6 +217,7 @@ class NotifDaemon:
         self.key = ""
         self._verified = False
         self.last = time.monotonic()
+        self._stop = False
         cfg = config()
         self.idle = float(os.environ.get("MACSHELL_NOTIF_AI_IDLE") or cfg["notifAiIdleSec"])
 
@@ -287,17 +288,20 @@ class NotifDaemon:
         model = resolve_model(cfg)
         if not model:
             return {"ok": False, "error": "no-model"}
-        err = self.ensure_llama(model)
-        if err:
-            return {"ok": False, "error": "server", "detail": err}
         body = {"model": "macshell-notif-ai", "temperature": 0.0, "max_tokens": max_tokens,
                 "messages": messages, "chat_template_kwargs": {"enable_thinking": False}}
-        try:
-            status, data = _core.http_json("127.0.0.1", self.port, "POST", "/v1/chat/completions", body,
-                                           self.key, ASK_TIMEOUT)
-        except (OSError, Exception) as e:
-            self.stop_llama()
-            return {"ok": False, "error": "request", "detail": e.__class__.__name__}
+        # One llama-server slot (-np 1): model work runs one at a time, while status/stop on other connections
+        # keep answering.
+        with self._model_lock:
+            err = self.ensure_llama(model)
+            if err:
+                return {"ok": False, "error": "server", "detail": err}
+            try:
+                status, data = _core.http_json("127.0.0.1", self.port, "POST", "/v1/chat/completions", body,
+                                               self.key, ASK_TIMEOUT)
+            except (OSError, Exception) as e:
+                self.stop_llama()
+                return {"ok": False, "error": "request", "detail": e.__class__.__name__}
         if status != 200:
             return {"ok": False, "error": "request", "detail": f"HTTP {status}"}
         try:
@@ -362,14 +366,41 @@ class NotifDaemon:
         _lazy("signal").signal(_lazy("signal").SIGINT, _core.exit_on_signal)
         socket_mod = _lazy("socket")
         json_mod = _lazy("json")
+        threading = _lazy("threading")
+        self._model_lock = threading.Lock()
+        workers: list = []
+
+        def serve_conn(conn) -> None:
+            with conn:
+                conn.settimeout(5.0)
+                try:
+                    buf = b""
+                    while b"\n" not in buf and len(buf) < 65536:
+                        chunk = conn.recv(65536)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    res = self.handle(json_mod.loads(buf.split(b"\n", 1)[0] or b"{}"))
+                    conn.sendall(json_mod.dumps(res, separators=(",", ":")).encode() + b"\n")
+                    if res.get("stopped"):
+                        self._stop = True                 # after the reply went out
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    self.last = time.monotonic()
+
         srv = socket_mod.socket(socket_mod.AF_UNIX, socket_mod.SOCK_STREAM)
         try:
-            srv.bind(sock)
-            os.chmod(sock, 0o600)
+            old_umask = os.umask(0o177)                   # the socket is 0600 from the moment it exists
+            try:
+                srv.bind(sock)
+            finally:
+                os.umask(old_umask)
             srv.listen(8)
             srv.settimeout(1.0)
-            while True:
-                if time.monotonic() - self.last > self.idle:
+            while not self._stop:
+                workers = [t for t in workers if t.is_alive()]
+                if not workers and time.monotonic() - self.last > self.idle:
                     break
                 try:
                     conn, _ = srv.accept()
@@ -377,25 +408,10 @@ class NotifDaemon:
                     continue
                 except OSError:
                     break
-                with conn:
-                    conn.settimeout(5.0)
-                    try:
-                        buf = b""
-                        while b"\n" not in buf and len(buf) < 65536:
-                            chunk = conn.recv(65536)
-                            if not chunk:
-                                break
-                            buf += chunk
-                        req = json_mod.loads(buf.split(b"\n", 1)[0] or b"{}")
-                        res = self.handle(req)
-                        if isinstance(req, dict) and req.get("op") == "stop":
-                            conn.sendall(json_mod.dumps(res, separators=(",", ":")).encode() + b"\n")
-                            self.last = time.monotonic()
-                            break
-                        conn.sendall(json_mod.dumps(res, separators=(",", ":")).encode() + b"\n")
-                        self.last = time.monotonic()
-                    except (OSError, ValueError):
-                        pass
+                # A connection per thread: a slow model call no longer holds a status query or a stop.
+                t = threading.Thread(target=serve_conn, args=(conn,), daemon=True)
+                workers.append(t)
+                t.start()
         finally:
             self.stop_llama()
             try:
@@ -444,11 +460,11 @@ def _client_request(req: dict, client) -> None:
             pass
         client.write({"type": "done", "id": req_id, "ok": True})
         return
-    try:
-        res = _with_daemon(req)
-    except (OSError, ValueError) as e:
-        res = {"ok": False, "error": "request", "detail": e.__class__.__name__}
-    client.write({"type": "done", "id": req_id, **res})
+    # Opened, not awaited: the client's select loop forwards the answer, so the next notification's request is
+    # read and sent while this one's model call still runs.
+    timeout = START_TIMEOUT + ASK_TIMEOUT + 10
+    client.open(lambda: _core.with_daemon(lambda: _core.open_unix(_sock_path(), req, timeout), _spawn_daemon),
+                req_id, "done", {"ok": False, "error": "request"}, timeout)
 
 
 def client_loop() -> int:
