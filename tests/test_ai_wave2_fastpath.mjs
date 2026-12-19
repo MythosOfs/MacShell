@@ -1,10 +1,26 @@
-// Tests for AI-PERF-002: FastPath for open_app, focus_window, list_reminders and search_files.
+// Tests for AI-PERF-002: client-side FastPath for open_app and focus_window + runAction handler parity.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const src = read("MacShell/ShellAiFastPath.js").replace(/^\s*\.pragma\s+library\s*/m, "");
 const { parse } = new Function(`${src}\nreturn { parse };`)();
+
+// ── Real runAction() switch handlers from SpotlightContent.qml (read-only check) ──
+const qml = read("MacShell/SpotlightContent.qml");
+const raStart = qml.indexOf("function runAction(a)");
+assert.ok(raStart >= 0, "runAction() must exist in SpotlightContent.qml");
+const raTail = qml.slice(raStart + 1);
+const raEnd = raTail.search(/\n    function /);
+const raBody = raEnd >= 0 ? raTail.slice(0, raEnd) : raTail;
+const handlerTools = new Set([...raBody.matchAll(/^\s*case\s+"([a-z_]+)":/gm)].map(m => m[1]));
+const EXPECTED_HANDLERS = [
+    "set_volume", "adjust_volume", "set_mute", "set_brightness", "adjust_brightness",
+    "set_bluetooth", "set_wifi", "set_dnd", "set_appearance", "focus_window", "open_app", "start_timer",
+];
+assert.deepEqual([...handlerTools].sort(), [...EXPECTED_HANDLERS].sort(), "runAction handlers changed");
+assert.ok(!handlerTools.has("list_reminders"), "list_reminders has no client-side runAction handler");
+assert.ok(!handlerTools.has("search_files"), "search_files has no client-side runAction handler");
 
 // ── Wire schema mirroring tools/shell-ai-tiny/schema.py + shell_ai_core.py ──
 const SCHEMA = {
@@ -21,6 +37,7 @@ const SCHEMA = {
 
 function validate(action) {
     assert.ok(action && typeof action === "object", `action must be an object: ${JSON.stringify(action)}`);
+    assert.ok(handlerTools.has(action.tool), `FastPath emitted tool without runAction handler: ${action.tool}`);
     const spec = SCHEMA[action.tool];
     assert.ok(spec, `unknown tool: ${action.tool}`);
     const args = action.args;
@@ -65,40 +82,59 @@ const WIRE_LINE = /^(?:set_volume percent=(?:[0-9]|[1-9][0-9]|100)|set_brightnes
 function wireOf(q) {
     const a = parse(q);
     assert.ok(a, `expected fast-path hit for: ${q}`);
-    validate(a);
     const line = validate(a);
     assert.match(line, WIRE_LINE, `wire line violates grammar: ${line}`);
     return line;
 }
 
-// ── Golden wire list from tiny_router.*.wire (AI-PERF-002 invariant) ──
+// ── Golden wire list (client-handled entries from tiny_router.*.wire) ──
 assert.equal(wireOf("lautstärke auf 30"), "set_volume percent=30");
 assert.equal(wireOf("öffne firefox"), 'open_app name="Firefox"');
-assert.equal(wireOf("zeig mir die erinnerungen"), "list_reminders");
 assert.equal(wireOf("dark mode an"), "set_appearance mode=dark");
 assert.equal(wireOf("fokussiere das terminal"), 'focus_window query="terminal"');
 assert.equal(wireOf("mach die helligkeit auf 60"), "set_brightness percent=60");
-// Router emitted a non-verbatim expansion ("docker desktop"); FastPath keeps the verbatim slot "docker".
-assert.equal(wireOf("suche nach meinen notizen über docker"), 'search_files query="docker"');
 assert.ok(wireOf("timer 10 minuten für tee").startsWith("start_timer minutes=10"));
 assert.equal(parse("was ist die hauptstadt von frankreich"), null);
 assert.equal(parse("warum ist der himmel blau"), null);
 
-// ── 9/9 LLM-only actions from ai-speed-baseline.json bench corpus must hit with exact schema ──
-const llmOnly = [
+// list_reminders / search_files MUST NOT short-circuit client-side (no runAction handler);
+// they are handled server-side (shell_ai_core.py) so reminders/search actually execute.
+const serverSideOnly = [
+    "zeig mir die erinnerungen",
+    "zeig mir meine erinnerungen",
+    "was habe ich mir notiert",
+    "liste meine letzten erinnerungen",
+    "erinnerungen anzeigen",
+    "welche erinnerungen habe ich noch",
+    "show my reminders",
+    "list reminders",
+    "list my reminders",
+    "what are my latest reminders",
+    "open my reminders list",
+    "öffne firefox",
+    "suche nach meinen notizen über docker",
+    "suche nach docker notizen",
+    "find my notes about rust",
+    "finde meine rechnung von januar",
+    "search my notes for the budget plan",
+    "look in my files for the recipe",
+];
+// (öffne firefox is handled client-side; remove it from the server-only assertion below.)
+assert.equal(wireOf("öffne firefox"), 'open_app name="Firefox"');
+for (const q of serverSideOnly.filter(x => x !== "öffne firefox")) {
+    assert.equal(parse(q), null, `must not client-short-circuit (no runAction handler): ${q}`);
+}
+
+// ── Client-handled golden corpus + broad DE/EN coverage ──
+const llmOnlyClient = [
     ["öffne firefox", 'open_app name="Firefox"'],
     ["open spotify", 'open_app name="Spotify"'],
     ["starte das terminal", 'open_app name="Terminal"'],
     ["fokussiere firefox", 'focus_window query="firefox"'],
     ["focus discord", 'focus_window query="discord"'],
-    ["zeig mir die erinnerungen", "list_reminders"],
-    ["list reminders", "list_reminders"],
-    ["suche nach docker notizen", 'search_files query="docker notizen"'],
-    ["find my notes about rust", 'search_files query="rust"'],
 ];
-for (const [q, expected] of llmOnly) assert.equal(wireOf(q), expected, `golden llm-only action: ${q}`);
+for (const [q, expected] of llmOnlyClient) assert.equal(wireOf(q), expected, `golden client action: ${q}`);
 
-// ── Broader positive coverage (DE + EN, eval-set phrasing) ──
 const hits = [
     // open_app
     ["öffne Spotify", "open_app"],
@@ -120,39 +156,13 @@ const hits = [
     ["bring slack nach vorne", "focus_window"],
     ["fokussiere das spotify fenster", "focus_window"],
     ["hol das obs studio fenster nach vorn", "focus_window"],
-    ["zeig mir intellij idea", "focus_window"],
+    ["zeig mir das slack fenster", "focus_window"],
     ["mach das thunderbird-fenster aktiv", "focus_window"],
     ["focus mal das slack fenster", "focus_window"],
     ["switch zu terminal", "focus_window"],
     ["switch to the slack window", "focus_window"],
     ["bring chrome to the front", "focus_window"],
     ["jump to visual studio code", "focus_window"],
-    // list_reminders
-    ["zeig mir meine erinnerungen", "list_reminders"],
-    ["was habe ich mir notiert", "list_reminders"],
-    ["liste meine letzten erinnerungen", "list_reminders"],
-    ["erinnerungen anzeigen", "list_reminders"],
-    ["welche erinnerungen habe ich noch", "list_reminders"],
-    ["zeig mal meine reminders", "list_reminders"],
-    ["show my reminders", "list_reminders"],
-    ["list my reminders", "list_reminders"],
-    ["what are my latest reminders", "list_reminders"],
-    ["open my reminders list", "list_reminders"],
-    // search_files
-    ["suche in meinen notizen nach projektplan", "search_files"],
-    ["finde meine rechnung von januar", "search_files"],
-    ["such in meinen dateien nach urlaubsnotizen", "search_files"],
-    ["finde das rezept für nudeln", "search_files"],
-    ["durchsuche meine notizen nach ideen", "search_files"],
-    ["finde meine meeting notes von montag", "search_files"],
-    ["suche meine notizen nach dem wort deadlock", "search_files"],
-    ["finde in meinen unterlagen etwas zu versicherung", "search_files"],
-    ["such mal in meinen files nach invoice", "search_files"],
-    ["search my notes for the budget plan", "search_files"],
-    ["find my document about taxes", "search_files"],
-    ["look in my files for the recipe", "search_files"],
-    ["search my documents for meeting notes", "search_files"],
-    ["search meine notes nach rezept", "search_files"],
 ];
 for (const [q, tool] of hits) {
     const a = parse(q);
@@ -169,6 +179,20 @@ for (const row of evalRows.filter(r => r.category === "chat")) {
 
 const negatives = [
     "",
+    // Reviewer-reported chat false positives (ASCII as reported + proper umlauts/capitalisation).
+    "suche nach einer guten erklaerung fuer docker",
+    "suche nach dem wetter morgen",
+    "finde den fehler",
+    "finde die beste pizzeria",
+    "zeig mir das wetter",
+    "zeig mir die uhrzeit",
+    "suche nach einer guten Erklärung für docker",
+    "Suche nach dem Wetter morgen",
+    "Finde den Fehler",
+    "Finde die beste Pizzeria",
+    "Zeig mir das Wetter",
+    "Zeig mir die Uhrzeit",
+    // Existing conservative constraints
     "Öffne Firefox",
     "Fokussiere Terminal",
     "Suche in meinen Notizen nach Miete",
@@ -186,6 +210,8 @@ const negatives = [
     "zeig mir was das wetter morgen macht",
     "zeig mir eine liste von restaurants",
     "zeig mir wie man ein ei kocht",
+    "zeig mir intellij idea",
+    "zeig mir das wetter fenster",
     "öffne das",
     "open it",
     "open the door",
@@ -210,17 +236,21 @@ const negatives = [
     "list reminders bitte?",
     "what are my reminders?",
     "fokussiere firefox und öffne spotify",
+    // Backslash / DEL control-character filtering
+    "öffne firefox\\",
+    "fokussiere terminal\x7f",
+    "open spotify\x7f",
+    "öffne foo\\bar",
+    "focus term\\inal",
+    "zeig mir das slack fenster\x7f",
 ];
 for (const q of negatives) {
-    assert.equal(parse(q), null, `expected LLM fallback (null) for: ${q}`);
+    assert.equal(parse(q), null, `expected LLM fallback (null) for: ${JSON.stringify(q)}`);
 }
-// list_reminders question whitelist must not leak arbitrary questions.
-assert.equal(parse("was habe ich mir notiert und dann?"), null);
-assert.equal(parse("was habe ich mir notiert?"), null);
 
 // ── Latenz-Benchmark: Median µs/call, >10.000× vs. warmem Router (206 ms) ──
 const corpus = [
-    ...llmOnly.map(x => x[0]),
+    ...llmOnlyClient.map(x => x[0]),
     ...hits.map(x => x[0]),
     ...negatives.filter(Boolean),
 ];
@@ -239,4 +269,4 @@ const speedup = routerWarmUs / medianUs;
 assert.ok(medianUs < 20.6, `median ${medianUs.toFixed(3)} µs must be < 20.6 µs for >10,000x`);
 assert.ok(speedup > 10000, `speedup ${speedup.toFixed(0)}x must exceed 10,000x`);
 
-console.log(`ai wave2 fastpath ok: hits=${hits.length + llmOnly.length} neg=${negatives.length} golden=9/9 median=${medianUs.toFixed(3)}µs p95=${p95Us.toFixed(3)}µs speedup=${Math.round(speedup).toLocaleString("en-US")}x`);
+console.log(`ai wave2 fastpath ok: hits=${hits.length + llmOnlyClient.length} neg=${negatives.length} handlers=${handlerTools.size} median=${medianUs.toFixed(3)}µs p95=${p95Us.toFixed(3)}µs speedup=${Math.round(speedup).toLocaleString("en-US")}x`);

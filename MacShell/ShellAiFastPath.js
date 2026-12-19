@@ -6,16 +6,13 @@
 
 var QUESTION_HEAD = /^(?:was|wie|warum|wieso|weshalb|wann|wer|wo|wohin|woher|welch\w*|what|how|why|when|who|where|which|erkl[äa]r\w*|explain|tell\s+me|sag\s+mir|ist|sind|kann|kannst|k[öo]nntest|darf|gibt\s+es|is|are|can|could|does|do\s+you|should)\b/i;
 var MULTI_CLAUSE = /(?:;\s*\S|\s+(?:dann|then|oder|or|aber|but)\s+)/i;
-// Exact reminder questions are supported by the router (eval set rem-002/007/009).
-var REMINDER_QUESTION = /^(?:was habe ich mir notiert|welche erinnerungen habe ich noch|what are my (?:latest |recent )?reminders)$/;
-
 function norm(q) {
     var s = String(q || "").trim();
     if (!s || s.length > 120) return "";
     if (s.charAt(s.length - 1) === "?") return "";
     s = s.replace(/[.!]+$/, "").trim();
     s = s.replace(/\s+/g, " ");
-    if (!s || (QUESTION_HEAD.test(s) && !REMINDER_QUESTION.test(s)) || MULTI_CLAUSE.test(s)) return "";
+    if (!s || QUESTION_HEAD.test(s) || MULTI_CLAUSE.test(s)) return "";
     return s;
 }
 
@@ -216,25 +213,15 @@ function parse(q) {
         return { tool: "set_wifi", args: { on: onOff } };
     }
 
-    // 11. Reminders / open_app / focus_window / search_files (AI-PERF-002).
-    // These commands are deliberately case-sensitive on their leading verb: only the exact
-    // lower-case command forms are unambiguous; capitalised/question-like input stays with the router.
-
-    // 11a. Reminders (before open_app so "open my reminders list" stays list_reminders).
-    if (/^(?:was habe ich mir notiert|welche erinnerungen habe ich noch)$/.test(s)
-        || /^(?:zeig(?:e)?|zeige)\s+(?:mir\s+)?(?:mal\s+)?(?:(?:meine|die|alle)\s+)?(?:(?:letzten|aktuellen|latest|recent)\s+)?(?:erinnerungen|reminders)$/.test(s)
-        || /^(?:liste|list)\s+(?:mir\s+)?(?:(?:meine|die|alle)\s+)?(?:(?:letzten|aktuellen|latest|recent)\s+)?(?:erinnerungen|reminders)$/.test(s)
-        || /^(?:erinnerungen|reminders)\s+(?:anzeigen|zeigen|auflisten)$/.test(s)
-        || /^(?:show|list|display|open|view)\s+(?:me\s+)?(?:(?:my|the|all)\s+)?(?:latest\s+|recent\s+|last\s+)?reminders?(?:\s+list)?$/.test(s)
-        || /^what are my (?:latest |recent )?reminders$/.test(s)) {
-        return { tool: "list_reminders", args: {} };
-    }
+    // 11. open_app / focus_window (AI-PERF-002). Only actions with a real runAction() handler in
+    // SpotlightContent.qml are fast-pathed client-side; list_reminders/search_files run server-side.
+    // Leading command verbs are case-sensitive: capitalised/question-like input stays with the router.
 
     var SLOT_ARTICLES = /^(?:the|my|a|an|den|das|die|dem|ein|eine|einen|einem|einer|meinen|meine|mein)\s+/i;
     var SLOT_BAD_START = /^(?:on|about|of|at|to|for|with|in|von|\u00fcber|nach|auf|an|mit|f\u00fcr|und|or)\b/i;
     var QUESTION_WORDS = /\b(?:was|wie|warum|wieso|weshalb|wann|wer|wo|wohin|woher|welch\w*|ob|what|how|why|when|who|where|which)\b/i;
-    var BLOCKED_APP = /^(?:it|this|that|them|these|those|something|anything|everything|nothing|me|mich|dich|uns|etwas|irgendwas|alles|nichts|ein|eine|einen|einem|einer|irgendein\w*|licht|light|ton|sound|musik|music|radio|tv|fernseher|computer|rechner|bildschirm|screen|fenster|window|door|t\u00fcr|book|buch|box|kiste|link|url|website|mail|brief|menu|men\u00fc|download|downloads|screensaver|passwort|password|abo|email|e-mail|nachricht|message|anruf|call|das|den|die|der|dem|the|my|a|an)$/i;
-    var BLOCKED_APP_WORD = /\b(?:download|screensaver|passwort|password|abo|email|e-mail|nachricht|message|installier\w*)\b/i;
+    var BLOCKED_APP = /^(?:it|this|that|them|these|those|something|anything|everything|nothing|me|mich|dich|uns|etwas|irgendwas|alles|nichts|ein|eine|einen|einem|einer|irgendein\w*|das|den|die|der|dem|the|my|a|an)$/i;
+    var BLOCKED_WORD = /\b(?:licht|light|ton|sound|musik|music|radio|tv|fernseher|computer|rechner|bildschirm|screen|fenster|window|door|t\u00fcr|book|buch|box|kiste|link|url|website|mail|brief|menu|men\u00fc|download|downloads|screensaver|passwort|password|abo|email|e-mail|nachricht|message|anruf|call|wetter|weather|uhrzeit|zeit|datum|date|fehler|error|erkl\u00e4rung|erkl\u00e4rung|erklaerung|pizzeria|restaurant|frage|question|diskussion|discussion|geschichte|story|conversation|recherche|suche|search|reminder|reminders|erinnerung|erinnerungen|installier\w*)\b/i;
 
     function cleanSlot(raw) {
         var v = String(raw || "").trim().replace(/^["'\u201e\u201c]+|[\"'\u201c\u201d]+$/g, "").replace(/\s+/g, " ");
@@ -245,56 +232,38 @@ function parse(q) {
         return v.replace(/(?:\s*-\s*|\s+)(?:fenster|window|app|anwendung|application)$/i, "").trim();
     }
 
-    function validSlot(raw, maxWords, allowQuestionWords) {
+    function validSlot(raw, maxWords) {
         var v = cleanSlot(raw);
         if (!v || v.length > 60) return "";
-        if (/[?!:;"<>\x00-\x1f]/.test(v)) return "";
+        if (/[?!:;"<>\\\x00-\x1f\x7f]/.test(v)) return "";
         if (v.split(/\s+/).length > maxWords) return "";
         if (/(?:,\s*|\s+(?:und|and)\s+)/i.test(v)) return "";
-        if (SLOT_ARTICLES.test(v) || SLOT_BAD_START.test(v) || BLOCKED_APP.test(v) || BLOCKED_APP_WORD.test(v)) return "";
-        if (!allowQuestionWords && QUESTION_WORDS.test(v)) return "";
-        return v;
-    }
-
-    function cleanSearchQuery(raw) {
-        var v = cleanSlot(raw), prev, i;
-        for (i = 0; i < 3; i++) {
-            prev = v;
-            v = v.replace(/^(?:dem\s+wort|das\s+wort|dem\s+thema|das\s+thema|the\s+word|etwas)\s+/i, "").trim();
-            v = v.replace(/^(?:meinen?\s+|meine\s+)?(?:notizen|dateien|unterlagen|dokumenten|files|notes|documents|docs)\s+(?:\u00fcber|zu|nach|about|on|for)\s+/i, "").trim();
-            v = v.replace(/^(?:zu|\u00fcber|nach|about|on|for|the|a|an)\s+/i, "").trim();
-            if (v === prev) break;
-        }
-        v = cleanSlot(v);
-        if (!v || v.length > 60) return "";
-        if (/[?!:;"<>\x00-\x1f]/.test(v)) return "";
-        if (v.split(/\s+/).length > 8) return "";
+        if (SLOT_ARTICLES.test(v) || SLOT_BAD_START.test(v) || BLOCKED_APP.test(v) || BLOCKED_WORD.test(v)) return "";
         if (QUESTION_WORDS.test(v)) return "";
-        if (/(?:,\s*|\s+(?:und|and)\s+)/i.test(v)) return "";
         return v;
     }
 
-    // 11b. Open application.
+    // 11a. Open application.
     m = /^(?:\u00f6ffne|oeffne|starte)(?:\s+mal)?\s+(?:(?:den|das|die)\s+)?(.+)$/.exec(s);
     if (m) {
-        n = validSlot(stripAppWord(m[1]), 4, false);
+        n = validSlot(stripAppWord(m[1]), 4);
         if (n) return { tool: "open_app", args: { name: n.charAt(0).toUpperCase() + n.slice(1) } };
         return null;
     }
     m = /^mach\s+(?:mal\s+)?(?:(?:den|das|die)\s+)?(.+?)\s+(auf|an)$/.exec(s);
     if (m) {
-        n = validSlot(stripAppWord(m[1]), 4, false);
+        n = validSlot(stripAppWord(m[1]), 4);
         if (n) return { tool: "open_app", args: { name: n.charAt(0).toUpperCase() + n.slice(1) } };
         return null;
     }
     m = /^(?:open|launch|start)\s+(?:up\s+)?(?:(?:the|my|a|an)\s+)?(.+)$/.exec(s);
     if (m) {
-        n = validSlot(stripAppWord(m[1]), 4, false);
+        n = validSlot(stripAppWord(m[1]), 4);
         if (n) return { tool: "open_app", args: { name: n.charAt(0).toUpperCase() + n.slice(1) } };
         return null;
     }
 
-    // 11c. Focus an open window.
+    // 11b. Focus an open window.
     var focusRaw = null;
     if ((m = /^fokussiere\s+(?:mal\s+)?(?:(?:den|das|die)\s+)?(.+)$/.exec(s))) focusRaw = m[1];
     else if ((m = /^(?:wechsle|wechsele|wechsel)\s+(?:zu|in)\s+(?:(?:den|das|die|dem)\s+)?(.+)$/.exec(s))) focusRaw = m[1];
@@ -305,22 +274,10 @@ function parse(q) {
     else if ((m = /^bring\s+(?:(?:the|my|den|das|die)\s+)?(.+?)\s+(?:to\s+the\s+(?:front|foreground)|nach\s+vorn?e?)$/.exec(s))) focusRaw = m[1];
     else if ((m = /^hol\s+(?:(?:the|my|den|das|die)\s+)?(.+?)\s+nach\s+vorn?$/.exec(s))) focusRaw = m[1];
     else if ((m = /^mach\s+(?:(?:den|das|die)\s+)?(.+?)(?:\s*-\s*|\s+)fenster\s+aktiv$/.exec(s))) focusRaw = m[1];
-    else if ((m = /^zeig(?:e)?\s+mir\s+(?:mal\s+)?(?:(?:den|das|die)\s+)?(.+)$/.exec(s))) focusRaw = m[1];
+    else if ((m = /^zeig(?:e)?\s+mir\s+(?:(?:den|das|die)\s+)?(.+?)(?:\s*-?\s*(?:fenster|window))$/.exec(s))) focusRaw = m[1];
     if (focusRaw !== null) {
-        n = validSlot(stripAppWord(focusRaw), 4, false);
+        n = validSlot(stripAppWord(focusRaw), 4);
         if (n) return { tool: "focus_window", args: { query: n } };
-        return null;
-    }
-
-    // 11d. Search own notes/documents.
-    var searchRaw = null;
-    if ((m = /^(?:suche|such|durchsuche|durchsuch)\s+(?:mal\s+)?(?:in\s+)?(?:(?:meinen|meine|mein)\s+)?(?:(?:notizen|dateien|unterlagen|dokumenten|files)\s+)?(?:nach|\u00fcber)\s+(.+)$/.exec(s))) searchRaw = m[1];
-    else if ((m = /^(?:search|look)\s+(?:in\s+)?(?:my\s+|meine[n]?\s+)?(?:notes|documents|files|docs|notizen|dateien)\s+(?:for|about|on|nach|\u00fcber|zu)\s+(.+)$/.exec(s))) searchRaw = m[1];
-    else if ((m = /^finde\s+(?:mal\s+)?(?:in\s+(?:meinen|meine|mein)\s+(?:notizen|dateien|unterlagen|dokumenten|files)\s+)?(?:etwas\s+)?(?:(?:meine|meinen|mein|das|die|den)\s+)?(.+)$/.exec(s))) searchRaw = m[1];
-    else if ((m = /^find\s+(?:my\s+|meine[n]?\s+)(?:documents?|notes|files|docs|notizen|dateien)\s+(?:(?:about|for|on|in|\u00fcber|zu|nach)\s+)?(.+)$/.exec(s))) searchRaw = m[1];
-    if (searchRaw !== null) {
-        n = cleanSearchQuery(searchRaw);
-        if (n) return { tool: "search_files", args: { query: n } };
         return null;
     }
 
