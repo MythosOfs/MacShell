@@ -12,6 +12,7 @@ Covers:
 import base64
 import hashlib
 import http.server
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,14 @@ INSTALL = CONTRIB / "install-ladybird-bridge.sh"
 ICON = "data:image/png;base64,iVBORw0KGgo="
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 LADYBIRD = shutil.which("ladybird") or "/usr/bin/ladybird"
+
+
+def load_bridge_module():
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("ladybird_audio_bridge_unit", BRIDGE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def mask_frame(opcode, payload, fin=True, masked=True):
@@ -342,6 +351,94 @@ class LadybirdBridgeTest(unittest.TestCase):
         self.b.p.terminate()
         self.b.p.wait(5)
         self.assertFalse(os.path.exists(self.sock_path))
+
+
+class LadybirdHardeningTests(unittest.TestCase):
+    def test_fast_xor_matches_bytewise_xor_for_all_lengths(self):
+        mod = load_bridge_module()
+        for length in (0, 1, 2, 3, 4, 5, 7, 8, 31, 100, 100003):
+            data = os.urandom(length)
+            mask = os.urandom(4)
+            expected = bytes(data[i] ^ mask[i & 3] for i in range(length))
+            self.assertEqual(mod.xor_mask(data, mask), expected, f"length {length}")
+        decoder = mod.WSDecoder()
+        self.assertIsInstance(decoder.buf, bytearray)
+        frame = mask_frame(0x1, b'{"type":"ping"}')
+        out = []
+        for byte in frame:
+            out.extend(decoder.feed(bytes([byte])))
+        self.assertEqual(len(out), 1)
+        self.assertEqual(len(decoder.buf), 0)
+
+    def test_ws_upgrade_host_header_is_strict_loopback(self):
+        mod = load_bridge_module()
+        token = secrets.token_hex(32)
+
+        def headers(host):
+            lines = [
+                f"GET /ws?token={token} HTTP/1.1",
+                f"Host: {host}",
+                "Upgrade: websocket",
+                "Connection: Upgrade",
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+                "Sec-WebSocket-Version: 13",
+                "Origin: moz-extension://11111111-2222-3333-4444-555555555555",
+            ]
+            return "\r\n".join(lines).encode("ascii")
+
+        for bad in ("evil.example:47321", "evil.example", "127.0.0.1.evil.example:47321",
+                    "localhost:notaport", "127.0.0.1:1:2"):
+            accept, err = mod.parse_ws_upgrade(headers(bad), token)
+            self.assertIsNone(accept, bad)
+            self.assertIsNotNone(err, bad)
+            self.assertEqual(err[0], 400, bad)
+        for good in ("127.0.0.1:47321", "127.0.0.1", "localhost", "localhost:47321"):
+            accept, err = mod.parse_ws_upgrade(headers(good), token)
+            self.assertIsNone(err, good)
+            self.assertTrue(accept, good)
+
+    def test_load_token_rejects_group_or_world_accessible_file(self):
+        mod = load_bridge_module()
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "token")
+            Path(path).write_text(secrets.token_hex(32), encoding="utf-8")
+            os.chmod(path, 0o600)
+            self.assertEqual(mod.load_token(path), Path(path).read_text(encoding="utf-8").strip())
+            for mode in (0o640, 0o644, 0o604, 0o666):
+                os.chmod(path, mode)
+                with self.assertRaises(ValueError, msg=oct(mode)):
+                    mod.load_token(path)
+
+    def test_ready_file_is_0600_with_no_temp_leftovers(self):
+        mod = load_bridge_module()  # noqa: F841 - ensures the module imports cleanly before spawning
+        with tempfile.TemporaryDirectory() as td:
+            token = secrets.token_hex(32)
+            token_file = os.path.join(td, "token")
+            Path(token_file).write_text(token + "\n", encoding="utf-8")
+            os.chmod(token_file, 0o600)
+            sock_path = os.path.join(td, "lb.sock")
+            b = BridgeProc(sock_path, token_file)
+            self.addCleanup(b.close)
+            self.assertEqual(stat.S_IMODE(os.stat(b.ready_file).st_mode), 0o600)
+            self.assertFalse(os.path.exists(b.ready_file + ".tmp"), "temp ready file left behind")
+
+            # Error path: a pre-planted .tmp symlink must not be followed and must be cleaned up.
+            target = os.path.join(td, "target.txt")
+            Path(target).write_text("untouched", encoding="utf-8")
+            sock2 = os.path.join(td, "lb2.sock")
+            ready2 = os.path.join(td, "ready2.json")
+            tmp2 = ready2 + ".tmp"
+            os.symlink(target, tmp2)
+            r = subprocess.run(
+                [sys.executable, "-B", "-I", str(BRIDGE), "--port", "0", "--token-file", token_file,
+                 "--sock", sock2, "--ready-file", ready2],
+                capture_output=True, text=True, timeout=10,
+                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertFalse(os.path.lexists(tmp2), "temp file not removed on error")
+            self.assertFalse(os.path.exists(ready2))
+            self.assertEqual(Path(target).read_text(encoding="utf-8"), "untouched")
 
 
 class InstallLadybirdScriptTest(unittest.TestCase):

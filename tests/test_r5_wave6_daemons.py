@@ -243,6 +243,13 @@ class EarbudsSocketHygieneTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0, "daemon must refuse a non-socket at the socket path")
             self.assertEqual(pathlib.Path(sock_path).read_text(encoding="utf-8"), "keep me")
 
+    def test_locks_no_follow_dynamic_select_and_cleanup_markers(self):
+        src = EARBUDS.read_text(encoding="utf-8")
+        self.assertGreaterEqual(src.count("os.O_NOFOLLOW"), 2, "both lock files must use O_NOFOLLOW")
+        self.assertNotIn("select.select(read_socks, [], [], 2.5)", src,
+                         "connected wait must be derived from next_bt_check, not fixed 2.5 s")
+        self.assertIn("cleanup_rfcomm()", src.split("finally:", 1)[-1], "finally must clean up RFCOMM")
+
     def test_write_pid_atomic_publishes_0600_without_following_symlinks(self):
         with tempfile.TemporaryDirectory() as tmp:
             runtime = os.path.join(tmp, "rt-new")

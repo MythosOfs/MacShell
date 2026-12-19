@@ -1,5 +1,6 @@
 """Black-box tests for contrib/helium-tab-mixer/helium-audio-bridge.py: the real script runs as the browser would start
 it (native-messaging frames on stdin/stdout) and MacShell's side is a Unix-socket client."""
+import importlib.util
 import json
 import os
 import select
@@ -12,9 +13,18 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BRIDGE = Path(__file__).resolve().parents[1] / "contrib" / "helium-tab-mixer" / "helium-audio-bridge.py"
 ICON = "data:image/png;base64,iVBORw0KGgo="
+
+
+def load_bridge():
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("helium_audio_bridge_unit", BRIDGE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def frame(obj):
@@ -282,6 +292,85 @@ class InstallScriptTest(unittest.TestCase):
             r = self.run_script("--dry-run", "--browser-dir", d, "--prefix", d, "--extension-id", "../../x")
             self.assertEqual(r.returncode, 2)
 
+
+
+
+class UnitHardeningTests(unittest.TestCase):
+    def test_nonfinite_volumes_are_rejected_or_defaulted(self):
+        mod = load_bridge()
+        tabs = mod.sanitize_tabs([
+            {"id": 1, "volume": float("inf")},
+            {"id": 2, "volume": float("nan")},
+            {"id": 3, "volume": float("-inf")},
+            {"id": 4, "volume": 42.6},
+        ])
+        self.assertEqual([t["volume"] for t in tabs], [100, 100, 100, 43])
+        known = {1}
+        for bad in (float("inf"), float("-inf"), float("nan")):
+            line = json.dumps({"type": "set_volume", "tabId": 1, "volume": bad})
+            self.assertIsNone(mod.parse_command(line, known), bad)
+        self.assertEqual(mod.parse_command('{"type":"set_volume","tabId":1,"volume":42.6}', known),
+                         {"type": "set_volume", "tabId": 1, "volume": 43})
+
+    def test_browser_outbuf_is_capped_on_a_stalled_pipe(self):
+        mod = load_bridge()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "h.sock")
+            fin_r, fin_w = os.pipe()
+            fout_r, fout_w = os.pipe()
+            self.addCleanup(os.close, fin_r)
+            self.addCleanup(os.close, fin_w)
+            self.addCleanup(os.close, fout_w)
+            self.addCleanup(os.close, fout_r)
+            bridge = mod.Bridge(path, fin_r, fout_w)
+            os.set_blocking(fout_w, False)
+            try:
+                while True:
+                    try:
+                        os.write(fout_w, b"x" * 65536)
+                    except BlockingIOError:
+                        break
+                for i in range(200):
+                    bridge.to_browser({"type": "set_volume", "tabId": 1, "volume": i % 100})
+                self.assertGreater(len(bridge.browser_outbuf), 0)
+                self.assertLessEqual(len(bridge.browser_outbuf), mod.MAX_CLIENT_OUT)
+            finally:
+                bridge.cleanup()
+
+    def test_zero_progress_writes_abort_instead_of_spinning(self):
+        mod = load_bridge()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "h.sock")
+            fin_r, fin_w = os.pipe()
+            fout_r, fout_w = os.pipe()
+            self.addCleanup(os.close, fin_r)
+            self.addCleanup(os.close, fin_w)
+            self.addCleanup(os.close, fout_r)
+            self.addCleanup(os.close, fout_w)
+            bridge = mod.Bridge(path, fin_r, fout_w)
+            try:
+                bridge.browser_outbuf = bytearray(b"abc")
+                with mock.patch.object(mod.os, "write", return_value=0):
+                    bridge._flush_browser()
+                self.assertEqual(bytes(bridge.browser_outbuf), b"abc")
+
+                calls = []
+
+                class FakeSock:
+                    def send(self, _data):
+                        calls.append(1)
+                        return 0
+
+                    def fileno(self):
+                        return 999999
+
+                client = mod.Client(FakeSock())
+                client.outbuf = b"payload"
+                bridge._flush(client)
+                self.assertEqual(calls, [1], "_flush must stop when send() returns 0")
+                self.assertEqual(client.outbuf, b"payload")
+            finally:
+                bridge.cleanup()
 
 if __name__ == "__main__":
     unittest.main()

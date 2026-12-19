@@ -2,6 +2,7 @@
 # The stream mode lives as long as a System Monitor widget is on screen, so this file imports only what a sample
 # needs: glob, shutil, tempfile and pathlib cost about 2 MB of resident memory for one listdir, statvfs and rename.
 import json
+import math
 import os
 import time
 
@@ -44,7 +45,7 @@ def get_current_counters(clock=time.time):
     i, t = 0, 1
     try:
         with open('/proc/stat') as f:
-            fields = [float(x) for x in f.readline().strip().split()[1:8]]
+            fields = [float(x) for x in f.readline().strip().split()[1:9]]
         if len(fields) >= 5:
             i, t = fields[3] + fields[4], sum(fields)
     except GAUGE_ERRORS:
@@ -114,19 +115,105 @@ def _delta(prev, min_delta, clock):
     return _usage(curr[0], curr[1], curr[2], curr[3], curr[4], *prev), curr
 
 
-def _snapshot(prev, clock, min_delta, publish):
+def _read_gpu_busy(caches):
+    """GPU busy percentage from the first readable DRM card, caching the discovered path when `caches` is given."""
+    path = caches.get("gpu_busy") if caches is not None else None
+    if path:
+        try:
+            with open(path) as f:
+                return max(0, min(100, int(f.read())))
+        except GAUGE_ERRORS:
+            path = None        # cached path vanished/rotted: rediscover below
+    for card in _entries("/sys/class/drm", "card"):
+        cand = os.path.join(card, "device", "gpu_busy_percent")
+        try:
+            with open(cand) as f:
+                value = max(0, min(100, int(f.read())))
+        except GAUGE_ERRORS:
+            continue
+        if caches is not None:
+            caches["gpu_busy"] = cand
+        return value
+    if caches is not None:
+        caches["gpu_busy"] = None
+    return None
+
+
+def _discover_thermal_paths():
+    return [os.path.join(z, "temp") for z in _entries("/sys/class/thermal", "thermal_zone")]
+
+
+def _discover_hwmon_paths():
+    return [t for h in _entries("/sys/class/hwmon", "hwmon") for t in _entries(h, "temp")
+            if t.endswith("_input")]
+
+
+def _read_temps(paths, thermal):
+    temps = []
+    oserror = False
+    for p in paths:
+        try:
+            with open(p) as f:
+                v = int(f.read().strip())
+            if thermal:
+                if v > 1000:
+                    v /= 1000
+            else:
+                v /= 1000
+            if 20 <= v <= 115:
+                temps.append(v)
+        except OSError:
+            oserror = True
+        except ValueError:
+            pass
+    return temps, oserror
+
+
+def _read_temperature(caches):
+    """Average temperature (C) from thermal zones, falling back to hwmon when none are usable."""
+    def cached_paths(kind):
+        if caches is None:
+            return None
+        return caches.get(kind)
+
+    def store(kind, paths):
+        if caches is not None:
+            caches[kind] = paths
+
+    thermal_paths = cached_paths("thermal")
+    if thermal_paths is None:
+        thermal_paths = _discover_thermal_paths()
+        store("thermal", thermal_paths)
+    temps, oserror = _read_temps(thermal_paths, True)
+    if oserror and thermal_paths:
+        thermal_paths = _discover_thermal_paths()
+        store("thermal", thermal_paths)
+        temps, _ = _read_temps(thermal_paths, True)
+
+    if not temps:
+        hwmon_paths = cached_paths("hwmon")
+        if hwmon_paths is None:
+            hwmon_paths = _discover_hwmon_paths()
+            store("hwmon", hwmon_paths)
+        temps, oserror = _read_temps(hwmon_paths, False)
+        if oserror and hwmon_paths:
+            hwmon_paths = _discover_hwmon_paths()
+            store("hwmon", hwmon_paths)
+            temps, _ = _read_temps(hwmon_paths, False)
+    if not temps:
+        return 0
+    return round(sum(temps) / len(temps))
+
+
+def _snapshot(prev, clock, min_delta, publish, caches=None):
     """One full snapshot dict plus the counters that this snapshot measured from."""
     (cpu_pct, net_bytes_sec, gpu_pct), counters = _delta(prev, min_delta, clock)
     if publish:
         _publish_state(counters)
 
-    for card in _entries("/sys/class/drm", "card"):
-        try:
-            with open(os.path.join(card, "device", "gpu_busy_percent")) as f:
-                gpu_pct = max(0, min(100, int(f.read())))
-            break
-        except GAUGE_ERRORS:
-            continue
+    busy = _read_gpu_busy(caches)
+    if busy is not None:
+        gpu_pct = busy
 
     if net_bytes_sec >= 1024 * 1024:
         net_str = f"{net_bytes_sec / (1024 * 1024):.1f} MB/s"
@@ -172,31 +259,8 @@ def _snapshot(prev, clock, min_delta, publish):
         disk_pct, disk_used_gb, disk_free_gb, disk_total_gb = 0, 0, 0, 0
 
     # Temperature
-    temp_c = 0
     try:
-        temps = []
-        for p in (os.path.join(z, 'temp') for z in _entries('/sys/class/thermal', 'thermal_zone')):
-            try:
-                with open(p) as f:
-                    v = int(f.read().strip())
-                if v > 1000:
-                    v /= 1000
-                if 20 <= v <= 115:
-                    temps.append(v)
-            except (OSError, ValueError):
-                pass
-        if not temps:
-            for p in (t for h in _entries('/sys/class/hwmon', 'hwmon') for t in _entries(h, 'temp')
-                      if t.endswith('_input')):
-                try:
-                    with open(p) as f:
-                        v = int(f.read().strip()) / 1000
-                    if 20 <= v <= 115:
-                        temps.append(v)
-                except (OSError, ValueError):
-                    pass
-        if temps:
-            temp_c = round(sum(temps) / len(temps))
+        temp_c = _read_temperature(caches)
     except (OSError, ValueError):
         temp_c = 0
 
@@ -225,9 +289,13 @@ def stream(interval):
     """Print one JSON snapshot per line forever, so a widget keeps one process instead of spawning a fresh
     interpreter every few seconds. The baseline stays in memory (time.monotonic), so the resident reader writes
     no state file at all (0 disk writes/min) and cannot race another widget for it."""
+    if not math.isfinite(interval):
+        raise ValueError("stream interval must be finite")
+    interval = max(0.1, interval)
     prev = None
+    caches = {}
     while True:
-        data, prev = _snapshot(prev, time.monotonic, 0.0, publish=False)
+        data, prev = _snapshot(prev, time.monotonic, 0.0, publish=False, caches=caches)
         print(json.dumps(data), flush=True)
         time.sleep(interval)
 
@@ -240,6 +308,9 @@ if __name__ == '__main__':
             interval = float(args[1]) if len(args) > 1 else 2.0
         except ValueError:
             interval = 2.0
+        if not math.isfinite(interval):
+            sys.stderr.write("sysmon_reader: --stream interval must be finite\n")
+            raise SystemExit(2)
         try:
             stream(max(0.1, interval))
         except (KeyboardInterrupt, BrokenPipeError):

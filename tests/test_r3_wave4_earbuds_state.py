@@ -364,5 +364,180 @@ class StateLockingTests(unittest.TestCase):
         self.assertEqual(src.count("save_state("), 2, "only def save_state and save_state_merged should call save_state(")
 
 
+class EarbudsHardeningTests(unittest.TestCase):
+    def _run_daemon_with_fake_rfcomm(self, control_select):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        sock_path = os.path.join(tmp.name, "earbuds.sock")
+        state_path = os.path.join(tmp.name, "earbuds-state.json")
+        stop_event = threading.Event()
+        ready_event = threading.Event()
+        errors = []
+        pipe_r, pipe_w = os.pipe()
+        self.addCleanup(lambda: os.close(pipe_r))
+        self.addCleanup(lambda: os.close(pipe_w))
+        fake_rfcomm = _FakeRfcommSocket(pipe_r)
+        real_socket = socket.socket
+        opened_unix = []
+        fake_bt = [{
+            "mac": "AA:BB:CC:DD:EE:FF",
+            "name": "Galaxy Buds2 Pro",
+            "connected": True,
+            "paired": True,
+            "battery": 85,
+        }]
+
+        def socket_factory(family=-1, type=-1, proto=-1, fileno=None):
+            if family == getattr(socket, "AF_BLUETOOTH", 31):
+                return fake_rfcomm
+            sock = real_socket(family, type, proto, fileno)
+            if family == socket.AF_UNIX:
+                opened_unix.append(sock)
+            return sock
+
+        def select_wrapper(rlist, wlist, xlist, timeout=None):
+            ready_event.set()
+            if stop_event.is_set():
+                raise _StopDaemon()
+            return control_select(rlist, wlist, xlist, timeout, fake_rfcomm, stop_event)
+
+        def run():
+            try:
+                earbuds.run_daemon()
+            except _StopDaemon:
+                pass
+            except BaseException as exc:
+                errors.append(exc)
+
+        patches = [
+            mock.patch.object(earbuds, "RUNTIME_DIR", tmp.name),
+            mock.patch.object(earbuds, "UNIX_SOCK_PATH", sock_path),
+            mock.patch.object(earbuds, "STATE_PATH", state_path),
+            mock.patch.object(earbuds, "get_bt_audio_devices", return_value=fake_bt),
+            mock.patch.object(earbuds.socket, "AF_BLUETOOTH", 31, create=True),
+            mock.patch.object(earbuds.socket, "BTPROTO_RFCOMM", 3, create=True),
+            mock.patch.object(earbuds.socket, "socket", side_effect=socket_factory),
+            mock.patch.object(earbuds.select, "select", side_effect=select_wrapper),
+            mock.patch.object(earbuds.signal, "signal"),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        self.assertTrue(ready_event.wait(timeout=3.0), "daemon did not reach select loop")
+        deadline = time.monotonic() + 3.0
+        while not fake_rfcomm.sent and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(fake_rfcomm.sent, "daemon did not complete fake RFCOMM handshake")
+        return tmp, sock_path, state_path, stop_event, errors, thread, fake_rfcomm, opened_unix, real_socket
+
+    def test_unknown_noise_and_eq_are_rejected_with_err(self):
+        real_select = select.select
+
+        def control(rlist, wlist, xlist, timeout, fake_rfcomm, stop_event):
+            return real_select(rlist, wlist, xlist, min(timeout or 0.1, 0.1))
+
+        tmp, sock_path, state_path, stop_event, errors, thread, fake_rfcomm, opened_unix, real_socket = \
+            self._run_daemon_with_fake_rfcomm(control)
+        try:
+            fake_rfcomm.sent.clear()
+            for payload, expected in (
+                (b'{"action":"noise","val":"turbo"}\n', b"ERR"),
+                (b'{"action":"eq","val":"Vaporwave"}\n', b"ERR"),
+                (b'{"action":"noise","val":"anc"}\n', b"OK"),
+            ):
+                cli = real_socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    cli.settimeout(2.0)
+                    cli.connect(sock_path)
+                    cli.sendall(payload)
+                    ack = cli.recv(32)
+                finally:
+                    cli.close()
+                self.assertEqual(ack.strip(), expected, payload)
+            self.assertEqual(len(fake_rfcomm.sent), 1, "rejected commands must not reach the earbuds")
+            self.assertEqual(fake_rfcomm.sent[0], earbuds.build_samsung_spp_packet(0x78, bytes([0x01])))
+        finally:
+            stop_event.set()
+            thread.join(timeout=3.0)
+            for sock in opened_unix:
+                sock.close()
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertTrue(fake_rfcomm.closed, "finally must close the RFCOMM socket")
+
+    def test_connected_select_timeout_is_dynamic_and_state_reads_are_cached(self):
+        timeouts = []
+        load_calls = []
+        real_select = select.select
+
+        def control(rlist, wlist, xlist, timeout, fake_rfcomm, stop_event):
+            if stop_event.is_set():
+                raise _StopDaemon()
+            timeouts.append(timeout)
+            res = real_select(rlist, wlist, xlist, min(timeout or 0.1, 0.1))
+            if stop_event.is_set():
+                raise _StopDaemon()
+            return res
+
+        orig_load = earbuds.load_state
+
+        def counting_load():
+            load_calls.append(1)
+            return orig_load()
+
+        with mock.patch.object(earbuds, "load_state", side_effect=counting_load):
+            tmp, sock_path, state_path, stop_event, errors, thread, fake_rfcomm, opened_unix, real_socket = \
+                self._run_daemon_with_fake_rfcomm(control)
+            try:
+                deadline = time.monotonic() + 5.0
+                while len(timeouts) < 4 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                reads_while_running = len(load_calls)
+                stop_event.set()
+                thread.join(timeout=3.0)
+            finally:
+                for sock in opened_unix:
+                    sock.close()
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(len(timeouts), 4)
+        for timeout in timeouts:
+            self.assertGreater(timeout, 5.0, "connected wait must follow next_bt_check instead of a fixed 2.5 s")
+            self.assertLessEqual(timeout, 15.0)
+        self.assertLessEqual(reads_while_running, 3,
+                             f"connected wakeups re-read state {reads_while_running} times")
+        self.assertLess(reads_while_running, len(timeouts),
+                        "state was reloaded on every select wakeup instead of mtime/bt-check")
+
+    def test_state_lock_refuses_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = os.path.join(tmp, "earbuds-state.json")
+            target = os.path.join(tmp, "target.txt")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write("keep")
+            os.symlink(target, os.path.join(tmp, "earbuds-state.lock"))
+            with mock.patch.object(earbuds, "STATE_PATH", state_path):
+                with self.assertRaises(OSError):
+                    with earbuds._state_lock():
+                        pass
+            with open(target, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "keep")
+
+    def test_daemon_lock_refuses_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "target.txt")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write("keep")
+            os.symlink(target, os.path.join(tmp, "mac-earbuds.lock"))
+            with mock.patch.object(earbuds, "RUNTIME_DIR", tmp), \
+                    mock.patch.object(earbuds.socket, "AF_BLUETOOTH", 31, create=True):
+                with self.assertRaises(OSError):
+                    earbuds.run_daemon()
+            with open(target, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "keep")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -27,6 +27,7 @@ from pathlib import Path
 import selectors
 import signal
 import socket
+import stat
 import struct
 import sys
 from urllib.parse import parse_qs, urlsplit
@@ -77,6 +78,16 @@ def encode_ws_frame(opcode, payload=b""):
     return hdr + payload
 
 
+def xor_mask(data, mask):
+    """Apply the repeating 4-byte RFC 6455 mask to `data`; block XOR via big ints is far faster than a per-byte loop."""
+    length = len(data)
+    if length == 0:
+        return b""
+    m = bytes(mask)
+    key = (m * ((length + 3) // 4))[:length]
+    return (int.from_bytes(data, "big") ^ int.from_bytes(key, "big")).to_bytes(length, "big")
+
+
 class WSDecoder:
     """Incremental RFC 6455 client-to-server frame decoder.
 
@@ -85,7 +96,7 @@ class WSDecoder:
     """
 
     def __init__(self, limit=MAX_WS_FRAME):
-        self.buf = b""
+        self.buf = bytearray()
         self.limit = limit
         self.frag_opcode = None
         self.frag_buf = bytearray()
@@ -118,10 +129,10 @@ class WSDecoder:
                 raise ValueError(f"frame too large: {length}")
             if len(self.buf) < pos + 4 + length:
                 break
-            mask = self.buf[pos:pos + 4]
+            mask = bytes(self.buf[pos:pos + 4])
             raw = self.buf[pos + 4:pos + 4 + length]
-            self.buf = self.buf[pos + 4 + length:]
-            payload = bytes(raw[i] ^ mask[i & 3] for i in range(length))
+            del self.buf[:pos + 4 + length]
+            payload = xor_mask(raw, mask)
 
             if opcode >= 0x8:
                 # Control frame (ping/pong/close): must not be fragmented and <= 125 bytes.
@@ -178,6 +189,13 @@ def parse_ws_upgrade(raw_headers, expected_token, allowed_origin=None):
             return None, (400, "Bad Request")
         k, v = line.split(":", 1)
         headers[k.strip().lower()] = v.strip()
+
+    host = headers.get("host", "")
+    host_name, sep, host_port = host.partition(":")
+    if not host_name or host_name.lower() not in ("127.0.0.1", "localhost"):
+        return None, (400, "Bad Request")
+    if sep and (not host_port.isdigit() or not (0 <= int(host_port) <= 65535)):
+        return None, (400, "Bad Request")
 
     if headers.get("upgrade", "").lower() != "websocket":
         return None, (400, "Bad Request")
@@ -303,6 +321,9 @@ class LadybirdBridge(core.Bridge):
         try:
             while w.outbuf:
                 n = w.sock.send(w.outbuf)
+                if n == 0:
+                    self._drop_ws(w)
+                    return
                 w.outbuf = w.outbuf[n:]
         except BlockingIOError:
             pass
@@ -398,9 +419,19 @@ class LadybirdBridge(core.Bridge):
 
 def load_token(token_file):
     try:
-        token = Path(token_file).read_text(encoding="utf-8").strip()
+        fd = os.open(token_file, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as exc:
         raise ValueError(f"cannot read token file {token_file}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if stat.S_IMODE(st.st_mode) & 0o077 != 0:
+            raise ValueError(f"token file {token_file} must not be group/world accessible")
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = -1
+            token = fh.read().strip()
+    finally:
+        if fd != -1:
+            os.close(fd)
     if len(token) < HEX_TOKEN_MIN_LEN:
         raise ValueError(f"token must be at least {HEX_TOKEN_MIN_LEN} characters")
     return token
@@ -453,10 +484,25 @@ def main(argv=None):
         bridge.listen_ws()
         if args.ready_file:
             tmp = args.ready_file + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"port": bridge.ws_port, "sock": bridge.path}, fh)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, args.ready_file)
+            fd = -1
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fd = -1
+                    os.fchmod(fh.fileno(), 0o600)
+                    json.dump({"port": bridge.ws_port, "sock": bridge.path}, fh)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, args.ready_file)
+            except Exception:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+            finally:
+                if fd != -1:
+                    os.close(fd)
         return bridge.run()
     except BrokenPipeError:
         return 0

@@ -1,4 +1,6 @@
 """sysmon_reader.py: one-shot CLI stays intact and --stream serves many samples from one process."""
+import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -10,9 +12,19 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "MacShell" / "sysmon_reader.py"
+
+
+def load_sysmon():
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("sysmon_reader_persistent", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def read_line(proc, timeout=10.0):
@@ -139,6 +151,104 @@ class SysmonPersistentTests(unittest.TestCase):
                 proc.wait(timeout=10)
                 proc.stdout.close()
 
+
+
+
+class SysmonHardeningTests(unittest.TestCase):
+    def test_proc_stat_includes_steal_field(self):
+        mod = load_sysmon()
+
+        class FakeFile:
+            def __init__(self, text):
+                self.lines = text.splitlines(keepends=True)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def readline(self):
+                return self.lines.pop(0) if self.lines else ""
+
+            def read(self):
+                return ""
+
+            def __iter__(self):
+                return iter(self.lines)
+
+        def fake_open(path, *args, **kwargs):
+            if path == "/proc/stat":
+                return FakeFile("cpu  100 0 100 500 50 0 0 100 0 0\n")
+            raise OSError(path)
+
+        with mock.patch("builtins.open", side_effect=fake_open):
+            _ts, idle, total, _net, _gpu = mod.get_current_counters(clock=lambda: 1.0)
+        # idle = idle(500) + iowait(50); total must also include steal(100): 100+100+500+50+100 = 850
+        self.assertEqual(idle, 550)
+        self.assertEqual(total, 850)
+
+    def test_stream_rejects_inf_and_nan_interval(self):
+        for bad in ("inf", "-inf", "nan"):
+            with tempfile.TemporaryDirectory() as d:
+                r = subprocess.run(
+                    ["python3", "-I", "-B", str(SCRIPT), "--stream", bad],
+                    env=self._env(d), capture_output=True, text=True, timeout=5,
+                )
+            self.assertEqual(r.returncode, 2, f"{bad}: {r.stderr}")
+            self.assertIn("finite", r.stderr)
+
+    def test_stream_caches_discovered_gpu_and_temperature_paths(self):
+        mod = load_sysmon()
+        with tempfile.TemporaryDirectory() as d:
+            card = pathlib.Path(d) / "card0"
+            (card / "device").mkdir(parents=True)
+            (card / "device" / "gpu_busy_percent").write_text("37", encoding="utf-8")
+            zone = pathlib.Path(d) / "thermal_zone0"
+            zone.mkdir()
+            (zone / "temp").write_text("45000", encoding="utf-8")
+            mapping = {
+                ("/sys/class/drm", "card"): [str(card)],
+                ("/sys/class/thermal", "thermal_zone"): [str(zone)],
+                ("/sys/class/hwmon", "hwmon"): [],
+            }
+            lookups = []
+
+            def fake_entries(directory, prefix):
+                lookups.append((directory, prefix))
+                return list(mapping.get((directory, prefix), []))
+
+            calls = {"sleep": 0}
+
+            class StopStream(BaseException):
+                pass
+
+            def fake_sleep(_interval):
+                calls["sleep"] += 1
+                if calls["sleep"] >= 4:
+                    raise StopStream()
+
+            out = io.StringIO()
+            with mock.patch.object(mod, "_entries", side_effect=fake_entries), \
+                    mock.patch.object(mod.time, "sleep", side_effect=fake_sleep), \
+                    redirect_stdout(out):
+                with self.assertRaises(StopStream):
+                    mod.stream(0.1)
+            samples = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(len(samples), 3)
+        for sample in samples:
+            self.assertEqual(sample["gpu"], 37)
+            self.assertEqual(sample["temp"], 45)
+        drm = [x for x in lookups if x == ("/sys/class/drm", "card")]
+        thermal = [x for x in lookups if x == ("/sys/class/thermal", "thermal_zone")]
+        self.assertEqual(len(drm), 1, f"gpu_busy path rediscovered on every sample: {lookups}")
+        self.assertEqual(len(thermal), 1, f"thermal paths rediscovered on every sample: {lookups}")
+
+    def _env(self, runtime):
+        env = dict(os.environ)
+        env["XDG_RUNTIME_DIR"] = str(runtime)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        return env
 
 if __name__ == "__main__":
     unittest.main()

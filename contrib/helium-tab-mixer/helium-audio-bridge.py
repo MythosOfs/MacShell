@@ -13,6 +13,7 @@ Single-threaded select loop, no polling; exits when the browser closes stdin and
 """
 
 import json
+import math
 import os
 import re
 import selectors
@@ -99,7 +100,10 @@ def sanitize_tabs(tabs):
             continue
         seen.add(tid)
         vol = t.get("volume", 100)
-        vol = 100 if isinstance(vol, bool) or not isinstance(vol, (int, float)) or vol != vol else int(round(max(0, min(100, vol))))
+        if isinstance(vol, bool) or not isinstance(vol, (int, float)) or not math.isfinite(vol):
+            vol = 100
+        else:
+            vol = int(round(max(0, min(100, vol))))
         icon = t.get("favIconUrl")
         icon = icon if isinstance(icon, str) and len(icon) <= MAX_ICON and ICON_RE.fullmatch(icon) else ""
         out.append({
@@ -131,7 +135,7 @@ def parse_command(line, known_ids):
         return None
     if kind == "set_volume":
         v = msg.get("volume")
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
             return None
         return {"type": "set_volume", "tabId": tid, "volume": int(round(max(0, min(100, v))))}
     if kind == "set_muted" and isinstance(msg.get("muted"), bool):
@@ -199,7 +203,7 @@ class Bridge:
             self.server.close()
             self.server = None
             try:   # only our own socket: a newer bridge may have taken the path over
-                if os.stat(self.path).st_ino == self.ino:
+                if os.lstat(self.path).st_ino == self.ino:
                     os.unlink(self.path)
             except OSError:
                 pass
@@ -212,14 +216,20 @@ class Bridge:
     # ── browser side ──
     def to_browser(self, obj):
         """Queue one frame for the browser. stdout is non-blocking here: a browser that stops reading used to
-        block this single-threaded select() loop forever, so a partial write stays buffered until EVENT_WRITE."""
-        self.browser_outbuf += encode_frame(obj)
+        block this single-threaded select() loop forever, so a partial write stays buffered until EVENT_WRITE.
+        The queue is capped at MAX_CLIENT_OUT: further frames are dropped while the browser is stalled."""
+        frame = encode_frame(obj)
+        self._flush_browser()
+        if len(self.browser_outbuf) + len(frame) <= MAX_CLIENT_OUT:
+            self.browser_outbuf += frame
         self._flush_browser()
 
     def _flush_browser(self):
         try:
             while self.browser_outbuf:
                 n = os.write(self.fout, self.browser_outbuf)
+                if n == 0:
+                    break
                 del self.browser_outbuf[:n]
         except BlockingIOError:
             pass
@@ -288,6 +298,8 @@ class Bridge:
         try:
             while c.outbuf:
                 n = c.sock.send(c.outbuf)
+                if n == 0:
+                    break
                 c.outbuf = c.outbuf[n:]
         except BlockingIOError:
             pass

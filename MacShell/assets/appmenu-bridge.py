@@ -238,20 +238,29 @@ def valid_menu_target(service: str, path: str) -> bool:
 MAX_STDIN_LINE = 64 * 1024
 
 
-def split_command_lines(buffer: str, chunk: str, max_line: int = MAX_STDIN_LINE) -> tuple[list[str], str]:
-    """Append one decoded stdin chunk to `buffer`, split on newlines and return (complete lines, leftover).
+def split_command_lines(buffer: str, chunk: str, max_line: int = MAX_STDIN_LINE,
+                        dropping: bool = False) -> tuple[list[str], str, bool]:
+    """Append one decoded stdin chunk to `buffer`, split on newlines and return (complete lines, leftover, dropping).
 
     Every complete line in a single write is returned so none is swallowed by a buffered readline().
     Lines larger than `max_line` are discarded (and an overlong unterminated buffer is dropped) so a
-    hostile writer cannot grow the bridge's heap without bound; later complete commands resynchronize.
+    hostile writer cannot grow the bridge's heap without bound; `dropping` stays set until the newline
+    that terminates the discarded line has been consumed, so its tail can never run as a command.
     """
     buffer += chunk
+    if dropping:
+        nl = buffer.find("\n")
+        if nl < 0:
+            return [], "", True
+        buffer = buffer[nl + 1:]
+        dropping = False
     parts = buffer.split("\n")
     rest = parts.pop()
     if len(rest) > max_line:
         rest = ""
+        dropping = True
     lines = [line for line in parts if len(line) <= max_line]
-    return lines, rest
+    return lines, rest, dropping
 
 
 def run_watch() -> int:
@@ -265,6 +274,7 @@ def run_watch() -> int:
     by_win: dict[int, dict[str, Any]] = {}
     name_owners: dict[str, set[int]] = {}
     query_seq_by_window: dict[Any, int] = {}
+    register_seq_by_window: dict[int, int] = {}
     menu_subs: dict[tuple[str, str], list[int]] = {}
     pending_refresh: dict[tuple[str, str], int] = {}
 
@@ -419,10 +429,18 @@ def run_watch() -> int:
             win_id, menu_path = parameters.unpack()
             wid = int(win_id)
             mpath = str(menu_path)
+            if not valid_menu_target(sender, mpath):
+                invocation.return_value(None)
+                return
             state: dict[str, Any] = {"pid": None, "owner": None}
+            reg_seq = register_seq_by_window.get(wid, 0) + 1
+            register_seq_by_window[wid] = reg_seq
 
             def finish_register() -> None:
                 if state["pid"] is None or state["owner"] is None:
+                    return
+                if register_seq_by_window.get(wid) != reg_seq:
+                    invocation.return_value(None)
                     return
                 pid = state["pid"]
                 owner = state["owner"]
@@ -478,6 +496,7 @@ def run_watch() -> int:
                 invocation.return_value(None)
                 return
             by_win.pop(wid, None)
+            register_seq_by_window.pop(wid, None)
             if entry["service"] in name_owners:
                 name_owners[entry["service"]].discard(wid)
             forget_window_queries(query_seq_by_window, wid)
@@ -514,6 +533,7 @@ def run_watch() -> int:
                 entry = by_win.get(wid)
                 if entry is not None and entry.get("service") == name:
                     by_win.pop(wid, None)
+                    register_seq_by_window.pop(wid, None)
                     forget_window_queries(query_seq_by_window, wid)
             prune_unused_subs()
             if wids:
@@ -669,7 +689,8 @@ def run_watch() -> int:
                 pass
 
     loop = GLib.MainLoop()
-    stdin_buf = {"text": "", "decoder": codecs.getincrementaldecoder("utf-8")(errors="replace")}
+    stdin_buf = {"text": "", "dropping": False,
+                 "decoder": codecs.getincrementaldecoder("utf-8")(errors="replace")}
 
     def on_stdin(_channel: Any, cond: Any) -> bool:
         # Read raw bytes from the fd into our own buffer instead of sys.stdin.readline(): Python's buffered
@@ -687,7 +708,9 @@ def run_watch() -> int:
             return False
         # Incremental decoder: a multi-byte UTF-8 character split across two reads (common with umlauts
         # in menu labels) must not turn into replacement characters.
-        lines, stdin_buf["text"] = split_command_lines(stdin_buf["text"], stdin_buf["decoder"].decode(chunk))
+        lines, stdin_buf["text"], stdin_buf["dropping"] = split_command_lines(
+            stdin_buf["text"], stdin_buf["decoder"].decode(chunk), dropping=stdin_buf["dropping"]
+        )
         for line in lines:
             if line.strip():
                 handle_cmd(line)
@@ -723,6 +746,15 @@ def run_watch() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        for key in list(menu_subs.keys()):
+            unsubscribe_menu(key[0], key[1])
+        for key in list(pending_refresh.keys()):
+            src = pending_refresh.pop(key, 0)
+            if src:
+                try:
+                    GLib.source_remove(src)
+                except Exception:
+                    pass
         Gio.bus_unown_name(own_id)
         bus.unregister_object(reg_id)
         owner_pool.shutdown(wait=False, cancel_futures=True)

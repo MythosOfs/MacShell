@@ -79,12 +79,30 @@ class AppMenuBridgeTests(unittest.TestCase):
         self.assertIsNone(bridge.match_registration(reg, pid=777))
 
     def test_split_command_lines_keeps_leftover(self):
-        lines, rest = bridge.split_command_lines("", '{"cmd":"a"}\n{"cmd":"b"}\n{"cmd":"c"}')
+        lines, rest, dropping = bridge.split_command_lines("", '{"cmd":"a"}\n{"cmd":"b"}\n{"cmd":"c"}')
         self.assertEqual(lines, ['{"cmd":"a"}', '{"cmd":"b"}'])
         self.assertEqual(rest, '{"cmd":"c"}')
-        lines2, rest2 = bridge.split_command_lines(rest, '\n{"cmd":"d"')
+        self.assertFalse(dropping)
+        lines2, rest2, dropping2 = bridge.split_command_lines(rest, '\n{"cmd":"d"', dropping=dropping)
         self.assertEqual(lines2, ['{"cmd":"c"}'])
         self.assertEqual(rest2, '{"cmd":"d"')
+        self.assertFalse(dropping2)
+
+    def test_overlong_line_tail_is_not_parsed_as_a_command(self):
+        overlong = "x" * (bridge.MAX_STDIN_LINE + 100)
+        lines, rest, dropping = bridge.split_command_lines("", overlong[:40000])
+        self.assertEqual(lines, [])
+        self.assertFalse(dropping)
+        # The second chunk crosses the 64 KiB limit without a newline: the whole line must be dropped.
+        lines, rest, dropping = bridge.split_command_lines(rest, overlong[40000:], dropping=dropping)
+        self.assertEqual(lines, [])
+        self.assertEqual(rest, "")
+        self.assertTrue(dropping)
+        # The tail up to the newline is discarded; only the next complete line after it is returned.
+        lines, rest, dropping = bridge.split_command_lines(rest, "TAIL\n{\"cmd\":\"ok\"}\n", dropping=dropping)
+        self.assertEqual(lines, ['{"cmd":"ok"}'])
+        self.assertEqual(rest, "")
+        self.assertFalse(dropping)
 
     def _spawn_bridge(self):
         dbus_run = shutil.which("dbus-run-session")
