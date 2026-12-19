@@ -13,6 +13,8 @@ Features:
     PipeWire quantum toggle
   - Optional user driver overrides in ~/.config/macshell/earbuds.d/*.sh
 """
+import contextlib
+import fcntl
 import glob
 import json
 import os
@@ -124,11 +126,33 @@ def save_state(st):
                 pass
 
 
+def state_lock_path():
+    return os.path.join(os.path.dirname(STATE_PATH) or ".", "earbuds-state.lock")
+
+
+@contextlib.contextmanager
+def _state_lock():
+    lock_path = state_lock_path()
+    os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def save_state_merged(changes):
-    """Merge daemon-owned keys into the current on-disk state, so concurrent CLI changes survive."""
-    st = load_state()
-    st.update(changes)
-    save_state(st)
+    """Merge keys into the current on-disk state under an exclusive flock so concurrent writes survive."""
+    with _state_lock():
+        st = load_state()
+        updates = changes(st) if callable(changes) else changes
+        st.update(updates)
+        save_state(st)
+        return st
 
 
 def load_drivers():
@@ -438,9 +462,7 @@ def send_samsung_spp_async(mac: str, msg_id: int, payload: bytes, preferred_ch: 
                 time.sleep(0.06)
                 s.close()
                 if ch != preferred_ch:
-                    st = load_state()
-                    st["rfcommChannel"] = ch
-                    save_state(st)
+                    save_state_merged({"rfcommChannel": ch})
                 break
             except Exception:
                 if s:
@@ -481,7 +503,7 @@ def dispatch_hardware_cmd(st: dict, kind: str, val):
             if d["connected"]:
                 mac = d["mac"]
                 st["selectedMac"] = mac
-                save_state(st)
+                save_state_merged({"selectedMac": mac})
                 break
     if not mac:
         return
@@ -544,7 +566,7 @@ def get_status():
     if active_dev and (st.get("selectedMac") != dev_mac or st.get("cachedName") != dev_name):
         st["selectedMac"] = dev_mac
         st["cachedName"] = dev_name
-        save_state(st)
+        save_state_merged({"selectedMac": dev_mac, "cachedName": dev_name})
 
     drv = match_driver(dev_name, drivers)
     bat = get_earbuds_battery(active_dev["battery"] if active_dev else None, st)
@@ -645,10 +667,15 @@ def run_daemon():
                 if unix_server in r:
                     try:
                         conn, _ = unix_server.accept()
-                        conn.sendall(b"ERR\n")
-                        conn.close()
-                    except Exception:
-                        pass
+                    except OSError:
+                        conn = None
+                    if conn is not None:
+                        with conn:
+                            try:
+                                conn.settimeout(1.0)
+                                conn.sendall(b"ERR\n")
+                            except (TimeoutError, OSError):
+                                pass
                 continue
 
             current_mac = target_dev["mac"]
@@ -693,30 +720,39 @@ def run_daemon():
             if unix_server in r:
                 try:
                     conn, _ = unix_server.accept()
-                    data = conn.recv(1024).decode("utf-8", "ignore").strip()
-                    ok = False
-                    try:
-                        req = json.loads(data) if data else {}
-                        action = req.get("action")
-                        val = req.get("val")
-                        pkt = None
-                        if action == "noise":
-                            pkt = build_samsung_spp_packet(0x78, bytes([mode_map.get(val, 0x01)]))
-                        elif action == "eq":
-                            pkt = build_samsung_spp_packet(0x86, bytes([eq_map.get(val, 0x03)]))
-                        elif action == "touch":
-                            pkt = build_samsung_spp_packet(0x90, bytes([0x00 if val else 0x01] * 7))
-                        elif action == "latency":
-                            pkt = build_samsung_spp_packet(0x87, bytes([0x01 if val else 0x00]))
-                        if pkt and rfcomm_sock:
-                            rfcomm_sock.sendall(pkt)
-                            ok = True
-                    except Exception:
-                        pass
-                    conn.sendall(b"OK\n" if ok else b"ERR\n")
-                    conn.close()
-                except Exception:
-                    pass
+                except OSError:
+                    conn = None
+                if conn is not None:
+                    with conn:
+                        try:
+                            conn.settimeout(1.0)
+                            data = conn.recv(1024).decode("utf-8", "ignore").strip()
+                        except (TimeoutError, OSError):
+                            data = None
+                        if data is not None:
+                            ok = False
+                            try:
+                                req = json.loads(data) if data else {}
+                                action = req.get("action")
+                                val = req.get("val")
+                                pkt = None
+                                if action == "noise":
+                                    pkt = build_samsung_spp_packet(0x78, bytes([mode_map.get(val, 0x01)]))
+                                elif action == "eq":
+                                    pkt = build_samsung_spp_packet(0x86, bytes([eq_map.get(val, 0x03)]))
+                                elif action == "touch":
+                                    pkt = build_samsung_spp_packet(0x90, bytes([0x00 if val else 0x01] * 7))
+                                elif action == "latency":
+                                    pkt = build_samsung_spp_packet(0x87, bytes([0x01 if val else 0x00]))
+                                if pkt and rfcomm_sock:
+                                    rfcomm_sock.sendall(pkt)
+                                    ok = True
+                            except Exception:
+                                pass
+                            try:
+                                conn.sendall(b"OK\n" if ok else b"ERR\n")
+                            except (TimeoutError, OSError):
+                                pass
 
             # Service incoming earbud notifications (gestures, battery)
             if rfcomm_sock and rfcomm_sock in r:
@@ -846,7 +882,6 @@ def run_daemon():
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
-    st = load_state()
 
     if cmd == "daemon":
         run_daemon()
@@ -854,32 +889,33 @@ def main():
         print(json.dumps(get_status()))
     elif cmd == "set-mode" and len(sys.argv) > 2:
         mode = sys.argv[2]
-        st["noiseControl"] = mode
-        save_state(st)
+        st = save_state_merged({"noiseControl": mode})
         dispatch_hardware_cmd(st, "noise", mode)
         print(json.dumps({"ok": True, "noiseControl": mode}))
     elif cmd == "set-eq" and len(sys.argv) > 2:
         preset = sys.argv[2]
-        st["eqPreset"] = preset
-        save_state(st)
+        st = save_state_merged({"eqPreset": preset})
         dispatch_hardware_cmd(st, "eq", preset)
         print(json.dumps({"ok": True, "eqPreset": preset}))
     elif cmd == "toggle-360":
         target = not is_spatial_running() if len(sys.argv) <= 2 else (sys.argv[2] in ("1", "true", "on"))
         set_spatial_360(target)
-        st["spatial360"] = target
-        save_state(st)
+        save_state_merged({"spatial360": target})
         print(json.dumps({"ok": True, "spatial360": target}))
     elif cmd == "toggle-touch":
-        target = (not st.get("touchLock", False)) if len(sys.argv) <= 2 else (sys.argv[2] in ("1", "true", "on"))
-        st["touchLock"] = target
-        save_state(st)
+        if len(sys.argv) <= 2:
+            st = save_state_merged(lambda cur: {"touchLock": not cur.get("touchLock", False)})
+        else:
+            st = save_state_merged({"touchLock": sys.argv[2] in ("1", "true", "on")})
+        target = st["touchLock"]
         dispatch_hardware_cmd(st, "touch", target)
         print(json.dumps({"ok": True, "touchLock": target}))
     elif cmd == "toggle-latency":
-        target = (not st.get("lowLatency", False)) if len(sys.argv) <= 2 else (sys.argv[2] in ("1", "true", "on"))
-        st["lowLatency"] = target
-        save_state(st)
+        if len(sys.argv) <= 2:
+            st = save_state_merged(lambda cur: {"lowLatency": not cur.get("lowLatency", False)})
+        else:
+            st = save_state_merged({"lowLatency": sys.argv[2] in ("1", "true", "on")})
+        target = st["lowLatency"]
         dispatch_hardware_cmd(st, "latency", target)
         if command_exists("pw-metadata"):
             q_val = "256" if target else "0"
@@ -891,8 +927,7 @@ def main():
         print(json.dumps({"ok": True, "lowLatency": target}))
     elif cmd == "connect" and len(sys.argv) > 2:
         mac = sys.argv[2]
-        st["selectedMac"] = mac
-        save_state(st)
+        save_state_merged({"selectedMac": mac})
         if command_exists("bluetoothctl"):
             info = run_cmd(["bluetoothctl", "info", mac], timeout=1.2)
             if "Connected: yes" in info:
