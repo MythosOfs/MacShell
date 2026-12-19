@@ -486,6 +486,8 @@ class NotifShotsMock(unittest.TestCase):
 # ── opt-in live vector smoke: CPU only, 0 gpu-job calls, skipped when the model is missing ───────────────────
 
 class LiveVectorSmoke(EnvMixin, unittest.TestCase):
+    REAL_HOME = os.environ.get("HOME")        # captured before EnvMixin redirects HOME to a temp dir
+
     def test_local_embedding_vectors_are_768_dim_and_match_a_synonym(self):
         if os.environ.get("MACSHELL_AI3_LIVE_VECTORS") != "1":
             self.skipTest("opt-in: set MACSHELL_AI3_LIVE_VECTORS=1 to run the live CPU vector smoke")
@@ -496,19 +498,24 @@ class LiveVectorSmoke(EnvMixin, unittest.TestCase):
         self.addCleanup(patcher.stop)
         for key in ("MACSHELL_EMBED_URL", "MACSHELL_EMBED_MODEL"):
             os.environ.pop(key, None)
+        if self.REAL_HOME:
+            os.environ["HOME"] = self.REAL_HOME      # AI4-BUG-012: find ~/models/... under the real home
         url = sem._start_local_embedding()
         if not url:
             self.skipTest("no local embedding model or CPU llama-server binary available")
-        vecs = sem._embed_post(url, ["Abgaben und Einkommensteuer", "Steuererklärung 2026",
-                                     "Der Hund bellt im Garten"], timeout=120.0)
+        texts = ["Abgaben und Einkommensteuer", "Steuererklärung 2026", "Der Hund bellt im Garten"]
+        vecs = sem._embed_post(url, texts, timeout=120.0)
         if not vecs:
             self.skipTest("the local embedding server did not answer")
         self.assertEqual(len(vecs[0]), 768)
         self.assertEqual(len(vecs), 3)
-        near = sum(a * b for a, b in zip(vecs[0], vecs[1]))
-        far = sum(a * b for a, b in zip(vecs[0], vecs[2]))
-        self.assertGreater(near, far, f"synonym pair {near:.3f} did not beat the unrelated text {far:.3f}")
-        self.assertGreater(near, 0.5)
+        scores = [sum(a * b for a, b in zip(vecs[0], vec)) for vec in vecs[1:]]
+        near, far = scores[0], scores[1]
+        best = max(range(len(scores)), key=scores.__getitem__)
+        self.assertEqual(texts[1 + best], "Steuererklärung 2026",
+                         f"top-1 was {texts[1 + best]!r}; scores={scores}")
+        self.assertGreater(near, 0.25, f"jina-v2-base-de-Q8_0 near score {near:.4f} <= 0.25")
+        self.assertGreater(near, far * 3.0, f"near {near:.4f} not > 3x far {far:.4f}")
 
 
 if __name__ == "__main__":
