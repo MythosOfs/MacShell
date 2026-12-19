@@ -33,7 +33,15 @@ Scope {
         query = q;
         providerFailed = false;
         failedFor = "";
-        if (q.length < 2) { hits = []; rows = []; resultsFor = q; debounce.stop(); return; }
+        if (q.length < 2) {
+            providerActiveReqId = ++providerReqSeq;
+            providerPendingQuery = "";
+            hits = [];
+            rows = [];
+            resultsFor = q;
+            debounce.stop();
+            return;
+        }
         debounce.restart();
     }
     function applyProviderHits(a, forQ) {
@@ -92,6 +100,7 @@ Scope {
         var msg = null;
         try { msg = JSON.parse(s); } catch (e) { sc.providerFailed = true; return; }
         if (Array.isArray(msg)) {
+            if (sc.query.length < 2) return;
             sc.providerFailed = false;
             sc.applyProviderHits(msg, sc.runFor);
             return;
@@ -106,6 +115,7 @@ Scope {
             return;
         }
         if (msg.id !== undefined && Number(msg.id) !== sc.providerActiveReqId) return;
+        if (sc.query.length < 2) return;
         if (msg.ok === true && Array.isArray(msg.result)) {
             sc.providerFailed = false;
             sc.applyProviderHits(msg.result, sc.runFor);
@@ -122,7 +132,7 @@ Scope {
     }
     Process {
         id: providerProc
-        command: ["python3", "-S", "-I", sc.providerScript, "client"]
+        command: ["python3", "-S", "-B", "-I", sc.providerScript, "client"]
         stdinEnabled: true
         stdout: SplitParser { onRead: line => sc.handleProviderLine(line) }
         onExited: (exitCode, exitStatus) => {
@@ -184,9 +194,12 @@ Scope {
         var s = String(q || "").trim();
         if (s.length < 2) return [];
         // BUG-147: kick off semantic search in parallel before the stale-provider early return
+        var didSem = false;
         if (typeof sc.semanticWanted === "function" && typeof sc.semanticQueryOf === "function"
-                && typeof sc.requestSemantic === "function" && sc.semanticWanted(s))
+                && typeof sc.requestSemantic === "function" && sc.semanticWanted(s)) {
             Qt.callLater(sc.requestSemantic, sc.semanticQueryOf(s), true);
+            didSem = true;
+        }
         if (resultsFor !== s) {
             var sl = s.toLowerCase(), rl = resultsFor.toLowerCase();
             if (rl === "" || (sl.indexOf(rl) !== 0 && rl.indexOf(sl) !== 0)) return [];
@@ -199,7 +212,9 @@ Scope {
             if (h.kind === "window" && seen[h.title]) continue;
             out.push(h);
         }
+        if (didSem) sc.semRequestedInItems = true;
         var sem = (typeof sc.semanticItems === "function") ? sc.semanticItems(s, out) : [];
+        if (didSem) sc.semRequestedInItems = false;
         for (var k = 0; k < sem.length && k < 4; k++) out.push(sem[k]);
         return out;
     }
@@ -221,6 +236,7 @@ Scope {
     property int semActiveReqId: 0
     property string semPendingQuery: ""
     property bool semGotLine: false
+    property bool semRequestedInItems: false
 
     function semanticWanted(s) {
         s = String(s || "").trim();
@@ -234,7 +250,15 @@ Scope {
         semQuery = q;
         semFailed = false;
         semFailedFor = "";
-        if (q.length < 2) { semHits = []; semRows = []; semResultsFor = q; semDebounce.stop(); return; }
+        if (q.length < 2) {
+            semActiveReqId = ++semReqSeq;
+            semPendingQuery = "";
+            semHits = [];
+            semRows = [];
+            semResultsFor = q;
+            semDebounce.stop();
+            return;
+        }
         semDebounce.restart();
     }
     function applySemanticHits(a, forQ) {
@@ -299,6 +323,7 @@ Scope {
         var msg = null;
         try { msg = JSON.parse(s); } catch (e) { sc.semFailed = true; return; }
         if (Array.isArray(msg)) {
+            if (sc.semQuery.length < 2) return;
             sc.semFailed = false;
             sc.applySemanticHits(msg, sc.semFor);
             return;
@@ -314,6 +339,7 @@ Scope {
             return;
         }
         if (msg.id !== undefined && Number(msg.id) !== sc.semActiveReqId) return;
+        if (sc.semQuery.length < 2) return;
         if (msg.ok === true && Array.isArray(msg.result)) {
             sc.semFailed = false;
             sc.applySemanticHits(msg.result, sc.semFor);
@@ -327,6 +353,7 @@ Scope {
         debounce.stop();
         semDebounce.stop();
         clientIdleTimer.stop();
+        if (typeof sc.cancelAsk === "function") sc.cancelAsk();
         if (providerProc.running) {
             sc.providerStopping = true;
             sc.providerClientReady = false;
@@ -366,8 +393,8 @@ Scope {
     }
     Process {
         id: semProc
-        command: sc.semUseClient ? ["python3", "-S", "-I", sc.semanticScript, "client"]
-                                 : ["python3", "-S", "-I", sc.semanticScript, "search", sc.semFor, "--limit", "12"]
+        command: sc.semUseClient ? ["python3", "-S", "-B", "-I", sc.semanticScript, "client"]
+                                 : ["python3", "-S", "-B", "-I", sc.semanticScript, "search", sc.semFor, "--limit", "12"]
         stdinEnabled: true
         stdout: SplitParser { onRead: line => sc.handleSemanticLine(line) }
         onExited: (exitCode, exitStatus) => {
@@ -414,7 +441,7 @@ Scope {
         var s = String(q || "").trim();
         if (!semanticWanted(s)) return [];
         var sq = semanticQueryOf(s);
-        Qt.callLater(sc.requestSemantic, sq, true);
+        if (!sc.semRequestedInItems) Qt.callLater(sc.requestSemantic, sq, true);
         if (semResultsFor !== sq) return [];
         var seen = {};
         for (var i = 0; taken && i < taken.length; i++) seen[String(taken[i].title)] = true;
@@ -444,6 +471,7 @@ Scope {
     property var streamChunks: []     // incremental tokens while asking, joined only on 33 ms coalesced flush (AI2-PERF-003)
     property string streamBodyText: ""// directly bound by SpotlightPanel preview pane (0/s spResults rebuilds!)
     property string streamFirstLine: ""// directly bound by SpotlightPanel live AI row title
+    property bool streamFirstLineDone: false
     property bool streamActive: false // flips 0->1 once on first token so askItems() transitions without per-token rebuilds
     property bool streamDirty: false
     property var reply: null
@@ -476,15 +504,24 @@ Scope {
         repeat: false
         onTriggered: sc.flushStream()
     }
-    function streamBody() { return streamChunks.join(""); }
+    function streamBody() { return streamChunks.length > 0 ? streamBodyText + streamChunks.join("") : streamBodyText; }
     function flushStream() {
         streamFlushTimer.stop();
         if (!streamDirty) return;
         streamDirty = false;
-        var joined = streamChunks.join("");
-        streamBodyText = joined;
-        var nl = joined.indexOf("\n");
-        streamFirstLine = nl >= 0 ? joined.slice(0, nl) : joined;
+        if (streamChunks.length === 0) return;
+        var delta = streamChunks.join("");
+        streamChunks = [];
+        streamBodyText = streamBodyText + delta;
+        if (!streamFirstLineDone) {
+            var nl = delta.indexOf("\n");
+            if (nl >= 0) {
+                streamFirstLine = streamFirstLine + delta.slice(0, nl);
+                streamFirstLineDone = true;
+            } else {
+                streamFirstLine = streamFirstLine + delta;
+            }
+        }
     }
     function appendStream(d) {
         if (!d) return;
@@ -502,6 +539,7 @@ Scope {
         streamChunks = [];
         streamDirty = false;
         streamActive = false;
+        streamFirstLineDone = false;
         streamBodyText = "";
         streamFirstLine = "";
     }
@@ -510,9 +548,11 @@ Scope {
         if (!asking) return;
         askTimeout.stop();
         asking = false;
+        activeReqId = ++reqSeq;
         clearStream();
         feedback = I18n.tr("Cancelled");
         reply = null;
+        pendingClientMsgs = pendingClientMsgs.filter(function (m) { return !m || m.op !== "ask"; });
         sendClient({ op: "cancel", id: 0 });     // stop the generation too; the client reads stdin while an answer streams
     }
 
@@ -684,7 +724,7 @@ Scope {
     }
     Process {
         id: aiClient
-        command: ["python3", "-S", "-I", sc.aiScript, "client"]
+        command: ["python3", "-S", "-B", "-I", sc.aiScript, "client"]
         stdinEnabled: true
         stdout: SplitParser { onRead: line => sc.handleClientLine(line) }
         onExited: (code) => {
@@ -788,7 +828,7 @@ Scope {
     Process {
         id: cfgProc
         running: false
-        command: ["python3", "-S", "-I", sc.aiScript, "config"]
+        command: ["python3", "-S", "-B", "-I", sc.aiScript, "config"]
         stdout: StdioCollector { onStreamFinished: {
             var c = null;
             try { c = JSON.parse(text); } catch (e) { c = null; }
@@ -833,7 +873,7 @@ Scope {
             clearStream();
             pendingClientMsgs = [];
             if (aiClient.running) aiClient.running = false;
-            Quickshell.execDetached(["python3", "-S", "-I", aiScript, "stop"]);
+            Quickshell.execDetached(["python3", "-S", "-B", "-I", aiScript, "stop"]);
         }
     }
     function cfgNext() {
@@ -845,7 +885,7 @@ Scope {
     Process {
         id: cfgSet
         property var kv: ["", ""]
-        command: ["python3", "-S", "-I", sc.aiScript, "config-set", kv[0], kv[1]]
+        command: ["python3", "-S", "-B", "-I", sc.aiScript, "config-set", kv[0], kv[1]]
         onExited: sc.cfgNext()
     }
 }

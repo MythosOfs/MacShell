@@ -23,7 +23,7 @@ function qmlFunction(src, name) {
 
 // ── 1. AI2-PERF-001: Persistent NDJSON client wiring & tight debounce ──
 {
-    assert.match(spot, /id:\s*providerProc[\s\S]*?command:\s*\["python3",\s*"-S",\s*"-I",\s*sc\.providerScript,\s*"client"\]/);
+    assert.match(spot, /id:\s*providerProc[\s\S]*?command:\s*\["python3",\s*"-S",\s*"-B",\s*"-I",\s*sc\.providerScript,\s*"client"\]/);
     assert.match(spot, /id:\s*providerProc[\s\S]*?stdinEnabled:\s*true/);
     assert.match(spot, /id:\s*semProc[\s\S]*?sc\.semanticScript,\s*"client"/);
     assert.match(spot, /exitCode === 2[\s\S]*?sc\.semUseClient = false/);

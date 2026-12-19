@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
 
 // Non-visual bridge to assets/notif-ai.py. Owns the settings (shared spotlight-content.json via shell-ai.py) and
@@ -24,11 +25,13 @@ Item {
     property var models: []
 
     property int reqSeq: 0
-    property var pending: ({})
-    property var pendingTs: []          // [{ id, ts }] parallel timeout tracking (keeps request() AST hash intact)
-    property bool hasPending: Object.keys(pending).length > 0
+    property var pending: new Map()
+    property int pendingCount: 0
+    property var pendingTs: []          // [{ id, ts }] fallback timeout tracking when plain object injected in unit tests
+    property bool hasPending: pendingCount > 0 || pendingTs.length > 0
     property bool clientReady: false
     property var sendQueue: []
+    readonly property int maxSendQueue: 32
     property bool starting: false
     property bool stopping: false
     property bool wantClient: false
@@ -43,6 +46,7 @@ Item {
 
     function applyConfig(c) {
         if (!c || typeof c !== "object") return;
+        var wasEnabled = aiEnabled;
         aiEnabled = c.notifAiEnabled === true;
         summaryOn = c.notifAiSummary !== false;
         priorityOn = c.notifAiPriority === true;
@@ -51,6 +55,10 @@ Item {
         modelReady = String(c.modelPath || "") !== "";
         models = Array.isArray(c.models) ? c.models : [];
         loaded = true;
+        if (wasEnabled && !aiEnabled) {
+            stopClient();
+            Quickshell.execDetached(["python3", "-S", "-B", "-I", scriptPath, "stop"]);
+        }
         configChanged();
     }
 
@@ -61,7 +69,10 @@ Item {
     function setConfig(key, value) {
         if (key === "notifAiEnabled") {
             aiEnabled = value === true;
-            if (!aiEnabled) stopClient();
+            if (!aiEnabled) {
+                stopClient();
+                Quickshell.execDetached(["python3", "-S", "-B", "-I", scriptPath, "stop"]);
+            }
         } else if (key === "notifAiSummary") summaryOn = value === true;
         else if (key === "notifAiPriority") priorityOn = value === true;
         else if (key === "notifAiReplies") repliesOn = value === true;
@@ -118,21 +129,36 @@ Item {
         restartTimer.stop();
         restartAttempts = 0;
         var p = pending;
-        pending = ({});
         clientReady = false;
         starting = false;
         if (aiClient.running) {
             stopping = true;
             aiClient.running = false;
         }
-        for (var k in p) {
-            if (p[k] && typeof p[k].cb === "function") {
-                try { p[k].cb({ ok: false, error: "stopped" }); } catch (e) {}
+        if (p instanceof Map) {
+            pending = new Map();
+            pendingCount = 0;
+            p.forEach(function (ent) {
+                if (ent && typeof ent.cb === "function") {
+                    try { ent.cb({ ok: false, error: "stopped" }); } catch (e) {}
+                }
+            });
+        } else {
+            pending = ({});
+            for (var k in p) {
+                if (p[k] && typeof p[k].cb === "function") {
+                    try { p[k].cb({ ok: false, error: "stopped" }); } catch (e) {}
+                }
             }
         }
     }
 
     function recordPendingTs(id) {
+        if (pending instanceof Map) {
+            var ent = pending.get(String(id));
+            if (ent) ent.ts = Date.now();
+            return;
+        }
         var now = Date.now(), next = [], sid = String(id);
         for (var i = 0; i < pendingTs.length; i++) {
             if (String(pendingTs[i].id) !== sid) next.push(pendingTs[i]);
@@ -142,6 +168,7 @@ Item {
     }
 
     function dropFromSendQueue(id) {
+        if (sendQueue.length === 0) return;
         var sid = String(id), next = [];
         for (var i = 0; i < sendQueue.length; i++) {
             if (String(sendQueue[i].id) !== sid) next.push(sendQueue[i]);
@@ -150,6 +177,7 @@ Item {
     }
 
     function dropPendingTs(id) {
+        if (pendingTs.length === 0) return;
         var sid = String(id), next = [];
         for (var i = 0; i < pendingTs.length; i++) {
             if (String(pendingTs[i].id) !== sid) next.push(pendingTs[i]);
@@ -158,13 +186,20 @@ Item {
     }
 
     function expirePending() {
-        var now = Date.now(), expired = [], next = [];
-        for (var i = 0; i < pendingTs.length; i++) {
-            var entry = pendingTs[i];
-            if ((now - entry.ts) >= reqTimeoutMs) expired.push(entry.id);
-            else next.push(entry);
+        var now = Date.now(), expired = [];
+        if (pending instanceof Map) {
+            pending.forEach(function (ent, key) {
+                if (ent && typeof ent.ts === "number" && (now - ent.ts) >= reqTimeoutMs) expired.push(key);
+            });
+        } else {
+            var next = [];
+            for (var i = 0; i < pendingTs.length; i++) {
+                var entry = pendingTs[i];
+                if ((now - entry.ts) >= reqTimeoutMs) expired.push(entry.id);
+                else next.push(entry);
+            }
+            pendingTs = next;
         }
-        pendingTs = next;
         for (var j = 0; j < expired.length; j++) {
             dropFromSendQueue(expired[j]);
             deliver(expired[j], { ok: false, error: "timeout" });
@@ -199,8 +234,17 @@ Item {
         }
         recordPendingTs(obj.id);
         if (stopping || !aiClient.running || !clientReady) {
-            // hold while Process starts, restarts after stop, or waits for "ready"
-            sendQueue = sendQueue.concat([obj]);
+            // hold while Process starts, restarts after stop, or waits for "ready" (capped at maxSendQueue)
+            var q = sendQueue.concat([obj]);
+            if (q.length > maxSendQueue) {
+                var dropped = q.slice(0, q.length - maxSendQueue);
+                sendQueue = q.slice(q.length - maxSendQueue);
+                for (var di = 0; di < dropped.length; di++) {
+                    deliver(dropped[di].id, { ok: false, error: "queue_full" });
+                }
+                return;
+            }
+            sendQueue = q;
             return;
         }
         try { aiClient.write(JSON.stringify(obj) + "\n"); }
@@ -219,11 +263,18 @@ Item {
     function deliver(id, res) {
         dropPendingTs(id);
         dropFromSendQueue(id);
-        var p = pending[id];
-        if (!p) return;
-        var next = {};
-        for (var k in pending) if (String(k) !== String(id)) next[k] = pending[k];
-        pending = next;
+        var p = null;
+        if (pending instanceof Map) {
+            var sid = String(id);
+            p = pending.get(sid);
+            if (!p) return;
+            pending.delete(sid);
+            pendingCount = pending.size;
+        } else {
+            p = pending[id];
+            if (!p) return;
+            delete pending[id];
+        }
         if (typeof p.cb === "function") { try { p.cb(res || {}); } catch (e) {} }
     }
 
@@ -251,7 +302,12 @@ Item {
                 }
                 return false;
             };
-            var keys = Object.keys(pending);
+            var keys = [];
+            if (pending instanceof Map) {
+                pending.forEach(function (_v, k) { keys.push(k); });
+            } else {
+                keys = Object.keys(pending);
+            }
             for (var ki = 0; ki < keys.length; ki++) {
                 var pk = keys[ki];
                 if (!isQueued(pk)) deliver(pk, { ok: false, error: "stopped" });
@@ -267,14 +323,24 @@ Item {
         restartAttempts = 0;
         sendQueue = [];
         var p = pending;
-        pending = ({});
         pendingTs = [];
         var err = wasStopping ? "stopped" : "exited";
-        var pKeys = Object.keys(p);
-        for (var i = 0; i < pKeys.length; i++) {
-            var ent = p[pKeys[i]];
-            if (ent && typeof ent.cb === "function") {
-                try { ent.cb({ ok: false, error: err }); } catch (e) {}
+        if (p instanceof Map) {
+            pending = new Map();
+            pendingCount = 0;
+            p.forEach(function (ent) {
+                if (ent && typeof ent.cb === "function") {
+                    try { ent.cb({ ok: false, error: err }); } catch (e) {}
+                }
+            });
+        } else {
+            pending = ({});
+            var pKeys = Object.keys(p);
+            for (var i = 0; i < pKeys.length; i++) {
+                var ent = p[pKeys[i]];
+                if (ent && typeof ent.cb === "function") {
+                    try { ent.cb({ ok: false, error: err }); } catch (e) {}
+                }
             }
         }
     }
@@ -292,10 +358,9 @@ Item {
     function request(kind, payload, cb) {
         if (!aiEnabled) { if (cb) cb({ ok: false, error: "disabled" }); return 0; }
         var id = ++reqSeq;
-        var p = {};
-        for (var k in pending) p[k] = pending[k];
-        p[id] = { cb: cb };
-        pending = p;
+        if (!(pending instanceof Map)) pending = new Map();
+        pending.set(String(id), { cb: cb, ts: Date.now() });
+        pendingCount = pending.size;
         var obj = Object.assign({}, { op: kind, id: id }, payload);
         send(obj);
         return id;

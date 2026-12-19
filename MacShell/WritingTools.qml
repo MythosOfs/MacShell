@@ -96,7 +96,13 @@ Scope {
         streamFlushTimer.stop();
         if (!streamDirty) return;
         streamDirty = false;
-        streamText = streamChunks.join("");
+        var start = streamChunks._flushed || 0;
+        if (start === 0) {
+            streamText = streamChunks.join("");
+        } else if (start < streamChunks.length) {
+            streamText = streamText + streamChunks.slice(start).join("");
+        }
+        streamChunks._flushed = streamChunks.length;
     }
     function appendStream(delta) {
         var s = String(delta || "");
@@ -125,6 +131,7 @@ Scope {
         selectionSource = "";
         busy = false;
         activeId = 0;
+        selectionId = 0;
         showDiff = false;
         mode = "concise";
     }
@@ -144,6 +151,8 @@ Scope {
         streamFlushTimer.stop();
         busy = false;
         activeId = 0;
+        selectionId = 0;
+        pendingMsgs = [];
         if (client.running) sendClient({ op: "cancel", id: ++reqSeq });     // a client that already left has nothing to cancel
     }
 
@@ -201,7 +210,8 @@ Scope {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "ready") { clientReady = true; flushMsgs(); return; }
         if (msg.type === "selection") {
-            if (Number(msg.id) !== root.selectionId) return;
+            if (!root.open) return;
+            if (root.selectionId === 0 || msg.id === undefined || Number(msg.id) !== root.selectionId) return;
             selectionSource = String(msg.source || "");
             sourceText = String(msg.text || "");
             if (sourceText.length === 0) {
@@ -212,7 +222,7 @@ Scope {
             }
             return;
         }
-        if (msg.id !== undefined && Number(msg.id) !== activeId) return;
+        if (activeId === 0 || msg.id === undefined || Number(msg.id) !== activeId) return;
         // AI3-BUG-004: clear preview buffer before a CPU-fallback retry streams again.
         if (msg.type === "reset") { clearStream(); return; }
         if (msg.type === "delta") { appendStream(msg.delta); return; }
@@ -286,7 +296,7 @@ Scope {
 
     Process {
         id: client
-        command: ["python3", "-S", "-I", root.script, "client"]
+        command: ["python3", "-S", "-B", "-I", root.script, "client"]
         stdinEnabled: true
         stdout: SplitParser { onRead: line => root.handleLine(line) }
         onExited: {

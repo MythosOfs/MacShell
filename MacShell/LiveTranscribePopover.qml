@@ -6,13 +6,31 @@ Item {
     property var uiRef: null
     property var palRef: null
 
+    readonly property var _barFallback: ({ reduceTransparency: false })
+    readonly property var _pal: palRef ? palRef : ({
+        fg: "#FFFFFF",
+        fg2: Qt.rgba(1, 1, 1, 0.65),
+        fg3: Qt.rgba(1, 1, 1, 0.40),
+        tile: Qt.rgba(1, 1, 1, 0.08),
+        tileBorder: Qt.rgba(1, 1, 1, 0.14),
+        accent: "#0A84FF",
+        btnHover: Qt.rgba(1, 1, 1, 0.16),
+        fam: "Open Runde"
+    })
+    readonly property real _popupScale: (barRef && typeof barRef.barPopupScale === "number") ? barRef.barPopupScale : 1
+    function _font(weight) {
+        return (barRef && typeof barRef.fontForWeight === "function")
+            ? barRef.fontForWeight(weight, _pal.fam)
+            : _pal.fam;
+    }
+
     readonly property bool recording: !!barRef && barRef.txState === "recording"
     readonly property bool busy: !!barRef && (barRef.txState === "transcribing" || barRef.txState === "summarizing")
     readonly property string statusText: !barRef ? ""
         : barRef.txState === "recording" ? "Recording"
         : barRef.txState === "transcribing" ? "Transcribing\u2026"
         : barRef.txState === "summarizing" ? "Summarizing\u2026"
-        : barRef.txTranscript !== "" ? "Ready" : "Idle"
+        : String(barRef.txTranscript || "") !== "" ? "Ready" : "Idle"
     readonly property color tint: recording ? "#FF453A" : "#5E5CE6"
     function clockText(secs) {
         var total = Math.max(0, Math.floor(secs || 0));
@@ -21,41 +39,41 @@ Item {
     }
 
     property real mx: 0
-    readonly property bool latchOn: uiRef && uiRef.pop === "transcribe"
+    readonly property bool latchOn: !!uiRef && uiRef.pop === "transcribe"
     onLatchOnChanged: {
-        if (latchOn) mx = uiRef.menuX;
+        if (latchOn && uiRef) mx = uiRef.menuX || 0;
         if (barRef) barRef.txPopOpen = latchOn;
     }
     Component.onDestruction: if (barRef && latchOn) barRef.txPopOpen = false
 
     width: 396
     height: txCol.height + 28
-    x: Math.max(6, Math.min(uiRef.width - width * barRef.barPopupScale - 8, txPop.mx - width / 2))
-    y: barRef.barH + 6
+    x: Math.max(6, Math.min((uiRef ? (uiRef.width || 0) : 1280) - width * _popupScale - 8, txPop.mx - width / 2))
+    y: (barRef ? (barRef.barH || 28) : 28) + 6
     opacity: latchOn ? 1 : 0
     visible: opacity > 0
-    scale: barRef.barPopupScale * (latchOn ? 1 : 0.96)
+    scale: _popupScale * (latchOn ? 1 : 0.96)
     transformOrigin: Item.Top
-    Behavior on opacity { NumberAnimation { duration: 110 } }
-    Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+    Behavior on opacity { NumberAnimation { duration: (barRef && barRef.reduceMotion) ? 0 : 110 } }
+    Behavior on scale { NumberAnimation { duration: (barRef && barRef.reduceMotion) ? 0 : 140; easing.type: Easing.OutCubic } }
 
     LGlass {
-        barCtx: barRef
+        barCtx: barRef ? barRef : txPop._barFallback
         anchors.fill: parent
-        backdrop: uiRef.glassSrc
-        shaderUrl: barRef.glassShaderUrl
-        liquid: barRef.liquidActive
-        dark: barRef.effDark
+        backdrop: uiRef ? uiRef.glassSrc : null
+        shaderUrl: barRef ? (barRef.glassShaderUrl || "") : ""
+        liquid: !!(barRef && barRef.liquidActive)
+        dark: barRef ? !!barRef.effDark : true
         bx: txPop.x; by: txPop.y
         cornerR: 22
-        tint: barRef.glassOpacity
+        tint: barRef ? (barRef.glassOpacity || 0) : 0
         thickness: 22
-        strength: 0.55 * barRef.glassLiquid
-        rim: barRef.glassRim
-        grain: barRef.glassGrain
+        strength: 0.55 * (barRef ? (barRef.glassLiquid || 0) : 0)
+        rim: barRef ? (barRef.glassRim || 0) : 0
+        grain: barRef ? (barRef.glassGrain || 0) : 0
         blur: 42
-        debug: barRef.glassDebug
-        onShaderError: barRef.glassState = "failed"
+        debug: !!(barRef && barRef.glassDebug)
+        onShaderError: if (barRef) barRef.glassState = "failed"
         rimTint: 1
         ringW: 1.4
     }
@@ -63,8 +81,8 @@ Item {
         z: 2
         anchors.fill: parent
         cornerR: 22
-        dark: barRef.effDark
-        tint: barRef.menuBorderColor
+        dark: barRef ? !!barRef.effDark : true
+        tint: (barRef && barRef.menuBorderColor) ? barRef.menuBorderColor : "#8A9AB5"
     }
     MouseArea { anchors.fill: parent }
 
@@ -115,8 +133,8 @@ Item {
                 anchors.leftMargin: 9
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Live Transcription"
-                color: palRef.fg
-                font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam)
+                color: txPop._pal.fg
+                font.family: txPop._font(Font.DemiBold)
                 font.pixelSize: 13
                 font.weight: Font.DemiBold
             }
@@ -126,9 +144,9 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 height: 22; radius: 11
                 width: txStatusRow.implicitWidth + 18
-                color: palRef.tile
+                color: txPop._pal.tile
                 border.width: 1
-                border.color: palRef.tileBorder
+                border.color: txPop._pal.tileBorder
                 Row {
                     id: txStatusRow
                     anchors.centerIn: parent
@@ -136,13 +154,13 @@ Item {
                     Rectangle {
                         width: 6; height: 6; radius: 3
                         anchors.verticalCenter: parent.verticalCenter
-                        color: txPop.recording ? "#FF453A" : (txPop.busy ? "#5E5CE6" : palRef.fg3)
+                        color: txPop.recording ? "#FF453A" : (txPop.busy ? "#5E5CE6" : txPop._pal.fg3)
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         text: txPop.statusText
-                        color: palRef.fg2
-                        font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam)
+                        color: txPop._pal.fg2
+                        font.family: txPop._font(Font.DemiBold)
                         font.pixelSize: 10
                         font.weight: Font.DemiBold
                     }
@@ -156,8 +174,8 @@ Item {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Source"
-                color: palRef.fg2
-                font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam)
+                color: txPop._pal.fg2
+                font.family: txPop._font(Font.DemiBold)
                 font.pixelSize: 11
                 font.weight: Font.DemiBold
             }
@@ -169,16 +187,16 @@ Item {
                     model: [{ id: "mic", label: "Microphone" }, { id: "system", label: "System Audio" }]
                     Rectangle {
                         required property var modelData
-                        readonly property bool active: barRef.txSource === modelData.id
+                        readonly property bool active: !!barRef && barRef.txSource === modelData.id
                         width: 108; height: 26; radius: 8
-                        color: active ? palRef.accent : palRef.tile
+                        color: active ? txPop._pal.accent : txPop._pal.tile
                         border.width: 1
-                        border.color: active ? "transparent" : palRef.tileBorder
+                        border.color: active ? "transparent" : txPop._pal.tileBorder
                         Text {
                             anchors.centerIn: parent
                             text: modelData.label
-                            color: parent.active ? "white" : palRef.fg
-                            font.family: barRef.fontForWeight(parent.active ? Font.DemiBold : Font.Normal, palRef.fam)
+                            color: parent.active ? "white" : txPop._pal.fg
+                            font.family: txPop._font(parent.active ? Font.DemiBold : Font.Normal)
                             font.pixelSize: 11
                             font.weight: parent.active ? Font.DemiBold : Font.Normal
                         }
@@ -186,7 +204,7 @@ Item {
                             anchors.fill: parent
                             enabled: !txPop.recording
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: barRef.txSource = modelData.id
+                            onClicked: if (barRef) barRef.txSource = modelData.id
                         }
                     }
                 }
@@ -199,8 +217,8 @@ Item {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Mode"
-                color: palRef.fg2
-                font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam)
+                color: txPop._pal.fg2
+                font.family: txPop._font(Font.DemiBold)
                 font.pixelSize: 11
                 font.weight: Font.DemiBold
             }
@@ -212,16 +230,16 @@ Item {
                     model: [{ id: "note", label: "Note + Summary" }, { id: "dictation", label: "Dictation" }]
                     Rectangle {
                         required property var modelData
-                        readonly property bool active: barRef.txMode === modelData.id
+                        readonly property bool active: !!barRef && barRef.txMode === modelData.id
                         width: 108; height: 26; radius: 8
-                        color: active ? palRef.accent : palRef.tile
+                        color: active ? txPop._pal.accent : txPop._pal.tile
                         border.width: 1
-                        border.color: active ? "transparent" : palRef.tileBorder
+                        border.color: active ? "transparent" : txPop._pal.tileBorder
                         Text {
                             anchors.centerIn: parent
                             text: modelData.label
-                            color: parent.active ? "white" : palRef.fg
-                            font.family: barRef.fontForWeight(parent.active ? Font.DemiBold : Font.Normal, palRef.fam)
+                            color: parent.active ? "white" : txPop._pal.fg
+                            font.family: txPop._font(parent.active ? Font.DemiBold : Font.Normal)
                             font.pixelSize: 11
                             font.weight: parent.active ? Font.DemiBold : Font.Normal
                         }
@@ -229,7 +247,7 @@ Item {
                             anchors.fill: parent
                             enabled: !txPop.recording
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: barRef.txMode = modelData.id
+                            onClicked: if (barRef) barRef.txMode = modelData.id
                         }
                     }
                 }
@@ -242,8 +260,8 @@ Item {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Language"
-                color: palRef.fg2
-                font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam)
+                color: txPop._pal.fg2
+                font.family: txPop._font(Font.DemiBold)
                 font.pixelSize: 11
                 font.weight: Font.DemiBold
             }
@@ -255,16 +273,16 @@ Item {
                     model: [{ id: "auto", label: "Auto" }, { id: "de", label: "DE" }, { id: "en", label: "EN" }]
                     Rectangle {
                         required property var modelData
-                        readonly property bool active: barRef.txLanguage === modelData.id
+                        readonly property bool active: !!barRef && barRef.txLanguage === modelData.id
                         width: 54; height: 26; radius: 8
-                        color: active ? palRef.accent : palRef.tile
+                        color: active ? txPop._pal.accent : txPop._pal.tile
                         border.width: 1
-                        border.color: active ? "transparent" : palRef.tileBorder
+                        border.color: active ? "transparent" : txPop._pal.tileBorder
                         Text {
                             anchors.centerIn: parent
                             text: modelData.label
-                            color: parent.active ? "white" : palRef.fg
-                            font.family: barRef.fontForWeight(parent.active ? Font.DemiBold : Font.Normal, palRef.fam)
+                            color: parent.active ? "white" : txPop._pal.fg
+                            font.family: txPop._font(parent.active ? Font.DemiBold : Font.Normal)
                             font.pixelSize: 11
                             font.weight: parent.active ? Font.DemiBold : Font.Normal
                         }
@@ -272,7 +290,7 @@ Item {
                             anchors.fill: parent
                             enabled: !txPop.recording
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: barRef.txLanguage = modelData.id
+                            onClicked: if (barRef) barRef.txLanguage = modelData.id
                         }
                     }
                 }
@@ -288,17 +306,17 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 0
                 Text {
-                    text: txPop.clockText(barRef.txSecs)
-                    color: palRef.fg
-                    font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam)
+                    text: txPop.clockText(barRef ? barRef.txSecs : 0)
+                    color: txPop._pal.fg
+                    font.family: txPop._font(Font.DemiBold)
                     font.pixelSize: 26
                     font.weight: Font.DemiBold
                 }
                 Text {
-                    text: txPop.recording ? (barRef.txSource === "system" ? "Call monitor" : "Microphone")
-                                         : (barRef.txTranscript !== "" ? "Transcript saved" : "Ready when you are")
-                    color: palRef.fg2
-                    font.family: barRef.fontForWeight(Font.Normal, palRef.fam)
+                    text: txPop.recording ? (barRef && barRef.txSource === "system" ? "Call monitor" : "Microphone")
+                                         : (barRef && String(barRef.txTranscript || "") !== "" ? "Transcript saved" : "Ready when you are")
+                    color: txPop._pal.fg2
+                    font.family: txPop._font(Font.Normal)
                     font.pixelSize: 11
                 }
             }
@@ -308,10 +326,10 @@ Item {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 width: 116; height: 38; radius: 19
-                color: txPop.recording ? "#FF453A" : palRef.accent
-                opacity: barRef.txAvailable || txPop.recording ? 1 : 0.45
+                color: txPop.recording ? "#FF453A" : txPop._pal.accent
+                opacity: (barRef && barRef.txAvailable) || txPop.recording ? 1 : 0.45
                 scale: txMainMa.pressed ? 0.96 : 1
-                Behavior on scale { NumberAnimation { duration: 110 } }
+                Behavior on scale { NumberAnimation { duration: (barRef && barRef.reduceMotion) ? 0 : 110 } }
                 Row {
                     anchors.centerIn: parent
                     spacing: 7
@@ -324,7 +342,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         text: txPop.recording ? "Stop" : "Record"
                         color: "white"
-                        font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam)
+                        font.family: txPop._font(Font.DemiBold)
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
                     }
@@ -333,19 +351,19 @@ Item {
                     id: txMainMa
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    enabled: !txPop.busy && (barRef.txAvailable || txPop.recording)
-                    onClicked: txPop.recording ? barRef.txStop() : barRef.txStart()
+                    enabled: !txPop.busy && ((barRef && barRef.txAvailable) || txPop.recording)
+                    onClicked: if (barRef) { if (txPop.recording) barRef.txStop(); else barRef.txStart(); }
                 }
             }
         }
 
         Text {
-            visible: barRef.txError !== ""
+            visible: !!barRef && String(barRef.txError || "") !== ""
             width: parent.width
-            text: barRef.txError
+            text: barRef ? String(barRef.txError || "") : ""
             wrapMode: Text.WordWrap
             color: "#FF453A"
-            font.family: barRef.fontForWeight(Font.Normal, palRef.fam)
+            font.family: txPop._font(Font.Normal)
             font.pixelSize: 11
         }
 
@@ -353,9 +371,9 @@ Item {
             width: parent.width
             height: 92
             radius: 12
-            color: palRef.tile
+            color: txPop._pal.tile
             border.width: 1
-            border.color: palRef.tileBorder
+            border.color: txPop._pal.tileBorder
             Flickable {
                 id: txScroll
                 anchors.fill: parent
@@ -368,16 +386,18 @@ Item {
                 Text {
                     id: txText
                     width: parent.width
-                    text: barRef.txTranscript !== "" ? barRef.txTranscript
-                                                     : (txPop.recording ? "Listening\u2026 live transcript will appear here."
-                                                     : (txPop.busy ? "Working\u2026" : "The transcript appears here after you stop recording."))
-                    color: barRef.txTranscript !== "" ? palRef.fg : palRef.fg3
+                    text: txPop.visible
+                          ? (barRef && String(barRef.txTranscript || "") !== "" ? String(barRef.txTranscript || "")
+                             : (txPop.recording ? "Listening\u2026 live transcript will appear here."
+                             : (txPop.busy ? "Working\u2026" : "The transcript appears here after you stop recording.")))
+                          : ""
+                    color: (barRef && String(barRef.txTranscript || "") !== "") ? txPop._pal.fg : txPop._pal.fg3
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    font.family: barRef.fontForWeight(Font.Normal, palRef.fam)
+                    font.family: txPop._font(Font.Normal)
                     font.pixelSize: 12
                     onImplicitHeightChanged: {
-                        if (txPop.recording && txScroll.contentHeight > txScroll.height)
+                        if (txPop.visible && txPop.recording && txScroll.contentHeight > txScroll.height)
                             txScroll.contentY = txScroll.contentHeight - txScroll.height;
                     }
                 }
@@ -391,8 +411,8 @@ Item {
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Summary"
-                color: palRef.fg2
-                font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam)
+                color: txPop._pal.fg2
+                font.family: txPop._font(Font.DemiBold)
                 font.pixelSize: 11
                 font.weight: Font.DemiBold
             }
@@ -401,17 +421,17 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 6
                 Rectangle {
-                    visible: barRef.txTranscript !== ""
+                    visible: !!barRef && String(barRef.txTranscript || "") !== ""
                     width: 92; height: 24; radius: 8
-                    color: summarizeMa.pressed ? palRef.btnHover : palRef.tile
+                    color: summarizeMa.pressed ? txPop._pal.btnHover : txPop._pal.tile
                     border.width: 1
-                    border.color: palRef.tileBorder
-                    opacity: barRef.txSummaryAvailable && !txPop.busy && !txPop.recording ? 1 : 0.4
+                    border.color: txPop._pal.tileBorder
+                    opacity: (barRef && barRef.txSummaryAvailable) && !txPop.busy && !txPop.recording ? 1 : 0.4
                     Text {
                         anchors.centerIn: parent
-                        text: barRef.txSummary !== "" ? "Regenerate" : "Summarize"
-                        color: palRef.fg
-                        font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam)
+                        text: (barRef && String(barRef.txSummary || "") !== "") ? "Regenerate" : "Summarize"
+                        color: txPop._pal.fg
+                        font.family: txPop._font(Font.DemiBold)
                         font.pixelSize: 11
                         font.weight: Font.DemiBold
                     }
@@ -419,21 +439,21 @@ Item {
                         id: summarizeMa
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        enabled: barRef.txSummaryAvailable && !txPop.busy && !txPop.recording
-                        onClicked: barRef.txSummarize()
+                        enabled: !!(barRef && barRef.txSummaryAvailable) && !txPop.busy && !txPop.recording
+                        onClicked: if (barRef && typeof barRef.txSummarize === "function") barRef.txSummarize()
                     }
                 }
                 Rectangle {
-                    visible: barRef.txTranscript !== ""
+                    visible: !!barRef && String(barRef.txTranscript || "") !== ""
                     width: 62; height: 24; radius: 8
-                    color: copyMa.pressed ? palRef.btnHover : palRef.tile
+                    color: copyMa.pressed ? txPop._pal.btnHover : txPop._pal.tile
                     border.width: 1
-                    border.color: palRef.tileBorder
+                    border.color: txPop._pal.tileBorder
                     Text {
                         anchors.centerIn: parent
                         text: "Copy"
-                        color: palRef.fg
-                        font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam)
+                        color: txPop._pal.fg
+                        font.family: txPop._font(Font.DemiBold)
                         font.pixelSize: 11
                         font.weight: Font.DemiBold
                     }
@@ -441,40 +461,40 @@ Item {
                         id: copyMa
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: barRef.txCopy()
+                        onClicked: if (barRef && typeof barRef.txCopy === "function") barRef.txCopy()
                     }
                 }
             }
         }
 
         Rectangle {
-            visible: barRef.txSummary !== ""
+            visible: !!barRef && String(barRef.txSummary || "") !== ""
             width: parent.width
             height: Math.max(58, txSummaryText.implicitHeight + 20)
             radius: 12
-            color: Qt.rgba(Qt.color(palRef.accent).r, Qt.color(palRef.accent).g, Qt.color(palRef.accent).b, 0.10)
+            color: Qt.rgba(Qt.color(txPop._pal.accent).r, Qt.color(txPop._pal.accent).g, Qt.color(txPop._pal.accent).b, 0.10)
             border.width: 1
-            border.color: Qt.rgba(Qt.color(palRef.accent).r, Qt.color(palRef.accent).g, Qt.color(palRef.accent).b, 0.24)
+            border.color: Qt.rgba(Qt.color(txPop._pal.accent).r, Qt.color(txPop._pal.accent).g, Qt.color(txPop._pal.accent).b, 0.24)
             Text {
                 id: txSummaryText
                 x: 10; y: 10
                 width: parent.width - 20
-                text: barRef.txSummary
-                color: palRef.fg
+                text: (txPop.visible && barRef) ? String(barRef.txSummary || "") : ""
+                color: txPop._pal.fg
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
-                font.family: barRef.fontForWeight(Font.Normal, palRef.fam)
+                font.family: txPop._font(Font.Normal)
                 font.pixelSize: 12
             }
         }
 
         Text {
-            visible: barRef.txFile !== ""
+            visible: !!barRef && String(barRef.txFile || "") !== ""
             width: parent.width
-            text: "Saved to " + barRef.txFile
+            text: barRef ? ("Saved to " + String(barRef.txFile || "")) : ""
             elide: Text.ElideMiddle
-            color: palRef.fg3
-            font.family: barRef.fontForWeight(Font.Normal, palRef.fam)
+            color: txPop._pal.fg3
+            font.family: txPop._font(Font.Normal)
             font.pixelSize: 10
         }
     }
