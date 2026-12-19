@@ -34,5 +34,18 @@ ListView {
         font.features: { "tnum": 1 }
         MouseArea { anchors.fill: parent; onClicked: wh.currentIndex = parent.index }
     }
-    WheelHandler { onWheel: e => { wh.currentIndex = Math.max(0, Math.min(wh.count - 1, wh.currentIndex + (e.angleDelta.y < 0 ? 1 : -1))); } }
+    property real wheelAccum: 0
+    WheelHandler {
+        onWheel: e => {
+            var dy = e.angleDelta.y;
+            if (!dy) return;
+            wh.wheelAccum += dy;
+            var steps = 0;
+            while (wh.wheelAccum >= 120) { wh.wheelAccum -= 120; steps--; }
+            while (wh.wheelAccum <= -120) { wh.wheelAccum += 120; steps++; }
+            if (steps !== 0) {
+                wh.currentIndex = Math.max(0, Math.min(wh.count - 1, wh.currentIndex + steps));
+            }
+        }
+    }
 }

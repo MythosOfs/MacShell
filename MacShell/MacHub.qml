@@ -554,6 +554,8 @@ Item {
                                         property real orbitT: 1
                                         property real splashT: 1
                                         property real wavePhase: 0
+                                        property real lastWaveMs: 0
+                                        readonly property real waveRadPerMs: (Math.PI * 200) / 240000
 
                                         function triggerSplash() { splashAnim.restart(); }
                                         function triggerOrbit() { orbitAnim.restart(); splashAnim.restart(); }
@@ -562,6 +564,9 @@ Item {
                                             target: hubPop
                                             function onOpenSeqChanged() {
                                                 if (hubPop.openSeq > 0) budsStage.triggerOrbit();
+                                            }
+                                            function onVisibleChanged() {
+                                                budsStage.lastWaveMs = hubPop.visible ? Date.now() : 0;
                                             }
                                         }
 
@@ -577,11 +582,19 @@ Item {
                                             from: 0; to: 1; duration: 880
                                             easing.type: Easing.OutCubic
                                         }
-                                        NumberAnimation on wavePhase {
-                                            running: hubPop.visible
-                                            from: 0; to: Math.PI * 200
-                                            duration: 240000
-                                            loops: Animation.Infinite
+                                        // 25 fps monotonic phase clock: cuts 9-Canvas repaints 2.4-5.8x on 60-144 Hz
+                                        // and eliminates the 240 s wrap jump across non-integer frequency multipliers.
+                                        Timer {
+                                            id: waveTimer
+                                            interval: 40
+                                            repeat: true
+                                            running: hubPop.visible && !(barCtx && barCtx.reduceMotion)
+                                            onTriggered: {
+                                                var now = Date.now();
+                                                var dt = budsStage.lastWaveMs > 0 ? Math.min(100, Math.max(0, now - budsStage.lastWaveMs)) : interval;
+                                                budsStage.lastWaveMs = now;
+                                                budsStage.wavePhase += dt * budsStage.waveRadPerMs;
+                                            }
                                         }
 
                                         onWavePhaseChanged: { waterCanvas.requestPaint(); frontOrbitCanvas.requestPaint(); }
@@ -631,12 +644,17 @@ Item {
                                                 ctx.fillStyle = grad;
                                                 ctx.fillRect(0, 0, width, height);
 
-                                                // 2. Three 3D perspective-shaded undulating water-wave contours (silky ripples, flowing & airy)
+                                                // 2. Three 3D perspective-shaded undulating water-wave contours (1 gradient stroke per ring: 168 -> 3 strokes)
                                                 var bases = [38, 69, 102];
                                                 var alphas = [0.14, 0.08, 0.03];
                                                 for (var rIdx = 0; rIdx < 3; rIdx++) {
                                                     var rb = bases[rIdx];
-                                                    var prevX = 0, prevY = 0;
+                                                    var ryMax = (rb + 6.4 * 0.65) * 0.43;
+                                                    var wGrad = ctx.createLinearGradient(0, cy - ryMax, 0, cy + ryMax);
+                                                    wGrad.addColorStop(0.0, Qt.rgba(col.r, col.g, col.b, alphas[rIdx] * 0.42));
+                                                    wGrad.addColorStop(0.5, Qt.rgba(col.r, col.g, col.b, alphas[rIdx] * 0.71));
+                                                    wGrad.addColorStop(1.0, Qt.rgba(col.r, col.g, col.b, alphas[rIdx]));
+                                                    ctx.beginPath();
                                                     for (var st = 0; st <= 56; st++) {
                                                         var ang = (st / 56) * Math.PI * 2;
                                                         var wob = 3.0 * Math.sin(3 * ang + ph * 1.5 * dir + rIdx * 1.1)
@@ -648,18 +666,13 @@ Item {
                                                         var ry = (rb + wob * 0.65) * 0.43;
                                                         var px = cx + Math.cos(ang) * rx;
                                                         var py = cy + Math.sin(ang) * ry;
-                                                        if (st > 0) {
-                                                            // Depth cue: sin(ang) > 0 is foreground near viewer, sin(ang) < 0 is far background
-                                                            var depthF = 0.42 + 0.58 * ((Math.sin(ang) + 1.0) * 0.5);
-                                                            ctx.beginPath();
-                                                            ctx.moveTo(prevX, prevY);
-                                                            ctx.lineTo(px, py);
-                                                            ctx.lineWidth = (rIdx === 0 ? 0.85 : 0.60) * (0.72 + 0.42 * depthF);
-                                                            ctx.strokeStyle = Qt.rgba(col.r, col.g, col.b, alphas[rIdx] * depthF);
-                                                            ctx.stroke();
-                                                        }
-                                                        prevX = px; prevY = py;
+                                                        if (st === 0) ctx.moveTo(px, py);
+                                                        else ctx.lineTo(px, py);
                                                     }
+                                                    ctx.closePath();
+                                                    ctx.lineWidth = rIdx === 0 ? 0.85 : 0.60;
+                                                    ctx.strokeStyle = wGrad;
+                                                    ctx.stroke();
                                                 }
 
                                                 // 3. Flowing Silk Bezier Acoustic Energy Tethers (Case <-> Left Bud & Case <-> Right Bud)
@@ -1408,7 +1421,9 @@ Item {
                                 id: eqStudioSlot
                                 seq: hubPop.openSeq; row: 4; col: 0; cornerR: 21
                                 width: parent.width
-                                readonly property real fullEqH: 72
+                                readonly property var eqList: barCtx.earbudsState.supportedEq || ["Normal", "Bass Boost", "Soft", "Dynamic", "Clear", "Treble Boost"]
+                                readonly property int eqRows: Math.max(2, Math.ceil(Math.max(1, eqList.length) / 3))
+                                readonly property real fullEqH: 10 + eqRows * 30 + (eqRows - 1) * 2
                                 property real openP: barCtx.earbudsEqExpanded ? 1 : 0
                                 Behavior on openP {
                                     NumberAnimation {
@@ -1420,8 +1435,6 @@ Item {
                                 height: Math.max(0, Math.round(fullEqH * Math.min(1.0, openP)))
                                 visible: openP > 0.008
                                 glow: openP > 0.92
-
-                                readonly property var eqList: barCtx.earbudsState.supportedEq || ["Normal", "Bass Boost", "Soft", "Dynamic", "Clear", "Treble Boost"]
                                 readonly property string presetName: barCtx.earbudsState.eqPreset || "Dynamic"
                                 readonly property int activeIdx: Math.max(0, eqList.indexOf(presetName))
 
@@ -1483,14 +1496,16 @@ Item {
                                             width: parent.width - 10
                                             height: parent.height - 10
 
+                                            readonly property int cols: 3
+                                            readonly property int rows: Math.max(2, Math.ceil(Math.max(1, count) / cols))
                                             readonly property real colGap: 2
                                             readonly property real rowGap: 2
-                                            readonly property real cellW: (width - colGap * 2) / 3
-                                            readonly property real cellH: (height - rowGap) / 2
+                                            readonly property real cellW: (width - colGap * (cols - 1)) / cols
+                                            readonly property real cellH: (height - rowGap * (rows - 1)) / rows
                                             readonly property int count: eqStudioSlot.eqList.length
 
-                                            function cellX(i) { return (i % 3) * (cellW + colGap); }
-                                            function cellY(i) { return Math.floor(i / 3) * (cellH + rowGap); }
+                                            function cellX(i) { return (i % cols) * (cellW + colGap); }
+                                            function cellY(i) { return Math.floor(i / cols) * (cellH + rowGap); }
 
                                             // 4 independent edges for 2D viscous surface-tension stretching
                                             property real pL: 0
@@ -1590,13 +1605,14 @@ Item {
 
                                             // 1. Whisper-faint 1px vertical dividers between unselected neighbors (auto-dissolve next to active droplet)
                                             Repeater {
-                                                model: 4
+                                                model: eqSeg2D.rows * (eqSeg2D.cols - 1)
                                                 delegate: Rectangle {
                                                     required property int index
-                                                    readonly property int rowIdx: Math.floor(index / 2)
-                                                    readonly property int colIdx: index % 2
-                                                    readonly property int leftCell: rowIdx * 3 + colIdx
+                                                    readonly property int rowIdx: Math.floor(index / (eqSeg2D.cols - 1))
+                                                    readonly property int colIdx: index % (eqSeg2D.cols - 1)
+                                                    readonly property int leftCell: rowIdx * eqSeg2D.cols + colIdx
                                                     readonly property int rightCell: leftCell + 1
+                                                    visible: rightCell < eqSeg2D.count
                                                     width: 1; height: 13
                                                     x: Math.round(eqSeg2D.cellX(leftCell) + eqSeg2D.cellW + eqSeg2D.colGap * 0.5)
                                                     y: Math.round(eqSeg2D.cellY(leftCell) + (eqSeg2D.cellH - height) / 2)
@@ -1726,9 +1742,9 @@ Item {
 
                                                 function pt(m) { return eqMa.mapToItem(eqSeg2D, m.x, m.y); }
                                                 function idxAt(px, py) {
-                                                    var c = px < eqSeg2D.cellX(1) ? 0 : (px < eqSeg2D.cellX(2) ? 1 : 2);
-                                                    var r = py < eqSeg2D.cellY(3) ? 0 : 1;
-                                                    return Math.max(0, Math.min(eqSeg2D.count - 1, r * 3 + c));
+                                                    var c = Math.max(0, Math.min(eqSeg2D.cols - 1, Math.floor(px / Math.max(1, eqSeg2D.cellW + eqSeg2D.colGap))));
+                                                    var r = Math.max(0, Math.min(eqSeg2D.rows - 1, Math.floor(py / Math.max(1, eqSeg2D.cellH + eqSeg2D.rowGap))));
+                                                    return Math.max(0, Math.min(eqSeg2D.count - 1, r * eqSeg2D.cols + c));
                                                 }
 
                                                 onEntered: eqSeg2D.hovIdx = -1

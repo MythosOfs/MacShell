@@ -284,7 +284,14 @@ Item {
                                 kind: "gamepad"; onTint: "#30D158"
                                 title: I18n.tr("Game Mode")
                                 subtitle: barCtx.gamingAutoActive && !barCtx.gamingMode ? I18n.tr("On (game detected)") : (barCtx.gaming ? I18n.tr("On") : (barCtx.gamingAuto ? I18n.tr("Auto") : I18n.tr("Off")))
-                                onClicked: barCtx.gamingMode = !barCtx.gaming
+                                onClicked: {
+                                    if (barCtx.gaming) {
+                                        barCtx.gamingMode = false;
+                                        if (barCtx.gamingAutoActive) barCtx.gamingAutoActive = false;
+                                    } else {
+                                        barCtx.gamingMode = true;
+                                    }
+                                }
                             }
                         }
                         Component {

@@ -60,7 +60,6 @@ Scope {
         if (!match) { clearFqArm(); return; }
         var sendKill = function () {
             if (match.pid > 0) Quickshell.execDetached(["kill", "-9", String(match.pid)]);
-            else Quickshell.execDetached(["pkill", "-9", "-x", match.name]);
         };
         clearFqArm();
         closeForceQuit();
@@ -71,21 +70,22 @@ Scope {
 
     // ── Native Activity Monitor state ──
     property bool activityOpen: false
-    property string actTab: "cpu"       // "cpu" | "memory" | "disk" | "network"
+    property string actTab: "cpu"       // "cpu" | "memory" | "disk"
     property string actFilter: ""
-    property var procList: []           // [{ pid, name, cpu, mem, rssMb }]
+    property var procList: []           // [{ pid, name, cpu, mem, rssMb, ioKbs }]
     property int actSelectedPid: -1
+    property string actError: ""
     property int liveCpuPct: 0
     property int liveRamPct: 0
     property int liveDiskPct: 0
     property string liveNetSpeed: "\u2014"
     readonly property string sysmonScript: decodeURIComponent(String(Qt.resolvedUrl("sysmon_reader.py")).replace(/^file:\/\//, ""))
-    function openActivity() { activityOpen = true; refreshProcs(); }
-    onActivityOpenChanged: if (!activityOpen) actKeep.restart()
+    function openActivity() { activityOpen = true; actError = ""; refreshProcs(); }
+    onActivityOpenChanged: if (!activityOpen) { actKeep.restart(); actError = ""; }
     Timer { id: actKeep; interval: 400 }
     function closeActivity() { activityOpen = false; }
     function toggleActivity() { if (activityOpen) closeActivity(); else openActivity(); }
-    readonly property var actTabs: ["cpu", "memory", "disk", "network"]
+    readonly property var actTabs: ["cpu", "memory", "disk"]
     // the same filter the Activity Monitor list uses, shared by mouse and keyboard selection
     function actVisible() {
         var q = actFilter.trim().toLowerCase();
@@ -111,23 +111,44 @@ Scope {
         for (var i = 0; i < procList.length; i++) if (procList[i].pid === pid) return procList[i];
         return null;
     }
+    property int killTargetPid: 0
+    Process {
+        id: actKillProc
+        running: false
+        onExited: code => {
+            var pid = root.killTargetPid;
+            root.killTargetPid = 0;
+            if (code === 0) {
+                root.actError = "";
+                root.removeProc(pid);
+                if (root.actSelectedPid === pid) root.actSelectedPid = -1;
+            } else {
+                root.actError = I18n.tr("Could not stop process") + " (PID " + pid + ")";
+            }
+        }
+    }
     function actKill(sig) {
-        if (actSelectedPid <= 0) return;
+        if (actSelectedPid <= 0 || actKillProc.running) return;
         var p = actProcFor(actSelectedPid);
         if (!p) { actSelectedPid = -1; return; }
-        Quickshell.execDetached(["kill", sig, String(p.pid)]);
-        removeProc(p.pid);
-        actSelectedPid = -1;
+        actError = "";
+        killTargetPid = p.pid;
+        actKillProc.command = ["kill", sig, String(p.pid)];
+        actKillProc.running = true;
     }
     function actForceQuit() {
-        if (actSelectedPid <= 0) return;
+        if (actSelectedPid <= 0 || actKillProc.running) return;
         var p = actProcFor(actSelectedPid);
         if (!p) { actSelectedPid = -1; return; }
         if (actArmedPid !== p.pid || actArmedName !== p.name) { actArmedPid = p.pid; actArmedName = p.name; return; }
-        var sendKill = function () { Quickshell.execDetached(["kill", "-9", String(p.pid)]); };
+        var pid = p.pid;
+        var sendKill = function () {
+            root.actError = "";
+            root.killTargetPid = pid;
+            actKillProc.command = ["kill", "-9", String(pid)];
+            actKillProc.running = true;
+        };
         actArmedPid = 0; actArmedName = "";
-        removeProc(p.pid);
-        actSelectedPid = -1;
         // Same capture pause as the Force Quit dialog (Item 543).
         if (root.hub && root.hub.closeQuietly) root.hub.closeQuietly(sendKill); else sendKill();
     }
@@ -158,30 +179,85 @@ Scope {
             }
         }
     }
+    readonly property bool actVisibleNow: root.activityOpen && actLoader.status === Loader.Ready && !!actLoader.item && actLoader.item.visible
     function refreshProcs() {
+        if (!root.activityOpen) return;
         if (!procPoll.running) procPoll.running = true;
     }
+    // Sample two /proc/<pid>/stat snapshots 250 ms apart for live % CPU (not lifetime ps pcpu)
+    // and /proc/<pid>/io deltas for real per-process disk I/O rate (KB/s).
+    readonly property string procSamplerCode:
+        "import json,os,sys,time\n" +
+        "mode=sys.argv[1] if len(sys.argv)>1 else 'cpu'\n" +
+        "dt=0.25\n" +
+        "pg=os.sysconf('SC_PAGE_SIZE')\n" +
+        "ncpu=os.cpu_count() or 1\n" +
+        "def total_cpu():\n" +
+        "  try:\n" +
+        "    with open('/proc/stat') as f: p=f.readline().split()\n" +
+        "    return sum(int(x) for x in p[1:8])\n" +
+        "  except Exception: return 0\n" +
+        "def mem_total_kb():\n" +
+        "  try:\n" +
+        "    with open('/proc/meminfo') as f:\n" +
+        "      for l in f:\n" +
+        "        if l.startswith('MemTotal:'): return int(l.split()[1])\n" +
+        "  except Exception: pass\n" +
+        "  return 1\n" +
+        "def snap():\n" +
+        "  res={}\n" +
+        "  for n in os.listdir('/proc'):\n" +
+        "    if not n.isdigit(): continue\n" +
+        "    try:\n" +
+        "      with open('/proc/'+n+'/stat') as f: s=f.read()\n" +
+        "      i=s.rfind(')')\n" +
+        "      if i<0: continue\n" +
+        "      name=s[s.find('(')+1:i]\n" +
+        "      flds=s[i+2:].split()\n" +
+        "      cpu=int(flds[11])+int(flds[12])\n" +
+        "      rss=int(flds[21])*pg\n" +
+        "      io=0\n" +
+        "      if mode=='disk':\n" +
+        "        try:\n" +
+        "          with open('/proc/'+n+'/io') as f:\n" +
+        "            for l in f:\n" +
+        "              if l.startswith(('rchar:','wchar:')): io+=int(l.split()[1])\n" +
+        "        except Exception: pass\n" +
+        "      res[int(n)]=(name,cpu,rss,io)\n" +
+        "    except Exception: pass\n" +
+        "  return res\n" +
+        "t1=total_cpu(); s1=snap(); time.sleep(dt); t2=total_cpu(); s2=snap()\n" +
+        "dtot=max(1,t2-t1); mkb=mem_total_kb()\n" +
+        "out=[]\n" +
+        "for pid,(name,c2,rss,io2) in s2.items():\n" +
+        "  old=s1.get(pid)\n" +
+        "  c1=old[1] if old else c2; io1=old[3] if old else io2\n" +
+        "  pct=max(0.0,min(100.0*ncpu,((c2-c1)/dtot)*100.0*ncpu))\n" +
+        "  rss_mb=round(rss/1048576.0)\n" +
+        "  mem_pct=(rss/1024.0)/mkb*100.0\n" +
+        "  io_kbs=max(0.0,(io2-io1)/(1024.0*dt))\n" +
+        "  out.append({'pid':pid,'name':name,'cpu':round(pct,1),'mem':round(mem_pct,1),'rssMb':rss_mb,'ioKbs':round(io_kbs,1)})\n" +
+        "key=('rssMb' if mode=='memory' else ('ioKbs' if mode=='disk' else 'cpu'))\n" +
+        "out.sort(key=lambda r:(r[key],r['rssMb'],r['cpu']),reverse=True)\n" +
+        "for r in out[:45]:\n" +
+        "  print(f\"{r['pid']:5d} {r['cpu']:5.1f} {r['mem']:4.1f} {r['rssMb']*1024:6d} {r['name']}\\t{r['ioKbs']:.1f}\")\n"
     Process {
         id: procPoll
-        command: ["sh", "-c",
-            root.actTab === "memory"
-            ? "ps -eo pid=,pcpu=,pmem=,rss=,comm= --sort=-rss | head -n 45"
-            : (root.actTab === "disk"
-               ? "ps -eo pid=,pcpu=,pmem=,rss=,comm= --sort=-rss | head -n 45"
-               : "ps -eo pid=,pcpu=,pmem=,rss=,comm= --sort=-pcpu | head -n 45")]
+        command: ["python3", "-S", "-I", "-B", "-c", root.procSamplerCode, root.actTab]
         stdout: StdioCollector {
             onStreamFinished: {
                 var out = [], lines = text.trim().split("\n");
                 for (var i = 0; i < lines.length; i++) {
-                    // comm comes last: names may contain spaces ("Web Content", "Isolated Web Co")
-                    var m = /^\s*(\d+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)\s+(.+)$/.exec(lines[i]);
+                    // name comes last (before optional \tioKbs): names may contain spaces ("Web Content", "Isolated Web Co")
+                    var m = /^\s*(\d+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)\s+([^\t]+?)(?:\t([\d.]+))?$/.exec(lines[i]);
                     if (!m) continue;
                     out.push({
                         pid: parseInt(m[1], 10),
                         name: m[5],
                         cpu: parseFloat(m[2]) || 0,
                         mem: parseFloat(m[3]) || 0,
-                        rssMb: Math.round((parseInt(m[4], 10) || 0) / 1024)
+                        rssMb: Math.round((parseInt(m[4], 10) || 0) / 1024),
+                        ioKbs: m[6] !== undefined ? (parseFloat(m[6]) || 0) : 0
                     });
                 }
                 root.procList = out;
@@ -190,7 +266,7 @@ Scope {
     }
     Timer {
         interval: 2000; repeat: true
-        running: root.activityOpen
+        running: root.actVisibleNow
         onTriggered: root.refreshProcs()
     }
     onActTabChanged: { actSelectedPid = -1; if (activityOpen) refreshProcs(); }
@@ -220,19 +296,29 @@ Scope {
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
             readonly property var runningApps: {
-                var ts = Hyprland.toplevels.values, byApp = {}, out = [];
+                var ts = Hyprland.toplevels.values, seenPid = {}, clsCount = {}, out = [];
                 for (var i = 0; i < ts.length; i++) {
                     var o = ts[i].lastIpcObject || {};
                     var cls = String(o["class"] || (ts[i].wayland ? ts[i].wayland.appId : "") || "");
                     if (!cls || cls === "org.quickshell") continue;
-                    var key = cls.toLowerCase();
-                    if (!byApp[key]) {
-                        var rec = { key: key, name: cls, pid: Number(o.pid) || 0, count: 1 };
-                        byApp[key] = rec;
-                        out.push(rec);
-                    } else {
-                        byApp[key].count++;
-                    }
+                    var pid = Number(o.pid) || 0;
+                    if (pid > 0 && seenPid[pid]) continue;
+                    if (pid > 0) seenPid[pid] = true;
+                    var low = cls.toLowerCase();
+                    clsCount[low] = (clsCount[low] || 0) + 1;
+                    out.push({
+                        key: low + ":" + (pid > 0 ? pid : i),
+                        name: cls,
+                        pid: pid,
+                        title: String(o.title || ""),
+                        count: 1
+                    });
+                }
+                for (var j = 0; j < out.length; j++) {
+                    if (clsCount[out[j].name.toLowerCase()] > 1 && out[j].pid > 0)
+                        out[j].label = out[j].name + " (PID " + out[j].pid + ")";
+                    else
+                        out[j].label = out[j].name;
                 }
                 return out;
             }
@@ -288,7 +374,7 @@ Scope {
                                     color: root.fqSelected === index ? root.accent : "transparent"
                                     Text {
                                         x: 10; anchors.verticalCenter: parent.verticalCenter
-                                        text: fqRow.modelData.name + (fqRow.modelData.count > 1 ? (" (" + fqRow.modelData.count + ")") : "")
+                                        text: fqRow.modelData.label || fqRow.modelData.name
                                         color: root.fqSelected === fqRow.index ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
                                         font.family: Fonts.forWeight(Font.Medium, root.fam); font.pixelSize: 13
                                     }
@@ -420,8 +506,7 @@ Scope {
                                 model: [
                                     { id: "cpu", label: "CPU" },
                                     { id: "memory", label: I18n.tr("Memory") },
-                                    { id: "disk", label: I18n.tr("Disk") },
-                                    { id: "network", label: I18n.tr("Network") }
+                                    { id: "disk", label: I18n.tr("Disk") }
                                 ]
                                 delegate: Rectangle {
                                     id: aTab; required property var modelData
@@ -461,7 +546,7 @@ Scope {
                             width: parent.width; height: 20
                             Text { width: parent.width - 240; text: I18n.tr("Process Name"); color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
                             Text { width: 70; text: "PID"; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
-                            Text { width: 75; text: "% CPU"; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
+                            Text { width: 75; text: root.actTab === "disk" ? I18n.tr("Disk I/O") : "% CPU"; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
                             Text { width: 95; text: I18n.tr("Memory"); color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
                         }
 
@@ -482,7 +567,7 @@ Scope {
                                         anchors.fill: parent; anchors.leftMargin: 6
                                         Text { width: parent.width - 240; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; text: prRow.modelData.name; color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
                                         Text { width: 70; anchors.verticalCenter: parent.verticalCenter; text: String(prRow.modelData.pid); color: prRow.sel ? "#FFFFFF" : (root.darkMode ? Qt.rgba(1, 1, 1, 0.65) : Qt.rgba(0, 0, 0, 0.65)); font.pixelSize: 12 }
-                                        Text { width: 75; anchors.verticalCenter: parent.verticalCenter; text: prRow.modelData.cpu.toFixed(1) + "%"; color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
+                                        Text { width: 75; anchors.verticalCenter: parent.verticalCenter; text: root.actTab === "disk" ? ((prRow.modelData.ioKbs || 0).toFixed(0) + " KB/s") : (prRow.modelData.cpu.toFixed(1) + "%"); color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
                                         Text { width: 95; anchors.verticalCenter: parent.verticalCenter; text: prRow.modelData.rssMb + " MB"; color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
                                     }
                                     MouseArea { anchors.fill: parent; onClicked: root.actSelectedPid = prRow.modelData.pid }
@@ -495,8 +580,9 @@ Scope {
                             width: parent.width; height: 30
                             Text {
                                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-                                text: filteredProcs.length + " " + I18n.tr("processes shown")
-                                color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 12
+                                width: parent.width - 210; elide: Text.ElideRight
+                                text: root.actError !== "" ? root.actError : (filteredProcs.length + " " + I18n.tr("processes shown"))
+                                color: root.actError !== "" ? "#FF453A" : (root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64)); font.pixelSize: 12
                             }
                             Row {
                                 anchors.right: parent.right; spacing: 8

@@ -74,7 +74,11 @@ Item {
                 border.width: 1; border.color: pu.t.dark ? Qt.rgba(1, 1, 1, 0.13) : Qt.rgba(0, 0, 0, 0.10)
             }
         }
+        onAboutToShow: {
+            menuFlick.contentY = Math.max(0, Math.min(menuFlick.contentHeight - menuFlick.height, (pu.current - 2) * menu.rowH));
+        }
         contentItem: Flickable {
+            id: menuFlick
             clip: true
             contentHeight: menuCol.height
             boundsBehavior: Flickable.StopAtBounds

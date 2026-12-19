@@ -97,7 +97,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             color: txPop.tint
                             SequentialAnimation on height {
-                                running: txPop.recording && !barRef.reduceMotion
+                                running: txPop.recording && txPop.latchOn && !barRef.reduceMotion
                                 loops: Animation.Infinite
                                 NumberAnimation { from: 4; to: 15; duration: 360 + index * 80 }
                                 NumberAnimation { from: 15; to: 5; duration: 400 + index * 70 }

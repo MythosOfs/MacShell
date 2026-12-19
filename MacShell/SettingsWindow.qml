@@ -607,18 +607,34 @@ Window {
         interval: 1500
         onTriggered: if (prefsWindow.visible && root.bar) root.bar.checkForUpdates(true, false)
     }
+    // cached Storage pane breakdown so reopening within 10 min avoids re-running du
+    property var storageCache: ({ totalGb: 0, usedGb: 0, availGb: 0, segments: [] })
+    property real storageCacheTs: 0
+    readonly property real storageCacheTtlMs: 10 * 60 * 1000
+    // avatar existence check avoids Qt Image WARN when ~/.face does not exist
+    property bool faceExists: false
+    property int faceVer: 0
+    Process {
+        id: faceProbe
+        command: ["sh", "-c", "[ -s \"$HOME/.face\" ] && [ -r \"$HOME/.face\" ] && echo 1 || echo 0"]
+        stdout: StdioCollector { onStreamFinished: prefsWindow.faceExists = text.trim() === "1" }
+    }
+
     onVisibleChanged: {
         if (visible) {
             root.registerSettingsRule(false);
             if (root.bar) { root.bar.updateDialogOpen = root.bar.updateState === "available"; updateCheckDelay.restart(); }
-            showNormal(); applyScaledSize(); floatTries = 0; floatTimer.restart();
+            if (!faceProbe.running) faceProbe.running = true;
+            showNormal(); applyScaledSize(); userMoved = false; floatTries = 0; floatTimer.restart();
             if (root.glassState === "idle") root.startGlass();
             windowFrame.forceActiveFocus();
         } else {
             updateCheckDelay.stop();
+            floatTimer.stop();
         }
     }
     property int floatTries: 0
+    property bool userMoved: false
     readonly property int maxScreenW: {
         var fm = Hyprland.focusedMonitor;
         if (fm && fm.width > 0) return Math.round(fm.width / (fm.scale || 1));
@@ -638,7 +654,7 @@ Window {
     // released the window is resized once, to the size the drag ended at (left / top edges also move the window so the opposite
     // edge stays put).
     property var rs: null
-    function rsBegin(edges, p) { rs = { e: edges, x: p.x, y: p.y, w: width, h: height }; }
+    function rsBegin(edges, p) { userMoved = true; floatTimer.stop(); rs = { e: edges, x: p.x, y: p.y, w: width, h: height }; }
     function rsEnd(p) {
         if (!rs) return;
         var e = rs.e, dx = p.x - rs.x, dy = p.y - rs.y;
@@ -650,7 +666,8 @@ Window {
         if (e & Qt.BottomEdge) nh = height + dy;
         if (e & Qt.TopEdge)    nh = height - dy;
         nw = Math.max(minW, Math.round(nw)); nh = Math.max(minH, Math.round(nh));
-        console.log('[macshell-settings] resize on release:', width + 'x' + height, '->', nw + 'x' + nh);
+        if (Quickshell.env("MACSHELL_DEBUG") === "1")
+            console.log('[macshell-settings] resize on release:', width + 'x' + height, '->', nw + 'x' + nh);
         if (nw === width && nh === height) return;
         var sel = 'window = "title:^(' + title + ')$"';
         // current position (left / top edges keep the opposite edge fixed by moving the window as well)
@@ -671,27 +688,29 @@ Window {
     Component.onCompleted: applyScaledSize()
     Connections {
         target: root
-        function onUiSChanged() { prefsWindow.applyScaledSize(); if (prefsWindow.visible) { prefsWindow.floatTries = 0; floatTimer.restart(); } }
+        function onUiSChanged() { prefsWindow.applyScaledSize(); if (prefsWindow.visible) { prefsWindow.userMoved = false; prefsWindow.floatTries = 0; floatTimer.restart(); } }
     }
     Timer {
         id: floatTimer
         interval: 60
         repeat: true
         onTriggered: {
-            // the compositor maps the window a moment after it becomes visible: send the dispatches a few times
+            if (!prefsWindow.visible || prefsWindow.userMoved) { stop(); return; }
+            var mapped = false, cs = root.glassClients || [];
+            for (var i = 0; i < cs.length; i++) {
+                if (cs[i].title === prefsWindow.title && cs[i].mapped) { mapped = true; break; }
+            }
+            var tries = ++prefsWindow.floatTries;
+            if (!mapped && tries < 2) return;
+            // Apply float/props/size/center once after map (or fallback after 2 ticks), never fighting a user drag.
             var sel = 'window = "title:^(' + prefsWindow.title + ')$"';
             Hyprland.dispatch('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
             Hyprland.dispatch('hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", ' + sel + ' })');
-            // the window draws its own macOS-style edge: no Hyprland border, and Hyprland's rounding (used for its
-            // shadow and the blur behind the sidebar) matches the window's own corner radius
             Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "border_size", value = "0", ' + sel + ' })');
             Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "' + Math.round(windowFrame.radius * root.uiS) + '", ' + sel + ' })');
-            // Hyprland can remember an older floating size; reapply the compact size after mapping.
-            if (prefsWindow.floatTries >= 2) {
-                Hyprland.dispatch('hl.dsp.window.resize({ x = ' + prefsWindow.preferredWidth + ', y = ' + prefsWindow.preferredHeight + ', "exact", ' + sel + ' })');
-                Hyprland.dispatch('hl.dsp.window.center({ ' + sel + ' })');
-            }
-            if (++prefsWindow.floatTries >= 12) stop();
+            Hyprland.dispatch('hl.dsp.window.resize({ x = ' + prefsWindow.preferredWidth + ', y = ' + prefsWindow.preferredHeight + ', "exact", ' + sel + ' })');
+            Hyprland.dispatch('hl.dsp.window.center({ ' + sel + ' })');
+            stop();
         }
     }
 
@@ -966,7 +985,7 @@ Window {
             height: 52
             DragHandler {
                 target: null
-                onActiveChanged: if (active) prefsWindow.startSystemMove()
+                onActiveChanged: if (active) { prefsWindow.userMoved = true; floatTimer.stop(); prefsWindow.startSystemMove(); }
             }
         }
 
@@ -1224,10 +1243,14 @@ Window {
                     x: 6; anchors.verticalCenter: parent.verticalCenter; width: 38; height: 38
                     Item { id: acctMask; anchors.fill: parent; visible: false; layer.enabled: true; Rectangle { anchors.fill: parent; radius: width / 2; color: "black" } }
                     Rectangle { anchors.fill: parent; radius: width / 2; color: pal.ctrl }
-                    Image {
-                        anchors.fill: parent; source: FileUrl.fromPath(Quickshell.env("HOME") + "/.face"); sourceSize: Qt.size(96, 96)
-                        fillMode: Image.PreserveAspectCrop; cache: false
-                        layer.enabled: true; layer.effect: MultiEffect { maskEnabled: true; maskSource: acctMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
+                    Loader {
+                        anchors.fill: parent
+                        active: prefsWindow.faceExists
+                        sourceComponent: Image {
+                            source: FileUrl.fromPath(Quickshell.env("HOME") + "/.face"); sourceSize: Qt.size(96, 96)
+                            fillMode: Image.PreserveAspectCrop; cache: false
+                            layer.enabled: true; layer.effect: MultiEffect { maskEnabled: true; maskSource: acctMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
+                        }
                     }
                 }
                 Column {
@@ -1242,7 +1265,7 @@ Window {
             // feather: the list dissolves at the top / bottom edge wherever more rows are hidden beyond it
             Item {
                 id: navFeather
-                visible: false; layer.enabled: true
+                visible: false; layer.enabled: navFlick.navOverflows
                 width: navFlick.width; height: navFlick.height
                 readonly property real size: 26
                 readonly property real topFade: Math.max(0, Math.min(1, navFlick.contentY / 18))
@@ -1259,8 +1282,9 @@ Window {
             }
             Flickable {
                 id: navFlick
-                layer.enabled: true
-                layer.effect: MultiEffect { maskEnabled: true; maskSource: navFeather }
+                readonly property bool navOverflows: contentHeight > height + 1
+                layer.enabled: navOverflows
+                layer.effect: MultiEffect { maskEnabled: navFlick.navOverflows; maskSource: navFeather }
                 x: 10; y: acct.visible ? 144 : 92
                 width: parent.width - 20
                 height: parent.height - y - 8
@@ -1363,10 +1387,10 @@ Window {
                 width: Math.max(1, parent.width - x); height: Math.max(1, parent.height - y)
                 sourceItem: flick
                 sourceRect: Qt.rect(0, 0, width, height)
-                live: prefsWindow.visible && root.settingsGlass
+                live: prefsWindow.visible && root.settingsGlass && !flick.moving && !flick.dragging
             }
         }
-        ShaderEffectSource { id: pillSes; sourceItem: pillBack; hideSource: true; live: prefsWindow.visible && root.settingsGlass; mipmap: true; visible: false }
+        ShaderEffectSource { id: pillSes; sourceItem: pillBack; hideSource: true; live: prefsWindow.visible && root.settingsGlass && !flick.moving && !flick.dragging; mipmap: true; visible: false }
 
         // ───────── toolbar ─────────
         Item {
@@ -1802,7 +1826,7 @@ Window {
                                 font.family: root.fontForWeight(Font.Normal, pal.fam)
                                 font.pixelSize: 12
                                 text: root.bar ? root.bar.barCustomLogoPath : ""
-                                onTextEdited: { if (root.bar) root.bar.barCustomLogoPath = text; }
+                                onEditingFinished: { if (root.bar && root.bar.barCustomLogoPath !== text) root.bar.barCustomLogoPath = text; }
                                 Connections {
                                     target: root.bar
                                     function onBarCustomLogoPathChanged() {
@@ -2329,7 +2353,14 @@ Window {
                                 font.family: root.fontForWeight(Font.Normal, pal.fam)
                                 font.pixelSize: 12
                                 text: root.bar ? root.bar.screenshotDir : ""
-                                onTextEdited: { if (root.bar) root.bar.screenshotDir = text; }
+                                onEditingFinished: { if (root.bar && root.bar.screenshotDir !== text) root.bar.screenshotDir = text; }
+                                Connections {
+                                    target: root.bar
+                                    function onScreenshotDirChanged() {
+                                        if (root.bar && shotDirInput.text !== root.bar.screenshotDir)
+                                            shotDirInput.text = root.bar.screenshotDir;
+                                    }
+                                }
                             }
                             Text {
                                 visible: shotDirInput.text === ""
@@ -3248,15 +3279,51 @@ Window {
         Column {
             id: storagePaneCol
             spacing: 10
-            property var info: ({ totalGb: 0, usedGb: 0, availGb: 0, segments: [] })
-            Component.onCompleted: stProc.running = true
+            property var info: prefsWindow.storageCache
+            Component.onCompleted: {
+                if (prefsWindow.storageCacheTs > 0 && (Date.now() - prefsWindow.storageCacheTs) < prefsWindow.storageCacheTtlMs) {
+                    info = prefsWindow.storageCache;
+                } else {
+                    stProc.running = true;
+                }
+            }
+            function rescan() {
+                if (!stProc.running) stProc.running = true;
+            }
             Process {
                 id: stProc
                 command: ["sh", "-c",
                     "df -Pk \"$HOME\" 2>/dev/null | awk 'NR==2{printf \"DF\\t%s\\t%s\\t%s\\n\",$2,$3,$4}'; " +
+                    "du_cmd='du -sk'; command -v ionice >/dev/null 2>&1 && du_cmd='ionice -c3 du -sk'; " +
                     "for pair in Documents:$HOME/Documents Downloads:$HOME/Downloads Pictures:$HOME/Pictures Videos:$HOME/Videos Cache:$HOME/.cache Trash:$HOME/.local/share/Trash; do " +
-                    "  n=${pair%%:*}; p=${pair#*:}; [ -d \"$p\" ] && du -sk \"$p\" 2>/dev/null | awk -v n=\"$n\" '{printf \"CAT\\t%s\\t%s\\n\",n,$1}'; done"]
-                stdout: StdioCollector { onStreamFinished: storagePaneCol.info = SysPanes.parseStorageBreakdown(text) }
+                    "  n=${pair%%:*}; p=${pair#*:}; [ -d \"$p\" ] && $du_cmd \"$p\" 2>/dev/null | awk -v n=\"$n\" '{printf \"CAT\\t%s\\t%s\\n\",n,$1}'; done"]
+                stdout: StdioCollector {
+                    onStreamFinished: {
+                        var parsed = SysPanes.parseStorageBreakdown(text);
+                        prefsWindow.storageCache = parsed;
+                        prefsWindow.storageCacheTs = Date.now();
+                        storagePaneCol.info = parsed;
+                    }
+                }
+            }
+            Process {
+                id: emptyTrashProc
+                command: ["sh", "-c",
+                    "command -v ktrash6 >/dev/null 2>&1 && ktrash6 --empty && exit 0; " +
+                    "command -v ktrash5 >/dev/null 2>&1 && ktrash5 --empty && exit 0; " +
+                    "d=\"${XDG_DATA_HOME:-$HOME/.local/share}/Trash\"; " +
+                    "chmod -R u+w \"$d/files\" 2>/dev/null; " +
+                    "find \"$d/files\" \"$d/info\" -mindepth 1 -delete 2>/dev/null; " +
+                    "rm -f \"$d/directorysizes\""]
+                onExited: {
+                    if (root.trashCheck) root.trashCheck();
+                    storagePaneCol.rescan();
+                }
+            }
+            Process {
+                id: clearCacheProc
+                command: ["sh", "-c", "rm -rf \"$HOME/.cache/macshell/glass\" \"$HOME/.cache/macshell/canvas\""]
+                onExited: storagePaneCol.rescan()
             }
             SCard {
                 t: pal
@@ -3266,7 +3333,7 @@ Window {
                     subtitle: storagePaneCol.info.totalGb > 0
                               ? (storagePaneCol.info.usedGb.toFixed(1) + " GB " + I18n.tr("used of") + " " + storagePaneCol.info.totalGb.toFixed(1) + " GB (" + storagePaneCol.info.availGb.toFixed(1) + " GB " + I18n.tr("free") + ")")
                               : I18n.tr("Scanning disk\u2026")
-                    SButton { t: pal; text: I18n.tr("Refresh"); onClicked: if (!stProc.running) stProc.running = true }
+                    SButton { t: pal; text: I18n.tr("Refresh"); onClicked: storagePaneCol.rescan() }
                 }
                 Item {
                     width: parent.width; height: 22
@@ -3304,12 +3371,20 @@ Window {
                 SRow {
                     t: pal; title: I18n.tr("Empty Trash")
                     subtitle: I18n.tr("Permanently remove files from the Trash folder")
-                    SButton { t: pal; text: I18n.tr("Empty Trash"); onClicked: { root.emptyTrash(); stProc.running = true; } }
+                    SButton {
+                        t: pal; text: I18n.tr("Empty Trash")
+                        onClicked: {
+                            if (emptyTrashProc.running) return;
+                            emptyTrashProc.running = true;
+                            if (root.trashEmptyAnimAll) root.trashEmptyAnimAll();
+                            if (root.bar && root.bar.playSound) root.bar.playSound("trash", 0.8);
+                        }
+                    }
                 }
                 SRow {
                     t: pal; title: I18n.tr("Clear MacShell Cache")
                     subtitle: I18n.tr("Remove cached thumbnails and shader proxies in ~/.cache/macshell")
-                    SButton { t: pal; text: I18n.tr("Clear Cache"); onClicked: { Quickshell.execDetached(["sh", "-c", "rm -rf \"$HOME/.cache/macshell/glass\" \"$HOME/.cache/macshell/canvas\""]); stProc.running = true; } }
+                    SButton { t: pal; text: I18n.tr("Clear Cache"); onClicked: if (!clearCacheProc.running) clearCacheProc.running = true }
                 }
             }
         }
@@ -3362,6 +3437,51 @@ Window {
             spacing: 10
             property real zoomLevel: 1.0
             property int cursorSize: 24
+            readonly property string accStateFile: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/macshell/accessibility.json"
+            function persistAcc() {
+                var payload = JSON.stringify({ zoomLevel: Number(zoomLevel.toFixed(2)), cursorSize: Math.round(cursorSize) });
+                Quickshell.execDetached(["sh", "-c",
+                    "p=\"$1\"; mkdir -p \"$(dirname \"$p\")\" && t=$(mktemp \"${p}.XXXXXX\") && printf '%s\\n' \"$2\" > \"$t\" && mv -f \"$t\" \"$p\"",
+                    "sh", accStateFile, payload]);
+            }
+            Component.onCompleted: accReadProc.running = true
+            Process {
+                id: accReadProc
+                command: ["sh", "-c",
+                    "z=$(hyprctl -j getoption cursor:zoom_factor 2>/dev/null); " +
+                    "f=\"$1\"; s=''; [ -r \"$f\" ] && s=$(cat \"$f\" 2>/dev/null); " +
+                    "printf '%s\\n---\\n%s\\n---\\n%s\\n' \"$z\" \"$s\" \"${XCURSOR_SIZE:-24}\"",
+                    "sh", accPaneCol.accStateFile]
+                stdout: StdioCollector {
+                    onStreamFinished: {
+                        var parts = String(text || "").split("\n---\n");
+                        var zRaw = (parts[0] || "").trim();
+                        var sRaw = (parts[1] || "").trim();
+                        var envCur = parseInt((parts[2] || "").trim(), 10);
+                        var zGot = false;
+                        if (zRaw) {
+                            try {
+                                var zo = JSON.parse(zRaw);
+                                if (typeof zo.float === "number" && zo.float >= 1.0) {
+                                    accPaneCol.zoomLevel = Math.max(1.0, Math.min(3.0, zo.float));
+                                    zGot = true;
+                                }
+                            } catch (e) {}
+                        }
+                        if (sRaw) {
+                            try {
+                                var so = JSON.parse(sRaw);
+                                if (!zGot && typeof so.zoomLevel === "number" && so.zoomLevel >= 1.0)
+                                    accPaneCol.zoomLevel = Math.max(1.0, Math.min(3.0, so.zoomLevel));
+                                if (typeof so.cursorSize === "number" && so.cursorSize >= 16)
+                                    accPaneCol.cursorSize = Math.max(16, Math.min(64, Math.round(so.cursorSize)));
+                            } catch (e) {}
+                        } else if (!isNaN(envCur) && envCur >= 16 && envCur <= 64) {
+                            accPaneCol.cursorSize = envCur;
+                        }
+                    }
+                }
+            }
             SCard {
                 t: pal
                 SRow {
@@ -3392,7 +3512,8 @@ Window {
                         leftLabel: "100%"; rightLabel: "300%"
                         onMoved: v => {
                             accPaneCol.zoomLevel = v;
-                            Quickshell.execDetached(["hyprctl", "keyword", "cursor:zoom_factor", v.toFixed(2)]);
+                            Quickshell.execDetached(["hyprctl", "eval", "hl.config({ cursor = { zoom_factor = " + v.toFixed(2) + " } })"]);
+                            accPaneCol.persistAcc();
                         }
                     }
                 }
@@ -3405,6 +3526,7 @@ Window {
                         onMoved: v => {
                             accPaneCol.cursorSize = Math.round(v);
                             Quickshell.execDetached(["hyprctl", "setcursor", "default", String(accPaneCol.cursorSize)]);
+                            accPaneCol.persistAcc();
                         }
                     }
                 }
@@ -3419,12 +3541,39 @@ Window {
             id: loginPaneCol
             spacing: 10
             property var entries: []
+            property var toggleQueue: []
             Component.onCompleted: liProc.running = true
+            function enqueueToggle(path, hiddenVal) {
+                toggleQueue = toggleQueue.concat([{ path: path, val: hiddenVal }]);
+                if (!liToggleProc.running) runNextToggle();
+            }
+            function runNextToggle() {
+                if (toggleQueue.length === 0) return;
+                var job = toggleQueue[0];
+                toggleQueue = toggleQueue.slice(1);
+                liToggleProc.command = ["sh", "-c",
+                    "f=\"$1\"; v=\"$2\"; t=$(mktemp \"${f}.XXXXXX\") || exit 1; trap 'rm -f \"$t\"' EXIT; " +
+                    "awk -v val=\"$v\" 'BEGIN{in_de=0; wrote=0} " +
+                    "/^\\[/{if(in_de && !wrote){print \"Hidden=\" val; wrote=1} in_de=($0==\"[Desktop Entry]\"); print; next} " +
+                    "in_de && tolower($0) ~ /^hidden=/{if(!wrote){print \"Hidden=\" val; wrote=1} next} " +
+                    "{print} END{if(in_de && !wrote) print \"Hidden=\" val}' \"$f\" > \"$t\" && mv -f \"$t\" \"$f\"",
+                    "sh", job.path, job.val];
+                liToggleProc.running = true;
+            }
+            Process {
+                id: liToggleProc
+                onExited: {
+                    if (loginPaneCol.toggleQueue.length > 0) loginPaneCol.runNextToggle();
+                    else if (!liProc.running) liProc.running = true;
+                }
+            }
             Process {
                 id: liProc
                 command: ["sh", "-c",
                     "for f in \"$HOME/.config/autostart\"/*.desktop; do [ -f \"$f\" ] || continue; " +
-                    "n=$(sed -n 's/^Name=//p' \"$f\" | head -n1); h=$(grep -qi '^Hidden=true' \"$f\" && echo 1 || echo 0); printf '%s\\t%s\\t%s\\n' \"$f\" \"$n\" \"$h\"; done"]
+                    "n=$(awk 'BEGIN{in_de=0} /^\\[/{in_de=($0==\"[Desktop Entry]\"); next} in_de && /^Name=/{print substr($0,6); exit}' \"$f\"); " +
+                    "h=$(awk 'BEGIN{in_de=0; h=0} /^\\[/{in_de=($0==\"[Desktop Entry]\"); next} in_de && tolower($0) ~ /^hidden=/{v=tolower(substr($0,8)); gsub(/[[:space:]]/,\"\",v); h=(v==\"true\")?1:0} END{print h}' \"$f\"); " +
+                    "printf '%s\\t%s\\t%s\\n' \"$f\" \"$n\" \"$h\"; done"]
                 stdout: StdioCollector { onStreamFinished: loginPaneCol.entries = SysPanes.parseAutostartList(text) }
             }
             SCard {
@@ -3441,12 +3590,7 @@ Window {
                         t: pal; title: modelData.name; subtitle: modelData.path
                         SSwitch {
                             t: pal; checked: liRow.modelData.enabled
-                            onToggled: v => {
-                                Quickshell.execDetached(["sh", "-c",
-                                    "f=\"$1\"; v=\"$2\"; if grep -qi '^Hidden=' \"$f\"; then sed -i \"s/^Hidden=.*/Hidden=$v/i\" \"$f\"; else printf '\\nHidden=%s\\n' \"$v\" >> \"$f\"; fi",
-                                    "sh", liRow.modelData.path, v ? "false" : "true"]);
-                                liProc.running = true;
-                            }
+                            onToggled: v => loginPaneCol.enqueueToggle(liRow.modelData.path, v ? "false" : "true")
                         }
                     }
                 }
@@ -3560,7 +3704,7 @@ Window {
             }
             Process {
                 id: shProbe
-                command: ["sh", "-c", "printf '%s\\t%s\\t%s\\t%s\\n' \"$(hostname 2>/dev/null)\" \"$(systemctl is-active sshd 2>/dev/null || systemctl is-active ssh 2>/dev/null)\" \"$(systemctl is-active smb 2>/dev/null || systemctl is-active smbd 2>/dev/null)\" \"$(pgrep -x wayvnc >/dev/null 2>&1 && echo active || echo inactive)\""]
+                command: ["sh", "-c", "printf '%s\\t%s\\t%s\\t%s\\n' \"$(hostname 2>/dev/null)\" \"$( (systemctl is-active -q sshd 2>/dev/null || systemctl is-active -q ssh 2>/dev/null) && echo active || echo inactive)\" \"$( (systemctl is-active -q smb 2>/dev/null || systemctl is-active -q smbd 2>/dev/null) && echo active || echo inactive)\" \"$(pgrep -x wayvnc >/dev/null 2>&1 && echo active || echo inactive)\""]
                 stdout: StdioCollector {
                     onStreamFinished: {
                         var p = text.trim().split("\t");
@@ -4410,7 +4554,33 @@ Window {
             Component.onCompleted: { root.refreshMons(); initDraft(); }
             Connections {
                 target: root
-                function onMonListChanged() { if (!dispPane.draftReady) dispPane.initDraft(); }
+                function onMonListChanged() {
+                    if (!dispPane.draftReady) dispPane.initDraft();
+                    else dispPane.mergeNewMonitors();
+                }
+            }
+            function mergeNewMonitors() {
+                if (root.monList.length === 0) return;
+                var live = root.monitorLayout(), added = false, o = {}, occupied = [];
+                for (var k in draft) {
+                    o[k] = draft[k];
+                    occupied.push(rectOf2(k, draft[k]));
+                }
+                var right = 0;
+                for (var i = 0; i < occupied.length; i++) right = Math.max(right, occupied[i].x + occupied[i].w);
+                for (var m = 0; m < root.monList.length; m++) {
+                    var nm = root.monList[m].name;
+                    if (o[nm] !== undefined) continue;
+                    var entry = live[nm] || { enabled: true, mode: "", position: right + "x0", scale: 1, transform: 0, vrr: 0 };
+                    var r = rectOf2(nm, entry), clash = false;
+                    for (var j = 0; j < occupied.length; j++) if (DisplayLayout.rectsOverlap(r, occupied[j])) clash = true;
+                    if (clash) { entry = { enabled: entry.enabled, mode: entry.mode, position: right + "x0", scale: entry.scale, transform: entry.transform, vrr: entry.vrr }; r = rectOf2(nm, entry); }
+                    o[nm] = entry;
+                    occupied.push(r);
+                    right = Math.max(right, r.x + r.w);
+                    added = true;
+                }
+                if (added) draft = o;
             }
 
             function posOf(entry) {
@@ -4497,10 +4667,13 @@ Window {
 
                 // dotted grid so the empty canvas reads as a workspace
                 Canvas {
+                    id: dispGridCanvas
                     anchors.fill: parent
+                    property bool isDark: pal.dark
+                    onIsDarkChanged: requestPaint()
                     onPaint: {
                         var c = getContext("2d"); c.reset();
-                        c.fillStyle = pal.dark ? "rgba(255,255,255,0.055)" : "rgba(0,0,0,0.07)";
+                        c.fillStyle = isDark ? "rgba(255,255,255,0.055)" : "rgba(0,0,0,0.07)";
                         for (var x = 14; x < width; x += 18)
                             for (var y = 14; y < height; y += 18) c.fillRect(x, y, 1.5, 1.5);
                     }
@@ -5686,10 +5859,14 @@ Window {
                     property int ver: 0
                     Item { id: upMask; anchors.fill: parent; visible: false; layer.enabled: true; Rectangle { anchors.fill: parent; radius: width / 2; color: "black" } }
                     Rectangle { anchors.fill: parent; radius: width / 2; color: pal.ctrl }
-                    Image {
-                        anchors.fill: parent; cache: false; fillMode: Image.PreserveAspectCrop; sourceSize: Qt.size(200, 200)
-                        source: FileUrl.fromPath(Quickshell.env("HOME") + "/.face") + "?" + upic.ver
-                        layer.enabled: true; layer.effect: MultiEffect { maskEnabled: true; maskSource: upMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
+                    Loader {
+                        anchors.fill: parent
+                        active: prefsWindow.faceExists
+                        sourceComponent: Image {
+                            cache: false; fillMode: Image.PreserveAspectCrop; sourceSize: Qt.size(200, 200)
+                            source: FileUrl.fromPath(Quickshell.env("HOME") + "/.face") + "?" + upic.ver
+                            layer.enabled: true; layer.effect: MultiEffect { maskEnabled: true; maskSource: upMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
+                        }
                     }
                 }
                 Text { anchors.top: upic.bottom; anchors.topMargin: 8; anchors.horizontalCenter: parent.horizontalCenter; text: root.userName; color: pal.text; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 17; font.weight: Font.DemiBold }
@@ -5710,8 +5887,14 @@ Window {
             }
             Process {
                 id: picProc
-                command: ["sh", "-c", "f=$(zenity --file-selection --title='Choose a picture' --file-filter='Images | *.png *.jpg *.jpeg *.webp' 2>/dev/null || kdialog --getopenfilename \"$HOME/Pictures\" 'image/png image/jpeg image/webp' 2>/dev/null); [ -n \"$f\" ] && magick \"$f\" -resize 512x512^ -gravity center -extent 512x512 \"$HOME/.face\" && echo ok"]
-                stdout: StdioCollector { onStreamFinished: if (text.indexOf("ok") >= 0) upic.ver++ }
+                command: ["sh", "-c", "f=$(zenity --file-selection --title='Choose a picture' --file-filter='Images | *.png *.jpg *.jpeg *.webp' 2>/dev/null || kdialog --getopenfilename \"$HOME/Pictures\" 'image/png image/jpeg image/webp' 2>/dev/null); [ -n \"$f\" ] || exit 0; tmp=$(mktemp \"$HOME/.face.XXXXXX\") || exit 1; trap 'rm -f \"$tmp\"' EXIT; magick \"$f\" -resize 512x512^ -gravity center -extent 512x512 \"$tmp\" && chmod 644 \"$tmp\" && mv -f \"$tmp\" \"$HOME/.face\" && echo ok"]
+                stdout: StdioCollector {
+                    onStreamFinished: if (text.indexOf("ok") >= 0) {
+                        prefsWindow.faceExists = true;
+                        prefsWindow.faceVer++;
+                        upic.ver++;
+                    }
+                }
             }
         }
     }

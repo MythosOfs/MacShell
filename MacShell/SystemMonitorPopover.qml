@@ -9,7 +9,17 @@ import Quickshell
                     z: 10
                     width: 320
                     height: sysCol.height + 26
-                    x: Math.max(6, Math.min(uiRef.width - width * barRef.barPopupScale - 8, uiRef.menuX + 14 - width / 2))
+                    property real mx: 0
+                    readonly property bool latchOn: !!uiRef && uiRef.pop === "sys"
+                    onLatchOnChanged: if (latchOn) mx = uiRef.menuX
+                    function openActivity() {
+                        uiRef.pop = "";
+                        if (barRef.hub && barRef.hub.dialogs) barRef.hub.dialogs.openActivity();
+                        else Quickshell.execDetached(["sh", "-c",
+                            "flatpak run org.gnome.SystemMonitor 2>/dev/null || gnome-system-monitor 2>/dev/null || btop 2>/dev/null || htop 2>/dev/null || \"$1\" -e btop || \"$1\" -e htop",
+                            "sh", barRef.terminal || "kitty"]);
+                    }
+                    x: Math.max(6, Math.min(uiRef.width - width * barRef.barPopupScale - 8, sysPop.mx + 14 - width / 2))
                     y: barRef.barH + 6
                     opacity: uiRef.pop === "sys" ? 1 : 0
                     visible: opacity > 0
@@ -99,11 +109,7 @@ import Quickshell
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        uiRef.pop = "";
-                                        if (barRef.hub && barRef.hub.dialogs) barRef.hub.dialogs.openActivity();
-                                        else Quickshell.execDetached(["sh", "-c", "flatpak run org.gnome.SystemMonitor 2>/dev/null || gnome-system-monitor 2>/dev/null || btop 2>/dev/null || htop 2>/dev/null || " + (barRef.terminal || "kitty") + " -e btop || " + (barRef.terminal || "kitty") + " -e htop"]);
-                                    }
+                                    onClicked: sysPop.openActivity()
                                 }
                             }
                         }
@@ -332,10 +338,7 @@ import Quickshell
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    uiRef.pop = "";
-                                    Quickshell.execDetached(["sh", "-c", "flatpak run org.gnome.SystemMonitor 2>/dev/null || gnome-system-monitor 2>/dev/null || btop 2>/dev/null || htop 2>/dev/null || " + (barRef.terminal || "kitty") + " -e btop || " + (barRef.terminal || "kitty") + " -e htop"]);
-                                }
+                                onClicked: sysPop.openActivity()
                             }
                         }
                     }

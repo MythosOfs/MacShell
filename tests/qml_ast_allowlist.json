@@ -2450,20 +2450,6 @@
     "reason": "UI/data MultiEffect.source binding in MacBar.qml (bind:source)"
   },
   {
-    "file": "MacShell/SystemDialogs.qml",
-    "object_type": "PanelWindow",
-    "enclosing_scope": "bind:runningApps",
-    "scope_sha256": "b51acff2f7bfe1259db0dfdc8aa49f9ed6b954bfe8e671c2774ccee9b3e686de",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "byApp[key]",
-    "expr_sha256": "cb41b38387d6fca01272be03380f63568fccbd724c299ae58e8d548d91b67a58",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "rec",
-    "reason": "non-plain-map computed write byApp[key] (js) in PanelWindow (<top>)"
-  },
-  {
     "file": "MacShell/TrayMenuPopup.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",

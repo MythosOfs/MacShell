@@ -108,7 +108,7 @@ Scope {
                 var m = /^\[exit (\d+)\]$/.exec(line);
                 if (m) {
                     root.running = false;
-                    root.result = m[1] === "0" ? "ok" : (m[1] === "126" || m[1] === "127" ? "cancelled" : "failed");
+                    root.result = m[1] === "0" ? "ok" : (m[1] === "126" ? "cancelled" : (m[1] === "127" ? "no-polkit" : "failed"));
                     root.refresh();   // the refreshed plan (onStreamFinished) decides whether we can move to the summary
                     return;
                 }
@@ -354,9 +354,12 @@ Scope {
                         }
                     }
                     Text {
-                        visible: root.result === "cancelled" || root.result === "failed"
-                        text: root.result === "cancelled" ? I18n.tr("Cancelled: nothing was installed.") : I18n.tr("Something went wrong (see above). Nothing you had was removed.")
-                        color: root.result === "failed" ? "#FF453A" : pal.text2; font.family: root.fam; font.pixelSize: 12
+                        visible: root.result === "cancelled" || root.result === "no-polkit" || root.result === "failed"
+                        width: parent.width; wrapMode: Text.WordWrap
+                        text: root.result === "cancelled" ? I18n.tr("Cancelled: nothing was installed.")
+                            : (root.result === "no-polkit" ? I18n.tr("No polkit authentication agent is available. Start hyprpolkitagent or run ./install.sh --deps in a terminal.")
+                            : I18n.tr("Something went wrong (see above). Nothing you had was removed."))
+                        color: root.result === "failed" || root.result === "no-polkit" ? "#FF453A" : pal.text2; font.family: root.fam; font.pixelSize: 12
                     }
                 }
 

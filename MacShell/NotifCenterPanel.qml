@@ -336,15 +336,15 @@ Item {
                                     Column {
                                         anchors.fill: parent; anchors.margins: 10; spacing: 2
                                         Text {
-                                            text: Qt.formatDate(sysClock.date, "dddd").toUpperCase()
+                                            text: I18n.locale().toString(sysClock.date, "dddd").toUpperCase()
                                             color: "#FF453A"; font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 10; font.weight: Font.DemiBold
                                         }
                                         Text {
-                                            text: Qt.formatDate(sysClock.date, "d")
+                                            text: I18n.locale().toString(sysClock.date, "d")
                                             color: palCtx.fg; font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 24; font.weight: Font.DemiBold
                                         }
                                         Text {
-                                            text: Qt.formatDate(sysClock.date, "MMMM yyyy")
+                                            text: I18n.locale().toString(sysClock.date, "MMMM yyyy")
                                             color: palCtx.fg2; font.family: barCtx.fontForWeight(Font.Normal, palCtx.fam); font.pixelSize: 10
                                         }
                                     }

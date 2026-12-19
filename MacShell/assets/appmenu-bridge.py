@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -236,10 +237,18 @@ def run_watch() -> int:
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     by_win: dict[int, dict[str, Any]] = {}
     name_owners: dict[str, set[int]] = {}
+    menu_subs: dict[tuple[str, str], list[int]] = {}
+    pending_refresh: dict[tuple[str, str], int] = {}
 
-    def sender_pid(sender: str) -> int:
+    def sender_pid_async(sender: str, on_done) -> None:
+        def finished(connection: Any, res: Any) -> None:
+            try:
+                pid = int(connection.call_finish(res).unpack()[0])
+            except Exception:
+                pid = 0
+            on_done(pid)
         try:
-            res = bus.call_sync(
+            bus.call(
                 "org.freedesktop.DBus",
                 "/org/freedesktop/DBus",
                 "org.freedesktop.DBus",
@@ -249,14 +258,119 @@ def run_watch() -> int:
                 Gio.DBusCallFlags.NONE,
                 1000,
                 None,
+                finished,
             )
-            return int(res.unpack()[0])
         except Exception:
-            return 0
+            on_done(0)
+
+    def window_owner_pid_async(xid: int, on_done) -> None:
+        if xid <= 0 or not shutil.which("xprop"):
+            on_done(0)
+            return
+        def worker() -> None:
+            owner = window_owner_pid(xid)
+            GLib.idle_add(lambda: (on_done(owner), False)[1])
+        threading.Thread(target=worker, daemon=True).start()
 
     def notify_changed() -> None:
         pids = sorted({int(e["pid"]) for e in by_win.values() if e.get("pid", 0) > 0})
         emit({"type": "changed", "pids": pids})
+
+    def unsubscribe_menu(service: str, path: str) -> None:
+        key = (service, path)
+        for sub_id in menu_subs.pop(key, []):
+            try:
+                bus.signal_unsubscribe(sub_id)
+            except Exception:
+                pass
+        src = pending_refresh.pop(key, 0)
+        if src:
+            try:
+                GLib.source_remove(src)
+            except Exception:
+                pass
+
+    def prune_unused_subs() -> None:
+        active = {(e["service"], e["path"]) for e in by_win.values()}
+        for key in list(menu_subs.keys()):
+            if key not in active:
+                unsubscribe_menu(key[0], key[1])
+
+    def _entry_for_menu(service: str, path: str) -> dict[str, Any] | None:
+        for entry in by_win.values():
+            if entry.get("service") == service and entry.get("path") == path:
+                return entry
+        return None
+
+    def schedule_menu_refresh(service: str, path: str, event_type: str, extra: dict[str, Any] | None = None) -> None:
+        key = (service, path)
+        if key in pending_refresh:
+            return
+        def do_refresh() -> bool:
+            pending_refresh.pop(key, None)
+            entry = _entry_for_menu(service, path)
+            if not entry:
+                return False
+            pid = int(entry.get("pid") or 0)
+            payload: dict[str, Any] = {"type": event_type, "pid": pid, "service": service, "path": path}
+            if extra:
+                payload.update(extra)
+            emit(payload)
+            def on_layout(root: Any) -> None:
+                if _entry_for_menu(service, path) is None:
+                    return
+                emit({
+                    "type": "menu",
+                    "pid": pid,
+                    "service": service,
+                    "path": path,
+                    "menus": extract_top_menus(root),
+                })
+            def on_err(_exc: Exception) -> None:
+                pass
+            fetch_layout_async(service, path, on_layout, on_err)
+            return False
+        pending_refresh[key] = GLib.timeout_add(40, do_refresh)
+
+    def ensure_menu_subscribed(service: str, path: str) -> None:
+        key = (service, path)
+        if key in menu_subs:
+            return
+        def on_layout_updated(_conn: Any, _sender: str, _obj_path: str, _iface: str, _sig: str, params: Any) -> None:
+            try:
+                rev, parent_id = params.unpack()
+                extra = {"revision": int(rev), "parentId": int(parent_id)}
+            except Exception:
+                extra = {}
+            schedule_menu_refresh(service, path, "layoutUpdated", extra)
+
+        def on_items_props_updated(_conn: Any, _sender: str, _obj_path: str, _iface: str, _sig: str, params: Any) -> None:
+            try:
+                updated, removed = params.unpack()
+                extra = {"updatedCount": len(updated), "removedCount": len(removed)}
+            except Exception:
+                extra = {}
+            schedule_menu_refresh(service, path, "itemsUpdated", extra)
+
+        ids: list[int] = []
+        try:
+            ids.append(bus.signal_subscribe(
+                service, DBUSMENU_IFACE, "LayoutUpdated", path, None,
+                Gio.DBusSignalFlags.NONE, on_layout_updated,
+            ))
+            ids.append(bus.signal_subscribe(
+                service, DBUSMENU_IFACE, "ItemsPropertiesUpdated", path, None,
+                Gio.DBusSignalFlags.NONE, on_items_props_updated,
+            ))
+        except Exception:
+            for sid in ids:
+                try:
+                    bus.signal_unsubscribe(sid)
+                except Exception:
+                    pass
+            ids = []
+        if ids:
+            menu_subs[key] = ids
 
     def on_method_call(
         connection: Any,
@@ -269,42 +383,65 @@ def run_watch() -> int:
     ) -> None:
         if method_name == "RegisterWindow":
             win_id, menu_path = parameters.unpack()
-            pid = sender_pid(sender)
             wid = int(win_id)
-            # A same-session client must not register a menu for another app's XID (session-bus hijack).
-            owner = window_owner_pid(wid)
-            if owner and pid and owner != pid:
+            mpath = str(menu_path)
+            state: dict[str, Any] = {"pid": None, "owner": None}
+
+            def finish_register() -> None:
+                if state["pid"] is None or state["owner"] is None:
+                    return
+                pid = state["pid"]
+                owner = state["owner"]
+                # A same-session client must not register a menu for another app's XID (session-bus hijack).
+                if owner and pid and owner != pid:
+                    invocation.return_value(None)
+                    return
+                existing = by_win.get(wid)
+                if existing and existing.get("pid") and pid and existing["pid"] != pid:
+                    invocation.return_value(None)
+                    return
+                if existing and existing["service"] in name_owners and existing["service"] != sender:
+                    name_owners[existing["service"]].discard(wid)
+                by_win[wid] = {
+                    "xid": wid,
+                    "service": sender,
+                    "path": mpath,
+                    "pid": pid,
+                    "ts": time.monotonic(),
+                }
+                name_owners.setdefault(sender, set()).add(wid)
+                ensure_menu_subscribed(sender, mpath)
+                prune_unused_subs()
                 invocation.return_value(None)
-                return
-            existing = by_win.get(wid)
-            if existing and existing.get("pid") and pid and existing["pid"] != pid:
-                invocation.return_value(None)
-                return
-            by_win[int(win_id)] = {
-                "xid": int(win_id),
-                "service": sender,
-                "path": str(menu_path),
-                "pid": pid,
-                "ts": time.monotonic(),
-            }
-            name_owners.setdefault(sender, set()).add(int(win_id))
-            invocation.return_value(None)
-            try:
-                connection.emit_signal(
-                    None,
-                    REGISTRAR_PATH,
-                    REGISTRAR_NAME,
-                    "WindowRegistered",
-                    GLib.Variant("(uso)", (int(win_id), sender, str(menu_path))),
-                )
-            except Exception:
-                pass
-            notify_changed()
+                try:
+                    connection.emit_signal(
+                        None,
+                        REGISTRAR_PATH,
+                        REGISTRAR_NAME,
+                        "WindowRegistered",
+                        GLib.Variant("(uso)", (wid, sender, mpath)),
+                    )
+                except Exception:
+                    pass
+                notify_changed()
+
+            def got_pid(pid: int) -> None:
+                state["pid"] = pid
+                finish_register()
+
+            def got_owner(owner: int) -> None:
+                state["owner"] = owner
+                finish_register()
+
+            sender_pid_async(sender, got_pid)
+            window_owner_pid_async(wid, got_owner)
         elif method_name == "UnregisterWindow":
             (win_id,) = parameters.unpack()
-            entry = by_win.pop(int(win_id), None)
+            wid = int(win_id)
+            entry = by_win.pop(wid, None)
             if entry and entry["service"] in name_owners:
-                name_owners[entry["service"]].discard(int(win_id))
+                name_owners[entry["service"]].discard(wid)
+            prune_unused_subs()
             invocation.return_value(None)
             try:
                 connection.emit_signal(
@@ -312,7 +449,7 @@ def run_watch() -> int:
                     REGISTRAR_PATH,
                     REGISTRAR_NAME,
                     "WindowUnregistered",
-                    GLib.Variant("(u)", (int(win_id),)),
+                    GLib.Variant("(u)", (wid,)),
                 )
             except Exception:
                 pass
@@ -337,6 +474,7 @@ def run_watch() -> int:
                 entry = by_win.get(wid)
                 if entry is not None and entry.get("service") == name:
                     by_win.pop(wid, None)
+            prune_unused_subs()
             if wids:
                 notify_changed()
 
@@ -417,6 +555,7 @@ def run_watch() -> int:
                     return
                 emit({"type": "menu", "pid": pid, "menus": [], "service": "", "path": "", "error": str(exc)})
 
+            ensure_menu_subscribed(entry["service"], entry["path"])
             fetch_layout_async(entry["service"], entry["path"], on_layout, on_layout_error)
         elif cmd == "activate":
             service = str(msg.get("service") or "")
@@ -431,8 +570,13 @@ def run_watch() -> int:
                 return
             if item_id < 0 or item_id > 0x7FFFFFFF:
                 return
+            def activate_done(connection: Any, res: Any) -> None:
+                try:
+                    connection.call_finish(res)
+                except Exception:
+                    pass
             try:
-                bus.call_sync(
+                bus.call(
                     service,
                     path,
                     DBUSMENU_IFACE,
@@ -442,6 +586,7 @@ def run_watch() -> int:
                     Gio.DBusCallFlags.NONE,
                     1000,
                     None,
+                    activate_done,
                 )
             except Exception:
                 pass
@@ -456,8 +601,15 @@ def run_watch() -> int:
                 return
             if item_id < 0 or item_id > 0x7FFFFFFF:
                 return
+            def about_done(connection: Any, res: Any) -> None:
+                try:
+                    need_update = bool(connection.call_finish(res).unpack()[0])
+                except Exception:
+                    need_update = False
+                if need_update:
+                    schedule_menu_refresh(service, path, "layoutUpdated", {"parentId": item_id})
             try:
-                bus.call_sync(
+                bus.call(
                     service,
                     path,
                     DBUSMENU_IFACE,
@@ -467,6 +619,7 @@ def run_watch() -> int:
                     Gio.DBusCallFlags.NONE,
                     1000,
                     None,
+                    about_done,
                 )
             except Exception:
                 pass

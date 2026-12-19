@@ -13,7 +13,26 @@ import "shared/Fonts.js" as Fonts
                                                        : uiRef.menuModel
                     readonly property bool showingHelpSearch: uiRef.pop === "help" && uiRef.helpQuery.trim() !== ""
                     width: uiRef.pop === "help" ? 292 : 260
-                    height: Math.min(menuCol.height + 14, barRef.popRoom - 16)
+                    height: Math.min(menuCol.height + 14, Math.max(40, barRef.popRoom - 16))
+                    function ensureKbVisible() {
+                        var idx = uiRef ? uiRef.menuKbIdx : -1;
+                        if (idx < 0 || idx >= menuRep.count) return;
+                        var item = menuRep.itemAt(idx);
+                        if (!item) return;
+                        var top = menuCol.mapFromItem(item, 0, 0).y;
+                        var bot = top + item.height;
+                        if (top < menuFlick.contentY) {
+                            menuFlick.contentY = Math.max(0, top);
+                        } else if (bot > menuFlick.contentY + menuFlick.height) {
+                            menuFlick.contentY = Math.min(Math.max(0, menuFlick.contentHeight - menuFlick.height), bot - menuFlick.height);
+                        }
+                    }
+                    Connections {
+                        target: uiRef
+                        function onMenuKbIdxChanged() { menuPop.ensureKbVisible(); }
+                        function onPopChanged() { if (uiRef.isMenu) menuFlick.contentY = 0; }
+                        function onMenuSubStackChanged() { menuFlick.contentY = 0; }
+                    }
                     x: Math.max(6, Math.min(uiRef.width - width * barRef.barPopupScale - 6, uiRef.menuDropX - 4))
                     y: barRef.barH + 3
                     opacity: uiRef.isMenu ? 1 : 0
@@ -66,10 +85,19 @@ import "shared/Fonts.js" as Fonts
                         dark: barRef.panelDarkMode
                         tint: barRef.menuBorderColor
                     }
-                    Column {
-                        id: menuCol
+                    Flickable {
+                        id: menuFlick
                         x: 6; y: 7
                         width: parent.width - 12
+                        height: Math.max(0, parent.height - 14)
+                        contentWidth: width
+                        contentHeight: menuCol.height
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        interactive: contentHeight > height
+                    Column {
+                        id: menuCol
+                        width: menuFlick.width
 
                         // Searchable Help box (macOS Help menu)
                         Item {
@@ -203,6 +231,7 @@ import "shared/Fonts.js" as Fonts
                         }
 
                         Repeater {
+                            id: menuRep
                             model: menuPop.showingHelpSearch ? [] : menuPop.activeItems
                             delegate: Item {
                                 id: it
@@ -300,5 +329,6 @@ import "shared/Fonts.js" as Fonts
                                 }
                             }
                         }
+                    }
                     }
                 }

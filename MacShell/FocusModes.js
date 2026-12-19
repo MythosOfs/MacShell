@@ -153,18 +153,18 @@ function isScheduleActive(schedule, date) {
     var nowMin = d.getHours() * 60 + d.getMinutes();
     var day = d.getDay();
     var days = Array.isArray(schedule.days) ? schedule.days : [];
-    var allDays = days.length === 0;
+    if (days.length === 0) return false;
     if (start < end) {
-        if (!allDays && days.indexOf(day) < 0) return false;
+        if (days.indexOf(day) < 0) return false;
         return nowMin >= start && nowMin < end;
     }
     // Overnight range (e.g. 22:00 -> 07:00)
     if (nowMin >= start) {
-        return allDays || days.indexOf(day) >= 0;
+        return days.indexOf(day) >= 0;
     }
     if (nowMin < end) {
         var prevDay = (day + 6) % 7;
-        return allDays || days.indexOf(prevDay) >= 0;
+        return days.indexOf(prevDay) >= 0;
     }
     return false;
 }
@@ -185,6 +185,13 @@ function scheduledProfileId(profiles, date) {
     return "";
 }
 
+function matchAppToken(app, token) {
+    if (!app || !token) return false;
+    if (app === token) return true;
+    var esc = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp("(^|[^a-z0-9])" + esc + "([^a-z0-9]|$)").test(app);
+}
+
 function shouldAllowNotification(profile, appName, urgency) {
     if (!profile) return true;
     if (urgency >= 2 && profile.allowCritical !== false) return true;
@@ -194,7 +201,7 @@ function shouldAllowNotification(profile, appName, urgency) {
     if (!app) return false;
     for (var i = 0; i < allow.length; i++) {
         var token = String(allow[i] || "").trim().toLowerCase();
-        if (token && (app === token || app.indexOf(token) >= 0 || token.indexOf(app) >= 0)) return true;
+        if (token && matchAppToken(app, token)) return true;
     }
     return false;
 }

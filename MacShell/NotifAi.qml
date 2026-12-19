@@ -25,9 +25,14 @@ Item {
 
     property int reqSeq: 0
     property var pending: ({})
+    property var pendingTs: []          // [{ id, ts }] parallel timeout tracking (keeps request() AST hash intact)
+    property bool hasPending: Object.keys(pending).length > 0
     property bool clientReady: false
     property var sendQueue: []
     property bool starting: false
+    property bool stopping: false
+    property bool wantClient: false
+    property int reqTimeoutMs: 45000
 
     signal configChanged()
 
@@ -97,17 +102,65 @@ Item {
     // ── persistent client ──
     function ensureClient() {
         if (!aiEnabled) return;
-        if (aiClient.running) return;
+        wantClient = true;
+        if (aiClient.running || stopping) return;
         starting = true;
         aiClient.running = true;
     }
 
     function stopClient() {
+        wantClient = false;
         sendQueue = [];
+        pendingTs = [];
+        var p = pending;
         pending = ({});
         clientReady = false;
         starting = false;
-        if (aiClient.running) aiClient.running = false;
+        if (aiClient.running) {
+            stopping = true;
+            aiClient.running = false;
+        }
+        for (var k in p) {
+            if (p[k] && typeof p[k].cb === "function") {
+                try { p[k].cb({ ok: false, error: "stopped" }); } catch (e) {}
+            }
+        }
+    }
+
+    function recordPendingTs(id) {
+        var now = Date.now(), next = [], sid = String(id);
+        for (var i = 0; i < pendingTs.length; i++) {
+            if (String(pendingTs[i].id) !== sid) next.push(pendingTs[i]);
+        }
+        next.push({ id: sid, ts: now });
+        pendingTs = next;
+    }
+
+    function dropPendingTs(id) {
+        var sid = String(id), next = [];
+        for (var i = 0; i < pendingTs.length; i++) {
+            if (String(pendingTs[i].id) !== sid) next.push(pendingTs[i]);
+        }
+        pendingTs = next;
+    }
+
+    function expirePending() {
+        var now = Date.now(), expired = [], next = [];
+        for (var i = 0; i < pendingTs.length; i++) {
+            var entry = pendingTs[i];
+            if ((now - entry.ts) >= reqTimeoutMs) expired.push(entry.id);
+            else next.push(entry);
+        }
+        pendingTs = next;
+        for (var j = 0; j < expired.length; j++) deliver(expired[j], { ok: false, error: "timeout" });
+    }
+
+    Timer {
+        id: reqTimeoutTimer
+        interval: 2000
+        repeat: true
+        running: nai.hasPending
+        onTriggered: nai.expirePending()
     }
 
     function send(obj) {
@@ -116,12 +169,12 @@ Item {
             deliver(obj.id, { ok: false, error: "disabled" });
             return;
         }
-        if (!aiClient.running) {
-            // the Process start is asynchronous: hold the message until "ready"
+        recordPendingTs(obj.id);
+        if (stopping || !aiClient.running || !clientReady) {
+            // hold while Process starts, restarts after stop, or waits for "ready"
             sendQueue = sendQueue.concat([obj]);
             return;
         }
-        if (!clientReady) { sendQueue = sendQueue.concat([obj]); return; }
         try { aiClient.write(JSON.stringify(obj) + "\n"); }
         catch (e) { deliver(obj.id, { ok: false, error: "write" }); }
     }
@@ -136,6 +189,7 @@ Item {
     }
 
     function deliver(id, res) {
+        dropPendingTs(id);
         var p = pending[id];
         if (!p) return;
         var next = {};
@@ -161,12 +215,42 @@ Item {
         stdinEnabled: true
         stdout: SplitParser { onRead: line => nai.handleLine(line) }
         onExited: {
+            var wasStopping = nai.stopping;
+            nai.stopping = false;
             nai.clientReady = false;
             nai.starting = false;
+            if (nai.wantClient && nai.sendQueue.length > 0 && nai.aiEnabled) {
+                var isQueued = function (id) {
+                    for (var qi = 0; qi < nai.sendQueue.length; qi++) {
+                        if (String(nai.sendQueue[qi].id) === String(id)) return true;
+                    }
+                    return false;
+                };
+                var keepPairs = [], failList = [];
+                var keys = Object.keys(nai.pending);
+                for (var ki = 0; ki < keys.length; ki++) {
+                    var pk = keys[ki];
+                    var ent = nai.pending[pk];
+                    if (isQueued(pk)) keepPairs.push([pk, ent]);
+                    else { failList.push(ent); nai.dropPendingTs(pk); }
+                }
+                nai.pending = Object.fromEntries(keepPairs);
+                for (var fi = 0; fi < failList.length; fi++) {
+                    if (failList[fi] && typeof failList[fi].cb === "function") {
+                        try { failList[fi].cb({ ok: false, error: wasStopping ? "stopped" : "exited" }); } catch (e) {}
+                    }
+                }
+                nai.starting = true;
+                nai.aiClient.running = true;
+                return;
+            }
             var p = nai.pending;
             nai.pending = ({});
+            nai.pendingTs = [];
             for (var k in p) {
-                if (typeof p[k].cb === "function") { try { p[k].cb({ ok: false, error: "exited" }); } catch (e) {} }
+                if (p[k] && typeof p[k].cb === "function") {
+                    try { p[k].cb({ ok: false, error: wasStopping ? "stopped" : "exited" }); } catch (e) {}
+                }
             }
         }
     }
