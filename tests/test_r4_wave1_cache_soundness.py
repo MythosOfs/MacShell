@@ -1064,16 +1064,23 @@ class DeptraceParserHookTests(unittest.TestCase):
             (repo / "MacShell" / "App.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
             clean_trace = {"reads": set(), "listings": set(), "stats": set(), "execs": set(), "errors": [], "force_dot": False}
 
-            def roots_for(args, env_extra=None):
+            outside = base / "outside"
+            outside.mkdir()
+
+            def roots_for(args, env_extra=None, cwd=None):
                 env = dict(os.environ)
-                env.pop("GIT_ICASE_PATHSPECS", None)
-                env.pop("GIT_GLOB_PATHSPECS", None)
+                for k in (
+                    "GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_LITERAL_PATHSPECS",
+                    "GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+                    "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+                ):
+                    env.pop(k, None)
                 if env_extra:
                     env.update(env_extra)
                 with mock.patch.dict(os.environ, env, clear=True):
                     deps = cc.finalize_dependencies(
                         repo, set(), set(),
-                        [{"cmd": "git", "args": args, "cwd": str(repo)}],
+                        [{"cmd": "git", "args": args, "cwd": cwd or str(repo)}],
                         deptrace_trace=clean_trace,
                     )
                 return deps
@@ -1104,6 +1111,12 @@ class DeptraceParserHookTests(unittest.TestCase):
                 ["--pathspec-file-nul", "ls-files", "-z", "--", "MacShell"],
                 ["-c", "core.ignorecase=true", "ls-files", "-z", "--", "MacShell"],
                 ["-ccore.ignorecase=true", "ls-files", "-z", "--", "MacShell"],
+                ["-c", "core.ignorecase", "ls-files", "-z", "--", "MacShell"],
+                ["-ccore.ignorecase", "ls-files", "-z", "--", "MacShell"],
+                ["--config-env", "core.ignorecase=VAR", "ls-files", "-z", "--", "MacShell"],
+                ["--config-env=core.ignorecase=VAR", "ls-files", "-z", "--", "MacShell"],
+                ["--attr-source", "HEAD", "ls-files", "-z", "--", "MacShell"],
+                ["--attr-source=HEAD", "ls-files", "-z", "--", "MacShell"],
                 ["ls-files", "-z", "--pathspec-file-nul", "--", "MacShell"],
             ]
             for args in force_cases:
@@ -1111,8 +1124,31 @@ class DeptraceParserHookTests(unittest.TestCase):
                 self.assertEqual(deps["tree_roots"], ["."], f"args={args}")
                 self.assertTrue(deps.get("dot_root_reasons"), f"args={args}")
 
-            for env_key in ("GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS"):
-                deps = roots_for(["ls-files", "-z", "--", "MacShell"], {env_key: "1"})
+            # --git-dir / --work-tree from an external cwd pointing into the repo must fail closed.
+            ext_cases = [
+                (["--git-dir", str(repo / ".git"), "ls-files", "-z", "--", "MacShell"], None),
+                (["--git-dir=" + str(repo / ".git"), "ls-files", "-z", "--", "MacShell"], None),
+                (["--work-tree", str(repo), "ls-files", "-z", "--", "MacShell"], None),
+                (["--work-tree=" + str(repo), "ls-files", "-z", "--", "MacShell"], None),
+                (["ls-files", "-z", "--", "MacShell"], {"GIT_DIR": str(repo / ".git")}),
+                (["ls-files", "-z", "--", "MacShell"], {"GIT_WORK_TREE": str(repo)}),
+            ]
+            for args, env_extra in ext_cases:
+                deps = roots_for(args, env_extra=env_extra, cwd=str(outside))
+                self.assertEqual(deps["tree_roots"], ["."], f"args={args} env={env_extra}")
+                self.assertTrue(deps.get("dot_root_reasons"), f"args={args} env={env_extra}")
+
+            for env_key, env_val in (
+                ("GIT_ICASE_PATHSPECS", "1"),
+                ("GIT_GLOB_PATHSPECS", "1"),
+                ("GIT_NOGLOB_PATHSPECS", "1"),
+                ("GIT_LITERAL_PATHSPECS", "1"),
+                ("GIT_CONFIG_PARAMETERS", "'core.ignorecase=true"),
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_GLOBAL", str(base / "gitconfig")),
+                ("GIT_CONFIG_SYSTEM", str(base / "gitconfig-system")),
+            ):
+                deps = roots_for(["ls-files", "-z", "--", "MacShell"], {env_key: env_val})
                 self.assertEqual(deps["tree_roots"], ["."], env_key)
                 self.assertTrue(deps.get("dot_root_reasons"), env_key)
 

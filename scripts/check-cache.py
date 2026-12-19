@@ -1332,7 +1332,18 @@ _GIT_PATHSPEC_FORCE_FLAGS = {
     "--literal-pathspecs": "git_literal_pathspecs",
     "--pathspec-file-nul": "git_pathspec_file_nul",
 }
-_GIT_PATHSPEC_ENVS = ("GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS")
+_GIT_PATHSPEC_ENVS = (
+    "GIT_ICASE_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_LITERAL_PATHSPECS",
+)
+_GIT_CONFIG_ENVS = (
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+)
 
 
 def _git_env_truthy(name: str) -> bool:
@@ -1341,21 +1352,32 @@ def _git_env_truthy(name: str) -> bool:
 
 
 def _git_ignorecase_value(val: str) -> bool:
+    v = val.strip()
+    if "=" in v:
+        key, _setting = v.split("=", 1)
+        return key.strip().lower() == "core.ignorecase"
+    # `git -c core.ignorecase` (no '=') sets the boolean to true in git.
+    return v.lower() == "core.ignorecase"
+
+
+def _git_config_env_ignorecase(val: str) -> bool:
     if "=" not in val:
         return False
-    key, _setting = val.split("=", 1)
+    key, _envvar = val.split("=", 1)
     return key.strip().lower() == "core.ignorecase"
 
 
 def _parse_git_prefix(args: list[str], abs_cwd: str) -> dict:
     """Parse git global options before the subcommand (no subprocess needed).
 
-    Returns subcmd, subcmd_idx, target (after any -C), and conservative force-dot
-    reasons for pathspec-affecting flags/env/ignorecase settings.
+    Returns subcmd, subcmd_idx, target (after any -C), target_paths (explicit
+    --git-dir/--work-tree/env locations) and conservative force-dot reasons
+    for pathspec-affecting flags/env/ignorecase settings or unknown options.
     """
     subcmd = ""
     subcmd_idx = -1
     target = abs_cwd
+    target_paths: list[str] = []
     force_reasons: list[str] = []
     i = 0
     n = len(args)
@@ -1367,15 +1389,23 @@ def _parse_git_prefix(args: list[str], abs_cwd: str) -> dict:
                 subcmd = args[i]
                 subcmd_idx = i
             break
+        if a in ("--git-dir", "--work-tree"):
+            force_reasons.append("git_explicit_git_dir" if a == "--git-dir" else "git_explicit_work_tree")
         if a in _GIT_GLOBAL_VALUE_OPTS:
             if i + 1 < n:
                 val = args[i + 1]
                 if a == "-C":
                     target = os.path.abspath(os.path.join(target, val))
-                elif a == "-c" and _git_ignorecase_value(val):
-                    force_reasons.append("git_ignorecase_config")
-                if a == "--git-dir" or a == "--work-tree":
-                    pass
+                elif a == "-c":
+                    if _git_ignorecase_value(val):
+                        force_reasons.append("git_ignorecase_config")
+                elif a == "--git-dir":
+                    target_paths.append(os.path.abspath(os.path.join(target, val)))
+                elif a == "--work-tree":
+                    target_paths.append(os.path.abspath(os.path.join(target, val)))
+                elif a == "--config-env":
+                    if _git_config_env_ignorecase(val):
+                        force_reasons.append("git_config_env_ignorecase")
             i += 2
             continue
         if a.startswith("-C") and len(a) > 2:
@@ -1387,10 +1417,25 @@ def _parse_git_prefix(args: list[str], abs_cwd: str) -> dict:
                 force_reasons.append("git_ignorecase_config")
             i += 1
             continue
-        if a in ("--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env") and i + 1 < n:
-            i += 2
+        if a.startswith("--git-dir="):
+            val = a.split("=", 1)[1]
+            target_paths.append(os.path.abspath(os.path.join(target, val)))
+            force_reasons.append("git_explicit_git_dir")
+            i += 1
             continue
-        if a.startswith(("--git-dir=", "--work-tree=", "--namespace=", "--super-prefix=", "--config-env=", "--exec-path=")):
+        if a.startswith("--work-tree="):
+            val = a.split("=", 1)[1]
+            target_paths.append(os.path.abspath(os.path.join(target, val)))
+            force_reasons.append("git_explicit_work_tree")
+            i += 1
+            continue
+        if a.startswith(("--namespace=", "--super-prefix=", "--exec-path=")):
+            i += 1
+            continue
+        if a.startswith("--config-env="):
+            val = a.split("=", 1)[1]
+            if _git_config_env_ignorecase(val):
+                force_reasons.append("git_config_env_ignorecase")
             i += 1
             continue
         if a == "--exec-path":
@@ -1401,7 +1446,8 @@ def _parse_git_prefix(args: list[str], abs_cwd: str) -> dict:
             i += 1
             continue
         if a.startswith("-"):
-            # Unknown global option: skip it; a following non-option is treated as the subcommand.
+            # Unknown global option arity cannot be assumed (e.g. --attr-source HEAD): fail closed.
+            force_reasons.append("git_unknown_global_option")
             i += 1
             continue
         subcmd = a
@@ -1410,10 +1456,19 @@ def _parse_git_prefix(args: list[str], abs_cwd: str) -> dict:
     for env_name in _GIT_PATHSPEC_ENVS:
         if _git_env_truthy(env_name):
             force_reasons.append(f"git_env_{env_name.lower()}")
+    for env_name in _GIT_CONFIG_ENVS:
+        if (os.environ.get(env_name) or "").strip():
+            force_reasons.append(f"git_env_{env_name.lower()}")
+    for env_name, reason in (("GIT_DIR", "git_env_git_dir"), ("GIT_WORK_TREE", "git_env_git_work_tree")):
+        val = os.environ.get(env_name)
+        if val and val.strip():
+            target_paths.append(os.path.abspath(os.path.join(target, val.strip())))
+            force_reasons.append(reason)
     return {
         "subcmd": subcmd,
         "subcmd_idx": subcmd_idx,
         "target": target,
+        "target_paths": sorted(set(target_paths)),
         "force_reasons": sorted(set(force_reasons)),
     }
 
@@ -2004,14 +2059,15 @@ def finalize_dependencies(
             git_subcmd = git_info["subcmd"]
             git_subcmd_idx = git_info["subcmd_idx"]
             git_force = git_info["force_reasons"]
-            if _rel_in_repo(target, repo_real) is not None:
+            for r in git_force:
+                _force_dot(r)
+            git_paths = [target, *(git_info.get("target_paths") or [])]
+            if any(_rel_in_repo(gp, repo_real) is not None for gp in git_paths):
                 # Always track git HEAD (SHA + symref) in a worktree-safe way (R4-BUG-003).
                 # Worktree-scanning subcommands (ls-files/status/diff/etc.) may only touch
                 # .git/index without reading untracked files, so force '.' (or explicit
                 # repo-relative ls-files pathspecs after '--') even under clean deptrace.
                 track_git_head = True
-                for r in git_force:
-                    _force_dot(r)
                 if not git_subcmd or git_subcmd in GIT_WORKTREE_SUBCMDS:
                     ls_roots = (
                         _git_ls_files_tree_roots(eff_args, git_subcmd_idx, target, repo_real)

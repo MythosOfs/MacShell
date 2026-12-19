@@ -413,6 +413,18 @@ wait "$bg_cleaner" || true
             asset.write_text("<svg><rect/></svg>\n", encoding="utf-8")
             self.assertNotEqual(sm_key(), k2, "edit under MacShell/assets/ must invalidate sm_key")
 
+    def test_nul_safe_hash_empty_argument_list_returns_immediately(self):
+        nul_fn = _extract_bash_function(CHECK, "nul_sha256")
+        r = subprocess.run(
+            ["bash", "-c", f'{nul_fn}\nnul_sha256'],
+            input="must-not-be-read\n",
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "", "empty argument list must not read stdin or emit a hash")
+
     def test_nul_safe_hash_handles_backslash_filename(self):
         nul_fn = _extract_bash_function(CHECK, "nul_sha256")
         with tempfile.TemporaryDirectory(prefix="macshell-gate-nulhash-") as td:

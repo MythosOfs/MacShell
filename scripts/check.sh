@@ -40,7 +40,7 @@ fi
 step() { printf '\n== %s\n' "$1"; }
 run() { "$@" || { echo "FAILED: $*"; fail=1; }; }
 # NUL-safe per-file SHA-256 emitter: sha256sum -z keeps backslash/newline paths verbatim (no escaped path prefix).
-nul_sha256() { sha256sum -z -- "$@"; }
+nul_sha256() { [ "$#" -gt 0 ] || return 0; sha256sum -z -- "$@"; }
 # A missing tool is a visible local skip, but a hard failure under --strict.
 require_tool() {
     if [ "$strict" = 1 ]; then
