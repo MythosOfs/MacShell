@@ -271,6 +271,70 @@ class DeptraceRuntimeTests(unittest.TestCase):
             self.assertEqual(c_no.stdout, c_yes.stdout)
             self.assertEqual(c_yes.stdout, b"CLEAN_MARKER\n")
 
+    def test_nested_deptrace_preserves_inner_logs_and_marks_outer_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="macshell-w2-nest-") as td:
+            repo = Path(td) / "repo"
+            inner_cache = Path(td) / "inner_cache"
+            outer_dt = Path(td) / "outer_dt"
+            outer_dt.mkdir()
+            (repo / "tests").mkdir(parents=True)
+            (repo / "x").write_text("x-v1\n", encoding="utf-8")
+            (repo / "tests" / "test_nest.py").write_text(
+                "import subprocess, unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_read(self):\n"
+                "        r = subprocess.run(['sh', '-c', 'cat x'], capture_output=True, text=True, check=True)\n"
+                "        self.assertEqual(r.stdout.strip(), 'x-v1')\n",
+                encoding="utf-8",
+            )
+            env = _clean_env(inner_cache, self.so)
+            env["LD_PRELOAD"] = self.so
+            env["MACSHELL_DEPTRACE_DIR"] = str(outer_dt)
+            cmd = [
+                sys.executable, "-B", str(CHECK_CACHE), "run-py",
+                "--repo", str(repo),
+                "--job-id", "py-test_nest.py",
+                "--cache-policy", "auto",
+                "--", "discover", "-s", "tests", "-p", "test_nest.py", "-v",
+            ]
+            r = subprocess.run(cmd, cwd=str(repo), env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            entry = self._load_single_entry(inner_cache)
+            self.assertTrue(entry.get("deptrace_used"))
+            self.assertEqual(entry.get("tree_roots"), [], f"inner trace must stay clean: {entry.get('deptrace_force_dot_reasons')}")
+            self.assertIn("x", entry.get("repo_files") or {})
+            outer_logs = "".join(p.read_text(encoding="utf-8", errors="replace") for p in outer_dt.glob("*.log"))
+            self.assertIn("E nested-deptrace", outer_logs)
+
+    def test_path_with_newline_is_escaped_and_tracked_without_dot_root(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="macshell-w2-nl-") as td:
+            repo = Path(td) / "repo"
+            cache = Path(td) / "cache"
+            (repo / "tests").mkdir(parents=True)
+            nl_name = "line1\nline2%tok.txt"
+            (repo / nl_name).write_text("nl-v1\n", encoding="utf-8")
+            (repo / "tests" / "test_nl.py").write_text(
+                "import subprocess, unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_nl(self):\n"
+                f"        nl = {nl_name!r}\n"
+                "        r = subprocess.run(['sh', '-c', 'cat \"$1\"', '_', nl], capture_output=True, text=True, check=True)\n"
+                "        self.assertEqual(r.stdout.strip(), 'nl-v1')\n",
+                encoding="utf-8",
+            )
+            r1, hit1 = self._run_py_cached(repo, cache, "py-test_nl.py", "test_nl.py")
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertIsNone(hit1)
+            entry = self._load_single_entry(cache)
+            self.assertEqual(entry.get("tree_roots"), [], f"newline path caused dot root: {entry.get('deptrace_force_dot_reasons')}")
+            self.assertIn(nl_name, entry.get("repo_files") or {})
+
+            # Mutating the newline-named file must invalidate cache and fail
+            (repo / nl_name).write_text("nl-v2\n", encoding="utf-8")
+            r2, hit2 = self._run_py_cached(repo, cache, "py-test_nl.py", "test_nl.py")
+            self.assertIsNone(hit2, "mutating newline-named file must MISS")
+            self.assertNotEqual(r2.returncode, 0)
+
 
 class CheckShWiringTests(unittest.TestCase):
     def test_stable_nodeb_hash_bucketing_moves_at_most_one_batch(self) -> None:

@@ -19,6 +19,7 @@ import os
 import re
 import runpy
 import shutil
+import stat as stat_mod
 import struct
 import subprocess
 import sys
@@ -94,6 +95,8 @@ DEPTRACE_SYSTEM_DIR_PREFIXES = (
     "/lib/", "/lib64/", "/usr/lib/", "/usr/lib64/",
 )
 DEPTRACE_TAGS = frozenset({"R", "L", "S", "X", "E"})
+DEPTRACE_ENCODED_TAGS = {"r": "R", "l": "L", "s": "S", "x": "X"}
+DEPTRACE_ENC_RE = re.compile(r"%(0A|0D|25)")
 QML_TOOLS = frozenset({"qml", "qml6", "qs", "quickshell"})
 QML_IMPORT_RE = re.compile(r'^\s*import\s+"([^"]+)"(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?', re.M)
 QML_JS_IMPORT_RE = re.compile(r'^\s*\.import\s+"([^"]+)"', re.M)
@@ -768,11 +771,21 @@ def stat_dep_sig(
             try:
                 fst = _stat(path)
                 tkind = _mode_to_kind(fst.st_mode)
+                sig = {
+                    "exists": True,
+                    "kind": "link",
+                    "target_kind": tkind,
+                    "mode": stat_mod.S_IMODE(fst.st_mode),
+                }
+                if tkind == "file":
+                    sig["size_nonzero"] = fst.st_size > 0
             except OSError as exc:
                 tkind = "missing" if exc.errno in (errno.ENOENT, errno.ENOTDIR) else "error"
-            sig = {"exists": True, "kind": "link", "target_kind": tkind}
+                sig = {"exists": True, "kind": "link", "target_kind": tkind}
         else:
-            sig = {"exists": True, "kind": lkind}
+            sig = {"exists": True, "kind": lkind, "mode": stat_mod.S_IMODE(lst.st_mode)}
+            if lkind == "file":
+                sig["size_nonzero"] = lst.st_size > 0
     except OSError as exc:
         if exc.errno in (errno.ENOENT, errno.ENOTDIR):
             sig = {"exists": False, "kind": "missing"}
@@ -823,20 +836,31 @@ def _append_ld_preload(existing: str | None, lib_path: str) -> str:
     return ":".join(parts)
 
 
-def _inject_deptrace_env(env_arg, lib_path: str, trace_dir: str) -> dict:
-    """Return a shallow copy of env_arg with LD_PRELOAD and MACSHELL_DEPTRACE_DIR injected."""
+def _inject_deptrace_env(env_arg, lib_path: str, trace_dir: str, *, preserve_nested_dir: bool = False) -> dict:
+    """Return a shallow copy of env_arg with LD_PRELOAD and MACSHELL_DEPTRACE_DIR injected.
+
+    When preserve_nested_dir=True and env_arg already carries an explicit absolute
+    MACSHELL_DEPTRACE_DIR, leave that directory intact so nested tracers receive
+    their own logs (caller must mark the outer trace incomplete).
+    """
     new_env = dict(env_arg)
     use_bytes = bool(new_env) and all(isinstance(k, bytes) for k in new_env)
     if use_bytes:
         raw_ld = new_env.get(b"LD_PRELOAD")
         ld_str = os.fsdecode(raw_ld) if isinstance(raw_ld, bytes) else (raw_ld or "")
         new_env[b"LD_PRELOAD"] = os.fsencode(_append_ld_preload(ld_str, lib_path))
-        new_env[b"MACSHELL_DEPTRACE_DIR"] = os.fsencode(trace_dir)
+        cur_dt = new_env.get(b"MACSHELL_DEPTRACE_DIR")
+        cur_dt_s = os.fsdecode(cur_dt) if isinstance(cur_dt, bytes) else (str(cur_dt) if cur_dt else "")
+        if not (preserve_nested_dir and cur_dt_s.startswith("/")):
+            new_env[b"MACSHELL_DEPTRACE_DIR"] = os.fsencode(trace_dir)
     else:
         raw_ld = new_env.get("LD_PRELOAD")
         ld_str = os.fsdecode(raw_ld) if isinstance(raw_ld, bytes) else (raw_ld or "")
         new_env["LD_PRELOAD"] = _append_ld_preload(ld_str, lib_path)
-        new_env["MACSHELL_DEPTRACE_DIR"] = trace_dir
+        cur_dt = new_env.get("MACSHELL_DEPTRACE_DIR")
+        cur_dt_s = os.fsdecode(cur_dt) if isinstance(cur_dt, bytes) else (str(cur_dt) if cur_dt else "")
+        if not (preserve_nested_dir and cur_dt_s.startswith("/")):
+            new_env["MACSHELL_DEPTRACE_DIR"] = trace_dir
     return new_env
 
 
@@ -966,7 +990,33 @@ def parse_deptrace_logs(
                 force_dot = True
                 continue
             tag, payload = line.split(" ", 1)
-            if tag not in DEPTRACE_TAGS or not payload:
+            if tag in DEPTRACE_ENCODED_TAGS:
+                if not payload:
+                    errors.append(f"malformed-record:{lf.name}:{tag}")
+                    force_dot = True
+                    continue
+                # Validate strictly: every '%' must start one of %0A, %0D, %25.
+                bad_pct = False
+                pos = 0
+                while True:
+                    idx = payload.find("%", pos)
+                    if idx < 0:
+                        break
+                    tok = payload[idx:idx + 3]
+                    if tok not in ("%0A", "%0D", "%25"):
+                        bad_pct = True
+                        break
+                    pos = idx + 3
+                if bad_pct:
+                    errors.append(f"malformed-escape:{lf.name}:{tag}")
+                    force_dot = True
+                    continue
+                payload = DEPTRACE_ENC_RE.sub(
+                    lambda m: "\n" if m.group(1) == "0A" else ("\r" if m.group(1) == "0D" else "%"),
+                    payload,
+                )
+                tag = DEPTRACE_ENCODED_TAGS[tag]
+            elif tag not in DEPTRACE_TAGS or not payload:
                 errors.append(f"malformed-record:{lf.name}:{tag}")
                 force_dot = True
                 continue
@@ -1428,25 +1478,19 @@ def finalize_dependencies(
                     ephemeral_tmp_exact.add(parent)
     ephemeral_tmp_prefixes = tuple(ephemeral_tmp_prefixes_set)
 
-    # Never ignore stat/which probes inside active PATH directories (even if under TMPDIR)
+    # Never ignore stat/which probes inside the job's own outer PATH directories (even if under TMPDIR),
+    # while NOT letting ephemeral child-only PATH dirs created inside the job's TMPDIR leak into external_stat_deps.
     active_path_dirs_set: set[str] = set()
-    raw_path_strs: list[str] = []
-    if os.environ.get("PATH"):
-        raw_path_strs.append(os.environ["PATH"])
-    for sp in raw_subprocesses:
-        sp_path = sp.get("path")
-        if sp_path:
-            raw_path_strs.append(str(sp_path))
-    for path_str in raw_path_strs:
-        for entry in path_str.split(os.pathsep):
-            if not entry:
-                continue
-            abs_e = os.path.abspath(entry)
-            real_e = os.path.realpath(abs_e)
-            if abs_e not in ("/",):
-                active_path_dirs_set.add(abs_e)
-            if real_e not in ("/",):
-                active_path_dirs_set.add(real_e)
+    outer_path_str = os.environ.get("PATH") or ""
+    for entry in outer_path_str.split(os.pathsep):
+        if not entry:
+            continue
+        abs_e = os.path.abspath(entry)
+        real_e = os.path.realpath(abs_e)
+        if abs_e not in ("/",):
+            active_path_dirs_set.add(abs_e)
+        if real_e not in ("/",):
+            active_path_dirs_set.add(real_e)
     active_path_dirs = tuple(active_path_dirs_set)
 
     stat_extra_ignores: list[str] = list(extra_ignore_prefixes)
@@ -1758,9 +1802,11 @@ def finalize_dependencies(
         if cmd_base == "git":
             target = git_target_dir or abs_cwd
             if _rel_in_repo(target, repo_real) is not None:
-                # Always track git HEAD (SHA + symref) in a worktree-safe way (R4-BUG-003)
+                # Always track git HEAD (SHA + symref) in a worktree-safe way (R4-BUG-003).
+                # Worktree-scanning subcommands (ls-files/status/diff/etc.) may only touch
+                # .git/index without reading untracked files, so force '.' even under clean deptrace.
                 track_git_head = True
-                if not deptrace_active_clean and (not git_subcmd or git_subcmd in GIT_WORKTREE_SUBCMDS):
+                if not git_subcmd or git_subcmd in GIT_WORKTREE_SUBCMDS:
                     tree_roots.add(".")
         elif not deptrace_active_clean and cmd_base in ("qs", "quickshell"):
             if not saw_repo_dir_arg and _rel_in_repo(abs_cwd, repo_real) is not None:
@@ -2271,21 +2317,36 @@ def cmd_run_py(args: argparse.Namespace) -> int:
     prev_ld_preload = os.environ.get("LD_PRELOAD")
     prev_deptrace_dir = os.environ.get("MACSHELL_DEPTRACE_DIR")
     orig_popen = subprocess.Popen
+    nested_deptrace_seen = False
     if deptrace_lib and orig_isfile(deptrace_lib):
         deptrace_dir = tempfile.mkdtemp(prefix="macshell-deptrace-")
         os.environ["LD_PRELOAD"] = _append_ld_preload(prev_ld_preload, deptrace_lib)
         os.environ["MACSHELL_DEPTRACE_DIR"] = deptrace_dir
 
+        def _is_nested_dt_env(env_arg) -> bool:
+            raw = env_arg.get("MACSHELL_DEPTRACE_DIR")
+            if raw is None:
+                raw = env_arg.get(b"MACSHELL_DEPTRACE_DIR")
+            if raw is None:
+                return False
+            s = os.fsdecode(raw) if isinstance(raw, bytes) else str(raw)
+            return s.startswith("/") and os.path.normpath(s) != os.path.normpath(deptrace_dir)
+
         class _DeptracePopen(orig_popen):  # type: ignore[misc,valid-type]
             def __init__(self, popen_args, *pargs, **kwargs):
+                nonlocal nested_deptrace_seen
                 if len(pargs) > 9 and pargs[9] is not None:
+                    if _is_nested_dt_env(pargs[9]):
+                        nested_deptrace_seen = True
                     pargs_list = list(pargs)
-                    pargs_list[9] = _inject_deptrace_env(pargs_list[9], deptrace_lib, deptrace_dir)
+                    pargs_list[9] = _inject_deptrace_env(pargs_list[9], deptrace_lib, deptrace_dir, preserve_nested_dir=True)
                     pargs = tuple(pargs_list)
                 else:
                     env_arg = kwargs.get("env")
                     if env_arg is not None:
-                        kwargs["env"] = _inject_deptrace_env(env_arg, deptrace_lib, deptrace_dir)
+                        if _is_nested_dt_env(env_arg):
+                            nested_deptrace_seen = True
+                        kwargs["env"] = _inject_deptrace_env(env_arg, deptrace_lib, deptrace_dir, preserve_nested_dir=True)
                     else:
                         cur_ld = os.environ.get("LD_PRELOAD", "")
                         cur_dt = os.environ.get("MACSHELL_DEPTRACE_DIR")
@@ -2294,7 +2355,9 @@ def cmd_run_py(args: argparse.Namespace) -> int:
                             os.path.realpath(p) == real_lib for p in cur_ld.split(":") if p
                         )
                         if not has_lib or cur_dt != deptrace_dir:
-                            kwargs["env"] = _inject_deptrace_env(os.environ, deptrace_lib, deptrace_dir)
+                            if _is_nested_dt_env(os.environ):
+                                nested_deptrace_seen = True
+                            kwargs["env"] = _inject_deptrace_env(os.environ, deptrace_lib, deptrace_dir, preserve_nested_dir=True)
                 super().__init__(popen_args, *pargs, **kwargs)
     else:
         _DeptracePopen = None
@@ -2406,8 +2469,12 @@ def cmd_run_py(args: argparse.Namespace) -> int:
                 extra_ignores = (cap_path, deptrace_dir)
                 # Only require shim logs when child subprocesses were actually spawned.
                 deptrace_trace = parse_deptrace_logs(
-                    deptrace_dir, require_logs=bool(raw_subprocesses),
+                    deptrace_dir, require_logs=bool(raw_subprocesses) and not nested_deptrace_seen,
                 )
+                if nested_deptrace_seen:
+                    deptrace_trace["force_dot"] = True
+                    if "nested-deptrace" not in deptrace_trace["errors"]:
+                        deptrace_trace["errors"].append("nested-deptrace")
             sc = _PersistentSha256Cache(enabled=True)
             prev_sc = _ACTIVE_STAT_CACHE
             _ACTIVE_STAT_CACHE = sc

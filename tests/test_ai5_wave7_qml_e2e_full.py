@@ -1215,41 +1215,65 @@ ShellRoot {
         aiEnabled: true
     }
 
+    property bool f6Cancelled: false
+
+    function maybeCancelInFlight() {
+        if (harness.f6Cancelled) return;
+        if (sc.providerActiveReqId < 1 || sc.semActiveReqId < 1) return;
+        harness.f6Cancelled = true;
+        f6SafetyTimer.stop();
+        sc.request("", false);
+        sc.requestSemantic("", false);
+        harness.metrics.provRowsImmediate = sc.rows.length;
+        harness.metrics.semRowsImmediate = sc.semRows.length;
+        // Trigger cancelAsk() while ask is still buffered pre-ready
+        sc.cancelAsk();
+        var askLeft = 0;
+        for (var i = 0; i < sc.pendingClientMsgs.length; i++) {
+            if (sc.pendingClientMsgs[i] && sc.pendingClientMsgs[i].op === "ask") askLeft++;
+        }
+        harness.metrics.askCancelledClean = (!sc.asking && sc.reply === null);
+        harness.metrics.pendingAskCountAfterClose = askLeft;
+        afterLateRepliesTimer.start();
+    }
+
     // 1. Trigger "ab" on both provider + semantic (debounce 25/30 ms)
     Component.onCompleted: {
         sc.request("ab", false);
         sc.requestSemantic("ab", false);
         // Also test AI5-BUG-021: buffer an ask while clientReady===false, then close panel!
         sc.ask("slow buffered question", "");
-        afterDebounceTimer.start();
+        maybeCancelInFlight();
     }
 
-    // 2. Wait 55 ms so both "ab" requests are genuinely IN-FLIGHT on stdin, then clear with ""!
+    // 2. Deterministically wait until BOTH "ab" requests have been written to stdin
+    // (avoiding startup-latency races under parallel CPU load) before cancelling with "".
+    Connections {
+        target: sc
+        function onProviderActiveReqIdChanged() { harness.maybeCancelInFlight(); }
+        function onSemActiveReqIdChanged() { harness.maybeCancelInFlight(); }
+    }
+
     Timer {
-        id: afterDebounceTimer
-        interval: 55
+        id: f6SafetyTimer
+        interval: 6000
+        running: true
         repeat: false
         onTriggered: {
-            sc.request("", false);
-            sc.requestSemantic("", false);
-            harness.metrics.provRowsImmediate = sc.rows.length;
-            harness.metrics.semRowsImmediate = sc.semRows.length;
-            // Trigger cancelAsk() while ask is still buffered pre-ready
-            sc.cancelAsk();
-            var askLeft = 0;
-            for (var i = 0; i < sc.pendingClientMsgs.length; i++) {
-                if (sc.pendingClientMsgs[i] && sc.pendingClientMsgs[i].op === "ask") askLeft++;
-            }
-            harness.metrics.askCancelledClean = (!sc.asking && sc.reply === null);
-            harness.metrics.pendingAskCountAfterClose = askLeft;
-            afterLateRepliesTimer.start();
+            harness.metrics.errors.push(
+                "timed out waiting for in-flight ab requests (prov="
+                + sc.providerActiveReqId + ", sem=" + sc.semActiveReqId + ")"
+            );
+            sc.onPanelClosed();
+            console.log("AI5_FLOW6_METRICS:" + JSON.stringify(harness.metrics));
+            Qt.quit();
         }
     }
 
-    // 3. Wait 200 ms (past the 110 ms delayed mock replies) and verify rows/semRows stay empty!
+    // 3. Wait 260 ms (past the 150 ms delayed mock replies) and verify rows/semRows stay empty!
     Timer {
         id: afterLateRepliesTimer
-        interval: 200
+        interval: 260
         repeat: false
         onTriggered: {
             harness.metrics.provRowsAfterLate = sc.rows.length;
@@ -1528,8 +1552,9 @@ print(json.dumps({{
                 "sys.stdout.write('{\"type\":\"ready\"}\\n'); sys.stdout.flush()\n"
                 "for line in sys.stdin:\n"
                 "    req = json.loads(line)\n"
-                "    log.open('a', encoding='utf-8').write(json.dumps(req) + '\\n')\n"
-                "    time.sleep(0.11)\n"
+                "    with log.open('a', encoding='utf-8') as fh:\n"
+                "        fh.write(json.dumps(req) + '\\n'); fh.flush()\n"
+                "    time.sleep(0.15)\n"
                 "    res = [{'kind':'bookmark','title':'STALE_AB_PROV','sub':'late','score':100,'action':{'type':'url','url':'https://example.com'}}]\n"
                 "    sys.stdout.write(json.dumps({'id': req.get('id', 0), 'ok': True, 'result': res}) + '\\n')\n"
                 "    sys.stdout.flush()\n",
@@ -1541,8 +1566,9 @@ print(json.dumps({{
                 "sys.stdout.write('{\"type\":\"ready\"}\\n'); sys.stdout.flush()\n"
                 "for line in sys.stdin:\n"
                 "    req = json.loads(line)\n"
-                "    log.open('a', encoding='utf-8').write(json.dumps(req) + '\\n')\n"
-                "    time.sleep(0.11)\n"
+                "    with log.open('a', encoding='utf-8') as fh:\n"
+                "        fh.write(json.dumps(req) + '\\n'); fh.flush()\n"
+                "    time.sleep(0.15)\n"
                 "    res = [{'kind':'file','title':'STALE_AB_SEM','sub':'late','path':'/tmp/stale.md'}]\n"
                 "    sys.stdout.write(json.dumps({'id': req.get('id', 0), 'ok': True, 'result': res}) + '\\n')\n"
                 "    sys.stdout.flush()\n",
@@ -1552,11 +1578,12 @@ print(json.dumps({{
             (f6_assets / "shell-ai.py").write_text(
                 "import json, pathlib, sys, time\n"
                 f"log = pathlib.Path({str(f6_ai_log)!r})\n"
-                "time.sleep(0.12)\n"
+                "time.sleep(0.50)\n"
                 "sys.stdout.write('{\"type\":\"ready\"}\\n'); sys.stdout.flush()\n"
                 "for line in sys.stdin:\n"
                 "    req = json.loads(line)\n"
-                "    log.open('a', encoding='utf-8').write(json.dumps(req) + '\\n')\n"
+                "    with log.open('a', encoding='utf-8') as fh:\n"
+                "        fh.write(json.dumps(req) + '\\n'); fh.flush()\n"
                 "    if req.get('op') == 'ask':\n"
                 "        sys.stdout.write(json.dumps({'type':'done','id':req.get('id',0),'ok':True,'answer':'LEAKED_ASK'}) + '\\n')\n"
                 "        sys.stdout.flush()\n",

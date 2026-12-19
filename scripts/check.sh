@@ -113,7 +113,14 @@ is_quiet_job() {
         py-test_ai3_wave6_qml_e2e_latency.py|\
         pym-test_ai3_wave1_zerofork_search.WarmLatencyBenchmarkTests|\
         pym-test_ai3_wave1_zerofork_search.HyprlandSocketAndSwrTests|\
-        py-test_ai3_wave1_zerofork_search.py) return 0 ;;
+        py-test_ai3_wave1_zerofork_search.py|\
+        pym-test_ai4_wave2_spotlight_scale.ThinClientColdStartTests|\
+        py-test_ai4_wave2_spotlight_scale.py|\
+        py-test_ai4_wave4_screenshot_scale.py|\
+        py-test_ai5_wave2_semantic_simd_rrf.py|\
+        pym-test_ai_wave6_stt.RealFixtureEquivalenceAndLatencyTests|\
+        py-test_ai_wave6_stt.py|\
+        py-test_ai5_wave7_qml_e2e_full.py) return 0 ;;
     esac
     return 1
 }
@@ -217,6 +224,7 @@ PINNED_CLASSES = {
     },
     "test_hillclimb_wave8_9_22_macbar": {
         "test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenTest",
+        "test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenSecondHalfTest",
     },
     "test_live_transcribe": {
         "test_live_transcribe.RealTranscribeTests",
@@ -389,7 +397,6 @@ args_dir = sys.argv[1]
 files = sorted(sys.argv[2:])
 FORCE_SOLO = {
     "test_hillclimb_wave5_desktop.mjs",
-    "test_hillclimb_wave2_shell.mjs",
     "test_desktop_layout_equiv.mjs",
     "test_hillclimb_wave16_eco_writing.mjs",
 }
@@ -521,12 +528,12 @@ lpt_times=/dev/null
 LC_ALL=C awk '
     BEGIN {
         d["pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated"] = 21.0
-        d["node-test_hillclimb_wave2_shell.mjs"] = 14.0
         d["py-test_ai4_wave2_spotlight_scale.py"] = 12.2
         d["pym-test_shell_hardening.TerminalGlassInstallTest"] = 12.0
         d["py-test_r3_wave1_wall_gaming.py"] = 11.2
         d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cmake_plugin_build_when_hyprland_headers_present"] = 11.0
         d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenTest"] = 10.0
+        d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenSecondHalfTest"] = 10.0
         d["pym-test_repo_invariants.RepoInvariantsTest.test_qml_isolation_counterexample_corpus_and_positive_rule"] = 10.0
         d["py-test_r2_wave10_allowlist_mutations.py"] = 8.5
         d["pyb-test_screenshot_search-s2"] = 7.5
@@ -1130,11 +1137,10 @@ bg_show js
 # The summed "Ran N" of all modules must equal what one discover loads, so no test is lost by the split.
 py_expected=$(python3 -B -c 'import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1]).countTestCases())' tests 2>&1)
 wait "$sched"
-# Quiet tail: all static checks (qmllint, shellcheck, smoke, js, qsb), the heavy parallel pool, and STT have finished;
-# run the micro-latency-sensitive jobs with at most 2 concurrent jobs (1 on njobs == 1) on an otherwise idle CPU.
+# Quiet tail: all static checks (qmllint, shellcheck, smoke, js, qsb) and the heavy parallel pool have finished;
+# run micro-latency-sensitive (and 10-thread STT) jobs strictly one at a time on an otherwise idle CPU.
 (
     qcap=1
-    [ "$njobs" -gt 1 ] && qcap=2
     qn=0
     while IFS= read -r name; do
         [ -n "$name" ] || continue

@@ -750,6 +750,45 @@ class DeptraceParserHookTests(unittest.TestCase):
             parsed_bad = cc.parse_deptrace_logs(dt_bad)
             self.assertTrue(parsed_bad["force_dot"])
 
+            # 7) Encoded CR/LF/% path records (r/l/s/x) decode cleanly; bad % escapes fail closed
+            dt_enc = base / "dt_enc"
+            dt_enc.mkdir()
+            (dt_enc / "106.log").write_text("r /tmp/a%0Ab%0Dc%25d\n", encoding="utf-8")
+            parsed_enc = cc.parse_deptrace_logs(dt_enc)
+            self.assertFalse(parsed_enc["force_dot"], parsed_enc["errors"])
+            self.assertEqual(parsed_enc["reads"], {"/tmp/a\nb\rc%d"})
+
+            dt_bad_enc = base / "dt_bad_enc"
+            dt_bad_enc.mkdir()
+            (dt_bad_enc / "107.log").write_text("r /tmp/bad%ZZpath\n", encoding="utf-8")
+            parsed_bad_enc = cc.parse_deptrace_logs(dt_bad_enc)
+            self.assertTrue(parsed_bad_enc["force_dot"])
+
+            # 8) GIT_WORKTREE_SUBCMDS forces '.' even when deptrace_active_clean is True
+            deps_git = cc.finalize_dependencies(
+                repo, set(), set(),
+                [{"cmd": "git", "args": ["ls-files"], "cwd": str(repo)}],
+                deptrace_trace=parsed,
+            )
+            self.assertEqual(deps_git["tree_roots"], ["."])
+
+            # 9) S-dep signature tracks mode (chmod) and size_nonzero (empty <-> non-empty)
+            mode_f = repo / "data" / "mode_probe.txt"
+            mode_f.write_text("abc", encoding="utf-8")
+            mode_f.chmod(0o644)
+            sig_644 = cc.stat_dep_sig(mode_f)
+            self.assertEqual(sig_644["mode"], 0o644)
+            self.assertTrue(sig_644["size_nonzero"])
+            mode_f.chmod(0o755)
+            sig_755 = cc.stat_dep_sig(mode_f)
+            self.assertNotEqual(sig_644, sig_755)
+            self.assertEqual(sig_755["mode"], 0o755)
+            mode_f.write_text("", encoding="utf-8")
+            sig_empty = cc.stat_dep_sig(mode_f)
+            self.assertNotEqual(sig_755, sig_empty)
+            self.assertFalse(sig_empty["size_nonzero"])
+            mode_f.chmod(0o644)
+
     def test_persistent_sha256_stat_cache_guards_racy_recent_edits(self):
         cc = _load_cache_module()
         with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"MACSHELL_CHECK_NOCACHE": "0"}):

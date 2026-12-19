@@ -80,6 +80,9 @@ _COMP_METHOD_HINTS = frozenset({
 })
 
 
+_QML_SINKS_CACHE_RACY_NS = 2_000_000_000
+
+
 def derive_qml_sinks_inventory(qml_root: Path = QMLTYPES_ROOT) -> dict:
     """Mechanically derive all top-level and recursive nested/grouped URL/component sinks from Qt6 + Quickshell .qmltypes."""
     qmltypes_files: list[Path] = []
@@ -89,6 +92,31 @@ def derive_qml_sinks_inventory(qml_root: Path = QMLTYPES_ROOT) -> dict:
             qmltypes_files.append(sr)
         elif sr.is_dir():
             qmltypes_files.extend(sorted(sr.rglob("*.qmltypes")))
+
+    use_cache = os.environ.get("MACSHELL_CHECK_NOCACHE", "").strip() != "1"
+    cache_path: Path | None = None
+    sig_key = ""
+    if use_cache:
+        try:
+            now_ns = __import__("time").time_ns()
+            sig_parts = [f"v1\0root={qml_root.resolve()}"]
+            racy = False
+            for p in qmltypes_files:
+                st = p.stat()
+                if (now_ns - st.st_mtime_ns) < _QML_SINKS_CACHE_RACY_NS:
+                    racy = True
+                    break
+                sig_parts.append(f"{p.relative_to(qml_root).as_posix()}:{st.st_mtime_ns}:{st.st_size}:{st.st_ino}")
+            if not racy:
+                sig_key = hashlib.sha256("\0".join(sig_parts).encode("utf-8")).hexdigest()
+                cache_path = _qml_audit_cache_dir() / "qml-sinks-v1.json"
+                if cache_path.is_file():
+                    cached = json.loads(cache_path.read_text(encoding="utf-8"))
+                    if isinstance(cached, dict) and cached.get("sig") == sig_key and isinstance(cached.get("inventory"), dict):
+                        return cached["inventory"]
+        except (OSError, ValueError):
+            cache_path = None
+            sig_key = ""
 
     url_props: dict[str, set[str]] = {}
     comp_props: dict[str, set[str]] = {}
@@ -210,7 +238,7 @@ def derive_qml_sinks_inventory(qml_root: Path = QMLTYPES_ROOT) -> dict:
             if base1 in class_props or base1 in protos:
                 expand(cls, [pname], base1, (cls, base1))
 
-    return {
+    inventory = {
         "qmltypes_files_scanned": [p.relative_to(qml_root).as_posix() for p in qmltypes_files],
         "url_properties": sorted(url_props.keys()),
         "nested_url_properties": sorted(nested_url_props.keys()),
@@ -221,6 +249,9 @@ def derive_qml_sinks_inventory(qml_root: Path = QMLTYPES_ROOT) -> dict:
         "component_property_sources": {k: sorted(v) for k, v in sorted(comp_props.items())},
         "loader_method_sources": {k: sorted(v) for k, v in sorted(loader_methods.items())},
     }
+    if use_cache and cache_path is not None and sig_key:
+        _atomic_write_json(cache_path, {"sig": sig_key, "inventory": inventory})
+    return inventory
 
 
 # Unified Qt6 C++ audit tool (R10):
@@ -2945,9 +2976,23 @@ def _qml_ast_module_types_hash(
     cfg_resolved: Path,
     sha_cache: dict[Path, str | None],
     sha_lock: threading.Lock,
+    memo_root: Path | None = None,
 ) -> str:
     """Sound fingerprint of everything buildLocalRootTypeMap(cfgDir) reads (qmldir + root/inline component types)."""
+    import time as _time
     h = hashlib.sha256()
+    cfg_tag = re.sub(r"[^A-Za-z0-9._-]", "_", str(cfg_resolved.name))
+    cache_path = (memo_root / f"ast-types-stat-v1-{cfg_tag}.json") if memo_root is not None else None
+    stat_entries: dict[str, list] = {}
+    dirty = False
+    now_ns = _time.time_ns()
+    if cache_path is not None and cache_path.is_file():
+        try:
+            raw_c = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw_c, dict) and raw_c.get("v") == 1 and isinstance(raw_c.get("entries"), dict):
+                stat_entries = raw_c["entries"]
+        except (OSError, ValueError):
+            stat_entries = {}
     for p in sorted(cfg_resolved.rglob("*")):
         rel_parts = p.relative_to(cfg_resolved).parts
         if "shared" in rel_parts:
@@ -2957,6 +3002,25 @@ def _qml_ast_module_types_hash(
             digest = _sha256_file_cached(p.resolve(), sha_cache, sha_lock) or ""
             h.update(f"QMLDIR:{rel_s}={digest}\0".encode("utf-8"))
         elif p.is_file() and not p.is_symlink() and p.suffix == ".qml":
+            p_key = str(p.resolve())
+            st = None
+            try:
+                st = p.stat()
+            except OSError:
+                pass
+            if st is not None and cache_path is not None and (now_ns - st.st_mtime_ns) >= _QML_SINKS_CACHE_RACY_NS:
+                rec = stat_entries.get(p_key)
+                if (
+                    isinstance(rec, list)
+                    and len(rec) == 5
+                    and rec[0] == st.st_mtime_ns
+                    and rec[1] == st.st_size
+                    and rec[2] == st.st_ino
+                    and isinstance(rec[3], str)
+                    and isinstance(rec[4], str)
+                ):
+                    h.update(f"QML:{rel_s}:{rec[3]}:{rec[4]}\0".encode("utf-8"))
+                    continue
             try:
                 raw = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -2982,7 +3046,15 @@ def _qml_ast_module_types_hash(
                 if m_root:
                     root_ty = m_root.group(1)
                     break
-            h.update(f"QML:{rel_s}:{root_ty}:{'|'.join(inline_comps)}\0".encode("utf-8"))
+            ic_s = "|".join(inline_comps)
+            h.update(f"QML:{rel_s}:{root_ty}:{ic_s}\0".encode("utf-8"))
+            if st is not None and cache_path is not None and (now_ns - st.st_mtime_ns) >= _QML_SINKS_CACHE_RACY_NS:
+                new_rec = [st.st_mtime_ns, st.st_size, st.st_ino, root_ty, ic_s]
+                if stat_entries.get(p_key) != new_rec:
+                    stat_entries[p_key] = new_rec
+                    dirty = True
+    if dirty and cache_path is not None:
+        _atomic_write_json(cache_path, {"v": 1, "entries": stat_entries})
     return h.hexdigest()
 
 
@@ -3240,7 +3312,7 @@ def run_qt_two_stage_audit(
                 else cfg_resolved.name
             )
             mod_types_hash = (
-                _qml_ast_module_types_hash(cfg_resolved, sha_cache, sha_lock)
+                _qml_ast_module_types_hash(cfg_resolved, sha_cache, sha_lock, memo_root=memo_root)
                 if use_memo
                 else ""
             )

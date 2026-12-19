@@ -45,7 +45,13 @@ def _wait_for_socket(path: str, timeout: float = 3.0) -> None:
     while time.monotonic() < deadline:
         try:
             if stat.S_ISSOCK(os.stat(path).st_mode):
-                return
+                probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    probe.settimeout(0.2)
+                    probe.connect(path)
+                    return
+                finally:
+                    probe.close()
         except OSError:
             pass
         time.sleep(0.005)

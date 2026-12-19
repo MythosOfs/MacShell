@@ -426,13 +426,65 @@ static void write_record_locked(char tag, const char *payload, size_t len) {
     if (tag != 'E' && payload[0] != '/') {
         return;
     }
-    /* Never emit corrupt multi-line records */
-    for (size_t i = 0; i < len; i++) {
-        if (payload[i] == '\n' || payload[i] == '\r') {
+    /* Encode paths containing CR/LF using lowercase tag (r/l/s/x) with %25/%0A/%0D
+     * escapes so multi-line records are never emitted and real POSIX paths stay tracked. */
+    char enc_buf[LOG_BUF_MAX];
+    bool needs_enc = false;
+    if (tag != 'E') {
+        for (size_t i = 0; i < len; i++) {
+            if (payload[i] == '\n' || payload[i] == '\r') {
+                needs_enc = true;
+                break;
+            }
+        }
+    }
+    if (needs_enc) {
+        size_t o = 0;
+        bool overflow = false;
+        for (size_t i = 0; i < len; i++) {
+            unsigned char ch = (unsigned char)payload[i];
+            if (ch == '\n' || ch == '\r' || ch == '%') {
+                if (o + 3 > LOG_BUF_MAX - 3) {
+                    overflow = true;
+                    break;
+                }
+                enc_buf[o++] = '%';
+                if (ch == '\n') {
+                    enc_buf[o++] = '0';
+                    enc_buf[o++] = 'A';
+                } else if (ch == '\r') {
+                    enc_buf[o++] = '0';
+                    enc_buf[o++] = 'D';
+                } else {
+                    enc_buf[o++] = '2';
+                    enc_buf[o++] = '5';
+                }
+            } else {
+                if (o + 1 > LOG_BUF_MAX - 3) {
+                    overflow = true;
+                    break;
+                }
+                enc_buf[o++] = (char)ch;
+            }
+        }
+        if (overflow) {
             tag = 'E';
-            payload = "path-contains-newline";
+            payload = "path-too-long";
             len = strlen(payload);
-            break;
+        } else {
+            if (tag == 'R') tag = 'r';
+            else if (tag == 'L') tag = 'l';
+            else if (tag == 'S') tag = 's';
+            else if (tag == 'X') tag = 'x';
+            else {
+                tag = 'E';
+                payload = "path-contains-newline";
+                len = strlen(payload);
+            }
+            if (tag != 'E') {
+                payload = enc_buf;
+                len = o;
+            }
         }
     }
     if (len + 3 > LOG_BUF_MAX) {
@@ -483,9 +535,6 @@ static int normalize_path(const char *in, char *out, size_t out_sz) {
     const char *p = in;
 
     while (*p) {
-        if (*p == '\n' || *p == '\r') {
-            return -2;
-        }
         while (*p == '/') {
             p++;
         }
@@ -494,9 +543,6 @@ static int normalize_path(const char *in, char *out, size_t out_sz) {
         }
         const char *start = p;
         while (*p && *p != '/') {
-            if (*p == '\n' || *p == '\r') {
-                return -2;
-            }
             p++;
         }
         size_t clen = (size_t)(p - start);
@@ -661,6 +707,21 @@ static void free_env_alloc(struct env_alloc *ea) {
     ea->envp = NULL;
 }
 
+static bool same_dir_norm(const char *a, const char *b) {
+    if (!a || !b) {
+        return false;
+    }
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    while (la > 1 && a[la - 1] == '/') {
+        la--;
+    }
+    while (lb > 1 && b[lb - 1] == '/') {
+        lb--;
+    }
+    return la == lb && memcmp(a, b, la) == 0;
+}
+
 static char *const *prepare_envp(char *const envp[], struct env_alloc *ea) {
     ea->envp = NULL;
     ea->ld_str = NULL;
@@ -683,7 +744,15 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea) {
     }
 
     bool ld_ok = preload_contains_self(cur_ld);
-    bool dir_ok = (cur_dir != NULL && strcmp(cur_dir, g_trace_dir) == 0);
+    bool has_abs_dir = (cur_dir != NULL && cur_dir[0] == '/');
+    bool nested_dir = (has_abs_dir && !same_dir_norm(cur_dir, g_trace_dir));
+    if (nested_dir) {
+        /* Preserve the nested tracer's MACSHELL_DEPTRACE_DIR so inner check-cache
+         * invocations receive their own child logs; mark the outer trace incomplete
+         * so the outer job falls back conservatively instead of missing deps. */
+        log_record('E', "nested-deptrace");
+    }
+    bool dir_ok = has_abs_dir;
     if (ld_ok && dir_ok) {
         return envp;
     }
