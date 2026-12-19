@@ -163,14 +163,10 @@ def detect_language(text: str) -> str:
     return "de" if de > en else "en"
 
 
-# AI-PERF-006: one static system prompt for every mode (all mode instructions as a catalogue), so a mode
-# switch keeps the cached prefix; the text follows and the chosen task closes the user message.
-STATIC_SYSTEM = (
-    COMMON_SYSTEM + "\nDie Aufgabe steht am Ende der Nutzernachricht und ist eine dieser:\n"
-    + "\n".join("- " + MODES[m] + ": " + MODE_PROMPTS[m] for m in MODES)
-)
-
-
+# AI-PERF-008 / AI2-BUG-012: the system prompt is strictly static (COMMON_SYSTEM, ~70 tok) so every mode —
+# including translate and custom — shares 100 % of the cached prefix. The selected text always starts the user
+# message, and the mode instruction (with target language or custom instruction) closes it. A user instruction
+# never enters the system role (prompt-injection protection and zero cache-bust across all 7 modes).
 def build_messages(mode: str, text: str, instruction: str = "") -> list[dict]:
     """Build the system + user messages for one mode. Raises RewriteError on bad input."""
     if mode not in MODES:
@@ -181,17 +177,14 @@ def build_messages(mode: str, text: str, instruction: str = "") -> list[dict]:
     note = clean_text(instruction, MAX_INSTRUCTION)
     if mode == "custom" and not note:
         raise RewriteError("custom mode needs an instruction")
-    system = STATIC_SYSTEM
-    if mode == "translate":
-        target = "Englisch" if detect_language(body) == "de" else "Deutsch"
-        system += "\nZielsprache: " + target + "."
+    system = COMMON_SYSTEM
     task = "Aufgabe (" + MODES[mode] + "): " + MODE_PROMPTS[mode]
     if mode == "custom":
-        system += "\nAnweisung: " + note
         task += "\nAnweisung: " + note
     elif note:
         task += "\nZusätzliche Anweisung: " + note
-    if mode == "translate":             # last line: a 4B model follows the end of the prompt, not the system's tail
+    if mode == "translate":
+        target = "Englisch" if detect_language(body) == "de" else "Deutsch"
         task += "\nZielsprache: " + target + ". Gib nur die Übersetzung ins " + target + "e aus."
     user = "Text:\n" + body + "\n\n" + task
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -299,8 +292,8 @@ def build_llama_cmd(model: str, port: int, keyfile: Path, server: str | None = N
     ]
 
 
-def build_chat_body(messages: list[dict], stream: bool) -> dict:
-    return {
+def build_chat_body(messages: list[dict], stream: bool, slot: int | None = None) -> dict:
+    body = {
         "model": "macshell-writing-tools",
         "messages": messages,
         "temperature": 0.2,
@@ -310,6 +303,9 @@ def build_chat_body(messages: list[dict], stream: bool) -> dict:
         "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": False},
     }
+    if slot is not None:                 # AI2-PERF-010: writing tools own slot 1 on the shared multi-slot server
+        body["id_slot"] = int(slot)
+    return body
 
 
 def parse_reply(data: dict) -> str:
@@ -385,6 +381,32 @@ def free_port() -> int:
 
 def _port_owned_by_process_group(port: int, pid: int) -> bool:
     return _core.port_owned_by_process_group(port, pid)
+
+
+def _port_accepts(port: int) -> bool:
+    """AI2-BUG-017: one refused connect instead of parsing /proc/net/tcp{,6} every HEALTH_POLL_SEC."""
+    s = _lazy("socket").socket(_lazy("socket").AF_INET, _lazy("socket").SOCK_STREAM)
+    try:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _lease_slot(shared, default: int = 1) -> int:
+    """The shared server's slot for this feature: from the lease when it carries one, else its fixed slot."""
+    slot = None
+    if isinstance(shared, dict):
+        slot = shared.get("slot", shared.get("id_slot"))
+    elif isinstance(shared, (tuple, list)) and len(shared) >= 4:
+        slot = shared[3]
+    try:
+        slot = int(slot) if slot is not None and not isinstance(slot, bool) else None
+    except (TypeError, ValueError):
+        slot = None
+    return slot if slot is not None and slot >= 0 else default
 
 
 def http_json(host: str, port: int, method: str, path: str, body: dict | None, key: str,
@@ -481,6 +503,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
 
 class Daemon:
     shared_model = ""               # the rewrite runs on the Shell AI daemon's GPU server with this GGUF
+    _shared_slot = None
 
     def __init__(self) -> None:
         self.proc: _subprocess().Popen | None = None
@@ -496,6 +519,7 @@ class Daemon:
         self._cancel = self._gate.event
         self._gen_lock = _lazy("threading").Lock()
         self._jobs: _lazy("queue").Queue = _lazy("queue").Queue()
+        self._wake_r = self._wake_w = -1
         self.idle = load_config()["idleSec"]
         if os.environ.get("MACSHELL_WRITING_IDLE"):
             self.idle = float(os.environ["MACSHELL_WRITING_IDLE"])
@@ -539,7 +563,7 @@ class Daemon:
                 self.proc = None
                 self.model = ""
                 return "llama-server exited (see ~/.cache/macshell/writing-tools-llama.log)"
-            if _core.listening_inodes(self.port):
+            if _port_accepts(self.port):
                 if not self._ours():
                     self.stop_llama()
                     return "the local model port was taken by another process"
@@ -572,7 +596,7 @@ class Daemon:
             return {"ok": False, "error": "endpoint", "text": "",
                     "message": "Writing Tools sprechen nur mit einem lokalen Endpoint (http://127.0.0.1:PORT)."}, None
         if endpoint:
-            return None, (endpoint[0], endpoint[1], "")
+            return None, (endpoint[0], endpoint[1], "", None)
         model = resolve_model(cfg["model"])
         if not model.endswith(".gguf") or not os.path.isfile(model):
             return {"ok": False, "error": "no-model", "text": "",
@@ -582,12 +606,22 @@ class Daemon:
         if shared:
             self.stop_llama()           # the GPU server answers: give the CPU copy's RAM back
             self.shared_model = model
-            return None, shared
+            self._shared_slot = _lease_slot(shared, 1)
+            if isinstance(shared, dict):
+                return None, (shared.get("host", "127.0.0.1"), shared["port"], shared.get("key", ""),
+                              self._shared_slot)
+            return None, (shared[0], shared[1], shared[2], self._shared_slot)
         self.shared_model = ""
+        self._shared_slot = None
         err = self.ensure_llama(model)
         if err:
             return {"ok": False, "error": "server", "text": "", "message": "Modell konnte nicht starten: " + err}, None
-        return None, ("127.0.0.1", self.port, self.key)
+        return None, ("127.0.0.1", self.port, self.key, None)
+
+    def _chat_once(self, backend, messages, on_delta, cancel):
+        host, port, key, slot = backend
+        return http_chat_stream(host, port, build_chat_body(messages, True, slot), key,
+                                REWRITE_TIMEOUT, on_delta, cancel)
 
     def rewrite(self, mode: str, text: str, instruction: str, on_delta=None, cancel=None) -> dict:
         try:
@@ -597,20 +631,41 @@ class Daemon:
         err_reply, backend = self.backend()
         if err_reply or not backend:
             return err_reply or {"ok": False, "error": "server", "text": ""}
-        host, port, key = backend
-        try:
-            status, raw = http_chat_stream(host, port, build_chat_body(messages, True), key,
-                                            REWRITE_TIMEOUT, on_delta, cancel)
-        except (OSError, _http().HTTPException) as e:
-            if self.shared_model:
-                _shared_core().drop_shared_lease()     # the next rewrite leases again or starts the CPU server
-                self.shared_model = ""
+        status, raw, failure = None, "", None
+        for attempt in range(2):
+            try:
+                status, raw = self._chat_once(backend, messages, on_delta, cancel)
+            except (OSError, _http().HTTPException) as e:
+                if cancel is not None and cancel.is_set():
+                    return {"ok": False, "error": "cancelled", "text": ""}
+                status, raw, failure = None, "", ("conn", e)
             else:
+                if status == 499:
+                    return {"ok": False, "error": "cancelled", "text": ""}
+                if status == 200 or (status != 408 and status < 500):
+                    break
+                failure = ("http", status)
+            # AI2-BUG-014: a shared server that is gone / 5xx / 408 falls back once, transparently, to the local
+            # CPU server instead of showing the user an error; the stale lease is dropped for 408/5xx too.
+            if attempt == 0 and self.shared_model:
+                model = self.shared_model
+                _shared_core().drop_shared_lease()
+                self.shared_model = ""
+                self._shared_slot = None
+                err = self.ensure_llama(model)
+                if err:
+                    return {"ok": False, "error": "server", "text": "",
+                            "message": "Modell konnte nicht starten: " + err}
+                backend = ("127.0.0.1", self.port, self.key, None)
+                status, failure = None, None
+                continue
+            break
+        if failure and failure[0] == "conn":
+            if not self.shared_model:
                 self.stop_llama()
+            e = failure[1]
             return {"ok": False, "error": "server", "text": "", "message": "Verbindung zum Modell fehlgeschlagen: "
                     + str(getattr(e, "strerror", e))}
-        if status == 499:
-            return {"ok": False, "error": "cancelled", "text": ""}
         if status == 408:
             return {"ok": False, "error": "timeout", "text": "", "message": "Das Modell hat zu lange gebraucht."}
         if status != 200:
@@ -641,24 +696,39 @@ class Daemon:
         finally:
             os.umask(old)
         srv.listen(4)
-        srv.settimeout(0.5)
         _lazy("signal").signal(_lazy("signal").SIGTERM, exit_on_signal)
+        # AI2-BUG-017: no accept() timeout that woke the daemon twice a second while idle. The loop sleeps in
+        # select() until a client connects, the idle time is up, or _wake() says a request ended / `stop` arrived.
+        self._wake_r, self._wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        select = _lazy("select").select
         try:
             while not self._stop:
+                if self.proc and self.proc.poll() is not None:
+                    self.proc, self.model, self._verified = None, "", False
                 # An open request holds the daemon: one accepted just before the timeout would lose its answer.
-                if not self._conns and time.monotonic() - self.last >= self.idle:
+                wait = None if self._conns else self.idle - (time.monotonic() - self.last)
+                if wait is not None and wait <= 0:
                     break
+                ready = select([srv, self._wake_r], [], [], wait)[0]
+                if self._wake_r in ready:
+                    try:
+                        os.read(self._wake_r, 4096)
+                    except (BlockingIOError, OSError):
+                        pass
+                if srv not in ready:
+                    continue
                 try:
                     conn, _ = srv.accept()
-                except _lazy("socket").timeout:
-                    if self.proc and self.proc.poll() is not None:
-                        self.proc, self.model, self._verified = None, "", False
+                except OSError:
                     continue
                 self._conns.add(conn)
                 _lazy("threading").Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
         finally:
             self.stop_llama()
-            srv.close()
+            try:
+                srv.close()
+            except OSError:
+                pass
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -667,6 +737,13 @@ class Daemon:
                 (rd / "macshell-writing-tools.key").unlink()
             except FileNotFoundError:
                 pass
+            fds, (self._wake_r, self._wake_w) = (self._wake_r, self._wake_w), (-1, -1)
+            for fd in fds:
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
         return 0
 
     def _gen_worker(self) -> None:
@@ -683,12 +760,21 @@ class Daemon:
                 self.last = time.monotonic()
                 self._close(conn)
 
+    def _wake(self) -> None:
+        """Let the accept loop re-check its exit conditions (a request ended, `stop` arrived)."""
+        if self._wake_w >= 0:
+            try:
+                os.write(self._wake_w, b"x")
+            except (BlockingIOError, OSError):
+                pass
+
     def _close(self, conn) -> None:
         self._conns.discard(conn)
         try:
             conn.close()
         except OSError:
             pass
+        self._wake()
 
     def _send(self, conn: _lazy("socket").socket, reply: dict) -> None:
         try:
@@ -753,6 +839,7 @@ class Daemon:
             with self._gen_lock:
                 self.stop_llama()
             self._stop = True
+            self._wake()
             reply, keep = {"ok": True}, True
         elif op == "cancel":
             self._gate.supersede()

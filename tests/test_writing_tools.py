@@ -74,17 +74,26 @@ class ModesAndPrompts(unittest.TestCase):
         with self.assertRaises(mod.RewriteError):
             mod.build_messages("custom", "Hallo")
         msgs = mod.build_messages("custom", "Hallo", "Mach daraus eine Frage.")
-        self.assertIn("Mach daraus eine Frage.", msgs[0]["content"])
+        # AI2-BUG-012: user instructions never enter the system role; the task closes the user message.
+        self.assertEqual(msgs[0]["content"], mod.COMMON_SYSTEM)
+        self.assertNotIn("Mach daraus eine Frage.", msgs[0]["content"])
+        self.assertIn("Mach daraus eine Frage.", msgs[1]["content"])
+        self.assertTrue(msgs[1]["content"].endswith("Anweisung: Mach daraus eine Frage."))
 
     def test_extra_instruction_reaches_the_user_turn(self):
         msgs = mod.build_messages("professional", "Hallo", "Für eine E-Mail.")
         self.assertIn("Für eine E-Mail.", msgs[1]["content"])
 
     def test_translate_target_follows_the_source_language(self):
-        de = mod.build_messages("translate", "Das ist ein deutscher Text und er ist gut.")[0]["content"]
-        en = mod.build_messages("translate", "This is an English text and it is good.")[0]["content"]
-        self.assertIn("Zielsprache: Englisch", de)
-        self.assertIn("Zielsprache: Deutsch", en)
+        de_msgs = mod.build_messages("translate", "Das ist ein deutscher Text und er ist gut.")
+        en_msgs = mod.build_messages("translate", "This is an English text and it is good.")
+        self.assertEqual(de_msgs[0]["content"], mod.COMMON_SYSTEM)
+        self.assertEqual(en_msgs[0]["content"], mod.COMMON_SYSTEM)
+        self.assertIn("Zielsprache: Englisch", de_msgs[1]["content"])
+        self.assertIn("Zielsprache: Deutsch", en_msgs[1]["content"])
+        # the instruction stays at the end of the user turn, never in the system role
+        self.assertTrue(de_msgs[1]["content"].endswith("Gib nur die Übersetzung ins Englische aus."))
+        self.assertTrue(en_msgs[1]["content"].endswith("Gib nur die Übersetzung ins Deutsche aus."))
 
     def test_modes_have_distinct_instructions(self):
         seen = {mod.MODE_PROMPTS[m] for m in mod.MODES}
@@ -262,8 +271,11 @@ class DaemonLifecycle(unittest.TestCase):
         # the request reached the model with the mode's system prompt and the selection
         body = json.loads(self.bodyfile.read_text())
         self.assertEqual(body["messages"][0]["role"], "system")
-        self.assertIn("professionell", body["messages"][0]["content"].lower())
-        self.assertIn("hallo welt", body["messages"][1]["content"])
+        self.assertEqual(body["messages"][0]["content"], mod.COMMON_SYSTEM)
+        user = body["messages"][1]["content"]
+        self.assertTrue(user.startswith("Text:\nhallo welt, bitte besser\n\n"))
+        self.assertIn("professionell", user.lower())
+        self.assertIn("hallo welt", user)
         # CPU-only: no GPU layers
         args = json.loads(self.argfile.read_text())
         self.assertEqual(args[args.index("-ngl") + 1], "0")

@@ -73,6 +73,32 @@ def _lazy(name):
     return mod
 
 
+def _port_accepts(port: int) -> bool:
+    """AI2-BUG-017: one refused connect instead of parsing /proc/net/tcp{,6} every HEALTH_POLL_SEC."""
+    s = _lazy("socket").socket(_lazy("socket").AF_INET, _lazy("socket").SOCK_STREAM)
+    try:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _lease_slot(shared, default: int = 2) -> int:
+    """AI2-PERF-010: Notif AI owns slot 2 (or the slot the lease hands out)."""
+    slot = None
+    if isinstance(shared, dict):
+        slot = shared.get("slot", shared.get("id_slot"))
+    elif isinstance(shared, (tuple, list)) and len(shared) >= 4:
+        slot = shared[3]
+    try:
+        slot = int(slot) if slot is not None and not isinstance(slot, bool) else None
+    except (TypeError, ValueError):
+        slot = None
+    return slot if slot is not None and slot >= 0 else default
+
+
 # ── settings ─────────────────────────────────────────────────────────────────
 
 def config() -> dict:
@@ -175,6 +201,18 @@ def parse_replies(text: str, max_n: int = 3, limit: int = 80) -> list[str]:
 
 # ── prompts ──────────────────────────────────────────────────────────────────
 
+# AI2-PERF-010: one compact, static system prompt for triage / summary / replies (and triage_batch), so every
+# notification feature shares the same KV-cache prefix. The task (with language hint) closes the user turn.
+COMMON_SYSTEM = (
+    "You handle desktop notifications for a menu bar. Follow the task at the end of the user message. "
+    "Answer only in the requested format: no explanations, no quotes, no markdown. "
+    "Be concrete and neutral and never invent facts."
+)
+NOTIF_SYSTEM = COMMON_SYSTEM
+TRIAGE_BATCH_WINDOW = 0.15
+MAX_TRIAGE_BATCH = 8
+
+
 def _lang_name(lang: str) -> str:
     return {"de": "German", "en": "English"}.get(str(lang or "").lower(), "")
 
@@ -187,27 +225,71 @@ def summary_messages(app: str, items: list[dict], lang: str = "") -> list[dict]:
         lines.append((s + (": " if s and b else "") + b).strip())
     joined = "\n".join(f"- {l}" for l in lines if l)
     lang_hint = f" Write the line in {_lang_name(lang)}." if _lang_name(lang) else " Match the language of the notifications."
-    system = ("You summarize a burst of notifications from one app in a single short line for a menu bar. "
-              "Be concrete and neutral, at most 12 words, no quotes, no app name prefix." + lang_hint)
-    user = f"App: {app}\nNotifications:\n{joined}\n\nOne-line summary:"
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    task = ("Aufgabe (summary): Summarize the notifications from one app in a single short line for a menu bar. "
+            "At most 12 words, no quotes, no app name prefix." + lang_hint)
+    user = f"App: {_clean_inline(app)[:80]}\nNotifications:\n{joined}\n\n{task}"
+    return [{"role": "system", "content": COMMON_SYSTEM}, {"role": "user", "content": user}]
 
 
 def triage_messages(app: str, summary: str, body: str) -> list[dict]:
-    system = ("You triage desktop notifications. Decide whether this one interrupts the user now. "
-              "Answer with exactly one word: urgent, normal or low. "
-              "urgent = time-sensitive, from a person needing an answer, security, money, health, deadlines. "
-              "normal = ordinary messages. low = marketing, newsletters, routine updates.")
-    user = f"App: {_clean_inline(app)[:80]}\nTitle: {_clean_inline(summary)[:160]}\nBody: {_clean_inline(body)[:300]}\nAnswer:"
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    task = ("Aufgabe (triage): Decide whether this notification interrupts the user now. "
+            "Answer with exactly one word: urgent, normal or low. "
+            "urgent = time-sensitive, from a person needing an answer, security, money, health, deadlines. "
+            "normal = ordinary messages. low = marketing, newsletters, routine updates.")
+    user = (f"App: {_clean_inline(app)[:80]}\nTitle: {_clean_inline(summary)[:160]}\n"
+            f"Body: {_clean_inline(body)[:300]}\n\n{task}")
+    return [{"role": "system", "content": COMMON_SYSTEM}, {"role": "user", "content": user}]
+
+
+def triage_batch_messages(items: list[dict]) -> list[dict]:
+    lines = []
+    for i, it in enumerate(items[:MAX_TRIAGE_BATCH], 1):
+        lines.append(f"{i}. App: {_clean_inline(it.get('app', ''))[:80]} | "
+                     f"Title: {_clean_inline(it.get('summary', ''))[:160]} | "
+                     f"Body: {_clean_inline(it.get('body', ''))[:300]}")
+    task = (f"Aufgabe (triage_batch): Triage each of these {len(lines)} notifications. "
+            f"Answer with exactly {len(lines)} lines, one per number, each '<number>=urgent|normal|low'. "
+            "urgent = time-sensitive, from a person needing an answer, security, money, health, deadlines. "
+            "normal = ordinary messages. low = marketing, newsletters, routine updates.")
+    user = "Notifications:\n" + "\n".join(lines) + "\n\n" + task
+    return [{"role": "system", "content": COMMON_SYSTEM}, {"role": "user", "content": user}]
 
 
 def replies_messages(app: str, summary: str, body: str, lang: str = "") -> list[dict]:
     lang_hint = f" Write the replies in {_lang_name(lang)}." if _lang_name(lang) else " Match the language of the message."
-    system = ("You draft short chat replies for a notification. Write two or three possible replies, one per line, "
-              "each at most 8 words, natural and casual. No numbering, no quotes, no explanations." + lang_hint)
-    user = f"App: {_clean_inline(app)[:80]}\nMessage: {_clean_inline(summary)[:160]}\n{_clean_inline(body)[:300]}\nReplies:"
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    task = ("Aufgabe (replies): Draft two or three short possible replies to this chat notification, one per line, "
+            "each at most 8 words, natural and casual. No numbering, no quotes, no explanations." + lang_hint)
+    user = (f"App: {_clean_inline(app)[:80]}\nMessage: {_clean_inline(summary)[:160]}\n"
+            f"{_clean_inline(body)[:300]}\n\n{task}")
+    return [{"role": "system", "content": COMMON_SYSTEM}, {"role": "user", "content": user}]
+
+
+def parse_triage_batch(text: str, count: int) -> list[str]:
+    """Exactly one deterministic urgent|normal|low per notification, defaulting to normal for anything unclear."""
+    re = _lazy("re")
+    levels = ["normal"] * max(0, count)
+    seen = set()
+    plain: list[str] = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = re.match(r"^(\d+)\s*[.):=\-|]\s*(.*)$", line)
+        if m:
+            idx = int(m.group(1)) - 1
+            if 0 <= idx < len(levels) and idx not in seen:
+                levels[idx] = parse_triage(m.group(2))
+                seen.add(idx)
+            continue
+        plain.append(line)
+    rest = iter(plain)
+    for idx in range(len(levels)):
+        if idx not in seen:
+            try:
+                levels[idx] = parse_triage(next(rest))
+            except StopIteration:
+                break
+    return levels
 
 
 # ── llama-server (CPU-only) ──────────────────────────────────────────────────
@@ -230,6 +312,10 @@ class NotifDaemon:
         self.last = time.monotonic()
         self._stop = False
         self._model_jobs = None     # queue of the model thread while serve() runs
+        self._wake_r = self._wake_w = -1
+        self._triage_cv = None      # burst collector (150 ms window) while serve() runs
+        self._triage_pending: list = []
+        self._triage_stop = False
         cfg = config()
         self.idle = float(os.environ.get("MACSHELL_NOTIF_AI_IDLE") or cfg["notifAiIdleSec"])
 
@@ -278,7 +364,7 @@ class NotifDaemon:
                 self.proc = None
                 self.model = ""
                 return "llama-server exited (see ~/.cache/macshell/notif-ai-llama.log)"
-            if _core.listening_inodes(self.port):
+            if _port_accepts(self.port):
                 if not _core.port_owned_by_process_group(self.port, self.proc.pid):
                     self.stop_llama()
                     return "the local model port was taken by another process"
@@ -319,18 +405,40 @@ class NotifDaemon:
         shared = _shared_core().lease_shared_text(model)     # AI-PERF-003: Shell AI's GPU server, same GGUF
         if shared:
             self.stop_llama()
+            slot = _lease_slot(shared, 2)
+            shared_body = {**body, "id_slot": slot}
+            if isinstance(shared, dict):
+                host, port, key = shared.get("host", "127.0.0.1"), shared["port"], shared.get("key", "")
+            else:
+                host, port, key = shared[0], shared[1], shared[2]
+            status, data, failure = None, {}, None
             try:
-                return _core.http_json(shared[0], shared[1], "POST", "/v1/chat/completions", body, shared[2],
-                                       ASK_TIMEOUT)
-            except (OSError, Exception) as e:
+                status, data = _core.http_json(host, port, "POST", "/v1/chat/completions", shared_body,
+                                               key, ASK_TIMEOUT)
+            except Exception as e:                         # OSError / HTTPException: the shared server is gone
+                failure = e.__class__.__name__
+            # AI2-BUG-014: gone / 5xx / 408 falls back once, transparently, to the local CPU server; the stale
+            # lease is dropped for 408/5xx too instead of being retried against the same dead slot.
+            if failure is not None or status == 408 or (isinstance(status, int) and status >= 500):
                 _shared_core().drop_shared_lease()
-                return {"ok": False, "error": "request", "detail": e.__class__.__name__}
+                err = self.ensure_llama(model)
+                if err:
+                    return {"ok": False, "error": "server", "detail": err}
+                try:
+                    return _core.http_json("127.0.0.1", self.port, "POST", "/v1/chat/completions", body,
+                                           self.key, ASK_TIMEOUT)
+                except Exception as e:
+                    self.stop_llama()
+                    return {"ok": False, "error": "request", "detail": e.__class__.__name__}
+            if failure is not None:
+                return {"ok": False, "error": "request", "detail": failure}
+            return status, data
         err = self.ensure_llama(model)
         if err:
             return {"ok": False, "error": "server", "detail": err}
         try:
             return _core.http_json("127.0.0.1", self.port, "POST", "/v1/chat/completions", body, self.key, ASK_TIMEOUT)
-        except (OSError, Exception) as e:
+        except Exception as e:
             self.stop_llama()
             return {"ok": False, "error": "request", "detail": e.__class__.__name__}
 
@@ -354,6 +462,67 @@ class NotifDaemon:
                 box.append({"ok": False, "error": "request", "detail": e.__class__.__name__})
             finally:
                 done.set()
+
+    def _triage_one(self, app: str, summary: str, body: str) -> dict:
+        out = self._chat(triage_messages(app, summary, body), 8)
+        if isinstance(out, dict):
+            return out
+        return {"ok": True, "level": parse_triage(out)}
+
+    def _triage_batch_call(self, items: list[dict]):
+        """Returns (levels, error). One item runs the single triage prompt; 2–8 run one batched request."""
+        if len(items) == 1:
+            it = items[0]
+            res = self._triage_one(str(it.get("app") or ""), str(it.get("summary") or ""), str(it.get("body") or ""))
+            if not res.get("ok"):
+                return None, res
+            return [res["level"]], None
+        out = self._chat(triage_batch_messages(items), max(8, 8 * len(items) + 8))
+        if isinstance(out, dict):
+            return None, out
+        return parse_triage_batch(out, len(items)), None
+
+    def _triage_queued(self, app: str, summary: str, body: str) -> dict:
+        """AI2-PERF-010: hand a triage request to the 150-ms burst collector (serve() only)."""
+        box: list = []
+        done = _lazy("threading").Event()
+        cv = self._triage_cv
+        with cv:
+            self._triage_pending.append(((app, summary, body), box, done))
+            cv.notify()
+        done.wait()
+        return box[0] if box else {"ok": False, "error": "request"}
+
+    def _triage_batcher(self) -> None:
+        cv = self._triage_cv
+        while True:
+            with cv:
+                while not self._triage_pending and not self._triage_stop:
+                    cv.wait()
+                if not self._triage_pending:
+                    return
+                deadline = time.monotonic() + TRIAGE_BATCH_WINDOW
+                while len(self._triage_pending) < MAX_TRIAGE_BATCH and not self._triage_stop:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    cv.wait(remaining)
+                batch = self._triage_pending[:MAX_TRIAGE_BATCH]
+                del self._triage_pending[:len(batch)]
+            items = [{"app": a, "summary": s, "body": b} for (a, s, b), _box, _ev in batch]
+            try:
+                levels, err = self._triage_batch_call(items)
+            except Exception as e:
+                levels, err = None, {"ok": False, "error": "request", "detail": e.__class__.__name__}
+            if err is not None or levels is None:
+                err = err or {"ok": False, "error": "request"}
+                for _req, box, ev in batch:
+                    box.append(err)
+                    ev.set()
+                continue
+            for (_req, box, ev), level in zip(batch, levels):
+                box.append({"ok": True, "level": level})
+                ev.set()
 
     def handle(self, req: dict) -> dict:
         if not isinstance(req, dict):
@@ -381,10 +550,23 @@ class NotifDaemon:
             text = parse_summary(out)
             return {"ok": bool(text), "text": text, "error": "" if text else "empty"}
         if op == "triage":
-            out = self._chat(triage_messages(app, summary, body), 8)
-            if isinstance(out, dict):
-                return out
-            return {"ok": True, "level": parse_triage(out)}
+            if self._triage_cv is not None:
+                return self._triage_queued(app, summary, body)
+            return self._triage_one(app, summary, body)
+        if op == "triage_batch":
+            items = req.get("items")
+            if not isinstance(items, list):
+                return {"ok": False, "error": "empty"}
+            items = [{"app": str(it.get("app") or "")[:80],
+                      "summary": str(it.get("summary") or "")[:300],
+                      "body": str(it.get("body") or "")[:600]} for it in items if isinstance(it, dict)]
+            if not items:
+                return {"ok": False, "error": "empty"}
+            items = items[:MAX_TRIAGE_BATCH]
+            levels, err = self._triage_batch_call(items)
+            if err is not None or levels is None:
+                return err or {"ok": False, "error": "request"}
+            return {"ok": True, "levels": levels, "results": [{"level": lv} for lv in levels]}
         if op == "replies":
             out = self._chat(replies_messages(app, summary, body, lang), 96)
             if isinstance(out, dict):
@@ -392,6 +574,14 @@ class NotifDaemon:
             replies = parse_replies(out)
             return {"ok": bool(replies), "replies": replies}
         return {"ok": False, "error": "unknown-op"}
+
+    def _wake(self) -> None:
+        """Let the accept loop re-check its exit conditions (a connection ended, `stop` arrived)."""
+        if self._wake_w >= 0:
+            try:
+                os.write(self._wake_w, b"x")
+            except (BlockingIOError, OSError):
+                pass
 
     def serve(self) -> int:
         rd = _core.ensure_runtime_dir()
@@ -417,12 +607,23 @@ class NotifDaemon:
         # status/stop keep answering on their own connection threads.
         self._model_jobs = _lazy("queue").Queue()
         threading.Thread(target=self._model_worker, daemon=True).start()
+        self._wake_r, self._wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        self._triage_cv = threading.Condition()
+        self._triage_stop = False
+        threading.Thread(target=self._triage_batcher, daemon=True).start()
         workers: list = []
+
+        struct_mod = _lazy("struct")
 
         def serve_conn(conn) -> None:
             with conn:
                 conn.settimeout(5.0)
                 try:
+                    # AI2-BUG-017: only a same-uid peer may talk to the daemon socket (SO_PEERCRED).
+                    uid = struct_mod.unpack("3i", conn.getsockopt(socket_mod.SOL_SOCKET, socket_mod.SO_PEERCRED,
+                                                                   12))[1]
+                    if uid != os.getuid():
+                        return
                     buf = b""
                     while b"\n" not in buf and len(buf) < 65536:
                         chunk = conn.recv(65536)
@@ -433,10 +634,11 @@ class NotifDaemon:
                     conn.sendall(json_mod.dumps(res, separators=(",", ":")).encode() + b"\n")
                     if res.get("stopped"):
                         self._stop = True                 # after the reply went out
-                except (OSError, ValueError):
+                except (OSError, ValueError, struct_mod.error):
                     pass
                 finally:
                     self.last = time.monotonic()
+                    self._wake()
 
         srv = socket_mod.socket(socket_mod.AF_UNIX, socket_mod.SOCK_STREAM)
         try:
@@ -446,15 +648,24 @@ class NotifDaemon:
             finally:
                 os.umask(old_umask)
             srv.listen(8)
-            srv.settimeout(1.0)
+            # AI2-BUG-017: no 1-Hz accept() timeout. select() sleeps until a client connects, the idle time is up,
+            # or _wake() reports a finished connection / stop; 0 idle wakeups.
+            select = _lazy("select").select
             while not self._stop:
                 workers = [t for t in workers if t.is_alive()]
-                if not workers and time.monotonic() - self.last > self.idle:
+                wait = None if workers else self.idle - (time.monotonic() - self.last)
+                if wait is not None and wait <= 0:
                     break
+                ready = select([srv, self._wake_r], [], [], wait)[0]
+                if self._wake_r in ready:
+                    try:
+                        os.read(self._wake_r, 4096)
+                    except (BlockingIOError, OSError):
+                        pass
+                if srv not in ready:
+                    continue
                 try:
                     conn, _ = srv.accept()
-                except socket_mod.timeout:
-                    continue
                 except OSError:
                     break
                 # A connection per thread: a slow model call no longer holds a status query or a stop.
@@ -463,6 +674,10 @@ class NotifDaemon:
                 t.start()
         finally:
             self.stop_llama()
+            if self._triage_cv is not None:
+                with self._triage_cv:
+                    self._triage_stop = True
+                    self._triage_cv.notify_all()
             try:
                 srv.close()
             except OSError:
@@ -476,6 +691,13 @@ class NotifDaemon:
             except OSError:
                 pass
             lock.close()
+            fds, (self._wake_r, self._wake_w) = (self._wake_r, self._wake_w), (-1, -1)
+            for fd in fds:
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
         return 0
 
 
