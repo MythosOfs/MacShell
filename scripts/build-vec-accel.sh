@@ -69,6 +69,23 @@ mkdir -p "$PREFIX"
 PREFIX="$(cd "$PREFIX" && pwd -P)"
 LIB_OUT="$PREFIX/libvec_accel.so"
 COMPAT_LINK="$PREFIX/libvec_dot.so"
+
+cleanup() {
+    local rc=$?
+    if [[ -n "${STAGE:-}" && -e "${STAGE:-}" ]]; then
+        rm -f "$STAGE" 2>/dev/null || true
+    fi
+    if [[ -n "${LINK_STAGE:-}" && ( -e "${LINK_STAGE:-}" || -L "${LINK_STAGE:-}" ) ]]; then
+        rm -f "$LINK_STAGE" 2>/dev/null || true
+    fi
+    if [[ "$AUTO_BUILD_DIR" -eq 1 && -n "${BUILD_DIR:-}" && -d "${BUILD_DIR:-}" ]]; then
+        rm -rf "$BUILD_DIR" 2>/dev/null || true
+    fi
+    # AI5-BUG-006: never unlink LOCK_FILE while/after holding flock(9) (avoids inode unlink race).
+    return "$rc"
+}
+trap cleanup EXIT
+
 if [[ -z "$BUILD_DIR" ]]; then
     BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/macshell-vec-build.XXXXXX")"
     AUTO_BUILD_DIR=1
@@ -85,22 +102,6 @@ if command -v flock >/dev/null 2>&1; then
         exit 3
     fi
 fi
-
-cleanup() {
-    local rc=$?
-    if [[ -n "$STAGE" && -e "$STAGE" ]]; then
-        rm -f "$STAGE" 2>/dev/null || true
-    fi
-    if [[ -n "$LINK_STAGE" && ( -e "$LINK_STAGE" || -L "$LINK_STAGE" ) ]]; then
-        rm -f "$LINK_STAGE" 2>/dev/null || true
-    fi
-    if [[ "$AUTO_BUILD_DIR" -eq 1 && -n "$BUILD_DIR" && -d "$BUILD_DIR" ]]; then
-        rm -rf "$BUILD_DIR"
-    fi
-    # AI5-BUG-006: never unlink LOCK_FILE while/after holding flock(9) (avoids inode unlink race).
-    return "$rc"
-}
-trap cleanup EXIT
 
 SO_TMP="$BUILD_DIR/libvec_accel.so"
 "$CC_BIN" -std=c99 -O3 -march="$MARCH" -fno-math-errno -fno-trapping-math -shared -fPIC -Wall -Wextra \
@@ -129,10 +130,12 @@ lib = ctypes.CDLL(sys.argv[1])
 lib.vec_accel_abi_version.restype = ctypes.c_uint32
 assert int(lib.vec_accel_abi_version()) == 3, "unexpected ABI version"
 
-i8 = ctypes.c_int8 * 16
-mat = i8(*([1] * 16))
-q = i8(*([1] * 4))
-f = ctypes.c_float * 4
+dim = 36
+rows = 4
+i8 = ctypes.c_int8 * (rows * dim)
+mat = i8(*([1] * (rows * dim)))
+q = i8(*([1] * dim))
+f = ctypes.c_float * rows
 scales = f(1.0, 1.0, 1.0, 1.0)
 out = f(0.0, 0.0, 0.0, 0.0)
 batch = lib.dot_i8_scaled_batch
@@ -140,8 +143,8 @@ batch.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_fl
                   ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p]
 batch.restype = None
 batch(ctypes.cast(mat, ctypes.c_void_p), ctypes.cast(scales, ctypes.c_void_p),
-      ctypes.cast(q, ctypes.c_void_p), 1.0, 4, 4, ctypes.cast(out, ctypes.c_void_p))
-assert abs(out[0] - 4.0) < 1e-6, out[0]
+      ctypes.cast(q, ctypes.c_void_p), 1.0, rows, dim, ctypes.cast(out, ctypes.c_void_p))
+assert abs(out[0] - 36.0) < 1e-6, out[0]
 
 idx = (ctypes.c_int32 * 2)()
 scores = f(0.0, 0.0)
@@ -151,7 +154,7 @@ topk.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_flo
                  ctypes.c_void_p, ctypes.c_void_p]
 topk.restype = ctypes.c_size_t
 count = int(topk(ctypes.cast(mat, ctypes.c_void_p), ctypes.cast(scales, ctypes.c_void_p),
-                 ctypes.cast(q, ctypes.c_void_p), 1.0, 4, 4, 2,
+                 ctypes.cast(q, ctypes.c_void_p), 1.0, rows, dim, 2,
                  ctypes.cast(idx, ctypes.c_void_p), ctypes.cast(scores, ctypes.c_void_p)))
 assert count == 2 and int(idx[0]) == 0 and int(idx[1]) == 1, (count, list(idx))
 

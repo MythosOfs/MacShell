@@ -147,6 +147,31 @@ class VecAccelAbi3ParityAndBuild(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0, "unsafe --march target must be rejected")
         self.assertFalse(t.exists(), "temp build directory must be cleaned up")
 
+    def test_build_lock_timeout_exit3_does_not_leak_build_dir(self):
+        script_src = BUILD_SCRIPT.read_text(encoding="utf-8")
+        self.assertLess(script_src.index("trap cleanup EXIT"), script_src.index("mktemp -d"))
+        self.assertLess(script_src.index("trap cleanup EXIT"), script_src.index("flock -w 30"))
+        with tempfile.TemporaryDirectory(prefix="ai7w4-lock-") as td:
+            t = pathlib.Path(td)
+            tmp_dir = t / "tmp"
+            tmp_dir.mkdir()
+            fake_bin = t / "bin"
+            fake_bin.mkdir()
+            fake_flock = fake_bin / "flock"
+            fake_flock.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            fake_flock.chmod(0o755)
+            env = dict(os.environ,
+                       PATH=f"{fake_bin}:{os.environ.get('PATH', '')}",
+                       TMPDIR=str(tmp_dir), XDG_RUNTIME_DIR=str(tmp_dir))
+            res = subprocess.run(
+                ["bash", str(BUILD_SCRIPT), "--prefix", str(t / "prefix"), "--march", "x86-64"],
+                env=env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+            self.assertIn("timed out waiting for build lock", res.stderr)
+            leftovers = list(tmp_dir.glob("macshell-vec-build.*"))
+            self.assertEqual(leftovers, [], f"BUILD_DIR leaked on lock timeout: {leftovers}")
+
     # ── ABI v3 + ISAs ───────────────────────────────────────────────────────
     def test_abi_version_3_and_isa_flags_exported(self):
         self.assertEqual(int(self.script_lib.vec_accel_abi_version()), 3)
