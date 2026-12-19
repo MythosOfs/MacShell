@@ -40,8 +40,19 @@ get)
     fi
     ;;
 set)
-    v=$(printf '%s' "$2" | tr -dc '0-9'); [ -z "$v" ] && exit 1
-    [ "$v" -lt 1 ] && v=1; [ "$v" -gt 100 ] && v=100
+    case "$2" in
+        -*) v=1 ;;
+        *)
+            v=$(printf '%s' "$2" | tr -dc '0-9')
+            [ -z "$v" ] && exit 1
+            v=$(printf '%s' "$v" | sed 's/^0*//')
+            [ -z "$v" ] && v=1
+            # keep the comparison below from overflowing on absurdly long input
+            [ "${#v}" -gt 3 ] && v=$(printf '%s' "$v" | cut -c1-3)
+            [ "$v" -lt 1 ] && v=1
+            [ "$v" -gt 100 ] && v=100
+            ;;
+    esac
     if has_bl; then
         brightnessctl -q -c backlight set "${v}%"
     elif has_ddc; then
@@ -49,6 +60,7 @@ set)
             ddcutil --display "$n" setvcp 10 "$v" --noverify --sleep-multiplier .1 >/dev/null 2>&1 &
         done
         wait
+        rm -f "$cache"
     fi
     ;;
 *) echo "usage: $0 get | set <1-100>" >&2; exit 2 ;;

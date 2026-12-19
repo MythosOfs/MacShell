@@ -14,7 +14,7 @@ fi
 for d in Downloads Documents Desktop Pictures Videos Music Applications; do add "$H/$d"; done
 mapfile -t dirs < <(printf '%s\n' "${dirs[@]}" | awk 'NF && !s[$0]++')
 
-PRUNE=( \( -name '.*' -o -name node_modules -o -name __pycache__ \) -prune -o )
+PRUNE=( \( -name '.*' -o -name node_modules -o -name __pycache__ -o -name $'*\n*' -o -name $'*\t*' \) -prune -o )
 {
     for d in "${dirs[@]}"; do
         find "$d" -maxdepth 3 "${PRUNE[@]}" -type f -printf '%T@\t%C@\tf\t%p\n' 2>/dev/null

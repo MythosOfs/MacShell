@@ -2,7 +2,8 @@
 # Prints the facts shown by "About This Linux" as key=value lines (read by AboutApp.qml).
 # Everything comes from the running system: DMI (model), /proc, lspci, df, os-release. Nothing needs root.
 
-dmi() { cat "/sys/class/dmi/id/$1" 2>/dev/null | tr -d '\n'; }
+dmi() { cat "/sys/class/dmi/id/$1" 2>/dev/null | tr -d '\n\t\r'; }
+clean() { printf '%s' "$1" | tr -d '\n\t\r'; }
 junk() { # empty or placeholder text that firmware vendors leave in DMI
     case "$(printf %s "$1" | tr 'A-Z' 'a-z')" in
         ""|none|"not applicable"|"not specified"|unknown*|*"to be filled"*|*"o.e.m"*|*"system product"*|*"system version"*|*"default string"*|*"type1productconfigid"*|"n/a"|"-") return 0 ;;
@@ -38,8 +39,8 @@ esac
 if [ "$kind" = Computer ] && ls /sys/class/power_supply/BAT* >/dev/null 2>&1; then kind="Laptop"; fi
 virt=$(systemd-detect-virt 2>/dev/null)
 case "$virt" in ""|none) ;; *) kind="Virtual Machine" ;; esac
-printf 'model=%s\n' "$model"
-printf 'sub=%s\n' "$kind${vend:+ · $vend}"
+printf 'model=%s\n' "$(clean "$model")"
+printf 'sub=%s\n' "$(clean "$kind${vend:+ · $vend}")"
 
 # ── processor ──
 cpu=$(awk -F: '/^model name/ {print $2; exit}' /proc/cpuinfo 2>/dev/null)
@@ -48,7 +49,7 @@ cpu=$(awk -F: '/^model name/ {print $2; exit}' /proc/cpuinfo 2>/dev/null)
 cpu=$(printf %s "$cpu" | sed -e 's/(R)//g; s/(TM)//g; s/ CPU / /; s/ CPU$//; s/ @ .*//; s/ with Radeon.*//; s/ w\/ .*//; s/  */ /g; s/^ //; s/ $//')
 threads=$(nproc --all 2>/dev/null || grep -c '^processor' /proc/cpuinfo)
 cores=$(lscpu -p=CORE,SOCKET 2>/dev/null | grep -v '^#' | sort -u | wc -l)
-printf 'cpu=%s\n' "${cpu:-Unknown}"
+printf 'cpu=%s\n' "$(clean "${cpu:-Unknown}")"
 if [ "${cores:-0}" -gt 0 ] 2>/dev/null && [ "${threads:-0}" -gt 0 ] 2>/dev/null; then
     if [ "$cores" = "$threads" ]; then printf 'cpusub=%s cores\n' "$cores"; else printf 'cpusub=%s cores, %s threads\n' "$cores" "$threads"; fi
 fi
@@ -70,7 +71,7 @@ if [ -z "$gpu" ]; then
         [ -n "$n" ] && gpu="${gpu:+$gpu|}$n"
     done
 fi
-printf 'gpu=%s\n' "${gpu:-Unknown}"
+printf 'gpu=%s\n' "$(clean "${gpu:-Unknown}")"
 
 # ── memory (MemTotal is a little below the installed size: round up to the usual module sizes) ──
 awk '/^MemTotal/ {
@@ -90,11 +91,12 @@ osname="${NAME:-Linux}"
 osname=$(printf %s "$osname" | sed -e 's/ GNU\/Linux$//; s/ Linux$//')
 osver="${VERSION:-${VERSION_ID:-}}"
 if [ -z "$osver" ]; then case "${BUILD_ID:-}" in rolling|"") osver="Rolling Release" ;; *) osver="$BUILD_ID" ;; esac; fi
-printf 'osname=%s\nosver=%s\n' "$osname" "$osver"
-printf 'pretty=%s\n' "${PRETTY_NAME:-Linux}"
-printf 'logo=%s\n' "${LOGO:-}"
-printf 'osid=%s\n' "${ID:-linux}"
-printf 'home=%s\n' "${HOME_URL:-https://www.kernel.org}"
+printf 'osname=%s\nosver=%s\n' "$(clean "$osname")" "$(clean "$osver")"
+printf 'pretty=%s\n' "$(clean "${PRETTY_NAME:-Linux}")"
+printf 'logo=%s\n' "$(clean "${LOGO:-}")"
+printf 'osid=%s\n' "$(clean "${ID:-linux}")"
+printf 'home=%s\n' "$(clean "${HOME_URL:-https://www.kernel.org}")"
 # a logo the user dropped into assets/ wins over the distribution's own logo
 d=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 for f in linux-logo.svg linux-logo.png; do [ -f "$d/$f" ] && { printf 'userlogo=%s\n' "$d/$f"; break; }; done
+exit 0
