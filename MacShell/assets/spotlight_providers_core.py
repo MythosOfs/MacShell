@@ -22,6 +22,8 @@ import zlib
 
 PROVIDER_BUDGET = 0.15          # seconds per provider (they run in parallel)
 CHILD_TIMEOUT = 0.13            # child processes must end before the budget so none outlives the script
+CHILD_STDOUT_MAX = 4 * 1024 * 1024  # hard cap for captured stdout (noisy children cannot OOM us)
+CHILD_REAP_GRACE = 0.25         # bounded waitpid grace before SIGKILL, then one last short poll
 MAX_PER_KIND = 3
 MAX_TOTAL = 8
 CONTENT_EXTS = ("md", "markdown", "txt", "org", "rst", "tex")
@@ -153,6 +155,28 @@ def _spawn_capture(argv: list[str]) -> tuple[int, int] | None:
         return None
 
 
+def _reap_child(pid: int, grace: float = CHILD_REAP_GRACE) -> None:
+    """Reap pid without ever blocking forever: WNOHANG loop, SIGKILL fallback."""
+    deadline = time.monotonic() + max(0.0, grace)
+    killed = False
+    while True:
+        try:
+            wpid, _status = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if wpid == pid:
+            return
+        if not killed and time.monotonic() >= deadline:
+            _kill_pg(pid)
+            killed = True
+            deadline = time.monotonic() + max(0.0, grace)
+        elif killed and time.monotonic() >= deadline:
+            # Child ignored SIGKILL (or is stuck in uninterruptible sleep): do not
+            # block the provider path; the zombie is reclaimed by the next call.
+            return
+        time.sleep(0.002)
+
+
 def _run_child_status(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> tuple[str, bool]:
     """Run cmd, return (stdout, timed_out). Never raises."""
     proc = _spawn_capture(cmd)
@@ -162,6 +186,7 @@ def _run_child_status(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> tuple[s
     with _children_lock:
         _children.add(pid)
     chunks: list[bytes] = []
+    total = 0
     timed_out = False
     deadline = time.monotonic() + max(0.0, timeout)
     try:
@@ -186,7 +211,16 @@ def _run_child_status(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> tuple[s
                 break
             if not data:
                 break
+            room = CHILD_STDOUT_MAX - total
+            if len(data) >= room:
+                chunks.append(data[:room])
+                total = CHILD_STDOUT_MAX
+                # Hard cap reached: stop reading (the pipe would only grow our
+                # heap) and tear the group down.
+                _kill_pg(pid)
+                break
             chunks.append(data)
+            total += len(data)
     finally:
         try:
             os.close(r_fd)
@@ -194,10 +228,7 @@ def _run_child_status(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> tuple[s
             pass
         with _children_lock:
             _children.discard(pid)
-        try:
-            os.waitpid(pid, 0)
-        except ChildProcessError:
-            pass
+        _reap_child(pid)
     return b"".join(chunks).decode("utf-8", errors="replace"), timed_out
 
 
@@ -1188,8 +1219,9 @@ def _content_remove_idx(state: dict, idx: int) -> None:
     entry = files[idx]
     if entry is None:
         return
-    path, _name, _shown, _raw_text, low, _mt, _sz, text_cost = entry
+    path, _name, _shown, raw_text, _mt, _sz, text_cost = entry
     trigrams = state["trigrams"]
+    low = raw_text.lower()
     if len(low) >= 3:
         for tg in {low[i:i + 3] for i in range(len(low) - 2)}:
             bucket = trigrams.get(tg)
@@ -1251,7 +1283,8 @@ def _content_upsert_path(state: dict, path: str) -> bool:
     low = text.lower()
     if low == text:
         low = text
-    text_cost = sys.getsizeof(text) + (0 if low is text else sys.getsizeof(low)) + _FILE_ENTRY_OVERHEAD
+    # ``low`` is transient (trigram extraction only) -> half the text RAM.
+    text_cost = sys.getsizeof(text) + _FILE_ENTRY_OVERHEAD
     trigrams = state["trigrams"]
     seen_tg = {low[i:i + 3] for i in range(len(low) - 2)} if len(low) >= 3 else set()
     new_keys = sum(1 for tg in seen_tg if tg not in trigrams) if seen_tg else 0
@@ -1270,10 +1303,10 @@ def _content_upsert_path(state: dict, path: str) -> bool:
     free_slots = state["free_slots"]
     if free_slots:
         idx = free_slots.pop()
-        files[idx] = (path, name, shown, text, low, st.st_mtime_ns, st.st_size, text_cost)
+        files[idx] = (path, name, shown, text, st.st_mtime_ns, st.st_size, text_cost)
     else:
         idx = len(files)
-        files.append((path, name, shown, text, low, st.st_mtime_ns, st.st_size, text_cost))
+        files.append((path, name, shown, text, st.st_mtime_ns, st.st_size, text_cost))
     path_to_idx[path] = idx
     state["text_bytes"] += text_cost
     added_postings = 0
@@ -1291,7 +1324,8 @@ def _content_upsert_path(state: dict, path: str) -> bool:
 
 
 _SNAP_MAGIC = b"MSAICONT"
-_SNAP_VERSION = 1
+# v2: file records no longer retain a second lowercase copy of the body.
+_SNAP_VERSION = 2
 _SNAP_HEADER = struct.Struct("<8sIIQ")
 _SNAP_U32 = struct.Struct("<I")
 _SNAP_I64 = struct.Struct("<q")
@@ -1438,7 +1472,7 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
         for entry in files:
             if entry is None:
                 continue
-            path_s, _name, _shown, _text, _low, old_mns, old_sz, _cost = entry
+            path_s, _name, _shown, _text, old_mns, old_sz, _cost = entry
             try:
                 st = os.lstat(path_s)
             except OSError:
@@ -1568,7 +1602,8 @@ def _build_content_index(dirs: tuple[str, ...]) -> dict:
                     low = text.lower()
                     if low == text:
                         low = text
-                    text_cost = getsizeof(text) + (0 if low is text else getsizeof(low)) + _FILE_ENTRY_OVERHEAD
+                    # ``low`` is transient (trigrams only) -> half the text RAM.
+                    text_cost = getsizeof(text) + _FILE_ENTRY_OVERHEAD
                     seen_tg = {low[i:i + 3] for i in range(len(low) - 2)} if len(low) >= 3 else set()
                     new_keys = sum(1 for tg in seen_tg if tg not in trigrams) if seen_tg else 0
                     est_ram = _total_ram_bytes(
@@ -1584,7 +1619,7 @@ def _build_content_index(dirs: tuple[str, ...]) -> dict:
                     path = entry.path
                     shown = "~" + path[len(home):] if path.startswith(home_prefix) else path
                     idx = len(files)
-                    files.append((path, name, shown, text, low, st.st_mtime_ns, st.st_size, text_cost))
+                    files.append((path, name, shown, text, st.st_mtime_ns, st.st_size, text_cost))
                     path_to_idx[path] = idx
                     if seen_tg:
                         for tg in seen_tg:
@@ -1648,7 +1683,7 @@ def _content_mtimes_stale(state: dict) -> bool:
     for entry in state["files"]:
         if entry is None:
             continue
-        path, _name, _shown, _raw_text, _low, old_mt, old_sz, _cost = entry
+        path, _name, _shown, _raw_text, old_mt, old_sz, _cost = entry
         try:
             st = os.lstat(path)
         except OSError:
@@ -1788,7 +1823,9 @@ def _query_content_index(state: dict, query: str) -> list[dict]:
         entry = files[idx]
         if entry is None:
             continue
-        path, name, shown, raw_text, low, _mt, _sz, _cost = entry
+        path, name, shown, raw_text, mt, _sz, _cost = entry
+        # Bodies are stored raw only; lower lazily on this small candidate set.
+        low = raw_text.lower()
         pos = low.find(ql)
         if pos < 0:
             continue
@@ -1803,11 +1840,14 @@ def _query_content_index(state: dict, query: str) -> list[dict]:
                     line_text = ln.strip()
                     break
         sc = 50 + (10 if match_score(query, name) else 0)
-        hits.append({"kind": "content", "title": name, "sub": line_text[:120] + " · " + shown,
-                     "score": sc, "action": {"type": "path", "path": path}})
-        if len(hits) >= 40:
-            break
-    return hits
+        hits.append((-sc, -mt, {"kind": "content", "title": name,
+                                "sub": line_text[:120] + " · " + shown,
+                                "score": sc, "action": {"type": "path", "path": path}}))
+    if not hits:
+        return []
+    # Rank before capping so a strong/new hit behind low-index candidates wins.
+    hits.sort(key=lambda h: (h[0], h[1]))
+    return [h[2] for h in hits[:40]]
 
 
 def _try_indexed_content(query: str) -> list[dict] | None:

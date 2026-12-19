@@ -10,6 +10,7 @@ from __future__ import annotations
 from array import array
 from bisect import bisect_left
 import hashlib
+import heapq
 import os
 import select
 import stat
@@ -417,8 +418,10 @@ def _root_remove_text(idx: dict, fpath: str) -> None:
     item = text_files[tidx]
     if item is None:
         return
-    _p, _sz, _mt, _mns, _raw, low, text_cost = item
+    _p, _sz, _mt, _mns, raw_text, text_cost = item
     trigrams = idx["trigrams"]
+    # Lowercase copy is not retained; recompute on (rare) removal.
+    low = raw_text.lower()
     if len(low) >= 3:
         for tg in {low[i:i + 3] for i in range(len(low) - 2)}:
             bucket = trigrams.get(tg)
@@ -469,7 +472,7 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
     entry_by_path = idx["entry_by_path"]
     entries = idx["entries"]
     eidx = entry_by_path.get(path)
-    rec = (path, False, sz, mt, mns)
+    rec = (path, False, sz, mt, mns, name.lower())
     if eidx is not None:
         entries[eidx] = rec
     else:
@@ -506,7 +509,8 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
     low = text.lower()
     if low == text:
         low = text
-    text_cost = sys.getsizeof(text) + (0 if low is text else sys.getsizeof(low)) + _FILE_ENTRY_OVERHEAD
+    # ``low`` is only transient here (trigram extraction); it is not retained.
+    text_cost = sys.getsizeof(text) + _FILE_ENTRY_OVERHEAD
     trigrams = idx["trigrams"]
     seen_tg = {low[i:i + 3] for i in range(len(low) - 2)} if len(low) >= 3 else set()
     new_keys = sum(1 for tg in seen_tg if tg not in trigrams) if seen_tg else 0
@@ -520,7 +524,7 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
     if len(idx["text_by_path"]) >= INDEX_MAX_TEXT_FILES:
         idx["text_capped"] = True
         return True
-    t_rec = (path, sz, mt, mns, text, low, text_cost)
+    t_rec = (path, sz, mt, mns, text, text_cost)
     text_files = idx["text_files"]
     free_t = idx["free_text_slots"]
     if free_t:
@@ -546,7 +550,9 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
 
 
 _SNAP_MAGIC = b"MSAISRCH"
-_SNAP_VERSION = 2
+# v3: entries carry a precomputed ``basename_low``; text_files dropped the
+# duplicated lowercase copy of the document body (half the text RAM).
+_SNAP_VERSION = 3
 _SNAP_HEADER = struct.Struct("<8sIIQ")
 _SNAP_U32 = struct.Struct("<I")
 _SNAP_I64 = struct.Struct("<q")
@@ -693,7 +699,7 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
         for item in text_files:
             if item is None:
                 continue
-            path_s, sz, _mt, mns, _text, _low, _cost = item
+            path_s, sz, _mt, mns, _text, _cost = item
             try:
                 st = os.lstat(path_s)
             except OSError:
@@ -774,9 +780,9 @@ def _build_root_index(root: str) -> dict:
         dir_mtimes[root] = os.stat(root).st_mtime_ns
     except OSError:
         pass
-    entries: list[tuple[str, bool, int, float, int] | None] = []
+    entries: list[tuple[str, bool, int, float, int, str] | None] = []
     entry_by_path: dict[str, int] = {}
-    text_files: list[tuple[str, int, float, int, str, str, int] | None] = []
+    text_files: list[tuple[str, int, float, int, str, int] | None] = []
     text_by_path: dict[str, int] = {}
     trigrams: dict[str, array] = {}
     text_bytes = 0
@@ -803,8 +809,8 @@ def _build_root_index(root: str) -> dict:
             dir_mtimes[dirpath] = os.stat(dirpath).st_mtime_ns
         except OSError:
             continue
-        dir_entries: list[tuple[str, bool, int, float, int]] = []
-        file_entries: list[tuple[str, bool, int, float, int]] = []
+        dir_entries: list[tuple[str, bool, int, float, int, str]] = []
+        file_entries: list[tuple[str, bool, int, float, int, str]] = []
         subdirs: list[tuple[str, int]] = []
         try:
             with scandir(dirpath) as it:
@@ -832,7 +838,7 @@ def _build_root_index(root: str) -> dict:
                             sz, mt, mns = int(st.st_size), float(st.st_mtime), int(st.st_mtime_ns)
                         except OSError:
                             sz, mt, mns = 0, 0.0, 0
-                        dir_entries.append((entry.path, True, sz, mt, mns))
+                        dir_entries.append((entry.path, True, sz, mt, mns, name.lower()))
                         continue
                     is_dir = False
                     if is_sym:
@@ -848,10 +854,11 @@ def _build_root_index(root: str) -> dict:
                         is_reg = (not is_sym) and stat.S_ISREG(st.st_mode)
                     except OSError:
                         sz, mt, mns, is_reg = 0, 0.0, 0, False
+                    name_low = name.lower()
                     if is_dir:
-                        dir_entries.append((entry.path, True, sz, mt, mns))
+                        dir_entries.append((entry.path, True, sz, mt, mns, name_low))
                     else:
-                        file_entries.append((entry.path, False, sz, mt, mns))
+                        file_entries.append((entry.path, False, sz, mt, mns, name_low))
                         if is_reg and not over_text_cap and not text_capped:
                             dot = name.rfind(".")
                             if dot >= 0 and name[dot:].lower() in text_exts and sz <= INDEX_MAX_FILE_BYTES:
@@ -868,11 +875,8 @@ def _build_root_index(root: str) -> dict:
                                         low = text.lower()
                                         if low == text:
                                             low = text
-                                        text_cost = (
-                                            getsizeof(text)
-                                            + (0 if low is text else getsizeof(low))
-                                            + _FILE_ENTRY_OVERHEAD
-                                        )
+                                        # ``low`` stays transient (trigrams only) -> half text RAM.
+                                        text_cost = getsizeof(text) + _FILE_ENTRY_OVERHEAD
                                         seen_tg = {low[i:i + 3] for i in range(len(low) - 2)} if len(low) >= 3 else set()
                                         new_keys = sum(1 for tg in seen_tg if tg not in trigrams) if seen_tg else 0
                                         est_ram = _total_ram_bytes(
@@ -885,7 +889,7 @@ def _build_root_index(root: str) -> dict:
                                         else:
                                             text_bytes += text_cost
                                             tidx = len(text_files)
-                                            text_files.append((entry.path, sz, mt, mns, text, low, text_cost))
+                                            text_files.append((entry.path, sz, mt, mns, text, text_cost))
                                             text_by_path[entry.path] = tidx
                                             if seen_tg:
                                                 for tg in seen_tg:
@@ -969,7 +973,7 @@ def _index_mtimes_stale(idx: dict) -> bool:
     for item in idx["entries"]:
         if item is None:
             continue
-        path, is_dir, old_sz, _mt, old_mns = item
+        path, is_dir, old_sz, _mt, old_mns = item[:5]
         if is_dir:
             continue
         try:
@@ -1103,15 +1107,17 @@ def _query_trigram_text(idx: dict, ql: str, results: list[dict], seen: set[str],
     if not cand:
         return
     text_files = idx["text_files"]
+    hits: list[tuple[int, float, int, str, int, str, int]] = []
     for tidx in cand:
-        if len(results) >= cap:
-            break
         item = text_files[tidx]
         if item is None:
             continue
-        fpath, sz, mt, _mns, raw_text, low, _cost = item
+        fpath, sz, mt, _mns, raw_text, _cost = item
         if fpath in seen:
             continue
+        # Bodies are stored raw only (no second lowercase copy): lower lazily
+        # for the handful of trigram candidates.
+        low = raw_text.lower()
         pos = low.find(ql)
         if pos < 0:
             continue
@@ -1127,6 +1133,17 @@ def _query_trigram_text(idx: dict, ql: str, results: list[dict], seen: set[str],
                     lineno = i
                     line_text = ln.strip()
                     break
+        hits.append((60, mt, tidx, fpath, sz, line_text, lineno))
+    # Rank all matches first; only then apply the cap so the newest/best hit
+    # cannot be dropped by index order.
+    if not hits:
+        return
+    hits.sort(key=lambda h: (-h[0], -h[1]))
+    for score, mt, _tidx, fpath, sz, line_text, lineno in hits:
+        if len(results) >= cap:
+            break
+        if fpath in seen:
+            continue
         seen.add(fpath)
         results.append({
             "path": fpath,
@@ -1134,7 +1151,7 @@ def _query_trigram_text(idx: dict, ql: str, results: list[dict], seen: set[str],
             "snippet": f"L{lineno}: {line_text}"[:160],
             "size": sz,
             "mtime": mt,
-            "score": 60,
+            "score": score,
         })
 
 
@@ -1188,29 +1205,33 @@ def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
     cap = limit * 2
     results: list[dict] = []
     seen: set[str] = set()
+    # Bounded top-``cap`` heap over the full entry scan. No early break: a
+    # prefix/newest hit behind entry #200 must still win over a weak match at #1.
+    top: list[tuple[int, float, int, dict]] = []
+    seq = 0
     for item in idx["entries"]:
         if item is None:
             continue
-        path_str, is_dir, sz, mt, _mns = item
-        if len(results) >= cap:
-            break
-        name_low = path_str.rsplit("/", 1)[-1].lower()
-        if ql in name_low:
-            if path_str in seen:
-                continue
-            seen.add(path_str)
-            if is_dir:
-                sc = 100 if name_low.startswith(ql) else 80
-            else:
-                sc = 95 if name_low.startswith(ql) else 75
-            results.append({
-                "path": path_str,
-                "isDir": is_dir,
-                "snippet": "",
-                "size": sz,
-                "mtime": mt,
-                "score": sc,
-            })
+        # basename_low is precomputed at index time (no rsplit/lower per keystroke).
+        path_str, is_dir, sz, mt, _mns, name_low = item
+        if ql not in name_low:
+            continue
+        sc = (100 if name_low.startswith(ql) else 80) if is_dir else (95 if name_low.startswith(ql) else 75)
+        rec = {
+            "path": path_str,
+            "isDir": is_dir,
+            "snippet": "",
+            "size": sz,
+            "mtime": mt,
+            "score": sc,
+        }
+        heapq.heappush(top, (sc, mt, seq, rec))
+        seq += 1
+        if len(top) > cap:
+            heapq.heappop(top)
+    for _sc, _mt, _seq, rec in top:
+        seen.add(rec["path"])
+        results.append(rec)
     if len(q) >= 3 and len(results) < limit:
         if not idx["over_text_cap"]:
             _query_trigram_text(idx, ql, results, seen, cap)
