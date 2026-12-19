@@ -54,6 +54,7 @@ Window {
         property string subtitle: ""
         property bool subtitleOneLine: false    // a path: one line, shortened in the middle instead of wrapping
         property url iconSource: ""
+        readonly property bool hasIcon: String(r.iconSource || "").trim() !== ""
         default property alias control: slot.data
         width: parent ? parent.width : 0
         height: Math.max(40, textCol.height + 20, slot.height + 16)
@@ -77,7 +78,7 @@ Window {
         }
         Image {
             id: ic
-            visible: r.iconSource !== ""
+            visible: r.hasIcon
             source: r.iconSource
             x: 14
             width: 28; height: 28
@@ -89,7 +90,7 @@ Window {
         }
         Column {
             id: textCol
-            x: ic.visible ? 54 : 14
+            x: r.hasIcon ? 54 : 14
             anchors.verticalCenter: parent.verticalCenter
             width: Math.max(0, r.width - x - slot.width - 28)
             spacing: 2
@@ -614,6 +615,14 @@ Window {
     // avatar existence check avoids Qt Image WARN when ~/.face does not exist
     property bool faceExists: false
     property int faceVer: 0
+    function userInitials(name) {
+        var s = String(name || Quickshell.env("USER") || "").trim();
+        if (!s) return "?";
+        var parts = s.split(/\s+/);
+        if (parts.length >= 2 && parts[0].length > 0 && parts[parts.length - 1].length > 0)
+            return String(parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase();
+        return String(s.charAt(0)).toUpperCase();
+    }
     Process {
         id: faceProbe
         command: ["sh", "-c", "[ -s \"$HOME/.face\" ] && [ -r \"$HOME/.face\" ] && echo 1 || echo 0"]
@@ -1243,6 +1252,15 @@ Window {
                     x: 6; anchors.verticalCenter: parent.verticalCenter; width: 38; height: 38
                     Item { id: acctMask; anchors.fill: parent; visible: false; layer.enabled: true; Rectangle { anchors.fill: parent; radius: width / 2; color: "black" } }
                     Rectangle { anchors.fill: parent; radius: width / 2; color: pal.ctrl }
+                    Text {
+                        visible: !prefsWindow.faceExists
+                        anchors.centerIn: parent
+                        text: prefsWindow.userInitials(root.userName)
+                        color: pal.text
+                        font.family: root.fontForWeight(Font.DemiBold, pal.fam)
+                        font.pixelSize: 15
+                        font.weight: Font.DemiBold
+                    }
                     Loader {
                         anchors.fill: parent
                         active: prefsWindow.faceExists
@@ -1594,7 +1612,8 @@ Window {
                         t: pal
                         readonly property var codes: ["auto", "en", "ru", "es"]
                         model: ["Automatic", "English", "Русский", "Español"]
-                        segWidth: 88
+                        segWidth: 0
+                        labelPad: 10
                         current: codes.indexOf(root.bar ? root.bar.language : "auto")
                         onPicked: i => { if (root.bar) root.bar.language = codes[i]; }
                     }
@@ -5863,6 +5882,15 @@ Window {
                     property int ver: 0
                     Item { id: upMask; anchors.fill: parent; visible: false; layer.enabled: true; Rectangle { anchors.fill: parent; radius: width / 2; color: "black" } }
                     Rectangle { anchors.fill: parent; radius: width / 2; color: pal.ctrl }
+                    Text {
+                        visible: !prefsWindow.faceExists
+                        anchors.centerIn: parent
+                        text: prefsWindow.userInitials(root.userName)
+                        color: pal.text
+                        font.family: root.fontForWeight(Font.DemiBold, pal.fam)
+                        font.pixelSize: 32
+                        font.weight: Font.DemiBold
+                    }
                     Loader {
                         anchors.fill: parent
                         active: prefsWindow.faceExists

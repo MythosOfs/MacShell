@@ -34,10 +34,21 @@ Canvas {
     height: 32
     opacity: 0
     renderTarget: Canvas.Image
-    onReadyChanged: {
+    readonly property string iconKey: ready ? (String(icon.source || "") + "|" + Math.round(width) + "x" + Math.round(height)) : ""
+    property string paintedKey: ""
+    property string pendingKey: ""
+    function scheduleAnalysis() {
+        if (!visible || !available || !ready || width <= 0 || height <= 0) return;
+        if (iconKey === "" || paintedKey === iconKey || pendingKey === iconKey) return;
+        pendingKey = iconKey;
+        requestPaint();
+    }
+    onIconKeyChanged: {
         if (ready) {
-            requestPaint();
+            scheduleAnalysis();
         } else {
+            paintedKey = "";
+            pendingKey = "";
             art = 1;
             dom = Qt.rgba(0.22, 0.22, 0.24, 1);
             proper = false;
@@ -45,9 +56,16 @@ Canvas {
             aspect = 1;
         }
     }
-    onAvailableChanged: if (available && ready) requestPaint()
+    onVisibleChanged: scheduleAnalysis()
+    onAvailableChanged: scheduleAnalysis()
+    onWidthChanged: scheduleAnalysis()
+    onHeightChanged: scheduleAnalysis()
+    Component.onCompleted: scheduleAnalysis()
     onPaint: {
-        if (!ready) return;
+        if (!visible || !available || !ready || width <= 0 || height <= 0) return;
+        if (iconKey !== "" && paintedKey === iconKey) return;
+        paintedKey = iconKey;
+        pendingKey = "";
         var N = 32;
         var ctx = getContext("2d");
         ctx.clearRect(0, 0, N, N);

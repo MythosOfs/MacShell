@@ -39,6 +39,7 @@ Item {
         readonly property bool isBig: !isSmall && height > 100
         readonly property bool isWide: !isSmall && !isBig
         readonly property bool arrowOn: hasArrow && !isSmall
+        readonly property bool arrowShown: arrowOn && hovered
         readonly property real radius: isBig ? 30 : 34
 
         CCBtn { barCtx: btn.barCtx;
@@ -55,7 +56,9 @@ Item {
             visible: !btn.isSmall
             x: btn.isBig ? 14 : 62
             y: btn.isBig ? btn.height - height - 13 : (btn.height - height) / 2
-            width: btn.width - x - (btn.arrowOn && btn.isWide ? 28 : 12)
+            property real rightReserve: btn.arrowShown && btn.isWide ? 28 : 12
+            Behavior on rightReserve { NumberAnimation { duration: (barCtx && barCtx.reduceMotion) ? 0 : 180; easing.type: Easing.OutCubic } }
+            width: Math.max(0, btn.width - x - rightReserve)
             spacing: 1
             MorphText {
                 animateWidth: false; duration: 420

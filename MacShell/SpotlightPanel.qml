@@ -453,8 +453,8 @@ Item {
                                         var it = resPanel.selectedItem;
                                         return (it && !it.hint && !it.ask && it.title) ? it : null;
                                     }
-                                    // tintMul 0: the smoke below replaces the light / dark glass tint, so the pill looks the same in both themes
-                                    GGlass { anchors.fill: parent; gx: spg; cornerR: height / 2; thickness: 22; strengthMul: 1.0; shadowAmt: 0.12; flatInner: 1; tintMul: 0 }
+                                    // search pill uses the same glass parameters as the results panel; the smoke gradient keeps white text crisp in both themes
+                                    GGlass { anchors.fill: parent; gx: spg; cornerR: height / 2; thickness: 30; strengthMul: 1.0; shadowAmt: 0.14 }
                                     Rectangle {                                     // smoke: near black on top, translucent towards the bottom
                                         anchors.fill: parent; radius: height / 2
                                         gradient: Gradient {
@@ -472,7 +472,7 @@ Item {
                                     Glyph {
                                         x: 19; anchors.verticalCenter: parent.verticalCenter
                                         width: 18; height: 18
-                                        kind: "search"; color: Qt.rgba(1, 1, 1, 0.6)
+                                        kind: "search"; color: Qt.rgba(1, 1, 1, 0.78)
                                     }
                                     // Files / Actions hot-word mode: a small tag in front of the field (Backspace on an empty field or Esc leaves it)
                                     Rectangle {
@@ -505,7 +505,7 @@ Item {
                                         duration: 460
                                         blurMax: 48
                                         text: I18n.tr(spTag.visible ? "Search" : "Search or Ask")
-                                        color: Qt.rgba(1, 1, 1, 0.55)
+                                        color: Qt.rgba(1, 1, 1, 0.72)
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 17
                                         elide: Text.ElideRight
                                     }
@@ -791,7 +791,7 @@ Item {
                                             }
                                             SequentialAnimation {
                                                 id: rowEnter
-                                                PauseAnimation { duration: Math.min(rr.index, 7) * 16 }
+                                                PauseAnimation { duration: Math.max(0, Math.min(rr.index, 7)) * 16 }
                                                 ParallelAnimation {
                                                     NumberAnimation { target: rr; property: "opacity"; to: 1; duration: 160; easing.type: Easing.OutCubic }
                                                     NumberAnimation { target: rr; property: "enterY"; to: 0; duration: 160; easing.type: Easing.OutCubic }
@@ -1562,7 +1562,7 @@ Item {
                                 Text {
                                     anchors.right: parent.right; anchors.rightMargin: 14; y: 12
                                     text: actionPanel.items.length > 0 ? (actionPanel.selIdx + 1) + "/" + actionPanel.items.length : ""
-                                    color: panelPalCtx.fg3
+                                    color: panelPalCtx.fg2
                                     font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 11
                                 }
                                 Column {
@@ -1630,7 +1630,18 @@ Item {
                                 y: resPanel.visible ? resPanel.y + resPanel.height + 10 : spRow.height + 10
                                 visible: spot.vis > 0.5 && !uiCtx.spFull
                                 readonly property var hints: uiCtx.spFooterHints
+                                Rectangle {
+                                    anchors.centerIn: footerRow
+                                    width: footerRow.implicitWidth + 20
+                                    height: 26
+                                    radius: 13
+                                    visible: spotFooter.hints.length > 0
+                                    color: barCtx.panelDarkMode ? Qt.rgba(0.06, 0.06, 0.08, 0.72) : Qt.rgba(0.96, 0.96, 0.98, 0.84)
+                                    border.width: 1
+                                    border.color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.12)
+                                }
                                 Row {
+                                    id: footerRow
                                     anchors.centerIn: parent
                                     spacing: 14
                                     Repeater {
@@ -1641,15 +1652,24 @@ Item {
                                             Rectangle {
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 width: keyT.implicitWidth + 10; height: 18; radius: 5
-                                                color: Qt.rgba(1, 1, 1, 0.12)
-                                                border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.10)
-                                                Text { id: keyT; anchors.centerIn: parent; text: modelData.k; color: Qt.rgba(1, 1, 1, 0.85); font.family: barCtx.fontForWeight(Font.Medium, panelPalCtx.fam); font.pixelSize: 10 }
+                                                color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.10)
+                                                border.width: 1
+                                                border.color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.16)
+                                                Text {
+                                                    id: keyT
+                                                    anchors.centerIn: parent
+                                                    text: modelData.k
+                                                    color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.95) : Qt.rgba(0.08, 0.08, 0.10, 0.95)
+                                                    font.family: barCtx.fontForWeight(Font.Medium, panelPalCtx.fam)
+                                                    font.pixelSize: 10
+                                                }
                                             }
                                             Text {
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 text: modelData.l
-                                                color: Qt.rgba(1, 1, 1, 0.5)
-                                                font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 11
+                                                color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.88) : Qt.rgba(0.10, 0.10, 0.12, 0.88)
+                                                font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam)
+                                                font.pixelSize: 11
                                             }
                                         }
                                     }

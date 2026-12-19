@@ -179,6 +179,8 @@ Scope {
             return a;
         }
         function score(x, y) { return overlapArea(x, y) * 1000 + (x - px) * (x - px) + (y - py) * (y - py); }
+        var bx = Math.max(x0, Math.min(x1, px)), by = Math.max(y0, Math.min(y1, py)), best = score(bx, by);
+        var xs = [], ys = [], bestK = -1, c0 = 0, r0 = 0;
         // one column of the 24 px grid, walked up and down from py; a score is never below the bare distance, so a
         // direction ends once that alone loses, and the column (and every one further out) once dx² does
         function column(c) {
@@ -193,8 +195,6 @@ Scope {
                 }
             return true;
         }
-        var bx = Math.max(x0, Math.min(x1, px)), by = Math.max(y0, Math.min(y1, py)), best = score(bx, by);
-        var xs = [], ys = [], bestK = -1, c0 = 0, r0 = 0;
         // the same answer as scoring the whole grid front to back with a strict <: the clamped spot wins ties, then the
         // first grid point in scan order (k); with a non-finite point no grid score can beat the clamped one
         if ((overlapArea(bx, by) > 0 || bx !== px || by !== py) && isFinite(px) && isFinite(py)) {

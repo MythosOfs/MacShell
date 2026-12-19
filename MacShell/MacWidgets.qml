@@ -435,7 +435,7 @@ Scope {
 
     // ───────────── persistence ─────────────
     function scheduleSave() { if (ready) saveTimer.restart(); }
-    onTempUnitChanged: { scheduleSave(); refreshSoon(); }
+    onTempUnitChanged: { wxGen = wxGen + 1; scheduleSave(); refreshSoon(); }
     onLocModeChanged: { if (locMode !== "city") wxHavePos = false; scheduleSave(); refreshSoon(); }
     onCityNameChanged: { scheduleSave(); refreshSoon(); }
     onWidgetScaleChanged: { scheduleSave(); if (ready) rescaleTimer.restart(); }
@@ -723,6 +723,18 @@ Scope {
     }
 
     property bool wxRefreshPending: false
+    property int wxGen: 0
+    property int wxReqId: 0
+    property string wxReqUnit: ""
+    function startWxFetch() {
+        wxGen = wxGen + 1;
+        wxReqId = wxGen;
+        wxReqUnit = tempUnit;
+        wxProc.running = true;
+    }
+    function wxResponseIsStale(reqId, reqUnit) {
+        return wxRefreshPending || reqId !== wxGen || reqUnit !== tempUnit;
+    }
     function flushWxRefresh() {
         if (!wxRefreshPending) return;
         if (locProc.running || geoProc.running || wxProc.running) return;
@@ -736,7 +748,7 @@ Scope {
         wxRefreshPending = false;
         if (locMode === "city" && cityName.trim() !== "") { geoProc.running = true; }
         // a known position (from this run or the cache) fetches the forecast straight away instead of another IP lookup
-        else if (wxHavePos) { wxProc.running = true; }
+        else if (wxHavePos) { startWxFetch(); }
         else { locProc.running = true; }
     }
     function refreshSoon() { if (ready) refreshDebounce.restart(); }
@@ -761,9 +773,10 @@ Scope {
     Timer { id: wxRetry; interval: 5000; onTriggered: root.refresh() }
 
     // last good forecast, kept on disk so the widget shows it straight away after a restart (and while offline)
-    function wxSaveCache() {
+    function wxSaveCache(unit) {
+        var u = (unit === "C" || unit === "F") ? unit : tempUnit;
         wxCache.setText(JSON.stringify({ city: wxCity, temp: wxTemp, hi: wxHi, lo: wxLo, code: wxCode, day: wxDay,
-                                         unit: tempUnit, hourly: wxHourly, daily: wxDaily,
+                                         unit: u, hourly: wxHourly, daily: wxDaily,
                                          lat: wxLat, lon: wxLon, place: wxPlace, located: wxLocated, havePos: wxHavePos,
                                          at: Date.now() }));
     }
@@ -803,7 +816,7 @@ Scope {
                     root.wxPlace = o.city || o.region || o.country || "Current Location";
                     root.wxLocated = true;
                     root.wxHavePos = true;
-                    wxProc.running = true;
+                    root.startWxFetch();
                 } catch (err) { root.wxFail("location lookup failed"); if (root.debugLog) console.log("[macwidgets] location:", err, text.substring(0, 120)); }
             }
         }
@@ -823,7 +836,7 @@ Scope {
                     root.wxPlace = r.name;
                     root.wxLocated = false;
                     root.wxHavePos = true;
-                    wxProc.running = true;
+                    root.startWxFetch();
                 } catch (err) { root.wxFail("city not found"); if (root.debugLog) console.log("[macwidgets] geocoding:", err); }
             }
         }
@@ -840,6 +853,14 @@ Scope {
                   "-d", "timezone=auto", "-d", "forecast_days=6"]
         stdout: StdioCollector {
             onStreamFinished: {
+                var reqId = root.wxReqId;
+                var reqUnit = root.wxReqUnit;
+                if (root.wxResponseIsStale(reqId, reqUnit)) {
+                    root.wxRefreshPending = true;
+                    if (!locProc.running && !geoProc.running && !wxProc.running)
+                        root.flushWxRefresh();
+                    return;
+                }
                 try {
                     var o = JSON.parse(text);
                     root.wxTemp = Math.round(o.current.temperature_2m);
@@ -863,7 +884,7 @@ Scope {
                     root.wxError = "";
                     root.wxFails = 0;
                     wxRetry.stop();
-                    root.wxSaveCache();
+                    root.wxSaveCache(reqUnit);
                 } catch (err) { if (!root.wxRefreshPending) { root.wxFail("weather lookup failed"); if (root.debugLog) console.log("[macwidgets] forecast:", err, text.substring(0, 120)); } }
             }
         }

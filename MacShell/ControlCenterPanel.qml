@@ -1332,7 +1332,7 @@ Item {
                             // ── edit controls / done ──
                             Item {
                                 id: ccEditRow
-                                width: parent.width; height: 28
+                                width: ccGrid.width; height: 28
                                 // same stretch-and-settle as the control tiles, arriving after the last row
                                 property real ap: 1
                                 Connections {
@@ -1347,15 +1347,18 @@ Item {
                                 transform: Translate { y: (1 - ccEditRow.ap) * 16 }
                                 opacity: Math.max(0, Math.min(1, ccEditRow.ap * 1.6))
                                 Row {
-                                    anchors.centerIn: parent
-                                    spacing: 8
+                                    width: parent.width
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: barCtx.ccGap
                                     CCPill { barCtx: cc.barCtx;
                                         visible: uiCtx.ccEdit
+                                        width: (ccEditRow.width - barCtx.ccGap) / 2
                                         t: ccPalCtx; gx: ccg
                                         text: I18n.tr("Reset")
                                         onClicked: { barCtx.ccControls = barCtx.ccDefault.slice(); barCtx.ccPos = []; barCtx.ccSizes = []; }
                                     }
                                     CCPill { barCtx: cc.barCtx;
+                                        width: uiCtx.ccEdit ? (ccEditRow.width - barCtx.ccGap) / 2 : ccEditRow.width
                                         t: ccPalCtx; gx: ccg
                                         text: uiCtx.ccEdit ? I18n.tr("Done") : I18n.tr("Edit Controls")
                                         strong: uiCtx.ccEdit
