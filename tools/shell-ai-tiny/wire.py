@@ -9,6 +9,7 @@ grammar and the eval set can be checked against each other.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 
@@ -184,13 +185,39 @@ def parse(text: str) -> dict:
 def _fmt_num(v) -> str:
     if isinstance(v, bool):
         raise WireError("bool is not numeric")
-    if isinstance(v, float) and v.is_integer():
-        return str(int(v))
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            raise WireError(f"non-finite numeric value {v!r} cannot be serialized")
+        if v.is_integer():
+            return str(int(v))
     return str(v)
 
 
 def _quote(s: str) -> str:
-    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    """Quote a string so ``parse`` (and ``_unescape_string``) always accepts it back.
+
+    ``\n``/``\r``/``\t`` use the wire escapes; any other control character (``< 0x20``
+    or ``0x7f``) is sanitized to a space because the parser rejects raw controls and
+    ``_validate`` collapses them to spaces anyway.
+    """
+    out = []
+    for ch in s:
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif code < 0x20 or code == 0x7F:
+            out.append(" ")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
 
 
 def serialize(expect: dict) -> str:

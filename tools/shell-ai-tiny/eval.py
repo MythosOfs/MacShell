@@ -19,10 +19,13 @@ order-insensitively). Grammar validity of every prediction is reported separatel
 from __future__ import annotations
 
 import argparse
+import http.client
+import ipaddress
 import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -123,7 +126,25 @@ def score_item(item: dict, prediction: str, grammar: gbnf.Grammar) -> dict:
     return res
 
 
-def summarize(results: list[dict]) -> dict:
+def is_loopback_endpoint(endpoint: str) -> bool:
+    """True only for http(s) endpoints on 127.0.0.0/8, localhost or ::1."""
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        return False
+    parsed = urllib.parse.urlsplit(endpoint)
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = parsed.hostname
+    if not host:
+        return False
+    if host.casefold() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def summarize(results: list[dict], errors: int = 0) -> dict:
     n = len(results)
 
     def rate(key, subset=None):
@@ -140,6 +161,7 @@ def summarize(results: list[dict]) -> dict:
                 d[k] += int(r[k])
     return {
         "n": n,
+        "errors": errors,
         "grammar_ok": rate("grammar_ok"),
         "route_ok": rate("route_ok"),
         "semantic_ok": rate("semantic_ok"),
@@ -151,6 +173,7 @@ def summarize(results: list[dict]) -> dict:
 
 def print_report(summary: dict, failures: list[dict]) -> None:
     print(f"\nItems: {summary['n']}")
+    print(f"  HTTP errors   : {summary.get('errors', 0)}")
     print(f"  grammar valid : {summary['grammar_ok']:.1%}")
     print(f"  route correct : {summary['route_ok']:.1%}")
     print(f"  semantic match: {summary['semantic_ok']:.1%}")
@@ -188,32 +211,65 @@ def load_predictions(path: str) -> dict[str, str]:
     return out
 
 
-def predict_endpoint(items: list[dict], endpoint: str, model: str, use_grammar: bool) -> dict[str, str]:
-    grammar_text = open(GRAMMAR, encoding="utf-8").read() if use_grammar else ""
-    out = {}
-    for it in items:
-        body = {
-            "model": model,
-            "temperature": 0.0,
-            "max_tokens": 96,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT},
-                         {"role": "user", "content": it["input"]}],
-        }
-        if use_grammar:
-            body["grammar"] = grammar_text
-        req = urllib.request.Request(
-            endpoint.rstrip("/") + "/v1/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+def predict_endpoint(items: list[dict], endpoint: str, model: str, use_grammar: bool,
+                     allow_remote: bool = False) -> tuple[dict[str, str], int]:
+    """Query a llama-server over one persistent keep-alive HTTPConnection.
+
+    Refuses non-loopback endpoints unless ``allow_remote`` is explicitly set. Returns
+    ``(predictions, errors)`` where ``errors`` counts failed HTTP requests.
+    """
+    if not allow_remote and not is_loopback_endpoint(endpoint):
+        raise ValueError(
+            f"endpoint {endpoint!r} is not loopback; pass --allow-remote to opt in"
         )
+    parsed = urllib.parse.urlsplit(endpoint)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"invalid endpoint {endpoint!r}")
+    host = parsed.hostname
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = (parsed.path.rstrip("/") or "") + "/v1/chat/completions"
+    grammar_text = open(GRAMMAR, encoding="utf-8").read() if use_grammar else ""
+    conn_cls = (http.client.HTTPSConnection if parsed.scheme == "https"
+                else http.client.HTTPConnection)
+    conn = conn_cls(host, port, timeout=60)
+    out: dict[str, str] = {}
+    errors = 0
+    try:
+        for it in items:
+            body = {
+                "model": model,
+                "temperature": 0.0,
+                "max_tokens": 96,
+                "messages": [{"role": "system", "content": SYSTEM_PROMPT},
+                             {"role": "user", "content": it["input"]}],
+            }
+            if use_grammar:
+                body["grammar"] = grammar_text
+            payload = json.dumps(body).encode("utf-8")
+            try:
+                conn.request("POST", path, body=payload,
+                             headers={"Content-Type": "application/json"})
+                resp = conn.getresponse()
+                raw = resp.read()
+                if resp.status != 200:
+                    raise RuntimeError(f"HTTP {resp.status}")
+                data = json.loads(raw)
+                out[it["id"]] = data["choices"][0]["message"]["content"]
+            except Exception as e:
+                errors += 1
+                out[it["id"]] = ""
+                sys.stderr.write(f"  {it['id']}: request failed ({e})\n")
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                conn = conn_cls(host, port, timeout=60)
+    finally:
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read())
-            out[it["id"]] = data["choices"][0]["message"]["content"]
-        except (urllib.error.URLError, KeyError, IndexError, ValueError) as e:
-            out[it["id"]] = ""
-            sys.stderr.write(f"  {it['id']}: request failed ({e})\n")
-    return out
+            conn.close()
+        except Exception:
+            pass
+    return out, errors
 
 
 def main(argv: list[str]) -> int:
@@ -225,6 +281,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--endpoint", help="llama-server base URL")
     ap.add_argument("--model", default="macshell-shell-ai")
     ap.add_argument("--no-grammar", action="store_true", help="do not pass grammar to the endpoint")
+    ap.add_argument("--allow-remote", action="store_true",
+                    help="allow a non-loopback --endpoint (refused by default)")
     ap.add_argument("--json", action="store_true", help="emit summary as JSON")
     ap.add_argument("--strict", action="store_true", help="non-zero exit unless semantic_ok == 100%%")
     args = ap.parse_args(argv[1:])
@@ -232,12 +290,14 @@ def main(argv: list[str]) -> int:
     items = load_eval(args.eval_set)
     grammar = gbnf.load(args.grammar)
 
+    errors = 0
     if args.oracle:
         preds = predict_oracle(items)
     elif args.predictions:
         preds = load_predictions(args.predictions)
     elif args.endpoint:
-        preds = predict_endpoint(items, args.endpoint, args.model, not args.no_grammar)
+        preds, errors = predict_endpoint(items, args.endpoint, args.model,
+                                         not args.no_grammar, allow_remote=args.allow_remote)
     else:
         ap.error("choose --oracle, --predictions or --endpoint")
 
@@ -249,7 +309,7 @@ def main(argv: list[str]) -> int:
         if not r["semantic_ok"]:
             failures.append({"id": it["id"], "pred": pred, "expect": wire.serialize(it["expect"])})
 
-    summary = summarize(results)
+    summary = summarize(results, errors=errors)
     if args.json:
         print(json.dumps(summary, indent=2))
     else:

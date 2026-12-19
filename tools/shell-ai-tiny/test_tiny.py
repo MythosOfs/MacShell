@@ -13,15 +13,20 @@ These tests are the ground-truth contract for Phase 1:
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import benchmark_cpu  # noqa: E402
 import eval as eval_mod  # noqa: E402
 import gbnf  # noqa: E402
 import generate_data  # noqa: E402
@@ -139,6 +144,43 @@ class TestWire(unittest.TestCase):
         self.assertEqual(wire.parse("chat\n")["kind"], "chat")
         self.assertEqual(wire.parse("list_reminders\n")["actions"][0]["tool"], "list_reminders")
 
+    def test_adversarial_roundtrip_control_chars(self):
+        # AI5-BUG-019: newline/CR/tab/control chars must serialize to a string parse accepts again.
+        cases = [
+            "line1\nline2",
+            "carriage\rreturn",
+            "tab\tseparated",
+            "ctrl\x00\x01\x1f\x7fchars",
+            'quote " and backslash \\ mixed\n\t',
+        ]
+        for raw in cases:
+            expect = {"actions": [{"tool": "open_app", "args": {"name": raw}}]}
+            target = wire.serialize(expect)
+            self.assertNotIn("\n", target)   # no raw newline injected into the action line
+            self.assertNotIn("\r", target)
+            self.assertNotIn("\t", target)
+            for ch in target[target.index('"'):]:
+                if ch not in '"':
+                    self.assertGreaterEqual(ord(ch), 0x20, repr(target))
+                    self.assertNotEqual(ord(ch), 0x7F, repr(target))
+            parsed = wire.parse(target)
+            self.assertEqual(parsed["actions"][0]["tool"], "open_app")
+            self.assertTrue(parsed["actions"][0]["args"]["name"])
+
+    def test_quote_uses_wire_escapes(self):
+        quoted = wire._quote("a\nb\rc\td")
+        self.assertEqual(quoted, '"a\\nb\\rc\\td"')
+        self.assertEqual(wire._unescape_string(quoted), "a\nb\rc\td")
+
+    def test_non_finite_numbers_raise_value_error(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            expect = {"actions": [{"tool": "set_volume", "args": {"percent": bad}}]}
+            with self.assertRaises(ValueError):
+                wire.serialize(expect)
+            expect2 = {"actions": [{"tool": "start_timer", "args": {"minutes": bad}}]}
+            with self.assertRaises(ValueError):
+                wire.serialize(expect2)
+
 
 class TestEvalHarness(unittest.TestCase):
     def test_oracle_scores_perfect(self):
@@ -174,6 +216,104 @@ class TestEvalHarness(unittest.TestCase):
         r = eval_mod.score_item(item, swapped, grammar)
         self.assertTrue(r["semantic_ok"])       # order-insensitive match
         self.assertFalse(r["exact_seq_ok"])     # but not the exact sequence
+
+
+class TestBenchmarkCpuHygiene(unittest.TestCase):
+    def test_server_cmd_is_cpu_only_and_never_gpu_job(self):
+        cmd = benchmark_cpu.build_server_cmd("M.gguf", 8123, 512, 4, "grammar.gbnf")
+        joined = " ".join(cmd)
+        self.assertNotIn("gpu-job", joined)
+        self.assertEqual(cmd[:len(benchmark_cpu.AI_CORE.cpu_llama_prefix())],
+                         benchmark_cpu.AI_CORE.cpu_llama_prefix())
+        i = cmd.index("-ngl")
+        self.assertEqual(cmd[i + 1], "0")
+        j = cmd.index("--device")
+        self.assertEqual(cmd[j + 1], "none")
+        self.assertIn("--grammar-file", cmd)
+
+    def test_benchmark_source_uses_safe_log_and_process_group(self):
+        src = Path(os.path.join(HERE, "benchmark_cpu.py")).read_text(encoding="utf-8")
+        self.assertIn("tempfile.NamedTemporaryFile(prefix=\"macshell-tiny-bench-\"", src)
+        self.assertIn("delete=True", src)
+        self.assertIn("start_new_session=True", src)
+        self.assertIn("os.killpg", src)
+        self.assertIn("signal.SIGTERM", src)
+        self.assertIn("HTTPConnection", src)
+        self.assertNotIn('f"bench-{args.name}.log"', src)
+        self.assertNotIn('os.path.join("/tmp"', src)
+
+
+class TestEvalEndpointHygiene(unittest.TestCase):
+    def test_loopback_guard(self):
+        for good in ("http://127.0.0.1:8080", "http://localhost:8080",
+                     "http://[::1]:8080", "https://127.0.0.1:9"):
+            self.assertTrue(eval_mod.is_loopback_endpoint(good), good)
+        for bad in ("http://10.0.0.5:8080", "http://example.com:8080",
+                    "http://192.168.1.2:8080", "ftp://127.0.0.1", ""):
+            self.assertFalse(eval_mod.is_loopback_endpoint(bad), bad)
+        items = [{"id": "x", "input": "hallo"}]
+        with self.assertRaises(ValueError):
+            eval_mod.predict_endpoint(items, "http://10.0.0.5:8080", "m", use_grammar=False)
+
+    def test_errors_counter_and_keepalive_connection(self):
+        items = [{"id": "a", "input": "eins"}, {"id": "b", "input": "zwei"}]
+        made = []
+
+        class FakeConn:
+            def __init__(self, host, port, timeout=60):
+                self.host, self.port, self.timeout = host, port, timeout
+                self.closed = False
+                made.append(self)
+
+            def request(self, method, path, body=None, headers=None):
+                raise OSError("boom")
+
+            def close(self):
+                self.closed = True
+
+        with mock.patch.object(eval_mod.http.client, "HTTPConnection", FakeConn):
+            preds, errors = eval_mod.predict_endpoint(
+                items, "http://127.0.0.1:8080", "m", use_grammar=False)
+        self.assertEqual(errors, 2)
+        self.assertEqual(preds, {"a": "", "b": ""})
+        self.assertGreaterEqual(len(made), 1)
+        self.assertTrue(all(c.closed for c in made))
+
+        summary = eval_mod.summarize([
+            {"id": "a", "category": "c", "lang": "de", "grammar_ok": False,
+             "route_ok": False, "semantic_ok": False, "exact_seq_ok": False}
+        ], errors=2)
+        self.assertEqual(summary["errors"], 2)
+
+    def test_predict_endpoint_reuses_connection(self):
+        items = [{"id": "a", "input": "eins"}, {"id": "b", "input": "zwei"}]
+        made = []
+
+        class FakeResp:
+            status = 200
+
+            def read(self):
+                return b'{"choices":[{"message":{"content":"chat"}}]}'
+
+        class FakeConn:
+            def __init__(self, host, port, timeout=60):
+                made.append(self)
+
+            def request(self, method, path, body=None, headers=None):
+                pass
+
+            def getresponse(self):
+                return FakeResp()
+
+            def close(self):
+                pass
+
+        with mock.patch.object(eval_mod.http.client, "HTTPConnection", FakeConn):
+            preds, errors = eval_mod.predict_endpoint(
+                items, "http://localhost:8080", "m", use_grammar=False)
+        self.assertEqual(errors, 0)
+        self.assertEqual(preds, {"a": "chat", "b": "chat"})
+        self.assertEqual(len(made), 1)
 
 
 class TestTeacherPrompts(unittest.TestCase):

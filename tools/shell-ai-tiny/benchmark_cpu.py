@@ -15,12 +15,16 @@ Trainings-Prompt aus train_colab.SYSTEM_PROMPT, damit Inference == Training.
 from __future__ import annotations
 
 import argparse
+import http.client
+import importlib.util
 import json
 import os
+import signal
 import socket
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -35,6 +39,40 @@ import train_colab  # noqa: E402
 EVAL_SET = os.path.join(HERE, "eval_set.jsonl")
 GRAMMAR = os.path.join(HERE, "shell_ai.gbnf")
 SYSTEM_PROMPT = train_colab.SYSTEM_PROMPT
+
+
+def _load_ai_core():
+    """Load MacShell/assets/ai_core.py without writing bytecode next to installed assets."""
+    path = os.path.abspath(os.path.join(HERE, "..", "..", "MacShell", "assets", "ai_core.py"))
+    spec = importlib.util.spec_from_file_location("macshell_ai_core_bench", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    old = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = old
+    return mod
+
+
+AI_CORE = _load_ai_core()
+
+
+def build_server_cmd(model: str, port: int, ctx: int, threads: int,
+                     grammar_path: str | None = None,
+                     ai_core_mod=None) -> list[str]:
+    """Build a strict CPU-only llama-server command (real binary, never the gpu-job wrapper)."""
+    core = ai_core_mod if ai_core_mod is not None else AI_CORE
+    cmd = [*core.cpu_llama_prefix(), "-m", model,
+           "--host", "127.0.0.1", "--port", str(port),
+           "-ngl", "0", "--device", "none",
+           "-c", str(ctx), "-t", str(threads), "-np", "1", "--no-warmup",
+           "-fa", "on", "--jinja", "--no-webui"]
+    if grammar_path is not None:
+        cmd += ["--grammar-file", grammar_path]
+    return cmd
 
 
 def free_port() -> int:
@@ -57,7 +95,9 @@ def wait_health(port: int, proc: subprocess.Popen, timeout: float = 180.0) -> No
     raise SystemExit("llama-server did not become healthy")
 
 
-def chat(port: int, user: str, max_tokens: int, timeout: float) -> str:
+def chat(conn: http.client.HTTPConnection, user: str, max_tokens: int,
+         timeout: float) -> str:
+    """Send one prompt over an existing keep-alive HTTPConnection."""
     body = {
         "model": "x",
         "temperature": 0.0,
@@ -65,13 +105,15 @@ def chat(port: int, user: str, max_tokens: int, timeout: float) -> str:
         "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                      {"role": "user", "content": user}],
     }
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/v1/chat/completions",
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read())
+    payload = json.dumps(body).encode("utf-8")
+    conn.timeout = timeout
+    conn.request("POST", "/v1/chat/completions", body=payload,
+                 headers={"Content-Type": "application/json"})
+    resp = conn.getresponse()
+    raw = resp.read()
+    if resp.status != 200:
+        raise RuntimeError(f"chat HTTP {resp.status}: {raw[:200]!r}")
+    data = json.loads(raw)
     return data["choices"][0]["message"].get("content") or ""
 
 
@@ -106,21 +148,32 @@ def main(argv: list[str]) -> int:
     grammar = gbnf.load(args.grammar)
 
     port = free_port()
-    cmd = ["llama-server", "-m", args.model, "--host", "127.0.0.1", "--port", str(port),
-           "-c", str(args.ctx), "-t", str(args.threads), "-np", "1", "--no-warmup",
-           "-fa", "on", "--jinja", "--no-webui"]
-    if not args.no_server_grammar:
-        cmd += ["--grammar-file", args.grammar]
+    grammar_arg = None if args.no_server_grammar else args.grammar
+    cmd = build_server_cmd(args.model, port, args.ctx, args.threads, grammar_arg)
     sys.stderr.write("starting: " + " ".join(cmd) + "\n")
-    log = open(os.path.join("/tmp", f"bench-{args.name}.log"), "wb")
-    proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
-
+    log = tempfile.NamedTemporaryFile(prefix="macshell-tiny-bench-", suffix=".log", delete=True)
+    proc = None
+    conn = None
     try:
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True)
         wait_health(port, proc)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+
+        def _request(user: str, max_tokens: int) -> str:
+            nonlocal conn
+            assert conn is not None
+            try:
+                return chat(conn, user, max_tokens, 60)
+            except Exception:
+                conn.close()
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+                raise
+
         # warm-up (prefix cache)
         for _ in range(2):
             try:
-                chat(port, "hallo", 8, 60)
+                _request("hallo", 8)
             except Exception as e:  # noqa: BLE001
                 sys.stderr.write(f"  warmup: {e}\n")
 
@@ -128,7 +181,7 @@ def main(argv: list[str]) -> int:
         for i, item in enumerate(items, 1):
             t0 = time.perf_counter()
             try:
-                pred = chat(port, item["input"], args.max_tokens, 60)
+                pred = _request(item["input"], args.max_tokens)
             except Exception as e:  # noqa: BLE001
                 pred = ""
                 sys.stderr.write(f"  {item['id']}: {e}\n")
@@ -162,11 +215,24 @@ def main(argv: list[str]) -> int:
                           ("name", "n", "grammar_ok", "route_ok", "semantic_ok",
                            "exact_seq_ok", "latency_ms", "rss_mb")}, indent=2))
     finally:
-        proc.terminate()
-        try:
-            proc.wait(10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        if proc is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+        if conn is not None:
+            conn.close()
         log.close()
     return 0
 
