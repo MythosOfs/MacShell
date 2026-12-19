@@ -80,10 +80,12 @@ Item {
         var next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 1);
         return Math.max(1000, Math.min(86401000, next.getTime() - d.getTime()));
     }
-    function syncDate() {
-        var d = new Date();
-        if (d.toDateString() !== w.now.toDateString()) w.now = d;
+    function syncDate(nowOverride) {
+        var d = nowOverride || new Date();
+        var changed = d.toDateString() !== w.now.toDateString();
+        if (changed) w.now = d;
         midnightTimer.interval = w.msUntilMidnight(d);
+        if (changed && w.visible) midnightTimer.restart();
     }
     onVisibleChanged: if (visible) { syncDate(); midnightTimer.restart(); }
     Timer {   // roll over at midnight while visible (resyncs on becoming visible)
@@ -92,6 +94,15 @@ Item {
         repeat: false
         running: w.visible
         onTriggered: { w.syncDate(); if (w.visible) start(); }
+    }
+    // BUG-185: Qt Timers use CLOCK_MONOTONIC which pauses across suspend; compare the wall-clock date once a minute
+    // while visible so "today" catches up promptly after overnight sleep without mutating bindings mid-day.
+    Timer {
+        id: dateSyncTimer
+        interval: 60000
+        repeat: true
+        running: w.visible
+        onTriggered: w.syncDate()
     }
     readonly property var monthNames: { var loc = I18n.locale(), a = []; for (var i = 0; i < 12; i++) a.push(loc.monthName(i)); return a; }
     readonly property var dayNames: { var loc = I18n.locale(), a = []; for (var i = 0; i < 7; i++) a.push(loc.dayName(i)); return a; }

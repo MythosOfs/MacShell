@@ -29,6 +29,8 @@ Scope {
     // ───────────── state ─────────────
     property bool editing: false
     property bool ready: false
+    // BUG-034: gate diagnostic console.log output behind MACSHELL_DEBUG=1 to avoid journal spam.
+    readonly property bool debugLog: Quickshell.env("MACSHELL_DEBUG") === "1"
 
     // saved settings
     property string tempUnit: "C"          // "C" | "F"
@@ -216,9 +218,16 @@ Scope {
         return slots;
     }
     function normalizePositions() {
+        var scs = Quickshell.screens;
+        if (scs.length === 0) return;
+        var present = {};
+        for (var s = 0; s < scs.length; s++) present[scs[s].name] = true;
         var old = [];
         for (var i = 0; i < wmodel.count; i++) {
             var m = wmodel.get(i);
+            var scr = String(m.wscreen || "").trim();
+            // BUG-118: skip widgets assigned to an absent monitor so their saved layout survives until reconnect.
+            if (scr !== "" && !present[scr]) continue;
             old.push({ id: m.wid, x: m.wx, y: m.wy, size: m.wsize, screen: m.wscreen });
             wmodel.setProperty(i, "wx", -100000);
             wmodel.setProperty(i, "wy", -100000);
@@ -233,6 +242,13 @@ Scope {
         }
     }
     readonly property string primaryScreenName: Quickshell.screens.length > 0 ? Quickshell.screens[0].name : ""
+    // BUG-118: normalize widgets on newly connected or resized screens without clobbering absent ones.
+    readonly property string screensSig: {
+        var scs = Quickshell.screens, out = [];
+        for (var i = 0; i < scs.length; i++) out.push(scs[i].name + ":" + scs[i].width + "x" + scs[i].height);
+        return out.join("|");
+    }
+    onScreensSigChanged: if (ready) { normalizePositions(); recount(); }
     function addWidget(type, style, size, src, screenName) {
         var sz = size || "small";
         var p = firstFreeSlot(sz, "", screenName);
@@ -377,7 +393,7 @@ Scope {
                     else root.setImageSource(root.pickTargetId, p);
                 } else if (t.indexOf("ERR:") === 0) {
                     root.pickError = t.substring(4);
-                    console.log("[macwidgets] image:", root.pickError);
+                    if (root.debugLog) console.log("[macwidgets] image:", root.pickError);
                 }
             }
         }
@@ -411,7 +427,7 @@ Scope {
                     else root.setImageSource(root.pickTargetId, p);
                 } else if (t.indexOf("ERR:") === 0) {
                     root.pickError = t.substring(4);
-                    console.log("[macwidgets] gif:", root.pickError);
+                    if (root.debugLog) console.log("[macwidgets] gif:", root.pickError);
                 }
             }
         }
@@ -496,11 +512,34 @@ Scope {
         }
         return best;
     }
-    // MPRIS does not announce the playback position; ask for it once a second while something plays and a Player widget exists
+    // PERF-023: gate MPRIS position polling on active playback AND at least one visible, unoccluded Player widget.
+    function anyVisiblePlayerWidget(requireWide) {
+        var revision = rev;
+        var scs = Quickshell.screens;
+        if (!ready || scs.length === 0) return false;
+        var covered = (hub && hub.bar && hub.bar.screenCovered) ? hub.bar.screenCovered : null;
+        var gaming = !!(hub && hub.bar && hub.bar.gaming);
+        for (var i = 0; i < wmodel.count; i++) {
+            var m = wmodel.get(i);
+            if (m.wtype !== "player") continue;
+            if (requireWide && m.wsize === "small") continue;
+            for (var j = 0; j < scs.length; j++) {
+                var sn = scs[j].name;
+                if (!DesktopWidgets.widgetMatchesScreen(m.wscreen, sn, primaryScreenName)) continue;
+                if (editing || (!gaming && (!covered || covered[sn] !== true))) return true;
+            }
+        }
+        return false;
+    }
+    readonly property bool playerPositionNeeded: player !== null && player.isPlaying && anyVisiblePlayerWidget(false)
+    readonly property bool lyricsTickActive: lyricsWanted && anyVisiblePlayerWidget(true)
+    onPlayerPositionNeededChanged: if (playerPositionNeeded) { try { root.player.positionChanged(); } catch (err) { } }
+    // MPRIS does not announce the playback position; ask for it only while playing on a visible, uncovered Player widget
     Timer {
-        interval: root.lyricsWanted ? 250 : 1000        // quicker while lyrics are open, so lines change on time
+        id: mprisPosTimer
+        interval: root.lyricsTickActive ? 250 : 1000    // quicker while lyrics are open on a visible wide card
         repeat: true
-        running: root.player !== null && root.player.isPlaying && root.count("player") > 0
+        running: root.playerPositionNeeded
         onTriggered: { try { root.player.positionChanged(); } catch (err) { } }
     }
     function isInteractive(type) {
@@ -540,9 +579,11 @@ Scope {
     onLyricsWantedChanged: if (lyricsWanted && lyricsState === "idle") lyricsSoon.restart()
     Timer { id: lyricsSoon; interval: 500; onTriggered: root.fetchLyrics() }
 
+    property bool lrcPending: false
     function fetchLyrics() {
         if (!lyricsWanted || !player || player.trackTitle === "") return;
-        if (lrcProc.running) return;                      // finished handler re-checks the key
+        if (lrcProc.running) { lrcPending = true; return; }   // BUG-153: re-trigger from lrcProc.onExited once done
+        lrcPending = false;
         lyricsReqKey = trackKey;
         lrcTitle = player.trackTitle; lrcArtist = player.trackArtist; lrcAlbum = player.trackAlbum;
         lrcDur = String(Math.round(player.lengthSupported ? player.length : 0));
@@ -611,10 +652,17 @@ Scope {
             onStreamFinished: {
                 if (root.lyricsReqKey !== root.trackKey) {            // the song changed while we were asking
                     root.lyricsState = "idle";
-                    Qt.callLater(root.fetchLyrics);
+                    root.lrcPending = true;
                     return;
                 }
                 root.applyLyrics(text);
+            }
+        }
+        onExited: (code, status) => {
+            if (root.lrcPending || (root.lyricsWanted && root.lyricsReqKey !== root.trackKey)) {
+                root.lrcPending = false;
+                root.lyricsState = "idle";
+                Qt.callLater(root.fetchLyrics);
             }
         }
     }
@@ -674,9 +722,18 @@ Scope {
         return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()];
     }
 
+    property bool wxRefreshPending: false
+    function flushWxRefresh() {
+        if (!wxRefreshPending) return;
+        if (locProc.running || geoProc.running || wxProc.running) return;
+        wxRefreshPending = false;
+        Qt.callLater(root.refresh);
+    }
     function refresh() {
         if (!ready || !wxNeeded) return;
-        if (locProc.running || geoProc.running || wxProc.running) return;
+        // BUG-154: remember a refresh requested while a weather lookup is in flight and re-run on exit.
+        if (locProc.running || geoProc.running || wxProc.running) { wxRefreshPending = true; return; }
+        wxRefreshPending = false;
         if (locMode === "city" && cityName.trim() !== "") { geoProc.running = true; }
         // a known position (from this run or the cache) fetches the forecast straight away instead of another IP lookup
         else if (wxHavePos) { wxProc.running = true; }
@@ -738,6 +795,7 @@ Scope {
             + "case \"$o\" in *'\"latitude\"'*) printf '%s' \"$o\";; *) curl -fsS --retry 2 --retry-all-errors --retry-delay 1 --max-time 8 https://ipapi.co/json/;; esac"]
         stdout: StdioCollector {
             onStreamFinished: {
+                if (root.wxRefreshPending) return;
                 try {
                     var o = JSON.parse(text);
                     if (o.latitude === undefined) throw "no position";
@@ -746,9 +804,10 @@ Scope {
                     root.wxLocated = true;
                     root.wxHavePos = true;
                     wxProc.running = true;
-                } catch (err) { root.wxFail("location lookup failed"); console.log("[macwidgets] location:", err, text.substring(0, 120)); }
+                } catch (err) { root.wxFail("location lookup failed"); if (root.debugLog) console.log("[macwidgets] location:", err, text.substring(0, 120)); }
             }
         }
+        onExited: root.flushWxRefresh()
     }
     // a city typed in Settings
     Process {
@@ -757,6 +816,7 @@ Scope {
                   "--data-urlencode", "name=" + root.cityName.trim(), "-d", "count=1", "-d", "language=en", "-d", "format=json"]
         stdout: StdioCollector {
             onStreamFinished: {
+                if (root.wxRefreshPending) return;
                 try {
                     var r = JSON.parse(text).results[0];
                     root.wxLat = Number(r.latitude); root.wxLon = Number(r.longitude);
@@ -764,9 +824,10 @@ Scope {
                     root.wxLocated = false;
                     root.wxHavePos = true;
                     wxProc.running = true;
-                } catch (err) { root.wxFail("city not found"); console.log("[macwidgets] geocoding:", err); }
+                } catch (err) { root.wxFail("city not found"); if (root.debugLog) console.log("[macwidgets] geocoding:", err); }
             }
         }
+        onExited: root.flushWxRefresh()
     }
     Process {
         id: wxProc
@@ -803,9 +864,10 @@ Scope {
                     root.wxFails = 0;
                     wxRetry.stop();
                     root.wxSaveCache();
-                } catch (err) { root.wxFail("weather lookup failed"); console.log("[macwidgets] forecast:", err, text.substring(0, 120)); }
+                } catch (err) { if (!root.wxRefreshPending) { root.wxFail("weather lookup failed"); if (root.debugLog) console.log("[macwidgets] forecast:", err, text.substring(0, 120)); } }
             }
         }
+        onExited: root.flushWxRefresh()
     }
 
     // ───────────── Liquid Glass backend ─────────────
@@ -877,7 +939,7 @@ Scope {
             + "[ -f \"$1.qsb\" ] && cp \"$1.qsb\" \"$2\" && exit 0; "
             + "exit 1",
             "sh", root.glassShaderSrc, root.glassShaderOut]
-        stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[macwidgets-glass] qsb:", text.trim()) }
+        stderr: StdioCollector { onStreamFinished: if (root.debugLog && text.trim() !== "") console.log("[macwidgets-glass] qsb:", text.trim()) }
         onExited: (code, status) => root.glassState = (code === 0 ? "ready" : "failed")
     }
     Binding { target: root.hub; property: "widgetsWantWallpaper"; value: root.anyLiquid && !root.reduceTransparency }

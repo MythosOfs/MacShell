@@ -30,15 +30,27 @@ Scope {
         refresh();
     }
     onEnabledChanged: {
-        if (enabled) { watchWanted = true; runIndex(); refresh(); }
+        if (enabled) { watchRestartPending = false; watchWanted = true; runIndex(); refresh(); }
         else {
+            watchRestartPending = false;
             watchWanted = false;
+            watchRetry.stop();
             debounce.stop();
             indexer.running = false;
             hits = [];
             pending = false;
             failed = false;
             indexFailed = false;
+        }
+    }
+    onFolderChanged: {
+        if (!enabled) return;
+        indexDebounce.restart();
+        // BUG-221: changing folder updates Process.command, which does not restart a running inotifywait.
+        if (screenshotWatcher.running) {
+            watchRestartPending = true;
+            watchRetry.stop();
+            watchWanted = false;
         }
     }
     onRenameSinceMsChanged: if (renameSinceMs === 0) indexer.running = false
@@ -51,6 +63,7 @@ Scope {
     // only the fallback while no file watcher is available.
     property bool watchWanted: false
     property bool watchFallback: false
+    property bool watchRestartPending: false
     readonly property bool watchActive: root.enabled && !root.paused && root.watchWanted && !root.watchFallback
     readonly property string watchScript: [
         'cfg="${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs"',
@@ -69,6 +82,11 @@ Scope {
         command: ["sh", "-c", root.watchScript, "sh", root.folder]
         stdout: SplitParser { onRead: indexDebounce.restart() }
         onExited: (code, status) => {
+            if (root.watchRestartPending) {
+                root.watchRestartPending = false;
+                if (root.enabled && !root.watchFallback) root.watchWanted = true;
+                return;
+            }
             if (!root.enabled || root.paused) return;
             if (code === 127) { root.watchFallback = true; return; }   // no inotifywait: keep the timer
             root.watchWanted = false;

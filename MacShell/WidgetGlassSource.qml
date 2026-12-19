@@ -48,7 +48,7 @@ Item {
             if (root.capStep < 2) capTimer.restart();
         }
     }
-    readonly property string capSig: [wallUrl, screenW, screenH, glassBlur, ds].join("|")
+    readonly property string capSig: [wallUrl, wallVideo, streaming, screenW, screenH, glassBlur, ds].join("|")
     onCapSigChanged: recap()
     onSharedWallChanged: recap()
     Component.onCompleted: recap()

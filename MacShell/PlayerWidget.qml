@@ -52,11 +52,13 @@ Item {
     property real livePos: position
     property real liveAt: Date.now()
     onPositionChanged: { livePos = position; liveAt = Date.now(); }
+    // PERF-117 & PERF-023: only run the 40 ms karaoke tick when synced lyrics are actually shown, playing, and unoccluded.
+    readonly property bool lyricsTickActive: w.visible && w.playing && w.lyricsView && w.lyricsSynced && w.lyrics.length > 0 && !w.occluded && !w.preview
     Timer {
         id: lyricsTick
         interval: 40
         repeat: true
-        running: w.playing && w.lyricsOn && !w.occluded
+        running: w.lyricsTickActive
         onTriggered: {
             if (w.playing) {
                 var delta = (Date.now() - w.liveAt) / 1000;
@@ -64,24 +66,25 @@ Item {
             }
         }
     }
-    readonly property real evalPos: (w.playing && w.lyricsOn) ? w.livePos : w.position
+    readonly property real evalPos: w.lyricsTickActive ? w.livePos : w.position
 
-    onOccludedChanged: {
-        if (!occluded) {
-            if (w.playing) {
-                var delta = (Date.now() - w.liveAt) / 1000;
-                w.livePos = w.position + delta;
-            }
-            if (w.lyricsView && w.lyricsSynced) {
-                Qt.callLater(() => {
-                    var idx = w.lyricIdx;
-                    if (idx >= 0 && typeof lyrList !== "undefined" && lyrList) {
-                        lyrList.positionViewAtIndex(idx, ListView.Center);
-                    }
-                });
-            }
+    function resyncLyricsView() {
+        if (w.playing) {
+            var delta = (Date.now() - w.liveAt) / 1000;
+            w.livePos = w.position + delta;
+        }
+        if (w.visible && !w.occluded && w.lyricsView && w.lyricsSynced) {
+            Qt.callLater(() => {
+                var idx = w.lyricIdx;
+                if (idx >= 0 && typeof lyrList !== "undefined" && lyrList) {
+                    lyrList.positionViewAtIndex(idx, ListView.Center);
+                }
+            });
         }
     }
+    onOccludedChanged: if (!occluded) resyncLyricsView()
+    onLyricsViewChanged: if (lyricsView) resyncLyricsView()
+    onVisibleChanged: if (visible) resyncLyricsView()
 
     property bool shuffle: false
     property int loop: 0                     // 0 = off, 1 = repeat song, 2 = repeat all
@@ -384,7 +387,7 @@ Item {
             weight: Font.Medium
             fade: 20 * w.k
             startPad: 17 * w.k
-            animate: !w.preview && w.playing
+            animate: !w.preview && w.playing && !w.occluded && !w.lyricsView
         }
 
         // ── small: play / pause at the top right ──
@@ -423,11 +426,13 @@ Item {
             layer.effect: MultiEffect { blurEnabled: true; blurMax: 32; blur: Math.min(1, (1 - lyr.opacity) * 0.9) }
 
             // feathered top and bottom edge: the lines melt away smoothly instead of being cut off
+            // PERF-117: allocate the mask and list layers only while lyrics are visible and non-empty.
+            readonly property bool listMaskOn: lyr.visible && w.lyrics.length > 0
             Rectangle {
                 id: lyrMask
                 anchors.fill: lyrList
                 visible: false
-                layer.enabled: true
+                layer.enabled: lyr.listMaskOn
                 readonly property real fpTop: Math.min(0.12, 14 * w.k / Math.max(1, height))
                 readonly property real fpBot: Math.min(0.22, 26 * w.k / Math.max(1, height))
                 gradient: Gradient {
@@ -450,7 +455,7 @@ Item {
                 preferredHighlightEnd: preferredHighlightBegin
                 highlightMoveDuration: 550
                 highlightMoveVelocity: -1
-                layer.enabled: true
+                layer.enabled: lyr.listMaskOn
                 layer.effect: MultiEffect { maskEnabled: true; maskSource: lyrMask }
 
                 delegate: Item {
@@ -468,8 +473,16 @@ Item {
                                                     : (lineStart + Math.max(2.8, words.length * 0.45))
                     readonly property real lineDur: Math.max(0.6, lineEnd - lineStart)
 
-                    property real bl: (!w.lyricsSynced || cur || hovered) ? 0 : Math.min(1, 0.18 + dist * 0.14)
-                    Behavior on bl { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
+                    // PERF-117: opacity-only dimming at rest (0 persistent blur FBOs); blur only during the 420 ms transition.
+                    property real bl: 0
+                    SequentialAnimation {
+                        id: transBlurAnim
+                        NumberAnimation { target: ln; property: "bl"; from: 0.36; to: 0; duration: 420; easing.type: Easing.OutCubic }
+                    }
+                    onCurChanged: {
+                        if (lyr.visible && w.lyricsSynced && !w.occluded && !w.preview) transBlurAnim.restart();
+                        else { transBlurAnim.stop(); bl = 0; }
+                    }
 
                     width: ListView.view.width
                     height: isGap ? (22 * w.k) : (flowWrap.implicitHeight + 8 * w.k)
@@ -542,7 +555,7 @@ Item {
                                     color: ln.cur ? "#FFFFFF" : Qt.rgba(1, 1, 1, 0.35)
                                     opacity: ln.cur ? 0.95 : 0.35
                                     SequentialAnimation on scale {
-                                        running: ln.cur && w.playing && !w.occluded; loops: Animation.Infinite
+                                        running: lyr.visible && w.lyricsView && ln.cur && w.playing && !w.occluded; loops: Animation.Infinite
                                         PauseAnimation { duration: index * 160 }
                                         NumberAnimation { from: 0.75; to: 1.25; duration: 480; easing.type: Easing.InOutSine }
                                         NumberAnimation { from: 1.25; to: 0.75; duration: 480; easing.type: Easing.InOutSine }
@@ -551,8 +564,8 @@ Item {
                             }
                         }
 
-                        // Depth of field blur on distant lines
-                        layer.enabled: ln.bl > 0.05
+                        // Depth of field blur only during the 420 ms line transition
+                        layer.enabled: lyr.visible && ln.bl > 0.02
                         layer.sourceRect: Qt.rect(-12, -8, width + 24, height + 16)
                         layer.effect: MultiEffect { blurEnabled: true; blurMax: 20; blur: ln.bl }
                     }

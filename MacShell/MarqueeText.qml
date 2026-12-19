@@ -18,7 +18,8 @@ Item {
 
     height: Math.ceil(pixelSize * 1.3)
     readonly property real gap: pixelSize * 3
-    readonly property bool overflow: probe.implicitWidth > width - startPad
+    readonly property bool overflow: width > startPad && probe.implicitWidth > width - startPad
+    readonly property bool maskActive: overflow && visible
     property real scrollX: 0
 
     Text {
@@ -33,7 +34,8 @@ Item {
     Item {
         id: strip
         anchors.fill: parent
-        visible: false
+        // PERF-122: draw directly when text fits (0 FBO/VRAM); only route through MultiEffect + edgeMask when overflowing.
+        visible: !effectLoader.active
         clip: true
         Row {
             x: m.startPad + m.scrollX
@@ -60,24 +62,32 @@ Item {
         }
     }
 
-    Rectangle {   // soft left / right edges
-        id: edgeMask
+    Loader {
+        id: effectLoader
         anchors.fill: parent
-        visible: false
-        layer.enabled: true
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0.0; color: "transparent" }
-            GradientStop { position: Math.min(0.45, m.fade / Math.max(1, m.width)); color: "black" }
-            GradientStop { position: Math.max(0.55, 1 - m.fade / Math.max(1, m.width)); color: "black" }
-            GradientStop { position: 1.0; color: "transparent" }
+        active: m.maskActive
+        sourceComponent: Item {
+            anchors.fill: parent
+            Rectangle {   // soft left / right edges
+                id: edgeMask
+                anchors.fill: parent
+                visible: false
+                layer.enabled: true
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0; color: "transparent" }
+                    GradientStop { position: Math.min(0.45, m.fade / Math.max(1, m.width)); color: "black" }
+                    GradientStop { position: Math.max(0.55, 1 - m.fade / Math.max(1, m.width)); color: "black" }
+                    GradientStop { position: 1.0; color: "transparent" }
+                }
+            }
+            MultiEffect {
+                anchors.fill: parent
+                source: strip
+                maskEnabled: true
+                maskSource: edgeMask
+            }
         }
-    }
-    MultiEffect {
-        anchors.fill: parent
-        source: strip
-        maskEnabled: m.overflow
-        maskSource: edgeMask
     }
 
     onTextChanged: scrollX = 0

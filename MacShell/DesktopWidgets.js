@@ -92,3 +92,38 @@ function buildDesktopStacks(items, enabled, groupBy, nowMs) {
     }
     return out;
 }
+
+// BUG-160: preserve previously fetched stock quotes when a fetch fails or only returns a subset.
+function mergeStockQuotes(prev, rawText) {
+    var out = {};
+    if (prev && typeof prev === "object") {
+        for (var k in prev) {
+            if (Object.prototype.hasOwnProperty.call(prev, k)) out[k] = prev[k];
+        }
+    }
+    var lines = String(rawText || "").split("\n");
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim();
+        if (!line) continue;
+        try {
+            var o = JSON.parse(line);
+            if (o && o.s && o.p) out[o.s] = o;
+        } catch (e) {}
+    }
+    return out;
+}
+
+// BUG-161: toggle only the leading markdown checkbox prefix, never "[ ]" / "[x]" inside the reminder text.
+function toggleReminderLine(line) {
+    var s = String(line === undefined || line === null ? "" : line);
+    return s.replace(/^(\s*[-*]\s*)\[( |x|X)\]/, function (_, prefix, mark) {
+        return prefix + (mark === " " ? "[x]" : "[ ]");
+    });
+}
+
+function toggleReminderText(text, lineNo) {
+    var lines = String(text === undefined || text === null ? "" : text).split("\n");
+    if (lineNo < 0 || lineNo >= lines.length) return null;
+    lines.splice(lineNo, 1, toggleReminderLine(lines[lineNo]));
+    return lines.join("\n");
+}

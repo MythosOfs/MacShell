@@ -798,20 +798,6 @@
     "reason": "non-plain-map computed write l[lineNo] (FileView) in Item (fn:setReminderText(lineNo,text))"
   },
   {
-    "file": "MacShell/ExtraWidgets.qml",
-    "object_type": "Item",
-    "enclosing_scope": "fn:toggleReminder(lineNo)",
-    "scope_sha256": "25b0489639bf96340354b1aaa1410e3ac455f23e1a433df4a3919325bb8f6630",
-    "target_type": "FileView",
-    "kind": "COMP_ASSIGN",
-    "property": "l[lineNo]",
-    "expr_sha256": "e93cad93beab0bba2f4c9cd893bdcaf87d9054aaff3a6122efb293323422f0fc",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "/\\[ \\]/.test(l[lineNo]) ? l[lineNo].replace(\"[ ]\", \"[x]\") : l[lineNo].replace(/\\[(x|X)\\]/, \"[ ]\")",
-    "reason": "non-plain-map computed write l[lineNo] (FileView) in Item (fn:toggleReminder(lineNo))"
-  },
-  {
     "file": "MacShell/FocusModes.js",
     "object_type": "JS",
     "enclosing_scope": "fn:updateProfile(profiles,id,patch)",

@@ -10,6 +10,7 @@ import Quickshell.Io
 import Quickshell.Services.UPower
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
+import "DesktopWidgets.js" as DesktopWidgets
 import "shared"
 
 Item {
@@ -40,6 +41,15 @@ Item {
         }
     }
     readonly property bool asleep: false
+    readonly property bool allScreensCovered: {
+        if (!bar || !bar.screenCovered) return false;
+        if (bar.gaming) return true;
+        var scs = Quickshell.screens;
+        if (scs.length === 0) return false;
+        for (var i = 0; i < scs.length; i++)
+            if (bar.screenCovered[scs[i].name] !== true) return false;
+        return true;
+    }
     property var stockSymbols: ["AAPL", "NVDA", "^GSPC", "BTC-USD"]
     // data is only fetched for widgets that are on the desktop
     function wants(type) { return host ? (host.rev >= 0 && host.count(type) > 0) : false; }
@@ -50,20 +60,26 @@ Item {
     // stocks (Yahoo chart API) every 10 min
     property var stocks: ({})
     readonly property bool wantsStocks: root.wants("stocks")
+    // BUG-162: drive stockProc imperatively instead of a `running: wantsStocks` binding that the timer breaks.
+    function refreshStocks() {
+        if (!wantsStocks || asleep || stockProc.running) return;
+        stockProc.running = true;
+    }
+    onWantsStocksChanged: {
+        if (wantsStocks) refreshStocks();
+        else stockProc.running = false;
+    }
     Process {
         id: stockProc
-        running: root.wantsStocks
+        running: false
         command: ["sh", "-c", "for s in \"$@\"; do curl -s --max-time 8 -A 'Mozilla/5.0' -G \"https://query1.finance.yahoo.com/v8/finance/chart/$s\" -d range=1d -d interval=15m "
             + "| jq -c --arg s \"$s\" '{s: $s, name: (.chart.result[0].meta.shortName // $s), p: .chart.result[0].meta.regularMarketPrice, pc: .chart.result[0].meta.chartPreviousClose, c: [.chart.result[0].indicators.quote[0].close[] | select(. != null)]}' 2>/dev/null; sleep 0.3; done", "sh"].concat(root.stockSymbols)
         stdout: StdioCollector {
-            onStreamFinished: {
-                var m = {}, l = text.split("\n");
-                for (var i = 0; i < l.length; i++) { try { var o = JSON.parse(l[i]); if (o && o.p) m[o.s] = o; } catch (e) {} }
-                root.stocks = m;
-            }
+            // BUG-160: merge successful symbols into the previous map so offline fetches do not wipe quotes.
+            onStreamFinished: root.stocks = DesktopWidgets.mergeStockQuotes(root.stocks, text)
         }
     }
-    Timer { interval: 10 * 60 * 1000; repeat: true; running: root.wantsStocks && !root.asleep; onTriggered: stockProc.running = true }
+    Timer { id: stockTimer; interval: 10 * 60 * 1000; repeat: true; running: root.wantsStocks && !root.asleep; onTriggered: root.refreshStocks() }
 
     // notes + reminders (plain files you can edit anywhere)
     FileView { id: notesFile; path: root.cfgDir + "/notes.md"; watchChanges: true; printErrors: false; onFileChanged: reload()
@@ -102,13 +118,16 @@ Item {
         if (r.length > 0) root.remReady = true;
     }
     onRemindersChanged: syncReminders()
-    Component.onCompleted: syncReminders()
+    Component.onCompleted: {
+        syncReminders();
+        if (wantsStocks) refreshStocks();
+    }
     function toggleReminder(lineNo) {
         if (!remFile.loaded) return;
-        var l = remFile.text().split("\n");
-        if (lineNo < 0 || lineNo >= l.length) return;
-        l[lineNo] = /\[ \]/.test(l[lineNo]) ? l[lineNo].replace("[ ]", "[x]") : l[lineNo].replace(/\[(x|X)\]/, "[ ]");
-        remFile.setText(l.join("\n"));
+        // BUG-161: toggle only the leading markdown checkbox prefix, preserving any "[ ]" in the reminder text.
+        var updated = DesktopWidgets.toggleReminderText(remFile.text(), lineNo);
+        if (updated === null) return;
+        remFile.setText(updated);
         remFile.reload();
         root.syncReminders();
         if (bar) bar.playSound("tink", 0.6);
@@ -691,6 +710,7 @@ Item {
             readonly property bool hasTimer: ck !== null && ck.timerActive
             readonly property bool hasSw: ck !== null && ck.swActive
             readonly property bool live: hasTimer || hasSw
+            readonly property bool occluded: root.allScreensCovered && !root.editing
             readonly property var alarmList: ck ? ck.alarms : []
             readonly property int maxAlarms: size === "l" ? (live ? 4 : 6) : (size === "m" ? 3 : 1)
 
@@ -713,11 +733,18 @@ Item {
                         anchors.left: ca.size === "l" ? parent.left : undefined
                         anchors.horizontalCenter: ca.size === "l" ? undefined : parent.horizontalCenter
                         anchors.verticalCenter: parent.verticalCenter
+                        // PERF-102: paint once per nowMs tick (<=1 fps) instead of tweening a software Canvas at ~60 fps,
+                        // and pause repaints while the desktop is covered.
                         property real f: parent.frac
                         property color ink: ca.orange
-                        Behavior on f { NumberAnimation { duration: 1000; easing.type: Easing.Linear } }
-                        onFChanged: requestPaint()
-                        onInkChanged: requestPaint()
+                        function paintIfVisible() {
+                            if (tring.visible && !ca.occluded && width > 0 && height > 0) tring.requestPaint();
+                        }
+                        onFChanged: paintIfVisible()
+                        onInkChanged: paintIfVisible()
+                        onWidthChanged: paintIfVisible()
+                        onVisibleChanged: paintIfVisible()
+                        Connections { target: ca; function onOccludedChanged() { tring.paintIfVisible(); } }
                         onPaint: {
                             var c = getContext("2d"); c.reset();
                             var lw = width * 0.07, r = width / 2 - lw / 2;

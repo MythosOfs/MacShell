@@ -165,6 +165,46 @@ Item {
         border.width: 1
     }
 
+    // BUG-159: repaint rings on pct, size, visibility, scale, and dark/light theme changes (not only *PctChanged).
+    component GaugeRing: Canvas {
+        id: gr
+        property real pctVal: 0
+        property color ringColor: "#007AFF"
+        property real strokeBase: 4.5
+        property bool active: true
+        readonly property real pct: Math.max(0, Math.min(100, pctVal)) / 100.0
+        function repaintIfActive() {
+            if (gr.active && w.visible && gr.visible && gr.width > 0 && gr.height > 0)
+                gr.requestPaint();
+        }
+        onPctChanged: repaintIfActive()
+        onRingColorChanged: repaintIfActive()
+        onActiveChanged: repaintIfActive()
+        onVisibleChanged: repaintIfActive()
+        onWidthChanged: repaintIfActive()
+        onHeightChanged: repaintIfActive()
+        Connections {
+            target: w
+            function onDarkChanged() { gr.repaintIfActive(); }
+            function onVisibleChanged() { gr.repaintIfActive(); }
+            function onSizeChanged() { gr.repaintIfActive(); }
+            function onScaleFChanged() { gr.repaintIfActive(); }
+        }
+        Component.onCompleted: repaintIfActive()
+        onPaint: {
+            var ctx = getContext("2d"); ctx.reset();
+            var cx = width / 2, cy = height / 2, r = (width - 6 * w.s) / 2;
+            if (r <= 0) return;
+            ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+            ctx.strokeStyle = w.dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.12);
+            ctx.lineWidth = strokeBase * w.s; ctx.stroke();
+            if (pct > 0) {
+                ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
+                ctx.strokeStyle = ringColor; ctx.lineWidth = strokeBase * w.s; ctx.lineCap = "round"; ctx.stroke();
+            }
+        }
+    }
+
     // ───────────── Content: Small (2x2 Quad Gauge Grid) ─────────────
     Item {
         id: smallContent
@@ -179,23 +219,11 @@ Item {
             // 1. CPU Gauge
             Item {
                 width: 62 * w.s; height: 62 * w.s
-                Canvas {
+                GaugeRing {
                     id: cpuRing
                     anchors.centerIn: parent
                     width: 48 * w.s; height: 48 * w.s
-                    readonly property real pct: Math.max(0, Math.min(100, w.cpuPct)) / 100.0
-                    onPaint: {
-                        var ctx = getContext("2d"); ctx.reset();
-                        var cx = width / 2, cy = height / 2, r = (width - 6 * w.s) / 2;
-                        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                        ctx.strokeStyle = Qt.rgba(1, 1, 1, w.dark ? 0.12 : 0.20);
-                        ctx.lineWidth = 4.5 * w.s; ctx.stroke();
-                        if (pct > 0) {
-                            ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
-                            ctx.strokeStyle = "#007AFF"; ctx.lineWidth = 4.5 * w.s; ctx.lineCap = "round"; ctx.stroke();
-                        }
-                    }
-                    Connections { target: w; function onCpuPctChanged() { if (w.visible && w.isSmall) cpuRing.requestPaint(); } }
+                    pctVal: w.cpuPct; ringColor: "#007AFF"; strokeBase: 4.5; active: w.isSmall
                 }
                 Column {
                     anchors.centerIn: cpuRing
@@ -218,23 +246,11 @@ Item {
             // 2. GPU Gauge
             Item {
                 width: 62 * w.s; height: 62 * w.s
-                Canvas {
+                GaugeRing {
                     id: gpuRing
                     anchors.centerIn: parent
                     width: 48 * w.s; height: 48 * w.s
-                    readonly property real pct: Math.max(0, Math.min(100, w.gpuPct)) / 100.0
-                    onPaint: {
-                        var ctx = getContext("2d"); ctx.reset();
-                        var cx = width / 2, cy = height / 2, r = (width - 6 * w.s) / 2;
-                        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                        ctx.strokeStyle = Qt.rgba(1, 1, 1, w.dark ? 0.12 : 0.20);
-                        ctx.lineWidth = 4.5 * w.s; ctx.stroke();
-                        if (pct > 0) {
-                            ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
-                            ctx.strokeStyle = "#30B0C7"; ctx.lineWidth = 4.5 * w.s; ctx.lineCap = "round"; ctx.stroke();
-                        }
-                    }
-                    Connections { target: w; function onGpuPctChanged() { if (w.visible && w.isSmall) gpuRing.requestPaint(); } }
+                    pctVal: w.gpuPct; ringColor: "#30B0C7"; strokeBase: 4.5; active: w.isSmall
                 }
                 Column {
                     anchors.centerIn: gpuRing
@@ -257,23 +273,11 @@ Item {
             // 3. RAM Gauge
             Item {
                 width: 62 * w.s; height: 62 * w.s
-                Canvas {
+                GaugeRing {
                     id: ramRing
                     anchors.centerIn: parent
                     width: 48 * w.s; height: 48 * w.s
-                    readonly property real pct: Math.max(0, Math.min(100, w.ramPct)) / 100.0
-                    onPaint: {
-                        var ctx = getContext("2d"); ctx.reset();
-                        var cx = width / 2, cy = height / 2, r = (width - 6 * w.s) / 2;
-                        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                        ctx.strokeStyle = Qt.rgba(1, 1, 1, w.dark ? 0.12 : 0.20);
-                        ctx.lineWidth = 4.5 * w.s; ctx.stroke();
-                        if (pct > 0) {
-                            ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
-                            ctx.strokeStyle = "#BF5AF2"; ctx.lineWidth = 4.5 * w.s; ctx.lineCap = "round"; ctx.stroke();
-                        }
-                    }
-                    Connections { target: w; function onRamPctChanged() { if (w.visible && w.isSmall) ramRing.requestPaint(); } }
+                    pctVal: w.ramPct; ringColor: "#BF5AF2"; strokeBase: 4.5; active: w.isSmall
                 }
                 Column {
                     anchors.centerIn: ramRing
@@ -296,23 +300,11 @@ Item {
             // 4. Disk Gauge
             Item {
                 width: 62 * w.s; height: 62 * w.s
-                Canvas {
+                GaugeRing {
                     id: diskRing
                     anchors.centerIn: parent
                     width: 48 * w.s; height: 48 * w.s
-                    readonly property real pct: Math.max(0, Math.min(100, w.diskPct)) / 100.0
-                    onPaint: {
-                        var ctx = getContext("2d"); ctx.reset();
-                        var cx = width / 2, cy = height / 2, r = (width - 6 * w.s) / 2;
-                        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                        ctx.strokeStyle = Qt.rgba(1, 1, 1, w.dark ? 0.12 : 0.20);
-                        ctx.lineWidth = 4.5 * w.s; ctx.stroke();
-                        if (pct > 0) {
-                            ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
-                            ctx.strokeStyle = "#FF9500"; ctx.lineWidth = 4.5 * w.s; ctx.lineCap = "round"; ctx.stroke();
-                        }
-                    }
-                    Connections { target: w; function onDiskPctChanged() { if (w.visible && w.isSmall) diskRing.requestPaint(); } }
+                    pctVal: w.diskPct; ringColor: "#FF9500"; strokeBase: 4.5; active: w.isSmall
                 }
                 Column {
                     anchors.centerIn: diskRing
@@ -356,22 +348,10 @@ Item {
                 // CPU
                 Column {
                     spacing: 4 * w.s
-                    Canvas {
+                    GaugeRing {
                         id: medCpuRing
                         width: 52 * w.s; height: 52 * w.s
-                        readonly property real pct: Math.max(0, Math.min(100, w.cpuPct)) / 100.0
-                        onPaint: {
-                            var ctx = getContext("2d"); ctx.reset();
-                            var cx = width / 2, cy = height / 2, r = (width - 6 * w.s) / 2;
-                            ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                            ctx.strokeStyle = Qt.rgba(1, 1, 1, w.dark ? 0.12 : 0.20);
-                            ctx.lineWidth = 5 * w.s; ctx.stroke();
-                            if (pct > 0) {
-                                ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
-                                ctx.strokeStyle = "#007AFF"; ctx.lineWidth = 5 * w.s; ctx.lineCap = "round"; ctx.stroke();
-                            }
-                        }
-                        Connections { target: w; function onCpuPctChanged() { if (w.visible && w.isMedium) medCpuRing.requestPaint(); } }
+                        pctVal: w.cpuPct; ringColor: "#007AFF"; strokeBase: 5; active: w.isMedium
                         Column {
                             anchors.centerIn: parent
                             spacing: 0
@@ -400,22 +380,10 @@ Item {
                 // RAM
                 Column {
                     spacing: 4 * w.s
-                    Canvas {
+                    GaugeRing {
                         id: medRamRing
                         width: 52 * w.s; height: 52 * w.s
-                        readonly property real pct: Math.max(0, Math.min(100, w.ramPct)) / 100.0
-                        onPaint: {
-                            var ctx = getContext("2d"); ctx.reset();
-                            var cx = width / 2, cy = height / 2, r = (width - 6 * w.s) / 2;
-                            ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                            ctx.strokeStyle = Qt.rgba(1, 1, 1, w.dark ? 0.12 : 0.20);
-                            ctx.lineWidth = 5 * w.s; ctx.stroke();
-                            if (pct > 0) {
-                                ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
-                                ctx.strokeStyle = "#BF5AF2"; ctx.lineWidth = 5 * w.s; ctx.lineCap = "round"; ctx.stroke();
-                            }
-                        }
-                        Connections { target: w; function onRamPctChanged() { if (w.visible && w.isMedium) medRamRing.requestPaint(); } }
+                        pctVal: w.ramPct; ringColor: "#BF5AF2"; strokeBase: 5; active: w.isMedium
                         Column {
                             anchors.centerIn: parent
                             spacing: 0
@@ -621,23 +589,11 @@ Item {
                 Column {
                     width: 60 * w.s
                     spacing: 4 * w.s
-                    Canvas {
+                    GaugeRing {
                         id: lCpuRing
                         width: 52 * w.s; height: 52 * w.s
                         anchors.horizontalCenter: parent.horizontalCenter
-                        readonly property real pct: Math.max(0, Math.min(100, w.cpuPct)) / 100.0
-                        onPaint: {
-                            var ctx = getContext("2d"); ctx.reset();
-                            var cx = width / 2, cy = height / 2, r = (width - 6 * w.s) / 2;
-                            ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                            ctx.strokeStyle = Qt.rgba(1, 1, 1, w.dark ? 0.12 : 0.20);
-                            ctx.lineWidth = 5 * w.s; ctx.stroke();
-                            if (pct > 0) {
-                                ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
-                                ctx.strokeStyle = "#007AFF"; ctx.lineWidth = 5 * w.s; ctx.lineCap = "round"; ctx.stroke();
-                            }
-                        }
-                        Connections { target: w; function onCpuPctChanged() { if (w.visible && w.isLarge) lCpuRing.requestPaint(); } }
+                        pctVal: w.cpuPct; ringColor: "#007AFF"; strokeBase: 5; active: w.isLarge
                         Column {
                             anchors.centerIn: parent
                             spacing: 0
@@ -667,23 +623,11 @@ Item {
                 Column {
                     width: 60 * w.s
                     spacing: 4 * w.s
-                    Canvas {
+                    GaugeRing {
                         id: lGpuRing
                         width: 52 * w.s; height: 52 * w.s
                         anchors.horizontalCenter: parent.horizontalCenter
-                        readonly property real pct: Math.max(0, Math.min(100, w.gpuPct)) / 100.0
-                        onPaint: {
-                            var ctx = getContext("2d"); ctx.reset();
-                            var cx = width / 2, cy = height / 2, r = (width - 6 * w.s) / 2;
-                            ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                            ctx.strokeStyle = Qt.rgba(1, 1, 1, w.dark ? 0.12 : 0.20);
-                            ctx.lineWidth = 5 * w.s; ctx.stroke();
-                            if (pct > 0) {
-                                ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
-                                ctx.strokeStyle = "#30B0C7"; ctx.lineWidth = 5 * w.s; ctx.lineCap = "round"; ctx.stroke();
-                            }
-                        }
-                        Connections { target: w; function onGpuPctChanged() { if (w.visible && w.isLarge) lGpuRing.requestPaint(); } }
+                        pctVal: w.gpuPct; ringColor: "#30B0C7"; strokeBase: 5; active: w.isLarge
                         Column {
                             anchors.centerIn: parent
                             spacing: 0
@@ -713,23 +657,11 @@ Item {
                 Column {
                     width: 60 * w.s
                     spacing: 4 * w.s
-                    Canvas {
+                    GaugeRing {
                         id: lRamRing
                         width: 52 * w.s; height: 52 * w.s
                         anchors.horizontalCenter: parent.horizontalCenter
-                        readonly property real pct: Math.max(0, Math.min(100, w.ramPct)) / 100.0
-                        onPaint: {
-                            var ctx = getContext("2d"); ctx.reset();
-                            var cx = width / 2, cy = height / 2, r = (width - 6 * w.s) / 2;
-                            ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                            ctx.strokeStyle = Qt.rgba(1, 1, 1, w.dark ? 0.12 : 0.20);
-                            ctx.lineWidth = 5 * w.s; ctx.stroke();
-                            if (pct > 0) {
-                                ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
-                                ctx.strokeStyle = "#BF5AF2"; ctx.lineWidth = 5 * w.s; ctx.lineCap = "round"; ctx.stroke();
-                            }
-                        }
-                        Connections { target: w; function onRamPctChanged() { if (w.visible && w.isLarge) lRamRing.requestPaint(); } }
+                        pctVal: w.ramPct; ringColor: "#BF5AF2"; strokeBase: 5; active: w.isLarge
                         Column {
                             anchors.centerIn: parent
                             spacing: 0
@@ -759,23 +691,11 @@ Item {
                 Column {
                     width: 60 * w.s
                     spacing: 4 * w.s
-                    Canvas {
+                    GaugeRing {
                         id: lDiskRing
                         width: 52 * w.s; height: 52 * w.s
                         anchors.horizontalCenter: parent.horizontalCenter
-                        readonly property real pct: Math.max(0, Math.min(100, w.diskPct)) / 100.0
-                        onPaint: {
-                            var ctx = getContext("2d"); ctx.reset();
-                            var cx = width / 2, cy = height / 2, r = (width - 6 * w.s) / 2;
-                            ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                            ctx.strokeStyle = Qt.rgba(1, 1, 1, w.dark ? 0.12 : 0.20);
-                            ctx.lineWidth = 5 * w.s; ctx.stroke();
-                            if (pct > 0) {
-                                ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
-                                ctx.strokeStyle = "#FF9500"; ctx.lineWidth = 5 * w.s; ctx.lineCap = "round"; ctx.stroke();
-                            }
-                        }
-                        Connections { target: w; function onDiskPctChanged() { if (w.visible && w.isLarge) lDiskRing.requestPaint(); } }
+                        pctVal: w.diskPct; ringColor: "#FF9500"; strokeBase: 5; active: w.isLarge
                         Column {
                             anchors.centerIn: parent
                             spacing: 0
