@@ -171,12 +171,348 @@ TEXT_EXTS = {
 }
 
 
+def _safe_req_id(val):
+    """Allow only int (excluding bool) or str (max 64 chars); otherwise None."""
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        return val[:64]
+    return None
+
+
 def safe_stat(p: str) -> tuple[int, float]:
     try:
         st = os.stat(p)
         return int(st.st_size), float(st.st_mtime)
     except OSError:
         return 0, 0.0
+
+
+INDEX_MAX_ENTRIES = 50000
+INDEX_MAX_TEXT_FILES = 4000
+INDEX_MAX_FILE_BYTES = 256 * 1024
+INDEX_MAX_RAM_BYTES = 32 * 1024 * 1024
+INDEX_MAX_ROOTS = 4
+
+_INDEX_ENABLED = False
+_INDEX_LOCK = None
+_ROOT_INDEXES: dict[str, dict] = {}
+_INDEX_BUILDING: set[str] = set()
+_INDEX_STOP = False
+
+
+def _scan_roots_for(root: str) -> list[str]:
+    return [p for p in (os.path.join(root, name) for name in
+                        ("Documents", "Desktop", "Downloads", "Pictures", "Notes", "Projects", "src"))
+            if os.path.isdir(p)] or [root]
+
+
+def _build_root_index(root: str) -> dict:
+    scan_roots = _scan_roots_for(root)
+    dir_mtimes: dict[str, int] = {}
+    try:
+        dir_mtimes[root] = os.stat(root).st_mtime_ns
+    except OSError:
+        pass
+    entries: list[tuple[str, str, str, bool, int, float]] = []
+    text_files: list[tuple[str, int, float, str, str]] = []
+    trigrams: dict[str, set[int]] = {}
+    ram_bytes = 0
+    over_entry_cap = False
+    over_text_cap = False
+
+    scandir = os.scandir
+    skip_dirs = SKIP_DIRS
+    text_exts = TEXT_EXTS
+    stack: list[tuple[str, int]] = [(base, 0) for base in reversed(scan_roots)]
+    while stack and not _INDEX_STOP:
+        dirpath, depth = stack.pop()
+        try:
+            dir_mtimes[dirpath] = os.stat(dirpath).st_mtime_ns
+        except OSError:
+            continue
+        dir_entries: list[tuple[str, str, str, bool, int, float]] = []
+        file_entries: list[tuple[str, str, str, bool, int, float]] = []
+        subdirs: list[tuple[str, int]] = []
+        try:
+            with scandir(dirpath) as it:
+                for entry in it:
+                    name = entry.name
+                    if not name or name[0] == ".":
+                        continue
+                    try:
+                        is_dir_real = entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        is_dir_real = False
+                    try:
+                        is_sym = entry.is_symlink()
+                    except OSError:
+                        is_sym = False
+                    if is_dir_real:
+                        if name in skip_dirs:
+                            continue
+                        if depth < 4:
+                            subdirs.append((entry.path, depth + 1))
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                            sz, mt = int(st.st_size), float(st.st_mtime)
+                        except OSError:
+                            sz, mt = 0, 0.0
+                        dir_entries.append((entry.path, name, name.lower(), True, sz, mt))
+                        continue
+                    is_dir = False
+                    if is_sym:
+                        try:
+                            is_dir = entry.is_dir()
+                        except OSError:
+                            is_dir = False
+                        if is_dir and name in skip_dirs:
+                            continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                        sz, mt = int(st.st_size), float(st.st_mtime)
+                        is_reg = (not is_sym) and stat.S_ISREG(st.st_mode)
+                    except OSError:
+                        sz, mt, is_reg = 0, 0.0, False
+                    if is_dir:
+                        dir_entries.append((entry.path, name, name.lower(), True, sz, mt))
+                    else:
+                        file_entries.append((entry.path, name, name.lower(), False, sz, mt))
+                        if is_reg and not over_text_cap:
+                            dot = name.rfind(".")
+                            if dot >= 0 and name[dot:].lower() in text_exts and sz <= INDEX_MAX_FILE_BYTES:
+                                if len(text_files) >= INDEX_MAX_TEXT_FILES:
+                                    over_text_cap = True
+                                else:
+                                    try:
+                                        with open(entry.path, "rb") as fh:
+                                            raw = fh.read(INDEX_MAX_FILE_BYTES + 1)
+                                    except OSError:
+                                        raw = b"\x00"
+                                    if len(raw) <= INDEX_MAX_FILE_BYTES and b"\x00" not in raw:
+                                        cost = len(raw) * 2
+                                        if ram_bytes + cost > INDEX_MAX_RAM_BYTES:
+                                            over_text_cap = True
+                                        else:
+                                            ram_bytes += cost
+                                            text = raw.decode("utf-8", errors="replace")
+                                            low = text.lower()
+                                            tidx = len(text_files)
+                                            text_files.append((entry.path, sz, mt, text, low))
+                                            if len(low) >= 3:
+                                                for tg in {low[i:i + 3] for i in range(len(low) - 2)}:
+                                                    bucket = trigrams.get(tg)
+                                                    if bucket is None:
+                                                        trigrams[tg] = {tidx}
+                                                    else:
+                                                        bucket.add(tidx)
+        except OSError:
+            continue
+        for item in dir_entries:
+            entries.append(item)
+            if len(entries) >= INDEX_MAX_ENTRIES:
+                over_entry_cap = True
+                break
+        if not over_entry_cap:
+            for item in file_entries:
+                entries.append(item)
+                if len(entries) >= INDEX_MAX_ENTRIES:
+                    over_entry_cap = True
+                    break
+        if over_entry_cap:
+            break
+        if subdirs:
+            stack.extend(reversed(subdirs))
+
+    if over_text_cap:
+        text_files = []
+        trigrams = {}
+    return {
+        "root": root,
+        "scan_roots": scan_roots,
+        "dir_mtimes": dir_mtimes,
+        "entries": entries,
+        "text_files": text_files,
+        "trigrams": trigrams,
+        "over_entry_cap": over_entry_cap,
+        "over_text_cap": over_text_cap,
+        "last_check": time.monotonic(),
+    }
+
+
+def _index_mtimes_stale(idx: dict) -> bool:
+    dir_mtimes: dict[str, int] = idx["dir_mtimes"]
+    if len(dir_mtimes) > 64:
+        now = time.monotonic()
+        if now - idx["last_check"] < 1.0:
+            return False
+        idx["last_check"] = now
+    for d, old_mt in dir_mtimes.items():
+        try:
+            if os.stat(d).st_mtime_ns != old_mt:
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _start_index_build(root: str) -> None:
+    if _INDEX_STOP or _INDEX_LOCK is None:
+        return
+    import threading
+    with _INDEX_LOCK:
+        if root in _INDEX_BUILDING:
+            return
+        _INDEX_BUILDING.add(root)
+
+    def _run() -> None:
+        try:
+            idx = _build_root_index(root)
+            if _INDEX_STOP:
+                return
+            with _INDEX_LOCK:
+                if len(_ROOT_INDEXES) >= INDEX_MAX_ROOTS and root not in _ROOT_INDEXES:
+                    _ROOT_INDEXES.pop(next(iter(_ROOT_INDEXES)), None)
+                _ROOT_INDEXES[root] = idx
+        finally:
+            with _INDEX_LOCK:
+                _INDEX_BUILDING.discard(root)
+
+    threading.Thread(target=_run, name="spotlight-index", daemon=True).start()
+
+
+def _query_trigram_text(idx: dict, ql: str, results: list[dict], seen: set[str], cap: int) -> None:
+    trigrams: dict[str, set[int]] = idx["trigrams"]
+    lists = []
+    seen_tg: set[str] = set()
+    for i in range(len(ql) - 2):
+        tg = ql[i:i + 3]
+        if tg in seen_tg:
+            continue
+        seen_tg.add(tg)
+        bucket = trigrams.get(tg)
+        if not bucket:
+            return
+        lists.append(bucket)
+    if not lists:
+        return
+    lists.sort(key=len)
+    cand = lists[0].copy()
+    for bucket in lists[1:]:
+        cand.intersection_update(bucket)
+        if not cand:
+            return
+    text_files = idx["text_files"]
+    for tidx in cand:
+        if len(results) >= cap:
+            break
+        fpath, sz, mt, raw_text, low = text_files[tidx]
+        if fpath in seen:
+            continue
+        pos = low.find(ql)
+        if pos < 0:
+            continue
+        ls = raw_text.rfind("\n", 0, pos) + 1
+        le = raw_text.find("\n", pos)
+        if le < 0:
+            le = len(raw_text)
+        line_text = raw_text[ls:le].strip()
+        lineno = raw_text.count("\n", 0, pos) + 1
+        if ql not in line_text.lower():
+            for i, ln in enumerate(raw_text.splitlines(), 1):
+                if ql in ln.lower():
+                    lineno = i
+                    line_text = ln.strip()
+                    break
+        seen.add(fpath)
+        results.append({
+            "path": fpath,
+            "isDir": False,
+            "snippet": f"L{lineno}: {line_text}"[:160],
+            "size": sz,
+            "mtime": mt,
+            "score": 60,
+        })
+
+
+def _collect_rg_hits(q: str, scan_roots: list[str], limit: int, cap: int,
+                     results: list[dict], seen: set[str]) -> None:
+    rg = _which("rg")
+    if not rg:
+        return
+    proc = _spawn_capture(
+        [rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case", "--null",
+         "--max-count", "1", "--max-filesize", "512K", "--max-depth", "4",
+         "--fixed-strings", "--", q] + scan_roots
+    )
+    if proc is None:
+        return
+    raw = _collect_capture(proc[0], proc[1], time.monotonic() + 2.0, read_output=True)
+    if not raw or len(results) >= limit:
+        return
+    out = raw.decode("utf-8", errors="replace")
+    for line in out.split("\n"):
+        if not line:
+            continue
+        if "\0" in line:
+            fpath, rest = line.split("\0", 1)
+            lineno, sep, text_hit = rest.partition(":")
+            if not sep or not lineno.isdigit():
+                continue
+            text_hit = text_hit.strip()
+        else:
+            parts = line.split(":", 2)
+            if len(parts) < 3 or not parts[1].isdigit():
+                continue
+            fpath, lineno, text_hit = parts[0], parts[1], parts[2].strip()
+        if fpath in seen or len(results) >= cap:
+            continue
+        seen.add(fpath)
+        sz, mt = safe_stat(fpath)
+        results.append({
+            "path": fpath,
+            "isDir": False,
+            "snippet": f"L{lineno}: {text_hit}"[:160],
+            "size": sz,
+            "mtime": mt,
+            "score": 60,
+        })
+        if len(results) >= cap:
+            break
+
+
+def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
+    cap = limit * 2
+    results: list[dict] = []
+    seen: set[str] = set()
+    for path_str, _name, name_low, is_dir, sz, mt in idx["entries"]:
+        if len(results) >= cap:
+            break
+        if ql in name_low:
+            if path_str in seen:
+                continue
+            seen.add(path_str)
+            if is_dir:
+                sc = 100 if name_low.startswith(ql) else 80
+            else:
+                sc = 95 if name_low.startswith(ql) else 75
+            results.append({
+                "path": path_str,
+                "isDir": is_dir,
+                "snippet": "",
+                "size": sz,
+                "mtime": mt,
+                "score": sc,
+            })
+    if len(q) >= 3 and len(results) < limit:
+        if not idx["over_text_cap"]:
+            _query_trigram_text(idx, ql, results, seen, cap)
+        else:
+            _collect_rg_hits(q, idx["scan_roots"], limit, cap, results, seen)
+    results.sort(key=lambda r: (-int(r["score"]), -float(r["mtime"])))
+    return results[:limit]
 
 
 def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
@@ -187,6 +523,22 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
     root = os.path.expanduser(root_dir)
     if not os.path.exists(root):
         return []
+
+    if _INDEX_ENABLED and _INDEX_LOCK is not None:
+        with _INDEX_LOCK:
+            idx = _ROOT_INDEXES.get(root)
+        if idx is not None:
+            if _index_mtimes_stale(idx):
+                if len(idx["entries"]) <= 2000:
+                    idx = _build_root_index(root)
+                    with _INDEX_LOCK:
+                        _ROOT_INDEXES[root] = idx
+                else:
+                    _start_index_build(root)
+            if not idx["over_entry_cap"]:
+                return _search_indexed(idx, q, ql, limit)
+        else:
+            _start_index_build(root)
 
     results: list[dict] = []
     seen: set[str] = set()
@@ -207,23 +559,7 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
         })
 
     # Prioritizes Desktop, Documents, Downloads, Notes, Projects
-    scan_roots = [p for p in (os.path.join(root, name) for name in
-                              ("Documents", "Desktop", "Downloads", "Pictures", "Notes", "Projects", "src"))
-                  if os.path.isdir(p)] or [root]
-
-    # 2. Full-text content search via ripgrep (when installed and query >= 3 chars). It starts before the name scan
-    # and runs beside it; its output is only read when the names did not fill the list.
-    # --null puts a NUL between the path and "line:text" so paths containing ':' parse cleanly (BUG-126).
-    rg_proc = None
-    if len(q) >= 3 and os.path.isdir(root):
-        rg = _which("rg")
-        if rg:
-            rg_proc = _spawn_capture(
-                [rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case", "--null",
-                 "--max-count", "1", "--max-filesize", "512K", "--max-depth", "4",
-                 "--fixed-strings", "--", q] + scan_roots
-            )
-    rg_deadline = time.monotonic() + 2.0
+    scan_roots = _scan_roots_for(root)
 
     # 1. Fast filename/folder scan: depth-first in listing order, folders of a directory before its files.
     scandir = os.scandir
@@ -279,28 +615,10 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
         if subdirs:
             stack_extend(reversed(subdirs))
 
-    if rg_proc is not None:
-        pid, r_fd = rg_proc
-        raw = _collect_capture(pid, r_fd, max(time.monotonic() + 0.05, rg_deadline), read_output=len(results) < limit)
-        if raw and len(results) < limit:
-            out = raw.decode("utf-8", errors="replace")
-            for line in out.split("\n"):
-                if not line:
-                    continue
-                if "\0" in line:
-                    fpath, rest = line.split("\0", 1)
-                    lineno, sep, text_hit = rest.partition(":")
-                    if not sep or not lineno.isdigit():
-                        continue
-                    text_hit = text_hit.strip()
-                else:
-                    parts = line.split(":", 2)
-                    if len(parts) < 3 or not parts[1].isdigit():
-                        continue
-                    fpath, lineno, text_hit = parts[0], parts[1], parts[2].strip()
-                add_hit(fpath, False, f"L{lineno}: {text_hit}", 60)
-                if len(results) >= cap:
-                    break
+    # 2. Conditional full-text content search via ripgrep: only spawned when filename scan returned < limit hits.
+    # --null puts a NUL between the path and "line:text" so paths containing ':' parse cleanly (BUG-126).
+    if len(q) >= 3 and len(results) < limit and os.path.isdir(root):
+        _collect_rg_hits(q, scan_roots, limit, cap, results, seen)
 
     results.sort(key=lambda r: (-int(r["score"]), -float(r["mtime"])))
     return results[:limit]
@@ -372,7 +690,7 @@ def _client_idle() -> float:
 
 
 def _handle_client_request(req: dict) -> tuple[dict, bool]:
-    req_id = req.get("id")
+    req_id = _safe_req_id(req.get("id"))
     op = str(req.get("op") or req.get("cmd") or "").strip().lower()
     if op == "ping":
         return {"id": req_id, "ok": True, "op": "ping", "pid": os.getpid()}, False
@@ -401,6 +719,12 @@ def _handle_client_request(req: dict) -> tuple[dict, bool]:
 def client_loop() -> int:
     """Persistent stdin/stdout NDJSON client (AI2-PERF-001): eliminates per-keystroke/preview Python forks."""
     import json
+    import threading
+    global _INDEX_ENABLED, _INDEX_LOCK, _INDEX_STOP
+    _INDEX_ENABLED = True
+    _INDEX_STOP = False
+    if _INDEX_LOCK is None:
+        _INDEX_LOCK = threading.Lock()
 
     def write_line(text: str) -> bool:
         try:
@@ -415,54 +739,58 @@ def client_loop() -> int:
     stdin_fd = sys.stdin.fileno()
     idle = _client_idle()
     pending = b""
-    while True:
-        try:
-            ready, _, _ = select.select([stdin_fd], [], [], idle)
-        except InterruptedError:
-            continue
-        except (OSError, ValueError):
-            return 0
-        if not ready:
-            return 0
-        try:
-            chunk = os.read(stdin_fd, 65536)
-        except InterruptedError:
-            continue
-        except OSError:
-            return 0
-        if not chunk:
-            if pending.strip():
-                lines = [pending]
-                pending = b""
+    try:
+        while True:
+            try:
+                ready, _, _ = select.select([stdin_fd], [], [], idle)
+            except InterruptedError:
+                continue
+            except (OSError, ValueError):
+                return 0
+            if not ready:
+                return 0
+            try:
+                chunk = os.read(stdin_fd, 65536)
+            except InterruptedError:
+                continue
+            except OSError:
+                return 0
+            if not chunk:
+                if pending.strip():
+                    lines = [pending]
+                    pending = b""
+                else:
+                    return 0
             else:
-                return 0
-        else:
-            parts = (pending + chunk).split(b"\n")
-            lines, pending = parts[:-1], parts[-1]
-        for raw_line in lines:
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                req = json.loads(line.decode("utf-8", errors="replace"))
-            except ValueError:
-                if not write_line(dumps({"id": None, "ok": False, "error": "invalid json"}) + "\n"):
+                parts = (pending + chunk).split(b"\n")
+                lines, pending = parts[:-1], parts[-1]
+            for raw_line in lines:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    req = json.loads(line.decode("utf-8", errors="replace"))
+                except ValueError:
+                    if not write_line(dumps({"id": None, "ok": False, "error": "invalid json"}) + "\n"):
+                        return 0
+                    continue
+                if not isinstance(req, dict):
+                    if not write_line(dumps({"id": None, "ok": False, "error": "invalid request"}) + "\n"):
+                        return 0
+                    continue
+                try:
+                    resp, should_stop = _handle_client_request(req)
+                except Exception as err:  # noqa: BLE001
+                    resp, should_stop = {"id": _safe_req_id(req.get("id")), "ok": False, "error": str(err)}, False
+                if not write_line(dumps(resp) + "\n"):
                     return 0
-                continue
-            if not isinstance(req, dict):
-                if not write_line(dumps({"id": None, "ok": False, "error": "invalid request"}) + "\n"):
+                if should_stop:
                     return 0
-                continue
-            try:
-                resp, should_stop = _handle_client_request(req)
-            except Exception as err:  # noqa: BLE001
-                resp, should_stop = {"id": req.get("id"), "ok": False, "error": str(err)}, False
-            if not write_line(dumps(resp) + "\n"):
+            if not chunk:
                 return 0
-            if should_stop:
-                return 0
-        if not chunk:
-            return 0
+    finally:
+        _INDEX_STOP = True
+        _INDEX_ENABLED = False
 
 
 def main(argv: list[str]) -> int:

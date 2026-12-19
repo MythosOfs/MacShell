@@ -45,15 +45,42 @@ def _kill_pg(pid: int) -> None:
             pass
 
 
+_WHICH_CACHE: dict[tuple[str, str], str] = {}
+_WHICH_LOCK = threading.Lock()
+
+
 def which(name: str) -> str:
-    """Full path of a command on PATH, or ''."""
-    for d in (os.environ.get("PATH") or os.defpath).split(os.pathsep):
+    """Full path of a command on PATH, or '' (cached keyed by PATH)."""
+    path_env = os.environ.get("PATH") or os.defpath
+    key = (name, path_env)
+    with _WHICH_LOCK:
+        cached = _WHICH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    found = ""
+    for d in path_env.split(os.pathsep):
         if not d:
             continue
         p = os.path.join(d, name)
         if os.path.isfile(p) and os.access(p, os.X_OK):
-            return p
-    return ""
+            found = p
+            break
+    with _WHICH_LOCK:
+        if len(_WHICH_CACHE) >= 64:
+            _WHICH_CACHE.clear()
+        _WHICH_CACHE[key] = found
+    return found
+
+
+def _safe_req_id(val):
+    """Allow only int (excluding bool) or str (max 64 chars); otherwise None."""
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        return val[:64]
+    return None
 
 
 def _spawn_capture(argv: list[str]) -> tuple[int, int] | None:
@@ -197,22 +224,30 @@ _CACHE_LOCK = threading.Lock()
 _BOOKMARKS_CACHE: dict[str, tuple[tuple[int, int, int], list[tuple[str, str, str]]]] = {}
 _HISTORY_LOCK = threading.Lock()
 _HISTORY_CACHE: dict[str, tuple[tuple[int, int, int], object]] = {}
+_HISTORY_QUERY_CACHE: dict[tuple[str, tuple[int, int, int], str], list[dict]] = {}
 _ATEXIT_REGISTERED = False
 _TTL_CACHE: dict[str, tuple[tuple, float, list]] = {}
 _DEFAULT_TTL_SEC = 0.5
+_MEDIA_DEFAULT_TTL_SEC = 2.0
+_CLOSING = False
+_CONTENT_DIRS_CACHE: tuple | None = None
+_HOME_REAL_CACHE: tuple[str, str] | None = None
 
 
-def _provider_ttl() -> float:
+def _provider_ttl(default: float = _DEFAULT_TTL_SEC) -> float:
     raw = os.environ.get("MACSHELL_SPOTLIGHT_TTL_MS")
     if raw is not None:
         try:
             return max(0.0, min(60.0, float(raw) / 1000.0))
         except ValueError:
             pass
-    return _DEFAULT_TTL_SEC
+    return default
 
 
 def _close_caches() -> None:
+    global _CLOSING, _CONTENT_DIRS_CACHE, _HOME_REAL_CACHE
+    _CLOSING = True
+    _stop_hypr_watcher()
     with _HISTORY_LOCK:
         for _key, con in list(_HISTORY_CACHE.values()):
             try:
@@ -220,9 +255,25 @@ def _close_caches() -> None:
             except Exception:
                 pass
         _HISTORY_CACHE.clear()
+        _HISTORY_QUERY_CACHE.clear()
     with _CACHE_LOCK:
         _BOOKMARKS_CACHE.clear()
         _TTL_CACHE.clear()
+        _CONTENT_DIRS_CACHE = None
+        _HOME_REAL_CACHE = None
+    with _WHICH_LOCK:
+        _WHICH_CACHE.clear()
+    with _MEDIA_REFRESH_LOCK:
+        _MEDIA_REFRESH_STATE["running"] = False
+    with _CONTENT_IDX_LOCK:
+        _CONTENT_IDX["state"] = None
+        _CONTENT_IDX["building_key"] = None
+        _CONTENT_IDX["building"] = False
+
+
+def _reset_closing() -> None:
+    global _CLOSING
+    _CLOSING = False
 
 
 def _bin_stat_key(binary: str, env_sig: str) -> tuple:
@@ -331,6 +382,11 @@ def provide_history(query: str, deadline: float) -> list[dict]:
     with _HISTORY_LOCK:
         cached = _HISTORY_CACHE.get(path)
         con = cached[1] if (cached and cached[0] == stat_key) else None
+        if con is not None:
+            q_key = (path, stat_key, q.lower())
+            q_hits = _HISTORY_QUERY_CACHE.get(q_key)
+            if q_hits is not None:
+                return q_hits
         if con is None:
             if cached:
                 try:
@@ -338,6 +394,7 @@ def provide_history(query: str, deadline: float) -> list[dict]:
                 except Exception:
                     pass
                 _HISTORY_CACHE.pop(path, None)
+            _HISTORY_QUERY_CACHE.clear()
             try:
                 con = sqlite3.connect(history_db_uri(path), uri=True, timeout=0, check_same_thread=False)
             except sqlite3.Error:
@@ -363,6 +420,7 @@ def provide_history(query: str, deadline: float) -> list[dict]:
                 "ORDER BY visit_count DESC, last_visit_time DESC LIMIT 40", (like, like)).fetchall()
         except sqlite3.Error:
             _HISTORY_CACHE.pop(path, None)
+            _HISTORY_QUERY_CACHE.clear()
             try:
                 con.close()
             except Exception:
@@ -384,6 +442,10 @@ def provide_history(query: str, deadline: float) -> list[dict]:
             bonus = min(10, int(math.log2(1 + max(0, int(visits or 0)))))
             hits.append({"kind": "history", "title": title or url, "sub": urlsplit(url).netloc,
                          "score": sc + bonus, "action": {"type": "url", "url": url}})
+    with _HISTORY_LOCK:
+        if len(_HISTORY_QUERY_CACHE) >= 64:
+            _HISTORY_QUERY_CACHE.clear()
+        _HISTORY_QUERY_CACHE[(path, stat_key, q.lower())] = hits
     return hits
 
 
@@ -443,45 +505,215 @@ def provide_tabs(query: str, deadline: float) -> list[dict]:
     return hits
 
 
-# ── Hyprland windows ─────────────────────────────────────────────────────────
+# ── Hyprland windows (event-driven IPC sockets + hyprctl fallback) ───────────
 
-def provide_windows(query: str, deadline: float) -> list[dict]:
-    hyprctl = which("hyprctl")
-    if not hyprctl:
+_HYPR_LOCK = threading.Lock()
+_HYPR_STATE: dict = {
+    "key": None,
+    "rows": None,
+    "ready": False,
+    "stop": None,
+    "thread": None,
+}
+_HYPR_EVENTS = frozenset((
+    "openwindow", "closewindow", "windowtitle", "windowtitlev2",
+    "movewindow", "movewindowv2", "workspace", "workspacev2",
+    "activewindow", "activewindowv2",
+))
+
+
+def _hypr_socket_paths() -> tuple[str, str] | None:
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or ""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if not sig or not runtime or "/" in sig or ".." in sig:
+        return None
+    base = os.path.join(runtime, "hypr", sig)
+    cmd_sock = os.path.join(base, ".socket.sock")
+    evt_sock = os.path.join(base, ".socket2.sock")
+    key = (cmd_sock, evt_sock)
+    with _HYPR_LOCK:
+        if _HYPR_STATE["key"] == key and _HYPR_STATE["ready"]:
+            th = _HYPR_STATE["thread"]
+            if th is not None and th.is_alive():
+                return key
+    try:
+        ci = os.lstat(cmd_sock)
+        ei = os.lstat(evt_sock)
+    except OSError:
+        return None
+    uid = os.getuid()
+    if not (stat.S_ISSOCK(ci.st_mode) and ci.st_uid == uid and
+            stat.S_ISSOCK(ei.st_mode) and ei.st_uid == uid):
+        return None
+    return key
+
+
+def _parse_hypr_clients(raw: str) -> list[tuple[str, str, str, int]]:
+    if not raw:
         return []
-    ttl = _provider_ttl()
-    bin_key = _bin_stat_key(hyprctl, os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
-    rows: list[tuple[str, str, str, int]] | None = None
-    now = time.monotonic()
-    if ttl > 0:
-        with _CACHE_LOCK:
-            cached = _TTL_CACHE.get("windows")
-            if cached and cached[0] == bin_key and now < cached[1]:
-                rows = cached[2]
-    if rows is None:
-        raw, timed_out = _run_child_status([hyprctl, "-j", "clients"],
-                                           max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
-        parsed: list[tuple[str, str, str, int]] = []
-        if raw:
-            import json
-            try:
-                clients = json.loads(raw)
-            except ValueError:
-                clients = []
-            for c in clients if isinstance(clients, list) else []:
-                if not isinstance(c, dict) or c.get("mapped") is False:
-                    continue
-                title, cls = str(c.get("title") or ""), str(c.get("class") or "")
-                addr = str(c.get("address") or "")
-                if len(addr) <= 2 or addr[:2] != "0x" or not all(ch in _HEX_CHARS for ch in addr[2:]):
-                    continue
-                ws = c.get("workspace") if isinstance(c.get("workspace"), dict) else {}
-                ws_id = ws.get("id") if isinstance(ws.get("id"), int) else 0
-                parsed.append((title, cls, addr, ws_id))
-        rows = parsed
-        if not timed_out and ttl > 0:
-            with _CACHE_LOCK:
-                _TTL_CACHE["windows"] = (bin_key, time.monotonic() + ttl, rows)
+    import json
+    try:
+        clients = json.loads(raw)
+    except ValueError:
+        return []
+    parsed: list[tuple[str, str, str, int]] = []
+    for c in clients if isinstance(clients, list) else []:
+        if not isinstance(c, dict) or c.get("mapped") is False:
+            continue
+        title, cls = str(c.get("title") or ""), str(c.get("class") or "")
+        addr = str(c.get("address") or "")
+        if len(addr) <= 2 or addr[:2] != "0x" or not all(ch in _HEX_CHARS for ch in addr[2:]):
+            continue
+        ws = c.get("workspace") if isinstance(c.get("workspace"), dict) else {}
+        ws_id = ws.get("id") if isinstance(ws.get("id"), int) else 0
+        parsed.append((title, cls, addr, ws_id))
+    return parsed
+
+
+def _hypr_fetch_clients(cmd_sock: str, timeout: float = 0.25) -> list[tuple[str, str, str, int]] | None:
+    import socket
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(max(0.02, timeout))
+            s.connect(cmd_sock)
+            if not _unix_peer_ok(s):
+                return None
+            s.sendall(b"j/clients")
+            chunks: list[bytes] = []
+            total = 0
+            while total < 4 * 1024 * 1024:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+        return _parse_hypr_clients(b"".join(chunks).decode("utf-8", errors="replace"))
+    except OSError:
+        return None
+
+
+def _stop_hypr_watcher() -> None:
+    with _HYPR_LOCK:
+        stop_ev = _HYPR_STATE.get("stop")
+        th = _HYPR_STATE.get("thread")
+        _HYPR_STATE["key"] = None
+        _HYPR_STATE["rows"] = None
+        _HYPR_STATE["ready"] = False
+        _HYPR_STATE["stop"] = None
+        _HYPR_STATE["thread"] = None
+    if stop_ev is not None:
+        stop_ev.set()
+    if th is not None and th is not threading.current_thread():
+        th.join(timeout=0.3)
+
+
+def _hypr_watcher_loop(key: tuple[str, str], stop_ev: threading.Event) -> None:
+    import socket
+    cmd_sock, evt_sock = key
+    backoff = 0.1
+    while not stop_ev.is_set() and not _CLOSING:
+        rows = _hypr_fetch_clients(cmd_sock, 0.25)
+        if rows is not None:
+            with _HYPR_LOCK:
+                if _HYPR_STATE["key"] == key and not stop_ev.is_set():
+                    _HYPR_STATE["rows"] = rows
+                    _HYPR_STATE["ready"] = True
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as es:
+                es.settimeout(0.5)
+                es.connect(evt_sock)
+                if not _unix_peer_ok(es):
+                    break
+                es.setblocking(False)
+                backoff = 0.1
+                # Fetch once more after connecting socket2 so no event between snapshot & connect is missed.
+                snap = _hypr_fetch_clients(cmd_sock, 0.25)
+                if snap is not None:
+                    with _HYPR_LOCK:
+                        if _HYPR_STATE["key"] == key and not stop_ev.is_set():
+                            _HYPR_STATE["rows"] = snap
+                            _HYPR_STATE["ready"] = True
+                pending = b""
+                while not stop_ev.is_set() and not _CLOSING:
+                    try:
+                        readable, _, _ = select.select([es], [], [], 0.25)
+                    except (OSError, ValueError):
+                        break
+                    if not readable:
+                        continue
+                    try:
+                        data = es.recv(65536)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    # Drain any additional buffered events in one shot to coalesce bursts.
+                    buf = pending + data
+                    for _ in range(8):
+                        try:
+                            more = es.recv(65536)
+                        except BlockingIOError:
+                            break
+                        except OSError:
+                            more = b""
+                            break
+                        if not more:
+                            break
+                        buf += more
+                        if len(buf) > 512 * 1024:
+                            break
+                    if b"\n" not in buf:
+                        pending = buf
+                        continue
+                    lines = buf.split(b"\n")
+                    pending = lines.pop()
+                    need_refresh = False
+                    for raw_line in lines:
+                        if b">>" in raw_line:
+                            ev = raw_line.split(b">>", 1)[0].decode("ascii", errors="ignore")
+                            if ev in _HYPR_EVENTS:
+                                need_refresh = True
+                    if need_refresh and not stop_ev.is_set():
+                        updated = _hypr_fetch_clients(cmd_sock, 0.25)
+                        if updated is not None:
+                            with _HYPR_LOCK:
+                                if _HYPR_STATE["key"] == key and not stop_ev.is_set():
+                                    _HYPR_STATE["rows"] = updated
+                                    _HYPR_STATE["ready"] = True
+        except OSError:
+            pass
+        if stop_ev.wait(backoff):
+            break
+        backoff = min(2.0, backoff * 2.0)
+
+
+def _ensure_hypr_watcher(key: tuple[str, str]) -> list[tuple[str, str, str, int]] | None:
+    if _CLOSING:
+        return None
+    old_stop = None
+    with _HYPR_LOCK:
+        if _HYPR_STATE["key"] == key:
+            th = _HYPR_STATE["thread"]
+            if th is not None and th.is_alive():
+                return _HYPR_STATE["rows"] if _HYPR_STATE["ready"] else None
+        else:
+            old_stop = _HYPR_STATE.get("stop")
+        stop_ev = threading.Event()
+        _HYPR_STATE["key"] = key
+        _HYPR_STATE["rows"] = None
+        _HYPR_STATE["ready"] = False
+        _HYPR_STATE["stop"] = stop_ev
+        th = threading.Thread(target=_hypr_watcher_loop, args=(key, stop_ev), name="hypr-socket2", daemon=True)
+        _HYPR_STATE["thread"] = th
+        th.start()
+    if old_stop is not None:
+        old_stop.set()
+    return None
+
+
+def _format_window_hits(query: str, rows: list[tuple[str, str, str, int]]) -> list[dict]:
     hits = []
     for title, cls, addr, ws_id in rows:
         sc = match_score(query, title, cls)
@@ -491,42 +723,62 @@ def provide_windows(query: str, deadline: float) -> list[dict]:
     return hits
 
 
-# ── MPRIS (playerctl) ────────────────────────────────────────────────────────
-
-MEDIA_WORDS = ("media", "music", "musik", "playing", "now playing", "player", "pause", "play")
-
-
-def provide_media(query: str, deadline: float) -> list[dict]:
-    playerctl = which("playerctl")
-    if not playerctl:
+def provide_windows(query: str, deadline: float) -> list[dict]:
+    sock_paths = _hypr_socket_paths()
+    if sock_paths is not None:
+        rows = _ensure_hypr_watcher(sock_paths)
+        if rows is None:
+            rows = _hypr_fetch_clients(sock_paths[0], max(0.02, deadline - time.monotonic() - 0.02))
+            if rows is not None:
+                with _HYPR_LOCK:
+                    if _HYPR_STATE["key"] == sock_paths:
+                        _HYPR_STATE["rows"] = rows
+                        _HYPR_STATE["ready"] = True
+        if rows is not None:
+            return _format_window_hits(query, rows)
+    hyprctl = which("hyprctl")
+    if not hyprctl:
         return []
     ttl = _provider_ttl()
-    bin_key = _bin_stat_key(playerctl, os.environ.get("DBUS_SESSION_BUS_ADDRESS", ""))
-    rows: list[tuple[str, str, str, str, str]] | None = None
+    bin_key = _bin_stat_key(hyprctl, os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
+    rows = None
     now = time.monotonic()
     if ttl > 0:
         with _CACHE_LOCK:
-            cached = _TTL_CACHE.get("media")
+            cached = _TTL_CACHE.get("windows")
             if cached and cached[0] == bin_key and now < cached[1]:
                 rows = cached[2]
     if rows is None:
-        out, timed_out = _run_child_status(
-            [playerctl, "-a", "metadata", "--format",
-             "{{playerName}}\t{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{playerInstance}}"],
-            max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
-        parsed: list[tuple[str, str, str, str, str]] = []
-        for line in out.splitlines():
-            parts = line.split("\t")
-            if len(parts) < 5:
-                continue
-            name, status, title, artist, inst = (p.strip() for p in parts[:5])
-            if not (1 <= len(inst) <= 96 and all(ch in _INST_CHARS for ch in inst)):
-                continue
-            parsed.append((name, status, title, artist, inst))
-        rows = parsed
+        raw, timed_out = _run_child_status([hyprctl, "-j", "clients"],
+                                           max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
+        rows = _parse_hypr_clients(raw)
         if not timed_out and ttl > 0:
             with _CACHE_LOCK:
-                _TTL_CACHE["media"] = (bin_key, time.monotonic() + ttl, rows)
+                _TTL_CACHE["windows"] = (bin_key, time.monotonic() + ttl, rows)
+    return _format_window_hits(query, rows)
+
+
+# ── MPRIS (playerctl, stale-while-revalidate) ────────────────────────────────
+
+MEDIA_WORDS = ("media", "music", "musik", "playing", "now playing", "player", "pause", "play")
+_MEDIA_REFRESH_LOCK = threading.Lock()
+_MEDIA_REFRESH_STATE: dict = {"running": False}
+
+
+def _parse_media_output(out: str) -> list[tuple[str, str, str, str, str]]:
+    parsed: list[tuple[str, str, str, str, str]] = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 5:
+            continue
+        name, status, title, artist, inst = (p.strip() for p in parts[:5])
+        if not (1 <= len(inst) <= 96 and all(ch in _INST_CHARS for ch in inst)):
+            continue
+        parsed.append((name, status, title, artist, inst))
+    return parsed
+
+
+def _format_media_hits(query: str, rows: list[tuple[str, str, str, str, str]]) -> list[dict]:
     q = query.strip().lower()
     hits = []
     for name, status, title, artist, inst in rows:
@@ -542,7 +794,88 @@ def provide_media(query: str, deadline: float) -> list[dict]:
     return hits
 
 
-# ── note / document contents (ripgrep) ───────────────────────────────────────
+def _trigger_media_refresh(playerctl: str, bin_key: tuple, ttl: float) -> None:
+    if _CLOSING:
+        return
+    with _MEDIA_REFRESH_LOCK:
+        if _MEDIA_REFRESH_STATE["running"]:
+            return
+        _MEDIA_REFRESH_STATE["running"] = True
+
+    def _run() -> None:
+        try:
+            if _CLOSING:
+                return
+            out, timed_out = _run_child_status(
+                [playerctl, "-a", "metadata", "--format",
+                 "{{playerName}}\t{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{playerInstance}}"],
+                CHILD_TIMEOUT)
+            if not timed_out and not _CLOSING:
+                parsed = _parse_media_output(out)
+                with _CACHE_LOCK:
+                    _TTL_CACHE["media"] = (bin_key, time.monotonic() + ttl, parsed)
+        finally:
+            with _MEDIA_REFRESH_LOCK:
+                _MEDIA_REFRESH_STATE["running"] = False
+
+    threading.Thread(target=_run, name="media-swr", daemon=True).start()
+
+
+def provide_media(query: str, deadline: float) -> list[dict]:
+    playerctl = which("playerctl")
+    if not playerctl:
+        return []
+    ttl = _provider_ttl(_MEDIA_DEFAULT_TTL_SEC)
+    bin_key = _bin_stat_key(playerctl, os.environ.get("DBUS_SESSION_BUS_ADDRESS", ""))
+    rows: list[tuple[str, str, str, str, str]] | None = None
+    now = time.monotonic()
+    if ttl > 0:
+        with _CACHE_LOCK:
+            cached = _TTL_CACHE.get("media")
+            if cached and cached[0] == bin_key:
+                rows = cached[2]
+                if now >= cached[1]:
+                    _trigger_media_refresh(playerctl, bin_key, ttl)
+    if rows is None:
+        out, timed_out = _run_child_status(
+            [playerctl, "-a", "metadata", "--format",
+             "{{playerName}}\t{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{playerInstance}}"],
+            max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
+        rows = _parse_media_output(out)
+        if not timed_out and ttl > 0:
+            with _CACHE_LOCK:
+                _TTL_CACHE["media"] = (bin_key, time.monotonic() + ttl, rows)
+    return _format_media_hits(query, rows)
+
+
+# ── note / document contents (in-memory trigram index + ripgrep fallback) ────
+
+CONTENT_MAX_DEPTH = 6
+CONTENT_MAX_FILE_BYTES = 512 * 1024
+CONTENT_MAX_FILES = 4000
+CONTENT_MAX_RAM_BYTES = 32 * 1024 * 1024
+_CONTENT_EXT_SET = frozenset("." + e for e in CONTENT_EXTS)
+_CONTENT_SKIP_DIRS = frozenset((".git", "node_modules", "__pycache__", ".cache", ".venv", "venv"))
+_CONTENT_IDX_LOCK = threading.Lock()
+_CONTENT_IDX: dict = {
+    "state": None,        # dict: key, dir_mtimes, files, trigrams, over_cap, home
+    "building_key": None,
+    "building": False,
+}
+
+
+def _home_real() -> str:
+    global _HOME_REAL_CACHE
+    raw = os.path.expanduser("~")
+    with _CACHE_LOCK:
+        cached = _HOME_REAL_CACHE
+    if cached is not None and cached[0] == raw:
+        return cached[1]
+    real = os.path.realpath(raw)
+    with _CACHE_LOCK:
+        _HOME_REAL_CACHE = (raw, real)
+    return real
+
 
 def configured_dirs() -> list[str]:
     """contentDirs from ~/.config/macbar/spotlight-content.json (written by shell-ai.py config-set)."""
@@ -558,19 +891,235 @@ def configured_dirs() -> list[str]:
 
 
 def content_dirs() -> list[str]:
-    raw = os.environ.get("MACSHELL_SPOTLIGHT_CONTENT_DIRS")
-    dirs = raw.split(":") if raw else configured_dirs() or list(DEFAULT_CONTENT_DIRS)
-    home = os.path.realpath(os.path.expanduser("~"))
-    out = []
+    global _CONTENT_DIRS_CACHE
+    raw_env = os.environ.get("MACSHELL_SPOTLIGHT_CONTENT_DIRS")
+    cfg_home = config_home()
+    home_raw = os.path.expanduser("~")
+    if raw_env:
+        cache_key: tuple = ("env", raw_env, home_raw)
+    else:
+        cfg_path = os.path.join(cfg_home, "macbar", "spotlight-content.json")
+        try:
+            st = os.stat(cfg_path)
+            cfg_stat: tuple = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            cfg_stat = (0, 0, 0)
+        cache_key = ("cfg", cfg_path, cfg_stat, home_raw)
+    with _CACHE_LOCK:
+        cached = _CONTENT_DIRS_CACHE
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+    dirs = raw_env.split(":") if raw_env else configured_dirs() or list(DEFAULT_CONTENT_DIRS)
+    home = _home_real()
+    out: list[str] = []
     for d in dirs[:8]:
         p = os.path.realpath(os.path.expanduser(d.strip())) if d.strip() else ""
         # never scan / or the whole home directory, only folders below it (or elsewhere, when configured explicitly)
         if p and p not in ("/", home) and os.path.isdir(p):
             out.append(p)
+    with _CACHE_LOCK:
+        _CONTENT_DIRS_CACHE = (cache_key, out)
     return out
 
 
-def provide_content(query: str, deadline: float) -> list[dict]:
+def _build_content_index(dirs: tuple[str, ...]) -> dict:
+    home = os.path.expanduser("~")
+    home_prefix = home + "/"
+    dir_mtimes: dict[str, int] = {}
+    files: list[tuple[str, str, str, str, str]] = []   # (path, name, shown, raw_text, lower_text)
+    trigrams: dict[str, set[int]] = {}
+    ram_bytes = 0
+    over_cap = False
+    stack: list[tuple[str, int]] = [(d, 0) for d in reversed(dirs)]
+    while stack:
+        dirpath, depth = stack.pop()
+        try:
+            dst = os.stat(dirpath)
+            dir_mtimes[dirpath] = dst.st_mtime_ns
+        except OSError:
+            continue
+        try:
+            with os.scandir(dirpath) as it:
+                for entry in it:
+                    name = entry.name
+                    if not name or name[0] == ".":
+                        continue
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if is_dir:
+                        if name in _CONTENT_SKIP_DIRS or depth >= CONTENT_MAX_DEPTH:
+                            continue
+                        stack.append((entry.path, depth + 1))
+                        continue
+                    dot = name.rfind(".")
+                    if dot < 0 or name[dot:].lower() not in _CONTENT_EXT_SET:
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(st.st_mode) or st.st_size > CONTENT_MAX_FILE_BYTES:
+                        continue
+                    if len(files) >= CONTENT_MAX_FILES:
+                        over_cap = True
+                        stack.clear()
+                        break
+                    try:
+                        with open(entry.path, "rb") as fh:
+                            raw = fh.read(CONTENT_MAX_FILE_BYTES + 1)
+                    except OSError:
+                        continue
+                    if len(raw) > CONTENT_MAX_FILE_BYTES or b"\x00" in raw:
+                        continue
+                    text = raw.decode("utf-8", errors="replace")
+                    cost = len(raw) * 2
+                    if ram_bytes + cost > CONTENT_MAX_RAM_BYTES:
+                        over_cap = True
+                        stack.clear()
+                        break
+                    ram_bytes += cost
+                    low = text.lower()
+                    path = entry.path
+                    shown = "~" + path[len(home):] if path.startswith(home_prefix) else path
+                    idx = len(files)
+                    files.append((path, name, shown, text, low))
+                    if len(low) >= 3:
+                        seen_tg = {low[i:i + 3] for i in range(len(low) - 2)}
+                        for tg in seen_tg:
+                            bucket = trigrams.get(tg)
+                            if bucket is None:
+                                trigrams[tg] = {idx}
+                            else:
+                                bucket.add(idx)
+        except OSError:
+            continue
+    return {
+        "key": dirs,
+        "dir_mtimes": dir_mtimes,
+        "files": files,
+        "trigrams": trigrams,
+        "over_cap": over_cap,
+        "home": home,
+        "last_check": time.monotonic(),
+    }
+
+
+def _content_mtimes_stale(state: dict) -> bool:
+    dir_mtimes: dict[str, int] = state["dir_mtimes"]
+    if len(dir_mtimes) > 64:
+        now = time.monotonic()
+        if now - state["last_check"] < 1.0:
+            return False
+        state["last_check"] = now
+    for d, old_mt in dir_mtimes.items():
+        try:
+            if os.stat(d).st_mtime_ns != old_mt:
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _start_content_build(dirs: tuple[str, ...]) -> None:
+    if _CLOSING or not dirs:
+        return
+    with _CONTENT_IDX_LOCK:
+        if _CONTENT_IDX["building"] and _CONTENT_IDX["building_key"] == dirs:
+            return
+        _CONTENT_IDX["building"] = True
+        _CONTENT_IDX["building_key"] = dirs
+
+    def _run() -> None:
+        try:
+            state = _build_content_index(dirs)
+            if _CLOSING:
+                return
+            with _CONTENT_IDX_LOCK:
+                if _CONTENT_IDX["building_key"] == dirs:
+                    _CONTENT_IDX["state"] = state
+        finally:
+            with _CONTENT_IDX_LOCK:
+                if _CONTENT_IDX["building_key"] == dirs:
+                    _CONTENT_IDX["building"] = False
+
+    threading.Thread(target=_run, name="content-index", daemon=True).start()
+
+
+def _query_content_index(state: dict, query: str) -> list[dict]:
+    ql = query.lower()
+    trigrams = state["trigrams"]
+    lists = []
+    seen_tg: set[str] = set()
+    for i in range(len(ql) - 2):
+        tg = ql[i:i + 3]
+        if tg in seen_tg:
+            continue
+        seen_tg.add(tg)
+        bucket = trigrams.get(tg)
+        if not bucket:
+            return []
+        lists.append(bucket)
+    if not lists:
+        return []
+    lists.sort(key=len)
+    cand = lists[0].copy()
+    for bucket in lists[1:]:
+        cand.intersection_update(bucket)
+        if not cand:
+            return []
+    files = state["files"]
+    hits: list[dict] = []
+    for idx in cand:
+        path, name, shown, raw_text, low = files[idx]
+        pos = low.find(ql)
+        if pos < 0:
+            continue
+        ls = raw_text.rfind("\n", 0, pos) + 1
+        le = raw_text.find("\n", pos)
+        if le < 0:
+            le = len(raw_text)
+        line_text = raw_text[ls:le].strip()
+        if ql not in line_text.lower():
+            for ln in raw_text.splitlines():
+                if ql in ln.lower():
+                    line_text = ln.strip()
+                    break
+        sc = 50 + (10 if match_score(query, name) else 0)
+        hits.append({"kind": "content", "title": name, "sub": line_text[:120] + " · " + shown,
+                     "score": sc, "action": {"type": "path", "path": path}})
+        if len(hits) >= 40:
+            break
+    return hits
+
+
+def _try_indexed_content(query: str) -> list[dict] | None:
+    q = query.strip()
+    if len(q) < 3:
+        return []
+    dirs = content_dirs()
+    if not dirs:
+        return []
+    key = tuple(dirs)
+    with _CONTENT_IDX_LOCK:
+        state = _CONTENT_IDX["state"]
+    if state is None or state["key"] != key:
+        _start_content_build(key)
+        return None
+    if _content_mtimes_stale(state):
+        if len(state["files"]) <= 1000:
+            state = _build_content_index(key)
+            with _CONTENT_IDX_LOCK:
+                _CONTENT_IDX["state"] = state
+        else:
+            _start_content_build(key)
+    if state["over_cap"]:
+        return None
+    return _query_content_index(state, q)
+
+
+def _provide_content_rg(query: str, deadline: float) -> list[dict]:
     q = query.strip()
     if len(q) < 3:
         return []
@@ -614,6 +1163,16 @@ def provide_content(query: str, deadline: float) -> list[dict]:
     return hits
 
 
+def provide_content(query: str, deadline: float) -> list[dict]:
+    q = query.strip()
+    if len(q) < 3:
+        return []
+    indexed = _try_indexed_content(q)
+    if indexed is not None:
+        return indexed
+    return _provide_content_rg(q, deadline)
+
+
 PROVIDERS = {
     "windows": provide_windows,
     "media": provide_media,
@@ -649,10 +1208,33 @@ def rank(hits: list[dict]) -> list[dict]:
     return out
 
 
+_ALLOWED_PROVIDERS = frozenset(PROVIDERS)
+
+
+def _parse_search_opts(req: dict) -> tuple[list[str] | None, float]:
+    raw_p = req.get("providers")
+    providers: list[str] | None = None
+    if isinstance(raw_p, list):
+        providers = [p for p in raw_p if isinstance(p, str) and p in _ALLOWED_PROVIDERS]
+    raw_b = req.get("budget")
+    budget = PROVIDER_BUDGET
+    if isinstance(raw_b, (int, float)) and not isinstance(raw_b, bool):
+        fb = float(raw_b)
+        if fb == fb and fb not in (float("inf"), float("-inf")):
+            budget = max(0.05, min(5.0, fb))
+    return providers, budget
+
+
 def _try_inline_provider(name: str, query: str, deadline: float) -> list[dict] | None:
     """Answer directly in-thread when cached or trivially empty, avoiding duplicate stat/which and thread spawn."""
     now = time.monotonic()
     if name == "windows":
+        sock_paths = _hypr_socket_paths()
+        if sock_paths is not None:
+            rows = _ensure_hypr_watcher(sock_paths)
+            if rows is not None:
+                return _format_window_hits(query, rows)
+            return None
         hyprctl = which("hyprctl")
         if not hyprctl:
             return []
@@ -662,36 +1244,28 @@ def _try_inline_provider(name: str, query: str, deadline: float) -> list[dict] |
             rows = cached[2] if (cached and cached[0] == bin_key and now < cached[1]) else None
         if rows is None:
             return None
-        hits = []
-        for title, cls, addr, ws_id in rows:
-            sc = match_score(query, title, cls)
-            if sc:
-                hits.append({"kind": "window", "title": title or cls, "sub": cls + (f" · Desktop {ws_id}" if ws_id > 0 else ""),
-                             "score": sc + 10, "action": {"type": "window", "address": addr, "workspace": ws_id, "class": cls}})
-        return hits
+        return _format_window_hits(query, rows)
     if name == "media":
         playerctl = which("playerctl")
         if not playerctl:
             return []
+        ttl = _provider_ttl(_MEDIA_DEFAULT_TTL_SEC)
+        if ttl <= 0:
+            return None
         bin_key = _bin_stat_key(playerctl, os.environ.get("DBUS_SESSION_BUS_ADDRESS", ""))
         with _CACHE_LOCK:
             cached = _TTL_CACHE.get("media")
-            rows = cached[2] if (cached and cached[0] == bin_key and now < cached[1]) else None
+            if cached and cached[0] == bin_key:
+                rows = cached[2]
+                expired = now >= cached[1]
+            else:
+                rows = None
+                expired = False
         if rows is None:
             return None
-        q = query.strip().lower()
-        hits = []
-        for pname, status, title, artist, inst in rows:
-            sc = match_score(q, title, artist, pname)
-            if not sc and any(q == w or (len(q) >= 3 and w.startswith(q)) for w in MEDIA_WORDS):
-                sc = 70
-            if sc:
-                playing = status.lower() == "playing"
-                hits.append({"kind": "media", "title": title or pname,
-                             "sub": " · ".join(x for x in (artist, pname.capitalize(), "Playing" if playing else status) if x),
-                             "score": sc + 8 + (4 if playing else 0), "playing": playing,
-                             "action": {"type": "media", "player": inst, "op": "play-pause"}})
-        return hits
+        if expired:
+            _trigger_media_refresh(playerctl, bin_key, ttl)
+        return _format_media_hits(query, rows)
     if name == "bookmarks":
         path = os.path.join(helium_dir(), "Bookmarks")
         try:
@@ -714,7 +1288,8 @@ def _try_inline_provider(name: str, query: str, deadline: float) -> list[dict] |
                              "score": sc + 6, "action": {"type": "url", "url": url}})
         return hits
     if name == "history":
-        if len(query.strip()) < 2:
+        q_clean = query.strip()
+        if len(q_clean) < 2:
             return []
         path = os.path.join(helium_dir(), "History")
         try:
@@ -723,6 +1298,9 @@ def _try_inline_provider(name: str, query: str, deadline: float) -> list[dict] |
         except OSError:
             return []
         with _HISTORY_LOCK:
+            q_hits = _HISTORY_QUERY_CACHE.get((path, stat_key, q_clean.lower()))
+            if q_hits is not None:
+                return q_hits
             cached = _HISTORY_CACHE.get(path)
             has_cached = bool(cached and cached[0] == stat_key)
         return provide_history(query, deadline) if has_cached else None
@@ -730,20 +1308,26 @@ def _try_inline_provider(name: str, query: str, deadline: float) -> list[dict] |
         runtime = os.environ.get("XDG_RUNTIME_DIR")
         return [] if (not runtime or not os.path.exists(os.path.join(runtime, "macshell-helium-audio.sock"))) else None
     if name == "content":
-        return [] if (len(query.strip()) < 3 or not content_dirs()) else None
+        return _try_indexed_content(query)
     return None
 
 
 def search(query: str, providers: list[str] | None = None, budget: float = PROVIDER_BUDGET) -> list[dict]:
     if not query.strip():
         return []
-    names = [n for n in (providers or list(PROVIDERS)) if n in PROVIDERS]
+    source = list(PROVIDERS) if providers is None else providers
+    names = [n for n in source if n in PROVIDERS]
+    if not names:
+        return []
     deadline = time.monotonic() + budget
     results: dict[str, list[dict]] = {}
 
     def worker(name: str) -> None:
         try:
-            results[name] = PROVIDERS[name](query, deadline)
+            # Inline check already tried the trigram index for "content" and started any async build;
+            # go straight to rg fallback so cold/over-cap callers behave deterministically (BUG-127).
+            fn = _provide_content_rg if name == "content" else PROVIDERS[name]
+            results[name] = fn(query, deadline)
         except Exception:               # a broken provider must not break the search
             results[name] = []
 
@@ -907,22 +1491,52 @@ def client_loop() -> int:
                 pass
             sock = None
 
-    def call_daemon(req: dict, timeout: float = 30.0):
+    def call_daemon_raw(req: dict, timeout: float = 30.0) -> bytes | None:
+        """Send req and return raw JSON bytes of `result` when ok, skipping client-side JSON re-parse/re-dump."""
         nonlocal sock
+        payload = _json_dumps(req, separators=(",", ":")).encode("utf-8") + b"\n"
         last_err = None
         for _ in range(2):
             if sock is None:
                 sock = _daemon_connect(timeout=timeout)
             try:
-                return _sock_roundtrip(sock, req, timeout=timeout)
+                sock.settimeout(timeout)
+                sock.sendall(payload)
+                buf = b""
+                while b"\n" not in buf and len(buf) < 4 * 1024 * 1024:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                if not buf:
+                    raise OSError("empty daemon response")
+                line = buf.split(b"\n", 1)[0]
+                prefix = b'{"ok":true,"result":'
+                if line.startswith(prefix) and line.endswith(b"}"):
+                    raw = line[len(prefix):-1]
+                    if raw.startswith(b"[") and raw.endswith(b"]"):
+                        return raw
+                resp = _json_loads(line.decode("utf-8", errors="replace"))
+                if not isinstance(resp, dict) or not resp.get("ok"):
+                    raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
+                res = resp.get("result")
+                return _json_dumps(res if isinstance(res, list) else [], separators=(",", ":")).encode("utf-8")
             except (OSError, ValueError) as err:
                 last_err = err
                 drop_sock()
         raise OSError(f"daemon unavailable: {last_err}")
 
+    _json_dumps = json.dumps
+    _json_loads = json.loads
+
     def emit(obj: dict) -> None:
-        sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
-        sys.stdout.flush()
+        sys.stdout.buffer.write(_json_dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n")
+        sys.stdout.buffer.flush()
+
+    def emit_search_raw(req_id, raw_result: bytes) -> None:
+        id_bytes = _json_dumps(req_id, separators=(",", ":")).encode("utf-8")
+        sys.stdout.buffer.write(b'{"id":' + id_bytes + b',"ok":true,"result":' + raw_result + b"}\n")
+        sys.stdout.buffer.flush()
 
     try:
         while True:
@@ -942,14 +1556,14 @@ def client_loop() -> int:
                 if not line.strip():
                     continue
                 try:
-                    req = json.loads(line.decode("utf-8", errors="replace"))
+                    req = _json_loads(line.decode("utf-8", errors="replace"))
                 except ValueError:
                     emit({"ok": False, "error": "bad request"})
                     continue
                 if not isinstance(req, dict):
                     emit({"ok": False, "error": "bad request"})
                     continue
-                req_id = req.get("id", 0)
+                req_id = _safe_req_id(req.get("id"))
                 op = req.get("op") or req.get("cmd")
                 if op == "ping":
                     emit({"id": req_id, "ok": True, "result": {"pong": True}})
@@ -959,15 +1573,26 @@ def client_loop() -> int:
                     emit({"id": req_id, "ok": True, "result": {"stopped": True}})
                 elif op == "search":
                     query = str(req.get("query") or "")[:200]
+                    providers, budget = _parse_search_opts(req)
+                    dreq: dict = {"op": "search", "query": query}
+                    if providers is not None:
+                        dreq["providers"] = providers
+                    if "budget" in req:
+                        dreq["budget"] = budget
                     try:
-                        out = call_daemon({"op": "search", "query": query})
+                        raw_out = call_daemon_raw(dreq)
                     except Exception:
                         try:
-                            out = search(query)
+                            out = search(query, providers=providers, budget=budget)
                         except Exception as err:
                             emit({"id": req_id, "ok": False, "error": str(err)})
                             continue
-                    emit({"id": req_id, "ok": True, "result": out if isinstance(out, list) else []})
+                        emit({"id": req_id, "ok": True, "result": out if isinstance(out, list) else []})
+                        continue
+                    if raw_out is None:
+                        emit({"id": req_id, "ok": True, "result": []})
+                    else:
+                        emit_search_raw(req_id, raw_out)
                 else:
                     emit({"id": req_id, "ok": False, "error": "unsupported request"})
     finally:
@@ -1058,6 +1683,15 @@ def serve() -> int:
             pass
         bind_lock.close()
 
+    _reset_closing()
+    # Warm persistent Hyprland socket2 watcher and async content trigram index on daemon startup.
+    _hypr_paths = _hypr_socket_paths()
+    if _hypr_paths is not None:
+        _ensure_hypr_watcher(_hypr_paths)
+    _cdirs = content_dirs()
+    if _cdirs:
+        _start_content_build(tuple(_cdirs))
+
     idle = _daemon_idle()
     stop = threading.Event()
     wake_r, wake_w = os.pipe()
@@ -1123,7 +1757,9 @@ def serve() -> int:
                                 resp = {"ok": True, "result": {"pong": True}}
                             elif op == "search":
                                 try:
-                                    resp = {"ok": True, "result": search(str(req.get("query") or "")[:200])}
+                                    query = str(req.get("query") or "")[:200]
+                                    providers, budget = _parse_search_opts(req)
+                                    resp = {"ok": True, "result": search(query, providers=providers, budget=budget)}
                                 except Exception as error:
                                     resp = {"ok": False, "error": str(error)}
                             else:
