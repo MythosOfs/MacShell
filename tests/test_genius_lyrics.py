@@ -137,5 +137,64 @@ class GeniusCacheKeyPropertyTests(unittest.TestCase):
             self.assertEqual(k(f" {artist} ", f"{title} "), k(artist, title))
 
 
+def song_hit(artist, path, artist_names=None):
+    return {"index": "song", "type": "song",
+            "result": {"path": path, "primary_artist": {"name": artist}, "artist_names": artist_names or artist}}
+
+
+class GeniusArtistMatchTests(unittest.TestCase):
+    """BUG-200: Genius ranks search hits by popularity; hits[0] is often another artist's song with the same title."""
+
+    def fetch(self, artist, title, sections):
+        search = json.dumps({"response": {"sections": sections}}).encode()
+        pages = []
+
+        def urlopen(req, timeout=None):
+            url = req.full_url
+            if "/api/search/" in url:
+                body = search
+            else:
+                pages.append(url)
+                body = HTML.replace("First", "Lyrics of " + url.rsplit("/", 1)[-1]).encode()
+            cm = mock.MagicMock()
+            cm.__enter__.return_value.read.return_value = body
+            return cm
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(genius.urllib.request, "urlopen", urlopen):
+            result = genius.fetch_genius_lyrics(artist, title, d)
+            cached = sorted(os.listdir(d))
+        return result, pages, cached
+
+    def test_mismatch_returns_nothing_and_is_not_cached(self):
+        sections = [{"type": "top_hit", "hits": [song_hit("Coldplay", "/Coldplay-yellow-lyrics")]},
+                    {"type": "song", "hits": [song_hit("Coldplay", "/Coldplay-yellow-lyrics"),
+                                              song_hit("Queens of the Stone Age", "/Qotsa-yellow-lyrics")]}]
+        result, pages, cached = self.fetch("Queen", "Yellow", sections)
+        self.assertIsNone(result)
+        self.assertEqual(pages, [], "no lyrics page of another artist may be fetched")
+        self.assertEqual(cached, [], "a mismatch must not be cached")
+
+    def test_matching_hit_is_taken_even_when_not_first(self):
+        sections = [{"type": "song", "hits": [song_hit("Coldplay", "/Coldplay-yellow-lyrics"),
+                                              song_hit("Katy B", "/Katy-b-yellow-lyrics")]}]
+        result, pages, cached = self.fetch("Katy B", "Yellow", sections)
+        self.assertEqual(pages, ["https://genius.com/Katy-b-yellow-lyrics"])
+        self.assertIn("Lyrics of Katy-b-yellow-lyrics", result["plain"])
+        self.assertEqual(len(cached), 1)
+
+    def test_name_variants_match(self):
+        m = genius.artist_matches
+        self.assertTrue(m("Beyonce", {"primary_artist": {"name": "Beyoncé"}}))
+        self.assertTrue(m("米津玄師", {"primary_artist": {"name": "Kenshi Yonezu (米津玄師)"}}))
+        self.assertTrue(m("The Beatles", {"primary_artist": {"name": "Beatles"}}))
+        self.assertTrue(m("Calvin Harris feat. Rihanna", {"primary_artist": {"name": "Calvin Harris"}}))
+        self.assertTrue(m("Rihanna", {"primary_artist": {"name": "Calvin Harris"},
+                                      "artist_names": "Calvin Harris (Ft. Rihanna)"}))
+        self.assertTrue(m("Duo B", {"primary_artist": {"name": "Duo A"}, "primary_artists": [{"name": "Duo B"}]}))
+        self.assertFalse(m("Queen", {"primary_artist": {"name": "Queens of the Stone Age"}}))
+        self.assertFalse(m("Katy B", {"primary_artist": {"name": "Coldplay"}}))
+        self.assertTrue(m("", {"primary_artist": {"name": "Anyone"}}), "no artist given: keep the first hit")
+
+
 if __name__ == "__main__":
     unittest.main()

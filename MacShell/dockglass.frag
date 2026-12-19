@@ -91,9 +91,23 @@ float ign(vec2 p)
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
+// The Dock passes blurPx 1.5 on the MultiEffect-blurred capture: up to this radius one trilinear mip fetch per channel
+// replaces the 24-tap disk (73 -> 3 fetches per pixel), with the mip level matched to the disk's blur (see liquidglass.frag).
+const float CHEAP_RAD = 2.0;
+
 vec3 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
 {
     float R   = max(rad, 0.5) * 1.5;
+    vec2  baseG = pItem + disp;
+    vec2  baseR = pItem + disp * (1.0 + disperse);
+    vec2  baseB = pItem + disp * (1.0 - disperse);
+    // disp == 0 or disperse == 0: one fetch per tap, same pixels as three (see liquidglass.frag)
+    bool  mono = (disp == vec2(0.0)) || (abs(disperse) < 1e-4);
+    if (rad <= CHEAP_RAD) {
+        float lc = clamp(0.45 * R + 0.1, 0.0, 6.0);
+        if (mono) return backdropLod(baseG, lc);
+        return vec3(backdropLod(baseR, lc).r, backdropLod(baseG, lc).g, backdropLod(baseB, lc).b);
+    }
     float gap = R * GAP_K;
     float lod = clamp(log2(max(gap, 1.0)) + 0.35, 0.0, 6.0);
     float rot = ign(gl_FragCoord.xy) * 6.2831853;
@@ -101,11 +115,6 @@ vec3 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
     float sr  = sin(rot);
     mat2  rotR = mat2(cr, sr, -sr, cr) * R;
     vec3  acc = vec3(0.0);
-    vec2  baseG = pItem + disp;
-    vec2  baseR = pItem + disp * (1.0 + disperse);
-    vec2  baseB = pItem + disp * (1.0 - disperse);
-    // disp == 0 or disperse == 0: one fetch per tap, same pixels as three (see liquidglass.frag)
-    bool  mono = (disp == vec2(0.0)) || (abs(disperse) < 1e-4);
     for (int i = 0; i < TAPS; ++i) {
         vec3 tap = TAP_LUT[i];
         vec2 o   = rotR * tap.xy;

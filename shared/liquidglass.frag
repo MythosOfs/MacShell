@@ -101,6 +101,14 @@ vec4 backdropLod(vec2 pItem, float lod)
     return textureLod(src, mirrorUV(uv), lod);
 }
 
+// Every glass caller except the Settings / installer pills (blurPx 6) passes blurPx 1.0-1.5 on a backdrop that MultiEffect
+// already blurred by >= 8 px, where the 24-tap disk adds almost nothing but costs 73 fetches per pixel with dispersion on.
+// Up to this radius blurredDisp takes 3-4 fetches instead: one trilinear mip fetch per channel. Within that range the disk
+// is a Gaussian of sigma ~0.45 R on mip level ~0.4, and a trilinear fetch at level L has a variance of ~L px^2 for L <= 1
+// and ~1 + 3 (L - 1) above, which `0.45 * R + 0.1` matches for R = 0.75..3 (offscreen diff < 1/255, see
+// tests/test_hillclimb_wave19_glass_shaders.py).
+const float CHEAP_RAD = 2.0;
+
 float ign(vec2 p)
 {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
@@ -113,19 +121,21 @@ vec4 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
     vec2  baseB = pItem + disp * (1.0 - disperse);
     // no refraction or no dispersion: all three channels sample the same spot, so one fetch per tap gives the same pixels as three
     bool  mono = (disp == vec2(0.0)) || (abs(disperse) < 1e-4);
-    float lod0 = clamp(log2(max(max(rad, 0.5) * 1.5 * GAP_K, 1.0)) + 0.35, 0.0, 6.0);
-    if (rad <= 0.01) {                                     // no blur: one fetch (per channel) instead of the 24-tap disk
+    float R   = max(rad, 0.5) * 1.5;                       // Gaussian reaches further than a flat disk
+    if (rad <= CHEAP_RAD) {                                // one fetch per channel (+ alpha) instead of the 24-tap disk
+        // rad 0 (refraction only) keeps the disk's base mip level; a small blur reads the mip level whose trilinear
+        // footprint has the variance of the disk's Gaussian plus its base level (see CHEAP_RAD)
+        float lc = rad <= 0.01 ? clamp(log2(max(R * GAP_K, 1.0)) + 0.35, 0.0, 6.0) : clamp(0.45 * R + 0.1, 0.0, 6.0);
         vec3 c;
         if (mono) {
-            c = backdropLod(baseG, lod0).rgb;
+            c = backdropLod(baseG, lc).rgb;
         } else {
-            c.r = backdropLod(baseR, lod0).r;
-            c.g = backdropLod(baseG, lod0).g;
-            c.b = backdropLod(baseB, lod0).b;
+            c.r = backdropLod(baseR, lc).r;
+            c.g = backdropLod(baseG, lc).g;
+            c.b = backdropLod(baseB, lc).b;
         }
-        return vec4(c, backdropLod(pItem, lod0).a);
+        return vec4(c, backdropLod(pItem, lc).a);
     }
-    float R   = max(rad, 0.5) * 1.5;                       // Gaussian reaches further than a flat disk
     float gap = R * GAP_K;                                 // spacing between neighbouring taps, px
     float lod = clamp(log2(max(gap, 1.0)) + 0.35, 0.0, 6.0);
     float rot = ign(gl_FragCoord.xy) * 6.2831853;

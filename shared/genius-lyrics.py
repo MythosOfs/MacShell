@@ -11,6 +11,7 @@ import re
 import json
 import hashlib
 import tempfile
+import unicodedata
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
@@ -103,6 +104,30 @@ def write_cache_atomic(cache_file, result):
         if tmp_path and os.path.exists(tmp_path):
             os.unlink(tmp_path)
 
+ARTIST_SPLIT = re.compile(r"\s*(?:,|&|;|/|\+|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b)\s*", re.IGNORECASE)
+
+def artist_tokens(name):
+    """Words of a name, case- and accent-folded ("Beyoncé" -> ["beyonce"])."""
+    s = unicodedata.normalize("NFKD", str(name or "")).casefold()
+    return re.findall(r"\w+", "".join(ch for ch in s if not unicodedata.combining(ch)))
+
+def _contains(seq, sub):
+    return bool(sub) and any(seq[i:i + len(sub)] == sub for i in range(len(seq) - len(sub) + 1))
+
+def artist_matches(requested, result):
+    """True if a Genius search hit is by the requested artist. Genius ranks by popularity, so hits[0] for a less
+    known artist is often another artist's song with the same title. An empty request accepts the first hit."""
+    wanted = [artist_tokens(p) for p in [requested] + ARTIST_SPLIT.split(requested or "")]
+    wanted = [w for w in wanted if w]
+    if not wanted:
+        return True
+    names = [(result.get("primary_artist") or {}).get("name"), result.get("artist_names")]
+    names += [a.get("name") for a in result.get("primary_artists") or [] if isinstance(a, dict)]
+    have = [artist_tokens(n) for n in names if isinstance(n, str)]
+    # whole words in order, either way round: "Beatles" ~ "The Beatles", "米津玄師" ~ "Kenshi Yonezu (米津玄師)",
+    # but "Queen" !~ "Queens of the Stone Age"
+    return any(_contains(h, w) or _contains(w, h) for w in wanted for h in have)
+
 def fetch_genius_lyrics(artist, title, cache_dir):
     os.makedirs(cache_dir, exist_ok=True)
     cache_key = cache_key_for(artist, title)
@@ -131,9 +156,12 @@ def fetch_genius_lyrics(artist, title, cache_dir):
         sections = data.get("response", {}).get("sections", [])
         for sec in sections:
             if sec.get("type") == "song":
-                hits = sec.get("hits", [])
-                if hits:
-                    song_path = hits[0].get("result", {}).get("path")
+                for hit in sec.get("hits", []):
+                    res = hit.get("result", {})
+                    if artist_matches(artist, res):
+                        song_path = res.get("path")
+                        break
+                if song_path:
                     break
 
         if not (isinstance(song_path, str) and song_path.startswith("/") and not song_path.startswith("//")):

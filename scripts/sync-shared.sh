@@ -41,6 +41,8 @@ shared_files=(
     burn.frag.qsb
     contourglow.frag
     contourglow.frag.qsb
+    cornerborder.frag
+    cornerborder.frag.qsb
     fade.frag
     fade.frag.qsb
     genius-lyrics.py
