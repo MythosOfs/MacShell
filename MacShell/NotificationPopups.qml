@@ -208,7 +208,11 @@ import "shared/I18n.js" as I18n
                                 }
                                 MouseArea {
                                     anchors.fill: parent
-                                    onClicked: { barRef.notifActivate(toast.nid); toast.dismiss(); }
+                                    onClicked: {
+                                        var nid = toast.nid, bar = barRef;
+                                        toast.dismiss();
+                                        bar.notifActivate(nid);
+                                    }
                                 }
                                 // the slab reveals the content (clip), and inside it the content comes into focus. The blur sits on an
                                 // inner layer with room to spread (auto padding), so it is soft all round instead of a cut-off smear,
@@ -238,19 +242,26 @@ import "shared/I18n.js" as I18n
                                     showClose: thov.hovered
                                     onCloseClicked: toast.dismiss()
                                     onActionClicked: actionId => {
-                                        var res = barRef.notifRefs[toast.nid] && barRef.notifRefs[toast.nid].resident === true;
-                                        barRef.notifInvokeAction(toast.nid, actionId, false);
+                                        // Dismiss before invoking: Quickshell can emit closed() synchronously inside
+                                        // invoke(), removing this Repeater delegate before a post-call toast.dismiss().
+                                        var nid = toast.nid, bar = barRef;
+                                        var res = !!(bar.notifRefs[nid] && bar.notifRefs[nid].resident === true);
                                         if (!res) toast.dismiss();
+                                        bar.notifInvokeAction(nid, actionId, false);
                                     }
                                     onReplyRequested: open => { if (open) barRef.notifStartReply(toast.nid, perScreenRef.modelData.name); else barRef.notifClearReply(toast.nid); }
                                     onReplySubmitted: txt => {
-                                        var res = barRef.notifRefs[toast.nid] && barRef.notifRefs[toast.nid].resident === true;
-                                        barRef.notifSendReply(toast.nid, txt, false);
+                                        var nid = toast.nid, bar = barRef;
+                                        var res = !!(bar.notifRefs[nid] && bar.notifRefs[nid].resident === true);
                                         if (!res) toast.dismiss();
+                                        bar.notifSendReply(nid, txt, false);
                                     }
                                     onReplyChipClicked: txt => {
-                                        var inline = barRef.notifReplyChip(toast.nid, txt);
+                                        var nid = toast.nid, bar = barRef;
+                                        var n = bar.notifRefs[nid];
+                                        var inline = !!(n && n.hasInlineReply);
                                         if (inline) toast.dismiss();
+                                        bar.notifReplyChip(nid, txt);
                                     }
                                 }
                                 }

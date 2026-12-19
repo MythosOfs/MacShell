@@ -212,9 +212,8 @@ Scope {
             if (h.kind === "window" && seen[h.title]) continue;
             out.push(h);
         }
-        if (didSem) sc.semRequestedInItems = true;
-        var sem = (typeof sc.semanticItems === "function") ? sc.semanticItems(s, out) : [];
-        if (didSem) sc.semRequestedInItems = false;
+        var sem = (typeof sc.semanticItemsImpl === "function") ? sc.semanticItemsImpl(s, out, didSem)
+                : (typeof sc.semanticItems === "function") ? sc.semanticItems(s, out) : [];
         for (var k = 0; k < sem.length && k < 4; k++) out.push(sem[k]);
         return out;
     }
@@ -236,7 +235,6 @@ Scope {
     property int semActiveReqId: 0
     property string semPendingQuery: ""
     property bool semGotLine: false
-    property bool semRequestedInItems: false
 
     function semanticWanted(s) {
         s = String(s || "").trim();
@@ -438,10 +436,13 @@ Scope {
         return function () { if (h && h.title) Quickshell.execDetached(["wl-copy", String(h.title)]); };
     }
     function semanticItems(q, taken) {
+        return sc.semanticItemsImpl(q, taken, false);
+    }
+    function semanticItemsImpl(q, taken, skipRequest) {
         var s = String(q || "").trim();
         if (!semanticWanted(s)) return [];
         var sq = semanticQueryOf(s);
-        if (!sc.semRequestedInItems) Qt.callLater(sc.requestSemantic, sq, true);
+        if (!skipRequest) Qt.callLater(sc.requestSemantic, sq, true);
         if (semResultsFor !== sq) return [];
         var seen = {};
         for (var i = 0; taken && i < taken.length; i++) seen[String(taken[i].title)] = true;

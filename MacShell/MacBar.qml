@@ -2813,7 +2813,7 @@ Scope {
         if (brightMode === "bl" && brightDev !== "") {
             blCurFile.reload(); blMaxFile.reload();
             var p = backlightPct(parseInt(blCurFile.text()), parseInt(blMaxFile.text()));
-            if (p >= 0) { brightness = p / 100; return; }
+            if (p >= 0) { if (p !== Math.round(brightness * 100)) brightness = p / 100; return; }
             brightDev = "";                                               // device gone: ask the script again
         }
         brightProc.running = true;
@@ -2839,7 +2839,7 @@ Scope {
                 root.brightKnown = true;
                 root.brightDev = f[0] === "bl" && /^[A-Za-z0-9_.:-]+$/.test(f[2] || "") ? f[2] : "";
                 var p = parseInt(f[1]);
-                if (!isNaN(p) && f[0] !== "none") root.brightness = p / 100;
+                if (!isNaN(p) && f[0] !== "none" && p !== Math.round(root.brightness * 100)) root.brightness = p / 100;
             }
         }
     }
