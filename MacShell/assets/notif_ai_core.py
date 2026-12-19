@@ -464,40 +464,54 @@ class NotifDaemon:
     def _post_model(self, host: str, port: int, key: str, body: dict):
         """POST /v1/chat/completions on a reused keep-alive connection to the current model target.
 
-        Five consecutive triage requests cost one TCP(+HTTP) handshake instead of five. The connection is dropped
-        whenever it cannot carry another request: the server asked to close, the body exceeded the read cap (unread
-        bytes would poison the next response), the target changed, or the request failed.
+        Five consecutive triage requests cost one TCP(+HTTP) handshake instead of five. llama.cpp (cpp-httplib)
+        silently closes an idle keep-alive connection after ~5 s or ~5 requests, without a `Connection: close`
+        header, so a request on a reused connection can fail with RemoteDisconnected/ConnectionResetError. Such a
+        failure is retried exactly once on a fresh connection instead of failing the triage and killing the model.
+        The connection is dropped whenever it cannot carry another request: the server asked to close, the body
+        exceeded the read cap (unread bytes would poison the next response), the target changed, or the retry failed.
         """
         http = _lazy("http.client")
+        json = _lazy("json")
         target = (host, int(port), key)
         conn = getattr(self, "_keep_conn", None)
         if conn is not None and getattr(self, "_keep_target", None) != target:
             self._drop_model_conn()
             conn = None
-        if conn is None:
-            conn = http.HTTPConnection(host, int(port), timeout=ASK_TIMEOUT)
-            self._keep_conn, self._keep_target = conn, target
+        # Only a connection that already carried a response can be stale; a brand-new one gets no retry.
+        reused = conn is not None and conn.sock is not None
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if key:
             headers["Authorization"] = "Bearer " + key
-        try:
-            # `request()` connects lazily, so a reused connection carries the next request without a new handshake.
-            conn.request("POST", "/v1/chat/completions", _lazy("json").dumps(body, allow_nan=False), headers)
-            r = conn.getresponse()
-            data = r.read(MAX_MODEL_RESPONSE_BYTES + 1)
-        except (OSError, ValueError, http.HTTPException):
-            no_socket = conn.sock is None      # connect() failed before a single byte went out
-            self._drop_model_conn()
-            if no_socket:
-                # Nothing was sent: the one-shot helper reports exactly the same connect error.
-                return _core.http_json(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
-            raise
-        if r.will_close or len(data) > MAX_MODEL_RESPONSE_BYTES:
-            self._drop_model_conn()
-        try:
-            return r.status, _lazy("json").loads(data or b"{}")
-        except (ValueError, RecursionError):
-            return r.status, {}
+        payload = json.dumps(body, allow_nan=False)
+        last_error = None
+        for attempt in range(2 if reused else 1):
+            if conn is None:
+                conn = http.HTTPConnection(host, int(port), timeout=ASK_TIMEOUT)
+                self._keep_conn, self._keep_target = conn, target
+            try:
+                # `request()` connects lazily, so a reused connection carries the next request without a handshake.
+                conn.request("POST", "/v1/chat/completions", payload, headers)
+                r = conn.getresponse()
+                data = r.read(MAX_MODEL_RESPONSE_BYTES + 1)
+            except (OSError, ValueError, http.HTTPException) as e:
+                # ConnectionResetError / BrokenPipeError / RemoteDisconnected / BadStatusLine are all covered here.
+                no_socket = conn.sock is None      # connect() failed before a single byte went out
+                self._drop_model_conn()
+                conn = None
+                last_error = (e, no_socket)
+                continue                           # at most one extra attempt, and only after a reused connection
+            if r.will_close or len(data) > MAX_MODEL_RESPONSE_BYTES:
+                self._drop_model_conn()
+            try:
+                return r.status, json.loads(data or b"{}")
+            except (ValueError, RecursionError):
+                return r.status, {}
+        e, no_socket = last_error
+        if no_socket:
+            # Nothing was sent: the one-shot helper reports exactly the same connect error.
+            return _core.http_json(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
+        raise e
 
     def _complete(self, model: str, body: dict):
         core = _shared_core()

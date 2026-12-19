@@ -263,9 +263,9 @@ class ModelStartProbe(Sandbox):
         calls = []
         real = core._core.listening_inodes
 
-        def counting(port):
+        def counting(port, host=None):
             calls.append(port)
-            return real(port)
+            return real(port, host=host)
 
         slot = core.LlamaSlot()
         with unittest.mock.patch.dict(os.environ, self.env), \

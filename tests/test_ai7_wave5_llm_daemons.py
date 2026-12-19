@@ -404,6 +404,12 @@ class _ChatHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.server.requests += 1
+        if self.server.mode == "silent" and getattr(self.server, "kill_next", False):
+            # What cpp-httplib does to an idle keep-alive socket: drop it with no response and no
+            # `Connection: close` header, so the client only sees RemoteDisconnected on its next request.
+            self.server.kill_next = False
+            self.close_connection = True
+            return
         if self.server.mode == "oversize":
             payload = b'{"choices":[{"message":{"content":"' + b"x" * (300 * 1024) + b'"}}]}'
         else:
@@ -419,6 +425,8 @@ class _ChatHandler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
         except OSError:
             pass
+        if self.server.mode == "silent":
+            self.server.kill_next = True
 
 
 class _NoLease:
@@ -463,6 +471,24 @@ class NotifKeepAlive(unittest.TestCase):
         self.assertEqual(statuses, [200] * 5)
         self.assertEqual(requests, 5)
         self.assertEqual(connections, 5, "an unread oversized body would poison the next response")
+
+    def test_a_silently_dropped_keep_alive_is_retried_once_without_killing_the_model(self):
+        srv = _server(_ChatHandler, mode="silent", requests=0, connections=0, kill_next=False)
+        daemon = notif.NotifDaemon()
+        daemon.port, daemon.key, daemon.model = srv.server_address[1], "", "m.gguf"
+        stops = []
+        try:
+            with unittest.mock.patch.object(notif, "_shared_core", lambda: _NoLease()), \
+                    unittest.mock.patch.object(daemon, "ensure_llama", lambda model: ""), \
+                    unittest.mock.patch.object(daemon, "stop_llama", side_effect=lambda: stops.append(1)):
+                outs = [daemon._complete("m.gguf", {"messages": []}) for _ in range(2)]
+        finally:
+            daemon._drop_model_conn()
+            _close_server(srv)
+        self.assertEqual([out[0] for out in outs], [200, 200])
+        self.assertEqual(stops, [], "a silently closed keep-alive socket must not kill the model")
+        self.assertEqual(srv.requests, 3, "the stale-socket request was not retried exactly once")
+        self.assertEqual(srv.connections, 2, "the retry must use exactly one fresh connection")
 
     def test_a_300_kib_request_is_refused_cleanly(self):
         with tempfile.TemporaryDirectory() as td:
