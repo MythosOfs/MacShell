@@ -16,8 +16,26 @@ if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
 else
     run="${XDG_STATE_HOME:-$HOME/.local/state}/macshell"
 fi
-# a Game Mode SIGSTOP blocks mpv from handling the IPC packet: wake it first
-pkill -CONT -x mpvpaper >/dev/null 2>&1
+
+# Only OUR players: the mpvpaper processes in the process group of the MacShell wallpaper supervisor (pid in $supfile,
+# see macshell-setwall.sh). Never `pkill -x mpvpaper`: that also hit mpvpaper instances the user started (R3-BUG-002).
+# Without a valid supervisor group nothing is signalled.
+supfile="$HOME/.cache/macshell/wallsup.pid"
+own_players() {
+    _g=$(cat "$supfile" 2>/dev/null)
+    case "$_g" in ''|*[!0-9]*) return 0 ;; esac
+    if grep -aq 'macshell-wallsupervisor\.sh' "/proc/$_g/cmdline" 2>/dev/null || pgrep -g "$_g" -x mpvpaper >/dev/null 2>&1; then
+        pgrep -g "$_g" -x mpvpaper 2>/dev/null
+    fi
+}
+sig_players() { # sig_players <STOP|CONT>
+    for _p in $(own_players); do kill "-$1" "$_p" 2>/dev/null; done
+}
+# Game Mode keeps the players stopped: never wake them (R3-BUG-001) and send no IPC, only persist the marker.
+gaming=0
+[ -e "$run/macshell-gaming.state" ] && gaming=1
+# a Game Mode SIGSTOP blocks mpv from handling the IPC packet: wake it first (only outside Game Mode)
+[ "$gaming" = 1 ] || sig_players CONT
 
 # One JSON line to an mpv IPC socket. `nc -U -N` needs openbsd-netcat (not a dependency, and the pause then silently
 # did nothing): socat first, then python3, and netcat only as the last resort (BUG-215).
@@ -36,11 +54,22 @@ s.shutdown(socket.SHUT_WR)' "$1" >/dev/null 2>&1
     fi
 }
 
-for s in "$run"/macshell-mpv-*.sock; do
-    [ -S "$s" ] || continue
-    o=${s##*/macshell-mpv-}; o=${o%.sock}
-    case "$1" in all) ;; *) [ "$o" = "$1" ] || continue ;; esac
-    ipc_send "$s" "$(printf '{"command":["set_property","pause",%s]}' "$v")"
-    # remember the state so the supervisor re-applies it after restarting mpvpaper
-    printf '%s\n' "$v" > "$run/macshell-mpv-$o.paused"
-done
+# the marker is written even when the socket does not exist yet, so a supervisor that is about to (re)spawn that
+# output starts paused (R3-BUG-004)
+mark() { printf '%s\n' "$v" > "$run/macshell-mpv-$1.paused"; }
+if [ "$1" = all ]; then
+    for s in "$run"/macshell-mpv-*.sock "$run"/macshell-mpv-*.paused; do
+        [ -e "$s" ] || continue
+        o=${s##*/macshell-mpv-}; o=${o%.sock}; o=${o%.paused}
+        case " $seen " in *" $o "*) continue ;; esac
+        seen="$seen $o"
+        s="$run/macshell-mpv-$o.sock"
+        [ "$gaming" = 1 ] || { [ -S "$s" ] && ipc_send "$s" "$(printf '{"command":["set_property","pause",%s]}' "$v")"; }
+        mark "$o"
+    done
+else
+    s="$run/macshell-mpv-$1.sock"
+    [ "$gaming" = 1 ] || { [ -S "$s" ] && ipc_send "$s" "$(printf '{"command":["set_property","pause",%s]}' "$v")"; }
+    mark "$1"
+fi
+exit 0

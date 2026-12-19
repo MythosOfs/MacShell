@@ -26,11 +26,14 @@ s.shutdown(socket.SHUT_WR)' "$1" >/dev/null 2>&1
     fi
 }
 
+# fork-free: `read` is a builtin, `$(cat ...)` forked a subshell and a cat on every call (R3-PERF-008)
+state_ok() { cur=""; IFS= read -r cur 2>/dev/null < "$state"; [ "$cur" = "$src" ]; }
+
 spawn_out() {
     out="$1"
     (
         fails=0; delay=1
-        while [ "$(cat "$state" 2>/dev/null)" = "$src" ]; do
+        while state_ok; do
             t=$(date +%s)
             mpvpaper -o "$opts input-ipc-server=$run/macshell-mpv-$out.sock" "$out" "$play" >/dev/null 2>&1 </dev/null &
             mpid=$!
@@ -44,8 +47,10 @@ spawn_out() {
             if [ -S "$run/macshell-mpv-$out.sock" ] && [ "$(cat "$run/macshell-mpv-$out.paused" 2>/dev/null)" = true ]; then
                 ipc_send "$run/macshell-mpv-$out.sock" '{"command":["set_property","pause",true]}'
             fi
+            # Game Mode is on: a (re)spawned player must not decode while the game runs (R3-BUG-003)
+            [ -e "$run/macshell-gaming.state" ] && kill -STOP "$mpid" 2>/dev/null
             wait "$mpid"
-            [ "$(cat "$state" 2>/dev/null)" = "$src" ] || exit 0
+            state_ok || exit 0
             if [ $(( $(date +%s) - t )) -lt 10 ]; then
                 fails=$((fails + 1))
                 delay=$((delay * 2)); [ "$delay" -gt 60 ] && delay=60
@@ -69,7 +74,6 @@ for out in "$@"; do
 done
 
 # Follow the monitor list: start children for new outputs, stop and clean up children whose output is gone.
-state_ok() { [ "$(cat "$state" 2>/dev/null)" = "$src" ]; }
 reconcile() {
     now=$(hyprctl -j monitors 2>/dev/null | jq -r '.[].name' 2>/dev/null)
     [ -n "$now" ] || return 0
@@ -123,15 +127,21 @@ case "${HYPRLAND_INSTANCE_SIGNATURE:-}" in
         done
         ;;
 esac
-evread() { # evread <fifo path> — follow the event socket into <fifo>; reconnects if Hyprland restarts
-    # Without socat and python3 there is nothing that could read the socket: report that through the fifo, so the main
-    # loop falls back to polling instead of blocking forever on a fifo that never gets a writer.
+# newest live Hyprland event socket (the signature changes when Hyprland restarts)
+resolve_sock2() {
+    _best=""
+    for _c in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/hypr/*/.socket2.sock; do
+        [ -S "$_c" ] || continue
+        if [ -z "$_best" ] || [ "$_c" -nt "$_best" ]; then _best="$_c"; fi
+    done
+    printf '%s' "$_best"
+}
+connect_once() { # connect_once <fifo> — returns when the connection ends
     if command -v socat >/dev/null 2>&1; then
-        while :; do socat -u "UNIX-CONNECT:$sock2" "OPEN:$1,creat,append" >/dev/null 2>&1; sleep 1; done
-    elif command -v python3 >/dev/null 2>&1; then
-        while :; do
-            python3 - "$sock2" "$1" >/dev/null 2>&1 <<'PY'
-import socket, sys, time
+        socat -u "UNIX-CONNECT:$sock2" "OPEN:$1,creat,append" >/dev/null 2>&1
+    else
+        python3 - "$sock2" "$1" >/dev/null 2>&1 <<'PY'
+import socket, sys
 sock, fifo = sys.argv[1], sys.argv[2]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.connect(sock)
@@ -145,13 +155,39 @@ with open(fifo, "a", buffering=1) as out:
         while b"\n" in buf:
             line, buf = buf.split(b"\n", 1)
             out.write(line.decode("utf-8", "replace") + "\n")
-time.sleep(0.5)
 PY
-            sleep 1
-        done
-    else
-        printf 'event-fallback\n' > "$1" 2>/dev/null
     fi
+}
+evread() { # evread <fifo path> — follow the event socket into <fifo>; reconnects if Hyprland restarts
+    # Without socat and python3 there is nothing that could read the socket: report that through the fifo, so the main
+    # loop falls back to polling instead of blocking forever on a fifo that never gets a writer.
+    if ! command -v socat >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
+        printf 'event-fallback\n' > "$1" 2>/dev/null
+        return 0
+    fi
+    # A stale socket path (Hyprland restarted) used to be retried twice a second forever, a fork storm (R3-BUG-006).
+    # Now: exponential backoff 1 -> 30 s; after 5 failures re-resolve the newest socket; after 10 give up to polling.
+    fails=0; delay=1
+    while :; do
+        t=$(date +%s)
+        connect_once "$1"
+        if [ $(( $(date +%s) - t )) -ge 10 ]; then
+            fails=0; delay=1
+        else
+            fails=$((fails + 1))
+        fi
+        if [ "$fails" -ge 5 ]; then
+            new=$(resolve_sock2)
+            if [ -n "$new" ] && [ "$new" != "$sock2" ]; then
+                sock2="$new"; fails=0; delay=1
+            elif [ "$fails" -ge 10 ]; then
+                printf 'event-fallback\n' > "$1" 2>/dev/null
+                return 0
+            fi
+        fi
+        sleep "$delay"
+        if [ "$fails" -gt 0 ]; then delay=$((delay * 2)); [ "$delay" -gt 30 ] && delay=30; fi
+    done
 }
 event_fallback=0
 # Only listen when something can read the socket: with neither socat nor python3 the read below would block forever
@@ -168,8 +204,9 @@ if [ -n "$sock2" ] && { command -v socat >/dev/null 2>&1 || command -v python3 >
             line=""
             read -r line <&3
             case "$line" in
-                # 3<&-: the players started from here must not inherit this fifo, or every mpvpaper keeps it open
-                monitor*) reconcile 3<&- ;;
+                # 3<&-: the players started from here must not inherit this fifo, or every mpvpaper keeps it open.
+                # Only a monitor event can change the monitor list, and only then is the wallpaper state re-read.
+                monitor*) state_ok || break; reconcile 3<&- ;;
                 event-fallback) event_fallback=1; break ;;
             esac
         done

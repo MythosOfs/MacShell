@@ -23,7 +23,8 @@ MPV_OPTS="no-audio loop-file=inf profile=fast panscan=1.0 hwdec=vaapi${igpu:+ va
 
 is_video() { case "$(printf %s "$1" | tr 'A-Z' 'a-z')" in *.mp4|*.webm|*.mkv|*.mov|*.m4v) return 0 ;; esac; return 1; }
 # cache key: path + mtime + size + inode, so a replaced file with the same mtime is not served from the old cache
-key_of() { printf '%s:%s:%s:%s' "$1" "$(stat -c %Y "$1" 2>/dev/null)" "$(stat -c %s "$1" 2>/dev/null)" "$(stat -c %i "$1" 2>/dev/null)" | md5sum | cut -c1-16; }
+# (one stat instead of three: same "path:mtime:size:inode" string, so existing cache keys stay valid)
+key_of() { _st=$(stat -c '%Y:%s:%i' -- "$1" 2>/dev/null) || _st="::"; printf '%s:%s' "$1" "$_st" | md5sum | cut -c1-16; }
 # absolute, canonical path: relative paths and a leading '-' must not reach ffmpeg as an option
 abs_path() { readlink -f -- "$1" 2>/dev/null || printf '%s' "$1"; }
 
@@ -96,7 +97,7 @@ anim_for() {
 awww_ready() {
     awww query >/dev/null 2>&1 && return 0
     pgrep -x awww-daemon >/dev/null || { setsid awww-daemon >/dev/null 2>&1 & }
-    for i in 1 2 3 4 5 6 7 8 9 10; do awww query >/dev/null 2>&1 && return 0; sleep 0.3; done
+    for _ in 1 2 3 4 5 6 7 8 9 10; do awww query >/dev/null 2>&1 && return 0; sleep 0.3; done
     return 1
 }
 
@@ -128,7 +129,7 @@ stop_video() {
     for p in $(pgrep -g "$g" -x mpvpaper 2>/dev/null); do
         kill -CONT "$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null
     done
-    for i in 1 2 3 4 5; do
+    for _ in 1 2 3 4 5; do
         [ -n "$(pgrep -g "$g" -x mpvpaper 2>/dev/null)" ] || break
         sleep 0.1
     done
@@ -143,6 +144,8 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 start_video() {
     src="$1"; play="$2"
     stop_video
+    # a late call for an older video must never start (and later kill) the supervisor of the newer pick (R3-BUG-005)
+    [ "$(cat "$state" 2>/dev/null)" = "$src" ] || return 0
     printf '%s\n' "$play" > "$HOME/.config/macshell/wallpaper-video-play"     # the optimized copy (MacLock plays this one)
     # one supervised mpvpaper per monitor, each with an IPC socket: MacShell pauses a monitor's video while windows
     # cover it (or the screen is locked) and resumes it when the desktop shows again — no decoding nobody can see
@@ -158,7 +161,20 @@ start_video() {
     rm -f "$run"/macshell-mpv-*.paused "$run"/macshell-mpv-*.gaveup
     # shellcheck disable=SC2086 # $outs is an intentional list of monitor names
     setsid sh "$here/macshell-wallsupervisor.sh" "$src" "$play" "$state" "$MPV_OPTS" "$supfile" "$run" "$log" $outs \
-        >/dev/null 2>&1 </dev/null &
+        9>&- >/dev/null 2>&1 </dev/null &
+}
+
+# serialize the check -> stop_video -> start_video section of concurrent setwall calls (R3-BUG-005). Takes the lock on
+# fd 9 of the calling subshell; start_video closes fd 9 for the supervisor, so the lock never outlives the section.
+wall_lock() {
+    command -v flock >/dev/null 2>&1 || return 0
+    if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
+        _lr="$XDG_RUNTIME_DIR"
+    else
+        _lr="${XDG_STATE_HOME:-$HOME/.local/state}/macshell"
+        mkdir -p "$_lr" && chmod 700 "$_lr" || return 0
+    fi
+    exec 9>"$_lr/macshell-setwall.lock" && flock 9
 }
 
 case "$1" in
@@ -181,14 +197,19 @@ if is_video "$f"; then
     # build the optimized copy in the background (only the first time), then play it
     (
         play=$(anim_for "$f")
+        wall_lock
         [ "$(cat "$state" 2>/dev/null)" = "$f" ] || exit 0      # another wallpaper was picked meanwhile
         start_video "$f" "$play"
+        exec 9>&-                                               # release the lock before the slow glass build
         g=$(glass_for "$play")
         [ "$(cat "$state" 2>/dev/null)" = "$f" ] && [ -s "$g" ] && printf '%s\n' "$g" > "$HOME/.config/macshell/wallpaper-video-glass"
     ) >/dev/null 2>&1 </dev/null &
 else
-    rm -f "$state" "$HOME/.config/macshell/wallpaper-video-play" "$HOME/.config/macshell/wallpaper-video-glass"
-    stop_video
+    (
+        wall_lock
+        rm -f "$state" "$HOME/.config/macshell/wallpaper-video-play" "$HOME/.config/macshell/wallpaper-video-glass"
+        stop_video
+    )
     awww_ready && awww img "$f" --transition-type grow --transition-duration 0.9 >/dev/null 2>&1
     printf '%s\n' "$f"
 fi
