@@ -25,7 +25,7 @@ function extract(src, name) {
 }
 
 const shared = ["positionKey", "rectanglesOverlap", "widgetRects", "dockRect"];
-const newSrc = [...shared, "gridCells", "isCellFree", "computeLayout", "nearestFreePlace"].map((n) => extract(qml, n)).join("\n");
+const newSrc = [...shared, "gridCells", "isCellFree", "layoutGrid", "nearestFreeCell", "computeLayout", "nearestFreePlace"].map((n) => extract(qml, n)).join("\n");
 const refSrc = shared.map((n) => extract(qml, n)).join("\n") + `
     function collidesWithWidget(x, y, screenName) {
         var rects = widgetRects(screenName);

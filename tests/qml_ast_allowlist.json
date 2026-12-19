@@ -672,34 +672,6 @@
     "reason": "non-plain-map computed write m[k] (js) in MouseArea (fn:<anon>(mouse))"
   },
   {
-    "file": "MacShell/Desktop.qml",
-    "object_type": "StdioCollector",
-    "enclosing_scope": "bind:onStreamFinished",
-    "scope_sha256": "ca5eb5102815dff6a1d628da53c6f37905ca2bbce180e00d1ce5e9e6c3fb1865",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "nm[iconProc.pending]",
-    "expr_sha256": "82a3537ff0dbce7eec35d69edc3a189ee6f17d82f353a553f9aa96cb0be3ce89",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "name",
-    "reason": "non-plain-map computed write nm[iconProc.pending] (js) in StdioCollector (bind:onStreamFinished)"
-  },
-  {
-    "file": "MacShell/Desktop.qml",
-    "object_type": "StdioCollector",
-    "enclosing_scope": "bind:onStreamFinished",
-    "scope_sha256": "ca5eb5102815dff6a1d628da53c6f37905ca2bbce180e00d1ce5e9e6c3fb1865",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "nm[k2]",
-    "expr_sha256": "4a8aab79c4e18a6471bff3ec707cc2d9c9bb8a7c5a8781bec90cb85587726373",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "root.appIconNames[k2]",
-    "reason": "non-plain-map computed write nm[k2] (js) in StdioCollector (bind:onStreamFinished)"
-  },
-  {
     "file": "MacShell/DesktopIcon.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",

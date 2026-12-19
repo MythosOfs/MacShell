@@ -41,8 +41,34 @@ Scope {
     property bool useStacks: false          // macOS Desktop Stacks
     property string stackGroupBy: "kind"    // "kind" | "date"
     property var activeStack: null          // expanded stack object { stackName, stackItems }
-    readonly property var items: DesktopWidgets.buildDesktopStacks(rawItems, useStacks, stackGroupBy, Date.now())
+    readonly property var items: DesktopWidgets.buildDesktopStacks(rawItems, useStacks, stackGroupBy, stackNow)
+    // the "now" that date stacks sort by (a bare Date.now() in the binding never re-evaluated): moved on only when a file
+    // crosses its 24 h / 7 day line, so the stacks regroup on their own without rebuilding the layout every tick.
+    // stackNextChange 0 = refresh at the next stackTick() (stacks were off or not by date).
+    property real stackNow: Date.now()
+    property real stackNextChange: 0
+    function stackTick() {
+        var now = Date.now(), next = Infinity;
+        if (now >= stackNextChange) stackNow = now;
+        if (!useStacks || stackGroupBy !== "date") { stackNextChange = 0; stackClock.stop(); return; }
+        for (var i = 0; i < rawItems.length; i++) {
+            var m = Number(rawItems[i].mtime || 0);
+            if (m <= 0) continue;
+            m = m < 1e12 ? m * 1000 : m;
+            if (m + 86400000 > stackNow) next = Math.min(next, m + 86400000);
+            else if (m + 7 * 86400000 > stackNow) next = Math.min(next, m + 7 * 86400000);
+        }
+        stackNextChange = next;
+        if (next === Infinity) { stackClock.stop(); return; }
+        // capped at an hour: the monotonic timer stands still during suspend, the wall clock does not
+        stackClock.interval = Math.max(1000, Math.min(3600000, next - now + 1000));
+        stackClock.restart();
+    }
+    Timer { id: stackClock; onTriggered: root.stackTick() }
+    onUseStacksChanged: stackTick()
+    onStackGroupByChanged: stackTick()
     property var places: ({})               // "screen::name" → { x, y }
+    property bool sheetsWarmed: false       // one screen's sheets were warmed up this process (see PanelWindow.warm)
 
     // ── selection (path → true) ──
     property var selection: ({})
@@ -153,13 +179,31 @@ Scope {
             return a;
         }
         function score(x, y) { return overlapArea(x, y) * 1000 + (x - px) * (x - px) + (y - py) * (y - py); }
-        var bx = Math.max(x0, Math.min(x1, px)), by = Math.max(y0, Math.min(y1, py)), best = score(bx, by);
-        if (overlapArea(bx, by) > 0 || bx !== px || by !== py) {
-            for (var x = x0; x <= x1; x += 24)
-                for (var y = y0; y <= y1; y += 24) {
-                    var sc = score(x, y);
-                    if (sc < best) { best = sc; bx = x; by = y; }
+        // one column of the 24 px grid, walked up and down from py; a score is never below the bare distance, so a
+        // direction ends once that alone loses, and the column (and every one further out) once dx² does
+        function column(c) {
+            var dx = xs[c] - px;
+            if (dx * dx > best) return false;
+            for (var step = -1; step <= 1; step += 2)
+                for (var r = step < 0 ? r0 - 1 : r0; r >= 0 && r < ys.length; r += step) {
+                    var dy = ys[r] - py;
+                    if (dx * dx + dy * dy > best) break;
+                    var sc = score(xs[c], ys[r]), k = c * ys.length + r;
+                    if (sc < best || (sc === best && k < bestK)) { best = sc; bestK = k; bx = xs[c]; by = ys[r]; }
                 }
+            return true;
+        }
+        var bx = Math.max(x0, Math.min(x1, px)), by = Math.max(y0, Math.min(y1, py)), best = score(bx, by);
+        var xs = [], ys = [], bestK = -1, c0 = 0, r0 = 0;
+        // the same answer as scoring the whole grid front to back with a strict <: the clamped spot wins ties, then the
+        // first grid point in scan order (k); with a non-finite point no grid score can beat the clamped one
+        if ((overlapArea(bx, by) > 0 || bx !== px || by !== py) && isFinite(px) && isFinite(py)) {
+            for (var x = x0; x <= x1; x += 24) xs.push(x);
+            for (var y = y0; y <= y1; y += 24) ys.push(y);
+            while (c0 < xs.length && xs[c0] < px) c0++;
+            while (r0 < ys.length && ys[r0] < py) r0++;
+            for (var c = c0; c < xs.length && column(c); c++) {}
+            for (c = c0 - 1; c >= 0 && column(c); c--) {}
         }
         return { x: bx, y: by, score: best };
     }
@@ -187,41 +231,66 @@ Scope {
             if (rectanglesOverlap(cell.x, cell.y, cellW, cellH, widgets[i], 8)) return false;
         return !(dockR && rectanglesOverlap(cell.x, cell.y, cellW, cellH, dockR, 4));
     }
+    // a layout pass's view of a screen's grid: the cells (rows per column, column count) and which of them a widget
+    // or the Dock covers, checked once per pass instead of once per item and cell
+    function layoutGrid(screenName, screenW, screenH) {
+        var cells = gridCells(screenW, screenH), wr = widgetRects(screenName), dr = dockRect(screenName, screenW, screenH);
+        var rows = 0, blocked = [], none = ({});
+        while (rows < cells.length && cells[rows].x === cells[0].x) rows++;
+        for (var j = 0; j < cells.length; j++) blocked.push(!isCellFree(cells[j], wr, dr, none));
+        return { cells: cells, rows: rows, cols: rows > 0 ? cells.length / rows : 0, blocked: blocked };
+    }
+    // index of the free (occ[j] falsy) cell nearest to (wx, wy), -1 if none; of equally near cells the first in cell
+    // order wins, exactly like a front-to-back scan. Columns and rows are walked outward from the point and a
+    // direction stops once its distance alone loses, so a pass costs about the cells around the point, not the screen.
+    function nearestFreeCell(g, occ, wx, wy) {
+        var cells = g.cells, rows = g.rows, cols = g.cols, best = Infinity, bestJ = -1, c0 = 0, r0 = 0;
+        if (cols === 0 || !isFinite(wx) || !isFinite(wy)) return -1;
+        function idx(col, row) { return (cols - 1 - col) * rows + row; }   // col 0 = leftmost; cells run right to left
+        function column(col) {
+            var dx = cells[idx(col, 0)].x - wx;
+            if (dx * dx > best) return false;
+            for (var step = -1; step <= 1; step += 2)
+                for (var row = step < 0 ? r0 - 1 : r0; row >= 0 && row < rows; row += step) {
+                    var j = idx(col, row), dy = cells[j].y - wy, dist = dx * dx + dy * dy;
+                    if (dist > best) break;
+                    if (!occ[j] && (dist < best || j < bestJ)) { best = dist; bestJ = j; }
+                }
+            return true;
+        }
+        while (c0 < cols && cells[idx(c0, 0)].x < wx) c0++;
+        while (r0 < rows && cells[r0].y < wy) r0++;
+        for (var c = c0; c < cols && column(c); c++) {}
+        for (c = c0 - 1; c >= 0 && column(c); c--) {}
+        return bestJ;
+    }
     function computeLayout(screenName, screenW, screenH) {
-        var cells = gridCells(screenW, screenH), result = ({}), taken = ({});
-        var wr = widgetRects(screenName), dr = dockRect(screenName, screenW, screenH);
+        var g = layoutGrid(screenName, screenW, screenH), occ = g.blocked.slice(), result = ({}), next = 0;
         var legacyAllowed = Quickshell.screens.length > 0 && screenName === Quickshell.screens[0].name;
         for (var i = 0; i < items.length; i++) {
-            var name = items[i].name, wanted = places[positionKey(screenName, name)];
+            var name = items[i].name, wanted = places[positionKey(screenName, name)], j = -1;
             if (!wanted && legacyAllowed) wanted = places[name];
-            var best = null, bestDistance = Infinity;
-            for (var j = 0; j < cells.length; j++) {
-                var c = cells[j];
-                if (!isCellFree(c, wr, dr, taken)) continue;
-                if (!wanted) { best = c; break; }
-                var wantedX = Number(wanted.x) < 0 ? screenW + Number(wanted.x) : Number(wanted.x);
-                var dx = c.x - wantedX, dy = c.y - Number(wanted.y), dist = dx * dx + dy * dy;
-                if (dist < bestDistance) { bestDistance = dist; best = c; if (dist === 0) break; }
+            if (wanted) {
+                j = nearestFreeCell(g, occ, Number(wanted.x) < 0 ? screenW + Number(wanted.x) : Number(wanted.x), Number(wanted.y));
+            } else {
+                // cells only ever get taken during a pass, so the first free one never moves backwards
+                while (next < occ.length && occ[next]) next++;
+                if (next < occ.length) j = next;
             }
-            result[name] = best;
-            if (best) taken[best.x + "," + best.y] = true;
+            result[name] = j < 0 ? null : g.cells[j];
+            if (j >= 0) occ[j] = true;
         }
         return result;
     }
     function nearestFreePlace(name, screenName, x, y, screenW, screenH, layout) {
-        var cells = gridCells(screenW, screenH), taken = ({}), best = null, bestDistance = Infinity;
-        var wr = widgetRects(screenName), dr = dockRect(screenName, screenW, screenH);
+        var g = layoutGrid(screenName, screenW, screenH), occ = g.blocked.slice(), taken = ({});
         for (var key in layout) {
             var p = layout[key];
             if (key !== name && p) taken[p.x + "," + p.y] = true;
         }
-        for (var i = 0; i < cells.length; i++) {
-            var c = cells[i];
-            if (!isCellFree(c, wr, dr, taken)) continue;
-            var dx = c.x - x, dy = c.y - y, dist = dx * dx + dy * dy;
-            if (dist < bestDistance) { bestDistance = dist; best = c; }
-        }
-        return best;
+        for (var i = 0; i < g.cells.length; i++) if (taken[g.cells[i].x + "," + g.cells[i].y]) occ[i] = true;
+        var j = nearestFreeCell(g, occ, x, y);
+        return j < 0 ? null : g.cells[j];
     }
 
     function pointOverWidget(x, y, screenName) {
@@ -507,11 +576,17 @@ Scope {
             }
         }
     }
+    readonly property string deskWatchScript: [
+        'ev="-e create -e delete -e moved_to -e moved_from -e attrib -e delete_self -e move_self"',
+        'if command -v setpriv >/dev/null 2>&1; then exec setpriv --pdeathsig TERM -- inotifywait -m -q $ev -- "$1"; fi',
+        'exec inotifywait -m -q $ev -- "$1"'
+    ].join('\n')
     Process {
         id: deskWatch
         running: deskWatchRetry.active && deskWatchRetry.wanted
-        command: ["inotifywait", "-m", "-q", "-e", "create", "-e", "delete", "-e", "moved_to", "-e", "moved_from", "-e", "attrib",
-            "-e", "delete_self", "-e", "move_self", root.dir]
+        // exec keeps inotifywait the direct child (signal(15) below reaches it); --pdeathsig ends it with the shell
+        // instead of leaving it watching an orphaned folder after qs exits
+        command: ["sh", "-c", root.deskWatchScript, "sh", root.dir]
         stdout: SplitParser {
             onRead: data => {
                 // the folder itself was deleted or renamed: inotifywait -m keeps running but watches nothing, so end it
@@ -554,20 +629,11 @@ Scope {
         places = m; savePlaces();
     }
     readonly property string folderScript: decodeURIComponent(String(Qt.resolvedUrl("assets/open-folder.sh")).replace(/^file:\/\//, ""))
+    // a .desktop on the Desktop can come from anywhere (a download, an archive): open-path.sh runs it only from a
+    // trusted location or after the user confirms what it will run, never blindly
+    readonly property string openPathScript: decodeURIComponent(String(Qt.resolvedUrl("assets/open-path.sh")).replace(/^file:\/\//, ""))
     function openItem(it) {
-        if (it.isApp) {
-            var id = it.name.replace(/\.desktop$/i, "");
-            var launchScript = "if command -v dex >/dev/null 2>&1; then dex \"$1\" && exit 0; fi; "
-                + "if command -v gtk-launch >/dev/null 2>&1; then gtk-launch \"$2\" 2>/dev/null && exit 0; fi; "
-                + "exec_line=$(awk -F= '$0 == \"[Desktop Entry]\" { active=1; next } active && /^\\[/ { exit } active && $1 == \"Exec\" { sub(/^[^=]*=/, \"\"); print; exit }' \"$1\"); "
-                + "terminal=$(awk -F= '$0 == \"[Desktop Entry]\" { active=1; next } active && /^\\[/ { exit } active && $1 == \"Terminal\" { print tolower($2); exit }' \"$1\"); "
-                + "exec_line=$(printf '%s\\n' \"$exec_line\" | sed -E 's/%[fFuUdDnNickvm]//g; s/%%/%/g'); "
-                + "[ -n \"$exec_line\" ] || exec xdg-open \"$1\"; "
-                + "if [ \"$terminal\" = true ]; then for t in x-terminal-emulator kitty foot alacritty wezterm konsole xfce4-terminal xterm; do c=$(command -v \"$t\" 2>/dev/null) || continue; \"$c\" -e sh -c \"$exec_line\" && exit 0; done; fi; "
-                + "exec sh -c \"$exec_line\"";
-            Quickshell.execDetached(["sh", "-c", launchScript, "sh", it.path, id]);
-            return;
-        }
+        if (it.isApp) { Quickshell.execDetached(["bash", openPathScript, it.path]); return; }
         // folders open in a graphical file manager (the system default, unless that is a terminal program); files go through the Bar's viewer / xdg-open
         if (it.isDir) { Quickshell.execDetached(["bash", folderScript, it.path]); return; }
         if (hub && hub.bar && hub.bar.openPath) { hub.bar.openPath(it.path); return; }
@@ -594,6 +660,7 @@ Scope {
     property var trashHidden: ({})
     Timer { id: trashHiddenClear; interval: 1800; onTriggered: root.trashHidden = ({}) }
     function trash(path) { trashMany([path]); }
+    function trashInfoPath(path) { return String(path).split("/").map(encodeURIComponent).join("/"); }
     function trashMany(paths) {
         var th = {}; for (var hk in trashHidden) th[hk] = true;
         for (var hi = 0; hi < paths.length; hi++) th[paths[hi]] = true;
@@ -603,17 +670,22 @@ Scope {
         var script = [
             'files="$HOME/.local/share/Trash/files"; info="$HOME/.local/share/Trash/info"',
             'mkdir -p "$files" "$info"',
-            'for f in "$@"; do',
+            'while [ $# -ge 2 ]; do',
+            '  f="$1"; uri="$2"; shift 2',
             '  [ -e "$f" ] || continue',
             '  if gio trash "$f" 2>/dev/null && [ ! -e "$f" ]; then continue; fi',
             '  b=$(basename -- "$f"); stem="$b"; ext=""; case "$b" in *.*) stem="${b%.*}"; ext=".${b##*.}";; esac',
             '  n="$b"; i=2; while [ -e "$files/$n" ] || [ -e "$info/$n.trashinfo" ]; do n="$stem $i$ext"; i=$((i+1)); done',
             '  if mv -- "$f" "$files/$n" 2>/dev/null; then',
-            '    printf "[Trash Info]\\nPath=%s\\nDeletionDate=%s\\n" "$(printf %s "$f" | sed "s/ /%20/g")" "$(date +%Y-%m-%dT%H:%M:%S)" > "$info/$n.trashinfo"',
+            '    printf "[Trash Info]\\nPath=%s\\nDeletionDate=%s\\n" "$uri" "$(date +%Y-%m-%dT%H:%M:%S)" > "$info/$n.trashinfo"',
             '  fi',
             'done'
         ].join("\n");
-        Quickshell.execDetached(["sh", "-c", script, "sh"].concat(paths));
+        // each path goes with its Path= value: percent-encoded per segment (the spec's URI escaping), so a %, #, newline
+        // or non-ASCII name restores to the right place
+        var args = [];
+        for (var pi = 0; pi < paths.length; pi++) args.push(paths[pi], trashInfoPath(paths[pi]));
+        Quickshell.execDetached(["sh", "-c", script, "sh"].concat(args));
         clearSelection();
         rescan.restart();
     }
@@ -665,9 +737,12 @@ Scope {
             // any glass (right-click menu or a sheet) on screen?
             readonly property bool glassNeeded: dctx.open || renameSheet.visible || previewSheet.visible || picSheet.visible || linkSheet.visible || glyphSheet.visible || emojiSheet.visible
             // Shortly after start-up every sheet is shown once at opacity 0.01: the glass (shaders, blur and mask objects, canvases) gets
-            // built and compiled then, instead of during the first real Quick Preview.
+            // built and compiled then, instead of during the first real Quick Preview. Only one screen does that at start-up; the
+            // others (and windows re-made after a monitor change) warm up the first time the pointer reaches them.
             property bool warm: false
-            Timer { running: true; interval: 3000; onTriggered: { w.warm = true; warmOff.start(); } }
+            property bool warmed: false
+            function warmUp() { if (warmed) return; warmed = true; root.sheetsWarmed = true; warm = true; warmOff.start(); }
+            Timer { running: !root.sheetsWarmed; interval: 3000; onTriggered: if (!root.sheetsWarmed) w.warmUp() }
             Timer { id: warmOff; interval: 1500; onTriggered: w.warm = false }
             readonly property bool sheetOpen: renameSheet.open || previewSheet.open || picSheet.open || linkSheet.open || glyphSheet.open || emojiSheet.open
             function closeSheets() { renameSheet.open = false; previewSheet.open = false; picSheet.open = false; linkSheet.open = false; glyphSheet.open = false; emojiSheet.open = false; }
@@ -803,6 +878,7 @@ Scope {
             Item {
                 id: iconLayer
                 anchors.fill: parent
+                HoverHandler { enabled: !w.warmed; onHoveredChanged: if (hovered) w.warmUp() }
 
 
                 // A local monitor-sized wallpaper copy is the source for the right-click menu's glass.
@@ -1143,8 +1219,8 @@ Scope {
                         if (it && it.widget) return [{ t: "Widget Settings\u2026", k: "widgets" }];
                         if (!it) return [{ t: "New Folder", k: "newfolder" }, { t: "Add Folder to Desktop\u2026", k: "link" },
                                          { t: "sep" },
-                                         { t: (a.useStacks ? "\u2713 " : "") + "Use Stacks", k: "stacks" },
-                                         { t: "Group Stacks By: " + (a.stackGroupBy === "date" ? "Date" : "Kind"), k: "stackmode" },
+                                         { t: "Use Stacks", k: "stacks", checked: a.useStacks },
+                                         { t: "Group Stacks By: %1", arg: a.stackGroupBy === "date" ? "Date" : "Kind", k: "stackmode" },
                                          { t: "sep" }, { t: "Desktop Settings\u2026", k: "settings" }, { t: "Change Wallpaper\u2026", k: "wallpaper" }];
                         var m = [{ t: "Open", k: "open" }];
                         if (a.selectionCount <= 1) { m.push({ t: "Quick Preview", k: "ql" }); m.push({ t: "Rename\u2026", k: "rename" }); }
@@ -1253,7 +1329,9 @@ Scope {
                                 Text {
                                     visible: !mrow.sep && !mrow.colors
                                     x: 11 * dctx.k; anchors.verticalCenter: parent.verticalCenter
-                                    text: I18n.tr(mrow.modelData.t)
+                                    // translate the fixed text and its value separately (a joined string has no translation)
+                                    text: (mrow.modelData.checked ? "\u2713 " : "")
+                                          + (mrow.modelData.arg !== undefined ? I18n.tr(mrow.modelData.t).arg(I18n.tr(mrow.modelData.arg)) : I18n.tr(mrow.modelData.t))
                                     color: mMa.containsMouse ? "white"
                                            : (mrow.modelData.danger ? "#FF453A" : (dctx.dark ? Qt.rgba(1, 1, 1, 0.92) : Qt.rgba(0, 0, 0, 0.86)))
                                     font.family: dctx.app.fam; font.pixelSize: Math.max(9, Math.round(13 * dctx.k))
@@ -1316,7 +1394,9 @@ Scope {
                         var it = item, t = nameIn.text.trim();
                         open = false;
                         if (!it || !isValidFileName(t) || t === it.name) return;
-                        Quickshell.execDetached(["sh", "-c", "if [ ! -e \"$2/$3\" ] && [ ! -L \"$2/$3\" ]; then mv -- \"$1\" \"$2/$3\"; fi", "sh", it.path, root.dir, t]);
+                        // one no-clobber rename (renameat2 RENAME_NOREPLACE), not a test-then-mv a file appearing in
+                        // between could be overwritten by; -T: never move into a same-named folder
+                        Quickshell.execDetached(["mv", "-n", "-T", "--", it.path, root.dir + "/" + t]);
                         rescan.restart();
                     }
                     Rectangle {
@@ -1941,41 +2021,44 @@ Scope {
         }
     }
 
-    // a .desktop file's icon, read out of the file itself
-    property var appIcons: ({})
-    function appIcon(path) {
-        // Use the Dock's icon resolver so themed and absolute Icon= values work the same way.
-        if (appIconNames[path] !== undefined && dock && dock.iconSrc) return dock.iconSrc(appIconNames[path]);
-        if (appIcons[path] !== undefined) return appIcons[path];
-        iconQueue.push(path);
-        iconTimer.restart();
-        return Quickshell.iconPath("application-x-executable", true);
-    }
-    property var iconQueue: []
+    // a .desktop file's icon, read out of the file itself: path → Icon= value for every .desktop on the Desktop, read
+    // with one grep per changed scan. appIcon() only looks it up, so a binding never queues work.
     property var appIconNames: ({})
-    Timer {
-        id: iconTimer
-        interval: 60
-        onTriggered: {
-            if (root.iconQueue.length === 0) return;
-            var p = root.iconQueue.shift();
-            iconProc.pending = p;
-            iconProc.command = ["sh", "-c", "grep -m1 '^Icon=' \"$1\" | cut -d= -f2-", "sh", p];
-            iconProc.running = true;
-        }
+    function appIcon(path) {
+        var name = appIconNames[path] || "";
+        if (name === "") return Quickshell.iconPath("application-x-executable", true);
+        // Use the Dock's icon resolver so themed and absolute Icon= values work the same way.
+        if (dock && dock.iconSrc) return dock.iconSrc(name);
+        return name.charAt(0) === "/" ? FileUrl.fromPath(name) : Quickshell.iconPath(name, true);
+    }
+    property bool iconsPending: false
+    onRawItemsChanged: { readAppIcons(); stackTick(); }
+    function readAppIcons() {
+        if (iconProc.running) { iconsPending = true; return; }
+        iconsPending = false;
+        var paths = rawItems.filter(function (it) { return it.isApp && !it.isDir; }).map(function (it) { return it.path; });
+        if (paths.length === 0) { appIconNames = ({}); return; }
+        iconProc.paths = paths;
+        iconProc.command = ["grep", "-H", "-m1", "^Icon=", "--"].concat(paths);
+        iconProc.running = true;
     }
     Process {
         id: iconProc
-        property string pending: ""
+        property var paths: []
+        onExited: if (root.iconsPending) root.readAppIcons()
         stdout: StdioCollector {
             onStreamFinished: {
-                var name = text.trim(), m = {};
-                for (var k in root.appIcons) m[k] = root.appIcons[k];
-                m[iconProc.pending] = name === "" ? Quickshell.iconPath("application-x-executable", true)
-                                    : (name.charAt(0) === "/" ? FileUrl.fromPath(name) : Quickshell.iconPath(name, true));
-                if (name !== "") { var nm = {}; for (var k2 in root.appIconNames) nm[k2] = root.appIconNames[k2]; nm[iconProc.pending] = name; root.appIconNames = nm; }
-                root.appIcons = m;
-                if (root.iconQueue.length > 0) iconTimer.restart();
+                // grep -H prints "<path>:Icon=<value>" in argument order, so each line belongs to the next path it
+                // starts with (a file name may itself contain ':')
+                var names = {}, ps = iconProc.paths, k = 0, ls = text.split("\n");
+                for (var i = 0; i < ls.length; i++) {
+                    while (k < ps.length && ls[i].indexOf(ps[k] + ":Icon=") !== 0) k++;
+                    if (k >= ps.length) break;
+                    var v = ls[i].slice(ps[k].length + 6).trim();
+                    if (v !== "") names[ps[k]] = v;
+                    k++;
+                }
+                root.appIconNames = names;
             }
         }
     }
