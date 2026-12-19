@@ -10,14 +10,19 @@ the real MacShell/wpclip.frag.qsb over real images in a window, with exactly the
   * after switching the Image source to green: middle must be green, not the stale red
   * the AnimatedImage preview: middle opaque and shows a frame
 
-Runs on the real Qt 6 runtime (Wayland first, then X11); skips when no GPU-backed platform is
-available, because the offscreen platform falls back to a software scene graph without shaders.
+The offscreen QPA falls back to the software scene graph, which never runs a ShaderEffect, so the
+harness renders on the real Qt 6 Wayland platform inside a private headless sway (pixman renderer,
+no input devices, own XDG_RUNTIME_DIR) with Mesa's llvmpipe for GL: the shader really compiles and
+runs, without the GPU and without ever reaching the live desktop. The live WAYLAND_DISPLAY / DISPLAY
+/ HYPRLAND_INSTANCE_SIGNATURE / SWAYSOCK are never passed on (they used to put this window on the
+user's desktop, where it could stall until the 60 s timeout).
 """
 import os
 import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -25,6 +30,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 QSB = ROOT / "MacShell" / "wpclip.frag.qsb"
 QML = Path("/usr/lib/qt6/bin/qml")
+LIVE_SESSION_VARS = ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK",
+                     "DBUS_SESSION_BUS_ADDRESS")
 
 HARNESS = r"""
 import QtQuick
@@ -176,28 +183,59 @@ def read_png(path):
     return width, height, pixel
 
 
-def platform_env():
-    """A GPU-backed QPA that actually compiles the ShaderEffect; wayland first, then xcb."""
-    base = dict(os.environ, QT_FORCE_STDERR_LOGGING="1")
-    candidates = []
-    if os.environ.get("WAYLAND_DISPLAY"):
-        candidates.append(dict(base, QT_QPA_PLATFORM="wayland"))
-    if os.environ.get("DISPLAY"):
-        candidates.append(dict(base, QT_QPA_PLATFORM="xcb"))
-        candidates.append(dict(base, QT_QPA_PLATFORM="xcb", LIBGL_ALWAYS_SOFTWARE="1"))
-    return candidates
+def run_bounded(test, argv, env, timeout):
+    """Run argv; on timeout kill it, reap it and fail with its stdout/stderr instead of a traceback."""
+    proc = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+        test.fail(f"{argv[0]} did not finish within {timeout} s (killed)\n--- stdout ---\n{out}\n--- stderr ---\n{err}")
+    return proc.returncode, out, err
 
 
-@unittest.skipUnless(QML.exists() and QSB.is_file() and shutil.which("magick"),
-                     "requires Qt qml, the built wpclip shader and ImageMagick")
+def private_platform_env(test, runtime):
+    """Start a private headless sway in `runtime` and return the env for a Qt client on it."""
+    cfg = runtime / "sway.cfg"
+    cfg.write_text("xwayland disable\n")
+    log = open(runtime / "sway.log", "w")
+    test.addCleanup(log.close)
+    sway = subprocess.Popen(
+        ["sway", "-c", str(cfg)], stdout=log, stderr=subprocess.STDOUT,
+        env={"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": str(runtime), "XDG_RUNTIME_DIR": str(runtime),
+             "WLR_BACKENDS": "headless", "WLR_LIBINPUT_NO_DEVICES": "1", "WLR_RENDERER": "pixman"})
+
+    def stop():
+        sway.kill()
+        sway.wait()
+    test.addCleanup(stop)
+    deadline = time.monotonic() + 15
+    sockets = []
+    while time.monotonic() < deadline and sway.poll() is None:
+        sockets = [p for p in runtime.glob("wayland-*") if p.is_socket()]
+        if sockets:
+            break
+        time.sleep(0.05)
+    if not sockets:
+        test.fail(f"private headless sway did not come up (exit {sway.poll()}):\n"
+                  + (runtime / "sway.log").read_text(errors="replace"))
+    env = {k: v for k, v in os.environ.items() if k not in LIVE_SESSION_VARS}
+    env.update(XDG_RUNTIME_DIR=str(runtime), WAYLAND_DISPLAY=sockets[0].name, QT_QPA_PLATFORM="wayland",
+               LIBGL_ALWAYS_SOFTWARE="1", QT_FORCE_STDERR_LOGGING="1")
+    return env
+
+
+@unittest.skipUnless(QML.exists() and QSB.is_file() and shutil.which("magick") and shutil.which("sway"),
+                     "requires Qt qml, the built wpclip shader, ImageMagick and sway (private headless compositor)")
 class WpclipQt6RenderTest(unittest.TestCase):
     def test_async_thumbnail_recycles_and_renders_both_images(self):
-        candidates = platform_env()
-        if not candidates:
-            self.skipTest("no Wayland/X11 display for the GPU-backed Qt runtime")
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         d = Path(scratch.name)
+        runtime = d / "run"
+        runtime.mkdir(mode=0o700)
+        env = private_platform_env(self, runtime)
         red = d / "red.png"
         green = d / "green.png"
         gif = d / "green.gif"
@@ -214,16 +252,9 @@ class WpclipQt6RenderTest(unittest.TestCase):
             .replace("__GIF__", str(gif)).replace("__QSB__", str(QSB))
             .replace("__REDOUT__", str(red_out)).replace("__GREENOUT__", str(green_out))
             .replace("__GIFOUT__", str(anim_out)))
-        result = None
-        for env in candidates:
-            done = subprocess.run([str(QML), str(qml_file)], env=env, capture_output=True,
-                                  text=True, timeout=60)
-            if ("GRABBED" in (done.stdout + done.stderr)
-                    and red_out.is_file() and green_out.is_file() and anim_out.is_file()):
-                result = done
-                break
-        if result is None:
-            self.skipTest("no Qt platform compiled/rendered the ShaderEffect")
+        rc, out, err = run_bounded(self, [str(QML), str(qml_file)], env, 60)
+        self.assertTrue("GRABBED" in out + err and red_out.is_file() and green_out.is_file() and anim_out.is_file(),
+                        f"Qt did not render/grab the ShaderEffect (exit {rc})\n--- stdout ---\n{out}\n--- stderr ---\n{err}")
 
         for out in (red_out, green_out, anim_out):
             self.assertEqual(read_png(out)[:2], (100, 100))

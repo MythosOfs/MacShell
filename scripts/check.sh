@@ -19,6 +19,10 @@ for arg in "$@"; do
     esac
 done
 [ "${MACSHELL_STRICT:-0}" = 1 ] && strict=1
+# No check may reach the live session: a test that needs a display starts its own private headless compositor
+# (tests/test_wpclip_qt6.py, the opt-in E2E suites), so the live display/compositor handles are dropped for every step.
+unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
+export MACSHELL_GATE=1
 step() { printf '\n== %s\n' "$1"; }
 run() { "$@" || { echo "FAILED: $*"; fail=1; }; }
 # A missing tool is a visible local skip, but a hard failure under --strict.
@@ -30,9 +34,64 @@ require_tool() {
         echo "skipped: $1 not installed (use --strict / MACSHELL_STRICT=1 to require it)"
     fi
 }
-list_file=$(mktemp)
-smoke_dir=$(mktemp -d)
-trap '[ -e "$list_file" ] && rm "$list_file"; [ -d "$smoke_dir" ] && rm -r -- "$smoke_dir"' EXIT
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+list_file=$work/list
+smoke_dir=$work/smoke
+mkdir "$smoke_dir"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+list_file=$work/list
+
+# Node tests and python test modules run as parallel jobs from the start, next to the static checks below; their logs
+# are printed in a fixed order in the "node tests" / "python tests" steps. Each job gets its own short TMPDIR (tests put
+# Wayland sockets below it; test_desktop_watch's sway stack fails from ~50 chars on). MACSHELL_TEST_JOBS caps the
+# parallelism (default min(nproc, 8)). Slowest jobs of the last run start first; their times live in the git dir.
+njobs=${MACSHELL_TEST_JOBS:-$(nproc)}
+case "$njobs" in '' | *[!0-9]* | 0*) echo "MACSHELL_TEST_JOBS must be a positive integer" >&2; exit 2 ;; esac
+[ -n "${MACSHELL_TEST_JOBS:-}" ] || [ "$njobs" -le 8 ] || njobs=8
+node_tests=(tests/test_*.mjs)
+py_mods=(tests/test*.py)
+times_file=$(git rev-parse --git-path macshell-check-times 2>/dev/null)
+mkdir "$work/jobs"
+# A job name says what runs: node-<file> is a node test, py-<file> one python module through the same discover root
+# that one serial discover uses, so its imports behave the same.
+run_job() {
+    case "$1" in
+        node-*) timeout 300 node -- "tests/${1#node-}" ;;
+        py-*) python3 -B -m unittest discover -s tests -p "${1#py-}" -v ;;
+    esac
+}
+{
+    command -v node >/dev/null && for t in "${node_tests[@]}"; do echo "node-${t##*/}"; done
+    for m in "${py_mods[@]}"; do echo "py-${m##*/}"; done
+} > "$work/joblist"
+(
+    # Jobs without a recorded time (new ones) count as slowest.
+    awk 'NR == FNR { t[$2] = $1; next } { print (($0 in t) ? t[$0] : 1e9), $0 }' \
+        "${times_file:-/dev/null}" "$work/joblist" 2>/dev/null | sort -s -k1,1gr | cut -d' ' -f2- > "$work/order"
+    [ -s "$work/order" ] || cp "$work/joblist" "$work/order"
+    n=0
+    while IFS= read -r name; do
+        while [ "$(jobs -rp | wc -l)" -ge "$njobs" ]; do wait -n; done
+        n=$((n + 1))
+        mkdir "$work/$n"
+        (
+            start=${EPOCHREALTIME/[!0-9]/}
+            TMPDIR=$work/$n run_job "$name" > "$work/jobs/$name.log" 2>&1
+            echo "$?" > "$work/jobs/$name.rc"
+            echo "$start ${EPOCHREALTIME/[!0-9]/} $name" > "$work/jobs/$name.time"
+        ) &
+    done < "$work/order"
+    wait
+) &
+sched=$!
+# show_job <name> <label>: print a finished job's log; a non-zero or missing exit code fails the gate.
+show_job() {
+    cat -- "$work/jobs/$1.log"
+    rc=$(cat -- "$work/jobs/$1.rc" 2>/dev/null) || rc=missing
+    [ "$rc" = 0 ] || { echo "FAILED: $2 (exit $rc)"; fail=1; }
+}
 
 step "python syntax"
 # Tracked + untracked *.py, plus extensionless helpers that carry a python shebang (e.g. mac-*-ctl),
@@ -229,17 +288,34 @@ else
 fi
 rm -r -- "$js_tmp"
 
+# The summed "Ran N" of all modules must equal what one discover loads, so no test is lost by the split.
+py_expected=$(python3 -B -c 'import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1]).countTestCases())' tests 2>&1)
+wait "$sched"
+[ -n "$times_file" ] && cat "$work"/jobs/*.time 2>/dev/null | awk '{ printf "%.1f %s\n", ($2 - $1) / 1e6, $3 }' > "$times_file.tmp" &&
+    mv -f -- "$times_file.tmp" "$times_file"
+
 step "node tests"
 if command -v node >/dev/null; then
-    for t in tests/test_*.mjs; do
-        run timeout 300 node -- "$t"
+    for t in "${node_tests[@]}"; do
+        show_job "node-${t##*/}" "timeout 300 node -- $t"
     done
 else
     require_tool node
 fi
 
 step "python tests"
-run python3 -B -m unittest discover -s tests -v
+py_ran=0
+for m in "${py_mods[@]}"; do
+    m=${m##*/}
+    show_job "py-$m" "python tests in tests/$m"
+    n=$(sed -n 's/^Ran \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' -- "$work/jobs/py-$m.log" | tail -n 1)
+    py_ran=$((py_ran + ${n:-0}))
+done
+echo "python tests: ran $py_ran tests in ${#py_mods[@]} modules (discover loads $py_expected)"
+if [ "$py_ran" != "$py_expected" ]; then
+    echo "FAILED: python test count mismatch (ran $py_ran, expected $py_expected)"
+    fail=1
+fi
 
 step "e2e (compositor)"
 # The compositor suites need gpu-job and a private display, so they stay opt-in locally but are never a silent skip:
