@@ -948,9 +948,9 @@ ShellRoot {
     // qs -c MacShell ipc call gaming toggle | on | off
     IpcHandler {
         target: "gaming"
-        function toggle(): void { macBar.gamingMode = !macBar.gaming; }
-        function on(): void { macBar.gamingMode = true; }
-        function off(): void { macBar.gamingMode = false; macBar.gamingAutoActive = false; }
+        function toggle(): void { macBar.toggleGaming(); }
+        function on(): void { if (macBar.gaming) macBar.gamingMode = true; else macBar.toggleGaming(); }
+        function off(): void { if (macBar.gaming) macBar.toggleGaming(); }
     }
     // qs -c <config> ipc call glass captures false   (true to switch window previews back on)
     IpcHandler {

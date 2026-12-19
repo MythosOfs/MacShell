@@ -156,17 +156,14 @@ function extractFn(src, name) {
     const idx = cc.indexOf("id: cGaming");
     assert.ok(idx > 0);
     const block = cc.slice(idx, idx + 800);
-    assert.match(block, /if \(barCtx\.gaming\)\s*\{[\s\S]*barCtx\.gamingMode = false;[\s\S]*barCtx\.gamingAutoActive = false;/);
-    // Behavioral check
-    const click = (barCtx) => {
-        if (barCtx.gaming) {
-            barCtx.gamingMode = false;
-            if (barCtx.gamingAutoActive) barCtx.gamingAutoActive = false;
-        } else {
-            barCtx.gamingMode = true;
-        }
-    };
-    const state = { gamingMode: false, gamingAutoActive: true, get gaming() { return this.gamingMode || this.gamingAutoActive; } };
+    // the tile goes through MacBar's toggleGaming() (Item 546 wave 8 review: so the auto-detection is suppressed too)
+    const m = block.match(/onClicked: (barCtx\.toggleGaming\(\))$/m);
+    assert.ok(m, "Game Mode tile calls barCtx.toggleGaming()");
+    // Behavioral check: the real tile handler on the real toggleGaming()
+    const tg = extractFn(read("MacShell/MacBar.qml"), "toggleGaming");
+    const click = new Function("barCtx", m[1]);
+    const state = { gamingMode: false, gamingAutoActive: true, gamingAutoSuppressed: false, get gaming() { return this.gamingMode || this.gamingAutoActive; } };
+    state.toggleGaming = new Function(...tg.params, `with (this) { ${tg.body} }`).bind(state);
     click(state);
     assert.equal(state.gaming, false, "clicking Game Mode while auto-detected turns it off");
     click(state);

@@ -2,7 +2,8 @@
 
 PERF-001  ToneProbe (extracted from MacBar.qml) on a flattened backdrop texture vs MacShell/assets/tone.sh (grim stub +
           ImageMagick) on 20 synthetic wallpapers x 3 areas: brightness within +-0.02, the same pickTone() decision for every
-          case whose tone.sh decision is stable within that tolerance, all 60 answered in-process (0 tone.sh runs)
+          case whose tone.sh decision is stable within that tolerance, all 60 answered in-process (0 tone.sh runs);
+          on scaled outputs (dpr 1.5 / 2, RHI on a private headless sway) the whole area is still sampled
 PERF-002  the live-activity Repeater on the keyed ListModel (syncLiveActs) creates 0 delegates over 30 stopwatch ticks
           (the plain array model it replaced recreates every pill per tick: shown as the before number)
 PERF-103  TxStatusClient (extracted) against a fake transcribe daemon socket: status read without a process, failed()
@@ -19,6 +20,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
@@ -225,6 +227,77 @@ QtObject {{
         self.assertGreaterEqual(checked, 180, f"too few stable decisions to judge: knife-edge {knife}")
         print(f"\n  ToneProbe vs tone.sh: 60 cases, max |dv| {worst_v:.4f}, max |dsd| {worst_sd:.4f}, "
               f"{checked}/240 decisions compared and equal (on the tie band within the tolerance: {len(knife)})")
+
+
+class ToneProbeHiDpiTest(unittest.TestCase):
+    """PERF-001 review: on a scaled output (dpr > 1) the grab is width*dpr pixels and must be drawn back at the canvas
+    size; drawn at its own size only the top-left 1/dpr of the area was sampled (dpr 2: 0.997 instead of 0.25).
+    The offscreen QPA's software renderer grabs every ShaderEffectSource black at dpr > 1, so this runs the real RHI
+    path: a private headless sway (pixman) with Qt on llvmpipe GL, nothing of the live session, no GPU."""
+
+    def test_full_area_sampled_at_every_scale(self):
+        qml, sway = _find_qml(), shutil.which("sway")
+        if not qml or not sway:
+            self.skipTest("qml runtime or sway missing")
+        td = pathlib.Path(tempfile.mkdtemp(prefix="msh-w8dpr-"))
+        self.addCleanup(shutil.rmtree, td, True)
+        td.chmod(0o700)
+        (td / "ToneProbe.qml").write_text("import QtQuick\nItem " + _block(BAR.read_text(encoding="utf-8"), "component ToneProbe: Item"),
+                                          encoding="utf-8")
+        # 400x400 black with a white top-left quarter; the whole square (v 0.25) and an off-centre square over its
+        # corner (1/9 white), whose top-left part alone would be 4/9 white at dpr 2
+        (td / "main.qml").write_text("""import QtQuick
+Window {
+    id: w; width: 400; height: 400; visible: true
+    Item { opacity: 0; width: 400; height: 400
+        ShaderEffectSource { id: flat; anchors.fill: parent; sourceItem: bd; live: true; hideSource: false; textureSize: Qt.size(200, 200) }
+    }
+    Item { id: bd; opacity: 0; width: 400; height: 400
+        Rectangle { anchors.fill: parent; color: "black" }
+        Rectangle { width: 200; height: 200; color: "white" }
+    }
+    ToneProbe { id: probe; tex: flat; screen: ({ x: 0, y: 0, width: 400, height: 400 }) }
+    property var areas: [Qt.rect(0, 0, 400, 400), Qt.rect(100, 100, 300, 300)]
+    property int ai: 0
+    function next() {
+        if (ai >= areas.length) { console.log("DONE " + w.devicePixelRatio); Qt.quit(); return; }
+        if (!probe.measure(areas[ai], null, function (r) {
+            console.log("RES " + JSON.stringify({ a: ai, v: r ? r.v : null, sd: r ? r.sd : null })); ai++; kick.restart();
+        })) { console.log("NOTREADY"); Qt.quit(); }
+    }
+    Timer { id: kick; interval: 300; running: true; onTriggered: w.next() }
+    Timer { interval: 20000; running: true; onTriggered: { console.log("TIMEOUT"); Qt.quit(); } }
+}
+""", encoding="utf-8")
+        (td / "sway.cfg").write_text("xwayland disable\noutput * mode 1280x720\n")
+        senv = {"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": str(td), "XDG_RUNTIME_DIR": str(td),
+                "WLR_BACKENDS": "headless", "WLR_LIBINPUT_NO_DEVICES": "1", "WLR_RENDERER": "pixman"}
+        with open(td / "sway.log", "w") as log:
+            sp = subprocess.Popen([sway, "-c", str(td / "sway.cfg")], stdout=log, stderr=subprocess.STDOUT, env=senv)
+
+        def stop() -> None:
+            sp.kill()
+            sp.wait()
+        self.addCleanup(stop)
+        sock = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and sp.poll() is None and not sock:
+            sock = next((p.name for p in td.glob("wayland-*") if p.is_socket()), None)
+            time.sleep(0.05)
+        self.assertTrue(sock, (td / "sway.log").read_text(errors="replace")[-2000:])
+        want = [(0.25, 0.433), (1 / 9, 0.314)]
+        for scale in ("1", "1.5", "2"):
+            env = _headless_env({"QT_QPA_PLATFORM": "wayland", "WAYLAND_DISPLAY": sock, "XDG_RUNTIME_DIR": str(td),
+                                 "LIBGL_ALWAYS_SOFTWARE": "1", "QT_SCALE_FACTOR": scale})
+            r = subprocess.run([qml, str(td / "main.qml")], cwd=td, env=env, capture_output=True, text=True, timeout=60)
+            log = r.stdout + r.stderr
+            self.assertIn(f"DONE {scale}", log, log[-3000:])
+            res = [json.loads(m.group(1)) for m in re.finditer(r"RES (\{.*\})", log)]
+            self.assertEqual(len(res), 2, log[-3000:])
+            for o, (v, sd) in zip(res, want):
+                self.assertIsNotNone(o["v"], f"dpr {scale} area {o['a']}: probe failed")
+                self.assertAlmostEqual(o["v"], v, delta=0.02, msg=f"dpr {scale} area {o['a']}: brightness {o['v']:.3f}")
+                self.assertAlmostEqual(o["sd"], sd, delta=0.02, msg=f"dpr {scale} area {o['a']}: spread {o['sd']:.3f}")
 
 
 class LiveActivityDelegateTest(unittest.TestCase):

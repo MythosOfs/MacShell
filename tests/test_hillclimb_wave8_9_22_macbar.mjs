@@ -266,6 +266,45 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     has(bar, /onGamingAutoChanged: \{ gamingAutoSuppressed = false;/);
     has(bar, /case "gaming": root\.toggleGaming\(\); return;/);
 }
+// the Control Center tile and `ipc call gaming toggle|on|off` go through toggleGaming() too: switched off while a game
+// is auto-detected, the next detection pass must not turn it back on
+{
+    const cc = read("../MacShell/ControlCenterPanel.qml");
+    const tileSrc = body("id: cGaming", cc), click = tileSrc.match(/onClicked: (.+)$/m);
+    assert.ok(click, "Game Mode tile onClicked");
+    const tile = new Function("barCtx", click[1].trim() === "{" ? body("onClicked:", tileSrc) : click[1]);
+    const a = shell.indexOf('target: "gaming"');
+    assert.ok(a >= 0, "gaming IpcHandler");
+    const ipcSrc = body("IpcHandler", shell.slice(shell.lastIndexOf("IpcHandler", a)));
+    const ipc = {};
+    for (const m of ipcSrc.matchAll(/function (\w+)\(\): void \{ (.*) \}$/gm)) ipc[m[1]] = new Function("macBar", m[2]);
+    assert.deepEqual(Object.keys(ipc).sort(), ["off", "on", "toggle"]);
+    const fresh = () => {
+        const s = { gamingMode: false, gamingAuto: true, gamingAutoActive: false, gamingAutoSuppressed: false };
+        Object.defineProperty(s, "gaming", { get: () => s.gamingMode || s.gamingAutoActive });
+        s.toggleGaming = qfn("toggleGaming", s);
+        s.detect = () => { s.gamingAutoActive = s.gamingAuto && !s.gamingAutoSuppressed && true; };  // a fullscreen game
+        s.detect();
+        return s;
+    };
+    for (const [name, off] of [["tile", tile], ["ipc toggle", ipc.toggle], ["ipc off", ipc.off]]) {
+        const s = fresh();
+        assert.equal(s.gaming, true, `${name}: game detected`);
+        off(s);
+        s.detect();
+        assert.deepEqual([s.gaming, s.gamingAutoSuppressed], [false, true], `${name}: stays off over the next detection`);
+    }
+    for (const [name, on] of [["tile", tile], ["ipc toggle", ipc.toggle], ["ipc on", ipc.on]]) {
+        const s = fresh();
+        s.toggleGaming();
+        s.detect();
+        on(s);
+        s.detect();
+        assert.deepEqual([s.gaming, s.gamingMode, s.gamingAutoSuppressed], [true, true, false], `${name}: on again by hand lifts the suppression`);
+    }
+    { const s = fresh(); ipc.on(s); assert.deepEqual([s.gaming, s.gamingMode], [true, true], "ipc on while auto-active pins it on"); }
+    { const s = fresh(); s.gamingAutoActive = false; ipc.off(s); assert.deepEqual([s.gaming, s.gamingAutoSuppressed], [false, false], "ipc off when already off changes nothing"); }
+}
 
 // ── BUG-025 addendum: FX rates refresh after 6 h ──
 {

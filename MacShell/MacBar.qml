@@ -517,7 +517,7 @@ Scope {
                 if (!j || j.img === "" || grabImg.status !== Image.Ready || String(grabImg.source) !== j.img) return;
                 var c = getContext("2d");
                 c.clearRect(0, 0, width, height);
-                c.drawImage(grabImg, 0, 0);
+                c.drawImage(grabImg, 0, 0, width, height);   // the grab is width x height x dpr: scale it back to the canvas
                 var w = j.gw * j.k, h = j.gh * j.k;
                 tp.stats = tp.toneStats(c.getImageData(0, 0, w, h).data, j.gw, j.gh, j.k, j.rect, j.inner);
             }
