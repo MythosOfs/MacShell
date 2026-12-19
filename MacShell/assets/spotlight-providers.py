@@ -45,7 +45,33 @@ def main(argv: list[str]) -> int:
             sys.stdout.flush()
         except (BrokenPipeError, OSError):
             return 0
-        return _load_core_mod().client_loop(already_ready=True)
+        # AI5-PERF-004: wait for real stdin data before importing the heavy core module (0 core RAM idle).
+        timeout = 600.0
+        for key in ("MACSHELL_SPOTLIGHT_SEARCH_CLIENT_IDLE", "MACSHELL_SPOTLIGHT_CLIENT_IDLE", "MACSHELL_CLIENT_IDLE"):
+            raw = os.environ.get(key)
+            if raw:
+                try:
+                    timeout = max(0.05, min(86400.0, float(raw)))
+                    break
+                except ValueError:
+                    pass
+        try:
+            import select
+            ready_fds, _, _ = select.select([0], [], [], timeout)
+        except (OSError, ValueError):
+            return 0
+        if not ready_fds:
+            return 0
+        try:
+            return _load_core_mod().client_loop(already_ready=True)
+        except (BrokenPipeError, OSError):
+            try:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, 1)
+                os.close(devnull)
+            except OSError:
+                pass
+            return 0
     return _load_core_mod().main(argv)
 
 

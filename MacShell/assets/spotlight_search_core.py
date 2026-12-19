@@ -9,11 +9,15 @@ from __future__ import annotations
 
 from array import array
 from bisect import bisect_left
+import hashlib
 import os
 import select
 import stat
+import struct
 import sys
+import tempfile
 import time
+import zlib
 
 try:
     from _json import encode_basestring_ascii as _quote
@@ -278,7 +282,7 @@ def safe_stat(p: str) -> tuple[int, float]:
 
 
 INDEX_MAX_ENTRIES = 50000
-INDEX_MAX_TEXT_FILES = 4000
+INDEX_MAX_TEXT_FILES = 4096
 INDEX_MAX_FILE_BYTES = 256 * 1024
 INDEX_MAX_RAM_BYTES = 64 * 1024 * 1024
 INDEX_MAX_ROOTS = 4
@@ -465,7 +469,7 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
     entry_by_path = idx["entry_by_path"]
     entries = idx["entries"]
     eidx = entry_by_path.get(path)
-    rec = (path, name, name.lower(), False, sz, mt, mns)
+    rec = (path, False, sz, mt, mns)
     if eidx is not None:
         entries[eidx] = rec
     else:
@@ -480,6 +484,9 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
             entries.append(rec)
         entry_by_path[path] = eidx
     if idx["over_text_cap"]:
+        return True
+    text_capped = idx.get("text_capped", False)
+    if text_capped and path not in idx["text_by_path"]:
         return True
     dot = name.rfind(".")
     if not is_reg or dot < 0 or name[dot:].lower() not in TEXT_EXTS or sz > INDEX_MAX_FILE_BYTES:
@@ -511,7 +518,8 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
     if est_ram > INDEX_MAX_RAM_BYTES:
         return False
     if len(idx["text_by_path"]) >= INDEX_MAX_TEXT_FILES:
-        return False
+        idx["text_capped"] = True
+        return True
     t_rec = (path, sz, mt, mns, text, low, text_cost)
     text_files = idx["text_files"]
     free_t = idx["free_text_slots"]
@@ -537,8 +545,221 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
     return True
 
 
+_SNAP_MAGIC = b"MSAISRCH"
+_SNAP_VERSION = 2
+_SNAP_HEADER = struct.Struct("<8sIIQ")
+_SNAP_U32 = struct.Struct("<I")
+_SNAP_I64 = struct.Struct("<q")
+_SNAP_F64 = struct.Struct("<d")
+
+
+def _snapshot_cache_dir() -> str | None:
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    directory = os.path.join(base, "macshell", "spotlight")
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        try:
+            if stat.S_IMODE(os.stat(directory).st_mode) != 0o700:
+                os.chmod(directory, 0o700)
+        except OSError:
+            pass
+        return directory
+    except OSError:
+        return None
+
+
+def _snapshot_path(prefix: str, key: bytes) -> str | None:
+    directory = _snapshot_cache_dir()
+    if directory is None:
+        return None
+    return os.path.join(directory, prefix + "-" + hashlib.sha256(key).hexdigest()[:24] + ".snap")
+
+
+def _save_search_snapshot(root: str, idx: dict) -> None:
+    import marshal
+    path = _snapshot_path("search", root.encode("utf-8", errors="surrogatepass"))
+    if path is None or idx.get("over_text_cap"):
+        return
+    trigrams_list: list[tuple[str, bytes]] = []
+    for key, bucket in idx["trigrams"].items():
+        raw_bucket = bucket.tobytes()
+        if sys.byteorder != "little":
+            tmp = array("I")
+            tmp.frombytes(raw_bucket)
+            tmp.byteswap()
+            raw_bucket = tmp.tobytes()
+        trigrams_list.append((key, raw_bucket))
+    trigrams = tuple(trigrams_list)
+    entries = tuple(e for e in idx["entries"] if e is not None)
+    text_files = tuple(e for e in idx["text_files"] if e is not None)
+    flags = (1 if idx["over_entry_cap"] else 0) | (2 if idx["over_text_cap"] else 0) | (4 if idx.get("text_capped") else 0)
+    obj = (
+        root,
+        idx["scan_roots"],
+        idx["dir_mtimes"],
+        entries,
+        text_files,
+        trigrams,
+        idx["text_bytes"],
+        idx["posting_count"],
+        idx["ram_bytes"],
+        flags,
+    )
+    try:
+        payload = marshal.dumps(obj, 4)
+    except (ValueError, TypeError):
+        return
+    header = _SNAP_HEADER.pack(_SNAP_MAGIC, _SNAP_VERSION, zlib.crc32(payload) & 0xFFFFFFFF, len(payload))
+    directory = os.path.dirname(path)
+    fd = -1
+    tmp_path = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix=".snap-", dir=directory)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write(header)
+            fh.write(payload)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    except OSError:
+        pass
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
+    import marshal
+    path = _snapshot_path("search", root.encode("utf-8", errors="surrogatepass"))
+    if path is None:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    hdr_len = _SNAP_HEADER.size
+    if len(raw) < hdr_len:
+        return None
+    try:
+        magic, version, crc, plen = _SNAP_HEADER.unpack_from(raw, 0)
+    except struct.error:
+        return None
+    if magic != _SNAP_MAGIC or version != _SNAP_VERSION or plen != len(raw) - hdr_len:
+        return None
+    payload = raw[hdr_len:]
+    if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
+        return None
+    try:
+        obj = marshal.loads(payload)
+        if not isinstance(obj, tuple) or len(obj) != 10:
+            return None
+        (
+            stored_root,
+            stored_scan,
+            dir_mtimes,
+            entries,
+            text_files,
+            stored_trigrams,
+            text_bytes,
+            posting_count,
+            ram_bytes,
+            flags,
+        ) = obj
+        if stored_root != root or list(stored_scan) != scan_roots:
+            return None
+        if not isinstance(dir_mtimes, dict) or not isinstance(entries, tuple) or not isinstance(text_files, tuple):
+            return None
+        if not isinstance(stored_trigrams, tuple) or not isinstance(flags, int):
+            return None
+    except (ValueError, TypeError, EOFError, MemoryError):
+        return None
+    for d, old_mt in dir_mtimes.items():
+        try:
+            if os.stat(d).st_mtime_ns != old_mt:
+                return None
+        except OSError:
+            return None
+    if len(text_files) <= 2048:
+        for item in text_files:
+            if item is None:
+                continue
+            path_s, sz, _mt, mns, _text, _low, _cost = item
+            try:
+                st = os.lstat(path_s)
+            except OSError:
+                return None
+            if st.st_mtime_ns != mns or st.st_size != sz:
+                return None
+    entries = list(entries)
+    text_files = list(text_files)
+    entry_by_path = {item[0]: i for i, item in enumerate(entries) if item is not None}
+    text_by_path = {item[0]: i for i, item in enumerate(text_files) if item is not None}
+    trigrams: dict[str, array] = {}
+    little = sys.byteorder == "little"
+    for key, raw_bucket in stored_trigrams:
+        bucket = array("I")
+        bucket.frombytes(raw_bucket)
+        if not little:
+            bucket.byteswap()
+        trigrams[key] = bucket
+    inotify_fd = _inotify_init()
+    wd_to_dir: dict[int, str] = {}
+    inotify_ok = inotify_fd >= 0
+    if inotify_fd >= 0:
+        for d in dir_mtimes:
+            wd = _inotify_add_watch(inotify_fd, d)
+            if wd >= 0:
+                wd_to_dir[wd] = d
+            else:
+                inotify_ok = False
+        if not wd_to_dir:
+            try:
+                os.close(inotify_fd)
+            except OSError:
+                pass
+            inotify_fd = -1
+            inotify_ok = False
+    return {
+        "root": root,
+        "scan_roots": scan_roots,
+        "dir_mtimes": dir_mtimes,
+        "entries": entries,
+        "entry_by_path": entry_by_path,
+        "free_entry_slots": [],
+        "text_files": text_files,
+        "text_by_path": text_by_path,
+        "free_text_slots": [],
+        "trigrams": trigrams,
+        "text_bytes": text_bytes,
+        "posting_count": posting_count,
+        "ram_bytes": ram_bytes,
+        "over_entry_cap": bool(flags & 1),
+        "over_text_cap": bool(flags & 2),
+        "text_capped": bool(flags & 4),
+        "inotify_fd": inotify_fd,
+        "wd_to_dir": wd_to_dir,
+        "inotify_ok": inotify_ok,
+        "last_check": time.monotonic(),
+    }
+
+
 def _build_root_index(root: str) -> dict:
     scan_roots = _scan_roots_for(root)
+    cached = _load_search_snapshot(root, scan_roots)
+    if cached is not None:
+        return cached
+    cache_dir = _snapshot_cache_dir()
+    cache_abs = os.path.abspath(cache_dir) if cache_dir else ""
     dir_mtimes: dict[str, int] = {}
     inotify_fd = _inotify_init()
     wd_to_dir: dict[int, str] = {}
@@ -553,7 +774,7 @@ def _build_root_index(root: str) -> dict:
         dir_mtimes[root] = os.stat(root).st_mtime_ns
     except OSError:
         pass
-    entries: list[tuple[str, str, str, bool, int, float, int] | None] = []
+    entries: list[tuple[str, bool, int, float, int] | None] = []
     entry_by_path: dict[str, int] = {}
     text_files: list[tuple[str, int, float, int, str, str, int] | None] = []
     text_by_path: dict[str, int] = {}
@@ -563,6 +784,7 @@ def _build_root_index(root: str) -> dict:
     ram_bytes = 0
     over_entry_cap = False
     over_text_cap = False
+    text_capped = False
 
     scandir = os.scandir
     skip_dirs = SKIP_DIRS
@@ -581,8 +803,8 @@ def _build_root_index(root: str) -> dict:
             dir_mtimes[dirpath] = os.stat(dirpath).st_mtime_ns
         except OSError:
             continue
-        dir_entries: list[tuple[str, str, str, bool, int, float, int]] = []
-        file_entries: list[tuple[str, str, str, bool, int, float, int]] = []
+        dir_entries: list[tuple[str, bool, int, float, int]] = []
+        file_entries: list[tuple[str, bool, int, float, int]] = []
         subdirs: list[tuple[str, int]] = []
         try:
             with scandir(dirpath) as it:
@@ -601,6 +823,8 @@ def _build_root_index(root: str) -> dict:
                     if is_dir_real:
                         if name in skip_dirs:
                             continue
+                        if cache_abs and os.path.abspath(entry.path) == cache_abs:
+                            continue
                         if depth < 4:
                             subdirs.append((entry.path, depth + 1))
                         try:
@@ -608,7 +832,7 @@ def _build_root_index(root: str) -> dict:
                             sz, mt, mns = int(st.st_size), float(st.st_mtime), int(st.st_mtime_ns)
                         except OSError:
                             sz, mt, mns = 0, 0.0, 0
-                        dir_entries.append((entry.path, name, name.lower(), True, sz, mt, mns))
+                        dir_entries.append((entry.path, True, sz, mt, mns))
                         continue
                     is_dir = False
                     if is_sym:
@@ -625,14 +849,14 @@ def _build_root_index(root: str) -> dict:
                     except OSError:
                         sz, mt, mns, is_reg = 0, 0.0, 0, False
                     if is_dir:
-                        dir_entries.append((entry.path, name, name.lower(), True, sz, mt, mns))
+                        dir_entries.append((entry.path, True, sz, mt, mns))
                     else:
-                        file_entries.append((entry.path, name, name.lower(), False, sz, mt, mns))
-                        if is_reg and not over_text_cap:
+                        file_entries.append((entry.path, False, sz, mt, mns))
+                        if is_reg and not over_text_cap and not text_capped:
                             dot = name.rfind(".")
                             if dot >= 0 and name[dot:].lower() in text_exts and sz <= INDEX_MAX_FILE_BYTES:
                                 if len(text_by_path) >= INDEX_MAX_TEXT_FILES:
-                                    over_text_cap = True
+                                    text_capped = True
                                 else:
                                     try:
                                         with open(entry.path, "rb") as fh:
@@ -707,7 +931,7 @@ def _build_root_index(root: str) -> dict:
         inotify_fd = -1
         wd_to_dir = {}
         inotify_ok = False
-    return {
+    _idx = {
         "root": root,
         "scan_roots": scan_roots,
         "dir_mtimes": dir_mtimes,
@@ -723,11 +947,15 @@ def _build_root_index(root: str) -> dict:
         "ram_bytes": ram_bytes,
         "over_entry_cap": over_entry_cap,
         "over_text_cap": over_text_cap,
+        "text_capped": text_capped,
         "inotify_fd": inotify_fd,
         "wd_to_dir": wd_to_dir,
         "inotify_ok": inotify_ok,
         "last_check": time.monotonic(),
     }
+    if not over_entry_cap and not over_text_cap:
+        _save_search_snapshot(root, _idx)
+    return _idx
 
 
 def _index_mtimes_stale(idx: dict) -> bool:
@@ -741,7 +969,7 @@ def _index_mtimes_stale(idx: dict) -> bool:
     for item in idx["entries"]:
         if item is None:
             continue
-        path, _name, _low, is_dir, old_sz, _mt, old_mns = item
+        path, is_dir, old_sz, _mt, old_mns = item
         if is_dir:
             continue
         try:
@@ -963,9 +1191,10 @@ def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
     for item in idx["entries"]:
         if item is None:
             continue
-        path_str, _name, name_low, is_dir, sz, mt, _mns = item
+        path_str, is_dir, sz, mt, _mns = item
         if len(results) >= cap:
             break
+        name_low = path_str.rsplit("/", 1)[-1].lower()
         if ql in name_low:
             if path_str in seen:
                 continue
@@ -1288,7 +1517,7 @@ def client_loop(*, already_ready: bool = False) -> int:
                     continue
                 try:
                     req = json.loads(line.decode("utf-8", errors="replace"))
-                except ValueError:
+                except (ValueError, RecursionError):
                     if not write_line(dumps({"id": None, "ok": False, "error": "invalid json"}) + "\n"):
                         return 0
                     continue

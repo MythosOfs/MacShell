@@ -9,12 +9,16 @@ from __future__ import annotations
 
 from array import array
 from bisect import bisect_left
+import hashlib
 import os
 import select
 import stat
+import struct
 import sys
+import tempfile
 import threading
 import time
+import zlib
 
 PROVIDER_BUDGET = 0.15          # seconds per provider (they run in parallel)
 CHILD_TIMEOUT = 0.13            # child processes must end before the budget so none outlives the script
@@ -1282,7 +1286,214 @@ def _content_upsert_path(state: dict, path: str) -> bool:
     return True
 
 
+_SNAP_MAGIC = b"MSAICONT"
+_SNAP_VERSION = 1
+_SNAP_HEADER = struct.Struct("<8sIIQ")
+_SNAP_U32 = struct.Struct("<I")
+_SNAP_I64 = struct.Struct("<q")
+_SNAP_F64 = struct.Struct("<d")
+
+
+def _snapshot_cache_dir() -> str | None:
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    directory = os.path.join(base, "macshell", "spotlight")
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        try:
+            if stat.S_IMODE(os.stat(directory).st_mode) != 0o700:
+                os.chmod(directory, 0o700)
+        except OSError:
+            pass
+        return directory
+    except OSError:
+        return None
+
+
+def _snapshot_path(prefix: str, key: bytes) -> str | None:
+    directory = _snapshot_cache_dir()
+    if directory is None:
+        return None
+    return os.path.join(directory, prefix + "-" + hashlib.sha256(key).hexdigest()[:24] + ".snap")
+
+
+def _save_content_snapshot(dirs: tuple[str, ...], state: dict) -> None:
+    import marshal
+    key = "\x00".join(dirs).encode("utf-8", errors="surrogatepass")
+    path = _snapshot_path("content", key)
+    if path is None or state.get("over_cap"):
+        return
+    trigrams_list: list[tuple[str, bytes]] = []
+    for key_s, bucket in state["trigrams"].items():
+        raw_bucket = bucket.tobytes()
+        if sys.byteorder != "little":
+            tmp = array("I")
+            tmp.frombytes(raw_bucket)
+            tmp.byteswap()
+            raw_bucket = tmp.tobytes()
+        trigrams_list.append((key_s, raw_bucket))
+    trigrams = tuple(trigrams_list)
+    files = tuple(e for e in state["files"] if e is not None)
+    obj = (
+        tuple(dirs),
+        state["home"],
+        state["home_prefix"],
+        state["dir_mtimes"],
+        files,
+        trigrams,
+        state["text_bytes"],
+        state["posting_count"],
+        state["ram_bytes"],
+        bool(state["over_cap"]),
+    )
+    try:
+        payload = marshal.dumps(obj, 4)
+    except (ValueError, TypeError):
+        return
+    header = _SNAP_HEADER.pack(_SNAP_MAGIC, _SNAP_VERSION, zlib.crc32(payload) & 0xFFFFFFFF, len(payload))
+    directory = os.path.dirname(path)
+    fd = -1
+    tmp_path = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix=".snap-", dir=directory)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write(header)
+            fh.write(payload)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    except OSError:
+        pass
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
+    import marshal
+    key = "\x00".join(dirs).encode("utf-8", errors="surrogatepass")
+    path = _snapshot_path("content", key)
+    if path is None:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    hdr_len = _SNAP_HEADER.size
+    if len(raw) < hdr_len:
+        return None
+    try:
+        magic, version, crc, plen = _SNAP_HEADER.unpack_from(raw, 0)
+    except struct.error:
+        return None
+    if magic != _SNAP_MAGIC or version != _SNAP_VERSION or plen != len(raw) - hdr_len:
+        return None
+    payload = raw[hdr_len:]
+    if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
+        return None
+    home = os.path.expanduser("~")
+    home_prefix = home + "/"
+    try:
+        obj = marshal.loads(payload)
+        if not isinstance(obj, tuple) or len(obj) != 10:
+            return None
+        (
+            stored_dirs,
+            stored_home,
+            stored_prefix,
+            dir_mtimes,
+            files,
+            stored_trigrams,
+            text_bytes,
+            posting_count,
+            ram_bytes,
+            over_cap,
+        ) = obj
+        if tuple(stored_dirs) != dirs or stored_home != home or stored_prefix != home_prefix:
+            return None
+        if not isinstance(dir_mtimes, dict) or not isinstance(files, tuple) or not isinstance(stored_trigrams, tuple):
+            return None
+    except (ValueError, TypeError, EOFError, MemoryError):
+        return None
+    for d, old_mt in dir_mtimes.items():
+        try:
+            if os.stat(d).st_mtime_ns != old_mt:
+                return None
+        except OSError:
+            return None
+    if len(files) <= 2048:
+        for entry in files:
+            if entry is None:
+                continue
+            path_s, _name, _shown, _text, _low, old_mns, old_sz, _cost = entry
+            try:
+                st = os.lstat(path_s)
+            except OSError:
+                return None
+            if st.st_mtime_ns != old_mns or st.st_size != old_sz:
+                return None
+    files = list(files)
+    path_to_idx = {entry[0]: i for i, entry in enumerate(files) if entry is not None}
+    trigrams: dict[str, array] = {}
+    little = sys.byteorder == "little"
+    for key_s, raw_bucket in stored_trigrams:
+        bucket = array("I")
+        bucket.frombytes(raw_bucket)
+        if not little:
+            bucket.byteswap()
+        trigrams[key_s] = bucket
+    inotify_fd = _inotify_init()
+    wd_to_dir: dict[int, str] = {}
+    inotify_ok = inotify_fd >= 0
+    if inotify_fd >= 0:
+        for d in dir_mtimes:
+            wd = _inotify_add_watch(inotify_fd, d)
+            if wd >= 0:
+                wd_to_dir[wd] = d
+            else:
+                inotify_ok = False
+        if not wd_to_dir:
+            try:
+                os.close(inotify_fd)
+            except OSError:
+                pass
+            inotify_fd = -1
+            inotify_ok = False
+    return {
+        "key": dirs,
+        "dir_mtimes": dir_mtimes,
+        "files": files,
+        "path_to_idx": path_to_idx,
+        "free_slots": [],
+        "trigrams": trigrams,
+        "text_bytes": text_bytes,
+        "posting_count": posting_count,
+        "ram_bytes": ram_bytes,
+        "over_cap": bool(over_cap),
+        "home": home,
+        "home_prefix": home_prefix,
+        "inotify_fd": inotify_fd,
+        "wd_to_dir": wd_to_dir,
+        "inotify_ok": inotify_ok,
+        "last_check": time.monotonic(),
+    }
+
+
 def _build_content_index(dirs: tuple[str, ...]) -> dict:
+    cached = _load_content_snapshot(dirs)
+    if cached is not None:
+        return cached
+    cache_dir = _snapshot_cache_dir()
+    cache_abs = os.path.abspath(cache_dir) if cache_dir else ""
     home = os.path.expanduser("~")
     home_prefix = home + "/"
     dir_mtimes: dict[str, int] = {}
@@ -1324,6 +1535,8 @@ def _build_content_index(dirs: tuple[str, ...]) -> dict:
                         continue
                     if is_dir:
                         if name in _CONTENT_SKIP_DIRS or depth >= CONTENT_MAX_DEPTH:
+                            continue
+                        if cache_abs and os.path.abspath(entry.path) == cache_abs:
                             continue
                         stack.append((entry.path, depth + 1))
                         continue
@@ -1397,7 +1610,7 @@ def _build_content_index(dirs: tuple[str, ...]) -> dict:
         inotify_fd = -1
         wd_to_dir = {}
         inotify_ok = False
-    return {
+    _state = {
         "key": dirs,
         "dir_mtimes": dir_mtimes,
         "files": files,
@@ -1415,6 +1628,9 @@ def _build_content_index(dirs: tuple[str, ...]) -> dict:
         "inotify_ok": inotify_ok,
         "last_check": time.monotonic(),
     }
+    if not over_cap:
+        _save_content_snapshot(dirs, _state)
+    return _state
 
 
 def _content_mtimes_stale(state: dict) -> bool:
@@ -2101,7 +2317,7 @@ def client_loop(*, already_ready: bool = False) -> int:
                     continue
                 try:
                     req = _json_loads(line.decode("utf-8", errors="replace"))
-                except ValueError:
+                except (ValueError, RecursionError):
                     emit({"ok": False, "error": "bad request"})
                     continue
                 if not isinstance(req, dict):
@@ -2236,18 +2452,24 @@ def serve() -> int:
     idle = _daemon_idle()
     stop = threading.Event()
     wake_r, wake_w = _make_wake_pipe()
+    wake_lock = threading.Lock()
+    wake_w_box = [wake_w]
 
     def wake() -> None:
-        try:
-            os.write(wake_w, b"\x01")
-        except OSError:
-            pass
+        with wake_lock:
+            w_fd = wake_w_box[0]
+            if w_fd >= 0:
+                try:
+                    os.write(w_fd, b"\x01")
+                except OSError:
+                    pass
 
     in_flight = [0]
     active_lock = threading.Lock()
     conns: set = set()
     threads: set[threading.Thread] = set()
     last = [time.monotonic()]
+    client_sem = threading.BoundedSemaphore(32)
 
     def on_signal(_sig, _frame):
         stop.set()
@@ -2256,29 +2478,24 @@ def serve() -> int:
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
+    def socket_identity_ok() -> bool:
+        if bound_inode is None:
+            return True
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return False
+        return stat.S_ISSOCK(info.st_mode) and info.st_ino == bound_inode
+
     def handle(conn) -> None:
         cur_thread = threading.current_thread()
+        deadline = None
         try:
-            conn.settimeout(max(1.0, idle + 5.0))
             buf = b""
             while not stop.is_set():
-                try:
-                    chunk = conn.recv(65536)
-                except socket.timeout:
-                    continue
-                except OSError:
-                    break
-                if not chunk:
-                    break
-                buf += chunk
-                if b"\n" not in buf and len(buf) > DAEMON_MAX_LINE_BYTES:
-                    try:
-                        conn.sendall(b'{"ok":false,"error":"request too large"}\n')
-                    except OSError:
-                        pass
-                    break
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
+                    deadline = None
                     if len(line) > DAEMON_MAX_LINE_BYTES:
                         try:
                             conn.sendall(b'{"ok":false,"error":"request too large"}\n')
@@ -2294,7 +2511,7 @@ def serve() -> int:
                     try:
                         try:
                             req = json.loads(line.decode("utf-8", errors="replace"))
-                        except ValueError:
+                        except (ValueError, RecursionError):
                             resp = {"ok": False, "error": "bad request"}
                         else:
                             req = req if isinstance(req, dict) else {}
@@ -2314,7 +2531,11 @@ def serve() -> int:
                             else:
                                 resp = {"ok": False, "error": "unsupported request"}
                         try:
-                            conn.sendall(json.dumps(resp, separators=(",", ":")).encode("utf-8") + b"\n")
+                            encoded = json.dumps(resp, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+                        except (ValueError, TypeError):
+                            encoded = b'{"ok":false,"error":"invalid response"}\n'
+                        try:
+                            conn.sendall(encoded)
                             if want_stop:
                                 try:
                                     conn.shutdown(socket.SHUT_WR)
@@ -2336,6 +2557,33 @@ def serve() -> int:
                             became_idle = in_flight[0] == 0
                         if became_idle:
                             wake()
+                if len(buf) > DAEMON_MAX_LINE_BYTES:
+                    try:
+                        conn.sendall(b'{"ok":false,"error":"request too large"}\n')
+                    except OSError:
+                        pass
+                    break
+                if deadline is None:
+                    deadline = time.monotonic() + 5.0
+                remaining_read = deadline - time.monotonic()
+                if remaining_read <= 0:
+                    break
+                try:
+                    conn.settimeout(remaining_read)
+                    chunk = conn.recv(65536)
+                except socket.timeout:
+                    break
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                if b"\n" not in buf and len(buf) > DAEMON_MAX_LINE_BYTES:
+                    try:
+                        conn.sendall(b'{"ok":false,"error":"request too large"}\n')
+                    except OSError:
+                        pass
+                    break
         finally:
             with active_lock:
                 conns.discard(conn)
@@ -2345,20 +2593,25 @@ def serve() -> int:
                 conn.close()
             except OSError:
                 pass
+            client_sem.release()
 
     try:
         while not stop.is_set():
+            if not socket_identity_ok():
+                stop.set()
+                wake()
+                break
             with active_lock:
                 busy = in_flight[0] > 0
                 remaining = idle - (time.monotonic() - last[0])
             if remaining <= 0 and not busy:
                 break
-            # AI4-PERF-006: 0 Hz idle wakeups — wait full remaining idle window, or indefinitely while busy until wake().
+            # AI4-PERF-006 + AI5-BUG-010: long idle wait, short 0.1 s slices for stale-socket detection.
             try:
                 if busy:
-                    ready, _, _ = select.select([srv, wake_r], [], [])
+                    ready, _, _ = select.select([srv, wake_r], [], [], 0.1)
                 else:
-                    ready, _, _ = select.select([srv, wake_r], [], [], max(0.01, remaining))
+                    ready, _, _ = select.select([srv, wake_r], [], [], max(0.01, min(remaining, 0.1)))
             except (OSError, ValueError):
                 break
             if wake_r in ready:
@@ -2383,12 +2636,31 @@ def serve() -> int:
                 except OSError:
                     pass
                 continue
-            t = threading.Thread(target=handle, args=(conn,), daemon=True)
-            with active_lock:
-                conns.add(conn)
-                threads.add(t)
-                last[0] = time.monotonic()
-            t.start()
+            if not client_sem.acquire(blocking=False):
+                try:
+                    conn.sendall(b'{"ok":false,"error":"busy"}\n')
+                except OSError:
+                    pass
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                continue
+            try:
+                t = threading.Thread(target=handle, args=(conn,), daemon=True)
+                with active_lock:
+                    conns.add(conn)
+                    threads.add(t)
+                    last[0] = time.monotonic()
+                t.start()
+            except Exception:
+                client_sem.release()
+                with active_lock:
+                    conns.discard(conn)
+                try:
+                    conn.close()
+                except OSError:
+                    pass
     finally:
         stop.set()
         try:
@@ -2409,11 +2681,13 @@ def serve() -> int:
             if rem <= 0:
                 break
             t.join(timeout=rem)
-        for fd in (wake_r, wake_w):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+        with wake_lock:
+            for fd in (wake_r, wake_w):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            wake_w_box[0] = -1
         kill_children()
         _close_caches()
         if bound_inode is not None:
@@ -2449,7 +2723,16 @@ def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[1] == "serve":
         return serve()
     if len(argv) >= 2 and argv[1] == "client":
-        return client_loop()
+        try:
+            return client_loop()
+        except (BrokenPipeError, OSError):
+            try:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, 1)
+                os.close(devnull)
+            except OSError:
+                pass
+            return 0
     if len(argv) >= 3 and argv[1] == "search":
         query = argv[2][:200]
         try:
