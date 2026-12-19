@@ -823,6 +823,23 @@ def _append_ld_preload(existing: str | None, lib_path: str) -> str:
     return ":".join(parts)
 
 
+def _inject_deptrace_env(env_arg, lib_path: str, trace_dir: str) -> dict:
+    """Return a shallow copy of env_arg with LD_PRELOAD and MACSHELL_DEPTRACE_DIR injected."""
+    new_env = dict(env_arg)
+    use_bytes = bool(new_env) and all(isinstance(k, bytes) for k in new_env)
+    if use_bytes:
+        raw_ld = new_env.get(b"LD_PRELOAD")
+        ld_str = os.fsdecode(raw_ld) if isinstance(raw_ld, bytes) else (raw_ld or "")
+        new_env[b"LD_PRELOAD"] = os.fsencode(_append_ld_preload(ld_str, lib_path))
+        new_env[b"MACSHELL_DEPTRACE_DIR"] = os.fsencode(trace_dir)
+    else:
+        raw_ld = new_env.get("LD_PRELOAD")
+        ld_str = os.fsdecode(raw_ld) if isinstance(raw_ld, bytes) else (raw_ld or "")
+        new_env["LD_PRELOAD"] = _append_ld_preload(ld_str, lib_path)
+        new_env["MACSHELL_DEPTRACE_DIR"] = trace_dir
+    return new_env
+
+
 def _is_known_static_leaf(exe_path: str) -> bool:
     for cand in (exe_path, os.path.realpath(exe_path)):
         base = os.path.basename(cand)
@@ -1391,10 +1408,32 @@ def finalize_dependencies(
             tmp_candidates.append(os.path.realpath(v))
             tmp_candidates.append(os.path.abspath(v))
     tmp_prefixes = tuple(dict.fromkeys(tmp_candidates))
+    _SYS_TMP_ROOTS = ("/", "/tmp", "/var", "/var/tmp", "/home", "/root")
+    ephemeral_tmp_prefixes_set: set[str] = set()
+    ephemeral_tmp_exact: set[str] = set()
+    for tp in tmp_prefixes:
+        if tp and tp not in _SYS_TMP_ROOTS:
+            ephemeral_tmp_prefixes_set.add(tp)
+            parent = os.path.dirname(tp)
+            if parent and parent not in _SYS_TMP_ROOTS:
+                ephemeral_tmp_exact.add(parent)
+    ephemeral_tmp_prefixes = tuple(ephemeral_tmp_prefixes_set)
+
+    stat_extra_ignores: list[str] = list(extra_ignore_prefixes)
+    for env_k in ("XDG_CACHE_HOME", "MACSHELL_DEPTRACE_DIR"):
+        v = os.environ.get(env_k)
+        if v:
+            stat_extra_ignores.append(v)
     ignore_extras = tuple(dict.fromkeys(
         p for p in (
             *(os.path.realpath(x) for x in extra_ignore_prefixes if x),
             *(os.path.abspath(x) for x in extra_ignore_prefixes if x),
+        ) if p
+    ))
+    stat_ignore_extras = tuple(dict.fromkeys(
+        p for p in (
+            *(os.path.realpath(x) for x in stat_extra_ignores if x),
+            *(os.path.abspath(x) for x in stat_extra_ignores if x),
         ) if p
     ))
 
@@ -1480,14 +1519,25 @@ def finalize_dependencies(
             if real_d.startswith(("/home/", "/opt/", "/usr/local/", "/var/")):
                 external_dirs[real_d] = listdir_sorted(real_d, dir_memo)
 
+    def _is_under_ephemeral_tmp(p: str) -> bool:
+        if not ephemeral_tmp_prefixes and not ephemeral_tmp_exact:
+            return False
+        real_p = os.path.realpath(p)
+        if p in ephemeral_tmp_exact or real_p in ephemeral_tmp_exact:
+            return True
+        return any(
+            p == tp or p.startswith(tp + "/") or real_p == tp or real_p.startswith(tp + "/")
+            for tp in ephemeral_tmp_prefixes
+        )
+
     def record_stat_path(p: str, sig_at_call: dict | None = None, *, from_deptrace: bool = False) -> None:
         if not p:
             return
         abs_p = os.path.abspath(p)
-        if _is_ignored_stat_path(abs_p, cache_prefix, ignore_extras):
+        if _is_ignored_stat_path(abs_p, cache_prefix, stat_ignore_extras):
             return
         real_p = os.path.realpath(abs_p)
-        if _is_ignored_stat_path(real_p, cache_prefix, ignore_extras):
+        if _is_ignored_stat_path(real_p, cache_prefix, stat_ignore_extras):
             return
         check_exec = bool(isinstance(sig_at_call, dict) and "exec" in sig_at_call)
         rel = _rel_in_repo(abs_p, repo_real)
@@ -1496,6 +1546,9 @@ def finalize_dependencies(
             if _is_pyc_missing(rel, full):
                 return
             repo_stat_deps[rel] = stat_dep_sig(full, check_exec=check_exec, memo=stat_dep_memo)
+            return
+        # Ignore ephemeral per-job TMPDIR (and its non-system parent dir) so warm check.sh hits 100%
+        if _is_under_ephemeral_tmp(abs_p) or _is_under_ephemeral_tmp(real_p):
             return
         if from_deptrace:
             if _is_under_tmp(abs_p):
@@ -2172,10 +2225,34 @@ def cmd_run_py(args: argparse.Namespace) -> int:
     deptrace_dir: str | None = None
     prev_ld_preload = os.environ.get("LD_PRELOAD")
     prev_deptrace_dir = os.environ.get("MACSHELL_DEPTRACE_DIR")
+    orig_popen = subprocess.Popen
     if deptrace_lib and orig_isfile(deptrace_lib):
         deptrace_dir = tempfile.mkdtemp(prefix="macshell-deptrace-")
         os.environ["LD_PRELOAD"] = _append_ld_preload(prev_ld_preload, deptrace_lib)
         os.environ["MACSHELL_DEPTRACE_DIR"] = deptrace_dir
+
+        class _DeptracePopen(orig_popen):  # type: ignore[misc,valid-type]
+            def __init__(self, popen_args, *pargs, **kwargs):
+                if len(pargs) > 9 and pargs[9] is not None:
+                    pargs_list = list(pargs)
+                    pargs_list[9] = _inject_deptrace_env(pargs_list[9], deptrace_lib, deptrace_dir)
+                    pargs = tuple(pargs_list)
+                else:
+                    env_arg = kwargs.get("env")
+                    if env_arg is not None:
+                        kwargs["env"] = _inject_deptrace_env(env_arg, deptrace_lib, deptrace_dir)
+                    else:
+                        cur_ld = os.environ.get("LD_PRELOAD", "")
+                        cur_dt = os.environ.get("MACSHELL_DEPTRACE_DIR")
+                        real_lib = os.path.realpath(deptrace_lib)
+                        has_lib = any(
+                            os.path.realpath(p) == real_lib for p in cur_ld.split(":") if p
+                        )
+                        if not has_lib or cur_dt != deptrace_dir:
+                            kwargs["env"] = _inject_deptrace_env(os.environ, deptrace_lib, deptrace_dir)
+                super().__init__(popen_args, *pargs, **kwargs)
+    else:
+        _DeptracePopen = None
 
     # Capture combined stdout+stderr at fd level so both Python and child outputs are cached verbatim.
     cap_fd, cap_path = tempfile.mkstemp(prefix="macshell-pycap-", suffix=".log")
@@ -2197,7 +2274,7 @@ def cmd_run_py(args: argparse.Namespace) -> int:
         sys.argv = ["unittest", *unittest_args]
         sys.addaudithook(audit_hook)
 
-        # Install in-process S-dependency wrappers (R4-BUG-002)
+        # Install in-process S-dependency wrappers (R4-BUG-002) and Popen deptrace env injector
         os.stat = wrapped_stat
         os.lstat = wrapped_lstat
         os.path.exists = wrapped_exists
@@ -2205,6 +2282,8 @@ def cmd_run_py(args: argparse.Namespace) -> int:
         os.path.isdir = wrapped_isdir
         os.path.lexists = wrapped_lexists
         shutil.which = wrapped_which
+        if _DeptracePopen is not None:
+            subprocess.Popen = _DeptracePopen
 
         try:
             runpy.run_module("unittest", run_name="__main__")
@@ -2228,6 +2307,7 @@ def cmd_run_py(args: argparse.Namespace) -> int:
             os.path.isdir = orig_isdir
             os.path.lexists = orig_lexists
             shutil.which = orig_which
+            subprocess.Popen = orig_popen
             sys.stdout.flush()
             sys.stderr.flush()
             os.dup2(saved_stdout, 1)
@@ -2241,6 +2321,7 @@ def cmd_run_py(args: argparse.Namespace) -> int:
         os.path.isdir = orig_isdir
         os.path.lexists = orig_lexists
         shutil.which = orig_which
+        subprocess.Popen = orig_popen
         if deptrace_dir is not None:
             if prev_ld_preload is None:
                 os.environ.pop("LD_PRELOAD", None)

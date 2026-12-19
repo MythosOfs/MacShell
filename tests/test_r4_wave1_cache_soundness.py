@@ -775,6 +775,144 @@ class DeptraceParserHookTests(unittest.TestCase):
             finally:
                 cc._ACTIVE_STAT_CACHE = prev
 
+    def test_ephemeral_tmpdir_and_xdg_cache_home_do_not_cause_warm_misses(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            cache_dir = base / "cache"
+            counter = base / "count.txt"
+            run1_root = base / "run1"
+            tmp1 = run1_root / "s1"
+            xcache1 = base / "xcache1"
+            run2_root = base / "run2"
+            tmp2 = run2_root / "s1"
+            xcache2 = base / "xcache2"
+            for d in (tmp1, xcache1, tmp2, xcache2):
+                d.mkdir(parents=True)
+
+            (repo / "tests" / "test_ephem_tmp.py").write_text(
+                "import os, unittest\n"
+                "from pathlib import Path\n"
+                "class EphemTmpTest(unittest.TestCase):\n"
+                "    def test_stats_ephemeral_dirs(self):\n"
+                "        c = Path(os.environ['COUNTER_FILE'])\n"
+                "        c.write_text(str((int(c.read_text()) if c.exists() else 0) + 1))\n"
+                "        td = os.environ['TMPDIR']\n"
+                "        xc = os.environ['XDG_CACHE_HOME']\n"
+                "        self.assertTrue(os.path.isdir(td))\n"
+                "        self.assertTrue(os.path.isdir(os.path.dirname(td)))\n"
+                "        self.assertFalse(os.path.exists(os.path.join(td, 'ephem.flag')))\n"
+                "        self.assertFalse(os.path.exists(os.path.join(xc, 'xc.flag')))\n",
+                encoding="utf-8",
+            )
+
+            uargs = ["discover", "-s", "tests", "-p", "test_ephem_tmp.py", "-v"]
+            r1 = _run_py(
+                repo, cache_dir, "py-ephem-tmp", uargs,
+                extra_env={
+                    "COUNTER_FILE": str(counter),
+                    "TMPDIR": str(tmp1),
+                    "XDG_CACHE_HOME": str(xcache1),
+                },
+            )
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertEqual(counter.read_text(), "1")
+
+            # Confirm none of TMPDIR, dirname(TMPDIR), or XDG_CACHE_HOME landed in external_stat_deps
+            entries = list((cache_dir / "results-v1").glob("*.json"))
+            self.assertEqual(len(entries), 1)
+            manifest = json.loads(entries[0].read_text(encoding="utf-8"))
+            ext_stats = manifest.get("external_stat_deps") or {}
+            for p in ext_stats:
+                self.assertNotEqual(p, str(run1_root))
+                self.assertFalse(p.startswith(str(tmp1)), f"ephemeral TMPDIR leaked into ext_stat_deps: {p}")
+                self.assertFalse(p.startswith(str(xcache1)), f"XDG_CACHE_HOME leaked into ext_stat_deps: {p}")
+
+            # Remove run1's ephemeral TMPDIR & XDG_CACHE_HOME and run with fresh dirs -> MUST still HIT!
+            shutil.rmtree(run1_root)
+            shutil.rmtree(xcache1)
+            m2 = base / "hit2"
+            r2 = _run_py(
+                repo, cache_dir, "py-ephem-tmp", uargs, hit_marker=m2,
+                extra_env={
+                    "COUNTER_FILE": str(counter),
+                    "TMPDIR": str(tmp2),
+                    "XDG_CACHE_HOME": str(xcache2),
+                },
+            )
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertTrue(m2.exists(), "ephemeral TMPDIR / XDG_CACHE_HOME rotation must remain a cache HIT")
+            self.assertEqual(counter.read_text(), "1")
+
+    def test_popen_injects_deptrace_env_into_clean_and_existing_env_without_mutating_caller(self):
+        cc = _load_cache_module()
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            fake_lib = base / "libdeptrace.so"
+            fake_lib.write_bytes(b"")
+            fake_dir = str(base / "dt-dir")
+
+            # Unit checks: empty dict, existing LD_PRELOAD, bytes dict, caller dict untouched
+            caller_empty: dict[str, str] = {}
+            out_empty = cc._inject_deptrace_env(caller_empty, str(fake_lib), fake_dir)
+            self.assertEqual(caller_empty, {})
+            self.assertEqual(out_empty["LD_PRELOAD"], str(fake_lib))
+            self.assertEqual(out_empty["MACSHELL_DEPTRACE_DIR"], fake_dir)
+
+            caller_pre = {"LD_PRELOAD": "/custom/a.so", "FOO": "bar"}
+            out_pre = cc._inject_deptrace_env(caller_pre, str(fake_lib), fake_dir)
+            self.assertEqual(caller_pre, {"LD_PRELOAD": "/custom/a.so", "FOO": "bar"})
+            self.assertEqual(out_pre["LD_PRELOAD"], f"/custom/a.so:{fake_lib}")
+            self.assertEqual(out_pre["MACSHELL_DEPTRACE_DIR"], fake_dir)
+            self.assertEqual(out_pre["FOO"], "bar")
+
+            caller_bytes = {b"PATH": b"/usr/bin"}
+            out_bytes = cc._inject_deptrace_env(caller_bytes, str(fake_lib), fake_dir)
+            self.assertEqual(caller_bytes, {b"PATH": b"/usr/bin"})
+            self.assertEqual(out_bytes[b"LD_PRELOAD"], os.fsencode(str(fake_lib)))
+            self.assertEqual(out_bytes[b"MACSHELL_DEPTRACE_DIR"], os.fsencode(fake_dir))
+
+            # End-to-end via run-py: child called with env={} must inherit LD_PRELOAD + MACSHELL_DEPTRACE_DIR
+            repo = _make_fake_repo(base)
+            cache_dir = base / "cache"
+            (repo / "tests" / "test_dt_popen.py").write_text(
+                "import json, os, subprocess, sys, unittest\n"
+                "class DtPopenTest(unittest.TestCase):\n"
+                "    def test_clean_and_existing_env(self):\n"
+                "        code = 'import json, os; print(json.dumps({\"ld\": os.environ.get(\"LD_PRELOAD\", \"\"), \"dt\": os.environ.get(\"MACSHELL_DEPTRACE_DIR\", \"\")}))'\n"
+                "        caller_empty = {}\n"
+                "        r1 = subprocess.run([sys.executable, '-I', '-B', '-c', code], env=caller_empty, capture_output=True, text=True, check=True)\n"
+                "        self.assertEqual(caller_empty, {})\n"
+                "        d1 = json.loads(r1.stdout.strip())\n"
+                "        self.assertIn(os.environ['EXPECT_LIB'], d1['ld'].split(':'))\n"
+                "        self.assertTrue(d1['dt'])\n"
+                "        caller_pre = {'LD_PRELOAD': '/custom/keep.so'}\n"
+                "        r2 = subprocess.run([sys.executable, '-I', '-B', '-c', code], env=caller_pre, capture_output=True, text=True, check=True)\n"
+                "        self.assertEqual(caller_pre, {'LD_PRELOAD': '/custom/keep.so'})\n"
+                "        d2 = json.loads(r2.stdout.strip())\n"
+                "        parts = d2['ld'].split(':')\n"
+                "        self.assertEqual(parts[0], '/custom/keep.so')\n"
+                "        self.assertIn(os.environ['EXPECT_LIB'], parts)\n"
+                "        self.assertEqual(d2['dt'], d1['dt'])\n",
+                encoding="utf-8",
+            )
+            env = dict(os.environ)
+            env["MACSHELL_CACHE_DIR"] = str(cache_dir)
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["MACSHELL_DEPTRACE_LIB"] = str(fake_lib)
+            env["EXPECT_LIB"] = str(fake_lib)
+            env.pop("MACSHELL_CHECK_NOCACHE", None)
+            env.pop("MACSHELL_DEPTRACE_DIR", None)
+            r = subprocess.run(
+                [
+                    sys.executable, "-B", str(CACHE_SCRIPT), "run-py",
+                    "--repo", str(repo), "--job-id", "py-dt-popen",
+                    "--", "discover", "-s", "tests", "-p", "test_dt_popen.py", "-v",
+                ],
+                cwd=repo, env=env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
