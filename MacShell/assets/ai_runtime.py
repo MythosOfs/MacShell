@@ -18,6 +18,7 @@ ROLE_STT = "stt"
 DEFAULT_MODELS = {
     "text": "macshell-ai-bench/r2/text/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
     "text_speed": "macshell-ai-bench/r2/text/Qwen3.5-2B-Q4_K_M.gguf",
+    "text_mtp": "gemma-4-E2B-it/gemma-4-E2B-it-Q4_0.gguf",
     "vision": "macshell-ai-bench/vision/Qwen3VL-2B-Instruct-Q4_K_M.gguf",
     "vision_mmproj": "macshell-ai-bench/vision/mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf",
     "vision_quality": "macshell-ai-bench/r2/vision/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
@@ -32,6 +33,7 @@ DEFAULT_MODELS = {
 CATALOG = (
     {"role": ROLE_TEXT, "key": "text", "name": "Qwen3-4B-Instruct-2507", "note": "writing, notif, summaries"},
     {"role": ROLE_TEXT, "key": "text_speed", "name": "Qwen3.5-2B", "note": "speed option"},
+    {"role": ROLE_TEXT, "key": "text_mtp", "name": "Gemma 4 E2B + MTP", "note": "ultra-fast GPU MTP option"},
     {"role": ROLE_VISION, "key": "vision", "name": "Qwen3-VL-2B-Instruct", "note": "screen QA"},
     {"role": ROLE_VISION, "key": "vision_quality", "name": "Qwen3-VL-4B-Instruct", "note": "quality option"},
     {"role": ROLE_EMBED, "key": "embedding", "name": "jina-embeddings-v2-base-de", "note": "semantic index"},
@@ -174,6 +176,19 @@ def text_server_flags(threads: int | None = None, batch: int | None = None,
     if cpu_only:
         flags.extend(["--device", "none"])
     return flags
+
+
+SPEC_TYPES = ("ngram-mod", "ngram-simple", "ngram-map-k", "ngram-cache")
+
+
+def text_spec_type() -> str:
+    """AI3-PERF-003: llama-server speculative type for GPU text servers without an MTP draft.
+
+    Returns "" when explicitly disabled ("none"/"off"), else a whitelisted type (default ngram-mod)."""
+    raw = _str("spec_type", "MACSHELL_AI_SPEC_TYPE", "ngram-mod").lower()
+    if raw in ("", "none", "off", "disabled", "0", "false"):
+        return ""
+    return raw if raw in SPEC_TYPES else "ngram-mod"
 
 
 def text_completion_flags(threads: int | None = None, batch: int | None = None,

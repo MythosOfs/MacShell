@@ -201,7 +201,30 @@ MULTISLOT_MIN_FREE_VRAM = 6 * 1024 ** 3
 MULTISLOT_COUNT = 3
 MULTISLOT_CTX = 12288
 MULTISLOT_KV_TYPE = "q8_0"
-SHARED_IDLE_HIGH_VRAM = 600.0
+SHARED_IDLE_HIGH_VRAM = 1800.0
+VRAM_POLL_S = 5.0
+
+def _env_float(name: str, default: float, low: float, high: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    if value != value:  # NaN
+        return default
+    return max(low, min(high, value))
+
+
+def shared_idle_high_vram() -> float:
+    """AI3-PERF-005: keep a shared GPU server warm up to 30 min when VRAM is plentiful."""
+    return _env_float("MACSHELL_SHELL_AI_SHARED_IDLE", SHARED_IDLE_HIGH_VRAM, 1.0, 86400.0)
+
+
+def vram_poll_interval() -> float:
+    """AI3-BUG-001: max select() sleep while a GPU model is loaded so VRAM pressure unloads promptly."""
+    return _env_float("MACSHELL_SHELL_AI_VRAM_POLL_S", VRAM_POLL_S, 0.05, 300.0)
 
 SLOT_CHAT = 0
 SLOT_WRITING = 1
@@ -826,8 +849,9 @@ def build_llama_cmd(model: str, port: int, keyfile: Path,
         ctx=MULTISLOT_CTX if np_slots > 1 else None,
         cpu_only=False,
     )
+    prefix = resolve_llama_prefix(server)
     cmd = [
-        *resolve_llama_prefix(server),
+        *prefix,
         "-m", model,
         "--host", "127.0.0.1",
         "--port", str(port),
@@ -846,6 +870,10 @@ def build_llama_cmd(model: str, port: int, keyfile: Path,
     ])
     if mtp:
         cmd.extend(["--spec-type", "draft-mtp", "-md", mtp])
+    elif "--shared" in prefix:
+        spec = AI_RUNTIME.text_spec_type()
+        if spec:
+            cmd.extend(["--spec-type", spec])
     return cmd
 
 
@@ -1389,6 +1417,7 @@ class LlamaSlot:
         self._starting = False
         self._warm_seq = 0
         self._warm_for_proc = None
+        self._warm_lock = _c("threading").Lock()
 
     def stop_llama(self) -> None:
         self._lease = None
@@ -1695,8 +1724,18 @@ class Daemon(LlamaSlot):
                 if free < VRAM_RESERVE:
                     return 0.0
                 if free >= MULTISLOT_MIN_FREE_VRAM:
-                    return max(self.idle, SHARED_IDLE_HIGH_VRAM)
+                    return max(self.idle, shared_idle_high_vram())
         return self.idle
+
+    def _gpu_server_loaded(self) -> bool:
+        """True while a GPU llama-server (chat or vision) is alive; CPU-only models do not need the poll."""
+        if not _h("gpu_prefix")():
+            return False
+        proc = self.proc
+        if proc is not None and proc.poll() is None and not getattr(self, "tiny", False):
+            return True
+        vproc = self.vproc
+        return vproc is not None and vproc.poll() is None and bool(getattr(self, "vgpu", False))
 
     def _chat_warm_body(self) -> dict:
         body = {
@@ -1741,12 +1780,18 @@ class Daemon(LlamaSlot):
                 time.sleep(HEALTH_POLL_SEC)
             else:
                 return
-            if self._stopping or self._warm_seq != warm_seq or self.proc is not proc or proc.poll() is not None or self.warmed:
-                return
+            with self._warm_lock:
+                if self._stopping or self._warm_seq != warm_seq or self.proc is not proc or proc.poll() is not None or self.warmed:
+                    return
+                self._verified = True
+                self._starting = False
+                self._publish_lease()
             try:
                 status, _ = _h("http_json")("127.0.0.1", port, "POST", "/v1/chat/completions", warm_body, key, 15.0)
-                if status == 200 and self._warm_seq == warm_seq and self.proc is proc and not self._stopping:
-                    self.warmed = True
+                if status == 200:
+                    with self._warm_lock:
+                        if self._warm_seq == warm_seq and self.proc is proc and not self._stopping:
+                            self.warmed = True
             except (OSError, _http().HTTPException):
                 pass
 
@@ -2101,6 +2146,8 @@ class Daemon(LlamaSlot):
                 wait = None if self._conns else self._effective_idle() - (time.monotonic() - self.last)
                 if wait is not None and wait <= 0:
                     break
+                if wait is not None and self._gpu_server_loaded():
+                    wait = min(wait, vram_poll_interval())
                 ready = _select().select([srv, self._wake_r], [], [], wait)[0]
                 if self._wake_r in ready:
                     try:
@@ -2342,15 +2389,17 @@ def _content_search_socket(query: str, timeout: float = 1.0) -> list[dict] | Non
     if not st_mod.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
         return None
     try:
-        resp = _core.request_unix(path, {"op": "search", "query": query[:200]}, timeout)
+        resp = _core.request_unix(path, {"op": "search", "query": query[:200],
+                                         "providers": ["content"], "budget": 1.0}, timeout)
     except (OSError, ValueError):
         return None
-    if not isinstance(resp, dict) or not resp.get("ok"):
+    if not isinstance(resp, dict) or not resp.get("ok") or resp.get("fallback"):
         return None
     hits = resp.get("result")
     if not isinstance(hits, list):
         return None
-    return [h for h in hits if isinstance(h, dict) and h.get("kind") == "content"]
+    content = [h for h in hits if isinstance(h, dict) and h.get("kind") == "content"]
+    return content or None
 
 
 def content_search(query: str) -> list[dict]:

@@ -205,7 +205,7 @@ class ServerFastPathTests(unittest.TestCase):
                 th.join(timeout=2.0)
             finally:
                 srv.close()
-            self.assertEqual(received, [{"op": "search", "query": "docker"}])
+            self.assertEqual(received, [{"op": "search", "query": "docker", "providers": ["content"], "budget": 1.0}])
             self.assertEqual(len(hits), 1)
             self.assertEqual(hits[0]["title"], "docker.md")
 
@@ -306,7 +306,7 @@ class MultiSlotSharedGpuTests(unittest.TestCase):
             os.environ.pop("MACSHELL_SHELL_AI_IDLE", None)
             with unittest.mock.patch.object(core, "gpu_prefix", lambda: True):
                 with unittest.mock.patch.object(core, "vram_free_bytes", lambda: 8 * GIB):
-                    self.assertEqual(d._effective_idle(), 600.0)
+                    self.assertEqual(d._effective_idle(), 1800.0)
                 with unittest.mock.patch.object(core, "vram_free_bytes", lambda: 4 * GIB):
                     self.assertEqual(d._effective_idle(), 300.0)
                 with unittest.mock.patch.object(core, "vram_free_bytes", lambda: 2 * GIB):
