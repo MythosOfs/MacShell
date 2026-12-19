@@ -165,10 +165,10 @@ class ProcLeaseCacheTests(unittest.TestCase):
             pid = os.getpid()
             ai_core._PROC_OWNED_CACHE.clear()
             ai_core._PROC_START_CACHE.clear()
-            self.assertTrue(ai_core.port_owned_by_process_group(port, pid))
+            self.assertTrue(ai_core.port_owned_by_process_group(port, pid, host="127.0.0.1"))
             # Warmup fills the caches and lets the interpreter settle before timing.
             for _ in range(50):
-                self.assertTrue(ai_core.port_owned_by_process_group(port, pid))
+                self.assertTrue(ai_core.port_owned_by_process_group(port, pid, host="127.0.0.1"))
             # Best of three short rounds so a single OS preemption spike cannot
             # push the median over the 10 µs budget.
             best = float("inf")
@@ -176,7 +176,7 @@ class ProcLeaseCacheTests(unittest.TestCase):
                 samples = []
                 for _ in range(50):
                     t0 = time.perf_counter()
-                    self.assertTrue(ai_core.port_owned_by_process_group(port, pid))
+                    self.assertTrue(ai_core.port_owned_by_process_group(port, pid, host="127.0.0.1"))
                     samples.append((time.perf_counter() - t0) * 1000.0)
                 best = min(best, statistics.median(samples))
             self.assertLess(best, 0.01, f"cached /proc lease check best median {best:.4f} ms")

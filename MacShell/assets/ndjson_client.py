@@ -60,7 +60,9 @@ class NdjsonClient:
     """stdin/stdout NDJSON bridge forwarding daemon streams through one select() loop."""
 
     def __init__(self) -> None:
-        self._streams: dict = {}       # socket -> [buffer, request id, final type, failure reply, timeout, deadline]
+        # socket -> [buffer, request id, final type, failure reply, timeout, deadline,
+        #            connect, seen_any, retry_empty_eof, retried]
+        self._streams: dict = {}
         self._broken = False
 
     def write(self, obj: dict):
@@ -75,15 +77,21 @@ class NdjsonClient:
             _mute_stdout()
             return 0
 
-    def open(self, connect, req_id, final: str, failure: dict, timeout: float) -> None:
-        """Forward the reply lines of connect()'s socket: typed lines as they are, the last one as `final`."""
+    def open(self, connect, req_id, final: str, failure: dict, timeout: float,
+             retry_empty_eof: bool = False) -> None:
+        """Forward the reply lines of connect()'s socket: typed lines as they are, the last one as `final`.
+
+        With `retry_empty_eof=True`, an EOF before any byte/event arrived triggers exactly one reconnect with the
+        remaining timeout instead of emitting `failure` immediately.
+        """
         import time
         try:
             sock = connect()
         except (OSError, ValueError):
             self.write({**failure, "type": final, "id": req_id})
             return
-        self._streams[sock] = [b"", req_id, final, failure, timeout, time.monotonic() + timeout]
+        self._streams[sock] = [b"", req_id, final, failure, timeout, time.monotonic() + timeout,
+                               connect, False, bool(retry_empty_eof), False]
 
     def drop(self, final: str) -> bool:
         """Close the open streams of one kind without an answer (their request was superseded)."""
@@ -100,10 +108,13 @@ class NdjsonClient:
 
     def _pump(self, sock) -> None:
         st = self._streams[sock]
+        old_deadline = st[5]
         try:
             chunk = sock.recv(65536)
         except OSError:
             chunk = b""
+        if chunk and len(st) > 7:
+            st[7] = True                     # any byte arrived: no longer an empty EOF
         st[0] += chunk
         st[5] = self._now() + st[4]
         while b"\n" in st[0]:
@@ -126,6 +137,20 @@ class NdjsonClient:
             self._finish(sock, None)
             return
         if not chunk:
+            if len(st) > 8 and st[8] and not st[7] and not st[9]:
+                # Transparent single retry: EOF before any event (e.g. daemon still loading) -> one reconnect.
+                del self._streams[sock]
+                sock.close()
+                try:
+                    new_sock = st[6]()
+                except (OSError, ValueError):
+                    self.write({**st[3], "type": st[2], "id": st[1]})
+                    return
+                now = self._now()
+                remaining = max(0.0, old_deadline - now)
+                self._streams[new_sock] = [b"", st[1], st[2], st[3], st[4], now + remaining,
+                                           st[6], False, st[8], True]
+                return
             self._finish(sock, None)
 
     @staticmethod

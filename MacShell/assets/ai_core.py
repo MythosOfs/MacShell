@@ -699,23 +699,54 @@ def find_models(runtime=None) -> list[dict]:
     return out[:12]
 
 
-def listening_inodes(port: int) -> set[str]:
+def _decode_proc_addr(family: int, host_hex: bytes) -> str:
+    raw = bytes.fromhex(host_hex.decode("ascii"))
+    # /proc prints each 32-bit word in host (little-endian) byte order.
+    words = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4))
+    return lazy("socket").inet_ntop(family, words)
+
+
+def _host_conflict_filter(host: str | None):
+    """Return a predicate(family, address) for listeners that can conflict with a bind on `host`."""
+    if host is None:
+        return None
+    sock = lazy("socket")
+    if host == "127.0.0.1":
+        allowed = {(sock.AF_INET, "127.0.0.1"), (sock.AF_INET, "0.0.0.0"), (sock.AF_INET6, "::")}
+    elif host == "::1":
+        allowed = {(sock.AF_INET6, "::1"), (sock.AF_INET6, "::")}
+    else:
+        allowed = {(sock.AF_INET, host), (sock.AF_INET6, host),
+                   (sock.AF_INET, "0.0.0.0"), (sock.AF_INET6, "::")}
+    return lambda family, addr: (family, addr) in allowed
+
+
+def listening_inodes(port: int, host: str | None = None) -> set[str]:
     inodes: set[str] = set()
-    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+    needle = f":{port:04X} ".encode("ascii")
+    sock = lazy("socket")
+    allow = _host_conflict_filter(host)
+    for name, family in (("/proc/net/tcp", sock.AF_INET), ("/proc/net/tcp6", sock.AF_INET6)):
         try:
-            with open(name, "r", encoding="ascii", errors="replace") as f:
-                next(f, None)
-                for line in f:
-                    parts = line.split()
-                    if len(parts) < 10 or parts[3] != "0A":
-                        continue
-                    try:
-                        if int(parts[1].rsplit(":", 1)[1], 16) == port:
-                            inodes.add(parts[9])
-                    except (ValueError, IndexError):
-                        continue
+            with open(name, "rb") as f:
+                data = f.read()
         except OSError:
             continue
+        for line in data.split(b"\n"):
+            if needle not in line:
+                continue
+            parts = line.split()
+            if len(parts) < 10 or parts[3] != b"0A":
+                continue
+            try:
+                addr_hex, port_hex = parts[1].rsplit(b":", 1)
+                if int(port_hex, 16) != port:
+                    continue
+                if allow is not None and not allow(family, _decode_proc_addr(family, addr_hex)):
+                    continue
+                inodes.add(parts[9].decode("ascii"))
+            except (ValueError, IndexError, OSError):
+                continue
     return inodes
 
 
@@ -733,98 +764,163 @@ def cpu_llama_prefix(server_override: str | None = None, system_llama: str = "/u
     return ["llama-server"]
 
 
-_PROC_OWNED_CACHE: dict = {}            # (port, pid, start_time) -> (inodes, holder fds)
-_PROC_START_CACHE: dict = {}            # (pid, /proc/pid dir inode, ctime_ns) -> starttime
+_PROC_OWNED_CACHE: dict = {}            # (port, pid, host) -> (inodes, holders, exclusive)
+_PROC_START_CACHE: dict = {}            # kept for callers/tests clearing the old dir-stat cache; not trusted for reuse
+_PROC_STAT_FDS: dict = {}               # pid -> persistent /proc/{pid}/stat fd (pread is ~3 us, sound across reuse)
+_PROC_STAT_FD_MAX = 256
 _PROC_OWNED_LOCK = None
 _PROC_OWNED_MAX = 512
 
 
-def _proc_start_time(pid: int) -> int | None:
+def _proc_lock():
     global _PROC_OWNED_LOCK
     if _PROC_OWNED_LOCK is None:
         _PROC_OWNED_LOCK = lazy("threading").Lock()
+    return _PROC_OWNED_LOCK
+
+
+def _proc_stat_fd(pid: int) -> int | None:
+    fd = _PROC_STAT_FDS.get(pid)
+    if fd is not None:
+        return fd
     try:
-        st = os.stat(f"/proc/{pid}")
+        fd = os.open(f"/proc/{pid}/stat", os.O_RDONLY)
     except OSError:
         return None
-    ident = (pid, st.st_ino, st.st_ctime_ns)
-    with _PROC_OWNED_LOCK:
-        hit = _PROC_START_CACHE.get(ident)
-    if hit is not None:
-        return hit
+    lock = _proc_lock()
+    with lock:
+        existing = _PROC_STAT_FDS.get(pid)
+        if existing is not None:
+            os.close(fd)
+            return existing
+        _PROC_STAT_FDS[pid] = fd
+        while len(_PROC_STAT_FDS) > _PROC_STAT_FD_MAX:
+            old_pid, old_fd = next(iter(_PROC_STAT_FDS.items()))
+            if old_pid == pid:
+                break
+            _PROC_STAT_FDS.pop(old_pid, None)
+            try:
+                os.close(old_fd)
+            except OSError:
+                pass
+    return fd
+
+
+def _drop_proc_stat_fd(pid: int, fd: int) -> None:
+    if _PROC_STAT_FDS.get(pid) == fd:
+        _PROC_STAT_FDS.pop(pid, None)
     try:
-        with open(f"/proc/{pid}/stat", "r", encoding="ascii", errors="replace") as f:
-            fields = f.read().rsplit(")", 1)[1].split()
-        start = int(fields[19])         # field 22: starttime tick, guards against PID reuse
-    except (OSError, IndexError, ValueError):
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _proc_start_time(pid: int) -> int | None:
+    """Fresh starttime tick from /proc/{pid}/stat (field 22), never masked by a directory-stat cache.
+
+    A PID can be reused; a cache keyed only on /proc/{pid}'s st_ino/st_ctime_ns can then keep returning a stale
+    starttime. A persistent stat fd + pread(0) re-renders the current task's stat (or fails ESRCH when gone) in
+    ~3 us, so PID reuse and holder validation stay sound without blowing the cached-lease budget.
+    """
+    fd = _proc_stat_fd(pid)
+    if fd is None:
         return None
-    with _PROC_OWNED_LOCK:
-        _PROC_START_CACHE[ident] = start
-        while len(_PROC_START_CACHE) > _PROC_OWNED_MAX:
-            _PROC_START_CACHE.pop(next(iter(_PROC_START_CACHE)))
-    return start
+    try:
+        data = os.pread(fd, 4096, 0)
+    except OSError:
+        _drop_proc_stat_fd(pid, fd)
+        return None
+    if not data:
+        return None
+    try:
+        fields = data[data.rfind(b")") + 2:].split(maxsplit=20)
+        return int(fields[19])          # field 22: starttime tick, guards against PID reuse
+    except (IndexError, ValueError):
+        return None
 
 
 def _listening_endpoints(port: int, inodes: set[str]) -> list:
     """Local (family, address) endpoints for the listeners of `port` whose inode is in `inodes`."""
-    struct = lazy("struct")
     sock = lazy("socket")
     endpoints: list = []
     seen: set = set()
     for name, family in (("/proc/net/tcp", sock.AF_INET), ("/proc/net/tcp6", sock.AF_INET6)):
         try:
-            with open(name, "r", encoding="ascii", errors="replace") as f:
-                next(f, None)
-                for line in f:
-                    parts = line.split()
-                    if len(parts) < 10 or parts[3] != "0A" or parts[9] not in inodes:
-                        continue
-                    host_hex, port_hex = parts[1].rsplit(":", 1)
-                    try:
-                        if int(port_hex, 16) != port:
-                            continue
-                        raw = bytes.fromhex(host_hex)
-                        # /proc prints each 32-bit word in host (little-endian) byte order.
-                        words = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4))
-                        addr = sock.inet_ntop(family, words)
-                    except (ValueError, OSError):
-                        continue
-                    if (family, addr) not in seen:
-                        seen.add((family, addr))
-                        endpoints.append((family, addr))
+            with open(name, "rb") as f:
+                data = f.read()
         except OSError:
             continue
+        for line in data.split(b"\n"):
+            parts = line.split()
+            if len(parts) < 10 or parts[3] != b"0A" or parts[9].decode("ascii") not in inodes:
+                continue
+            try:
+                addr_hex, port_hex = parts[1].rsplit(b":", 1)
+                if int(port_hex, 16) != port:
+                    continue
+                addr = _decode_proc_addr(family, addr_hex)
+            except (ValueError, OSError):
+                continue
+            if (family, addr) not in seen:
+                seen.add((family, addr))
+                endpoints.append((family, addr))
     return endpoints
 
 
-def _port_shared_by_reuseport(port: int, inodes: set[str]) -> bool:
-    """True unless every listener endpoint on `port` is exclusive to its owner socket.
+def _port_exclusive(port: int, host: str | None) -> bool:
+    """True when no foreign listener can join `port` on any address that conflicts with `host`.
 
-    A new listener can only join the port if the existing socket set SO_REUSEPORT (same address, same uid).
-    Probing once when caching a positive proof keeps that proof sound: shared/reuseport ports are simply not
-    cached positive. Any probe error is treated as shared (conservative, no cache).
+    Probes each conflicting address once with SO_REUSEPORT: EADDRINUSE means the existing listener did not opt
+    into sharing and cannot be joined; a successful bind (or an unknown error) means the proof is not exclusive.
     """
     sock = lazy("socket")
-    for family, addr in _listening_endpoints(port, inodes):
+    errno = lazy("errno")
+    if host is None:
+        probes = ((sock.AF_INET, "127.0.0.1", None), (sock.AF_INET, "0.0.0.0", None),
+                  (sock.AF_INET6, "::1", 1), (sock.AF_INET6, "::", 1))
+    elif host == "127.0.0.1":
+        probes = ((sock.AF_INET, "127.0.0.1", None), (sock.AF_INET, "0.0.0.0", None),
+                  (sock.AF_INET6, "::", 0))
+    elif host == "::1":
+        probes = ((sock.AF_INET6, "::1", 1), (sock.AF_INET6, "::", 0))
+    else:
+        family = sock.AF_INET6 if ":" in host else sock.AF_INET
+        probes = ((family, host, 1 if family == sock.AF_INET6 else None),
+                  (sock.AF_INET, "0.0.0.0", None), (sock.AF_INET6, "::", 0))
+    for family, addr, v6only in probes:
         probe = sock.socket(family, sock.SOCK_STREAM)
         try:
             probe.setsockopt(sock.SOL_SOCKET, sock.SO_REUSEPORT, 1)
-            if family == sock.AF_INET6:
-                probe.setsockopt(sock.IPPROTO_IPV6, sock.IPV6_V6ONLY, 1)
+            if family == sock.AF_INET6 and v6only is not None:
+                probe.setsockopt(sock.IPPROTO_IPV6, sock.IPV6_V6ONLY, 1 if v6only else 0)
             probe.bind((addr, port))
-            return True                 # another listener joined: the positive proof must not be cached
+            return False                # another listener can bind here: not exclusive
         except OSError as exc:
-            if getattr(exc, "errno", None) != lazy("errno").EADDRINUSE:
-                return True             # unknown state: stay conservative and skip the cache
+            err = getattr(exc, "errno", None)
+            if err == errno.EADDRINUSE:
+                continue
+            if err in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL, errno.ENOPROTOOPT, errno.EINVAL):
+                continue                # address family not available on this host: cannot host a foreign listener
+            return False                # unknown state: stay conservative and revalidate inodes on cache hits
         finally:
             probe.close()
-    return False
+    return True
 
 
 def _holders_still_own(holders: tuple, pid: int, start_time: int | None) -> bool:
-    for holder_pid, holder_start, fd_path, inode in holders:
-        if holder_pid != pid:
-            if holder_start is None or _proc_start_time(holder_pid) != holder_start:
+    for holder in holders:
+        holder_pid, holder_start, fd_path, inode, by_pgid, want_pgid = holder
+        if holder_pid == pid:
+            current_start = start_time
+        else:
+            current_start = _proc_start_time(holder_pid)
+        if holder_start is None or current_start != holder_start:
+            return False
+        if by_pgid:
+            try:
+                if os.getpgid(holder_pid) != want_pgid:
+                    return False
+            except OSError:
                 return False
         try:
             target = os.readlink(fd_path)
@@ -835,31 +931,36 @@ def _holders_still_own(holders: tuple, pid: int, start_time: int | None) -> bool
     return True
 
 
-def port_owned_by_process_group(port: int, pid: int) -> bool:
-    """True when every listener on `port` belongs to the process tree we started as `pid`.
+def port_owned_by_process_group(port: int, pid: int, *, host: str | None = None) -> bool:
+    """True when every conflicting listener on `port` belongs to the process tree we started as `pid`.
 
     Ours means: in pid's process group, or a descendant of pid. Launchers such as gpu-job start the real server in a
     new session (own pgid) as their child, so the process group alone rejects every server they run. A listener of
-    any other process fails the check. Positive proofs are cached per (port, pid, start_time) together with the
-    holder fd paths and listener inodes: a lease then just re-reads those few fd links instead of a full /proc scan.
-    Shared (SO_REUSEPORT) ports are never cached positive, so a foreign listener that joins later is always seen.
+    any other process fails the check. Positive proofs are cached per (port, pid, host) together with
+    the holder fd paths, PGID expectations and listener inodes. Exclusive proofs only re-read holder starttimes,
+    fd links and PGIDs; non-exclusive proofs additionally diff the listener inodes so a later SO_REUSEPORT joiner
+    or a foreign listener on another bind address is always rejected. The optional `host` scopes the check to the
+    addresses that can conflict with a bind on that host.
     """
     # os.getpgid(0) returns the caller's own process group instead of raising, so pid=0 must be rejected here
     # (AI2-BUG-008). The same holds for a negative pid or a bool accidentally passed as int.
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return False
     start_time = _proc_start_time(pid)
-    key = (port, pid, start_time) if start_time is not None else None
-    if key is not None:
-        with _PROC_OWNED_LOCK:
-            hit = _PROC_OWNED_CACHE.get(key)
-        if hit is not None:
-            inodes, holders = hit
-            if _holders_still_own(holders, pid, start_time):
+    key = (port, pid, host)
+    lock = _PROC_OWNED_LOCK or _proc_lock()
+    with lock:
+        hit = _PROC_OWNED_CACHE.get(key)
+    if hit is not None:
+        inodes, holders, exclusive = hit
+        if _holders_still_own(holders, pid, start_time):
+            if exclusive:
                 return True
-            with _PROC_OWNED_LOCK:
-                _PROC_OWNED_CACHE.pop(key, None)
-    inodes = listening_inodes(port)
+            if listening_inodes(port, host=host) == inodes:
+                return True
+        with lock:
+            _PROC_OWNED_CACHE.pop(key, None)
+    inodes = listening_inodes(port, host=host)
     if not inodes:
         return False
     try:
@@ -868,6 +969,7 @@ def port_owned_by_process_group(port: int, pid: int) -> bool:
         return False
     children: dict[int, list[int]] = {}
     starts: dict[int, int | None] = {pid: start_time}
+    pgids: dict[int, int] = {}
     ours = {pid}
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
@@ -876,12 +978,15 @@ def port_owned_by_process_group(port: int, pid: int) -> bool:
             with open(f"/proc/{entry}/stat", "r", encoding="ascii", errors="replace") as f:
                 stat_fields = f.read().rsplit(")", 1)[1].split()
             ppid, pgid = int(stat_fields[1]), int(stat_fields[2])
-            starts[int(entry)] = int(stat_fields[19])
+            start = int(stat_fields[19])
         except (OSError, IndexError, ValueError):
             continue
-        children.setdefault(ppid, []).append(int(entry))
+        entry_pid = int(entry)
+        starts[entry_pid] = start
+        pgids[entry_pid] = pgid
+        children.setdefault(ppid, []).append(entry_pid)
         if pgid == want_pgid:
-            ours.add(int(entry))
+            ours.add(entry_pid)
     tree, todo = {pid}, [pid]
     while todo:
         for child in children.get(todo.pop(), ()):
@@ -906,13 +1011,111 @@ def port_owned_by_process_group(port: int, pid: int) -> bool:
                 inode = target[8:-1]
                 found.add(inode)
                 if inode not in owners:
-                    owners[inode] = (proc_pid, starts.get(proc_pid), f"{fd_dir}/{fd}", inode)
+                    owners[inode] = (
+                        proc_pid, starts.get(proc_pid), f"{fd_dir}/{fd}", inode,
+                        proc_pid != pid and pgids.get(proc_pid) == want_pgid, want_pgid,
+                    )
     ok = bool(found) and found == inodes
-    if ok and key is not None and not _port_shared_by_reuseport(port, inodes):
+    if ok and start_time is not None:
         holders = tuple(owners[inode] for inode in sorted(inodes))
-        if all(h[1] is not None or h[0] == pid for h in holders):
-            with _PROC_OWNED_LOCK:
-                _PROC_OWNED_CACHE[key] = (frozenset(inodes), holders)
+        if all(h[1] is not None for h in holders):
+            exclusive = _port_exclusive(port, host)
+            with _proc_lock():
+                _PROC_OWNED_CACHE[key] = (frozenset(inodes), holders, exclusive)
                 while len(_PROC_OWNED_CACHE) > _PROC_OWNED_MAX:
                     _PROC_OWNED_CACHE.pop(next(iter(_PROC_OWNED_CACHE)))
     return ok
+
+
+def safe_req_id(val):
+    """Only an int (never bool) or a short str may be mirrored back as NDJSON `id`; never list/dict/None."""
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        return val[:64]
+    return None
+
+
+class _GuardDone:
+    """Done handle: set() wakes the deadline watcher and unregisters any cancel watcher."""
+
+    def __init__(self, cancel, remover) -> None:
+        self._ev = lazy("threading").Event()
+        self._cancel = cancel
+        self._remover = remover
+
+    def is_set(self) -> bool:
+        return self._ev.is_set()
+
+    def wait(self, timeout=None) -> bool:
+        return self._ev.wait(timeout)
+
+    def set(self) -> None:
+        self._ev.set()
+        remover, self._remover = self._remover, None
+        if remover is not None:
+            try:
+                remover()
+            except Exception:
+                pass
+
+
+def stream_guard(sock, cancel, deadline: float):
+    """Shut `sock` down once `cancel` is set or the monotonic `deadline` passes; set the returned handle when done.
+
+    CancelGate events support synchronous watchers: a cancel shuts the socket down from the canceling thread with
+    zero polling wakeups. A plain threading.Event falls back to a bounded wait; the deadline is a single
+    Event.wait(remaining) in a daemon thread, so idle streams do not wake up 20 times per second. A cancel already
+    set before registration aborts immediately, and setting the returned handle makes the watcher thread exit
+    promptly even with a far-future deadline.
+    """
+    threading = lazy("threading")
+    done = None
+
+    def shutdown() -> None:
+        try:
+            sock.shutdown(lazy("socket").SHUT_RDWR)
+        except OSError:
+            pass
+
+    def on_cancel() -> None:
+        if done is not None and not done.is_set():
+            shutdown()
+
+    use_callback = cancel is not None and hasattr(cancel, "add_watcher")
+    if use_callback:
+        cancel.add_watcher(on_cancel)
+        remover = lambda: cancel.remove_watcher(on_cancel)
+    else:
+        remover = None
+    done = _GuardDone(cancel, remover)
+    pre_cancelled = cancel is not None and cancel.is_set()
+    if pre_cancelled:
+        shutdown()
+
+    def watch() -> None:
+        if pre_cancelled:
+            shutdown()
+            return
+        remaining = max(0.0, deadline - time.monotonic())
+        if use_callback or cancel is None:
+            if not done.wait(remaining) and not done.is_set():
+                shutdown()
+            return
+        delay = 0.01
+        while not done.is_set():
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                if not done.is_set():
+                    shutdown()
+                return
+            if cancel.wait(min(delay, rem)):
+                if not done.is_set():
+                    shutdown()
+                return
+            delay = min(delay * 1.5, 0.02)
+
+    threading.Thread(target=watch, daemon=True).start()
+    return done
