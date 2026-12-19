@@ -352,7 +352,8 @@ class GreeterApplySymlinkTest(unittest.TestCase):
             self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
 
     def _snapshot_spy(self, base: Path) -> tuple[Path, Path]:
-        """Log-only wrappers around setpriv/tar so a test can see which snapshot path ran (the work stays real)."""
+        """Spy wrappers around setpriv/tar (the real work stays intact). setpriv also simulates the privilege drop:
+        the child may not create the archive inside the root-owned 0700 private folder - it must only write stdout."""
         setpriv_log = base / "setpriv.log"
         tar_log = base / "tar.log"
         stub_dir = base / "stub-bin"
@@ -360,6 +361,10 @@ class GreeterApplySymlinkTest(unittest.TestCase):
         setpriv.write_text(
             "#!/bin/sh\n"
             f'printf \'%s\\n\' "$*" >> {setpriv_log}\n'
+            'case "$*" in\n'
+            '  *"-cf -"*) : ;;\n'
+            '  *"-cf "*) echo "tar: Cannot open: Permission denied" >&2; exit 2 ;;\n'
+            'esac\n'
             'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\n'
             '[ "$#" -gt 0 ] && shift\n'
             'exec "$@"\n',
@@ -387,13 +392,12 @@ class GreeterApplySymlinkTest(unittest.TestCase):
             self.assertIn("--reuid=1000 --regid=1000 --clear-groups --", setpriv_log.read_text(encoding="utf-8"))
             calls = tar_log.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(calls), 2, calls)
-            archive = [c for c in calls if f"-C {stage} -cf " in c and "snap.tar sys macshell-greeter" in c]
-            self.assertEqual(len(archive), 1, calls)
-            self.assertIn(".macshell-greeter-stage.", archive[0], "the archive is written into the private copy")
+            archive = [c for c in calls if "-cf " in c]
+            self.assertEqual(archive, [f"-C {stage} -cf - sys macshell-greeter"],
+                             "the archive must be written to stdout, not into the root-owned 0700 $priv")
             extract = [c for c in calls if "--no-same-owner -xf " in c]
             self.assertEqual(len(extract), 1, calls)
             self.assertIn(".macshell-greeter-stage.", extract[0], "the archive is unpacked into the private copy")
-            self.assertNotIn("-cf -", calls[0], "/bin/sh has no pipefail: the archive must be a real file")
             self.assertEqual((paths["SYS"] / "shell.qml").read_text(encoding="utf-8"), "// greeter\n")
             self.assertEqual(stat.S_IMODE((paths["SYS"] / "run-greeter.sh").stat().st_mode), 0o755)
             self.assertTrue(paths["BIN"].exists())
@@ -419,7 +423,8 @@ class GreeterApplySymlinkTest(unittest.TestCase):
                     # the tar path still runs (it closes the kernel races), just without dropping privileges
                     calls = tar_log.read_text(encoding="utf-8").splitlines()
                     self.assertEqual(len(calls), 2, calls)
-                    self.assertFalse(any("-cf -" in c for c in calls), "no unreported tar -c | tar -x pipeline")
+                    self.assertTrue(any("-cf -" in c for c in calls), "no -cf - archive write")
+                    self.assertFalse(any("| " in c for c in calls), "no unreported tar -c | tar -x pipeline")
                     self.assertEqual((paths["SYS"] / "shell.qml").read_text(encoding="utf-8"), "// greeter\n")
                     self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
 
@@ -460,6 +465,43 @@ class GreeterApplySymlinkTest(unittest.TestCase):
             calls = partial_log.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(calls), 1, f"the extract step ran despite a failed read: {calls}")
             self.assertFalse(any("--no-same-owner -xf" in c for c in calls), calls)
+            self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
+
+    def test_archive_is_never_created_by_the_privilege_dropped_tar(self) -> None:
+        """The reviewer's sudo repro: `tar -cf \"$priv/snap.tar\"` as SUDO_UID cannot create a file inside the
+        root-owned 0700 $priv (rc 2). The shell has to open the archive and hand tar stdout (-cf -)."""
+        self.assertIn('tar -C "$stage" -cf - sys macshell-greeter > "$priv/snap.tar"', self.src)
+        self.assertNotIn('-cf "$priv/snap.tar"', self.src)
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            script, paths, _calls, env = self._apply_with_stubs(base)
+            setpriv_log, tar_log = self._snapshot_spy(base)
+            stage = self._stage(base)
+            env.update({"SUDO_UID": "1000", "SUDO_GID": "1000"})
+            r = self._run(script, env, "install", str(stage), "leon")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("-cf -", setpriv_log.read_text(encoding="utf-8"))
+            self.assertIn(f"-C {stage} -cf - sys macshell-greeter", tar_log.read_text(encoding="utf-8"))
+            self.assertTrue(paths["BIN"].exists())
+
+    def test_a_path_after_cf_fails_the_snapshot_like_it_would_under_sudo(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            script, paths, _calls, env = self._apply_with_stubs(base)
+            self._snapshot_spy(base)  # its setpriv denies a path target with EACCES, like a real sudo drop
+            stage = self._stage(base)
+            env.update({"SUDO_UID": "1000", "SUDO_GID": "1000"})
+            text = script.read_text(encoding="utf-8").replace(
+                '-cf - sys macshell-greeter > "$priv/snap.tar"',
+                '-cf "$priv/snap.tar" sys macshell-greeter',
+            )
+            self.assertIn('-cf "$priv/snap.tar" sys macshell-greeter', text)
+            script.write_text(text, encoding="utf-8")
+            r = self._run(script, env, "install", str(stage), "leon")
+            self.assertNotEqual(r.returncode, 0, "a dropped-privilege tar cannot write into $priv")
+            self.assertIn("could not read the staging folder", r.stderr)
+            self.assertFalse(paths["SYS"].exists())
+            self.assertFalse(paths["BIN"].exists())
             self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
 
     def test_remove_rejects_an_invalid_remembered_display_manager(self) -> None:

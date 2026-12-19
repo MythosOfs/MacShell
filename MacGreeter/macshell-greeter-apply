@@ -85,12 +85,14 @@ install)
         # `tar -c` (unreadable entry) leaves a truncated but valid-looking archive, and `tar -c | tar -x` would only
         # report tar -x and install a half-populated login screen. Under sudo the archive is also written through
         # setpriv with SUDO_UID/SUDO_GID, so root reads nothing the invoking user could not read themselves.
+        # `-cf -` with the archive written by the (still privileged) shell: the privilege-dropped tar must not have to
+        # create a file inside the root-owned 0700 $priv - it could not, and the copy would fail under real sudo.
         if sudo_snapshot_ok; then
             setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups -- \
-                tar -C "$stage" -cf "$priv/snap.tar" sys macshell-greeter \
+                tar -C "$stage" -cf - sys macshell-greeter > "$priv/snap.tar" \
                 || die "could not read the staging folder: $stage"
         else
-            tar -C "$stage" -cf "$priv/snap.tar" sys macshell-greeter \
+            tar -C "$stage" -cf - sys macshell-greeter > "$priv/snap.tar" \
                 || die "could not read the staging folder: $stage"
         fi
         tar -C "$priv" --no-same-owner -xf "$priv/snap.tar" || die "could not unpack the login screen into $priv"
