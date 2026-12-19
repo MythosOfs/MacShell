@@ -43,6 +43,8 @@ Item {
     readonly property int maxSummaryItems: 12
     readonly property int maxTriageSummaryChars: 300
     readonly property int maxTriageBodyChars: 600
+    readonly property int maxAppChars: 80
+    readonly property int maxLangChars: 8
     property double crashCooldownUntil: 0
 
     signal configChanged()
@@ -385,23 +387,40 @@ Item {
         return id;
     }
 
+    // Payload caps: every string that crosses the NDJSON pipe is clamped here, so a huge item list, a
+    // 10 KB notification body or a missing record can never blow up the client (no TypeError, no unbounded IPC).
+    // Each function is self-contained (typeof guard for the caps) so the node unit harnesses can run it alone.
     function summarize(target, lang, cb) {
-        var src = (target && Array.isArray(target.items)) ? target.items : [];
+        var t = target || {};
+        var appCap = (typeof maxAppChars === "number" && maxAppChars > 0) ? maxAppChars : 80;
+        var langCap = (typeof maxLangChars === "number" && maxLangChars > 0) ? maxLangChars : 8;
+        var src = Array.isArray(t.items) ? t.items : [];
         var count = Math.min(src.length, maxSummaryItems);
         var items = [];
         for (var i = 0; i < count; i++) {
-            items.push({ summary: src[i].summary, body: src[i].body });
+            var it = src[i] || {};
+            items.push({
+                summary: String(it.summary != null ? it.summary : "").slice(0, maxTriageSummaryChars),
+                body: String(it.body != null ? it.body : "").slice(0, maxTriageBodyChars)
+            });
         }
-        return request("summary", { app: target.app, items: items, lang: lang || "" }, cb);
+        return request("summary", { app: String(t.app != null ? t.app : "").slice(0, appCap), items: items, lang: String(lang != null ? lang : "").slice(0, langCap) }, cb);
     }
 
     function triage(rec, cb) {
-        var summary = String((rec && rec.summary != null) ? rec.summary : "").slice(0, maxTriageSummaryChars);
-        var body = String((rec && rec.body != null) ? rec.body : "").slice(0, maxTriageBodyChars);
-        return request("triage", { app: rec.app, summary: summary, body: body }, cb);
+        var r = rec || {};
+        var appCap = (typeof maxAppChars === "number" && maxAppChars > 0) ? maxAppChars : 80;
+        var summary = String(r.summary != null ? r.summary : "").slice(0, maxTriageSummaryChars);
+        var body = String(r.body != null ? r.body : "").slice(0, maxTriageBodyChars);
+        return request("triage", { app: String(r.app != null ? r.app : "").slice(0, appCap), summary: summary, body: body }, cb);
     }
 
     function replies(rec, lang, cb) {
-        return request("replies", { app: rec.app, summary: rec.summary, body: rec.body, lang: lang || "" }, cb);
+        var r = rec || {};
+        var appCap = (typeof maxAppChars === "number" && maxAppChars > 0) ? maxAppChars : 80;
+        var langCap = (typeof maxLangChars === "number" && maxLangChars > 0) ? maxLangChars : 8;
+        var summary = String(r.summary != null ? r.summary : "").slice(0, maxTriageSummaryChars);
+        var body = String(r.body != null ? r.body : "").slice(0, maxTriageBodyChars);
+        return request("replies", { app: String(r.app != null ? r.app : "").slice(0, appCap), summary: summary, body: body, lang: String(lang != null ? lang : "").slice(0, langCap) }, cb);
     }
-}
+

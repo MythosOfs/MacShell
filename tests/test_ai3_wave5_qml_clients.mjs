@@ -297,7 +297,9 @@ function arrowHandler(src, id, handlerName) {
     assert.doesNotMatch(wt, /import Quickshell\.Wayland/, "WritingTools.qml must not import Quickshell.Wayland eagerly");
     assert.match(wt, /active:\s*root\.open\s*\|\|\s*keepT\.running/);
     assert.match(wt, /source:\s*Qt\.resolvedUrl\("WritingToolsWindow\.qml"\)/);
-    assert.match(wt, /onLoaded:\s*if\s*\(item\)\s*item\.wt\s*=\s*root/);
+    // AI7-Wave 7: match the real code — strip // comments first, accept the typed-cast and the plain form.
+    const wtNoComments = wt.replace(/\/\/[^\n]*/g, "");
+    assert.match(wtNoComments, /^\s*onLoaded:\s*if\s*\(item\)\s*(?:\(item\s+as\s+WritingToolsWindow\)|item)\.wt\s*=\s*root\b/m);
     assert.match(wtWin, /\bPanelWindow\b/);
     assert.match(wtWin, /screen:\s*root\.openScreen/);
     assert.ok(!wt.includes("Object.fromEntries") && !wtWin.includes("Object.fromEntries"), "no Object.fromEntries in Qt6 QML");

@@ -1,5 +1,36 @@
 .pragma library
 
+// ── Module-scope regexes (AI7-Wave 7) ─────────────────────────────────────────────────────────────────────────────
+// Compiled once per engine. The /g patterns below are only used with String.replace (which resets lastIndex
+// itself) or with an explicit lastIndex reset, so no state leaks between calls.
+var BARE_INT_RE = /^\d+$/;
+var CURRENCY_QUERY_RE = /^([$€£¥])?\s*(\d+(?:[.,]\d+)?)\s*([$€£¥]|[a-zA-Z]{3,7})?\s+(?:to|in|=)\s+([$€£¥]|[a-zA-Z]{3,7})$/i;
+var DECIMAL_COMMA_RE = /,(\d)/g;
+var DIMENSION_RE = /^(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)$/i;
+var DIVIDE_SIGN_RE = /÷/g;
+var DURATION_MS_RE = /(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/g;
+var HAS_DIGIT_RE = /[0-9]/;
+var HEX_CONVERT_RE = /^(0x[0-9a-f]+|0b[01]+|0o[0-7]+)\s+(?:in|to|as)\s+(dec|decimal|hex|bin|binary|oct|octal)$/i;
+var LEADING_EQ_RE = /^=\s*/;
+var MATH_CHARSET_RE = /^[0-9+\-*/%.()\s]+$/;
+var MATH_NUMBER_RE = /^(?:\d+(?:\.\d*)?|\.\d+)/;
+var MATH_OPERATOR_RE = /[+\-*/%()]/;
+var MULTIPLY_SIGN_RE = /[xX×]/g;
+var PERCENT_DELTA_RE = /^(\d+(?:\.\d+)?)\s*([+\-])\s*(\d+(?:\.\d+)?)\s*%$/;
+var PERCENT_OF_RE = /^(\d+(?:\.\d+)?)\s*%\s*(?:of|von)\s*(\d+(?:\.\d+)?)$/i;
+var QA_DEFINE_RE = /^(?:define|def|dict)\s+([a-zA-Z\-]{2,40})$/i;
+var QA_FOCUS_RE = /^focus(?:\s+(.*))?$/i;
+var QA_NOTE_RE = /^(?:note|n)\s+(.+)$/i;
+var QA_REMIND_RE = /^(?:remind|reminder|r)\s+(.+)$/i;
+var QA_STOCK_RE = /^(?:stock\s+|\$)([a-zA-Z.\-]{1,10})$/i;
+var QA_TIMER_DUR_RE = /^((?:\d+\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b\s*)+|\d+)\s*(.*)$/i;
+var QA_TIMER_RE = /^(?:timer|t)\s+(.+)$/i;
+var QA_WEATHER_RE = /^(?:weather|wetter)(?:\s+.*)?$/i;
+var QUICKLINK_RE = /^([a-zA-Z][a-zA-Z0-9]{0,7})(?:\s+([\s\S]*))?$/;
+var SNIPPET_RE = /^(?:snip|snippet)\s+(.+)$/i;
+var UNIT_CONVERT_RE = /^(-?\d+(?:[.,]\d+)?)\s*([a-z°]+)\s+(?:to|in|=)\s+([a-z°]+)$/i;
+var WS_TEST_RE = /\s/;
+
 var FALLBACK_RATES_USD = {
     USD: 1.0, EUR: 0.92, GBP: 0.79, JPY: 154.0, CHF: 0.88, CAD: 1.39,
     AUD: 1.53, CNY: 7.24, SEK: 10.6, NOK: 10.9, DKK: 6.86, PLN: 4.02,
@@ -25,7 +56,7 @@ function parseCurrencyQuery(q, liveRates) {
     var s = String(q || "").trim();
     if (!s) return null;
     // Supports: "100 USD to EUR", "50€ in $", "$120 to eur", "42.5 gbp in chf"
-    var m = /^([$€£¥])?\s*(\d+(?:[.,]\d+)?)\s*([$€£¥]|[a-zA-Z]{3,7})?\s+(?:to|in|=)\s+([$€£¥]|[a-zA-Z]{3,7})$/i.exec(s);
+    var m = CURRENCY_QUERY_RE.exec(s);
     if (!m) return null;
     var amount = parseFloat(m[2].replace(",", "."));
     if (isNaN(amount) || !isFinite(amount)) return null;
@@ -53,9 +84,9 @@ function parseDurationMs(str) {
     var s = String(str || "").trim().toLowerCase();
     if (!s) return 0;
     var total = 0, matched = false;
-    var re = /(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/g;
     var m;
-    while ((m = re.exec(s)) !== null) {
+    DURATION_MS_RE.lastIndex = 0;   // module-scope /g regex: reset so repeated calls never start mid-string
+    while ((m = DURATION_MS_RE.exec(s)) !== null) {
         var n = parseInt(m[1], 10);
         var u = m[2].charAt(0);
         if (u === "h") total += n * 3600000;
@@ -63,7 +94,7 @@ function parseDurationMs(str) {
         else if (u === "s") total += n * 1000;
         matched = true;
     }
-    if (!matched && /^\d+$/.test(s)) {
+    if (!matched && BARE_INT_RE.test(s)) {
         total = parseInt(s, 10) * 60000; // bare number defaults to minutes
         matched = total > 0;
     }
@@ -73,30 +104,30 @@ function parseDurationMs(str) {
 function parseQuickAction(q) {
     var s = String(q || "").trim();
     if (!s) return null;
-    var tm = /^(?:timer|t)\s+(.+)$/i.exec(s);
+    var tm = QA_TIMER_RE.exec(s);
     if (tm) {
         var rest = tm[1].trim();
-        var durRe = /^((?:\d+\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b\s*)+|\d+)\s*(.*)$/i.exec(rest);
+        var durRe = QA_TIMER_DUR_RE.exec(rest);
         if (durRe) {
             var ms = parseDurationMs(durRe[1]);
             if (ms > 0) return { kind: "timer", ms: ms, label: durRe[2].trim() };
         }
     }
-    var nm = /^(?:note|n)\s+(.+)$/i.exec(s);
+    var nm = QA_NOTE_RE.exec(s);
     if (nm && nm[1].trim()) return { kind: "note", text: nm[1].trim() };
 
-    var rm = /^(?:remind|reminder|r)\s+(.+)$/i.exec(s);
+    var rm = QA_REMIND_RE.exec(s);
     if (rm && rm[1].trim()) return { kind: "remind", text: rm[1].trim() };
 
-    var fm = /^focus(?:\s+(.*))?$/i.exec(s);
+    var fm = QA_FOCUS_RE.exec(s);
     if (fm) return { kind: "focus", target: String(fm[1] || "").trim().toLowerCase() };
 
-    var dm = /^(?:define|def|dict)\s+([a-zA-Z\-]{2,40})$/i.exec(s);
+    var dm = QA_DEFINE_RE.exec(s);
     if (dm) return { kind: "define", word: dm[1].trim().toLowerCase() };
 
-    if (/^(?:weather|wetter)(?:\s+.*)?$/i.test(s)) return { kind: "weather" };
+    if (QA_WEATHER_RE.test(s)) return { kind: "weather" };
 
-    var sm = /^(?:stock\s+|\$)([a-zA-Z.\-]{1,10})$/i.exec(s);
+    var sm = QA_STOCK_RE.exec(s);
     if (sm) return { kind: "stock", symbol: sm[1].toUpperCase() };
 
     return null;
@@ -221,7 +252,7 @@ function convertUnit(val, from, to) {
 
 // 1920x1080 → dimensions (also 1920 x 1080 with spaces); "16:9 at 1920" → the missing side
 function parseDimension(q) {
-    var m = /^(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)$/i.exec(String(q || "").trim());
+    var m = DIMENSION_RE.exec(String(q || "").trim());
     if (!m) return null;
     var w = parseFloat(m[1]), h = parseFloat(m[2]);
     if (!(w > 0 && h > 0)) return null;
@@ -236,16 +267,16 @@ function parseDimension(q) {
 
 // Arithmetic on numbers with + - * / % ( ) and a leading =; × ÷ and a decimal comma are accepted.
 function evalMath(expr) {
-    var t = String(expr || "").replace(/^=\s*/, "").replace(/[xX×]/g, "*").replace(/÷/g, "/").replace(/,(\d)/g, ".$1").trim();
-    if (!/^[0-9+\-*/%.()\s]+$/.test(t) || !/[0-9]/.test(t)) return null;
+    var t = String(expr || "").replace(LEADING_EQ_RE, "").replace(MULTIPLY_SIGN_RE, "*").replace(DIVIDE_SIGN_RE, "/").replace(DECIMAL_COMMA_RE, ".$1").trim();
+    if (!MATH_CHARSET_RE.test(t) || !HAS_DIGIT_RE.test(t)) return null;
     var i = 0;
-    function ws() { while (i < t.length && /\s/.test(t[i])) i++; }
+    function ws() { while (i < t.length && WS_TEST_RE.test(t[i])) i++; }
     function atom() {
         ws();
         if (t[i] === "+") { i++; return atom(); }
         if (t[i] === "-") { i++; return -atom(); }
         if (t[i] === "(") { i++; var v = sum(); ws(); if (t[i] !== ")") throw 0; i++; return v; }
-        var m = t.substring(i).match(/^(?:\d+(?:\.\d*)?|\.\d+)/);
+        var m = t.substring(i).match(MATH_NUMBER_RE);
         if (!m) throw 0;
         i += m[0].length;
         return Number(m[0]);
@@ -295,7 +326,7 @@ function fmtNumber(v) {
 // ── Snippets: "snip <name>" expands a saved text snippet ─────────────────────────────────────────────────────────
 // entries: [{ name, text }] (settings); matching is case-insensitive on the name and its start.
 function findSnippet(q, snippets) {
-    var m = /^(?:snip|snippet)\s+(.+)$/i.exec(String(q || "").trim());
+    var m = SNIPPET_RE.exec(String(q || "").trim());
     if (!m) return null;
     var want = m[1].trim().toLowerCase(), list = Array.isArray(snippets) ? snippets : [];
     var best = null, bestScore = 0;
@@ -312,9 +343,9 @@ function findSnippet(q, snippets) {
 // "15% of 240", "240 + 15%", "240 - 15%"
 function evalPercent(expr) {
     var s = String(expr || "").trim();
-    var m = /^(\d+(?:\.\d+)?)\s*%\s*(?:of|von)\s*(\d+(?:\.\d+)?)$/i.exec(s);
+    var m = PERCENT_OF_RE.exec(s);
     if (m) return { value: parseFloat(m[1]) / 100 * parseFloat(m[2]), label: m[1] + "% of " + m[2] };
-    m = /^(\d+(?:\.\d+)?)\s*([+\-])\s*(\d+(?:\.\d+)?)\s*%$/.exec(s);
+    m = PERCENT_DELTA_RE.exec(s);
     if (m) {
         var base = parseFloat(m[1]), p = parseFloat(m[3]) / 100 * base;
         return { value: m[2] === "+" ? base + p : base - p, label: m[1] + " " + m[2] + " " + m[3] + "%" };
@@ -332,7 +363,7 @@ function parseCalculator(q, liveRates) {
     if (fx) return { kind: "currency", valueText: fx.formatted, detail: fx.rateText + (fx.live ? "" : " (est.)"), copy: fx.formatted, card: { kind: "currency", title: fx.formatted, subtitle: fx.amount + " " + fx.from + " → " + fx.to, body: fx.rateText + (fx.live ? "\nLive exchange rate" : "\nFallback rate (fetching live rate…)") } };
     var dim = parseDimension(s);
     if (dim) return { kind: "dimension", valueText: dim.valueText, detail: dim.detail, copy: dim.valueText, card: { kind: "dimension", title: dim.valueText, subtitle: "Resolution", body: dim.detail } };
-    var um = /^(-?\d+(?:[.,]\d+)?)\s*([a-z°]+)\s+(?:to|in|=)\s+([a-z°]+)$/i.exec(s);
+    var um = UNIT_CONVERT_RE.exec(s);
     if (um && unitFamily(um[2]) && unitFamily(um[3])) {
         var val = parseFloat(um[1].replace(",", "."));
         var r = convertUnit(val, um[2], um[3]);
@@ -341,7 +372,7 @@ function parseCalculator(q, liveRates) {
             return { kind: "unit", valueText: txt, detail: um[1] + " " + um[2].toLowerCase() + " → " + to, copy: txt, card: { kind: "unit", title: txt, subtitle: "Unit conversion", body: um[1] + " " + um[2].toLowerCase() + " = " + txt } };
         }
     }
-    var hx = /^(0x[0-9a-f]+|0b[01]+|0o[0-7]+)\s+(?:in|to|as)\s+(dec|decimal|hex|bin|binary|oct|octal)$/i.exec(s);
+    var hx = HEX_CONVERT_RE.exec(s);
     if (hx) {
         var n = parseInt(hx[1].toLowerCase().startsWith("0x") ? hx[1].substring(2) : hx[1].substring(2), hx[1].toLowerCase().startsWith("0b") ? 2 : (hx[1].toLowerCase().startsWith("0o") ? 8 : 16));
         var want = hx[2].toLowerCase(), txt2;
@@ -353,11 +384,11 @@ function parseCalculator(q, liveRates) {
     }
     var pc = evalPercent(s);
     if (pc) return { kind: "percent", valueText: fmtNumber(pc.value), detail: pc.label, copy: fmtNumber(pc.value), card: { kind: "percent", title: fmtNumber(pc.value), subtitle: pc.label, body: pc.label + " = " + fmtNumber(pc.value) } };
-    if (!/[0-9]/.test(s)) return null;
+    if (!HAS_DIGIT_RE.test(s)) return null;
     var v = evalMath(s);
     if (v === null) return null;
-    if (!/[+\-*/%()]/.test(s) && !/^=\s*/.test(s)) return null;      // a bare number is not a calculation
-    return { kind: "math", valueText: fmtNumber(v), detail: "= " + s.replace(/^=\s*/, ""), copy: fmtNumber(v), card: { kind: "math", title: fmtNumber(v), subtitle: "Calculator", body: s.replace(/^=\s*/, "") + " = " + fmtNumber(v) + "\nReturn copies the result" } };
+    if (!MATH_OPERATOR_RE.test(s) && !LEADING_EQ_RE.test(s)) return null;      // a bare number is not a calculation
+    return { kind: "math", valueText: fmtNumber(v), detail: "= " + s.replace(LEADING_EQ_RE, ""), copy: fmtNumber(v), card: { kind: "math", title: fmtNumber(v), subtitle: "Calculator", body: s.replace(LEADING_EQ_RE, "") + " = " + fmtNumber(v) + "\nReturn copies the result" } };
 }
 
 // ── Quicklinks / bangs: "<word> <query>" opens a site; configured ones win over the defaults ────────────────────────
@@ -395,7 +426,7 @@ function quicklinkTable(userLinks) {
 // The quicklink a query triggers, or null. A bare key ("g") only suggests; "g cats" is a real search.
 function parseQuicklink(q, userLinks) {
     var s = String(q || "").trim();
-    var m = /^([a-zA-Z][a-zA-Z0-9]{0,7})(?:\s+([\s\S]*))?$/.exec(s);
+    var m = QUICKLINK_RE.exec(s);
     if (!m) return null;
     var k = m[1].toLowerCase(), rest = String(m[2] || "").trim();
     var table = quicklinkTable(userLinks);

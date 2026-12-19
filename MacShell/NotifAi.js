@@ -6,6 +6,16 @@
 var SUMMARY_MIN = 3;      // 3+ unread from one app earns a one-line summary above the stack
 var MAX_CHIPS = 3;
 
+// Module-scope regexes (AI7-Wave 7): compiled once, never rebuilt per notification / per keystroke.
+// No /g or /y flags, so there is no shared lastIndex state that could leak between calls.
+var WS_SPLIT = /\s+/;
+var CHIP_QUOTE_LEAD = /^["'`]+/;
+var CHIP_QUOTE_TRAIL = /["'`]+$/;
+var CHIP_TRAILING_WORD = /\s+\S*$/;
+var UMLAUT_RE = /[äöüß]/;
+var DE_WORDS_RE = /\b(?:der|die|das|und|nicht|ist|hast|hallo|danke|bitte|neue|nachricht)\b/;
+var EN_WORDS_RE = /\b(?:the|and|you|your|new|message|thanks|please|hello)\b/;
+
 function appKey(app) { return String(app || "").trim().toLowerCase(); }
 
 // rows: newest first, each { nid, app, summary, body, time }. Returns the apps in first-seen order with their rows.
@@ -59,9 +69,9 @@ function chips(replies, max) {
     var arr = Array.isArray(replies) ? replies : [];
     var cap = max > 0 ? max : MAX_CHIPS;
     for (var i = 0; i < arr.length && out.length < cap; i++) {
-        var s = String(arr[i] || "").replace(/\s+/g, " ").trim().replace(/^["'`]+|["'`]+$/g, "");
+        var s = String(arr[i] || "").split(WS_SPLIT).join(" ").trim().replace(CHIP_QUOTE_LEAD, "").replace(CHIP_QUOTE_TRAIL, "");
         if (s === "") continue;
-        if (s.length > 90) s = s.slice(0, 88).replace(/\s+\S*$/, "") + "…";
+        if (s.length > 90) s = s.slice(0, 88).replace(CHIP_TRAILING_WORD, "") + "…";
         var low = s.toLowerCase();
         if (seen[low]) continue;
         seen[low] = true;
@@ -73,9 +83,9 @@ function chips(replies, max) {
 // Heuristic DE/EN so the model answers in the language of the notifications.
 function detectLang(text) {
     var s = String(text || "").toLowerCase();
-    if (/[äöüß]/.test(s)) return "de";
-    if (/\b(?:der|die|das|und|nicht|ist|hast|hallo|danke|bitte|neue|nachricht)\b/.test(s)) return "de";
-    if (/\b(?:the|and|you|your|new|message|thanks|please|hello)\b/.test(s)) return "en";
+    if (UMLAUT_RE.test(s)) return "de";
+    if (DE_WORDS_RE.test(s)) return "de";
+    if (EN_WORDS_RE.test(s)) return "en";
     return "";
 }
 
