@@ -60,8 +60,7 @@ Item {
     onWidthChanged: sizeMoved()
     onHeightChanged: sizeMoved()
     onGlassOnChanged: {
-        if (glassOn) updKeep();
-        else keepValid = false;
+        if (!glassOn) keepValid = false;
     }
     Timer {
         id: settleT
@@ -91,7 +90,6 @@ Item {
             if (keep.on) keep.scheduleUpdate();
         }
     }
-    onFadingChanged: updKeep()
     Rectangle {
         anchors.fill: parent
         z: -2
@@ -123,37 +121,53 @@ Item {
         function onHasContentChanged() {
             if (!glassCap.fx) return;
             if (glassCap.hasContent) {
-                glassCap.updKeep();
                 lostT.stop();
                 if (glassCap.fadeIn < 0.999 && !fadeAnim.running) fadeAnim.start();
             } else {
                 lostT.restart();
             }
         }
-        function onImplicitWidthChanged() { if (glassCap.hasContent) glassCap.updKeep(); }
-        function onImplicitHeightChanged() { if (glassCap.hasContent) glassCap.updKeep(); }
+        function onImplicitWidthChanged() { if (glassCap.hasContent && glassCap.keepOk) glassCap.updKeep(); }
+        function onImplicitHeightChanged() { if (glassCap.hasContent && glassCap.keepOk) glassCap.updKeep(); }
         // `live` dropping is the end of a frame request: a single shot (snap(), also the one after a resize) or a stream that stopped.
         // That frame lands a moment later, so the kept copy is due once more (see keepT).
-        function onLiveChanged() { if (!cap.live) { glassCap.askedAt = Date.now(); glassCap.keepDue = true; } }
+        // R2-PERF-001: restart keepT on back-to-back single shots and never arm keepT while glassOn/keepOk stays false.
+        function onLiveChanged() {
+            if (!cap.live) {
+                glassCap.askedAt = Date.now();
+                glassCap.keepDue = true;
+                if (!glassCap.wantLive && keepT.running) keepT.restart();
+            }
+        }
     }
     Component.onCompleted: if (fx) fadeIn = 0.02
 
     // The kept copy follows the capture at most 0.5 s behind. A stream (`wantLive`) changes on any frame, so its copy is refreshed twice a second.
-    // A single-shot capture only changes when a frame was asked for: its copy is refreshed on the first tick after the request, when that
+    // A single-shot capture only changes when a frame was asked for: its copy is refreshed once after the request, when that
     // frame has landed, and then rests (each refresh redraws the whole glass chain, for nothing while the picture stands still). Each time the
-    // copy may refresh again (glass back on, picture back, fade / resize over, visible again) it is refreshed at once.
+    // copy may refresh again (glass back on, picture back, fade / resize over, visible again) it is refreshed once via onKeepOkChanged.
     readonly property bool keepOk: keep.on && glassCap.glassOn && glassCap.hasContent && !glassCap.fading && !glassCap.settling && cap.want !== null && glassCap.visible
     property bool keepDue: false        // single shot: a frame was asked for that the copy has not taken yet
     property real askedAt: 0
-    onKeepOkChanged: if (keepOk && !wantLive) keep.scheduleUpdate()
+    onKeepOkChanged: {
+        if (keepOk) {
+            keepValid = true;
+            if (!wantLive) {
+                keep.scheduleUpdate();
+                // If the single-shot frame was already requested long enough ago, this refresh already captured it.
+                if (keepDue && Date.now() - askedAt >= 250) keepDue = false;
+            }
+        }
+    }
     Timer {
         id: keepT
         interval: 500; repeat: true; triggeredOnStart: glassCap.wantLive
         running: glassCap.keepOk && (glassCap.wantLive || glassCap.keepDue)
         onTriggered: {
             keep.scheduleUpdate();
-            // a frame asked for less than a tick ago may still be on its way: one more tick
-            if (!glassCap.wantLive && Date.now() - glassCap.askedAt >= interval) glassCap.keepDue = false;
+            // R2-PERF-001: clear keepDue on the first tick after the single-shot request (~500 ms with jitter margin)
+            // instead of firing a second redundant tick at 1000 ms.
+            if (!glassCap.wantLive && Date.now() - glassCap.askedAt >= interval - 30) glassCap.keepDue = false;
         }
     }
 

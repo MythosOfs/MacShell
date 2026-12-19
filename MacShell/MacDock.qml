@@ -384,7 +384,7 @@ Scope {
     property bool showLabels: true       // hover tooltips
     property bool showIndicators: true   // dots under running apps
     property bool showRunningApps: true   // icons for running apps that aren't pinned. might want it off for pinned-only Dock.
-    onShowRunningAppsChanged: rebuild()
+    onShowRunningAppsChanged: scheduleRebuild()
     property bool iconTile: true   // rounded tile with the icon's dominant color and a light edge behind each icon. could be turned off if somebody prefer the old look.
     readonly property real iconRim: 1.0   // strength of the edge light. fixed value.
     readonly property real iconEdge: 2.0   // how soft the icon edge is. fixed value.
@@ -468,13 +468,11 @@ Scope {
         { id: "about",      sec: 7, name: "About",           glyph: "about",    c1: "#A7A7AD", c2: "#7C7C82", keys: "version reset config folder macdock macbar macshell" }
     ]
 
-    // Create Settings on its first open. Keep the instance for its navigation history.
+    // Create Settings on its first open via URL so QML does not compile SettingsWindow.qml at shell startup (R2-PERF-007).
     LazyLoader {
         id: prefsLoader
-        readonly property var dockOwner: root
-        component: SettingsWindow { dock: prefsLoader.dockOwner }
     }
-    readonly property var prefsWindow: prefsLoader.item
+    readonly property var prefsWindow: prefsLoader.item ? prefsLoader.item.window : null
 
     property string dockPosition: "bottom"     // "bottom" | "left" | "right"
     readonly property bool isVertical: DockLogic.isVerticalPosition(dockPosition)
@@ -499,24 +497,24 @@ Scope {
         var home = Quickshell.env("HOME") || "";
         var list = DockLogic.normalizeFolders((dockFolders || []).concat([{ path: path, view: view || "fan" }]), home);
         dockFolders = list;
-        rebuild();
+        scheduleRebuild();
     }
     function removeDockFolder(path) {
         var clean = DockLogic.expandHome(path, Quickshell.env("HOME") || "");
         dockFolders = (dockFolders || []).filter(function (f) { return f.path !== clean; });
-        rebuild();
+        scheduleRebuild();
     }
     function setDockFolderView(path, view) {
         var clean = DockLogic.expandHome(path, Quickshell.env("HOME") || "");
         dockFolders = (dockFolders || []).map(function (f) {
             return f.path === clean ? { path: f.path, name: f.name, view: view } : f;
         });
-        rebuild();
+        scheduleRebuild();
     }
     function removeRecentApp(key) {
         var k = String(key || "").toLowerCase();
         recentApps = (recentApps || []).filter(function (x) { return x !== k; });
-        rebuild();
+        scheduleRebuild();
     }
 
     // ── Dock Folder Stack listing (runs only when user clicks a Dock folder) ──
@@ -628,14 +626,16 @@ Scope {
     }
     property var leaving: ({})          // key → time it started leaving
     readonly property int leaveMs: 340
-    Timer { id: leaveTimer; interval: root.leaveMs + 30; onTriggered: root.rebuild() }
+    Timer { id: leaveTimer; interval: root.leaveMs + 30; onTriggered: root.scheduleRebuild() }
     property string lastSig: ""
 
     // ───────────── LOGIC ─────────────
     function openPrefs(pane) {
         if (!settingsEnabled) return;
         root.ensureUserName();
+        if (prefsLoader.source === "") prefsLoader.source = Qt.resolvedUrl("SettingsWindowHost.qml");
         prefsLoader.active = true;
+        if (prefsLoader.item) prefsLoader.item.ensure(root);
         if (!prefsWindow) return;
         if (bar) {
             darkMode = bar.darkMode;
@@ -657,7 +657,7 @@ Scope {
     function resetPins() {
         pinned = defaultPinned;
         store.setText(JSON.stringify(defaultPinned.slice(), null, 2));
-        rebuild();
+        scheduleRebuild();
     }
 
     function resetSettings() {
@@ -702,11 +702,11 @@ Scope {
     // longer rewrites the whole file, so idle toggles cost no disk writes.
     property string lastSavedSettings: ""
     onSettingsSigChanged: if (settingsReady) saveTimer.restart()
-    onShowTrashChanged: { rebuild(); if (showTrash) trashCheck(); }
-    onShowThumbsChanged: rebuild()
-    onMinimizeToAppIconChanged: rebuild()
-    onWindowCaptureChanged: rebuild()
-    onShowRecentAppsChanged: rebuild()
+    onShowTrashChanged: { scheduleRebuild(); if (showTrash) trashCheck(); }
+    onShowThumbsChanged: scheduleRebuild()
+    onMinimizeToAppIconChanged: scheduleRebuild()
+    onWindowCaptureChanged: scheduleRebuild()
+    onShowRecentAppsChanged: scheduleRebuild()
 
     function saveSettings() {
         var o = {};
@@ -794,7 +794,7 @@ Scope {
         for (var i = 0; i < winIdList.length; i++) if (winIdList[i].tl === tl) return Date.now() - winIdList[i].born;
         return 0;
     }
-    Timer { id: youngWin; interval: 250; onTriggered: root.rebuild() }
+    Timer { id: youngWin; interval: 250; onTriggered: root.scheduleRebuild() }
 
     // ── drops onto the Trash from other surfaces (the desktop's icons) ──
     // every Dock window registers its `ui` item under its screen's name
@@ -1078,7 +1078,7 @@ Scope {
         if (!found && item.entry) out.push(item.entry.id);
         pinned = out;
         store.setText(JSON.stringify(out, null, 2));
-        rebuild();
+        scheduleRebuild();
     }
 
     function reorderPinned(from, to) {
@@ -1107,7 +1107,7 @@ Scope {
         }
         pinned = out;
         store.setText(JSON.stringify(out, null, 2));
-        rebuild();
+        scheduleRebuild();
     }
 
     function resetAppsSlot() {
@@ -1115,7 +1115,7 @@ Scope {
         for (var i = 0; i < pinned.length; i++) if (String(pinned[i]) !== "__apps") out.push(pinned[i]);
         pinned = out;
         store.setText(JSON.stringify(out, null, 2));
-        rebuild();
+        scheduleRebuild();
     }
 
     function menuFor(item) {
@@ -1194,6 +1194,19 @@ Scope {
         m.push({ kind: "item", label: I18n.tr("Settings\u2026"), run: function() { root.openPrefs(); } });
 
         return m;
+    }
+
+    // R2-PERF-009: Coalesce startup/toplevel/settings bursts into one rebuild per frame without losing events.
+    property bool rebuildQueued: false
+    function scheduleRebuild() {
+        if (rebuildQueued) return;
+        rebuildQueued = true;
+        Qt.callLater(flushRebuild);
+    }
+    function flushRebuild() {
+        if (!rebuildQueued) return;
+        rebuildQueued = false;
+        rebuild();
     }
 
     function rebuild() {
@@ -1506,7 +1519,7 @@ Scope {
         busyRead.restart();
     } }
     property bool minTilesStale: false
-    Timer { id: busyRead; interval: 40; onTriggered: { root.refreshBusy(); if (root.minTilesStale) { root.minTilesStale = false; root.rebuild(); } } }
+    Timer { id: busyRead; interval: 40; onTriggered: { root.refreshBusy(); if (root.minTilesStale) { root.minTilesStale = false; root.scheduleRebuild(); } } }
 
     // ── auto-hide self-heal: reconcile a swallowed pointer leave event with the real cursor position ──
     // Runs only while a Dock is held open by hover/popup state (DockLogic.dockHealWanted), so it costs nothing in idle.
@@ -1582,13 +1595,13 @@ Scope {
     Connections {
         target: root.hub
         ignoreUnknownSignals: true
-        function onMinimizedOrderChanged() { if (!root.minimizeToAppIcon) Qt.callLater(root.rebuild); }
+        function onMinimizedOrderChanged() { if (!root.minimizeToAppIcon) root.scheduleRebuild(); }
     }
 
     Component.onCompleted: {
         Quickshell.execDetached(["mkdir", "-p", configDir]);
         registerSettingsRule(false);
-        rebuild();
+        scheduleRebuild();
         refreshBusy();
         trashCheck();
     }
@@ -1600,21 +1613,21 @@ Scope {
         onLoaded: {
             try {
                 var a = JSON.parse(text());
-                if (Array.isArray(a)) { root.pinned = a; root.rebuild(); }
+                if (Array.isArray(a)) { root.pinned = a; root.scheduleRebuild(); }
             } catch (err) { }
         }
     }
 
     Connections {
         target: ToplevelManager.toplevels
-        function onValuesChanged() { root.rebuild(); settle.restart(); tickDebounce.restart(); }
+        function onValuesChanged() { root.scheduleRebuild(); settle.restart(); tickDebounce.restart(); }
     }
     Connections {
         target: DesktopEntries.applications
         function onValuesChanged() { root.keyCache = new Map(); root.rebuild(); }
     }
-    Timer { id: settle; interval: 350; onTriggered: root.rebuild() }
-    Timer { id: pruneTimer; interval: 8200; onTriggered: root.rebuild() }
+    Timer { id: settle; interval: 350; onTriggered: root.scheduleRebuild() }
+    Timer { id: pruneTimer; interval: 8200; onTriggered: root.scheduleRebuild() }
 
     // ───────────── UI ─────────────
     // Effective monitor for a pinned Dock: keeps root.monitor intact so hotplug reconnection restores the pin,
@@ -1684,6 +1697,33 @@ Scope {
             // WlrKeyboardFocus.None and never steals typing from a window. With a popup open the surface gets the keys, so
             // Escape (and the rest of ui's key handling) reaches it.
             WlrLayershell.keyboardFocus: (ui.menuOpen || ui.stackOpen) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+
+            // R2-BUG-001: Deterministic click-outside dismissal for the Dock context menu and folder stack
+            // (works even when hideMode === "never", without conflicting with WlrKeyboardFocus.Exclusive).
+            // Mapped ONLY while a popup is open (0 idle cost) over the exact complement of `win` so it
+            // never overlaps `win`, never interferes with Escape/hover, and immediately closes on any outside press.
+            PanelWindow {
+                id: dismissWin
+                screen: win.modelData
+                visible: ui.menuOpen || ui.stackOpen
+                anchors { left: true; right: true; top: true; bottom: true }
+                Binding { target: dismissWin; property: "margins.bottom"; value: root.dockPosition === "bottom" ? win.height : 0 }
+                Binding { target: dismissWin; property: "margins.left"; value: root.dockPosition === "left" ? win.width : 0 }
+                Binding { target: dismissWin; property: "margins.right"; value: root.dockPosition === "right" ? win.width : 0 }
+                exclusionMode: ExclusionMode.Ignore
+                color: "transparent"
+                WlrLayershell.namespace: "macdock-dismiss"
+                WlrLayershell.layer: WlrLayer.Top
+                WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.AllButtons
+                    onPressed: {
+                        ui.closeMenu();
+                        if (ui.stackOpen) root.closeFolderStack();
+                    }
+                }
+            }
 
             mask: Region { item: maskItem }
 
@@ -2036,6 +2076,7 @@ Scope {
                     measureMenu();
                     updateMenuTail();
                 }
+                function closeMenu() { menuItem = null; }
                 readonly property bool menuOpen: menuItem !== null
                 readonly property bool wantsHide: root.hideMode === "always"
                     || (root.hideMode === "smart" && root.busyMonitors[win.modelData.name] === true)
@@ -2365,11 +2406,13 @@ Scope {
                         // the glass only reads this copy through a blur of >= 8 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
                         readonly property real ts: root.glassBlur + root.dockBlurBoost >= 8 ? 0.5 * win.devicePixelRatio : 0
                         Rectangle { x: -160; y: -160; width: parent.width + 320; height: parent.height + 320; color: "#000000" }
+                        // R2-PERF-014: flatSrc used to feed the 4 removed edge-mirror FBOs; keeping it live over `bd`
+                        // inside `flatRoot` (the sourceItem of `bsrc`) forced a redundant full-screen FBO render and a
+                        // secondary dirty/commit pass ~12 ms after every capture frame.
                         ShaderEffectSource {
                             id: flatSrc
-                            anchors.fill: parent
-                            textureSize: flatRoot.ts > 0 ? Qt.size(Math.round(width * flatRoot.ts), Math.round(height * flatRoot.ts)) : Qt.size(0, 0)
-                            sourceItem: bd
+                            visible: false
+                            sourceItem: null
                             live: !ui.tucked
                             hideSource: false
                         }
@@ -2472,11 +2515,13 @@ Scope {
                                     id: sc
                                     anchors.fill: parent
                                     placeholder: (root.bar ? root.bar.darkMode : true) ? "#1e1e20" : "#f2f2f7"
-                                    glassOn: !ui.tucked
+                                    glassOn: !ui.tucked && gw.overlap
                                     want: (gw.near && !gw.gone && !gw.closing && !root.backdropDraining) ? gw.tl : null
-                                    // Real-time glass ON: a window that reaches the Dock STREAMS (live: every frame the compositor renders), windows
-                                    // elsewhere refresh at 30 Hz-ish single shots (5 Hz when far away) so they are fresh the moment they slide under the Dock.
-                                    // Real-time glass OFF: the old behaviour (15 fps polling, paused while windows open / close).
+                                    // Real-time glass ON (R2-PERF-001 Option A): a window that reaches the Dock STREAMS (live: every
+                                    // frame the compositor renders). Non-overlapping windows (!gw.overlap) and tucked Docks take NO
+                                    // periodic 1.2 s / 3 s snaps (frames are invisible in idle); one-shot initial snap on held /
+                                    // workspace change remains, and gw.overlap immediately starts wantLive in the same frame.
+                                    // Real-time glass OFF: compositor events drive bd.snapNear() with a 1 Hz safety net.
                                     readonly property bool quiet: root.backdropDraining || root.glassHold || (!!root.hub && root.hub.captureQuiet)
                                     readonly property bool canRun: !quiet && !ui.menuOpen && !gw.gone && !gw.closing && (root.glassRT
                                         ? !(root.bar && root.bar.gaming)
@@ -2484,12 +2529,11 @@ Scope {
                                     hold: quiet || gw.gone || gw.closing
                                     wantLive: root.glassRT && canRun && gw.overlap && !ui.tucked
                                     Timer {
-                                        // PERF-021: with Real-time glass OFF the tiled windows behind the Dock were snapped at 15 Hz
-                                        // (66 ms) forever, even in idle. Now the frames follow the compositor events (bd.snapNear()
-                                        // on every window / monitor change) and this timer is only the 1 Hz safety net.
-                                        interval: root.glassRT ? (ui.tucked ? 3000 : (gw.overlap ? 33 : 1200)) : 1000      // tucked: the glass is off screen, so overlapping windows are not snapped at 30 Hz
+                                        // PERF-021 / R2-PERF-001 Option A: with Real-time glass ON no periodic snaps for !gw.overlap
+                                        // or tucked+overlap; with Real-time glass OFF bd.snapNear() drives frames + 1 Hz safety net.
+                                        interval: root.glassRT ? (ui.tucked ? 3000 : (gw.overlap ? 33 : 1200)) : 1000
                                         repeat: true
-                                        running: sc.canRun && !sc.wantLive && sc.armed && (!ui.tucked || gw.overlap)
+                                        running: !root.glassRT && sc.canRun && !sc.wantLive && sc.armed && !ui.tucked
                                         onTriggered: sc.snap()
                                     }
                                     onHeldChanged: { if (held !== null && sc.canRun) firstShot.restart(); }
