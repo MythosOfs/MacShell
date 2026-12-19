@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -145,6 +146,62 @@ class SleepLockInhibitTest(unittest.TestCase):
         )
         self.run_script()
         self.assertFalse(log.exists() and "try-restart" in log.read_text(encoding="utf-8"))
+
+    def test_a_commented_lock_hook_does_not_skip_the_sleep_lock_setup(self) -> None:
+        # a `# lock-via-ipc.sh` comment used to count as "already configured", leaving the config unchanged
+        self.conf.write_text(
+            "general {\n"
+            "    # before_sleep_cmd = sh /old/lock-via-ipc.sh\n"
+            "    timeout = 600\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        text = self.run_script()
+        code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+        self.assertEqual(code.count(LOCK_CMD_SUFFIX), 1, text)
+        self.assertRegex(self.general_block(code), r"before_sleep_cmd\s*=.*" + LOCK_CMD_SUFFIX)
+        self.assertIn("# before_sleep_cmd = sh /old/lock-via-ipc.sh", text, "the comment must be kept")
+        self.assertIn("inhibit_sleep = 3", self.general_block(code))
+
+    def test_backup_is_private_and_never_written_through_a_symlink(self) -> None:
+        backup = Path(str(self.conf) + ".macshell-backup")
+        target = self.base / "target.conf"
+        target.write_text("do not touch\n", encoding="utf-8")
+        self.conf.write_text("general {\n    timeout = 600\n}\n", encoding="utf-8")
+        backup.symlink_to(target)
+        self.run_script()
+        self.assertEqual(target.read_text(encoding="utf-8"), "do not touch\n",
+                         "the backup write followed a planted symlink")
+        self.assertTrue(backup.is_symlink())
+
+    def test_backup_file_is_created_with_owner_only_permissions(self) -> None:
+        self.conf.write_text("general {\n    timeout = 600\n}\n", encoding="utf-8")
+        self.run_script()
+        backup = Path(str(self.conf) + ".macshell-backup")
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600, oct(backup.stat().st_mode & 0o777))
+
+    def test_a_started_hypridle_is_detached_through_setsid(self) -> None:
+        log = self.base / "setsid.log"
+        systemctl = self.bin / "systemctl"
+        systemctl.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        systemctl.chmod(0o755)
+        setsid = self.bin / "setsid"
+        setsid.write_text(
+            "#!/bin/sh\n" f'printf "%s\\n" "$*" >> "{log}"\n' 'exec "$@"\n', encoding="utf-8"
+        )
+        setsid.chmod(0o755)
+        for name in ("hypridle", "pgrep"):
+            p = self.bin / name
+            p.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            p.chmod(0o755)
+        self.run_script()  # writes a fresh config, so hypridle is started
+        for _ in range(100):
+            if log.exists() and log.read_text(encoding="utf-8").strip():
+                break
+            time.sleep(0.02)
+        self.assertTrue(log.exists(), "hypridle was not started through setsid")
+        self.assertIn("hypridle", log.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -184,5 +184,97 @@ class InstallSafetyTest(unittest.TestCase):
         self.assertIn("realpath -m --", text[text.index("safe_dest() {"):text.index("dir_path() {")])
 
 
+class OptionalHelperBuildTest(unittest.TestCase):
+    """Item 563 · R6-Wave 7: install.sh only calls the optional native helper builds when the source
+    ships an executable build script, and a failing build (e.g. no compiler) never aborts the install."""
+
+    def sandbox(self):
+        holder = tempfile.TemporaryDirectory(prefix="macshell-r6w7-")
+        self.addCleanup(holder.cleanup)
+        root = Path(holder.name)
+        src = root / "src"
+        (src / "scripts").mkdir(parents=True)
+        tmp = root / "tmp"
+        tmp.mkdir()
+        env = {
+            "HOME": str(root / "home"),
+            "XDG_CONFIG_HOME": str(root / "home" / ".config"),
+            "XDG_DATA_HOME": str(root / "home" / ".local/share"),
+            "XDG_STATE_HOME": str(root / "home" / ".local/state"),
+            "TMPDIR": str(tmp),
+            "PATH": BASE_PATH,
+            "LANG": "C",
+            "LC_ALL": "C",
+            "TERM": "dumb",
+        }
+        (root / "home").mkdir()
+        return root, src, tmp, env
+
+    def run_build_helpers(self, env, src, skip_deps=0):
+        harness = Path(env["TMPDIR"]) / "optional-helpers-harness.sh"
+        harness.write_text(
+            "export MACSHELL_INSTALL_LIB_ONLY=1\n"
+            "set --\n"
+            f"source {sh_quote(INSTALL)}\n"
+            "set +e\n"
+            f"SKIP_DEPS={skip_deps}\n"
+            f"build_optional_helpers {sh_quote(src)}\n"
+            "rc=$?\nprintf 'RC=%s\\n' \"$rc\"\nexit 0\n",
+            encoding="utf-8",
+        )
+        return run(["bash", str(harness)], env, timeout=60)
+
+    def write_build_script(self, src, name, marker, exit_code, executable):
+        p = src / "scripts" / name
+        p.write_text(f"#!/bin/sh\nprintf 'ran' > '{marker}'\nexit {exit_code}\n", encoding="utf-8")
+        if executable:
+            p.chmod(0o755)
+        return p
+
+    def test_non_executable_build_scripts_are_not_run(self):
+        _root, src, tmp, env = self.sandbox()
+        vec_marker = tmp / "vec.marker"
+        tr_marker = tmp / "tr.marker"
+        self.write_build_script(src, "build-vec-accel.sh", vec_marker, 0, executable=False)
+        self.write_build_script(src, "build-libtranscribe.sh", tr_marker, 0, executable=False)
+        proc = self.run_build_helpers(env, src)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("RC=0", proc.stdout)
+        self.assertFalse(vec_marker.exists(), proc.stdout + proc.stderr)
+        self.assertFalse(tr_marker.exists(), proc.stdout + proc.stderr)
+
+    def test_executable_build_scripts_run_and_failure_is_not_fatal(self):
+        _root, src, tmp, env = self.sandbox()
+        vec_marker = tmp / "vec.marker"
+        tr_marker = tmp / "tr.marker"
+        # vec succeeds, libtranscribe fails like a missing compiler would
+        self.write_build_script(src, "build-vec-accel.sh", vec_marker, 0, executable=True)
+        self.write_build_script(src, "build-libtranscribe.sh", tr_marker, 1, executable=True)
+        proc = self.run_build_helpers(env, src)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("RC=0", proc.stdout, proc.stdout + proc.stderr)
+        self.assertTrue(vec_marker.exists(), proc.stdout + proc.stderr)
+        self.assertTrue(tr_marker.exists(), proc.stdout + proc.stderr)
+        self.assertIn("could not be built", proc.stdout + proc.stderr)
+
+    def test_no_deps_skips_the_optional_builds(self):
+        _root, src, tmp, env = self.sandbox()
+        vec_marker = tmp / "vec.marker"
+        self.write_build_script(src, "build-vec-accel.sh", vec_marker, 0, executable=True)
+        proc = self.run_build_helpers(env, src, skip_deps=1)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("RC=0", proc.stdout)
+        self.assertFalse(vec_marker.exists(), proc.stdout + proc.stderr)
+
+    def test_installer_wires_the_optional_helper_builds(self):
+        text = INSTALL.read_text(encoding="utf-8")
+        self.assertIn('build_optional_helpers "$SRC_ROOT"', text)
+        start = text.index("build_optional_helpers() {")
+        body = text[start:text.index("\n}\n", start) + 3]
+        self.assertIn("scripts/build-vec-accel.sh", body)
+        self.assertIn("scripts/build-libtranscribe.sh", body)
+        self.assertIn('[ -f "$s" ] && [ -x "$s" ]', text)
+
+
 if __name__ == "__main__":
     unittest.main()

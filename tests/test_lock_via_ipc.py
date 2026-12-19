@@ -53,6 +53,16 @@ class LockViaIpcStateTest(unittest.TestCase):
         sleep = self.bin / "sleep"
         sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         sleep.chmod(0o755)
+        # the state query must run under a hard `timeout 2`: log every call and then run the command
+        self.timeout_log = self.base / "timeout.log"
+        timeout = self.bin / "timeout"
+        timeout.write_text(
+            "#!/bin/sh\n"
+            f'printf \'%s\\n\' "$*" >> "{self.timeout_log}"\n'
+            'shift\nexec "$@"\n',
+            encoding="utf-8",
+        )
+        timeout.chmod(0o755)
         self.daemon_pid = self.base / "daemon.pid"
         self.daemon_fd9 = self.base / "daemon.fd9"
 
@@ -123,6 +133,43 @@ class LockViaIpcStateTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(any(c.endswith("lockscreen lock") for c in calls),
                         f"a running daemon must not block later lock calls: {calls}")
+
+    def test_state_queries_run_under_timeout_two(self) -> None:
+        self.states.write_text("ready\n", encoding="utf-8")
+        self.counter.unlink(missing_ok=True)
+        self.timeout_log.unlink(missing_ok=True)
+        env = {
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "HOME": str(self.base / "home"),
+            "XDG_RUNTIME_DIR": str(self.base / "run"),
+            "DAEMON_PID": str(self.daemon_pid),
+            "DAEMON_FD9": str(self.daemon_fd9),
+        }
+        (self.base / "run").mkdir(exist_ok=True)
+        r = subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        logged = self.timeout_log.read_text(encoding="utf-8") if self.timeout_log.exists() else ""
+        self.assertIn("2 qs -c MacLock ipc call lockscreen state", logged,
+                      "a hanging qs state query must be bounded by timeout 2")
+        # the locking call itself is not put behind a timeout
+        self.assertNotIn("lockscreen lock", logged)
+
+    def test_a_symlinked_lock_dir_is_never_chmod_ed(self) -> None:
+        foreign = self.base / "foreign"
+        foreign.mkdir()
+        os.chmod(foreign, 0o777)
+        run_dir = self.base / "run"
+        run_dir.mkdir(exist_ok=True)
+        (run_dir / "maclock").symlink_to(foreign, target_is_directory=True)
+        rc, calls = self.run_script("ready\n")
+        self.assertEqual(rc, 0, calls)
+        self.assertEqual(foreign.stat().st_mode & 0o777, 0o777,
+                         "chmod followed a symlinked lock directory")
+
+    def test_source_guards_the_lock_dir_chmod(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        self.assertEqual(text.count('[ ! -L "$lock_dir" ] && chmod 700'), 2, text)
+        self.assertIn("timeout 2 qs -c MacLock ipc call lockscreen state", text)
 
 
 if __name__ == "__main__":

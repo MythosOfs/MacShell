@@ -1110,6 +1110,25 @@ build_shaders() { # build_shaders <installed-dir>
     return 0
 }
 
+# ───────────── optional native accelerators ─────────────
+# The build scripts themselves (scripts/build-vec-accel.sh, scripts/build-libtranscribe.sh) are owned by
+# Audit B; the installer only calls them. Both libraries are optional accelerators, so a missing compiler
+# or a failed build must never abort the installation.
+build_optional_helper() { # build_optional_helper <script> <label>
+    local s="$1" label="$2"
+    [ -f "$s" ] && [ -x "$s" ] || return 0
+    if "$s" >/dev/null 2>&1; then ok "$label built"; else warn "$label could not be built (optional, install continues)"; fi
+    return 0
+}
+build_optional_helpers() { # build_optional_helpers <source-root>
+    local root="$1"
+    # --no-deps / updates leave these out: they need the source tree and a compiler
+    [ "$SKIP_DEPS" = 1 ] && return 0
+    build_optional_helper "$root/scripts/build-vec-accel.sh" "CPU vector helper (libvec_accel)"
+    build_optional_helper "$root/scripts/build-libtranscribe.sh" "native transcription library (libtranscribe)"
+    return 0
+}
+
 # settings for older computers: no live window capture or magnification, plain blur
 json_merge() { # json_merge <file> <json-object>
     local f="$1" obj="$2"
@@ -2831,6 +2850,7 @@ apply_compat "$SRC_ROOT" "$DEST" "${LOCK_ROOT:+$LOCK_DEST}"
 if [ -n "$GUI_ROOT" ]; then install_gui_files || true; fi
 setup_python_deps
 build_shaders "$DEST"
+build_optional_helpers "$SRC_ROOT"
 write_env_template
 ensure_dirs
 write_state

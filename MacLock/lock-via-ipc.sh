@@ -10,12 +10,13 @@ set -u
 lock_dir=""
 if [ -n "${XDG_RUNTIME_DIR:-}" ] && mkdir -p "$XDG_RUNTIME_DIR/maclock" 2>/dev/null; then
     lock_dir="$XDG_RUNTIME_DIR/maclock"
-    chmod 700 "$lock_dir" 2>/dev/null || true
+    # a symlink here would point chmod at a directory we do not own
+    [ ! -L "$lock_dir" ] && chmod 700 "$lock_dir" 2>/dev/null || true
 else
     state_base="${XDG_STATE_HOME:-$HOME/.local/state}"
     if mkdir -p "$state_base/maclock" 2>/dev/null; then
         lock_dir="$state_base/maclock"
-        chmod 700 "$lock_dir" 2>/dev/null || true
+        [ ! -L "$lock_dir" ] && chmod 700 "$lock_dir" 2>/dev/null || true
     fi
 fi
 if [ -n "$lock_dir" ] && command -v flock >/dev/null 2>&1 && ( : >>"$lock_dir/lock-via-ipc.lock" ) 2>/dev/null; then
@@ -24,7 +25,12 @@ if [ -n "$lock_dir" ] && command -v flock >/dev/null 2>&1 && ( : >>"$lock_dir/lo
 fi
 
 get_state() {
-    qs -c MacLock ipc call lockscreen state 2>/dev/null || true
+    # A hung qs must never block the suspend/lock hooks: give the state query a hard deadline.
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 2 qs -c MacLock ipc call lockscreen state 2>/dev/null || true
+    else
+        qs -c MacLock ipc call lockscreen state 2>/dev/null || true
+    fi
 }
 
 lock_now() {

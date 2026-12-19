@@ -74,8 +74,17 @@ else:
             lines[inh_idx] = "    inhibit_sleep = 3"
 
     # before_sleep_cmd: add the lock command, or append it to the existing hook. Match on the script
-    # name so a hook that already locks (quoted or not) is recognised and never duplicated.
-    if "lock-via-ipc.sh" in original:
+    # name so a hook that already locks (quoted or not) is recognised and never duplicated -- but only in
+    # real config lines: a `# lock-via-ipc.sh` comment must not make us skip the whole sleep-lock setup.
+    def uncommented(text):
+        code = []
+        for line in text.splitlines():
+            without_comment = line.split("#", 1)[0]
+            if without_comment.strip():
+                code.append(without_comment)
+        return "\n".join(code)
+
+    if "lock-via-ipc.sh" in uncommented(original):
         pass
     else:
         hook_idx = find_key("before_sleep_cmd")
@@ -94,8 +103,13 @@ else:
 changed = "\n".join(lines).rstrip() + "\n" if (lines or original) else original
 
 if changed != original:
-    if os.path.exists(path) and not os.path.exists(path + ".macshell-backup"):
-        with open(path + ".macshell-backup", "w", encoding="utf-8") as f:
+    backup = path + ".macshell-backup"
+    # Never follow a symlink here: the backup is written into a fresh, user-only file (O_NOFOLLOW),
+    # and a symlink planted at the backup path is left alone instead of being written through.
+    if os.path.isfile(path) and not os.path.islink(path) and not os.path.lexists(backup):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(backup, flags, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(original)
     fd, tmp = tempfile.mkstemp(prefix=".hypridle.", dir=os.path.dirname(path), text=True)
     try:
@@ -116,7 +130,14 @@ is_hypridle_running() {
 }
 start_hypridle() {
     command -v hypridle >/dev/null 2>&1 || return 0
-    (hypridle >/dev/null 2>&1 &)
+    # Detach from this shell's session/terminal: the install hook must not die with it (or hold
+    # its stdin) when this script exits right after starting it.
+    if command -v setsid >/dev/null 2>&1; then
+        setsid hypridle </dev/null >/dev/null 2>&1 &
+    else
+        hypridle </dev/null >/dev/null 2>&1 &
+    fi
+    return 0
 }
 if [ "$change_state" = "changed" ]; then
     restarted=0

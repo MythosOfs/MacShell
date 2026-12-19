@@ -1,5 +1,6 @@
 """R2-Wave 6 tests for contrib/hypr-terminal-glass logic (R2-BUG-004, R2-BUG-006)."""
 import math
+import os
 import shutil
 import subprocess
 import tempfile
@@ -8,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TERMGLASS_SRC = ROOT / "contrib" / "hypr-terminal-glass" / "src"
+GLASS_PLUGIN = ROOT / "contrib" / "hypr-terminal-glass" / "macshell-glass-plugin"
 
 CPP_HARNESS = r"""
 #include <cassert>
@@ -130,6 +132,57 @@ class R2Wave6TermglassTest(unittest.TestCase):
         self.assertIn("1.5 * (double)((1 << mipLevel) * ds)", logic)
         main = (TERMGLASS_SRC / "main.cpp").read_text()
         self.assertIn("g_matcher.setPattern(cfg.classes->value())", main)
+
+
+class GlassPluginStampTest(unittest.TestCase):
+    """Item 563 · R6-Wave 7: the plugin source hash keeps relative paths, so a renamed source file
+    changes the stamp (before, the path was stripped and the stamp could stay the same)."""
+
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory(prefix="macshell-r6w7-stamp-")
+        self.addCleanup(holder.cleanup)
+        self.root = Path(holder.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        hypr = self.bin / "Hyprland"
+        hypr.write_text("#!/bin/sh\necho 'Hyprland 0.0.0-r6test'\n", encoding="utf-8")
+        hypr.chmod(0o755)
+
+    def make_home(self, name, files):
+        home = self.root / name
+        src = home / "src"
+        src.mkdir(parents=True)
+        for rel, content in files.items():
+            p = src / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+        return home
+
+    def stamp(self, home):
+        env = dict(os.environ)
+        env["MACSHELL_GLASS_HOME"] = str(home)
+        env["PATH"] = f"{self.bin}:{env.get('PATH', '/usr/bin:/bin')}"
+        r = subprocess.run(["bash", str(GLASS_PLUGIN), "stamp"], env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout.strip()
+
+    def test_renaming_a_source_file_changes_the_stamp(self):
+        before = self.make_home("before", {"a.cpp": "int x;\n"})
+        after = self.make_home("after", {"b.cpp": "int x;\n"})
+        self.assertNotEqual(self.stamp(before), self.stamp(after),
+                            "a renamed source file must invalidate the plugin stamp")
+
+    def test_unchanged_source_keeps_the_stamp(self):
+        home = self.make_home("stable", {"a.cpp": "int x;\n", "sub/b.hpp": "// b\n"})
+        self.assertEqual(self.stamp(home), self.stamp(home))
+
+    def test_stamp_hash_uses_relative_paths_not_just_contents(self):
+        text = GLASS_PLUGIN.read_text(encoding="utf-8")
+        start = text.index("hypr_stamp() {")
+        body = text[start:text.index("\n}\n", start) + 3]
+        self.assertIn('cd "$SRC"', body)
+        self.assertNotIn("sed 's# .*##'", body)
 
 
 if __name__ == "__main__":

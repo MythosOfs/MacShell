@@ -32,8 +32,10 @@ hypr_stamp() {
     [ -n "$v" ] || return 1
     local h
     h=$(for d in "${HEADER_DIRS[@]}"; do [ -d "$d" ] && find "$d" -type f -print0; done | LC_ALL=C sort -z | xargs -0 sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)
-    # the plugin source belongs to the stamp too: an updated source must be rebuilt even for the same Hyprland
-    local c; c=$(find "$SRC" -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 sha256sum 2>/dev/null | sed 's# .*##' | sha256sum | cut -d' ' -f1)
+    # the plugin source belongs to the stamp too: an updated source must be rebuilt even for the same Hyprland.
+    # Hash the relative paths along with the contents (like the header hash above), so a renamed file
+    # changes the stamp instead of hashing identical bytes to the same value.
+    local c; c=$( ( cd "$SRC" && find . -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 sha256sum 2>/dev/null ) | sha256sum | cut -d' ' -f1)
     printf '%s | %s | %s\n' "$v" "$h" "$c"
 }
 
