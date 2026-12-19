@@ -26,6 +26,24 @@ Item {
     property alias want: cap.want
     property bool wantLive: false
     property bool hold: false
+    // B2 (Item 549 R2-Wave 11): Event-/motion-paced live capture for always-on surfaces (the Dock).
+    // When `paceIdle` is true, `wantLive: true` streams at full 60 fps immediately on any window/dock activity
+    // (short `initialBurstMs` for isolated one-shot jumps, escalating to `burstMs` 1.3 s smooth cooldown on
+    // sustained motion like drag/resize/hover sweep), then drops `cap.wantLive` to false while keeping the
+    // capture source attached and refreshing via a low-rate single-shot snap with gentle idle backoff
+    // (`idleSnapMs` 2.5 s -> 5 s -> `idleSnapMaxMs` 10 s, <= 0.4 Hz) so static overlapping windows stay
+    // well under <3 ms/s idle CPU instead of 60 ready/s (~41.6 ms/s).
+    property bool paceIdle: false
+    property int initialBurstMs: 200
+    property int burstMs: 1300
+    property int idleSnapMs: 2500
+    property int idleSnapMaxMs: 10000
+    property int activityTick: 0
+    property bool burstActive: false
+    property real burstStartedAt: 0
+    property int idleSnapCount: 0
+    property bool idleSnapPending: false
+    readonly property bool streamLive: wantLive && (!paceIdle || burstActive)
     property alias graceMs: cap.graceMs
     // `settling`: the window's SIZE is changing right now (a tiled window being re-laid out, a resize). Hyprland fails the capture frame that
     // is in flight when the size changes, and Quickshell then destroys the whole capture; the glass lost the window until it was rebuilt.
@@ -45,6 +63,72 @@ Item {
     function heal() { if (!hold) cap.heal(); }
     function nudge() { if (!settling && !hold) cap.nudge(); }
     function kick() { if (!settling && !hold) cap.kick(); }
+    function triggerBurst() {
+        if (!paceIdle || !wantLive || hold || cap.want === null) return;
+        const now = Date.now();
+        idleSnapCount = 0;
+        if (!burstActive) {
+            burstActive = true;
+            burstStartedAt = now;
+            burstT.interval = Math.max(100, initialBurstMs);
+        } else if (now - burstStartedAt >= 50) {
+            burstT.interval = Math.max(100, burstMs);
+        }
+        burstT.restart();
+    }
+    function poke() { triggerBurst(); }
+
+    onPaceIdleChanged: {
+        if (paceIdle) {
+            if (wantLive && !hold && cap.want !== null) triggerBurst();
+            else { burstActive = false; burstStartedAt = 0; idleSnapCount = 0; burstT.stop(); }
+        } else {
+            burstActive = false;
+            burstStartedAt = 0;
+            idleSnapCount = 0;
+            burstT.stop();
+        }
+    }
+    onWantLiveChanged: {
+        if (wantLive && paceIdle) triggerBurst();
+        else if (!wantLive) { burstActive = false; burstStartedAt = 0; idleSnapCount = 0; burstT.stop(); }
+    }
+    onHoldChanged: {
+        if (hold) { burstActive = false; burstStartedAt = 0; burstT.stop(); }
+        else if (wantLive && paceIdle) triggerBurst();
+    }
+    onActivityTickChanged: triggerBurst()
+    onXChanged: triggerBurst()
+    onYChanged: triggerBurst()
+    onZChanged: triggerBurst()
+    Connections {
+        target: glassCap.parent
+        enabled: glassCap.paceIdle && glassCap.wantLive
+        function onXChanged() { glassCap.triggerBurst(); }
+        function onYChanged() { glassCap.triggerBurst(); }
+        function onZChanged() { glassCap.triggerBurst(); }
+    }
+    Timer {
+        id: burstT
+        interval: Math.max(100, glassCap.initialBurstMs)
+        onTriggered: { glassCap.burstActive = false; glassCap.burstStartedAt = 0; }
+    }
+    Timer {
+        id: idleSnapT
+        interval: Math.min(Math.max(500, glassCap.idleSnapMaxMs),
+                           Math.max(500, glassCap.idleSnapMs) * Math.pow(2, Math.min(2, glassCap.idleSnapCount)))
+        repeat: true
+        running: glassCap.paceIdle && glassCap.wantLive && !glassCap.burstActive
+                 && glassCap.armed && !glassCap.hold && !glassCap.settling
+        onTriggered: {
+            if (glassCap.armed && !glassCap.streamLive) {
+                glassCap.idleSnapCount++;
+                glassCap.idleSnapPending = true;
+                cap.snap();
+                glassCap.idleSnapPending = false;
+            }
+        }
+    }
 
     property real lastW: 0
     property real lastH: 0
@@ -52,15 +136,19 @@ Item {
         var first = lastW <= 0 || lastH <= 0;          // the first real size is not a change
         var changed = Math.abs(width - lastW) >= 1 || Math.abs(height - lastH) >= 1;
         if (width > 0 && height > 0) { lastW = width; lastH = height; }
-        if (fx && !first && changed && cap.want !== null) {
-            if (!settleT.running && keep.on && glassCap.hasContent && !fading) keep.scheduleUpdate();     // the last good frame, before it is stretched
-            settleT.restart();
+        if (!first && changed && cap.want !== null) {
+            if (paceIdle && wantLive) triggerBurst();
+            if (fx) {
+                if (!settleT.running && keep.on && glassCap.hasContent && !fading) keep.scheduleUpdate();     // the last good frame, before it is stretched
+                settleT.restart();
+            }
         }
     }
     onWidthChanged: sizeMoved()
     onHeightChanged: sizeMoved()
     onGlassOnChanged: {
         if (!glassOn) keepValid = false;
+        else if (paceIdle && wantLive) triggerBurst();
     }
     Timer {
         id: settleT
@@ -69,6 +157,7 @@ Item {
         onTriggered: {
             if (glassCap.hold) return;
             cap.heal();
+            if (glassCap.paceIdle && glassCap.wantLive) glassCap.triggerBurst();
             if (cap.hasContent !== true) cap.kick();
             else if (!cap.wantLive && cap.armed) cap.snap();
         }
@@ -108,15 +197,25 @@ Item {
         function onWantChanged() {
             if (cap.want === null) {
                 glassCap.keepValid = false;
+                glassCap.burstActive = false;
+                glassCap.burstStartedAt = 0;
+                glassCap.idleSnapCount = 0;
+                burstT.stop();
                 lostT.stop();
-            } else if (cap.want !== glassCap.lastWant) {
-                glassCap.lastWant = cap.want;
-                glassCap.keepValid = false;
-                glassCap.lastW = 0;
-                glassCap.lastH = 0;
-                lostT.stop();
-                if (glassCap.fx) { fadeAnim.stop(); glassCap.fadeIn = 0.02; }
+            } else {
+                if (cap.want !== glassCap.lastWant) {
+                    glassCap.lastWant = cap.want;
+                    glassCap.keepValid = false;
+                    glassCap.lastW = 0;
+                    glassCap.lastH = 0;
+                    lostT.stop();
+                    if (glassCap.fx) { fadeAnim.stop(); glassCap.fadeIn = 0.02; }
+                }
+                if (glassCap.paceIdle && glassCap.wantLive) glassCap.triggerBurst();
             }
+        }
+        function onHeldChanged() {
+            if (cap.held !== null && glassCap.paceIdle && glassCap.wantLive) glassCap.triggerBurst();
         }
         function onHasContentChanged() {
             if (!glassCap.fx) return;
@@ -131,19 +230,25 @@ Item {
         function onImplicitHeightChanged() { if (glassCap.hasContent && glassCap.keepOk) glassCap.updKeep(); }
         // `live` dropping is the end of a frame request: a single shot (snap(), also the one after a resize) or a stream that stopped.
         // That frame lands a moment later, so the kept copy is due once more (see keepT).
-        // R2-PERF-001: restart keepT on back-to-back single shots and never arm keepT while glassOn/keepOk stays false.
+        // R2-PERF-001 + R2-Wave 11 Opus polish: only restart a running keepT on the false -> true transition of keepDue
+        // (e.g. a live stream stopping) so rapid <500 ms snaps cannot starve the keep copy indefinitely.
         function onLiveChanged() {
             if (!cap.live) {
+                if (glassCap.idleSnapPending && glassCap.keepValid && (glassCap.idleSnapCount % 4) !== 0) return;
+                const wasDue = glassCap.keepDue;
                 glassCap.askedAt = Date.now();
                 glassCap.keepDue = true;
-                if (!glassCap.wantLive && keepT.running) keepT.restart();
+                if (!wasDue && !glassCap.streamLive && keepT.running) keepT.restart();
             }
         }
     }
-    Component.onCompleted: if (fx) fadeIn = 0.02
+    Component.onCompleted: {
+        if (fx) fadeIn = 0.02;
+        if (paceIdle && wantLive && !hold && cap.want !== null) triggerBurst();
+    }
 
-    // The kept copy follows the capture at most 0.5 s behind. A stream (`wantLive`) changes on any frame, so its copy is refreshed twice a second.
-    // A single-shot capture only changes when a frame was asked for: its copy is refreshed once after the request, when that
+    // The kept copy follows the capture at most 0.5 s behind. An active stream (`streamLive`) changes on any frame, so its copy is refreshed twice a second.
+    // A single-shot or idle-paced capture only changes when a frame was asked for: its copy is refreshed once after the request, when that
     // frame has landed, and then rests (each refresh redraws the whole glass chain, for nothing while the picture stands still). Each time the
     // copy may refresh again (glass back on, picture back, fade / resize over, visible again) it is refreshed once via onKeepOkChanged.
     readonly property bool keepOk: keep.on && glassCap.glassOn && glassCap.hasContent && !glassCap.fading && !glassCap.settling && cap.want !== null && glassCap.visible
@@ -152,7 +257,7 @@ Item {
     onKeepOkChanged: {
         if (keepOk) {
             keepValid = true;
-            if (!wantLive) {
+            if (!streamLive) {
                 keep.scheduleUpdate();
                 // If the single-shot frame was already requested long enough ago, this refresh already captured it.
                 if (keepDue && Date.now() - askedAt >= 250) keepDue = false;
@@ -161,20 +266,20 @@ Item {
     }
     Timer {
         id: keepT
-        interval: 500; repeat: true; triggeredOnStart: glassCap.wantLive
-        running: glassCap.keepOk && (glassCap.wantLive || glassCap.keepDue)
+        interval: 500; repeat: true; triggeredOnStart: glassCap.streamLive
+        running: glassCap.keepOk && (glassCap.streamLive || glassCap.keepDue)
         onTriggered: {
             keep.scheduleUpdate();
             // R2-PERF-001: clear keepDue on the first tick after the single-shot request (~500 ms with jitter margin)
             // instead of firing a second redundant tick at 1000 ms.
-            if (!glassCap.wantLive && Date.now() - glassCap.askedAt >= interval - 30) glassCap.keepDue = false;
+            if (!glassCap.streamLive && Date.now() - glassCap.askedAt >= interval - 30) glassCap.keepDue = false;
         }
     }
 
     SafeCapture {
         id: cap
         anchors.fill: parent
-        wantLive: glassCap.wantLive && !glassCap.settling && !glassCap.hold
+        wantLive: glassCap.streamLive && !glassCap.settling && !glassCap.hold
         hold: glassCap.settling || glassCap.hold
         opacity: (cap.held !== null && cap.held === cap.want) ? glassCap.fadeIn : 0.02
     }

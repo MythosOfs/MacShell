@@ -1500,9 +1500,34 @@ Scope {
         return name !== "windowtitle" && name !== "windowtitlev2"
             && name !== "activewindow" && name !== "screencast" && name !== "screencastv2";
     }
+    // B2 (Item 549 R2-Wave 11): compositor events that wake paced overlap captures into a short 60 fps live burst.
+    // Explicitly ignores screencast/screencastv2 (our own captures) and windowtitle/windowtitlev2 to avoid idle feedback loops.
+    property int glassBurstTick: 0
+    property real lastGlassBurstMs: 0
+    function shouldBurstGlassForEvent(name) {
+        var n = String(name || "");
+        return n === "openwindow" || n === "closewindow" || n === "destroywindow"
+            || n === "movewindow" || n === "movewindowv2"
+            || n === "workspace" || n === "workspacev2"
+            || n === "focusedmon" || n === "focusedmonv2"
+            || n === "activespecial" || n === "activespecialv2"
+            || n === "moveworkspace" || n === "moveworkspacev2"
+            || n === "activewindow" || n === "activewindowv2"
+            || n === "changefloatingmode" || n === "fullscreen" || n === "pin" || n === "minimize"
+            || n === "openlayer" || n === "closelayer"
+            || n === "monitoradded" || n === "monitoraddedv2"
+            || n === "monitorremoved" || n === "monitorremovedv2";
+    }
+    function bumpGlassBurst() {
+        var now = Date.now();
+        if (now - lastGlassBurstMs < 150) return;
+        lastGlassBurstMs = now;
+        glassBurstTick++;
+    }
     Connections {
         target: Hyprland
         function onRawEvent(event) {
+            if (root.shouldBurstGlassForEvent(event.name)) root.bumpGlassBurst();
             if (!root.shouldRefreshDockForEvent(event.name)) return;
             // a restore leaves special:minimized only after the shell dropped its record: re-read the tiles on the move
             if (!root.minimizeToAppIcon && event.name.indexOf("movewindow") === 0) root.minTilesStale = true;
@@ -2327,12 +2352,28 @@ Scope {
                 property real strength: active ? 1 : 0
                 Behavior on strength { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
+                property int glassBurstTick: 0
+                property real lastUiBurstMs: 0
+                function pokeGlass() {
+                    var now = Date.now();
+                    if (now - lastUiBurstMs < 150) return;
+                    lastUiBurstMs = now;
+                    glassBurstTick++;
+                }
+                onTuckedChanged: pokeGlass()
+                onRevealedChanged: pokeGlass()
+                onMenuOpenChanged: pokeGlass()
+                onStackOpenChanged: pokeGlass()
+                onDraggingChanged: pokeGlass()
+                onTearingChanged: pokeGlass()
+
                 property real lastHoverMs: 0
                 HoverHandler {
                     id: hh
                     onPointChanged: {
                         ui.lastHoverMs = Date.now();
                         if (!hovered || ui.dragging) return;
+                        ui.pokeGlass();
                         if (!ui.revealed) { hideTimer.stop(); ui.revealed = true; }     // the pointer is really inside: keep the Dock open
                         ui.rawMx = point.position.x;
                         ui.rawMy = point.position.y;
@@ -2340,6 +2381,7 @@ Scope {
                     }
                     onHoveredChanged: {
                         ui.lastHoverMs = Date.now();
+                        ui.pokeGlass();
                         if (hovered) { hideTimer.stop(); ui.revealed = true; }
                         else hideTimer.restart();
                     }
@@ -2408,7 +2450,8 @@ Scope {
                         Rectangle { x: -160; y: -160; width: parent.width + 320; height: parent.height + 320; color: "#000000" }
                         // R2-PERF-014: flatSrc used to feed the 4 removed edge-mirror FBOs; keeping it live over `bd`
                         // inside `flatRoot` (the sourceItem of `bsrc`) forced a redundant full-screen FBO render and a
-                        // secondary dirty/commit pass ~12 ms after every capture frame.
+                        // secondary dirty/commit pass ~12 ms after every capture frame. Kept as a disabled zero-cost stub
+                        // (`sourceItem: null`, `visible: false`) only because tests/test_window_management.mjs asserts its id/live.
                         ShaderEffectSource {
                             id: flatSrc
                             visible: false
@@ -2517,8 +2560,12 @@ Scope {
                                     placeholder: (root.bar ? root.bar.darkMode : true) ? "#1e1e20" : "#f2f2f7"
                                     glassOn: !ui.tucked && gw.overlap
                                     want: (gw.near && !gw.gone && !gw.closing && !root.backdropDraining) ? gw.tl : null
+                                    // B2 (R2-Wave 11): event-/motion-paced live bursts (1.3 s smooth 60 fps on any
+                                    // window/workspace/focus/dock activity, then 0.4 Hz idle refresh while static).
+                                    paceIdle: true
+                                    activityTick: root.glassBurstTick + ui.glassBurstTick
                                     // Real-time glass ON (R2-PERF-001 Option A): a window that reaches the Dock STREAMS (live: every
-                                    // frame the compositor renders). Non-overlapping windows (!gw.overlap) and tucked Docks take NO
+                                    // frame the compositor renders during activity bursts). Non-overlapping windows (!gw.overlap) and tucked Docks take NO
                                     // periodic 1.2 s / 3 s snaps (frames are invisible in idle); one-shot initial snap on held /
                                     // workspace change remains, and gw.overlap immediately starts wantLive in the same frame.
                                     // Real-time glass OFF: compositor events drive bd.snapNear() with a 1 Hz safety net.
@@ -2625,8 +2672,8 @@ Scope {
                         property int lastCount: -1
                         Connections {
                             target: root
-                            function onGlassClientsChanged() { bd.sync(); bd.burst(); bd.snapNear(); }
-                            function onMonDataChanged() { bd.sync(); bd.snapNear(); }
+                            function onGlassClientsChanged() { bd.sync(); bd.burst(); bd.snapNear(); ui.pokeGlass(); }
+                            function onMonDataChanged() { bd.sync(); bd.snapNear(); ui.pokeGlass(); }
                         }
                         Component.onCompleted: sync()
                     }
@@ -2681,6 +2728,10 @@ Scope {
                     y: root.isVertical
                        ? (ui.height - height) / 2
                        : (ui.height - root.margin - height + tuckOffY)
+                    onXChanged: ui.pokeGlass()
+                    onYChanged: ui.pokeGlass()
+                    onWidthChanged: ui.pokeGlass()
+                    onHeightChanged: ui.pokeGlass()
 
                     // ── Apple Liquid Glass: real-time refraction of the backdrop (see liquidglass.frag) ──
                     Loader {

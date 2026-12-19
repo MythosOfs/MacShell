@@ -1,6 +1,7 @@
-// Regression & behavioral tests for Item 549 R2-Wave 2:
+// Regression & behavioral tests for Item 549 R2-Wave 2 + R2-Wave 11 B2:
 //   - R2-PERF-001 Option A: Dock real-time glass idle snap gating (!gw.overlap & tucked -> 0 periodic snaps, gw.overlap -> immediate wantLive)
-//   - R2-PERF-001 / R2-PERF-014: GlassCapture keepT single-tick guard & deduplicated keepOk updates + zombie flatSrc FBO disabled
+//   - R2-PERF-001 B2 (R2-Wave 11): GlassCapture event-/motion-paced overlap capture (burst-on-change 60 fps -> idle cooldown <=0.5 Hz snap)
+//   - R2-PERF-001 / R2-PERF-014: GlassCapture keepT single-tick guard, Opus keepT.restart() anti-starvation fix, deduplicated keepOk updates & zombie flatSrc FBO disabled
 //   - R2-BUG-001: Deterministic click-outside dismissal (dismissWin complement layer, works with hideMode:"never" & WlrKeyboardFocus.Exclusive)
 //   - R2-PERF-007: Lazy URL-loading of SettingsWindow.qml via SettingsWindowHost.qml (zero startup type reference / compile)
 //   - R2-PERF-009: MacDock scheduleRebuild() Qt.callLater coalescing (burst -> 1 rebuild/frame, zero lost events)
@@ -123,6 +124,11 @@ function extractBlock(src, header) {
         keepT: { running: false, restart: () => { restarts++; } },
         glassCap: {
             wantLive: false,
+            paceIdle: false,
+            burstActive: false,
+            idleSnapPending: false,
+            idleSnapCount: 0,
+            get streamLive() { return this.wantLive && (!this.paceIdle || this.burstActive); },
             keepOk: false,
             keepDue: false,
             keepValid: false,
@@ -130,6 +136,7 @@ function extractBlock(src, header) {
         },
         get keepOk() { return ctx.glassCap.keepOk; },
         get wantLive() { return ctx.glassCap.wantLive; },
+        get streamLive() { return ctx.glassCap.streamLive; },
         get keepDue() { return ctx.glassCap.keepDue; },
         set keepDue(v) { ctx.glassCap.keepDue = v; },
         get keepValid() { return ctx.glassCap.keepValid; },
@@ -143,7 +150,7 @@ function extractBlock(src, header) {
     // Single-shot snap while keepOk is false (e.g. non-overlapping window): timer does not run
     onLiveChanged();
     assert.equal(ctx.glassCap.keepDue, true);
-    assert.equal(ctx.glassCap.keepOk && (ctx.glassCap.wantLive || ctx.glassCap.keepDue), false);
+    assert.equal(ctx.glassCap.keepOk && (ctx.glassCap.streamLive || ctx.glassCap.keepDue), false);
 
     // 400 ms later keepOk becomes true -> single refresh + clears stale keepDue (no extra 500 ms tick)
     now += 400;
@@ -153,18 +160,210 @@ function extractBlock(src, header) {
     assert.equal(updates, 1);
     assert.equal(ctx.glassCap.keepDue, false, "stale keepDue cleared on keepOk refresh");
 
-    // Single-shot snap while keepOk is true: back-to-back snaps restart keepT, then a single tick at +485 ms clears keepDue
+    // Stream stop (keepDue false -> true while keepT was already running at 2 Hz): restarts keepT once for clean 500 ms settle
     now = 20_000;
+    ctx.keepT.running = true;
     onLiveChanged();
     assert.equal(ctx.glassCap.keepDue, true);
-    ctx.keepT.running = true;
+    assert.equal(restarts, 1, "false -> true keepDue while keepT is running restarts keepT once");
+
+    // Opus anti-starvation guard: rapid <500 ms snaps while keepDue is ALREADY true must NOT restart keepT
     now = 20_100;
     onLiveChanged();
-    assert.equal(restarts, 1, "back-to-back single-shot restarts keepT");
-    now = 20_585; // 485 ms after second snap (within 30 ms timer jitter margin)
+    now = 20_300;
+    onLiveChanged();
+    assert.equal(restarts, 1, "rapid <500 ms snaps must not call keepT.restart() and starve keep copy");
+
+    // First tick at +500 ms after start (only 200 ms after 20_300 snap): updates keep AND retains keepDue for late frame
+    now = 20_500;
     onKeepTriggered();
-    assert.equal(updates, 2);
-    assert.equal(ctx.glassCap.keepDue, false, "single-shot keepDue cleared on first tick even with slight timer jitter");
+    assert.equal(updates, 2, "keepT fires on schedule despite rapid snaps (no starvation)");
+    assert.equal(ctx.glassCap.keepDue, true, "late snap keeps keepDue armed until its frame has landed");
+
+    // Next tick after last snap (+485 ms after 20_300): updates keep and clears keepDue with jitter margin
+    now = 20_785;
+    onKeepTriggered();
+    assert.equal(updates, 3);
+    assert.equal(ctx.glassCap.keepDue, false, "single-shot keepDue cleared on first settled tick even with slight timer jitter");
+
+    // Single isolated shot (keepDue false -> true, keepT starts via binding): clears on very first tick at +485 ms
+    ctx.keepT.running = false;
+    now = 30_000;
+    onLiveChanged();
+    assert.equal(ctx.glassCap.keepDue, true);
+    now = 30_485;
+    onKeepTriggered();
+    assert.equal(updates, 4);
+    assert.equal(ctx.glassCap.keepDue, false, "isolated single-shot clears keepDue on first tick at +485 ms");
+
+    // Periodic idleSnapPending skips redundant keepT wakes on snaps 1..3 when keepValid is true, refreshes on snap 4
+    ctx.glassCap.keepValid = true;
+    ctx.glassCap.idleSnapPending = true;
+    ctx.glassCap.idleSnapCount = 1;
+    now = 35_000;
+    onLiveChanged();
+    assert.equal(ctx.glassCap.keepDue, false, "idleSnap #1 skips redundant keepT refresh when keepValid is already true");
+    ctx.glassCap.idleSnapCount = 4;
+    onLiveChanged();
+    assert.equal(ctx.glassCap.keepDue, true, "idleSnap #4 refreshes keep copy periodically");
+    ctx.glassCap.idleSnapPending = false;
+}
+
+// ── 2b. R2-Wave 11 B2: GlassCapture burst-on-change + idle cooldown & MacDock event pacing ──
+{
+    const initBurstMsMatch = /property int initialBurstMs:\s*(\d+)/.exec(glassCapQml);
+    const burstMsMatch = /property int burstMs:\s*(\d+)/.exec(glassCapQml);
+    const idleSnapMsMatch = /property int idleSnapMs:\s*(\d+)/.exec(glassCapQml);
+    const idleSnapMaxMsMatch = /property int idleSnapMaxMs:\s*(\d+)/.exec(glassCapQml);
+    assert.ok(initBurstMsMatch && burstMsMatch && idleSnapMsMatch && idleSnapMaxMsMatch, "burst and idleSnap pacing properties declared in GlassCapture.qml");
+    const initialBurstMs = Number(initBurstMsMatch[1]);
+    const burstMs = Number(burstMsMatch[1]);
+    const idleSnapMs = Number(idleSnapMsMatch[1]);
+    const idleSnapMaxMs = Number(idleSnapMaxMsMatch[1]);
+    assert.ok(initialBurstMs >= 150 && initialBurstMs <= 600, `initialBurstMs (${initialBurstMs}) must be within 150..600 ms`);
+    assert.ok(burstMs >= 1200 && burstMs <= 1500, `burstMs (${burstMs}) must be within 1200..1500 ms`);
+    assert.ok(idleSnapMs >= 2000 && idleSnapMs <= 3000, `idleSnapMs (${idleSnapMs}) must be within 2000..3000 ms (<=0.5 Hz)`);
+    assert.ok(idleSnapMaxMs >= idleSnapMs && idleSnapMaxMs <= 15000, `idleSnapMaxMs (${idleSnapMaxMs}) must back off sensibly`);
+
+    const streamLiveExpr = /readonly property bool streamLive:\s*([^\n]+)/.exec(glassCapQml)?.[1]?.trim();
+    const idleSnapBlock = extractBlock(glassCapQml, "Timer {\n        id: idleSnapT");
+    const idleIntervalExpr = /interval:\s*([\s\S]*?)\n        repeat:/.exec(idleSnapBlock)?.[1]?.trim();
+    const idleRunningExpr = /running:\s*([\s\S]*?)\n        onTriggered:/.exec(idleSnapBlock)?.[1]?.trim();
+    const burstBlock = extractBlock(glassCapQml, "Timer {\n        id: burstT");
+    const burstTrigMatch = /onTriggered:\s*([^\n]+)/.exec(burstBlock);
+    const triggerBurstSrc = extractFn(glassCapQml, "triggerBurst");
+    assert.ok(streamLiveExpr && idleIntervalExpr && idleRunningExpr && burstTrigMatch, "B2 state machine declarations present in GlassCapture.qml");
+
+    let bNow = 10_000;
+    let burstRestarts = 0;
+    let burstStops = 0;
+    let burstInterval = initialBurstMs;
+    const state = {
+        paceIdle: false,
+        wantLive: true,
+        hold: false,
+        settling: false,
+        armed: true,
+        burstActive: false,
+        burstStartedAt: 0,
+        idleSnapCount: 0,
+        idleSnapMs,
+        idleSnapMaxMs,
+        keepOk: true,
+        keepDue: false,
+    };
+    const bCtx = vm.createContext({
+        Date: { now: () => bNow },
+        cap: { want: { id: "winA" } },
+        burstT: {
+            get interval() { return burstInterval; },
+            set interval(v) { burstInterval = v; },
+            restart: () => { burstRestarts++; },
+            stop: () => { burstStops++; },
+        },
+        glassCap: state,
+        initialBurstMs,
+        burstMs,
+        get paceIdle() { return state.paceIdle; },
+        get wantLive() { return state.wantLive; },
+        get hold() { return state.hold; },
+        get burstActive() { return state.burstActive; },
+        set burstActive(v) { state.burstActive = v; },
+        get burstStartedAt() { return state.burstStartedAt; },
+        set burstStartedAt(v) { state.burstStartedAt = v; },
+        get idleSnapCount() { return state.idleSnapCount; },
+        set idleSnapCount(v) { state.idleSnapCount = v; },
+    });
+    vm.runInContext(triggerBurstSrc, bCtx);
+    const evalStreamLive = () => vm.runInContext(`(${streamLiveExpr})`, bCtx);
+    const evalIdleSnapRunning = () => vm.runInContext(`(${idleRunningExpr})`, bCtx);
+    const evalIdleSnapInterval = () => vm.runInContext(`(${idleIntervalExpr})`, bCtx);
+    const fireBurstTimeout = () => vm.runInContext(`(function(){ ${burstTrigMatch[1]}; })`, bCtx)();
+
+    // Default paceIdle === false (Backdrop.qml / test_glass_keep.py): full continuous live stream, idleSnapT off
+    assert.equal(evalStreamLive(), true, "paceIdle:false preserves continuous streamLive");
+    assert.equal(evalIdleSnapRunning(), false, "paceIdle:false never arms idleSnapT");
+
+    // Dock overlap mode (paceIdle:true): first event starts 60 fps live burst immediately with initialBurstMs
+    state.paceIdle = true;
+    bCtx.triggerBurst();
+    assert.equal(state.burstActive, true, "activity enters burstActive immediately");
+    assert.equal(burstInterval, initialBurstMs, "isolated initial event uses short initialBurstMs");
+    assert.equal(burstRestarts, 1);
+    assert.equal(evalStreamLive(), true, "burstActive streams live immediately (0-frame freeze)");
+    assert.equal(evalIdleSnapRunning(), false, "idleSnapT paused during active burst");
+
+    // Same-ms synchronous binding cascade keeps initialBurstMs; sustained motion >=80 ms later escalates to burstMs (1.3 s)
+    bCtx.triggerBurst();
+    assert.equal(burstInterval, initialBurstMs, "same-ms binding cascade does not prematurely escalate to full motion burst");
+    bNow += 120;
+    bCtx.triggerBurst();
+    assert.equal(burstInterval, burstMs, "sustained motion escalates to full 1.3 s smooth live burst");
+
+    // Cooldown expires after burstMs -> drops live to false, arms low-rate idleSnapT with backoff, keepT stops once keepDue clears
+    fireBurstTimeout();
+    assert.equal(state.burstActive, false);
+    assert.equal(evalStreamLive(), false, "cooldown stops 60 fps stream in static overlap-idle");
+    assert.equal(evalIdleSnapRunning(), true, "static overlap-idle runs <=0.5 Hz idleSnapT");
+    assert.equal(evalIdleSnapInterval(), idleSnapMs, "first idle snap starts at idleSnapMs (2.5 s)");
+    state.idleSnapCount = 1;
+    assert.equal(evalIdleSnapInterval(), idleSnapMs * 2, "second idle snap backs off to 5 s");
+    state.idleSnapCount = 2;
+    assert.equal(evalIdleSnapInterval(), idleSnapMaxMs, "steady-state idle snap caps at idleSnapMaxMs (10 s)");
+    assert.equal(state.keepOk && (evalStreamLive() || state.keepDue), false, "keepT stays stopped in static overlap-idle");
+
+    // Subsequent window drag / hover / focus event re-enters smooth 60 fps burst synchronously and resets backoff
+    bNow += 5000;
+    bCtx.triggerBurst();
+    assert.equal(state.burstActive, true);
+    assert.equal(state.idleSnapCount, 0, "new activity resets idle snap backoff");
+    assert.equal(burstInterval, initialBurstMs);
+    assert.equal(evalStreamLive(), true, "next event immediately restores 60 fps live stream");
+    assert.equal(evalIdleSnapRunning(), false);
+
+    // Hold or null want refuses burst
+    state.burstActive = false;
+    state.hold = true;
+    bCtx.triggerBurst();
+    assert.equal(state.burstActive, false, "hold blocks live burst");
+    state.hold = false;
+    bCtx.cap.want = null;
+    bCtx.triggerBurst();
+    assert.equal(state.burstActive, false, "null want blocks live burst");
+
+    // SafeCapture binds to streamLive (not raw wantLive) and watches parent geometry for drag moves
+    assert.match(glassCapQml, /SafeCapture\s*\{[\s\S]*?wantLive:\s*glassCap\.streamLive && !glassCap\.settling && !glassCap\.hold/);
+    assert.match(glassCapQml, /Connections\s*\{\s*target:\s*glassCap\.parent[\s\S]*?function onXChanged\(\)\s*\{\s*glassCap\.triggerBurst\(\);\s*\}/);
+    assert.match(glassCapQml, /id:\s*keepT[\s\S]*?triggeredOnStart:\s*glassCap\.streamLive[\s\S]*?running:\s*glassCap\.keepOk && \(glassCap\.streamLive \|\| glassCap\.keepDue\)/);
+
+    // MacDock wiring: sc enables paceIdle and binds activityTick; event filter never loops on screencast/title
+    const scBlock2 = extractBlock(dockQml, "GlassCapture {\n                                    id: sc");
+    assert.match(scBlock2, /paceIdle:\s*true/);
+    assert.match(scBlock2, /activityTick:\s*root\.glassBurstTick \+ ui\.glassBurstTick/);
+
+    const burstEvtSrc = extractFn(dockQml, "shouldBurstGlassForEvent");
+    const shouldBurst = vm.runInContext(`(${burstEvtSrc})`, vm.createContext({}));
+    for (const ev of ["openwindow", "closewindow", "movewindow", "movewindowv2", "workspace", "workspacev2",
+                      "focusedmon", "activewindow", "activewindowv2", "fullscreen", "changefloatingmode", "openlayer"]) {
+        assert.equal(shouldBurst(ev), true, `event '${ev}' must wake Dock overlap burst`);
+    }
+    for (const ev of ["screencast", "screencastv2", "windowtitle", "windowtitlev2", "bell", ""]) {
+        assert.equal(shouldBurst(ev), false, `event '${ev}' must NOT wake Dock overlap burst (no feedback loop)`);
+    }
+
+    // bumpGlassBurst / pokeGlass fire immediately at t=0 and coalesce rapid bursts within 150 ms
+    let t = 1000;
+    const bumpSrc = extractFn(dockQml, "bumpGlassBurst");
+    const bDockCtx = vm.createContext({ Date: { now: () => t }, glassBurstTick: 0, lastGlassBurstMs: 0 });
+    vm.runInContext(bumpSrc, bDockCtx);
+    bDockCtx.bumpGlassBurst();
+    assert.equal(bDockCtx.glassBurstTick, 1, "first event bumps glassBurstTick immediately");
+    t = 1050;
+    bDockCtx.bumpGlassBurst();
+    assert.equal(bDockCtx.glassBurstTick, 1, "rapid burst within 150 ms is coalesced");
+    t = 1150;
+    bDockCtx.bumpGlassBurst();
+    assert.equal(bDockCtx.glassBurstTick, 2, "event at +150 ms bumps again to keep burst alive");
 }
 
 // ── 3. R2-BUG-001: Deterministic click-outside dismissal (dismissWin) ──
