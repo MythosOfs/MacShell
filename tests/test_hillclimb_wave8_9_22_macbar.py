@@ -29,10 +29,14 @@ BAR = ROOT / "MacShell" / "MacBar.qml"
 MENUBAR_JS = ROOT / "MacShell" / "MenuBar.js"
 TONE_SH = ROOT / "MacShell" / "assets" / "tone.sh"
 
-# grim stand-in: crops $TONE_FIXTURE like `grim -t ppm -s S -g "X,Y WxH" out` grabs the screen (box-filtered scale)
+# grim stand-in: crops $TONE_FIXTURE like `grim -t ppm -s S -g "X,Y WxH" out` grabs the screen (box-filtered scale).
+# Reuses pre-cropped PPMs produced in the same ImageMagick pass as $TONE_FIXTURE when present (byte-identical pixels,
+# zero extra magick/awk spawns per tone.sh call), falling back to live magick for any other scale/geometry.
 GRIM_STUB = r"""#!/bin/bash
 s=1; g=; while [ $# -gt 1 ]; do case "$1" in -s) s=$2; shift 2;; -g) g=$2; shift 2;; -t) shift 2;; *) shift;; esac; done
 out=$1; xy=${g% *}; wh=${g#* }; x=${xy%,*}; y=${xy#*,}; w=${wh%x*}; h=${wh#*x}
+pre="${TONE_FIXTURE%.ppm}.s${s}.${x}_${y}_${w}x${h}.ppm"
+if [ -f "$pre" ]; then exec cp -- "$pre" "$out"; fi
 gw=$(awk -v a="$w" -v s="$s" 'BEGIN{v=int(a*s+0.5); print v<1?1:v}'); gh=$(awk -v a="$h" -v s="$s" 'BEGIN{v=int(a*s+0.5); print v<1?1:v}')
 exec magick "$TONE_FIXTURE" -crop "${w}x${h}+${x}+${y}" +repage -scale "${gw}x${gh}!" -depth 8 "ppm:$out"
 """
@@ -125,8 +129,18 @@ def _run_tone_probe_golden(self, wall_indices):
     self.assertEqual(len(walls), len(wall_indices))
 
     def gen(i: int) -> None:
-        subprocess.run([magick, *WALLS[wall_indices[i]], "-depth", "8", f"ppm:{walls[i]}"], check=True, timeout=120,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cmd = [magick, *WALLS[wall_indices[i]], "-depth", "8"]
+        base = str(walls[i])[:-4]
+        for (x, y, w, h), _inner in AREAS:
+            gw = max(1, int(w * 0.1 + 0.5))
+            gh = max(1, int(h * 0.1 + 0.5))
+            pre = f"{base}.s0.1.{x}_{y}_{w}x{h}.ppm"
+            cmd.extend([
+                "(", "+clone", "-crop", f"{w}x{h}+{x}+{y}", "+repage",
+                "-scale", f"{gw}x{gh}!", "-depth", "8", "-write", f"ppm:{pre}", "+delete", ")",
+            ])
+        cmd.append(f"ppm:{walls[i]}")
+        subprocess.run(cmd, check=True, timeout=120, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
         list(ex.map(gen, range(len(walls))))
@@ -142,8 +156,6 @@ def _run_tone_probe_golden(self, wall_indices):
         return float(out[0]), float(out[1])
 
     cases = [(wi, ai) for wi in range(len(walls)) for ai in range(len(AREAS))]
-    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
-        ref = dict(zip(cases, ex.map(tone, cases)))
 
     # the driver: MacBar's ToneProbe on a flattened texture laid out like Backdrop.qml's (an opacity-0 root holding
     # a half-size ShaderEffectSource of the wallpaper), and MacBar's pickTone for the decisions
@@ -168,7 +180,7 @@ Item {{ id: bd; opacity: 0; width: 1920; height: 1080
     Image {{ id: img; anchors.fill: parent; sourceSize.width: 960; asynchronous: false; onStatusChanged: if (status === Image.Ready) kick.restart() }}
 }}
 ToneProbe {{ id: probe; tex: flat; screen: ({{ x: 0, y: 0, width: 1920, height: 1080 }}) }}
-Timer {{ id: kick; interval: 50; onTriggered: w.next() }}
+Timer {{ id: kick; interval: 1; onTriggered: w.next() }}
 function rect(a) {{ return a ? Qt.rect(a[0], a[1], a[2], a[3]) : null; }}
 function next() {{
     if (ai >= areas.length) {{
@@ -186,8 +198,20 @@ Component.onCompleted: img.source = "file://" + walls[0]
 Timer {{ interval: 90000; running: true; onTriggered: {{ console.log("TIMEOUT"); Qt.quit(); }} }}
 }}
 """, encoding="utf-8")
-    r = subprocess.run([qml, str(td / "main.qml")], cwd=td, env=_headless_env(), capture_output=True, text=True, timeout=180)
-    log = r.stdout + r.stderr
+    # Overlap QML ToneProbe measurement with the tone.sh reference pool (both read the generated wallpapers read-only).
+    qml_proc = subprocess.Popen(
+        [qml, str(td / "main.qml")],
+        cwd=td, env=_headless_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
+            ref = dict(zip(cases, ex.map(tone, cases)))
+        qml_out, qml_err = qml_proc.communicate(timeout=180)
+    except BaseException:
+        qml_proc.kill()
+        qml_proc.wait()
+        raise
+    log = qml_out + qml_err
     self.assertIn(f"DONE {len(cases)}", log, log[-3000:])
     got = {}
     for m in re.finditer(r"RES (\{.*\})", log):
@@ -196,7 +220,7 @@ Timer {{ interval: 90000; running: true; onTriggered: {{ console.log("TIMEOUT");
         got[(o["w"], o["a"])] = (o["v"], o["sd"])
     self.assertEqual(set(got), set(cases))
 
-    # decisions with MacBar's pickTone, evaluated by a second tiny qml run over all numbers at once
+    # decisions with MacBar's pickTone, evaluated in one batched qml run over probe, tone.sh, and jitter pairs
     def decide_all(pairs: list[tuple[float, float]]) -> list[list[int]]:
         (td / "pick.qml").write_text(f"""import QtQuick
 QtObject {{
@@ -222,10 +246,15 @@ Component.onCompleted: {{
     # a decision (fresh in light / dark mode, the two hysteresis directions) is compared wherever tone.sh's own
     # decision does not flip within +-0.02 brightness / +-0.005 spread; the rest sits on pickTone's tie band
     tol_v, tol_sd = 0.02, 0.005
-    probe_dec = decide_all([got[c] for c in cases])
-    sh_dec = decide_all([ref[c] for c in cases])
     jitter = [(dv, ds) for dv in (-tol_v, 0, tol_v) for ds in (-tol_sd, 0, tol_sd)]
-    sh_jit = decide_all([(ref[c][0] + dv, max(0.0, ref[c][1] + ds)) for c in cases for dv, ds in jitter])
+    probe_pairs = [got[c] for c in cases]
+    sh_pairs = [ref[c] for c in cases]
+    jit_pairs = [(ref[c][0] + dv, max(0.0, ref[c][1] + ds)) for c in cases for dv, ds in jitter]
+    all_dec = decide_all(probe_pairs + sh_pairs + jit_pairs)
+    n_cases = len(cases)
+    probe_dec = all_dec[:n_cases]
+    sh_dec = all_dec[n_cases:2 * n_cases]
+    sh_jit = all_dec[2 * n_cases:]
     worst_v = worst_sd = 0.0
     checked, knife = 0, []
     for n, c in enumerate(cases):

@@ -958,19 +958,35 @@ class DeptraceParserHookTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_deptrace_popen_handles_os_environ_and_bytes_env_without_type_error(self):
+        cc = _load_cache_module()
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             fake_lib = base / "libdeptrace-fake.so"
             fake_lib.write_bytes(b"")
+            fake_dir = str(base / "dt-dir")
+
+            # Direct unit check: os.environb is an os._Environ requiring bytes keys (must not raise TypeError).
+            cur_dt_b = os.environb.get(b"MACSHELL_DEPTRACE_DIR")
+            if cur_dt_b and os.fsdecode(cur_dt_b).startswith("/"):
+                self.assertFalse(cc._is_nested_dt_env(os.environb, os.fsdecode(cur_dt_b)))
+                self.assertTrue(cc._is_nested_dt_env(os.environb, fake_dir))
+            else:
+                self.assertFalse(cc._is_nested_dt_env(os.environb, fake_dir))
+            inj_eb = cc._inject_deptrace_env(os.environb, str(fake_lib), fake_dir, mirror_nested=True)
+            self.assertEqual(inj_eb[b"MACSHELL_DEPTRACE_DIR"], os.fsencode(fake_dir))
+            self.assertEqual(inj_eb[b"MACSHELL_DEPTRACE_MIRROR_NESTED"], b"1")
+
             repo = _make_fake_repo(base)
             cache_dir = base / "cache"
             (repo / "tests" / "test_dt_bytes_env.py").write_text(
                 "import os, subprocess, sys, unittest\n"
                 "class DtBytesEnvTest(unittest.TestCase):\n"
-                "    def test_bytes_and_os_environ(self):\n"
+                "    def test_bytes_and_os_environ_and_environb(self):\n"
                 "        benv = {b'PATH': b'/usr/bin:/bin'}\n"
                 "        r1 = subprocess.run([sys.executable, '-I', '-B', '-c', 'import os; print(os.environ.get(\"MACSHELL_DEPTRACE_DIR\", \"\"))'], env=benv, capture_output=True, text=True, check=True)\n"
                 "        self.assertTrue(r1.stdout.strip().startswith('/'))\n"
+                "        r_eb = subprocess.run([sys.executable, '-I', '-B', '-c', 'import os; print(os.environ.get(\"MACSHELL_DEPTRACE_DIR\", \"\"))'], env=os.environb, capture_output=True, text=True, check=True)\n"
+                "        self.assertTrue(r_eb.stdout.strip().startswith('/'))\n"
                 "        saved = os.environ.pop('MACSHELL_DEPTRACE_DIR', None)\n"
                 "        try:\n"
                 "            r2 = subprocess.run([sys.executable, '-I', '-B', '-c', 'print(2)'], capture_output=True, text=True, check=True)\n"
@@ -986,6 +1002,64 @@ class DeptraceParserHookTests(unittest.TestCase):
                 extra_env={"MACSHELL_DEPTRACE_LIB": str(fake_lib)},
             )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_qml_deptrace_gate_and_git_ls_files_pathspec_parser(self):
+        cc = _load_cache_module()
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            (repo / "MacShell").mkdir()
+            (repo / "shared").mkdir()
+            qml_f = repo / "MacShell" / "App.qml"
+            qml_f.write_text('import QtQuick\nLoader { source: "Sub.qml" }\n', encoding="utf-8")
+            (repo / "MacShell" / "Sub.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+
+            sp_qml = {
+                "cmd": "qs",
+                "args": ["-p", str(repo / "MacShell")],
+                "cwd": str(repo),
+                "qml_entry": (str(qml_f), qml_f.read_text(encoding="utf-8"), [str(repo / "shared")]),
+            }
+            # Without deptrace: conservative static QML fallback hashes MacShell & shared trees.
+            deps_no_dt = cc.finalize_dependencies(repo, set(), set(), [sp_qml], deptrace_trace=None)
+            self.assertEqual(deps_no_dt["tree_roots"], ["MacShell", "shared"])
+
+            # With clean deptrace: static QML fallback is skipped (deptrace records exact R/L/S/X deps).
+            clean_trace = {"reads": {str(qml_f)}, "listings": set(), "stats": set(), "execs": set(), "errors": [], "force_dot": False}
+            deps_clean = cc.finalize_dependencies(repo, set(), set(), [sp_qml], deptrace_trace=clean_trace)
+            self.assertEqual(deps_clean["tree_roots"], [])
+            self.assertIn("MacShell/App.qml", deps_clean["repo_files"])
+
+            # With dirty deptrace: still fails closed to '.'.
+            dirty_trace = {"reads": set(), "listings": set(), "stats": set(), "execs": set(), "errors": ["preload-lost"], "force_dot": True}
+            deps_dirty = cc.finalize_dependencies(repo, set(), set(), [sp_qml], deptrace_trace=dirty_trace)
+            self.assertEqual(deps_dirty["tree_roots"], ["."])
+
+            # git ls-files pathspec parser: explicit repo-relative dirs narrow tree_roots; globs/magic/bare fall back to '.'.
+            for args, expected_roots in (
+                (["ls-files", "-z", "--", "MacShell", "shared"], ["MacShell", "shared"]),
+                (["ls-files", "-z", "--", "MacShell/App.qml"], ["MacShell/App.qml"]),
+                (["ls-files", "-z"], ["."]),
+                (["ls-files", "-z", "--"], ["."]),
+                (["ls-files", "-z", "--", "*.qml"], ["."]),
+                (["ls-files", "-z", "--", ":(exclude)tests"], ["."]),
+                (["ls-files", "-z", "--pathspec-from-file=list.txt", "--", "MacShell"], ["."]),
+                (["ls-files", "-z", "--", "../outside"], ["."]),
+            ):
+                deps_git = cc.finalize_dependencies(
+                    repo, set(), set(),
+                    [{"cmd": "git", "args": args, "cwd": str(repo)}],
+                    deptrace_trace=clean_trace,
+                )
+                self.assertEqual(deps_git["tree_roots"], expected_roots, f"args={args}")
+
+            # MACSHELL_DEPTRACE_MIRROR_DIR and MACSHELL_DEPTRACE_MIRROR_NESTED must not churn env_fingerprint.
+            fp = cc.env_fingerprint("python", {
+                "MACSHELL_DEPTRACE_MIRROR_DIR": "/tmp/ephem-outer",
+                "MACSHELL_DEPTRACE_MIRROR_NESTED": "1",
+            })
+            self.assertNotIn("MACSHELL_DEPTRACE_MIRROR_DIR", fp)
+            self.assertNotIn("MACSHELL_DEPTRACE_MIRROR_NESTED", fp)
 
 
 if __name__ == "__main__":

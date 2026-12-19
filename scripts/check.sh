@@ -104,23 +104,33 @@ mkdir "$work/jobs" "$work/args"
 # Each job runs in its own session (`setsid`) and its PID is recorded, so a signal can reap the whole job tree without
 # touching the caller's process group. Every test still runs exactly once: the summed "Ran N" is checked against one
 # discover below. A module that cannot be listed falls back to one whole-module job.
-split_mods="test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillclimb_wave11_ai_daemons test_hillclimb_wave13_install_greeter test_ai_wave6_stt test_ai3_wave1_zerofork_search test_live_transcribe test_item523_ai_daemons test_hillclimb_wave8_9_22_macbar test_ai_wave7_search_ocr test_hillclimb_wave15_widgets test_ai_wave345_gpu_server test_desktop_watch test_quickshell_capture_fix test_glass_keep test_iphone_hid_ctl test_hillclimb_wave21_contrib test_uxplay_ctl test_repo_invariants test_screenshot_search test_ai4_wave2_spotlight_scale"
+split_mods="test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillclimb_wave10_clock_polkit test_hillclimb_wave11_ai_daemons test_hillclimb_wave13_install_greeter test_ai_wave6_stt test_ai3_wave1_zerofork_search test_live_transcribe test_item523_ai_daemons test_hillclimb_wave8_9_22_macbar test_ai_wave7_search_ocr test_hillclimb_wave15_widgets test_ai_wave345_gpu_server test_desktop_watch test_quickshell_capture_fix test_glass_keep test_iphone_hid_ctl test_hillclimb_wave21_contrib test_uxplay_ctl test_repo_invariants test_screenshot_search test_ai4_wave2_spotlight_scale"
 # Micro-latency-sensitive tests (including the 10-thread STT latency suite) run strictly alone (1 job at a time)
 # AFTER all static checks and the main pool have finished, so CPU contention never causes timing flakes without relaxing any threshold.
 is_quiet_job() {
     case "$1" in
         node-test_hillclimb_wave16_eco_writing.mjs|\
+        py-test_ai2_wave1_semantic.py|\
+        py-test_ai2_wave2_shell_ai.py|\
+        py-test_ai2_wave5_qml_zerofork.py|\
+        py-test_ai2_wave6_macbar_zerofork.py|\
         py-test_ai3_wave6_qml_e2e_latency.py|\
         pym-test_ai3_wave1_zerofork_search.WarmLatencyBenchmarkTests|\
         pym-test_ai3_wave1_zerofork_search.HyprlandSocketAndSwrTests|\
         py-test_ai3_wave1_zerofork_search.py|\
+        pym-test_ai4_wave2_spotlight_scale.InotifyFallbackRateLimitTests|\
         pym-test_ai4_wave2_spotlight_scale.ThinClientColdStartTests|\
         py-test_ai4_wave2_spotlight_scale.py|\
         py-test_ai4_wave4_screenshot_scale.py|\
+        py-test_ai4_wave5_stt_dual_model.py|\
+        py-test_ai5_wave1_ipc_llm_chaos.py|\
         py-test_ai5_wave2_semantic_simd_rrf.py|\
+        py-test_ai5_wave3_spotlight_snapshot_chaos.py|\
+        py-test_ai5_wave4_screenshot_inotify_chaos.py|\
         pym-test_ai_wave6_stt.RealFixtureEquivalenceAndLatencyTests|\
         py-test_ai_wave6_stt.py|\
-        py-test_ai5_wave7_qml_e2e_full.py) return 0 ;;
+        py-test_ai5_wave7_qml_e2e_full.py|\
+        py-test_r4_e2e_headless.py) return 0 ;;
     esac
     return 1
 }
@@ -144,6 +154,7 @@ is_low_cpu_job() {
         pym-test_item523_ai_daemons.ShellAiClient|\
         pym-test_hillclimb_wave11_ai_daemons.ShellAiIdleWakeups|\
         pym-test_hillclimb_wave11_ai_daemons.SSEFirstTokenTimeout|\
+        pyb-test_hillclimb_wave10_clock_polkit-rest|\
         py-test_hillclimb_wave10_clock_polkit.py|\
         py-test_sysmon_persistent.py|\
         py-test_hillclimb_wave7_shared_backdrop.py|\
@@ -196,6 +207,10 @@ PINNED_CLASSES = {
     },
     "test_shell_hardening": {
         "test_shell_hardening.TerminalGlassInstallTest",
+        "test_shell_hardening.NoTmpFallbackTest",
+    },
+    "test_hillclimb_wave10_clock_polkit": {
+        "test_hillclimb_wave10_clock_polkit.KillZeroGateTest",
     },
     "test_hillclimb_wave11_ai_daemons": {
         "test_hillclimb_wave11_ai_daemons.ShellAiIdleWakeups",
@@ -291,19 +306,20 @@ try:
 except BaseException:
     print("py-" + mod + ".py")' "$@" 2>/dev/null
 }
-# Single source of truth for cache policy exceptions (R4-PERF-004, R4-PERF-005).
+# Single source of truth for cache policy exceptions (R4-PERF-004, R4-PERF-005, R5-Wave 2).
 CACHE_NEVER_JOBS=(
     "py-test_check_isolation.py"
     "py-test_check_gate.py"
 )
 CACHE_TREE_JOBS=(
     "py-test_repo_invariants.py"
-    "py-test_r2_wave10_allowlist_mutations.py"
 )
-CACHE_TREE_PREFIXES=(
-    "pym-test_repo_invariants."
-    "pyb-test_repo_invariants-"
+QML_ISOLATION_TREE_ROOTS="MacShell,MacLock,MacGreeter,MacInstaller,shared,tests/qml_ast_allowlist.json,tests/qml_sinks_inventory.json"
+CACHE_SCOPED_TREE_JOBS=(
+    "pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated=$QML_ISOLATION_TREE_ROOTS"
+    "py-test_r2_wave10_allowlist_mutations.py=$QML_ISOLATION_TREE_ROOTS"
 )
+CACHE_TREE_PREFIXES=()
 job_cache_policy() {
     local name=$1 entry
     for entry in "${CACHE_NEVER_JOBS[@]}"; do
@@ -312,18 +328,34 @@ job_cache_policy() {
     for entry in "${CACHE_TREE_JOBS[@]}"; do
         [ "$name" = "$entry" ] && { echo "tree"; return 0; }
     done
+    for entry in "${CACHE_SCOPED_TREE_JOBS[@]}"; do
+        [ "$name" = "${entry%%=*}" ] && { echo "tree"; return 0; }
+    done
     for entry in "${CACHE_TREE_PREFIXES[@]}"; do
         case "$name" in "$entry"*) echo "tree"; return 0 ;; esac
     done
     echo "auto"
 }
+job_cache_tree_roots() {
+    local name=$1 entry
+    for entry in "${CACHE_SCOPED_TREE_JOBS[@]}"; do
+        if [ "$name" = "${entry%%=*}" ]; then
+            printf '%s\n' "${entry#*=}"
+            return 0
+        fi
+    done
+    return 0
+}
 run_one_job() {
-    local name=$1 slot=$2 policy
+    local name=$1 slot=$2 policy tree_roots
     policy=$(job_cache_policy "$name")
+    tree_roots=$(job_cache_tree_roots "$name")
     mkdir "$work/$slot"
     setsid bash -c '
-        name=$1; work=$2; slot=$3; policy=$4
+        name=$1; work=$2; slot=$3; policy=$4; tree_roots=$5
         start=${EPOCHREALTIME/[!0-9]/}
+        extra_cache_args=()
+        [ -n "$tree_roots" ] && extra_cache_args=(--tree-roots "$tree_roots")
         if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ] || [ "$policy" = "never" ]; then
             case "$name" in
                 node-*) TMPDIR="$work/$slot" timeout 300 node -- "tests/${name#node-}" ;;
@@ -342,29 +374,29 @@ run_one_job() {
             case "$name" in
                 node-*)
                     TMPDIR="$work/$slot" timeout 300 python3 -B scripts/check-cache.py run-node \
-                        --repo . --job-id "$name" --kind node --cache-policy "$policy" --skip-lookup \
+                        --repo . --job-id "$name" --kind node --cache-policy "$policy" "${extra_cache_args[@]}" --skip-lookup \
                         -- -- "tests/${name#node-}"
                     ;;
                 nodeb-*)
                     mapfile -t files < "$work/args/$name"
                     TMPDIR="$work/$slot" timeout 300 python3 -B scripts/check-cache.py run-node \
-                        --repo . --job-id "$name" --kind node-batch --cache-policy "$policy" --skip-lookup \
+                        --repo . --job-id "$name" --kind node-batch --cache-policy "$policy" "${extra_cache_args[@]}" --skip-lookup \
                         -- tests/run-all.mjs -- "${files[@]}"
                     ;;
                 py-*)
                     TMPDIR="$work/$slot" python3 -B scripts/check-cache.py run-py \
-                        --repo . --job-id "$name" --cache-policy "$policy" --skip-lookup \
+                        --repo . --job-id "$name" --cache-policy "$policy" "${extra_cache_args[@]}" --skip-lookup \
                         -- discover -s tests -p "${name#py-}" -v
                     ;;
                 pym-*)
                     TMPDIR="$work/$slot" PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python3 -B scripts/check-cache.py run-py \
-                        --repo . --job-id "$name" --cache-policy "$policy" --skip-lookup \
+                        --repo . --job-id "$name" --cache-policy "$policy" "${extra_cache_args[@]}" --skip-lookup \
                         -- -v "${name#pym-}"
                     ;;
                 pyb-*)
                     mapfile -t ids < "$work/args/$name"
                     TMPDIR="$work/$slot" PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python3 -B scripts/check-cache.py run-py \
-                        --repo . --job-id "$name" --cache-policy "$policy" --skip-lookup \
+                        --repo . --job-id "$name" --cache-policy "$policy" "${extra_cache_args[@]}" --skip-lookup \
                         -- -v "${ids[@]}"
                     ;;
             esac
@@ -373,15 +405,16 @@ run_one_job() {
         echo "$rc" > "$work/jobs/$name.rc"
         echo "$start ${EPOCHREALTIME/[!0-9]/} $name" > "$work/jobs/$name.time"
         exit "$rc"
-    ' _ "$name" "$work" "$slot" "$policy" > "$work/jobs/$name.log" 2>&1 &
+    ' _ "$name" "$work" "$slot" "$policy" "$tree_roots" > "$work/jobs/$name.log" 2>&1 &
     printf '%s\n' "$!" >> "$work/jobpids"
     last_job_pid=$!
 }
 {
     if command -v node >/dev/null; then
         # Keep heavy/quiet/process.exit/node:test/globalThis/worker_threads files as solo LPT jobs;
-        # assign remaining small *.mjs files to stable hash(basename) mod 6 buckets (R4-PERF-004)
-        # so adding one new file invalidates at most one batch.
+        # assign remaining small *.mjs files to deterministic affinity buckets (R5-Wave 2:
+        # MacBar.qml-only -> 1..2, MacBar+shell -> 3, shell.qml-only -> 4, rest -> 5..6)
+        # using sha256(basename) within multi-bucket groups so adding one new file moves <= 1 batch.
         python3 -B -c 'import hashlib, os, re, sys
 args_dir = sys.argv[1]
 files = sorted(sys.argv[2:])
@@ -405,16 +438,27 @@ for f in files:
     if SOLO_RE.search(src):
         solo.append(f)
     else:
-        small.append(f)
+        small.append((f, "MacBar.qml" in src, "shell.qml" in src))
 for f in solo:
     print("node-" + os.path.basename(f))
 if small:
     nb = 6 if len(small) >= 12 else 1
     buckets = [[] for _ in range(nb)]
-    for f in small:
+    for f, has_mb, has_sh in small:
         bn = os.path.basename(f)
         h = int.from_bytes(hashlib.sha256(bn.encode("utf-8")).digest()[:4], "big")
-        buckets[h % nb].append(f)
+        if nb == 6:
+            if has_mb and has_sh:
+                bidx = 2
+            elif has_mb:
+                bidx = h % 2
+            elif has_sh:
+                bidx = 3
+            else:
+                bidx = 4 + (h % 2)
+        else:
+            bidx = h % nb
+        buckets[bidx].append(f)
     for idx, chunk in enumerate(buckets, 1):
         if not chunk:
             continue
@@ -442,11 +486,14 @@ if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ]; then
     cp "$work/joblist" "$work/cache_misses"
 else
     python3 -B -c 'import json, os, sys
-joblist_p, args_dir, out_p, never_s, tree_s, tree_pref_s = sys.argv[1:7]
+joblist_p, args_dir, out_p, never_s, tree_s, scoped_s, tree_pref_s = sys.argv[1:8]
 cur_pyp = os.environ.get("PYTHONPATH", "")
 tests_pyp = f"tests:{cur_pyp}" if cur_pyp else "tests"
 NEVER = {x for x in never_s.split("\n") if x}
 TREE = {x for x in tree_s.split("\n") if x}
+for item in scoped_s.split("\n"):
+    if "=" in item:
+        TREE.add(item.split("=", 1)[0])
 TREE_PREFIXES = tuple(x for x in tree_pref_s.split("\n") if x)
 specs = []
 for line in open(joblist_p, encoding="utf-8"):
@@ -490,6 +537,7 @@ with open(out_p, "w", encoding="utf-8") as fh:
 ' "$work/joblist" "$work/args" "$work/job_specs.json" \
         "$(printf '%s\n' "${CACHE_NEVER_JOBS[@]}")" \
         "$(printf '%s\n' "${CACHE_TREE_JOBS[@]}")" \
+        "$(printf '%s\n' "${CACHE_SCOPED_TREE_JOBS[@]}")" \
         "$(printf '%s\n' "${CACHE_TREE_PREFIXES[@]}")"
     python3 -B scripts/check-cache.py preflight \
         --repo . --specs "$work/job_specs.json" --jobs-dir "$work/jobs" \
@@ -726,7 +774,9 @@ if [ -n "$qmllint" ]; then
                     fail=1
                 fi
             done
-            # Whole-tree cache for qmllint when 0 QML/JS/qmldir files and no flags/fail-rules changed (respects MACSHELL_CHECK_NOCACHE=1).
+            # Per-module directory cache (MacShell, MacLock, MacGreeter, MacInstaller, shared, compat, tests)
+            # so editing MacShell/ never re-lints 108 fixture QMLs in tests/ (respects MACSHELL_CHECK_NOCACHE=1).
+            # Every non-shared module includes shared/ hashes in its key for 100% cross-module soundness.
             local ql_flags=(
                 -I /usr/lib/qt6/qml --unqualified disable --missing-property warning
                 --missing-type warning --import disable --unused-imports disable
@@ -736,90 +786,205 @@ if [ -n "$qmllint" ]; then
             local ql_err_re='^Error:|Failed to open file|Could not open|No such file or directory|Unknown option'
             local ql_shadow_re='\[id-shadows-member\]'
             local ql_report_re='\[(missing-property|missing-type|unresolved-type|incompatible-type)\]'
-            local ql_cache_dir="$cache_base/qmllint" ql_key="" ql_hit=0
-            if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
-                mkdir -p "$ql_cache_dir"
-                local ql_ver ql_dep_files=()
-                ql_ver=$("$qmllint" --version 2>/dev/null | tr '\n' ' ')
-                mapfile -d '' -t ql_dep_files < <(git ls-files -z --cached --others --exclude-standard -- '*.qml' '*.js' 'qmldir' '*/qmldir' | LC_ALL=C sort -z)
-                [ "${#ql_dep_files[@]}" -gt 0 ] || ql_dep_files=("${qml_files[@]}")
-                ql_key=$(
-                    {
-                        printf 'v2\n%s\n%s\n%s\n%s\n%s\n' "$ql_ver" "${ql_flags[*]}" "$ql_err_re" "$ql_shadow_re" "$ql_report_re"
-                        sha256sum -- "${ql_dep_files[@]}"
-                    } | sha256sum | awk '{print $1}'
-                )
-                if [ -f "$ql_cache_dir/${ql_key}.ok" ]; then
-                    rm -f -- "$work/bg/qmllint.run"
-                    [ -s "$ql_cache_dir/${ql_key}.ok" ] && cat -- "$ql_cache_dir/${ql_key}.ok"
-                    echo "qmllint: 0 ran, ${#qml_files[@]} cached"
-                    ql_hit=1
-                fi
+            local ql_cache_dir="$cache_base/qmllint" ql_dir="$work/bg/ql"
+            mkdir -p "$ql_dir"
+            local ql_ver ql_dep_list="$ql_dir/deps.z"
+            ql_ver=$("$qmllint" --version 2>/dev/null | tr '\n' ' ')
+            if ! git ls-files -z --cached --others --exclude-standard -- '*.qml' '*.js' 'qmldir' '*/qmldir' > "$ql_dep_list"; then
+                cp -- "$list_file" "$ql_dep_list"
             fi
-            if [ "$ql_hit" -eq 0 ]; then
-                # Type categories are reported instead of disabled (missing-property/incompatible-type used to slip through
-                # silently). Remaining hits are listed; hard errors and id-shadows-member still fail the gate.
-                # Sort QML files largest-first (MacBar.qml, MacDock.qml, ...) and deal round-robin across shards for balance.
-                local ql_dir="$work/bg/ql" k=1 s i rc=0 out=""
-                mkdir -p "$ql_dir"
-                [ "$njobs" -ge 6 ] && [ "${#qml_files[@]}" -ge 6 ] && k=6
-                [ "$k" -eq 1 ] && [ "$njobs" -ge 4 ] && [ "${#qml_files[@]}" -ge 4 ] && k=4
-                local qml_sorted=()
-                mapfile -t qml_sorted < <(stat -c '%s %n' -- "${qml_files[@]}" 2>/dev/null | sort -rn | cut -d' ' -f2-)
-                [ "${#qml_sorted[@]}" -eq "${#qml_files[@]}" ] || qml_sorted=("${qml_files[@]}")
-                local ql_pids=()
-                for ((s = 0; s < k; s++)); do
-                    local chunk=()
-                    for ((i = s; i < ${#qml_sorted[@]}; i += k)); do
-                        chunk+=("${qml_sorted[i]}")
-                    done
-                    : > "$work/bg/ql.$s.run"
-                    (
-                        "$qmllint" "${ql_flags[@]}" -- "${chunk[@]}"
-                        rc=$?
-                        rm -f -- "$work/bg/ql.$s.run"
-                        exit "$rc"
-                    ) > "$ql_dir/out.$s" 2>&1 &
-                    ql_pids+=("$!")
-                done
+            [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ] || mkdir -p "$ql_cache_dir"
+            local ql_plan="$ql_dir/plan.tsv"
+            python3 -B -c 'import hashlib, os, sys
+qml_z, dep_z, cache_dir, out_tsv, nocache, ver, flags, err_re, shadow_re, rep_re = sys.argv[1:11]
+def read_z(p):
+    return sorted(x for x in open(p, "rb").read().decode("utf-8", "surrogateescape").split("\0") if x)
+def mod_of(p):
+    return p.split("/", 1)[0] if "/" in p else "."
+qmls = read_z(qml_z)
+deps = read_z(dep_z) or qmls
+hashes = {}
+for p in deps:
+    h = hashlib.sha256()
+    try:
+        with open(p, "rb") as fh:
+            while True:
+                b = fh.read(65536)
+                if not b:
+                    break
+                h.update(b)
+        hashes[p] = h.hexdigest()
+    except OSError:
+        hashes[p] = "MISSING"
+by_mod_qml = {}
+for p in qmls:
+    by_mod_qml.setdefault(mod_of(p), []).append(p)
+by_mod_dep = {}
+for p in deps:
+    by_mod_dep.setdefault(mod_of(p), []).append(p)
+shared_deps = by_mod_dep.get("shared", [])
+with open(out_tsv, "w", encoding="utf-8") as out:
+    for mod in sorted(by_mod_qml):
+        m_deps = sorted(set(by_mod_dep.get(mod, []) + ([] if mod == "shared" else shared_deps)))
+        kh = hashlib.sha256()
+        kh.update(f"v3-mod\n{mod}\n{ver}\n{flags}\n{err_re}\n{shadow_re}\n{rep_re}\n".encode("utf-8"))
+        for p in m_deps:
+            hval = hashes.get(p, "MISSING")
+            kh.update(f"{hval}  {p}\n".encode("utf-8", "surrogateescape"))
+        key = kh.hexdigest()
+        hit = (nocache != "1") and os.path.isfile(os.path.join(cache_dir, f"mod-{key}.ok"))
+        safe_mod = mod.replace("/", "_")
+        m_list = os.path.join(os.path.dirname(out_tsv), f"mod-{safe_mod}.list")
+        with open(m_list, "w", encoding="utf-8") as mf:
+            mf.write("\n".join(by_mod_qml[mod]) + "\n")
+        out.write(f"{mod}\t{key}\t{1 if hit else 0}\t{len(by_mod_qml[mod])}\t{m_list}\n")
+' "$list_file" "$ql_dep_list" "$ql_cache_dir" "$ql_plan" "${MACSHELL_CHECK_NOCACHE:-0}" \
+                "$ql_ver" "${ql_flags[*]}" "$ql_err_re" "$ql_shadow_re" "$ql_report_re"
+
+            local ql_cached_n=0 ql_ran_n=0 ql_reports="$ql_dir/all_reports.txt"
+            : > "$ql_reports"
+            local miss_mods=() miss_keys=() miss_counts=() miss_lists=()
+            local m_name m_key m_hit m_cnt m_list
+            while IFS=$'\t' read -r m_name m_key m_hit m_cnt m_list; do
+                [ -n "$m_name" ] || continue
+                if [ "$m_hit" = "1" ]; then
+                    ql_cached_n=$((ql_cached_n + m_cnt))
+                    [ -s "$ql_cache_dir/mod-${m_key}.ok" ] && cat -- "$ql_cache_dir/mod-${m_key}.ok" >> "$ql_reports"
+                else
+                    miss_mods+=("$m_name")
+                    miss_keys+=("$m_key")
+                    miss_counts+=("$m_cnt")
+                    miss_lists+=("$m_list")
+                    ql_ran_n=$((ql_ran_n + m_cnt))
+                fi
+            done < "$ql_plan"
+
+            if [ "${#miss_mods[@]}" -eq 0 ]; then
                 rm -f -- "$work/bg/qmllint.run"
-                for ((s = 0; s < k; s++)); do
-                    if ! wait "${ql_pids[s]}"; then
-                        rc=$?
+            else
+                # Shard missed modules across up to k=6 workers (small modules share shard 0 sequentially
+                # so every module gets its own isolated output & cache entry while keeping <= 6 .run slots).
+                local max_k=1
+                [ "$njobs" -ge 6 ] && max_k=6
+                [ "$max_k" -eq 1 ] && [ "$njobs" -ge 4 ] && max_k=4
+                local small_idxs=() big_idxs=() big_total=0 idx
+                for ((idx = 0; idx < ${#miss_mods[@]}; idx++)); do
+                    if [ "${miss_counts[idx]}" -lt 20 ]; then
+                        small_idxs+=("$idx")
+                    else
+                        big_idxs+=("$idx")
+                        big_total=$((big_total + miss_counts[idx]))
                     fi
                 done
-                out=$(cat -- "$ql_dir"/out.*)
-                local ql_ok=1
-                if [ "$rc" -ne 0 ]; then
-                    printf '%s\n' "$out"
-                    echo "FAILED: qmllint exited with $rc"
-                    fail=1
-                    ql_ok=0
-                elif printf '%s\n' "$out" | grep -qE "$ql_err_re"; then
-                    printf '%s\n' "$out" | grep -E -A3 "$ql_err_re"
-                    fail=1
-                    ql_ok=0
+                local shard_pids=() shard_id=0
+                if [ "${#small_idxs[@]}" -gt 0 ]; then
+                    local s_run="$work/bg/ql.$shard_id.run"
+                    : > "$s_run"
+                    (
+                        local si rc_s=0 mod_files=()
+                        for si in "${small_idxs[@]}"; do
+                            mapfile -t mod_files < "${miss_lists[si]}"
+                            "$qmllint" "${ql_flags[@]}" -- "${mod_files[@]}" > "$ql_dir/m${si}.s0.out" 2>&1
+                            echo "$?" > "$ql_dir/m${si}.s0.rc"
+                            [ "$(cat "$ql_dir/m${si}.s0.rc")" -eq 0 ] || rc_s=1
+                        done
+                        rm -f -- "$s_run"
+                        exit "$rc_s"
+                    ) &
+                    shard_pids+=("$!")
+                    shard_id=$((shard_id + 1))
                 fi
-                # Plan 002 fixed the only id-shadows-member; keep it locked out.
-                if printf '%s\n' "$out" | grep -q "$ql_shadow_re"; then
-                    printf '%s\n' "$out" | grep -B2 -A3 "$ql_shadow_re"
-                    fail=1
-                    ql_ok=0
+                local rem_k=$((max_k - shard_id))
+                [ "$rem_k" -lt 1 ] && rem_k=1
+                if [ "${#big_idxs[@]}" -gt 0 ]; then
+                    local bi b_used=0 b_rem="${#big_idxs[@]}"
+                    for bi in "${big_idxs[@]}"; do
+                        b_rem=$((b_rem - 1))
+                        local avail=$((rem_k - b_used - b_rem))
+                        [ "$avail" -lt 1 ] && avail=1
+                        local b_k
+                        if [ "$b_rem" -eq 0 ]; then
+                            b_k=$avail
+                        else
+                            b_k=$(( (rem_k * miss_counts[bi] + big_total / 2) / big_total ))
+                            [ "$b_k" -lt 1 ] && b_k=1
+                            [ "$b_k" -gt "$avail" ] && b_k=$avail
+                        fi
+                        [ "${miss_counts[bi]}" -lt "$b_k" ] && b_k=${miss_counts[bi]}
+                        b_used=$((b_used + b_k))
+                        local m_files=() m_sorted=()
+                        mapfile -t m_files < "${miss_lists[bi]}"
+                        mapfile -t m_sorted < <(stat -c '%s %n' -- "${m_files[@]}" 2>/dev/null | sort -rn | cut -d' ' -f2-)
+                        [ "${#m_sorted[@]}" -eq "${#m_files[@]}" ] || m_sorted=("${m_files[@]}")
+                        local s i
+                        for ((s = 0; s < b_k; s++)); do
+                            local chunk=()
+                            for ((i = s; i < ${#m_sorted[@]}; i += b_k)); do
+                                chunk+=("${m_sorted[i]}")
+                            done
+                            local b_run="$work/bg/ql.$shard_id.run"
+                            : > "$b_run"
+                            (
+                                "$qmllint" "${ql_flags[@]}" -- "${chunk[@]}" > "$ql_dir/m${bi}.s${s}.out" 2>&1
+                                rc_b=$?
+                                echo "$rc_b" > "$ql_dir/m${bi}.s${s}.rc"
+                                rm -f -- "$b_run"
+                                exit "$rc_b"
+                            ) &
+                            shard_pids+=("$!")
+                            shard_id=$((shard_id + 1))
+                        done
+                    done
                 fi
-                types=$(printf '%s\n' "$out" | grep -oE "$ql_report_re" | sort | uniq -c | tr '\n' ' ')
-                if [ -n "$types" ]; then
-                    echo "reported (non-fatal, file-level qmllint disable is the follow-up): $types"
-                fi
-                if [ "$ql_ok" -eq 1 ] && [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ] && [ -n "$ql_key" ]; then
-                    local tmp_ql="$ql_cache_dir/.tmp-${ql_key}.$$"
-                    if [ -n "$types" ]; then
-                        printf 'reported (non-fatal, file-level qmllint disable is the follow-up): %s\n' "$types" > "$tmp_ql"
-                    else
-                        : > "$tmp_ql"
+                rm -f -- "$work/bg/qmllint.run"
+                local sp
+                for sp in "${shard_pids[@]}"; do
+                    wait "$sp" || true
+                done
+                for ((idx = 0; idx < ${#miss_mods[@]}; idx++)); do
+                    local m_rc=0 rf rval m_out="" m_ok=1
+                    for rf in "$ql_dir/m${idx}".s*.rc; do
+                        [ -e "$rf" ] || continue
+                        IFS= read -r rval < "$rf"
+                        [ "$rval" = "0" ] || m_rc=$rval
+                    done
+                    m_out=$(cat -- "$ql_dir/m${idx}".s*.out 2>/dev/null)
+                    if [ "$m_rc" -ne 0 ]; then
+                        printf '%s\n' "$m_out"
+                        echo "FAILED: qmllint (${miss_mods[idx]}) exited with $m_rc"
+                        fail=1
+                        m_ok=0
+                    elif printf '%s\n' "$m_out" | grep -qE "$ql_err_re"; then
+                        printf '%s\n' "$m_out" | grep -E -A3 "$ql_err_re"
+                        fail=1
+                        m_ok=0
                     fi
-                    mv -f -- "$tmp_ql" "$ql_cache_dir/${ql_key}.ok"
-                fi
+                    # Plan 002 fixed the only id-shadows-member; keep it locked out.
+                    if printf '%s\n' "$m_out" | grep -q "$ql_shadow_re"; then
+                        printf '%s\n' "$m_out" | grep -B2 -A3 "$ql_shadow_re"
+                        fail=1
+                        m_ok=0
+                    fi
+                    local m_rep
+                    m_rep=$(printf '%s\n' "$m_out" | grep -oE "$ql_report_re" || true)
+                    [ -n "$m_rep" ] && printf '%s\n' "$m_rep" >> "$ql_reports"
+                    if [ "$m_ok" -eq 1 ] && [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
+                        local tmp_ql="$ql_cache_dir/.tmp-${miss_keys[idx]}.$$.$idx"
+                        if [ -n "$m_rep" ]; then
+                            printf '%s\n' "$m_rep" > "$tmp_ql"
+                        else
+                            : > "$tmp_ql"
+                        fi
+                        mv -f -- "$tmp_ql" "$ql_cache_dir/mod-${miss_keys[idx]}.ok"
+                    fi
+                done
             fi
+            local types
+            types=$(sort "$ql_reports" | uniq -c | tr '\n' ' ')
+            if [ -n "$types" ]; then
+                echo "reported (non-fatal, file-level qmllint disable is the follow-up): $types"
+            fi
+            echo "qmllint: $ql_ran_n ran, $ql_cached_n cached"
         fi
     fi
 else
@@ -837,7 +1002,47 @@ elif command -v qml >/dev/null 2>&1; then
     qml_rt=$(command -v qml)
 fi
 if [ -n "$qml_rt" ]; then
-    run timeout 30 python3 -B tests/qml_runtime_smoke.py --qml "$qml_rt" --tmp "$smoke_dir"
+    local sm_cache_dir="$cache_base/qml-smoke" sm_key=""
+    if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
+        mkdir -p "$sm_cache_dir"
+        local sm_ver sm_real sm_files=()
+        sm_ver=$(QT_QPA_PLATFORM=offscreen "$qml_rt" --version 2>/dev/null | tr '\n' ' ')
+        sm_real=$(realpath "$qml_rt" 2>/dev/null || printf '%s' "$qml_rt")
+        mapfile -d '' -t sm_files < <(
+            git ls-files -z --cached --others --exclude-standard -- \
+                tests/qml_runtime_smoke.py \
+                tests/fixtures/qml_runtime \
+                'MacShell/*.qml' 'MacShell/*.js' 'MacShell/*.qsb' 'MacShell/qmldir' \
+                'MacShell/*/*.qml' 'MacShell/*/*.js' 'MacShell/*/*.qsb' 'MacShell/*/qmldir' \
+                shared | LC_ALL=C sort -zu
+        )
+        if [ "${#sm_files[@]}" -gt 0 ]; then
+            sm_key=$(
+                {
+                    printf 'v1\n%s\n%s\n' "$sm_ver" "$sm_real"
+                    sha256sum -- "${sm_files[@]}"
+                } | sha256sum | awk '{print $1}'
+            )
+            if [ -f "$sm_cache_dir/${sm_key}.ok" ]; then
+                rm -f -- "$work/bg/smoke.run"
+                cat -- "$sm_cache_dir/${sm_key}.ok"
+                echo "qml runtime smoke: cached"
+                return 0
+            fi
+        fi
+    fi
+    local sm_out="$work/bg/smoke.log"
+    if timeout 30 python3 -B tests/qml_runtime_smoke.py --qml "$qml_rt" --tmp "$smoke_dir" > "$sm_out" 2>&1; then
+        cat -- "$sm_out"
+        if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ] && [ -n "$sm_key" ]; then
+            local tmp_sm="$sm_cache_dir/.tmp-${sm_key}.$$"
+            cp -- "$sm_out" "$tmp_sm" && mv -f -- "$tmp_sm" "$sm_cache_dir/${sm_key}.ok"
+        fi
+    else
+        cat -- "$sm_out"
+        echo "FAILED: timeout 30 python3 -B tests/qml_runtime_smoke.py --qml $qml_rt --tmp $smoke_dir"
+        fail=1
+    fi
 else
     require_tool qml6
 fi
@@ -848,11 +1053,83 @@ js_tmp=$work/js_tmp
 mkdir -p "$js_tmp"
 if command -v node >/dev/null; then
     if git ls-files -z --cached --others --exclude-standard -- '*.js' > "$list_file"; then
-        while IFS= read -r -d '' f; do
-            # QML JS modules use `.pragma library|singleton` and `.import "x" as Y`, neither is valid to node; strip both.
-            sed -E 's/^[[:space:]]*\.(pragma|import)[[:space:]]+.*$//' -- "$f" > "$js_tmp/check.js"
-            run node --check -- "$js_tmp/check.js"
-        done < "$list_file"
+        local js_all=() js_miss=() js_hits=0 js_cache_dir="$cache_base/js-syntax"
+        mapfile -d '' -t js_all < "$list_file"
+        if [ "${#js_all[@]}" -gt 0 ]; then
+            local node_ver js_key_base
+            node_ver=$(node --version 2>/dev/null | tr '\n' ' ')
+            js_key_base=$(printf 'v1\n%s\n' "$node_ver" | sha256sum | awk '{print $1}')
+            declare -A js_hash_by_file=()
+            if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ]; then
+                js_miss=("${js_all[@]}")
+            else
+                mkdir -p "$js_cache_dir"
+                local line fh fp
+                while IFS= read -r line; do
+                    fh=${line%% *}
+                    fp=${line#*  }
+                    js_hash_by_file["$fp"]=$fh
+                    if [ -f "$js_cache_dir/${js_key_base}-${fh}.ok" ]; then
+                        js_hits=$((js_hits + 1))
+                    else
+                        js_miss+=("$fp")
+                    fi
+                done < <(sha256sum -- "${js_all[@]}")
+            fi
+            if [ "${#js_miss[@]}" -eq 0 ]; then
+                rm -f -- "$work/bg/js.run"
+                echo "js syntax: 0 ran, $js_hits cached"
+                return 0
+            fi
+            # Single-process JS syntax check (QML JS modules use `.pragma library|singleton` and `.import "x" as Y`,
+            # neither is valid to node; strip both). Falls back to `node --check` on vm.Script errors (e.g. ESM / syntax errors).
+            local js_pass_list="$js_tmp/passed.list"
+            : > "$js_pass_list"
+            if ! node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const cp = require("node:child_process");
+const [tmpDir, passOut, ...files] = process.argv.slice(1);
+let bad = 0;
+const passed = [];
+for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const src = fs.readFileSync(f, "utf8").replace(/^[ \t]*\.(pragma|import)[ \t]+.*$/gm, "");
+    try {
+        new vm.Script(src, { filename: f });
+        passed.push(f);
+    } catch (_err) {
+        const tmpFile = path.join(tmpDir, `check_${i}.js`);
+        fs.writeFileSync(tmpFile, src, "utf8");
+        const r = cp.spawnSync(process.execPath, ["--check", "--", tmpFile], { encoding: "utf8" });
+        if (r.status === 0) {
+            passed.push(f);
+        } else {
+            if (r.stdout) process.stdout.write(r.stdout);
+            if (r.stderr) process.stderr.write(r.stderr.replaceAll(tmpFile, f));
+            console.log(`FAILED: node --check -- ${f}`);
+            bad = 1;
+        }
+    }
+}
+fs.writeFileSync(passOut, passed.join("\n") + (passed.length ? "\n" : ""), "utf8");
+process.exit(bad);
+' "$js_tmp" "$js_pass_list" "${js_miss[@]}"; then
+                fail=1
+            fi
+            if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
+                local pf fh tmp_j
+                while IFS= read -r pf; do
+                    [ -n "$pf" ] || continue
+                    fh=${js_hash_by_file["$pf"]:-}
+                    [ -n "$fh" ] || continue
+                    tmp_j="$js_cache_dir/.tmp-${js_key_base}-${fh}.$$"
+                    : > "$tmp_j" && mv -f -- "$tmp_j" "$js_cache_dir/${js_key_base}-${fh}.ok"
+                done < "$js_pass_list"
+            fi
+            echo "js syntax: ${#js_miss[@]} ran, $js_hits cached"
+        fi
     else
         echo "FAILED: git ls-files '*.js'"
         fail=1
@@ -993,19 +1270,54 @@ qsb=/usr/lib/qt6/bin/qsb
 [ -x "$qsb" ] || qsb=$(command -v qsb)
 if [ -n "$qsb" ]; then
     qsb_dir=$work/qsb
+    qsb_cache_dir="$cache_base/qsb"
     mkdir -p "$qsb_dir"
     if git ls-files -z --cached --others --exclude-standard -- '*.frag' '*.vert' > "$list_file"; then
-        # Each shader compiles in parallel; freshness comparison runs in one Python process afterwards.
-        qn=0
-        qsb_pids=()
-        qsb_pairs=()
+        qsb_ver=$("$qsb" --version 2>/dev/null | tr '\n' ' ')
+        qsb_stat=$(stat -c '%s:%Y' "$qsb" 2>/dev/null || true)
+        qsb_ver_key=$(printf 'v1\n%s\n%s\n' "$qsb_ver" "$qsb_stat" | sha256sum | awk '{print $1}')
+        qsb_present=()
+        qsb_hash_inputs=()
         while IFS= read -r -d '' f; do
-            qn=$((qn + 1))
             if [ ! -f "$f.qsb" ]; then
                 echo "FAILED: missing .qsb for $f (rebuild: qsb --qt6 -o $f.qsb $f)"
                 fail=1
                 continue
             fi
+            qsb_present+=("$f")
+            qsb_hash_inputs+=("$f" "$f.qsb")
+        done < "$list_file"
+        declare -A qsb_file_hash=()
+        declare -A qsb_cache_key=()
+        qsb_miss=()
+        qsb_hits=0
+        if [ "${#qsb_present[@]}" -gt 0 ]; then
+            if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ]; then
+                qsb_miss=("${qsb_present[@]}")
+            else
+                mkdir -p "$qsb_cache_dir"
+                while IFS= read -r line; do
+                    fh=${line%% *}
+                    fp=${line#*  }
+                    qsb_file_hash["$fp"]=$fh
+                done < <(sha256sum -- "${qsb_hash_inputs[@]}")
+                for f in "${qsb_present[@]}"; do
+                    ck=$(printf '%s\n%s\n%s\n' "$qsb_ver_key" "${qsb_file_hash["$f"]:-}" "${qsb_file_hash["$f.qsb"]:-}" | sha256sum | awk '{print $1}')
+                    qsb_cache_key["$f"]=$ck
+                    if [ -f "$qsb_cache_dir/${ck}.ok" ]; then
+                        qsb_hits=$((qsb_hits + 1))
+                    else
+                        qsb_miss+=("$f")
+                    fi
+                done
+            fi
+        fi
+        # Each cache-miss shader compiles in parallel; freshness comparison runs in one Python process afterwards.
+        qn=0
+        qsb_pids=()
+        qsb_pairs=()
+        for f in "${qsb_miss[@]}"; do
+            qn=$((qn + 1))
             fresh="$qsb_dir/fresh$qn.qsb"
             qsb_pairs+=("$f" "$fresh")
             (
@@ -1019,16 +1331,20 @@ if [ -n "$qsb" ]; then
                 for pid in "${qsb_pids[@]}"; do wait "$pid" || fail=1; done
                 qsb_pids=()
             fi
-        done < "$list_file"
+        done
         for pid in "${qsb_pids[@]}"; do wait "$pid" || fail=1; done
         qsb_pids=()
         for ((i = 1; i <= qn; i++)); do
             [ -s "$qsb_dir/out$i" ] && cat -- "$qsb_dir/out$i"
         done
         if [ "${#qsb_pairs[@]}" -gt 0 ]; then
+            qsb_pass_list="$qsb_dir/passed.list"
+            : > "$qsb_pass_list"
             run python3 -I -c 'import os, sys, zlib
 bad = 0
-args = sys.argv[1:]
+pass_out = sys.argv[1]
+args = sys.argv[2:]
+passed = []
 for i in range(0, len(args), 2):
     src, fresh = args[i], args[i + 1]
     shipped = src + ".qsb"
@@ -1040,8 +1356,21 @@ for i in range(0, len(args), 2):
     if a != b:
         print(f"stale: {shipped} (rebuild: qsb --qt6 -o {shipped} {src})")
         bad = 1
-sys.exit(bad)' "${qsb_pairs[@]}"
+    else:
+        passed.append(src)
+open(pass_out, "w", encoding="utf-8").write("\n".join(passed) + ("\n" if passed else ""))
+sys.exit(bad)' "$qsb_pass_list" "${qsb_pairs[@]}"
+            if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
+                while IFS= read -r pf; do
+                    [ -n "$pf" ] || continue
+                    ck=${qsb_cache_key["$pf"]:-}
+                    [ -n "$ck" ] || continue
+                    tmp_q="$qsb_cache_dir/.tmp-${ck}.$$"
+                    : > "$tmp_q" && mv -f -- "$tmp_q" "$qsb_cache_dir/${ck}.ok"
+                done < "$qsb_pass_list"
+            fi
         fi
+        echo "shader .qsb freshness: ${#qsb_miss[@]} ran, $qsb_hits cached"
     else
         echo "FAILED: git ls-files '*.frag' '*.vert'"
         fail=1

@@ -58,7 +58,10 @@ ENV_IGNORED_MACSHELL = frozenset({
     "MACSHELL_REPO_ROOT",
     "MACSHELL_DEPTRACE_LIB",
     "MACSHELL_DEPTRACE_DIR",
+    "MACSHELL_DEPTRACE_MIRROR_DIR",
+    "MACSHELL_DEPTRACE_MIRROR_NESTED",
 })
+MAX_RESULT_SLOTS = 4
 
 SUBPROCESS_TREE_TOOLS = frozenset({
     "git", "g++", "gcc", "clang++", "clang", "cmake",
@@ -836,15 +839,55 @@ def _append_ld_preload(existing: str | None, lib_path: str) -> str:
     return ":".join(parts)
 
 
-def _inject_deptrace_env(env_arg, lib_path: str, trace_dir: str, *, preserve_nested_dir: bool = False) -> dict:
+def _env_get_str(env_arg, key: str) -> str | None:
+    """Safely read an environment variable from str, bytes, os.environ, or os.environb mappings."""
+    if not env_arg:
+        return None
+    raw = None
+    try:
+        raw = env_arg.get(key)
+    except TypeError:
+        raw = None
+    if raw is None:
+        try:
+            raw = env_arg.get(os.fsencode(key))
+        except TypeError:
+            raw = None
+    if raw is None:
+        return None
+    return os.fsdecode(raw) if isinstance(raw, bytes) else str(raw)
+
+
+def _is_nested_dt_env(env_arg, outer_trace_dir: str) -> bool:
+    """Return True if env_arg sets an absolute MACSHELL_DEPTRACE_DIR distinct from outer_trace_dir."""
+    s = _env_get_str(env_arg, "MACSHELL_DEPTRACE_DIR")
+    if not s:
+        return False
+    return s.startswith("/") and os.path.normpath(s) != os.path.normpath(outer_trace_dir)
+
+
+def _inject_deptrace_env(
+    env_arg,
+    lib_path: str,
+    trace_dir: str,
+    *,
+    preserve_nested_dir: bool = False,
+    mirror_nested: bool = False,
+    mirror_dir: str | None = None,
+) -> dict:
     """Return a shallow copy of env_arg with LD_PRELOAD and MACSHELL_DEPTRACE_DIR injected.
 
     When preserve_nested_dir=True and env_arg already carries an explicit absolute
     MACSHELL_DEPTRACE_DIR, leave that directory intact so nested tracers receive
-    their own logs (caller must mark the outer trace incomplete).
+    their own logs. When mirror_nested=True, propagate MACSHELL_DEPTRACE_MIRROR_NESTED=1
+    unless already explicitly set. When mirror_dir is set, propagate
+    MACSHELL_DEPTRACE_MIRROR_DIR unless already explicitly set.
     """
     new_env = dict(env_arg)
-    use_bytes = bool(new_env) and all(isinstance(k, bytes) for k in new_env)
+    use_bytes = (
+        (bool(new_env) and all(isinstance(k, bytes) for k in new_env))
+        or env_arg is getattr(os, "environb", None)
+    )
     if use_bytes:
         raw_ld = new_env.get(b"LD_PRELOAD")
         ld_str = os.fsdecode(raw_ld) if isinstance(raw_ld, bytes) else (raw_ld or "")
@@ -853,6 +896,10 @@ def _inject_deptrace_env(env_arg, lib_path: str, trace_dir: str, *, preserve_nes
         cur_dt_s = os.fsdecode(cur_dt) if isinstance(cur_dt, bytes) else (str(cur_dt) if cur_dt else "")
         if not (preserve_nested_dir and cur_dt_s.startswith("/")):
             new_env[b"MACSHELL_DEPTRACE_DIR"] = os.fsencode(trace_dir)
+        if mirror_nested and b"MACSHELL_DEPTRACE_MIRROR_NESTED" not in new_env:
+            new_env[b"MACSHELL_DEPTRACE_MIRROR_NESTED"] = b"1"
+        if mirror_dir and b"MACSHELL_DEPTRACE_MIRROR_DIR" not in new_env:
+            new_env[b"MACSHELL_DEPTRACE_MIRROR_DIR"] = os.fsencode(mirror_dir)
     else:
         raw_ld = new_env.get("LD_PRELOAD")
         ld_str = os.fsdecode(raw_ld) if isinstance(raw_ld, bytes) else (raw_ld or "")
@@ -861,6 +908,10 @@ def _inject_deptrace_env(env_arg, lib_path: str, trace_dir: str, *, preserve_nes
         cur_dt_s = os.fsdecode(cur_dt) if isinstance(cur_dt, bytes) else (str(cur_dt) if cur_dt else "")
         if not (preserve_nested_dir and cur_dt_s.startswith("/")):
             new_env["MACSHELL_DEPTRACE_DIR"] = trace_dir
+        if mirror_nested and "MACSHELL_DEPTRACE_MIRROR_NESTED" not in new_env:
+            new_env["MACSHELL_DEPTRACE_MIRROR_NESTED"] = "1"
+        if mirror_dir and "MACSHELL_DEPTRACE_MIRROR_DIR" not in new_env:
+            new_env["MACSHELL_DEPTRACE_MIRROR_DIR"] = mirror_dir
     return new_env
 
 
@@ -1269,6 +1320,46 @@ def compute_tree_digest(
     if tree_memo is not None:
         tree_memo[mkey] = out
     return out
+
+
+def _git_ls_files_tree_roots(
+    eff_args: list[str],
+    subcmd_idx: int,
+    target: str,
+    repo_real: str,
+) -> list[str] | None:
+    """Parse explicit repo-relative pathspecs from `git ls-files ... -- <dirs>`.
+
+    Returns a list of repo-relative roots when all pathspecs after `--` are
+    plain, non-glob, non-magic repo-relative paths; otherwise returns None
+    so the caller falls back conservatively to '.'.
+    """
+    if subcmd_idx < 0 or subcmd_idx >= len(eff_args):
+        return None
+    tail = eff_args[subcmd_idx + 1:]
+    try:
+        dash_idx = tail.index("--")
+    except ValueError:
+        return None
+    flags = tail[:dash_idx]
+    pathspecs = tail[dash_idx + 1:]
+    if not pathspecs:
+        return None
+    for f in flags:
+        if f == "--pathspec-from-file" or f.startswith("--pathspec-from-file="):
+            return None
+    roots: list[str] = []
+    for ps in pathspecs:
+        if not ps or os.path.isabs(ps) or ps.startswith(":"):
+            return None
+        if any(ch in ps for ch in ("*", "?", "[")):
+            return None
+        joined = os.path.abspath(os.path.join(target, ps))
+        rel = _rel_in_repo(joined, repo_real)
+        if rel is None or rel == ".":
+            return None
+        roots.append(rel)
+    return normalize_tree_roots(roots) if roots else None
 
 
 def _extract_path_candidates(arg: str) -> list[str]:
@@ -1737,6 +1828,7 @@ def finalize_dependencies(
         # Inspect subprocess arguments
         git_target_dir: str | None = None
         git_subcmd: str = ""
+        git_subcmd_idx: int = -1
         saw_repo_dir_arg = False
         cmake_has_explicit_dir = False
         for i, a in enumerate(eff_args):
@@ -1745,6 +1837,7 @@ def finalize_dependencies(
                     git_target_dir = os.path.abspath(os.path.join(abs_cwd, eff_args[i + 1]))
                 elif not git_subcmd and not a.startswith("-") and (i == 0 or eff_args[i - 1] not in ("-C", "-c", "--git-dir", "--work-tree")):
                     git_subcmd = a
+                    git_subcmd_idx = i
             if cmd_base == "cmake" and a in ("-S", "-B", "--build"):
                 cmake_has_explicit_dir = True
             for cand in _extract_path_candidates(a):
@@ -1779,7 +1872,7 @@ def finalize_dependencies(
                     record_any_path(joined, track_external_always=True)
 
         qml_entry = sp.get("qml_entry")
-        if qml_entry and cmd_base in QML_TOOLS:
+        if qml_entry and cmd_base in QML_TOOLS and not deptrace_active_clean:
             qpath, qtext, proj_links = qml_entry
             _trace_qml_file(qpath, qtext, repo_real, repo_files, tree_roots, file_memo, set())
             for target_p in proj_links:
@@ -1804,10 +1897,19 @@ def finalize_dependencies(
             if _rel_in_repo(target, repo_real) is not None:
                 # Always track git HEAD (SHA + symref) in a worktree-safe way (R4-BUG-003).
                 # Worktree-scanning subcommands (ls-files/status/diff/etc.) may only touch
-                # .git/index without reading untracked files, so force '.' even under clean deptrace.
+                # .git/index without reading untracked files, so force '.' (or explicit
+                # repo-relative ls-files pathspecs after '--') even under clean deptrace.
                 track_git_head = True
                 if not git_subcmd or git_subcmd in GIT_WORKTREE_SUBCMDS:
-                    tree_roots.add(".")
+                    ls_roots = (
+                        _git_ls_files_tree_roots(eff_args, git_subcmd_idx, target, repo_real)
+                        if git_subcmd == "ls-files"
+                        else None
+                    )
+                    if ls_roots:
+                        tree_roots.update(ls_roots)
+                    else:
+                        tree_roots.add(".")
         elif not deptrace_active_clean and cmd_base in ("qs", "quickshell"):
             if not saw_repo_dir_arg and _rel_in_repo(abs_cwd, repo_real) is not None:
                 tree_roots.add(".")
@@ -1951,13 +2053,115 @@ def write_cache_entry(cache_path: Path, entry: dict) -> None:
         raise
 
 
-def load_cache_entry(cache_path: Path) -> dict | None:
+def _entry_snapshot_key(entry: dict) -> str:
+    sig_fields = {
+        k: entry.get(k)
+        for k in (
+            "version",
+            "job_id",
+            "kind",
+            "cmd",
+            "tool_fingerprint",
+            "env_fingerprint",
+            "tree_hashed",
+            "tree_roots",
+            "tree_digest",
+            "repo_files",
+            "repo_dirs",
+            "repo_stat_deps",
+            "external_files",
+            "external_dirs",
+            "external_stat_deps",
+            "git_head",
+        )
+    }
+    return hashlib.sha256(json.dumps(sig_fields, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def load_cache_entries(cache_path: Path) -> list[dict]:
+    """Load up to MAX_RESULT_SLOTS snapshots from a results-v1 cache file.
+
+    Backwards-compatible with legacy single-slot JSON files (no 'entries' list).
+    """
     try:
         with open(cache_path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-        return data if isinstance(data, dict) else None
     except (OSError, ValueError):
-        return None
+        return []
+    if not isinstance(data, dict):
+        return []
+    raw_entries = data.get("entries")
+    if isinstance(raw_entries, list):
+        return [e for e in raw_entries if isinstance(e, dict)]
+    return [data]
+
+
+def load_cache_entry(cache_path: Path) -> dict | None:
+    entries = load_cache_entries(cache_path)
+    return entries[0] if entries else None
+
+
+def write_result_entry(cache_path: Path, entry: dict, *, max_slots: int = MAX_RESULT_SLOTS) -> None:
+    """Atomically store a results-v1 entry in a multi-slot LRU (up to max_slots snapshots).
+
+    Mirrors the latest snapshot at the top level alongside `entries: [...]` so
+    legacy single-slot readers and manifest inspections stay 100% compatible.
+    """
+    clean = {k: v for k, v in entry.items() if k != "entries"}
+    new_key = _entry_snapshot_key(clean)
+    ver = clean.get("version")
+    jid = clean.get("job_id")
+    kind = clean.get("kind")
+    cmd = clean.get("cmd")
+    kept: list[dict] = []
+    seen_keys: set[str] = {new_key}
+    for old in load_cache_entries(cache_path):
+        old_clean = {k: v for k, v in old.items() if k != "entries"}
+        if (
+            old_clean.get("version") != ver
+            or old_clean.get("job_id") != jid
+            or old_clean.get("kind") != kind
+            or old_clean.get("cmd") != cmd
+        ):
+            continue
+        ok = _entry_snapshot_key(old_clean)
+        if ok in seen_keys:
+            continue
+        seen_keys.add(ok)
+        kept.append(old_clean)
+        if len(kept) >= max_slots - 1:
+            break
+    merged = [clean, *kept][:max_slots]
+    payload = {**clean, "entries": merged}
+    write_cache_entry(cache_path, payload)
+
+
+def find_valid_entry(
+    entries: list[dict],
+    repo_root: Path,
+    job_id: str,
+    kind: str,
+    cmd: list[str],
+    cache_policy: str,
+    file_memo: dict[str, str | None],
+    stat_memo: dict[str, dict | None],
+    dir_memo: dict[str, list[str] | None],
+    tree_memo: dict[tuple[str, ...], str],
+    tool_memo: dict[str, str],
+    env_override: dict[str, str] | None = None,
+    stat_dep_memo: dict[tuple[str, bool], dict] | None = None,
+    git_head_memo: dict[str, dict | None] | None = None,
+) -> dict | None:
+    for entry in entries:
+        if validate_entry(
+            entry, repo_root, job_id, kind, cmd, cache_policy,
+            file_memo, stat_memo, dir_memo, tree_memo, tool_memo,
+            env_override=env_override,
+            stat_dep_memo=stat_dep_memo,
+            git_head_memo=git_head_memo,
+        ):
+            return entry
+    return None
 
 
 def parse_ran_count(kind: str, output: str) -> int | None:
@@ -2012,14 +2216,15 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                 misses.append(job_id)
                 continue
             cpath = rdir / f"{job_cache_key(job_id, kind, cmd)}.json"
-            entry = load_cache_entry(cpath)
-            if entry is not None and validate_entry(
-                entry, repo_root, job_id, kind, cmd, policy,
+            entries = load_cache_entries(cpath)
+            entry = find_valid_entry(
+                entries, repo_root, job_id, kind, cmd, policy,
                 file_memo, stat_memo, dir_memo, tree_memo, tool_memo,
                 env_override=spec.get("env"),
                 stat_dep_memo=stat_dep_memo,
                 git_head_memo=git_head_memo,
-            ):
+            )
+            if entry is not None:
                 (jobs_dir / f"{job_id}.log").write_text(entry.get("stdout_stderr", ""), encoding="utf-8")
                 (jobs_dir / f"{job_id}.rc").write_text("0\n", encoding="utf-8")
                 (jobs_dir / f"{job_id}.cached").write_text("1\n", encoding="utf-8")
@@ -2048,20 +2253,20 @@ def cmd_run_py(args: argparse.Namespace) -> int:
     cpath = results_cache_dir() / f"{job_cache_key(job_id, 'python', cmd)}.json"
 
     if not args.skip_lookup and not nocache_enabled() and policy != "never":
-        entry = load_cache_entry(cpath)
-        if entry is not None:
+        entries = load_cache_entries(cpath)
+        if entries:
             sc_lookup = _PersistentSha256Cache(enabled=True)
             prev_sc = _ACTIVE_STAT_CACHE
             _ACTIVE_STAT_CACHE = sc_lookup
             try:
-                is_hit = validate_entry(
-                    entry, repo_root, job_id, "python", cmd, policy, {}, {}, {}, {}, {},
+                hit_entry = find_valid_entry(
+                    entries, repo_root, job_id, "python", cmd, policy, {}, {}, {}, {}, {},
                 )
             finally:
                 sc_lookup.save()
                 _ACTIVE_STAT_CACHE = prev_sc
-            if is_hit:
-                sys.stdout.write(entry.get("stdout_stderr", ""))
+            if hit_entry is not None:
+                sys.stdout.write(hit_entry.get("stdout_stderr", ""))
                 sys.stdout.flush()
                 if args.hit_marker:
                     Path(args.hit_marker).write_text("1\n", encoding="utf-8")
@@ -2316,60 +2521,71 @@ def cmd_run_py(args: argparse.Namespace) -> int:
     deptrace_dir: str | None = None
     prev_ld_preload = os.environ.get("LD_PRELOAD")
     prev_deptrace_dir = os.environ.get("MACSHELL_DEPTRACE_DIR")
+    prev_mirror_nested = os.environ.get("MACSHELL_DEPTRACE_MIRROR_NESTED")
     orig_popen = subprocess.Popen
     nested_deptrace_seen = False
+    # Opt-in nested mirror mode: enable automatically for top-level run-py (when not already
+    # inside an outer tracer) or when explicitly opted in via MACSHELL_DEPTRACE_MIRROR_NESTED=1.
+    # Direct invocations inside an outer tracer without the opt-in keep fail-closed E nested-deptrace.
+    mirror_nested_active = (
+        prev_mirror_nested == "1"
+        or (not prev_deptrace_dir and prev_mirror_nested != "0")
+    )
     if deptrace_lib and orig_isfile(deptrace_lib):
         deptrace_dir = tempfile.mkdtemp(prefix="macshell-deptrace-")
         os.environ["LD_PRELOAD"] = _append_ld_preload(prev_ld_preload, deptrace_lib)
         os.environ["MACSHELL_DEPTRACE_DIR"] = deptrace_dir
+        if mirror_nested_active:
+            os.environ["MACSHELL_DEPTRACE_MIRROR_NESTED"] = "1"
 
-        def _is_nested_dt_env(env_arg) -> bool:
-            if not env_arg:
-                return False
-            raw = None
-            if isinstance(env_arg, os._Environ):
-                raw = env_arg.get("MACSHELL_DEPTRACE_DIR")
-            else:
-                try:
-                    raw = env_arg.get("MACSHELL_DEPTRACE_DIR")
-                except TypeError:
-                    raw = None
-                if raw is None:
-                    try:
-                        raw = env_arg.get(b"MACSHELL_DEPTRACE_DIR")
-                    except TypeError:
-                        raw = None
-            if raw is None:
-                return False
-            s = os.fsdecode(raw) if isinstance(raw, bytes) else str(raw)
-            return s.startswith("/") and os.path.normpath(s) != os.path.normpath(deptrace_dir)
+        def _prepare_child_env(env_arg):
+            nonlocal nested_deptrace_seen
+            if _is_nested_dt_env(env_arg, deptrace_dir):
+                child_has_mirror = bool(_env_get_str(env_arg, "MACSHELL_DEPTRACE_MIRROR_DIR"))
+                child_wants_mn = _env_get_str(env_arg, "MACSHELL_DEPTRACE_MIRROR_NESTED") == "1"
+                if mirror_nested_active and not child_has_mirror and not child_wants_mn:
+                    return _inject_deptrace_env(
+                        env_arg,
+                        deptrace_lib,
+                        deptrace_dir,
+                        preserve_nested_dir=True,
+                        mirror_dir=deptrace_dir,
+                    )
+                nested_deptrace_seen = True
+                return _inject_deptrace_env(
+                    env_arg,
+                    deptrace_lib,
+                    deptrace_dir,
+                    preserve_nested_dir=True,
+                )
+            return _inject_deptrace_env(
+                env_arg,
+                deptrace_lib,
+                deptrace_dir,
+                preserve_nested_dir=True,
+                mirror_nested=mirror_nested_active,
+            )
 
         class _DeptracePopen(orig_popen):  # type: ignore[misc,valid-type]
             def __init__(self, popen_args, *pargs, **kwargs):
-                nonlocal nested_deptrace_seen
                 if len(pargs) > 9 and pargs[9] is not None:
-                    if _is_nested_dt_env(pargs[9]):
-                        nested_deptrace_seen = True
                     pargs_list = list(pargs)
-                    pargs_list[9] = _inject_deptrace_env(pargs_list[9], deptrace_lib, deptrace_dir, preserve_nested_dir=True)
+                    pargs_list[9] = _prepare_child_env(pargs_list[9])
                     pargs = tuple(pargs_list)
                 else:
                     env_arg = kwargs.get("env")
                     if env_arg is not None:
-                        if _is_nested_dt_env(env_arg):
-                            nested_deptrace_seen = True
-                        kwargs["env"] = _inject_deptrace_env(env_arg, deptrace_lib, deptrace_dir, preserve_nested_dir=True)
+                        kwargs["env"] = _prepare_child_env(env_arg)
                     else:
                         cur_ld = os.environ.get("LD_PRELOAD", "")
                         cur_dt = os.environ.get("MACSHELL_DEPTRACE_DIR")
+                        cur_mn = os.environ.get("MACSHELL_DEPTRACE_MIRROR_NESTED")
                         real_lib = os.path.realpath(deptrace_lib)
                         has_lib = any(
                             os.path.realpath(p) == real_lib for p in cur_ld.split(":") if p
                         )
-                        if not has_lib or cur_dt != deptrace_dir:
-                            if _is_nested_dt_env(os.environ):
-                                nested_deptrace_seen = True
-                            kwargs["env"] = _inject_deptrace_env(os.environ, deptrace_lib, deptrace_dir, preserve_nested_dir=True)
+                        if not has_lib or cur_dt != deptrace_dir or (mirror_nested_active and cur_mn != "1"):
+                            kwargs["env"] = _prepare_child_env(os.environ)
                 super().__init__(popen_args, *pargs, **kwargs)
     else:
         _DeptracePopen = None
@@ -2451,6 +2667,10 @@ def cmd_run_py(args: argparse.Namespace) -> int:
                 os.environ.pop("MACSHELL_DEPTRACE_DIR", None)
             else:
                 os.environ["MACSHELL_DEPTRACE_DIR"] = prev_deptrace_dir
+            if prev_mirror_nested is None:
+                os.environ.pop("MACSHELL_DEPTRACE_MIRROR_NESTED", None)
+            else:
+                os.environ["MACSHELL_DEPTRACE_MIRROR_NESTED"] = prev_mirror_nested
         if cap_fd >= 0:
             os.close(cap_fd)
         os.close(saved_stdout)
@@ -2510,7 +2730,7 @@ def cmd_run_py(args: argparse.Namespace) -> int:
                     "exit_code": 0,
                     **deps,
                 }
-                write_cache_entry(cpath, entry)
+                write_result_entry(cpath, entry)
             finally:
                 sc.save()
                 _ACTIVE_STAT_CACHE = prev_sc
@@ -2535,20 +2755,20 @@ def cmd_run_node(args: argparse.Namespace) -> int:
     cpath = results_cache_dir() / f"{job_cache_key(job_id, kind, cmd)}.json"
 
     if not args.skip_lookup and not nocache_enabled() and policy != "never":
-        entry = load_cache_entry(cpath)
-        if entry is not None:
+        entries = load_cache_entries(cpath)
+        if entries:
             sc_lookup = _PersistentSha256Cache(enabled=True)
             prev_sc = _ACTIVE_STAT_CACHE
             _ACTIVE_STAT_CACHE = sc_lookup
             try:
-                is_hit = validate_entry(
-                    entry, repo_root, job_id, kind, cmd, policy, {}, {}, {}, {}, {},
+                hit_entry = find_valid_entry(
+                    entries, repo_root, job_id, kind, cmd, policy, {}, {}, {}, {}, {},
                 )
             finally:
                 sc_lookup.save()
                 _ACTIVE_STAT_CACHE = prev_sc
-            if is_hit:
-                sys.stdout.write(entry.get("stdout_stderr", ""))
+            if hit_entry is not None:
+                sys.stdout.write(hit_entry.get("stdout_stderr", ""))
                 sys.stdout.flush()
                 if args.hit_marker:
                     Path(args.hit_marker).write_text("1\n", encoding="utf-8")
@@ -2571,6 +2791,8 @@ def cmd_run_node(args: argparse.Namespace) -> int:
         deptrace_dir = tempfile.mkdtemp(prefix="macshell-deptrace-")
         env["LD_PRELOAD"] = _append_ld_preload(env.get("LD_PRELOAD"), deptrace_lib)
         env["MACSHELL_DEPTRACE_DIR"] = deptrace_dir
+        if not os.environ.get("MACSHELL_DEPTRACE_DIR") and env.get("MACSHELL_DEPTRACE_MIRROR_NESTED") != "0":
+            env["MACSHELL_DEPTRACE_MIRROR_NESTED"] = "1"
 
     is_batch_cli = bool(node_args) and os.path.realpath(node_args[0]) == os.path.realpath(runner_path)
     if is_batch_cli:
@@ -2639,7 +2861,7 @@ def cmd_run_node(args: argparse.Namespace) -> int:
                         "exit_code": 0,
                         **deps,
                     }
-                    write_cache_entry(cpath, entry)
+                    write_result_entry(cpath, entry)
                 finally:
                     sc.save()
                     _ACTIVE_STAT_CACHE = prev_sc

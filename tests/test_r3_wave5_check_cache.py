@@ -375,6 +375,71 @@ class CheckCachePythonMutationTests(unittest.TestCase):
             self.assertFalse(m2.exists())
             self.assertEqual(counter.read_text(), "2")
 
+    def test_multi_slot_lru_hits_on_edit_revert_edit_and_backwards_compat_single_slot(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            cache_dir = base / "cache"
+            counter = base / "exec_count.txt"
+            payload = repo / "data" / "state.txt"
+            payload.write_text("state-1\n", encoding="utf-8")
+
+            (repo / "tests" / "test_lru.py").write_text(
+                "import os, unittest\n"
+                "from pathlib import Path\n"
+                "ROOT = Path(__file__).resolve().parents[1]\n"
+                "class LruTests(unittest.TestCase):\n"
+                "    def test_reads_state(self):\n"
+                "        c = Path(os.environ['COUNTER_FILE'])\n"
+                "        n = int(c.read_text()) if c.exists() else 0\n"
+                "        c.write_text(str(n + 1))\n"
+                "        val = (ROOT / 'data' / 'state.txt').read_text(encoding='utf-8').strip()\n"
+                "        self.assertTrue(val.startswith('state-'))\n",
+                encoding="utf-8",
+            )
+            extra = {"COUNTER_FILE": str(counter)}
+            uargs = ["discover", "-s", "tests", "-p", "test_lru.py", "-v"]
+
+            # Populate 4 distinct valid snapshots (state-1 .. state-4)
+            for idx in range(1, 5):
+                payload.write_text(f"state-{idx}\n", encoding="utf-8")
+                m = base / f"hit_pop_{idx}"
+                r = self._run_py(repo, cache_dir, "py-test_lru.py", uargs, hit_marker=m, extra_env=extra)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertFalse(m.exists())
+            self.assertEqual(counter.read_text(), "4")
+
+            # Reverting to state-1 (oldest of the 4) and state-2 must both be 0 ms cache HITS!
+            for idx in (1, 2, 4):
+                payload.write_text(f"state-{idx}\n", encoding="utf-8")
+                m = base / f"hit_rev_{idx}"
+                r = self._run_py(repo, cache_dir, "py-test_lru.py", uargs, hit_marker=m, extra_env=extra)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertTrue(m.exists(), f"reverting to state-{idx} must hit multi-slot LRU")
+            self.assertEqual(counter.read_text(), "4")
+
+            # A 5th distinct snapshot evicts the oldest slot (caps at 4 entries).
+            payload.write_text("state-5\n", encoding="utf-8")
+            m5 = base / "hit_pop_5"
+            r5 = self._run_py(repo, cache_dir, "py-test_lru.py", uargs, hit_marker=m5, extra_env=extra)
+            self.assertEqual(r5.returncode, 0, r5.stdout + r5.stderr)
+            self.assertFalse(m5.exists())
+            self.assertEqual(counter.read_text(), "5")
+
+            files = list((cache_dir / "results-v1").glob("*.json"))
+            self.assertEqual(len(files), 1)
+            data = json.loads(files[0].read_text(encoding="utf-8"))
+            self.assertEqual(len(data.get("entries") or []), 4)
+
+            # Backwards compatibility: a legacy single-slot file without 'entries' still hits cleanly.
+            legacy = {k: v for k, v in data.items() if k != "entries"}
+            files[0].write_text(json.dumps(legacy), encoding="utf-8")
+            m_leg = base / "hit_legacy"
+            r_leg = self._run_py(repo, cache_dir, "py-test_lru.py", uargs, hit_marker=m_leg, extra_env=extra)
+            self.assertEqual(r_leg.returncode, 0, r_leg.stdout + r_leg.stderr)
+            self.assertTrue(m_leg.exists(), "legacy single-slot cache file must still produce a hit")
+            self.assertEqual(counter.read_text(), "5")
+
 
 class CheckCacheNodeAndPreflightTests(unittest.TestCase):
     def _run_node(
