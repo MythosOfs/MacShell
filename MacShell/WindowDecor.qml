@@ -86,7 +86,7 @@ Scope {
     ]
 
     // ── which windows get a bar ──
-    readonly property var clients: hub ? (hub.glassClients || []) : []
+    readonly property var clients: hub ? (hub.decorClients || []) : []
     readonly property var mons: hub ? (hub.monData || []) : []
     property var barMap: ({})        // address -> descriptor, rebuilt on every geometry update
     property var barOrder: ({})      // monitor name -> [address]; only replaced when the SET changes (keeps the Repeaters stable)

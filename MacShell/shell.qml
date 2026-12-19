@@ -44,6 +44,10 @@ ShellRoot {
 
         property var monData: []
         property var glassClients: []
+        // PERF-119: what the window decor reads. Every geometry change lands here too; a title / focus change alone only
+        // replaces this list, so the bar, dock and pools bound to glassClients are not re-evaluated per retitle.
+        property var decorClients: []
+        onGlassClientsChanged: decorClients = glassClients
         property var wallpaperMap: ({})
         readonly property string boldFontFamily: uiBoldFontLoader.status === FontLoader.Ready ? uiBoldFontLoader.name : "Open Runde Semibold"
 
@@ -726,7 +730,7 @@ ShellRoot {
             if (key === geoLast) {
                 if (decorWantsGeo && decorKey !== decorLast) {
                     decorLast = decorKey;
-                    glassClients = cl;
+                    decorClients = cl;
                 }
                 return;
             }

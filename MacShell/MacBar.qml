@@ -112,6 +112,24 @@ Scope {
     function loaderHeight(ld, fallback) { var it = loaderItem(ld); return it ? it.height : fallback; }
     function repItem(rep, i) { return rep ? rep.itemAt(i) : null; }
     function ticked(tick, value) { return value; }
+    // PERF-002: brings a ListModel in line with MenuBar.buildLiveActivities() keyed by id: rows that stay are updated in place
+    // (setProperty on changed roles only), so a running stopwatch / timer changes one Text instead of rebuilding every pill.
+    function syncLiveActs(model, list) {
+        var want = {}, i, j, k;
+        for (i = 0; i < list.length; i++) want[String(list[i].id)] = true;
+        for (i = model.count - 1; i >= 0; i--) if (!want[model.get(i).actId]) model.remove(i);
+        for (i = 0; i < list.length; i++) {
+            var a = list[i];
+            var row = { actId: String(a.id), actKind: String(a.kind || ""), actText: String(a.text || ""), actColor: String(a.color || "#FFFFFF"),
+                        actPulse: !!a.pulse, actAction: String(a.action || ""), actStop: String(a.stopAction || "") };
+            var at = -1;
+            for (j = i; j < model.count; j++) if (model.get(j).actId === row.actId) { at = j; break; }
+            if (at < 0) { model.insert(i, row); continue; }
+            if (at !== i) model.move(at, i, 1);
+            var cur = model.get(i);
+            for (k in row) if (cur[k] !== row[k]) model.setProperty(i, k, row[k]);
+        }
+    }
     function reloadFileView(fv) { fv.reload(); return fv.text(); }
     function adapterEnabled(bt) { var a = bt ? bt.defaultAdapter : null; return a ? !!a.enabled : false; }
     readonly property var pipewireNodesModel: Pipewire.nodes
@@ -322,8 +340,38 @@ Scope {
             if (hit) { panelTone = pickTone(panelTone, hit.v, hit.sd, true); return; }
         }
         var req = { args: args, fresh: fresh === true, gen: ++toneGen, key: key };
+        if (measureInProcess(req, inner ? Qt.rect(args[5], args[6], args[7], args[8]) : null)) return;
         if (panelToneProc.running) { tonePending = req; return; }
         runPanelTone(req);
+    }
+    // PERF-001: the glass backdrop already holds what is behind a panel as a texture, so the tone is read from there in-process
+    // (ToneProbe below); grim + ImageMagick (tone.sh) are only the fallback while no probe on that screen has a live texture.
+    property var toneProbes: []             // plain list (no bindings read it): every ToneProbe registers itself here
+    property int toneForks: 0               // tone.sh runs (tests / benchmarks)
+    function toneProbeAdd(p) { if (toneProbes.indexOf(p) < 0) toneProbes.push(p); }
+    function toneProbeDrop(p) { var i = toneProbes.indexOf(p); if (i >= 0) toneProbes.splice(i, 1); }
+    function measureInProcess(req, inner) {
+        var a = req.args, cx = a[1] + a[3] / 2, cy = a[2] + a[4] / 2;
+        for (var i = 0; i < toneProbes.length; i++) {
+            var p = toneProbes[i], s = p ? p.screen : null;
+            if (!p || !p.ready || !s || cx < s.x || cy < s.y || cx >= s.x + s.width || cy >= s.y + s.height) continue;
+            // the probe works in its screen's (= the texture's) coordinates, clamped to the screen like grim would
+            var x1 = Math.max(0, a[1] - s.x), y1 = Math.max(0, a[2] - s.y);
+            var r = Qt.rect(x1, y1, Math.min(s.width, a[1] - s.x + a[3]) - x1, Math.min(s.height, a[2] - s.y + a[4]) - y1);
+            var ir = inner ? Qt.rect(inner.x - s.x, inner.y - s.y, inner.width, inner.height) : null;
+            if (!p.measure(r, ir, function (res) {
+                if (req.gen !== root.toneGen) return;               // a newer area is being measured
+                if (!res) {                                         // the grab failed: measure this area the old way
+                    if (panelToneProc.running) root.tonePending = req; else root.runPanelTone(req);
+                    return;
+                }
+                if (req.fresh) root.toneCache = MenuBar.lruPut(root.toneCache, { key: req.key, v: res.v, sd: res.sd }, 64);
+                root.panelTone = root.pickTone(root.panelTone, res.v, res.sd, req.fresh);
+            })) continue;
+            tonePending = null;                                     // an older queued tone.sh run is superseded
+            return true;
+        }
+        return false;
     }
     function runPanelTone(req) {
         panelToneProc.fresh = req.fresh;
@@ -331,11 +379,169 @@ Scope {
         panelToneProc.key = req.key;
         panelToneProc.command = ["sh", toneScript].concat(req.args.map(String));
         panelToneProc.running = true;
+        toneForks++;
     }
     // the area around a panel rect (what its glass shows), for measuring while the panel is open
     function measureAround(scr, panelRect, fresh) {
         var m = 160;
         measureArea(scr, Qt.rect(panelRect.x - m, panelRect.y - m, panelRect.width + 2 * m, panelRect.height + 2 * m), panelRect, fresh);
+    }
+    // ToneProbe: tone.sh's measurement (brightness after a 3x3 median, spread of the raw pixels, the panel's own rect left
+    // out) on a glass backdrop's flattened texture, in the window that draws it (textures cannot cross windows). It reads the
+    // area at k x the grid tone.sh's grim grab has (0.1 of the logical size), box-averages that down to the grid and runs the
+    // same statistics, so the result matches tone.sh. measure() returns false while the texture is not live; cb gets
+    // { v, sd } or null when the grab failed.
+    component ToneProbe: Item {
+        id: tp
+        property Item tex: null                 // the backdrop's texture (Backdrop.texture: a live ShaderEffectSource)
+        property var screen: null               // the screen the texture shows (x / y / width / height)
+        property bool usable: true              // the owner's condition that the texture shows what is on screen now
+        readonly property bool ready: usable && !!tex && tex.live === true && tex.width > 0 && !!screen
+        property int runs: 0                    // measurements done in-process (tests / benchmarks)
+        property var job: null
+        property var next: null
+        property string grabUrl: ""             // the running grab's itemgrabber: url (grabImg loads it)
+        property real failUntil: 0              // a grab that failed (window not rendering) benches the probe for 10 s
+        width: 1; height: 1; opacity: 0
+        function measure(rect, inner, cb) {
+            if (!ready || rect.width < 1 || rect.height < 1 || Date.now() < failUntil) return false;
+            var req = { rect: rect, inner: inner, cb: cb };
+            if (job) next = req; else start(req);
+            return true;
+        }
+        function start(req) {
+            var gw = Math.max(1, Math.round(req.rect.width * 0.1)), gh = Math.max(1, Math.round(req.rect.height * 0.1));
+            var k = gw * gh * 16 <= 160000 ? 4 : gw * gh * 4 <= 160000 ? 2 : 1;
+            var j = { rect: req.rect, inner: req.inner, cb: req.cb, gw: gw, gh: gh, k: k, img: "", res: null };
+            job = j;
+            grabSrc.sourceRect = req.rect;
+            grabSrc.width = gw * k; grabSrc.height = gh * k;
+            grabSrc.textureSize = Qt.size(gw * k, gh * k);
+            readCv.width = gw * k; readCv.height = gh * k;
+            grabSrc.scheduleUpdate();
+            watchdog.restart();
+            var ok = grabSrc.grabToImage(function (r) {
+                if (tp.job !== j) return;
+                j.res = r;                          // the url is only valid while the grab result is referenced
+                j.img = String(r.url);
+                tp.grabUrl = j.img;
+            });
+            if (!ok) finish(null);
+        }
+        function finish(res) {
+            watchdog.stop();
+            stats = null;
+            var j = job, n = next;
+            job = null; next = null;
+            grabUrl = "";
+            if (j && j.img !== "") readCv.unloadImage(j.img);
+            if (res) runs++;
+            else failUntil = Date.now() + 10000;
+            if (n) { if (res && ready) start(n); else n.cb(null); }
+            if (j) j.cb(res);
+        }
+        // tone.sh's numbers from RGBA pixels d (gw*k x gh*k): the luma-weighted stddev of the raw grid and the luma mean
+        // after a per-channel 3x3 median (edges clamped); with `inner`, its median-filtered crop is taken out area-weighted
+        // unless less than 8 % of the area would be left. A generator that yields per row: the whole run is 20-250 ms of V4
+        // for Spotlight / a large menu, so step() spreads it over frames instead of blocking the GUI thread.
+        function* toneStats(d, gw, gh, k, rect, inner) {
+            var n = gw * gh, rw = gw * k, kk = k * k * 255, R = [], G = [], B = [], x, y;
+            for (y = 0; y < gh; y++)
+                for (x = 0; x < gw; x++) {
+                    var sr = 0, sg = 0, sb = 0;
+                    for (var yy = 0; yy < k; yy++)
+                        for (var o = ((y * k + yy) * rw + x * k) * 4, oe = o + k * 4; o < oe; o += 4) {
+                            sr += d[o]; sg += d[o + 1]; sb += d[o + 2];
+                        }
+                    R.push(sr / kk); G.push(sg / kk); B.push(sb / kk);
+                    if (x === gw - 1) yield;
+                }
+            function dev(c) {
+                var s = 0, q = 0;
+                for (var t = 0; t < n; t++) { s += c[t]; q += c[t] * c[t]; }
+                var m = s / n;
+                return Math.sqrt(Math.max(0, q / n - m * m));
+            }
+            // 3x3 median with a 19-exchange sorting network (Paeth) over locals; sort() with a comparator per cell was 3x slower
+            function* median(c, x0, y0, w, h) {
+                var sum = 0;
+                for (var py = 0; py < h; py++) {
+                    var r0 = (y0 + Math.max(0, py - 1)) * gw + x0, r1 = (y0 + py) * gw + x0, r2 = (y0 + Math.min(h - 1, py + 1)) * gw + x0;
+                    for (var px = 0; px < w; px++) {
+                        var a = px > 0 ? px - 1 : 0, b = px < w - 1 ? px + 1 : w - 1;
+                        var p0 = c[r0 + a], p1 = c[r0 + px], p2 = c[r0 + b], p3 = c[r1 + a], p4 = c[r1 + px], p5 = c[r1 + b];
+                        var p6 = c[r2 + a], p7 = c[r2 + px], p8 = c[r2 + b], s;
+                        if (p1 > p2) { s = p1; p1 = p2; p2 = s; } if (p4 > p5) { s = p4; p4 = p5; p5 = s; } if (p7 > p8) { s = p7; p7 = p8; p8 = s; } if (p0 > p1) { s = p0; p0 = p1; p1 = s; }
+                        if (p3 > p4) { s = p3; p3 = p4; p4 = s; } if (p6 > p7) { s = p6; p6 = p7; p7 = s; } if (p1 > p2) { s = p1; p1 = p2; p2 = s; } if (p4 > p5) { s = p4; p4 = p5; p5 = s; }
+                        if (p7 > p8) { s = p7; p7 = p8; p8 = s; } if (p0 > p3) { s = p0; p0 = p3; p3 = s; } if (p5 > p8) { s = p5; p5 = p8; p8 = s; } if (p4 > p7) { s = p4; p4 = p7; p7 = s; }
+                        if (p3 > p6) { s = p3; p3 = p6; p6 = s; } if (p1 > p4) { s = p1; p1 = p4; p4 = s; } if (p2 > p5) { s = p2; p2 = p5; p5 = s; } if (p4 > p7) { s = p4; p4 = p7; p7 = s; }
+                        if (p4 > p2) { s = p4; p4 = p2; p2 = s; } if (p6 > p4) { s = p6; p6 = p4; p4 = s; } if (p4 > p2) { s = p4; p4 = p2; p2 = s; }
+                        sum += p4;
+                    }
+                    yield;
+                }
+                return sum / (w * h);
+            }
+            function* luma(x0, y0, w, h) {
+                var r = yield* median(R, x0, y0, w, h), g = yield* median(G, x0, y0, w, h), b = yield* median(B, x0, y0, w, h);
+                return 0.299 * r + 0.587 * g + 0.114 * b;
+            }
+            var sd = 0.299 * dev(R) + 0.587 * dev(G) + 0.114 * dev(B);
+            var mo = yield* luma(0, 0, gw, gh);
+            if (inner && inner.width > 0 && inner.height > 0) {
+                var rx = gw / rect.width, ry = gh / rect.height;
+                var cx = Math.trunc((inner.x - rect.x) * rx), cy = Math.trunc((inner.y - rect.y) * ry);
+                var cw = Math.trunc(inner.width * rx), ch = Math.trunc(inner.height * ry);
+                if (cx < 0) { cw += cx; cx = 0; }
+                if (cy < 0) { ch += cy; cy = 0; }
+                if (cx + cw > gw) cw = gw - cx;
+                if (cy + ch > gh) ch = gh - cy;
+                if (cw > 0 && ch > 0 && n - cw * ch >= n * 0.08)
+                    mo = (mo * n - (yield* luma(cx, cy, cw, ch)) * cw * ch) / (n - cw * ch);
+            }
+            return { v: mo, sd: sd };
+        }
+        ShaderEffectSource {
+            id: grabSrc
+            sourceItem: tp.tex
+            live: false
+            hideSource: false
+            width: 1; height: 1
+        }
+        Canvas {
+            id: readCv
+            width: 1; height: 1
+            renderStrategy: Canvas.Immediate
+            onPaint: {
+                var j = tp.job;
+                if (!j || j.img === "" || grabImg.status !== Image.Ready || String(grabImg.source) !== j.img) return;
+                var c = getContext("2d");
+                c.clearRect(0, 0, width, height);
+                c.drawImage(grabImg, 0, 0);
+                var w = j.gw * j.k, h = j.gh * j.k;
+                tp.stats = tp.toneStats(c.getImageData(0, 0, w, h).data, j.gw, j.gh, j.k, j.rect, j.inner);
+            }
+        }
+        // the documented ItemGrabResult route: an Image shows result.url, the canvas draws that Image
+        Image {
+            id: grabImg
+            visible: false
+            cache: false
+            source: tp.grabUrl
+            onStatusChanged: if (status === Image.Ready) readCv.requestPaint(); else if (status === Image.Error && tp.job) tp.finish(null)
+        }
+        property var stats: null
+        // at most ~4 ms of the computation per tick, so a frame is never held up by more than that
+        function step() {
+            var t0 = Date.now();
+            while (stats) {
+                var r = stats.next();
+                if (r.done) { finish(r.value); return; }
+                if (Date.now() - t0 >= 4) return;
+            }
+        }
+        Timer { interval: 1; repeat: true; running: tp.stats !== null; onTriggered: tp.step() }
+        Timer { id: watchdog; interval: 1500; onTriggered: tp.finish(null) }
     }
     Process {
         id: panelToneProc
@@ -403,6 +609,18 @@ Scope {
     property bool gamingAuto: true            // Game Mode turns itself on while a game is fullscreen
     property bool gamingAutoActive: false
     readonly property bool gaming: gamingMode || gamingAutoActive
+    // BUG-152: turning Game Mode off while a game is auto-detected suppresses the detection for this session (it is not saved);
+    // turning it on again by hand, or switching Automatic off and on, lifts it.
+    property bool gamingAutoSuppressed: false
+    function toggleGaming() {
+        if (gaming) {
+            gamingMode = false;
+            if (gamingAutoActive) { gamingAutoSuppressed = true; gamingAutoActive = false; }
+        } else {
+            gamingAutoSuppressed = false;
+            gamingMode = true;
+        }
+    }
     property bool ccMigGame: false            // one-time: add the Game Mode tile to an existing Control Center layout
     // ── TV mode: a one-switch jump to a living-room-sized bar, Dock and popups, with lossless restore ──
     property bool tvMode: false
@@ -1192,6 +1410,10 @@ Scope {
     property int dbusMenuPid: 0
     property var dbusMenus: []
     property int dbusMenuTick: 0
+    // BUG-189: the bridge announces a live change of the shown menu (LayoutUpdated / ItemsPropertiesUpdated) before the
+    // refreshed "menu"; only such a refresh of the same menu keeps the open submenu chain (a focus change still resets it).
+    property bool dbusMenuLiveUpdate: false
+    property bool dbusMenuKeepStack: false
     Process {
         id: appMenuBridge
         command: ["python3", "-B", root.appMenuScript, "watch"]
@@ -1208,9 +1430,13 @@ Scope {
                         root.queryAppMenu();
                     } else if (msg.type === "changed") {
                         root.queryAppMenu();
+                    } else if (msg.type === "layoutUpdated" || msg.type === "itemsUpdated") {
+                        if (String(msg.service || "") === root.dbusMenuService && String(msg.path || "") === root.dbusMenuPath) root.dbusMenuLiveUpdate = true;
                     } else if (msg.type === "menu") {
                         var wantPid = root.activeWin && root.activeWin.pid ? Number(root.activeWin.pid) : 0;
                         if (wantPid === 0 || Number(msg.pid) === wantPid) {
+                            root.dbusMenuKeepStack = root.dbusMenuLiveUpdate && String(msg.service || "") === root.dbusMenuService && String(msg.path || "") === root.dbusMenuPath;
+                            root.dbusMenuLiveUpdate = false;
                             root.dbusMenuService = String(msg.service || "");
                             root.dbusMenuPath = String(msg.path || "");
                             root.dbusMenuPid = Number(msg.pid || 0);
@@ -1255,6 +1481,32 @@ Scope {
             appMenuBridge.write(JSON.stringify({ cmd: "activate", service: dbusMenuService, path: dbusMenuPath, id: itemId }) + "\n");
         } catch (err) { }
     }
+    // DBusMenu AboutToShow for a menu / submenu that opens (apps fill lazy submenus then; the bridge refreshes on demand)
+    function dbusAboutToShow(id) {
+        if (!appMenuBridge.running || !dbusMenuService || !dbusMenuPath || id === undefined || id === null || isNaN(Number(id))) return;
+        try {
+            appMenuBridge.write(JSON.stringify({ cmd: "aboutToShow", service: dbusMenuService, path: dbusMenuPath, id: Number(id) }) + "\n");
+        } catch (err) { }
+    }
+    // BUG-189: the open submenu chain found again in a refreshed menu. Each level's parent entry is looked up in the old
+    // level, then matched in the new one by its DBusMenu id (by label for menus without ids); a level that is gone cuts the chain.
+    function remapMenuStack(stack, oldModel, newModel) {
+        var out = [], oldItems = oldModel || [], newItems = newModel || [], i, j;
+        for (i = 0; i < stack.length; i++) {
+            var lvl = stack[i], src = null, hit = null;
+            for (j = 0; j < oldItems.length && !src; j++) if (oldItems[j] && oldItems[j].children === lvl.items) src = oldItems[j];
+            for (j = 0; j < newItems.length && !hit; j++) {
+                var it = newItems[j];
+                if (!it || !Array.isArray(it.children) || it.children.length === 0) continue;
+                if (src && src.dbusId !== undefined ? it.dbusId === src.dbusId : it.label === lvl.title) hit = it;
+            }
+            if (!hit) break;
+            out.push({ title: hit.label, items: hit.children });
+            oldItems = lvl.items || [];
+            newItems = hit.children;
+        }
+        return out;
+    }
     function convertDbusItems(list) {
         var out = [];
         if (!Array.isArray(list)) return out;
@@ -1271,6 +1523,7 @@ Scope {
                 run: (function (id) { return function () { root.activateAppMenuItem(id); }; })(it.id)
             };
             if (it.checked !== undefined) rec.checked = !!it.checked;
+            if (it.id !== undefined) rec.dbusId = Number(it.id);
             if (kids && kids.length > 0) rec.children = kids;
             out.push(rec);
         }
@@ -1977,15 +2230,65 @@ Scope {
         muted: false, deafened: false
     })
     function refreshDiscord() { if (!hubDiscordProc.running) hubDiscordProc.running = true; }
+    // PERF-114: what PipeWire and the compositor already tell the shell (call streams, mute / deafen, the client window and
+    // its title) is merged into discordState live. mac-discord-ctl (hyprctl + pgrep + pw-dump + wpctl) runs only on events:
+    // the hub opening, the call's streams or the client window appearing / going, after an action.
+    property var discordCtlState: null              // the helper's last answer (knows a client running without a window)
+    readonly property var discordTl: {
+        var ts = omValues(ToplevelManager.toplevels);
+        for (var i = 0; i < ts.length; i++) if (ts[i] && /vesktop|discord|equibop|legcord|webcord|armcord/i.test(String(ts[i].appId || ""))) return ts[i];
+        return null;
+    }
+    readonly property var discordLive: {
+        var ins = discordInNodes, outs = discordOutNodes, i, inMuted = false, outMuted = outs.length > 0, tl = discordTl;
+        for (i = 0; i < ins.length; i++) if (ins[i].audio && ins[i].audio.muted) inMuted = true;
+        for (i = 0; i < outs.length; i++) if (!(outs[i].audio && outs[i].audio.muted)) outMuted = false;
+        return {
+            streams: ins.length + outs.length, inCall: ins.length > 0,
+            muted: !!(micSource && micSource.audio && micSource.audio.muted) || inMuted,
+            deafened: outs.length > 0 ? outMuted : null,
+            window: tl !== null, title: tl ? String(tl.title || "") : ""
+        };
+    }
+    // the helper's status with the live facts laid over it (same labels as mac-discord-ctl get_status)
+    function discordMerge(ctl, live) {
+        var next = ctl ? JSON.parse(JSON.stringify(ctl)) : {};
+        if (next.deafened === undefined) next.deafened = false;
+        next.running = live.window || live.streams > 0 || (!!next.running && !!ctl);
+        next.inCall = live.inCall;
+        next.muted = live.muted;
+        if (live.deafened !== null) next.deafened = live.deafened;
+        next.channel = live.inCall ? "Connected" : (next.running ? "Standby" : "Offline");
+        var parts = live.title.split(" - Vesktop").join("").split("Discord |").join("").split("|")
+            .map(function (p) { return p.trim(); }).filter(function (p) { return p !== ""; });
+        if (parts.length > 0) next.channel = parts.slice(0, 2).join(" \u00b7 ");
+        return next;
+    }
+    function applyDiscord() {
+        if (Date.now() - lastDiscordActMs < 1500) return;      // an action's optimistic state stands until its sync
+        var next = discordMerge(discordCtlState, discordLive), cur = discordState;
+        for (var k in next) if (JSON.stringify(next[k]) !== JSON.stringify(cur[k])) { discordState = next; return; }
+    }
+    onDiscordLiveChanged: applyDiscord()
+    // streams or the window coming / going is the only time the helper's view (running, volumes) can change
+    readonly property string discordEventKey: {
+        var k = "", i, ins = discordInNodes, outs = discordOutNodes;
+        for (i = 0; i < ins.length; i++) k += "i" + ins[i].id + ",";
+        for (i = 0; i < outs.length; i++) k += "o" + outs[i].id + ",";
+        return k + (discordTl !== null ? "w" : "");
+    }
+    onDiscordEventKeyChanged: discordEvT.restart()
+    Timer { id: discordEvT; interval: 400; onTriggered: if (root.barEnabled && root.showAudioHub && !root.gaming) root.refreshDiscord() }
+    // a client running without a window (tray only) quits without an event: only that case is re-read while the hub shows
+    readonly property bool discordNeedsPoll: hubOpenCount > 0 && !!discordState.running && discordTl === null && discordLive.streams === 0
     Process {
         id: hubDiscordProc
         command: ["python3", root.discordCtlScript, "status"]
         stdout: StdioCollector {
             onStreamFinished: {
-                if (Date.now() - root.lastDiscordActMs < 1500) return;
                 try {
                     var o = JSON.parse(text.trim());
-                    if (o && typeof o === "object" && !o.error) root.discordState = o;
+                    if (o && typeof o === "object" && !o.error) { root.discordCtlState = o; root.applyDiscord(); }
                 } catch (e) {}
             }
         }
@@ -2130,21 +2433,28 @@ Scope {
     function shouldPollEarbuds(popOpen, btOn, btAudio, prevConnected) {
         return !!(popOpen || (btOn && btAudio > 0) || prevConnected);
     }
+    // PERF-114: the periodic read is left only for what has no event: the earbuds' own battery / mode (RFCOMM) while the hub
+    // shows them, and a window-less Discord client. Calls, mute / deafen and Bluetooth (dis)connects arrive as events.
     Timer {
-        interval: root.hubOpenCount > 0 ? 3000 : 15000
+        interval: 3000
         repeat: true
-        // only while one of the two helpers has something to report (PERF-014): no 15-s wake-ups with no call and no audio device
         running: root.barEnabled && root.showAudioHub && !root.gaming
-                 && (root.shouldPollDiscord(root.hubOpenCount > 0, root.discordInNodes.length > 0 || root.discordOutNodes.length > 0, !!root.discordState.inCall)
-                     || root.shouldPollEarbuds(root.hubOpenCount > 0, root.btOn, root.btConnectedAudio, !!root.earbudsState.connected))
-        triggeredOnStart: true
+                 && (root.shouldPollDiscord(root.discordNeedsPoll, false, false)
+                     || (root.hubOpenCount > 0 && root.shouldPollEarbuds(false, root.btOn, root.btConnectedAudio, !!root.earbudsState.connected)))
         onTriggered: {
-            var popOpen = root.hubOpenCount > 0;
-            var hasStreams = root.discordInNodes.length > 0 || root.discordOutNodes.length > 0;
-            if (root.shouldPollDiscord(popOpen, hasStreams, !!root.discordState.inCall)) root.refreshDiscord();
-            if (root.shouldPollEarbuds(popOpen, root.btOn, root.btConnectedAudio, !!root.earbudsState.connected)) root.refreshEarbuds();
+            if (root.discordNeedsPoll) root.refreshDiscord();
+            if (root.hubOpenCount > 0 && root.shouldPollEarbuds(false, root.btOn, root.btConnectedAudio, !!root.earbudsState.connected)) root.refreshEarbuds();
         }
     }
+    // a Bluetooth audio device (dis)connecting is a BlueZ signal: read the earbuds once instead of polling for it
+    function earbudsEvent() {
+        var popOpen = root.hubOpenCount > 0;
+        if (root.barEnabled && root.showAudioHub && !root.gaming
+            && root.shouldPollEarbuds(popOpen, root.btOn, root.btConnectedAudio, !!root.earbudsState.connected)) earbudsEvT.restart();
+    }
+    onBtConnectedAudioChanged: earbudsEvent()
+    onBtOnChanged: earbudsEvent()
+    Timer { id: earbudsEvT; interval: 800; onTriggered: root.refreshEarbuds() }
 
     // wifi status comes from Quickshell's NetworkManager binding (D-Bus signals), so the bar updates on
     // changes instead of polling nmcli every 20 s. The popover's network list is still read on demand.
@@ -2977,14 +3287,76 @@ Scope {
         if (o.dir !== undefined) txDir = String(o.dir || "");
         if (o.running !== undefined) txDaemonRunning = !!o.running;
     }
+    // BUG-124: a start / stop / summary that arrives while the helper still runs (a status read) is queued and run when it
+    // exits instead of being dropped after the UI already switched to its optimistic state.
+    property var txPendingArgs: null
     function txRun(args) {
-        if (txProcess.running) return false;
+        if (txProcess.running) {
+            if (args[0] !== "status") txPendingArgs = args;
+            return false;
+        }
+        txProcess.isStatus = args[0] === "status";
         txProcess.command = ["python3", "-S", "-B", root.transcribeScript].concat(args);
         txProcess.running = true;
         return true;
     }
+    // PERF-103: the status is read straight from the daemon socket (no python3 per second while recording); only when no
+    // daemon answers (idle, not started yet) does the helper run, which also reports the idle status.
     function txRefresh() {
-        if (!txProcess.running) txRun(["status"]);
+        if (txProcess.running || txPendingArgs) return;
+        if ((txDaemonRunning || txRecording || txBusy) && txStatusSock.poll()) return;
+        txRun(["status"]);
+    }
+    // One status request per poll on the daemon socket (it answers one JSON line, then closes). Self-contained so
+    // tests/test_hillclimb_wave8_9_22_macbar.py can run it against a fake daemon. poll() is false when there is no socket path.
+    component TxStatusClient: Socket {
+        id: txc
+        property bool busy: false
+        property real since: 0
+        signal status(var o)
+        signal failed()
+        function poll() {
+            if (path === "") return false;
+            if (busy) {
+                if (Date.now() - since < 3000) return true;
+                finish(false);                                          // a stuck connection: drop it, the caller falls back
+                return false;
+            }
+            busy = true; since = Date.now();
+            connected = true;
+            return true;
+        }
+        function finish(ok) {
+            if (!busy) return;
+            busy = false;
+            connected = false;
+            if (!ok) failed();
+        }
+        parser: SplitParser {
+            onRead: line => {
+                var o = null;
+                try { o = JSON.parse(line); } catch (e) { o = null; }
+                if (!o || typeof o !== "object") { txc.finish(false); return; }
+                o.running = true;                                       // what the CLI `status` adds when the daemon answered
+                txc.status(o);
+                txc.finish(true);
+            }
+        }
+        onConnectionStateChanged: {
+            if (connected) { write('{"cmd":"status"}\n'); flush(); }
+            else finish(false);
+        }
+        onError: finish(false)
+    }
+    readonly property string txSockPath: {
+        var o = Quickshell.env("MACSHELL_TRANSCRIBE_SOCKET"), d = Quickshell.env("XDG_RUNTIME_DIR");
+        return o ? String(o) : (d ? String(d) + "/macshell/live-transcribe.sock" : "");
+    }
+    TxStatusClient {
+        id: txStatusSock
+        path: root.txSockPath
+        onStatus: o => { if (!txProcess.running && !root.txPendingArgs) root.txApplyStatus(o); }
+        onFailed: if (!txProcess.running && !root.txPendingArgs) root.txRun(["status"])
     }
     function txStartArgs() {
         // an unknown source / mode (hand-edited settings) falls back instead of the helper refusing to start
@@ -3021,15 +3393,18 @@ Scope {
     function txOpen() { root.txRequest(); }
     Process {
         id: txProcess
+        property bool isStatus: false
         stdout: StdioCollector {
             onStreamFinished: {
                 var o = root.txParseJson(text);
                 if (!o) return;
+                if (txProcess.isStatus && root.txPendingArgs) return;       // older than the queued command's optimistic state
                 if (o.ok === false && o.error) root.txError = String(o.error);
                 root.txApplyStatus(o);
             }
         }
         stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[macshell-tx]", text.trim()) }
+        onExited: if (root.txPendingArgs) { var a = root.txPendingArgs; root.txPendingArgs = null; Qt.callLater(function () { root.txRun(a); }); }
     }
     Timer {
         interval: 1000
@@ -3093,6 +3468,17 @@ Scope {
             if (--openParts === 0 && forPath !== root.spPreviewPath) Qt.callLater(function () { root.requestSpotPreview(root.spPreviewPath); });
         }
     }
+    // BUG-109: a reader that hangs (a FIFO, a stalled mount) is killed after 4 s so later selections get previews again.
+    Timer {
+        id: spPreviewWatchdog
+        interval: 4000
+        running: spPreviewProc.running
+        onTriggered: {
+            var p = spPreviewProc.forPath;
+            spPreviewProc.running = false;
+            if (p === root.spPreviewPath) root.spPreviewData = { ok: false, text: "" };
+        }
+    }
     function requestSpotPreview(p) {
         var clean = String(p || "").trim();
         spPreviewPath = clean;
@@ -3108,6 +3494,8 @@ Scope {
     // On-demand live FX rates (cached in RAM once fetched) & dictionary lookup for Spotlight Knowledge Cards
     property var fxRates: null
     property bool fxRequested: false
+    property real fxFetchedMs: 0
+    readonly property int fxTtlMs: 6 * 60 * 60 * 1000        // successful rates are refreshed after 6 h (BUG-025 addendum)
     Process {
         id: fxProc
         command: ["sh", "-c", "curl -fsS --max-time 4 'https://open.er-api.com/v6/latest/USD' 2>/dev/null || true"]
@@ -3115,7 +3503,7 @@ Scope {
             onStreamFinished: {
                 try {
                     var o = JSON.parse(text);
-                    if (o && o.rates && o.rates.EUR) root.fxRates = o.rates;
+                    if (o && o.rates && o.rates.EUR) { root.fxRates = o.rates; root.fxFetchedMs = Date.now(); }
                 } catch (e) {}
             }
         }
@@ -3123,7 +3511,9 @@ Scope {
         onExited: if (!root.fxRates) root.fxRequested = false
     }
     function ensureFxRates() {
-        if (fxRates || fxRequested || fxProc.running) return;
+        // rates older than the TTL are fetched again; they stay in use meanwhile (and while offline, retried per query)
+        if (fxRates && fxRequested && !fxProc.running && Date.now() - fxFetchedMs >= fxTtlMs) fxRequested = false;
+        if ((fxRates && Date.now() - fxFetchedMs < fxTtlMs) || fxRequested || fxProc.running) return;
         fxRequested = true;
         fxProc.running = true;
     }
@@ -4961,7 +5351,7 @@ Scope {
         var w = null;
         try { w = MenuBar.ipcActiveWindow(Hyprland.toplevels.values, gameActiveAddr); } catch (err) { w = null; }
         if (w === null) { if (!gameProbe.running) gameProbe.running = true; return; }
-        root.gamingAutoActive = root.gamingAuto && MenuBar.isFullscreenGame(w, root.gameClassRe);
+        root.gamingAutoActive = root.gamingAuto && !root.gamingAutoSuppressed && MenuBar.isFullscreenGame(w, root.gameClassRe);
     }
     Process {
         id: gameProbe
@@ -4970,7 +5360,7 @@ Scope {
             onStreamFinished: {
                 var w = {};
                 try { w = JSON.parse(text || "{}"); } catch (e) { w = {}; }
-                root.gamingAutoActive = root.gamingAuto && MenuBar.isFullscreenGame(w, root.gameClassRe);
+                root.gamingAutoActive = root.gamingAuto && !root.gamingAutoSuppressed && MenuBar.isFullscreenGame(w, root.gameClassRe);
             }
         }
     }
@@ -4986,7 +5376,7 @@ Scope {
             if (n === "fullscreen" || n === "activewindowv2" || n === "closewindow" || n === "workspacev2") gameProbeDelay.restart();
         }
     }
-    onGamingAutoChanged: { if (!gamingAuto) gamingAutoActive = false; else gameProbeDelay.restart(); }
+    onGamingAutoChanged: { gamingAutoSuppressed = false; if (!gamingAuto) gamingAutoActive = false; else gameProbeDelay.restart(); }
 
     // ═════════════ IPHONE MIRRORING (AirPlay receiver, opt-in) ═════════════
     // assets/uxplay-ctl.sh owns the uxplay process (own session, pid file, lock), so it outlives a shell restart without a
@@ -5523,20 +5913,20 @@ Scope {
         notifToasts.insert(0, rec);
         root.notifRequestReplies(rec, id);
     }
-    // Smart Priority: hold the banner until the async triage says urgent; while the model is unavailable
-    // (ok=false) the normal banner behaviour is kept instead of hiding notifications.
+    // Smart Priority (AI-PERF-011 / AI-BUG-006): the banner shows at once and the async triage only takes it down again when
+    // the level does not allow a banner (the notification stays in the Notification Center). Holding it for the triage cost up
+    // to 12 s (cold model, or queued behind a replies / summary request); while the model is unavailable (ok=false) it stays.
     function notifPostToast(rec, n, id, focusAllows) {
         if (!focusAllows || root.notifOpen) return;
         if (rec.urgency === 2) { root.notifToastInsert(rec, id); return; }
         if (notifAi.aiEnabled && notifAi.priorityOn && String(rec.app || "").toLowerCase() !== "macshell") {
-            notifAi.triage(rec, function (res) {
+            notifAi.triage(rec, function (res) {                 // queued before the banner's replies request
                 if (root.notifRefs[id] !== n) return;
-                if (!res || !res.ok) { root.notifToastInsert(rec, id); return; }
+                if (!res || !res.ok) return;
                 var level = NotifAiLogic.normalizeLevel(res.level);
+                if (!NotifAiLogic.allowsBanner(level)) root.notifToastRemove(id);   // (it forgets the id's level: set after)
                 root.notifSetTriageLevel(id, level);
-                if (NotifAiLogic.allowsBanner(level)) root.notifToastInsert(rec, id);
             });
-            return;
         }
         root.notifToastInsert(rec, id);
     }
@@ -6698,7 +7088,6 @@ Scope {
                 Timer { id: kbGrabStartT; interval: 120; onTriggered: if (ui.pop !== "" && ui.pop !== "spot") { ui.kbGrab = true; kbGrabT.restart(); } }
                 Timer { id: kbGrabT; interval: 150; onTriggered: ui.kbGrab = false }
                 onMenuModelChanged: menuKbIdx = -1
-                onMenuSubStackChanged: menuKbIdx = -1
                 property string helpQuery: ""
                 // Built lazily while the Help menu is open and dropped as soon as it closes: changes of
                 // active window/title, dbusMenuTick or language rebuild it only when it is actually shown.
@@ -6888,6 +7277,8 @@ Scope {
                 // so the next open starts from the home layout instead of collapsing the Apps / Clipboard / Emoji panel while it fades in)
                 function spResetClosed() {
                     var su = loaderItem(spotUi);
+                    // the content providers forget the closed session's query too, so reopening shows no stale rows
+                    if (typeof spotContent !== "undefined" && spotContent) spotContent.request("");
                     if (spMode === "home" && spQuery === "" && (su ? su.searchTextEmpty() : true) && !clipMenu && armed === "" && spScope === "all" && spAppCat === "") return;
                     spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
                     spCloseActions();
@@ -7034,7 +7425,25 @@ Scope {
                 Connections {
                     target: root
                     function onActiveWinChanged() { if (ui.isMenu) { ui.menuSubStack = []; ui.menuModel = root.menuModelFor(ui.pop); } }
-                    function onDbusMenuTickChanged() { if (ui.isMenu) { ui.menuSubStack = []; ui.menuModel = root.menuModelFor(ui.pop); } }
+                    function onDbusMenuTickChanged() {
+                        if (!ui.isMenu) return;
+                        var next = root.menuModelFor(ui.pop);
+                        ui.menuSubStack = root.dbusMenuKeepStack ? root.remapMenuStack(ui.menuSubStack, ui.menuModel, next) : [];
+                        ui.menuModel = next;
+                    }
+                }
+                // a submenu that opens (pushed here or by AppMenuDropdown) gets its DBusMenu AboutToShow; a refresh that only
+                // re-resolves or shortens the chain sends nothing, so an app answering "needs update" every time cannot loop
+                property int menuSubSent: 0
+                onMenuSubStackChanged: {
+                    menuKbIdx = -1;
+                    var n = menuSubStack.length;
+                    if (n > menuSubSent && String(pop).indexOf("dbus:") === 0) {
+                        var parentItems = n > 1 ? menuSubStack[n - 2].items : menuModel, top = menuSubStack[n - 1];
+                        for (var i = 0; i < (parentItems || []).length; i++)
+                            if (parentItems[i] && parentItems[i].children === top.items) { root.dbusAboutToShow(parentItems[i].dbusId); break; }
+                    }
+                    menuSubSent = n;
                 }
                 // bounding box of all glass that is on screen right now (popovers, notification popups) + a refraction margin
                 readonly property rect glassRect: {
@@ -7065,6 +7474,7 @@ Scope {
                     armed = "";
                     wifiPrompt = "";
                     menuSubStack = [];
+                    if (String(pop).indexOf("dbus:") === 0) { var dm = root.dbusMenus[parseInt(String(pop).substring(5), 10)]; if (dm) root.dbusAboutToShow(dm.id); }
                     if (pop !== "help") helpQuery = "";
                     else helpFocusT.restart();
                     if (pop !== "" && pop !== "spot" && pop !== "help") { forceActiveFocus(); kbGrabStartT.restart(); }
@@ -7284,6 +7694,14 @@ Scope {
                         it.hostShown = Qt.binding(function () { return !(root.screenFullscreen[win.modelData.name] === true) || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown; });
                         it.captureDemand = Qt.binding(function () { return root.glassRealtime || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown || ui.barCaptureWarm; });
                     }
+                }
+                // auto contrast in-process from this backdrop (PERF-001), only while its window captures are kept current
+                ToneProbe {
+                    tex: glassBackdrop.item ? glassBackdrop.item.texture : null
+                    screen: win.modelData
+                    usable: !!glassBackdrop.item && glassBackdrop.item.captureDemand && !root.backdropDraining
+                    Component.onCompleted: root.toneProbeAdd(this)
+                    Component.onDestruction: root.toneProbeDrop(this)
                 }
                 // ── Layered glass, cheaply: one snapshot of the WHOLE screen (wallpaper, widgets, every window and layer) ──
                 // taken while the pointer is on the bar (before a menu opens, so the menu isn't in it). Menus and popovers
@@ -7700,7 +8118,7 @@ Scope {
                             case "airplane": root.toggleAirplane(); return;
                             case "nightshift": root.nightOn = !root.nightOn; return;
                             case "keepawake": root.keepAwake = !root.keepAwake; return;
-                            case "gaming": root.gamingMode = !root.gaming; return;
+                            case "gaming": root.toggleGaming(); return;
                             case "tv": root.toggleTvMode(); return;
                             case "record": root.toggleRecording(); return;
                             case "airdrop": root.toggleAirDrop(); return;
@@ -7936,6 +8354,9 @@ Scope {
                                 discordMuted: !!(root.discordState && root.discordState.muted),
                                 discordDeaf: !!(root.discordState && root.discordState.deaf)
                             }) : []
+                            ListModel { id: liveActModel }
+                            onActivitiesChanged: root.syncLiveActs(liveActModel, activities)
+                            Component.onCompleted: root.syncLiveActs(liveActModel, activities)
                             visible: root.liveActivities && activities.length > 0
                             width: visible ? (liveActRow.implicitWidth + 6) : 0
                             height: 28
@@ -7949,21 +8370,26 @@ Scope {
                                 anchors.centerIn: parent
                                 spacing: 4
                                 Repeater {
-                                    model: liveActBtn.activities
+                                    model: liveActModel
                                     delegate: Rectangle {
                                         id: actPill
-                                        required property var modelData
+                                        required property string actKind
+                                        required property string actText
+                                        required property string actColor
+                                        required property bool actPulse
+                                        required property string actAction
+                                        required property string actStop
                                         height: 20; radius: 10
                                         width: actContent.implicitWidth + 14
-                                        color: Qt.rgba(Qt.color(modelData.color).r, Qt.color(modelData.color).g, Qt.color(modelData.color).b, 0.24)
+                                        color: Qt.rgba(Qt.color(actColor).r, Qt.color(actColor).g, Qt.color(actColor).b, 0.24)
                                         border.width: 1
-                                        border.color: Qt.rgba(Qt.color(modelData.color).r, Qt.color(modelData.color).g, Qt.color(modelData.color).b, 0.55)
+                                        border.color: Qt.rgba(Qt.color(actColor).r, Qt.color(actColor).g, Qt.color(actColor).b, 0.55)
                                         Row {
                                             id: actContent
                                             anchors.centerIn: parent
                                             spacing: 5
                                             Row {
-                                                visible: actPill.modelData.kind === "wave"
+                                                visible: actPill.actKind === "wave"
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 spacing: 2
                                                 Repeater {
@@ -7974,9 +8400,9 @@ Scope {
                                                         width: 2; radius: 1
                                                         height: modelData
                                                         anchors.verticalCenter: parent.verticalCenter
-                                                        color: actPill.modelData.color
+                                                        color: actPill.actColor
                                                         SequentialAnimation on height {
-                                                            running: actPill.modelData.pulse && !root.reduceMotion && win.barShown
+                                                            running: actPill.actPulse && !root.reduceMotion && win.barShown
                                                             loops: Animation.Infinite
                                                             NumberAnimation { from: 4; to: 12; duration: 380 + index * 90 }
                                                             NumberAnimation { from: 12; to: 5; duration: 420 + index * 70 }
@@ -7985,12 +8411,12 @@ Scope {
                                                 }
                                             }
                                             Rectangle {
-                                                visible: actPill.modelData.kind !== "wave"
+                                                visible: actPill.actKind !== "wave"
                                                 width: 6; height: 6; radius: 3
                                                 anchors.verticalCenter: parent.verticalCenter
-                                                color: actPill.modelData.color
+                                                color: actPill.actColor
                                                 SequentialAnimation on opacity {
-                                                    running: actPill.modelData.pulse && !root.reduceMotion && win.barShown
+                                                    running: actPill.actPulse && !root.reduceMotion && win.barShown
                                                     loops: Animation.Infinite
                                                     NumberAnimation { from: 1.0; to: 0.35; duration: 700 }
                                                     NumberAnimation { from: 0.35; to: 1.0; duration: 700 }
@@ -7998,17 +8424,17 @@ Scope {
                                             }
                                             Text {
                                                 anchors.verticalCenter: parent.verticalCenter
-                                                text: actPill.modelData.text
+                                                text: actPill.actText
                                                 color: bpal.fg
                                                 font.family: root.fontForWeight(Font.DemiBold, bpal.fam)
                                                 font.pixelSize: 11
                                                 font.weight: Font.DemiBold
                                             }
                                             Rectangle {
-                                                visible: !!actPill.modelData.stopAction
+                                                visible: !!actPill.actStop
                                                 width: 14; height: 14; radius: 4
                                                 anchors.verticalCenter: parent.verticalCenter
-                                                color: Qt.rgba(Qt.color(actPill.modelData.color).r, Qt.color(actPill.modelData.color).g, Qt.color(actPill.modelData.color).b, 0.92)
+                                                color: Qt.rgba(Qt.color(actPill.actColor).r, Qt.color(actPill.actColor).g, Qt.color(actPill.actColor).b, 0.92)
                                                 Rectangle { anchors.centerIn: parent; width: 6; height: 6; radius: 1.5; color: "#FFFFFF" }
                                             }
                                         }
@@ -8017,7 +8443,7 @@ Scope {
                                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: mouse => {
-                                                var a = actPill.modelData.action;
+                                                var a = actPill.actAction;
                                                 if (a === "stopRecording") root.toggleRecording();
                                                 else if (a === "transcribeOpen") ui.openPop("transcribe", actPill.mapToItem(ui, actPill.width / 2, 0).x);
                                                 else if (a === "stopRing") { if (liveActBtn.clk) liveActBtn.clk.stopRing(); }
@@ -8035,14 +8461,14 @@ Scope {
                                             }
                                         }
                                         MouseArea {
-                                            visible: !!actPill.modelData.stopAction
+                                            visible: !!actPill.actStop
                                             width: 18; height: 18
                                             anchors.verticalCenter: parent.verticalCenter
                                             anchors.right: parent.right
                                             anchors.rightMargin: 1
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
-                                                if (actPill.modelData.stopAction === "transcribeStop") root.txStop();
+                                                if (actPill.actStop === "transcribeStop") root.txStop();
                                             }
                                         }
                                     }
@@ -9799,6 +10225,14 @@ Scope {
                                 it.needed = Qt.binding(function () { return spotWin.openish; });
                                 it.streamOk = Qt.binding(function () { return spotWin.glassGo; });
                                 it.region = Qt.binding(function () { var s = spotWin.spotItem(); return s ? Qt.rect(s.x - 128, s.y - 128, s.width + 256, s.height + 256) : Qt.rect(0, 0, 0, 0); }); }
+                }
+                // auto contrast around Spotlight in-process from its own backdrop (PERF-001)
+                ToneProbe {
+                    tex: spotBackdrop.item ? spotBackdrop.item.texture : null
+                    screen: perScreen.modelData
+                    usable: spotWin.openish && !root.backdropDraining
+                    Component.onCompleted: root.toneProbeAdd(this)
+                    Component.onDestruction: root.toneProbeDrop(this)
                 }
 
                 // The Spotlight UI itself is built on its first open on this screen and then kept (startup cost: R4-1). Only the

@@ -303,6 +303,7 @@ assert.match(barQml, /hub\.minimizeWindow/);
         decorWantsGeo: true,
         monData: [],
         glassClients: [],
+        decorClients: [],
         ipcMiss: 0,
         geoSettleUntil: 0,
         geoCool: { restarts: 0, restart() { this.restarts++; } },
@@ -312,7 +313,7 @@ assert.match(barQml, /hub\.minimizeWindow/);
     const ipcPoll = new Function(
         "Hyprland", "tlSeed", "geoCool", "s", ...pollSpec.params,
         pollSpec.body
-            .replace(/\b(ipcOk|ipcBroken|monTick|geoLast|decorLast|geoHot|decorWantsGeo|monData|glassClients|ipcMiss|refreshGeo|geoChanged)\b/g, "s.$1"),
+            .replace(/\b(ipcOk|ipcBroken|monTick|geoLast|decorLast|geoHot|decorWantsGeo|monData|glassClients|decorClients|ipcMiss|refreshGeo|geoChanged)\b/g, "s.$1"),
     );
     ipcPoll(Hyprland, () => {}, pState.geoCool, pState);
     pState.geoHot = false;
@@ -320,9 +321,12 @@ assert.match(barQml, /hub\.minimizeWindow/);
     winB.lastIpcObject.title = "New Tab Title";
     winB.lastIpcObject.focusHistoryID = 0;
     winA.lastIpcObject.focusHistoryID = 1;
-    const prevClients = pState.glassClients;
+    const prevClients = pState.glassClients, prevDecor = pState.decorClients;
     ipcPoll(Hyprland, () => {}, pState.geoCool, pState);
-    assert.notEqual(pState.glassClients, prevClients);
+    // PERF-119: the retitle reaches the decor (decorClients) without replacing glassClients (bar, dock, pools)
+    assert.notEqual(pState.decorClients, prevDecor);
+    assert.equal(pState.decorClients.find((c) => c.address === "0xbbb").title, "New Tab Title");
+    assert.equal(pState.glassClients, prevClients);
     assert.equal(pState.geoHot, false);
     assert.equal(pState.geoCool.restarts, prevRestarts);
 }
