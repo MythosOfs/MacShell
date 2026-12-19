@@ -131,6 +131,9 @@ MAX_IMAGE_BYTES = 16 * 1024 * 1024
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 VISION_MAX_SIDE = 1440
 VISION_TIMEOUT_MAX = 180.0
+# AI7-Wave2: bounded vision body read. Anything above this leaves the keep-alive connection out of
+# sync, so the shared batch connection must be closed instead of poisoning the next request.
+VISION_MAX_RESPONSE_BYTES = 128 * 1024
 SQLITE_MMAP_SIZE = 268435456
 CLIENT_MAX_LINE_BYTES = 1024 * 1024
 DAEMON_MAX_LINE_BYTES = 4 * 1024 * 1024
@@ -622,6 +625,8 @@ def ocr_languages():
                            if entry.name.endswith(".traineddata"))
         except OSError:
             continue
+        # AI7-Wave2: osd.traineddata is script/orientation detection, never a valid OCR language.
+        langs = [lang for lang in langs if lang != "osd"]
         if langs:
             installed = langs
             break
@@ -1092,31 +1097,41 @@ def describe(data, mime_type, port, window_app="", *, connection=None, owner_ok=
                 conn.sock.settimeout(timeout)
         except (OSError, AttributeError):
             pass
+
+    def drop_connection() -> None:
+        # AI7-Wave2: a keep-alive response that was not drained completely (oversize body, unread
+        # remainder, transport error) desynchronizes the shared connection: the next request in the
+        # same batch would raise ResponseNotReady. Closing it makes the next image open a fresh TCP
+        # connection automatically (HTTPConnection.auto_open).
+        try:
+            conn.close()
+        except Exception:
+            pass
+
     try:
         try:
             conn.request("POST", "/v1/chat/completions", json_mod.dumps(request, allow_nan=False), headers)
             response = conn.getresponse()
-            if response.status in (400, 413, 422):
-                try:
-                    response.read(128 * 1024)
-                except Exception:
-                    pass
+            status = response.status
+            body = response.read(VISION_MAX_RESPONSE_BYTES + 1)
+            oversize = len(body) > VISION_MAX_RESPONSE_BYTES
+            drain_probe = getattr(response, "isclosed", None)
+            drained = True if drain_probe is None else bool(drain_probe())
+            if oversize or not drained:
+                drop_connection()
+            if status in (400, 413, 422):
                 raise ImageRejected
-            if response.status != 200:
-                try:
-                    response.read(128 * 1024)
-                except Exception:
-                    pass
-                raise OSError(f"vision server HTTP {response.status}")
-            text = json_mod.loads(response.read(128 * 1024))["choices"][0]["message"]["content"]
-        except http.client.HTTPException as error:
+            if status != 200:
+                raise OSError(f"vision server HTTP {status}")
+            if oversize:
+                raise ValueError("vision response too large")
+            text = json_mod.loads(body)["choices"][0]["message"]["content"]
+        except (http.client.HTTPException, TimeoutError, OSError) as error:
+            drop_connection()
             raise OSError(str(error)) from error
     finally:
         if not shared:
-            try:
-                conn.close()
-            except Exception:
-                pass
+            drop_connection()
     result = json_mod.loads(text)
     title = clean_text(result["title"], 120)
     # Window metadata wins over model guesses; fall back to the model's app field only when absent.
@@ -1639,7 +1654,16 @@ def _refresh_languages_if_due(db, state) -> str:
     return computed
 
 
-def _process_media(db, port, rename_since_ms, languages):
+def _reset_languages_state(state) -> None:
+    """AI7-Wave2: forget OCR languages and start the recheck cooldown after a tesseract loss."""
+    if state is None:
+        return
+    state["languages"] = ""
+    state["languages_known"] = False
+    state["languages_next_check"] = time.monotonic() + _languages_recheck_interval()
+
+
+def _process_media(db, port, rename_since_ms, languages, state=None):
     sub = _mod("subprocess")
     if languages:
         pending = db.execute("""SELECT id, path, stamp FROM shots_meta
@@ -1647,11 +1671,22 @@ def _process_media(db, port, rename_since_ms, languages):
                              (languages,)).fetchall()
         # AI-PERF-010: bounded parallel OCR (min(8, cpu_count), OMP_THREAD_LIMIT=1 per process).
         if pending:
-            for rowid, text in _h("_ocr_pending")(pending, languages):
+            ocr_rows = None
+            try:
+                ocr_rows = _h("_ocr_pending")(pending, languages)
+            except FileNotFoundError:
+                # AI7-Wave2: tesseract vanished after it was detected -> reset + cooldown, retry later.
+                _h("_reset_languages_state")(state)
+            wrote = 0
+            for rowid, text in (ocr_rows or ()):
                 if text is None:
                     continue  # disappeared/changed, one-off timeout or broken read: retry next pass
+                wrote += 1
                 with db:
                     db.execute("UPDATE shots_meta SET ocr=?, ocr_lang=? WHERE id=?", (text, languages, rowid))
+            if ocr_rows is not None and not wrote and _mod("shutil").which("tesseract") is None:
+                # AI7-Wave2: empty result and no tesseract on PATH -> stale languages, reset + cooldown.
+                _h("_reset_languages_state")(state)
 
     vision = "off"
     if port:
@@ -1762,21 +1797,24 @@ def index(db, folder, port, rename_since_ms):
                     old_languages = state.get("languages", "")
                     languages = old_languages or _h("_refresh_languages_if_due")(db, state)
                     if (state.get("languages_known") and state.get("last_port") == port
+                            and state.get("last_rename_since_ms") == rename_since_ms
                             and not state.get("pending") and state.get("last_result") is not None
                             and not (languages and not old_languages)):
                         return dict(state["last_result"])
-                    vision, pending = _process_media(db, port, rename_since_ms, languages)
+                    vision, pending = _process_media(db, port, rename_since_ms, languages, state)
                     result = {"ocr": bool(languages), "vision": vision, "pending": pending}
                     state["last_result"] = dict(result)
                     state["last_port"] = port
+                    state["last_rename_since_ms"] = rename_since_ms
                     state["pending"] = bool(pending)
                     return result
                 if _apply_inotify_events(db, state, events):
                     languages = state.get("languages", "") or _h("_refresh_languages_if_due")(db, state)
-                    vision, pending = _process_media(db, port, rename_since_ms, languages)
+                    vision, pending = _process_media(db, port, rename_since_ms, languages, state)
                     result = {"ocr": bool(languages), "vision": vision, "pending": pending}
                     state["last_result"] = dict(result)
                     state["last_port"] = port
+                    state["last_rename_since_ms"] = rename_since_ms
                     state["pending"] = bool(pending)
                     return result
         _inotify_destroy_state(key)
@@ -1790,9 +1828,15 @@ def index(db, folder, port, rename_since_ms):
     if state is not None:
         state["languages"] = languages
         state["languages_known"] = True
-        state["languages_next_check"] = 0.0
+        # AI7-Wave2: a failed languages probe (or a missing tesseract binary) must not force a process
+        # spawn on every fast path; only a present binary without languages waits for the cooldown.
+        state["languages_next_check"] = (
+            0.0 if (languages or _mod("shutil").which("tesseract") is None)
+            else time.monotonic() + _languages_recheck_interval()
+        )
         state["last_result"] = dict(result)
         state["last_port"] = port
+        state["last_rename_since_ms"] = rename_since_ms
         state["pending"] = bool(result.get("pending"))
     return result
 
@@ -1880,24 +1924,37 @@ def _open_search_db(db_path: str):
         return con, True
 
 
-def _build_search_sql(match: str, has_meta: bool):
-    # AI6-Wave5: no hard LIMIT here; search() fetches in cursor batches so dead entries cannot starve results.
+def _search_scan_cap(limit: int) -> int:
+    """AI7-Wave2: hard bound on rows inspected per search so dead entries cannot starve a query."""
+    cap = max(int(limit) * 16, 1024)
+    raw = os.environ.get("MACSHELL_SCREENSHOT_MAX_SCAN_ROWS")
+    if raw:
+        try:
+            cap = int(raw)
+        except ValueError:
+            pass
+    return max(64, min(16384, cap))
+
+
+def _build_search_sql(match: str, has_meta: bool, scan_cap: int):
+    # AI6-Wave5: cursor batches so dead entries cannot starve results.
+    # AI7-Wave2: a hard SQL LIMIT bounds the scan (dead rows at the top of the ranking).
     if has_meta:
         if match:
             return (
                 "SELECT m.path, m.title, m.description, m.tags "
                 "FROM shots JOIN shots_meta m ON m.id = shots.rowid "
-                "WHERE shots MATCH ? ORDER BY bm25(shots, 1, 4, 2, 3, 1), m.modified DESC",
-                (match,),
+                "WHERE shots MATCH ? ORDER BY bm25(shots, 1, 4, 2, 3, 1), m.modified DESC LIMIT ?",
+                (match, scan_cap),
             )
-        return "SELECT path, title, description, tags FROM shots_meta ORDER BY modified DESC", ()
+        return "SELECT path, title, description, tags FROM shots_meta ORDER BY modified DESC LIMIT ?", (scan_cap,)
     if match:
         return (
             "SELECT path, title, description, tags FROM shots "
-            "WHERE shots MATCH ? ORDER BY bm25(shots, 1, 4, 2, 3, 1), modified DESC",
-            (match,),
+            "WHERE shots MATCH ? ORDER BY bm25(shots, 1, 4, 2, 3, 1), modified DESC LIMIT ?",
+            (match, scan_cap),
         )
-    return "SELECT path, title, description, tags FROM shots ORDER BY modified DESC", ()
+    return "SELECT path, title, description, tags FROM shots ORDER BY modified DESC LIMIT ?", (scan_cap,)
 
 
 def search(query, limit: int = 60):
@@ -1956,18 +2013,21 @@ def search(query, limit: int = 60):
             _DB_HAS_META[db_path] = _has_shots_meta(db)
             _register_db_atexit()
         has_meta = _DB_HAS_META.get(db_path, False)
-        sql, args = _build_search_sql(match, has_meta)
+        scan_cap = _h("_search_scan_cap")(limit)
+        sql, args = _build_search_sql(match, has_meta, scan_cap)
 
         def collect(connection, sql_text, sql_args):
             found = []
+            scanned = 0
             cursor = connection.execute(sql_text, sql_args)
             try:
                 batch_size = max(64, limit)
-                while len(found) < limit:
-                    batch = cursor.fetchmany(batch_size)
+                while len(found) < limit and scanned < scan_cap:
+                    batch = cursor.fetchmany(min(batch_size, scan_cap - scanned))
                     if not batch:
                         break
                     for path, title, desc, tags in batch:
+                        scanned += 1
                         if _is_regular_non_symlink(path):
                             found.append({"path": path, "title": title or "", "description": desc or "",
                                           "tags": tags.splitlines() if tags else []})
@@ -1997,7 +2057,7 @@ def search(query, limit: int = 60):
             _DB_CACHE[db_path] = (stat_key, db)
             _DB_HAS_META[db_path] = has_meta
             _register_db_atexit()
-            sql, args = _build_search_sql(match, has_meta)
+            sql, args = _build_search_sql(match, has_meta, scan_cap)
             out = collect(db, sql, args)
     return out
 
@@ -2030,6 +2090,50 @@ def _daemon_socket_path() -> str:
         path = os.path.join("/tmp", f"macshell-{os.getuid()}",
                             f"{hashlib.sha1(path.encode()).hexdigest()[:10]}-shot.sock")
     return path
+
+
+def _daemon_push_debounce() -> float:
+    raw = os.environ.get("MACSHELL_SCREENSHOT_PUSH_DEBOUNCE_MS")
+    if raw:
+        try:
+            return max(0.0, min(60.0, float(raw) / 1000.0))
+        except ValueError:
+            pass
+    return 0.8
+
+
+def _watch_inotify_fds(folder: str):
+    """AI7-Wave2: one non-blocking inotify fd watching the screenshot source dirs of `folder`."""
+    if os.environ.get("MACSHELL_SCREENSHOT_PUSH_INOTIFY") == "0":
+        return [], "inotify disabled"
+    fd = _h("_inotify_init")()
+    if fd < 0:
+        return [], "inotify unavailable"
+    watched = 0
+    try:
+        _desktop, _home, sources = _h("_screenshot_source_dirs")(folder)
+    except Exception:
+        sources = ()
+    try:
+        for src in sources:
+            spath = str(src)
+            try:
+                info = os.stat(spath)
+            except OSError:
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                continue
+            if _h("_inotify_add_watch")(fd, spath) >= 0:
+                watched += 1
+    except Exception:
+        watched = 0
+    if not watched:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return [], "no watchable screenshot folder"
+    return [fd], ""
 
 
 def _daemon_idle() -> float:
@@ -2179,34 +2283,29 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
         sys.stdout.write('{"type":"ready"}\n')
         sys.stdout.flush()
     import select
+    import socket
     json_mod = None
     idle = _h("_client_idle")()
     sock = None
     pending = b""
     dropping = False
     quiet_since = time.monotonic()
+    # AI7-Wave2: daemon push watch. While watching, the client stays awake in select([stdin, sock]) and
+    # forwards "indexed"/"watch_fallback" events straight to stdout, so QML needs no watcher process.
+    sock_buf = b""
+    watch_target = None
+    watch_failures = 0
+    reconnect_at = None
 
     def drop_sock() -> None:
-        nonlocal sock
+        nonlocal sock, sock_buf
+        sock_buf = b""
         if sock is not None:
             try:
                 sock.close()
             except OSError:
                 pass
             sock = None
-
-    def call_daemon(req: dict, timeout: float = 30.0):
-        nonlocal sock
-        last_err = None
-        for _ in range(2):
-            if sock is None:
-                sock = _h("_daemon_connect")(timeout=timeout)
-            try:
-                return _sock_roundtrip(sock, req, timeout=timeout)
-            except (OSError, ValueError) as err:
-                last_err = err
-                drop_sock()
-        raise OSError(f"daemon unavailable: {last_err}")
 
     def emit_raw(line: str) -> None:
         sys.stdout.write(line)
@@ -2218,8 +2317,121 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
             json_mod = _mod("json")
         emit_raw(json_mod.dumps(obj, separators=(",", ":"), allow_nan=False) + "\n")
 
+    def pump_sock(timeout: float):
+        """Read one chunk from the daemon, forward push events, return the next plain response."""
+        nonlocal sock_buf, json_mod, quiet_since
+        if sock is None:
+            return None
+        try:
+            sock.settimeout(timeout)
+            chunk = sock.recv(65536)
+        except (BlockingIOError, socket.timeout, TimeoutError):
+            return None
+        except OSError as error:
+            raise ConnectionError(str(error)) from error
+        if not chunk:
+            raise ConnectionError("daemon disconnected")
+        sock_buf += chunk
+        if json_mod is None:
+            json_mod = _mod("json")
+        response = None
+        while b"\n" in sock_buf:
+            raw, sock_buf = sock_buf.split(b"\n", 1)
+            text = raw.decode("utf-8", errors="replace")
+            if not text.strip():
+                continue
+            try:
+                obj = json_mod.loads(text)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(obj, dict) and obj.get("type") in ("indexed", "watch_fallback"):
+                emit_raw(text + "\n")
+                quiet_since = time.monotonic()
+                continue
+            if response is None:
+                response = obj
+        if len(sock_buf) > CLIENT_MAX_LINE_BYTES:
+            sock_buf = b""
+        return response
+
+    def daemon_request(req: dict, timeout: float = 30.0) -> dict:
+        """Send one request and wait for its reply; interleaved push events are forwarded, not lost."""
+        nonlocal sock, json_mod
+        last_err = None
+        for _ in range(2):
+            if json_mod is None:
+                json_mod = _mod("json")
+            if sock is None:
+                try:
+                    sock = _h("_daemon_connect")(timeout=timeout)
+                except OSError as err:
+                    last_err = err
+                    continue
+            try:
+                sock.settimeout(timeout)
+                sock.sendall(json_mod.dumps(req, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n")
+                deadline = time.monotonic() + timeout
+                while True:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        raise TimeoutError("daemon timeout")
+                    resp = pump_sock(rem)
+                    if resp is not None:
+                        return resp
+            except (OSError, ValueError) as err:
+                last_err = err
+                drop_sock()
+        raise OSError(f"daemon unavailable: {last_err}")
+
+    def call_daemon(req: dict, timeout: float = 30.0):
+        resp = daemon_request(req, timeout=timeout)
+        if not isinstance(resp, dict) or not resp.get("ok"):
+            raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
+        return resp.get("result")
+
+    def start_watch(target) -> bool:
+        """Subscribe to daemon push events; a fallback reason is already pushed by the daemon."""
+        nonlocal watch_failures
+        watch_failures = 0
+        if not isinstance(target, dict):
+            return False
+        try:
+            resp = daemon_request({"op": "watch", **target}, timeout=min(30.0, max(1.0, idle)))
+        except Exception:
+            emit({"type": "watch_fallback", "reason": "daemon unavailable"})
+            return False
+        if not isinstance(resp, dict) or not resp.get("ok"):
+            emit({"type": "watch_fallback", "reason": "watch rejected"})
+            return False
+        result = resp.get("result") if isinstance(resp.get("result"), dict) else {}
+        if not result.get("watching"):
+            return False
+        emit({"type": "watch", "ok": True, "result": {"watching": True}})
+        return True
+
+    def reconnect_watch() -> bool:
+        """Reconnect + resubscribe after a daemon restart, with 250 ms .. 5 s backoff and 3 tries."""
+        nonlocal sock, watch_failures, reconnect_at, watch_target
+        if sock is None:
+            try:
+                sock = _h("_daemon_connect")(timeout=30.0)
+            except OSError:
+                sock = None
+        if sock is not None and start_watch(watch_target):
+            reconnect_at = None
+            return True
+        drop_sock()
+        watch_failures += 1
+        if watch_failures >= 3:
+            emit({"type": "watch_fallback", "reason": "daemon unavailable"})
+            watch_target = None
+            reconnect_at = None
+            return False
+        reconnect_at = time.monotonic() + min(5.0, 0.25 * (2 ** (watch_failures - 1)))
+        return False
+
     def handle_line(line: bytes) -> None:
-        nonlocal json_mod
+        nonlocal json_mod, watch_target, watch_failures, reconnect_at
         if not line.strip():
             return
         if len(line) > CLIENT_MAX_LINE_BYTES:
@@ -2240,9 +2452,29 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
         if op == "ping":
             emit({"id": req_id, "ok": True, "result": {"pong": True}})
         elif op == "stop":
+            watch_target = None
+            reconnect_at = None
             drop_sock()
             _h("_daemon_stop")()
             emit({"id": req_id, "ok": True, "result": {"stopped": True}})
+        elif op == "watch":
+            watch_target = {
+                "folder": str(req.get("folder") or "")[:4096],
+                "rename_since_ms": _safe_req_id(req.get("rename_since_ms", 0)),
+                "port": os.environ.get("MACSHELL_SCREENSHOT_VISION_PORT", "0"),
+            }
+            reconnect_at = None
+            if not start_watch(watch_target):
+                watch_target = None
+        elif op == "unwatch":
+            watch_target = None
+            reconnect_at = None
+            watch_failures = 0
+            if sock is not None:
+                try:
+                    daemon_request({"op": "unwatch"}, timeout=min(5.0, max(1.0, idle)))
+                except Exception:
+                    drop_sock()
         elif op == "search":
             query = str(req.get("query") or "")[:400]
             limit = _safe_limit(req.get("limit", 60))
@@ -2297,16 +2529,39 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
         while True:
             now = time.monotonic()
             rem = (quiet_since + idle) - now
-            if rem <= 0:
+            if watch_target is None and rem <= 0:
                 return 0
-            ready, _, _ = select.select([0], [], [], rem)
-            if not ready:
-                return 0
-            data = os.read(0, 65536)
-            if not data:
-                return 0
-            quiet_since = time.monotonic()
-            feed(data)
+            # AI7-Wave2: while watching, the client stays awake and multiplexes stdin with the daemon socket.
+            timeout = None if (watch_target is not None and rem <= 0) else rem
+            if watch_target is not None and sock is None:
+                if reconnect_at is not None and now < reconnect_at:
+                    wait = reconnect_at - now
+                    timeout = wait if timeout is None else min(timeout, wait)
+                else:
+                    reconnect_at = None
+                    if not reconnect_watch():
+                        continue
+            fds = [0] if sock is None else [0, sock]
+            try:
+                ready, _, _ = select.select(fds, [], [], timeout)
+            except InterruptedError:
+                continue
+            if sock is not None and sock in ready:
+                try:
+                    while pump_sock(0.0) is not None:
+                        pass
+                except ConnectionError:
+                    drop_sock()
+                    if watch_target is not None:
+                        reconnect_at = None
+                except OSError:
+                    drop_sock()
+            if 0 in ready:
+                data = os.read(0, 65536)
+                if not data:
+                    return 0
+                quiet_since = time.monotonic()
+                feed(data)
     finally:
         drop_sock()
         _h("_close_db_cache")()
@@ -2479,6 +2734,97 @@ def serve() -> int:
     conns: set = set()
     threads: set = set()
     last = [time.monotonic()]
+    # AI7-Wave2: push watch subscribers. The daemon owns the inotify fd and indexes in-process, so a
+    # watched folder needs no inotifywait process and no client polling. All writes to a connection are
+    # serialized on write_lock so push events can never interleave with a request reply.
+    write_lock = threading_mod.Lock()
+    watch_subs: dict = {}
+    push_debounce = _h("_daemon_push_debounce")()
+
+    def push_line(conn, obj) -> bool:
+        try:
+            payload = json_mod.dumps(obj, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+        except (TypeError, ValueError):
+            return False
+        with write_lock:
+            try:
+                conn.sendall(payload)
+                return True
+            except OSError:
+                return False
+
+    def watch_unregister(conn) -> None:
+        with active_lock:
+            sub = watch_subs.pop(conn, None)
+            last[0] = time.monotonic()
+        if sub is None:
+            return
+        for fd in sub.get("fds", ()):
+            if fd is None or fd < 0:
+                continue
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        wake()
+
+    def watch_register(conn, req):
+        try:
+            raw_port = req.get("port", os.environ.get("MACSHELL_SCREENSHOT_VISION_PORT", "0"))
+            if isinstance(raw_port, bool):
+                raise ValueError("invalid port")
+            port = int(raw_port)
+            raw_rename = req.get("rename_since_ms", 0) or 0
+            if isinstance(raw_rename, bool):
+                raise ValueError("invalid rename_since_ms")
+            rename_since_ms = int(raw_rename)
+        except (TypeError, ValueError, OverflowError):
+            return {"ok": False, "error": "invalid request"}, None
+        if not 0 <= port <= 65535:
+            return {"ok": False, "error": "invalid request"}, None
+        folder = str(req.get("folder") or "")[:4096]
+        watch_unregister(conn)
+        fds, reason = _h("_watch_inotify_fds")(folder)
+        if not fds:
+            return ({"ok": True, "result": {"watching": False, "reason": reason or "inotify unavailable"}},
+                    {"type": "watch_fallback", "reason": reason or "inotify unavailable"})
+        with active_lock:
+            watch_subs[conn] = {"fds": fds, "folder": folder, "rename_since_ms": rename_since_ms,
+                                "port": port, "due": None}
+            last[0] = time.monotonic()
+        # The fd set of the main select() changed: wake it, otherwise the first burst stays queued
+        # in inotify until the idle timeout expires.
+        wake()
+        return {"ok": True, "result": {"watching": True}}, None
+
+    def watch_push_due() -> None:
+        """Run one debounced index pass and push the result to every watch subscriber."""
+        now = time.monotonic()
+        due = []
+        with active_lock:
+            for conn_, sub in list(watch_subs.items()):
+                if sub.get("due") is not None and now >= sub["due"]:
+                    sub["due"] = None
+                    due.append((sub["folder"], sub["rename_since_ms"], sub["port"]))
+            if not due:
+                return
+            last[0] = time.monotonic()
+            targets = list(watch_subs)
+        folder, rename_since_ms, port = due[0]
+        try:
+            resp = _h("_daemon_index_request")({"op": "index", "folder": folder,
+                                               "rename_since_ms": rename_since_ms, "port": port})
+        except Exception:
+            resp = {"ok": False, "error": "index failed"}
+        if not isinstance(resp, dict):
+            resp = {"ok": False, "error": "index failed"}
+        payload = {"type": "indexed", "ok": bool(resp.get("ok"))}
+        if payload["ok"]:
+            payload["result"] = resp.get("result") if isinstance(resp.get("result"), dict) else {}
+        else:
+            payload["error"] = str(resp.get("error") or "index failed")[:200]
+        for target in targets:
+            push_line(target, payload)
 
     def on_signal(_sig, _frame):
         stop.set()
@@ -2501,6 +2847,12 @@ def serve() -> int:
                     conn.settimeout(wait)
                     chunk = conn.recv(65536)
                 except (socket.timeout, TimeoutError):
+                    # AI7-Wave2: a watch subscriber's connection must stay open while it waits for pushes.
+                    with active_lock:
+                        subscribed = conn in watch_subs
+                    if subscribed:
+                        read_deadline = None
+                        continue
                     break
                 except OSError:
                     break
@@ -2522,6 +2874,7 @@ def serve() -> int:
                     if not line.strip():
                         continue
                     want_stop = False
+                    push_after = None
                     with active_lock:
                         in_flight[0] += 1
                         last[0] = time.monotonic()
@@ -2538,6 +2891,11 @@ def serve() -> int:
                                 want_stop = True
                             elif op == "ping":
                                 resp = {"ok": True, "result": {"pong": True}}
+                            elif op == "watch":
+                                resp, push_after = watch_register(conn, req)
+                            elif op == "unwatch":
+                                watch_unregister(conn)
+                                resp = {"ok": True, "result": {"watching": False}}
                             elif op == "search":
                                 limit = _safe_limit(req.get("limit", 60))
                                 try:
@@ -2550,7 +2908,14 @@ def serve() -> int:
                                 resp = {"ok": False, "error": "unsupported request"}
                         # AI2-BUG-003: send reply before stop.set() so stop callers never hit EOF / JSONDecodeError.
                         try:
-                            conn.sendall(json_mod.dumps(resp, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n")
+                            payload = json_mod.dumps(resp, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+                        except (TypeError, ValueError):
+                            payload = b'{"ok":false,"error":"bad request"}\n'
+                        try:
+                            with write_lock:
+                                conn.sendall(payload)
+                            if push_after is not None:
+                                push_line(conn, push_after)
                             if want_stop:
                                 try:
                                     conn.shutdown(socket.SHUT_WR)
@@ -2579,6 +2944,7 @@ def serve() -> int:
                 conns.discard(conn)
                 threads.discard(cur_thread)
                 last[0] = time.monotonic()
+            watch_unregister(conn)
             try:
                 conn.close()
             except OSError:
@@ -2597,11 +2963,16 @@ def serve() -> int:
                 break
             with active_lock:
                 busy = in_flight[0] > 0
+                watching = bool(watch_subs)
                 remaining = idle - (time.monotonic() - last[0])
-                if remaining <= 0 and not busy:
+                if remaining <= 0 and not busy and not watching:
                     break
                 if busy:
                     need_wake[0] = True
+                    timeout = None
+                elif watching and remaining <= 0:
+                    # AI7-Wave2: an active watch subscriber keeps the daemon awake in the 0-Hz select().
+                    need_wake[0] = False
                     timeout = None
                 else:
                     need_wake[0] = False
@@ -2609,6 +2980,16 @@ def serve() -> int:
             watch_fds = [srv, wake_r]
             if sock_watch_fd >= 0:
                 watch_fds.append(sock_watch_fd)
+            fd_owner = {}
+            with active_lock:
+                for conn_, sub in watch_subs.items():
+                    for fd in sub.get("fds", ()):
+                        if fd is not None and fd >= 0:
+                            fd_owner[fd] = conn_
+                            watch_fds.append(fd)
+                    if sub.get("due") is not None:
+                        wait = max(0.0, sub["due"] - time.monotonic())
+                        timeout = wait if timeout is None else min(timeout, wait)
             try:
                 ready, _, _ = select.select(watch_fds, [], [], timeout)
             except InterruptedError:
@@ -2647,6 +3028,22 @@ def serve() -> int:
                     if lost or socket_lost():
                         stop.set()
                         break
+            for fd in ready:
+                owner = fd_owner.get(fd)
+                if owner is None:
+                    continue
+                events = _h("_inotify_drain")(fd)
+                if events is None:
+                    # AI7-Wave2: a broken watch fd must degrade to the client-side fallback watcher.
+                    watch_unregister(owner)
+                    push_line(owner, {"type": "watch_fallback", "reason": "inotify error"})
+                    continue
+                if events:
+                    with active_lock:
+                        sub = watch_subs.get(owner)
+                        if sub is not None and sub.get("due") is None:
+                            sub["due"] = time.monotonic() + push_debounce
+            watch_push_due()
             if srv not in ready:
                 continue
             try:
@@ -2721,6 +3118,11 @@ def serve() -> int:
                     os.close(fd)
                 except OSError:
                     pass
+        # AI7-Wave2: no watch inotify fd may survive the daemon loop.
+        with active_lock:
+            stale_watch = list(watch_subs)
+        for conn_ in stale_watch:
+            watch_unregister(conn_)
         _h("_close_all_inotify_states")()
         _h("_close_db_cache")()
         if bound_inode is not None:

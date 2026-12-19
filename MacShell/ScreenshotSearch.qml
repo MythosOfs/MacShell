@@ -43,10 +43,12 @@ Scope {
         refresh();
     }
     onEnabledChanged: {
-        if (enabled) { watchRestartPending = false; watchWanted = true; runIndex(); refresh(); }
+        if (enabled) { watchRestartPending = false; watchWanted = true; runIndex(); refresh(); armPushWatch(); }
         else {
             watchRestartPending = false;
             watchWanted = false;
+            pushActive = false;
+            pendingWatch = false;
             watchRetry.stop();
             debounce.stop();
             clientIdleTimer.stop();
@@ -64,6 +66,7 @@ Scope {
     onFolderChanged: {
         if (!enabled) return;
         indexDebounce.restart();
+        if (root.pushActive) root.sendWatch();
         // BUG-221: changing folder updates Process.command, which does not restart a running inotifywait.
         if (screenshotWatcher.running) {
             watchRestartPending = true;
@@ -71,7 +74,10 @@ Scope {
             watchWanted = false;
         }
     }
-    onRenameSinceMsChanged: if (renameSinceMs === 0) indexer.running = false
+    onRenameSinceMsChanged: {
+        if (renameSinceMs === 0) indexer.running = false;
+        if (root.pushActive) root.sendWatch();
+    }
 
     function runIndex() { if (!indexer.running) indexer.running = true; }
 
@@ -82,6 +88,10 @@ Scope {
     property bool watchWanted: false
     property bool watchFallback: false
     property bool watchRestartPending: false
+    // AI7-Wave2: the daemon pushes "indexed" events over the persistent client socket, so no inotifywait
+    // process and no 20 s polling timer are needed while pushActive is true.
+    property bool pushActive: false
+    property bool pendingWatch: false
     readonly property bool watchActive: root.enabled && !root.paused && root.watchWanted && !root.watchFallback
     readonly property string watchScript: [
         'cfg="${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs"',
@@ -96,7 +106,7 @@ Scope {
     ].join('\n')
     Process {
         id: screenshotWatcher
-        running: root.watchActive
+        running: root.watchActive && !root.pushActive
         command: ["sh", "-c", root.watchScript, "sh", root.folder]
         stdout: SplitParser { onRead: indexDebounce.restart() }
         onExited: (code, status) => {
@@ -115,14 +125,14 @@ Scope {
     Timer { id: indexDebounce; interval: 800; onTriggered: root.runIndex() }
     Timer {
         interval: 20000
-        running: root.enabled && !root.paused && !root.watchActive
+        running: root.enabled && !root.paused && !root.watchActive && !root.pushActive
         repeat: true
         triggeredOnStart: true
         onTriggered: root.runIndex()
     }
     Timer {
         interval: 300000
-        running: root.enabled && !root.paused && root.watchActive
+        running: root.enabled && !root.paused && (root.watchActive || root.pushActive)
         repeat: true
         onTriggered: root.runIndex()
     }
@@ -134,6 +144,39 @@ Scope {
             if (!root.enabled) return;
             root.indexFailed = code !== 0;
             root.refresh();
+        }
+    }
+
+    function sendWatch() {
+        if (!root.enabled || root.paused || !lookup.running || !root.clientReady) { root.pendingWatch = true; return; }
+        root.pendingWatch = false;
+        try {
+            lookup.write(JSON.stringify({ id: 0, op: "watch", folder: root.folder,
+                                          rename_since_ms: Number(root.renameSinceMs) || 0 }) + "\n");
+        } catch (e) {
+            root.pushActive = false;
+            root.pendingWatch = true;
+        }
+    }
+    // Push watch: the daemon watches the folder itself and pushes indexed events over the client socket.
+    function armPushWatch() {
+        if (!root.enabled || root.paused) return;
+        root.pendingWatch = true;
+        if (!lookup.running) { lookup.running = true; return; }
+        root.sendWatch();
+    }
+    function sendUnwatch() {
+        root.pendingWatch = false;
+        if (!lookup.running || !root.clientReady) return;
+        try { lookup.write('{"id":0,"op":"unwatch"}\n'); } catch (e) {}
+    }
+    onPausedChanged: {
+        if (root.paused) {
+            root.pushActive = false;
+            root.sendUnwatch();
+        } else if (root.enabled) {
+            root.watchWanted = true;
+            root.armPushWatch();
         }
     }
 
@@ -190,6 +233,25 @@ Scope {
             var pr = root.pendingRequest || root.request;
             root.pendingRequest = "";
             if (pr !== "") root.sendQuery(pr);
+            if (root.pendingWatch) root.sendWatch();
+            return;
+        }
+        if (msg.type === "watch") {
+            root.pendingWatch = false;
+            root.pushActive = msg.ok === true;
+            if (root.pushActive) { root.watchWanted = false; watchRetry.stop(); }
+            return;
+        }
+        if (msg.type === "watch_fallback") {
+            // No daemon inotify: fall back to the inotifywait watcher plus the 20 s polling timer.
+            root.pendingWatch = false;
+            root.pushActive = false;
+            root.watchWanted = root.enabled && !root.paused;
+            return;
+        }
+        if (msg.type === "indexed") {
+            root.indexFailed = msg.ok !== true;
+            if (root.enabled && !root.paused && root.request !== "") debounce.restart();
             return;
         }
         if (msg.id !== undefined && Number(msg.id) !== root.activeReqId) return;
@@ -213,7 +275,7 @@ Scope {
         id: clientIdleTimer
         interval: 15000
         repeat: false
-        onTriggered: if (root.request === "" && lookup.running) {
+        onTriggered: if (!root.pushActive && root.request === "" && lookup.running) {
             root.clientReady = false;
             root.pendingRequest = "";
             lookup.running = false;
