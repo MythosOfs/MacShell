@@ -2858,14 +2858,153 @@ def load_and_validate_allowlist(allowlist_json: Path | None, check_pinned_integr
     return lines, expected_counts
 
 
+def _qml_audit_memo_dir() -> Path:
+    return _qml_audit_cache_dir() / "qml-audit-memo-v1"
+
+
+def _qml_audit_nocache() -> bool:
+    return os.environ.get("MACSHELL_CHECK_NOCACHE", "").strip() == "1"
+
+
+def _atomic_write_json(target: Path, payload: dict) -> None:
+    tmp_path: str | None = None
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=str(target.parent), prefix=f".{target.name}.", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, separators=(",", ":"), sort_keys=True)
+        os.replace(tmp_path, target)
+        tmp_path = None
+    except OSError:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _sha256_file_cached(path: Path, cache: dict[Path, str | None], lock: threading.Lock) -> str | None:
+    with lock:
+        if path in cache:
+            return cache[path]
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    except OSError:
+        digest = None
+    with lock:
+        cache[path] = digest
+    return digest
+
+
+def _stubs_fingerprint(stubs_dir: Path, fake_home: Path) -> str:
+    home_js = json.dumps(str(fake_home.resolve()))
+    h = hashlib.sha256()
+    for p in sorted(stubs_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(stubs_dir).as_posix()
+        txt = p.read_text(encoding="utf-8", errors="replace").replace(home_js, '"<FAKE_HOME>"')
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(txt.encode("utf-8"))
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _qml_module_import_ctx_hash(
+    cfg_resolved: Path,
+    shared_resolved: Path | None,
+    sha_cache: dict[Path, str | None],
+    sha_lock: threading.Lock,
+) -> str:
+    """Hash all qmldir files and QML/JS filename inventories in cfg_dir and shared/."""
+    h = hashlib.sha256()
+    dirs: list[tuple[str, Path, bool]] = [("cfg", cfg_resolved, True)]
+    if shared_resolved is not None and shared_resolved.is_dir() and shared_resolved != cfg_resolved:
+        dirs.append(("shared", shared_resolved, False))
+    for tag, d, skip_shared in dirs:
+        h.update(f"DIR:{tag}\0".encode("utf-8"))
+        for p in sorted(d.rglob("*")):
+            rel_parts = p.relative_to(d).parts
+            if skip_shared and "shared" in rel_parts:
+                continue
+            rel_s = p.relative_to(d).as_posix()
+            if p.name == "qmldir" and p.is_file():
+                digest = _sha256_file_cached(p.resolve(), sha_cache, sha_lock) or ""
+                h.update(f"QMLDIR:{rel_s}={digest}\0".encode("utf-8"))
+            elif p.is_file() and not p.is_symlink() and p.suffix in (".qml", ".js"):
+                h.update(f"FILE:{rel_s}\0".encode("utf-8"))
+    return h.hexdigest()
+
+
+_QML_ROOT_TYPE_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_.]*)\s*\{")
+_QML_INLINE_COMP_RE = re.compile(r"\bcomponent\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*[A-Za-z_][A-Za-z0-9_.]*")
+
+
+def _qml_ast_module_types_hash(
+    cfg_resolved: Path,
+    sha_cache: dict[Path, str | None],
+    sha_lock: threading.Lock,
+) -> str:
+    """Sound fingerprint of everything buildLocalRootTypeMap(cfgDir) reads (qmldir + root/inline component types)."""
+    h = hashlib.sha256()
+    for p in sorted(cfg_resolved.rglob("*")):
+        rel_parts = p.relative_to(cfg_resolved).parts
+        if "shared" in rel_parts:
+            continue
+        rel_s = p.relative_to(cfg_resolved).as_posix()
+        if p.name == "qmldir" and p.is_file():
+            digest = _sha256_file_cached(p.resolve(), sha_cache, sha_lock) or ""
+            h.update(f"QMLDIR:{rel_s}={digest}\0".encode("utf-8"))
+        elif p.is_file() and not p.is_symlink() and p.suffix == ".qml":
+            try:
+                raw = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                raw = ""
+            # Root type is the first `<Type> {` after header pragmas/imports; inline components always contain "component".
+            if "component" in raw:
+                stripped = strip_qml_comments_and_strings(raw)
+                inline_comps = _QML_INLINE_COMP_RE.findall(stripped)
+                header = stripped
+            else:
+                inline_comps = []
+                # Strip only enough prefix to reach the root `{` (avoids full-file regex on 10k-line files like MacBar.qml).
+                cut = min(len(raw), 4096)
+                header = strip_qml_comments_and_strings(raw[:cut])
+                while "{" not in header and cut < len(raw):
+                    cut = min(len(raw), cut * 2)
+                    header = strip_qml_comments_and_strings(raw[:cut])
+            root_ty = ""
+            for ln in header.splitlines():
+                if re.match(r"^\s*(?:import|pragma)\b", ln):
+                    continue
+                m_root = _QML_ROOT_TYPE_RE.search(ln)
+                if m_root:
+                    root_ty = m_root.group(1)
+                    break
+            h.update(f"QML:{rel_s}:{root_ty}:{'|'.join(inline_comps)}\0".encode("utf-8"))
+    return h.hexdigest()
+
+
 def run_qt_two_stage_audit(
     configs: list[tuple[Path, str, list[Path], list[Path]]],
     repo_root: Path = ROOT,
     allowlist_json: Path | None = ALLOWLIST_PATH,
     check_pinned_integrity: bool = True,
+    memo_dir: Path | None = None,
 ) -> tuple[list[tuple[Path, Path, int, str]], dict[str, tuple[int, int, str]], list[str], list[str]]:
     allow_lines, expected_counts = load_and_validate_allowlist(allowlist_json, check_pinned_integrity=check_pinned_integrity)
     sinks_inv = derive_qml_sinks_inventory()
+    use_memo = not _qml_audit_nocache()
+    memo_root: Path | None = None
+    if use_memo:
+        memo_root = _qml_audit_memo_dir() if memo_dir is None else Path(memo_dir)
+        try:
+            memo_root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            use_memo = False
+            memo_root = None
+
     with tempfile.TemporaryDirectory(prefix="qml-audit-") as td_str:
         td = Path(td_str)
         cached_bin = _compile_qml_audit(td)
@@ -2879,7 +3018,30 @@ def run_qt_two_stage_audit(
         allow_tsv = td / "allowlist.tsv"
         allow_tsv.write_text("\n".join(allow_lines) + ("\n" if allow_lines else ""), encoding="utf-8")
         stubs = td / "stubs"
-        build_qml_stubs(stubs, td)
+        stable_stubs_resolved: Path | None = None
+        if use_memo and memo_root is not None:
+            fake_home = memo_root / "fake-home"
+            try:
+                fake_home.mkdir(parents=True, exist_ok=True)
+                build_qml_stubs(stubs, fake_home)
+                stubs_hash = _stubs_fingerprint(stubs, fake_home)
+                cand_stubs = memo_root / f"stubs-{stubs_hash[:16]}"
+                if not (cand_stubs / "Quickshell" / "qmldir").is_file():
+                    tmp_stubs = memo_root / f".stubs-{stubs_hash[:16]}.{os.getpid()}.{threading.get_ident()}.tmp"
+                    try:
+                        shutil.copytree(stubs, tmp_stubs)
+                        os.replace(tmp_stubs, cand_stubs)
+                    except OSError:
+                        shutil.rmtree(tmp_stubs, ignore_errors=True)
+                if (cand_stubs / "Quickshell" / "qmldir").is_file():
+                    stubs = cand_stubs
+                    stable_stubs_resolved = cand_stubs.resolve()
+            except OSError:
+                build_qml_stubs(stubs, td)
+                stubs_hash = _stubs_fingerprint(stubs, td)
+        else:
+            build_qml_stubs(stubs, td)
+            stubs_hash = ""
         td_resolved = td.resolve()
         root_resolved = repo_root.resolve()
         env = {
@@ -2891,17 +3053,122 @@ def run_qt_two_stage_audit(
             "QML_DISABLE_DISK_CACHE": "1",
         }
 
+        auditor_bin_hash = ""
+        sinks_hash = ""
+        allow_by_file: dict[str, list[str]] = {}
+        sha_cache: dict[Path, str | None] = {}
+        sha_lock = threading.Lock()
+        if use_memo:
+            auditor_bin_hash = hashlib.sha256(
+                _qml_audit_cache_key().encode("utf-8") + b"\0" + cached_bin.read_bytes()
+            ).hexdigest()
+            sinks_hash = hashlib.sha256(sinks_tsv.read_bytes()).hexdigest()
+            for ln in allow_lines:
+                rel_k = ln.split("\t", 1)[0]
+                allow_by_file.setdefault(rel_k, []).append(ln)
+
         runtime_violations: list[tuple[Path, Path, int, str]] = []
         runtime_statuses: dict[str, tuple[int, int, str]] = {}
         ast_violations: list[str] = []
         hit_counts: Counter[str] = Counter()
 
-        def _run_runtime(idx: int, cfg_resolved: Path, qml_files: list[Path]) -> tuple[dict[str, tuple[int, int, str]], list[tuple[Path, Path, int, str]]]:
+        def _run_runtime(
+            idx: int,
+            cfg_resolved: Path,
+            other_name: str,
+            qml_files: list[Path],
+        ) -> tuple[dict[str, tuple[int, int, str]], list[tuple[Path, Path, int, str]]]:
+            statuses: dict[str, tuple[int, int, str]] = {}
+            violations: list[tuple[Path, Path, int, str]] = []
+            shared_resolved = (cfg_resolved.parent / "shared").resolve()
+            cfg_rel = (
+                cfg_resolved.relative_to(root_resolved).as_posix()
+                if is_within(cfg_resolved, root_resolved)
+                else cfg_resolved.name
+            )
+            import_ctx_hash = (
+                _qml_module_import_ctx_hash(cfg_resolved, shared_resolved, sha_cache, sha_lock)
+                if use_memo
+                else ""
+            )
+
+            missed: list[tuple[Path, str, str]] = []
+            for p in qml_files:
+                p_res = p.resolve()
+                rel = p_res.relative_to(root_resolved).as_posix()
+                if not use_memo or memo_root is None:
+                    missed.append((p_res, rel, ""))
+                    continue
+                f_sha = _sha256_file_cached(p_res, sha_cache, sha_lock)
+                if f_sha is None:
+                    missed.append((p_res, rel, ""))
+                    continue
+                key = hashlib.sha256(
+                    "\0".join((
+                        "runtime-v1",
+                        auditor_bin_hash,
+                        stubs_hash,
+                        cfg_rel,
+                        other_name,
+                        import_ctx_hash,
+                        rel,
+                        f_sha,
+                    )).encode("utf-8")
+                ).hexdigest()
+                memo_path = memo_root / f"rt-{key}.json"
+                hit = False
+                if memo_path.is_file():
+                    try:
+                        data = json.loads(memo_path.read_text(encoding="utf-8"))
+                        if (
+                            isinstance(data, dict)
+                            and data.get("version") == 1
+                            and data.get("mode") == "runtime"
+                            and data.get("rel") == rel
+                            and data.get("status") == 1
+                            and data.get("created") == 1
+                            and data.get("err") == ""
+                            and isinstance(data.get("deps"), list)
+                        ):
+                            deps_ok = True
+                            for pair in data["deps"]:
+                                if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], str):
+                                    deps_ok = False
+                                    break
+                                dep_rel, exp_sha = pair
+                                dep_path = (root_resolved / dep_rel).resolve()
+                                if not is_within(dep_path, root_resolved):
+                                    deps_ok = False
+                                    break
+                                if _sha256_file_cached(dep_path, sha_cache, sha_lock) != exp_sha:
+                                    deps_ok = False
+                                    break
+                            if deps_ok:
+                                statuses[rel] = (1, 1, "")
+                                hit = True
+                    except (OSError, ValueError):
+                        hit = False
+                if not hit:
+                    missed.append((p_res, rel, key))
+
+            if not missed:
+                return statuses, violations
+
             rt_dir = td / f"rt-{idx}"
             rt_dir.mkdir(parents=True, exist_ok=True)
             rt_env = dict(env, HOME=str(rt_dir), XDG_RUNTIME_DIR=str(rt_dir))
+            if use_memo and memo_root is not None:
+                # Reuse Qt's content-checksummed .qmlc cache across runs so re-auditing shell.qml after a
+                # 1-file edit only recompiles the edited file's bytecode.
+                qmlcache_dir = memo_root / "qmlcache" / re.sub(r"[^A-Za-z0-9._-]", "_", cfg_rel)
+                try:
+                    qmlcache_dir.mkdir(parents=True, exist_ok=True)
+                    rt_env.pop("QML_DISABLE_DISK_CACHE", None)
+                    rt_env["XDG_CACHE_HOME"] = str(qmlcache_dir)
+                except OSError:
+                    pass
             r = subprocess.run(
-                [str(bin_path), "--runtime", "-I", str(stubs), *[str(p.resolve()) for p in qml_files]],
+                [str(bin_path), "--runtime", "-I", str(stubs), *[str(p) for p, _, _ in missed]],
                 env=rt_env,
                 capture_output=True,
                 text=True,
@@ -2909,8 +3176,9 @@ def run_qt_two_stage_audit(
             )
             if r.returncode != 0:
                 raise AssertionError(f"qml_audit --runtime failed (rc={r.returncode}): {r.stderr[:400]}")
-            statuses: dict[str, tuple[int, int, str]] = {}
-            violations: list[tuple[Path, Path, int, str]] = []
+
+            obs_deps: dict[str, dict[str, str | None]] = {}
+            bad_rels: set[str] = set()
             for line in r.stdout.splitlines():
                 if line.startswith("STATUS\t"):
                     parts = line.split("\t", 4)
@@ -2928,15 +3196,105 @@ def run_qt_two_stage_audit(
                     if parsed.scheme.lower() != "file":
                         continue
                     target = Path(unquote(parsed.path)).resolve()
-                    if any(
-                        is_within(target, allowed)
-                        for allowed in (cfg_resolved, (cfg_resolved.parent / "shared").resolve(), td_resolved, Path("/usr"), Path("/lib"), Path("/lib64"))
-                    ):
+                    src_rel = Path(src_s).resolve().relative_to(root_resolved).as_posix()
+                    if is_within(target, root_resolved):
+                        dep_rel = target.relative_to(root_resolved).as_posix()
+                        dmap = obs_deps.setdefault(src_rel, {})
+                        if dep_rel not in dmap:
+                            dmap[dep_rel] = _sha256_file_cached(target, sha_cache, sha_lock)
+                    allowed_roots = (cfg_resolved, shared_resolved, td_resolved, Path("/usr"), Path("/lib"), Path("/lib64"))
+                    if stable_stubs_resolved is not None:
+                        allowed_roots = (*allowed_roots, stable_stubs_resolved)
+                    if any(is_within(target, allowed) for allowed in allowed_roots):
                         continue
+                    bad_rels.add(src_rel)
                     violations.append((Path(src_s), target, dtype, url_s))
+
+            if use_memo and memo_root is not None:
+                for _, rel, key in missed:
+                    if not key or rel in bad_rels:
+                        continue
+                    if statuses.get(rel) != (1, 1, ""):
+                        continue
+                    deps_list = sorted([k, v] for k, v in obs_deps.get(rel, {}).items())
+                    _atomic_write_json(
+                        memo_root / f"rt-{key}.json",
+                        {
+                            "version": 1,
+                            "mode": "runtime",
+                            "rel": rel,
+                            "status": 1,
+                            "created": 1,
+                            "err": "",
+                            "deps": deps_list,
+                        },
+                    )
             return statuses, violations
 
         def _run_ast(cfg_resolved: Path, other_name: str, code_files: list[Path]) -> tuple[list[str], Counter[str]]:
+            violations: list[str] = []
+            counts: Counter[str] = Counter()
+            cfg_rel = (
+                cfg_resolved.relative_to(root_resolved).as_posix()
+                if is_within(cfg_resolved, root_resolved)
+                else cfg_resolved.name
+            )
+            mod_types_hash = (
+                _qml_ast_module_types_hash(cfg_resolved, sha_cache, sha_lock)
+                if use_memo
+                else ""
+            )
+
+            missed: list[tuple[Path, str, str]] = []
+            for p in code_files:
+                p_res = p.resolve()
+                rel = p_res.relative_to(root_resolved).as_posix()
+                if not use_memo or memo_root is None:
+                    missed.append((p_res, rel, ""))
+                    continue
+                f_sha = _sha256_file_cached(p_res, sha_cache, sha_lock)
+                if f_sha is None:
+                    missed.append((p_res, rel, ""))
+                    continue
+                file_allow = sorted(allow_by_file.get(rel, []))
+                file_allow_hash = hashlib.sha256("\n".join(file_allow).encode("utf-8")).hexdigest()
+                key = hashlib.sha256(
+                    "\0".join((
+                        "ast-v1",
+                        auditor_bin_hash,
+                        sinks_hash,
+                        cfg_rel,
+                        other_name,
+                        mod_types_hash,
+                        file_allow_hash,
+                        rel,
+                        f_sha,
+                    )).encode("utf-8")
+                ).hexdigest()
+                memo_path = memo_root / f"ast-{key}.json"
+                hit = False
+                if memo_path.is_file():
+                    try:
+                        data = json.loads(memo_path.read_text(encoding="utf-8"))
+                        if (
+                            isinstance(data, dict)
+                            and data.get("version") == 1
+                            and data.get("mode") == "ast"
+                            and data.get("rel") == rel
+                            and isinstance(data.get("allow_hits"), dict)
+                        ):
+                            for ak, ac in data["allow_hits"].items():
+                                if isinstance(ak, str) and isinstance(ac, int) and ac > 0:
+                                    counts[ak] += ac
+                            hit = True
+                    except (OSError, ValueError):
+                        hit = False
+                if not hit:
+                    missed.append((p_res, rel, key))
+
+            if not missed:
+                return violations, counts
+
             ra = subprocess.run(
                 [
                     str(bin_path),
@@ -2946,7 +3304,7 @@ def run_qt_two_stage_audit(
                     str(root_resolved),
                     str(sinks_tsv),
                     str(allow_tsv),
-                    *[str(p.resolve()) for p in code_files],
+                    *[str(p) for p, _, _ in missed],
                 ],
                 env=env,
                 capture_output=True,
@@ -2955,13 +3313,39 @@ def run_qt_two_stage_audit(
             )
             if ra.returncode not in (0, 1):
                 raise AssertionError(f"qml_audit --ast crashed (rc={ra.returncode}): {ra.stderr[:400]}")
-            violations: list[str] = []
-            counts: Counter[str] = Counter()
+
+            missed_rels = {rel for _, rel, _ in missed}
+            violated_rels: set[str] = set()
+            module_level_violation = False
+            hits_by_rel: dict[str, Counter[str]] = {}
             for line in ra.stdout.splitlines():
                 if line.startswith("VIOLATION\t"):
-                    violations.append(line.split("\t", 1)[1])
+                    v = line.split("\t", 1)[1]
+                    violations.append(v)
+                    v_rel = v.split(":", 1)[0]
+                    if v_rel in missed_rels:
+                        violated_rels.add(v_rel)
+                    else:
+                        module_level_violation = True
                 elif line.startswith("ALLOW_HIT\t"):
-                    counts[line.split("\t", 1)[1]] += 1
+                    hk = line.split("\t", 1)[1]
+                    counts[hk] += 1
+                    h_rel = hk.split("\t", 1)[0]
+                    hits_by_rel.setdefault(h_rel, Counter())[hk] += 1
+
+            if use_memo and memo_root is not None and not module_level_violation:
+                for _, rel, key in missed:
+                    if not key or rel in violated_rels:
+                        continue
+                    _atomic_write_json(
+                        memo_root / f"ast-{key}.json",
+                        {
+                            "version": 1,
+                            "mode": "ast",
+                            "rel": rel,
+                            "allow_hits": dict(hits_by_rel.get(rel, {})),
+                        },
+                    )
             return violations, counts
 
         rt_futs = []
@@ -2970,7 +3354,7 @@ def run_qt_two_stage_audit(
             for idx, (cfg_dir, other_name, qml_files, code_files) in enumerate(configs):
                 cfg_resolved = cfg_dir.resolve()
                 if qml_files:
-                    rt_futs.append(pool.submit(_run_runtime, idx, cfg_resolved, qml_files))
+                    rt_futs.append(pool.submit(_run_runtime, idx, cfg_resolved, other_name, qml_files))
                 if code_files:
                     ast_futs.append(pool.submit(_run_ast, cfg_resolved, other_name, code_files))
             for fut in rt_futs:

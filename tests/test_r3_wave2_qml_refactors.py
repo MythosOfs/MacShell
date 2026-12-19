@@ -9,8 +9,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -221,6 +223,16 @@ for (const ev of ["workspacev2", "activewindowv2", "activespecialv2"]) {{
 
             # Prime toolchain metadata once so subprocess spy checks only compile/moc calls
             key1 = tri._qml_audit_cache_key()
+            nocache = os.environ.get("MACSHELL_CHECK_NOCACHE", "").strip() == "1"
+            if not nocache:
+                # Reuse the shared persistent qml_audit binary instead of recompiling 2k lines of Qt6 C++ every run.
+                shared_bin = tri._compile_qml_audit(td1)
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                seeded = cache_dir / f"qml_audit-{key1}.bin"
+                try:
+                    os.link(shared_bin, seeded)
+                except OSError:
+                    shutil.copy2(shared_bin, seeded)
             bin1 = tri._compile_qml_audit(td1, cache_dir=cache_dir)
             self.assertTrue(bin1.is_file())
             self.assertEqual(bin1, cache_dir / f"qml_audit-{key1}.bin")
@@ -240,9 +252,11 @@ for (const ev of ["workspacev2", "activewindowv2", "activespecialv2"]) {{
             self.assertEqual(bin2, bin1)
             self.assertEqual(bin2.stat().st_ino, ino1)
 
-            # Mutated QML_AUDIT_CPP must produce a different hash and recompile into a new cache binary
-            mutated_cpp = tri.QML_AUDIT_CPP + "\n// r3-wave2 cache invalidation probe\n"
-            key2 = tri._qml_audit_cache_key(cpp_src=mutated_cpp)
+            # Mutated QML_AUDIT_CPP must produce a different hash; compiling a distinct probe triggers a fresh g++ build
+            mutated_full_cpp = tri.QML_AUDIT_CPP + "\n// r3-wave2 cache invalidation probe\n"
+            self.assertNotEqual(tri._qml_audit_cache_key(cpp_src=mutated_full_cpp), key1)
+            probe_cpp = '#include "stub_wlr.h"\nint main() { return 0; }\n'
+            key2 = tri._qml_audit_cache_key(cpp_src=probe_cpp)
             self.assertNotEqual(key2, key1)
             compile_calls: list[str] = []
 
@@ -252,12 +266,13 @@ for (const ev of ["workspacev2", "activewindowv2", "activespecialv2"]) {{
                 return real_run(cmd, *args, **kwargs)
 
             with mock.patch.object(tri.subprocess, "run", side_effect=track_compile):
-                bin3 = tri._compile_qml_audit(td3, cache_dir=cache_dir, cpp_src=mutated_cpp)
+                bin3 = tri._compile_qml_audit(td3, cache_dir=cache_dir, cpp_src=probe_cpp)
             self.assertEqual(compile_calls, ["g++"], "source hash change must trigger fresh g++ compile")
             self.assertEqual(bin3, cache_dir / f"qml_audit-{key2}.bin")
             self.assertNotEqual(bin3, bin1)
             self.assertTrue(bin3.is_file())
             self.assertEqual(list(cache_dir.glob("*.tmp")), [])
+            self.assertEqual(real_run([str(bin3)], capture_output=True, timeout=15).returncode, 0)
 
 
 if __name__ == "__main__":

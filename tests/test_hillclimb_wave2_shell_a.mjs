@@ -1,8 +1,9 @@
-// Item 546 Hillclimb Wave 2 (shell.qml): core bugs BUG-009/010/019/020/021 and the IPC / tick speedups PERF-005..008.
+// Item 546 Hillclimb Wave 2 (shell.qml) — Part A: core bugs BUG-009/010/019/020/021 and IPC/wallpaper state machines (PERF-006/007/008).
 // The real shell.qml functions are extracted and run against fakes (clock, timers, Hyprland, processes) through `with (s)`,
 // so they resolve the hub's properties exactly like QML's scope does.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import test from "node:test";
 
 const shell = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
 
@@ -57,8 +58,7 @@ function advance(ms) {
 }
 globalThis.Date = new Proxy(Date, { get: (t, k) => (k === "now" ? clock.now : Reflect.get(t, k)) });
 
-// ── BUG-010: both glass holds pause on window churn only with MACSHELL_CHURNPAUSE=1 (it was on unless "0" for the bar)
-{
+test("BUG-010: both glass holds pause on window churn only with MACSHELL_CHURNPAUSE=1", () => {
     assert.doesNotMatch(shell, /MACSHELL_CHURNPAUSE"\) !== "0"/, "no hold may default the churn pause to on");
     assert.match(shell, /readonly property bool glassHold:[^\n]*Quickshell\.env\("MACSHELL_CHURNPAUSE"\) === "1"/);
     assert.match(shell, /readonly property bool barHold:[^\n]*Quickshell\.env\("MACSHELL_CHURNPAUSE"\) === "1"/);
@@ -76,10 +76,9 @@ globalThis.Date = new Proxy(Date, { get: (t, k) => (k === "now" ? clock.now : Re
         env.MACSHELL_CHURNPAUSE = undefined;
         assert.equal(f(false, true, false, { gaming: false }, Q), true, `${n}: a capture storm always pauses`);
     }
-}
+});
 
-// ── BUG-019: closewindow clears lastActive whatever form either address has (lastActive is activewindowv2's raw data, no 0x)
-{
+test("BUG-019: closewindow clears lastActive regardless of address formatting", () => {
     const normAddr = new Function("addr", extractFn("normAddr").body);
     const second = extractFn("onRawEvent", 1);
     const run = (lastActive, name, data) => {
@@ -92,10 +91,9 @@ globalThis.Date = new Proxy(Date, { get: (t, k) => (k === "now" ? clock.now : Re
     assert.equal(run("0x55aa00", "closewindow", "55aa00"), "", "0x vs raw");
     assert.equal(run("55aa00", "closewindow", "66bb11"), "55aa00", "another window closing keeps the focus record");
     assert.equal(run("55aa00", "monitorremovedv2", "1,DP-1,x"), "", "monitor hotplug forgets it");
-}
+});
 
-// ── BUG-020: the IPC dismiss only lowers the badge for an unread card
-{
+test("BUG-020: notifications IPC dismiss only lowers the badge for an unread card", () => {
     const s = {};
     const wasUnread = bind(s, "notifWasUnread");
     const rows = (ids) => ids.map((nid) => ({ nid }));
@@ -125,10 +123,9 @@ globalThis.Date = new Proxy(Date, { get: (t, k) => (k === "now" ? clock.now : Re
     assert.deepEqual(run([5, 4, 3], 1, 5), { unread: 0, hist: [4, 3] }, "unread card: badge 1 -> 0");
     assert.deepEqual(run([5, 4, 3], 1, 3), { unread: 1, hist: [5, 4] }, "read card: badge stays");
     assert.deepEqual(run([5, 4, 3], 2, 77), { unread: 2, hist: [5, 4, 3] }, "unknown id: badge stays");
-}
+});
 
-// ── BUG-021: "minimize active" (no address) resolves the focused window and records it like a Dock minimize
-{
+test("BUG-021: minimize active resolves the focused window and records it like a Dock minimize", () => {
     const dispatched = [];
     const win = { address: "0xc0ffee", wayland: null, lastIpcObject: { address: "0xc0ffee", at: [10, 20], size: [300, 200], monitor: 0,
         workspace: { id: 3, name: "3" }, class: "kitty" } };
@@ -152,111 +149,8 @@ globalThis.Date = new Proxy(Date, { get: (t, k) => (k === "now" ? clock.now : Re
     s.minimizeWindow("");
     assert.equal(dispatched.at(-1), 'hl.dsp.window.move({ workspace = "special:minimized", follow = false })');
     assert.deepEqual(s.minimizedOrder, []);
-}
+});
 
-// ── PERF-005: tlFor through the per-tick address index == the old linear scan, and faster
-{
-    // the pre-Item-546 tlFor body, verbatim; run through the same `with (s)` binding as the new one so the timing compares like with like
-    const oldBody = `
-            var a = String(addr || "").replace(/^0x/i, "").trim().toLowerCase();
-            if (!a || closingWins[a] === true) return null;
-            var ts = Hyprland.toplevels.values;
-            for (var i = 0; i < ts.length; i++) {
-                if (String(ts[i].address || "").replace(/^0x/i, "").trim().toLowerCase() !== a) continue;
-                var st = tlState, now = Date.now();
-                if (st.ready[a] === undefined) {
-                    st.ready[a] = Math.max(now + 220, st.last + 90);
-                    st.last = st.ready[a];
-                }
-                if (st.ready[a] > now) {
-                    if (st.next === 0 || st.ready[a] < st.next) { st.next = st.ready[a]; Qt.callLater(tlArm); }
-                    return null;
-                }
-                return ts[i].wayland;
-            }
-            return null;`;
-    const oldFn = new Function("addr", "s", `with (s) {${oldBody}}`);
-    const oldCtx = new Map();
-    function tlForOld(addr, Hyprland, tlState, closingWins, Qt, tlArm) {
-        let ctx = oldCtx.get(tlState);
-        if (!ctx) oldCtx.set(tlState, ctx = { Hyprland, tlState, closingWins, Qt, tlArm });
-        return oldFn(addr, ctx);
-    }
-    // Quickshell hands QML a fresh JS array for every read of toplevels.values (QList -> JS conversion): the getter copies
-    const mkHypr = (list) => ({ toplevels: { get values() { return list.slice(); } } });
-    const mkWorld = (n, seed) => {
-        let x = seed;
-        const rnd = () => (x = (x * 1103515245 + 12345) % 2147483648) / 2147483648;
-        const list = [];
-        for (let i = 0; i < n; i++) {
-            const hex = (0x5000 + i * 7).toString(16);
-            const address = rnd() < 0.3 ? "0x" + hex.toUpperCase() : rnd() < 0.5 ? "0x" + hex : " " + hex + " ";
-            list.push({ address, wayland: { id: hex } });
-        }
-        list.push({ address: "", wayland: { id: "blank" } }, { address: list[0].address, wayland: { id: "dup" } });
-        const closing = {}; if (n > 2) closing[(0x5000 + 7).toString(16)] = true;
-        const probes = list.map((t) => t.address).concat(["", "0x", "constructor", "__proto__", "0xdeadbeef", "toString"]);
-        return { list, closing, probes };
-    };
-    const mkNew = (H, st, cw, tick) => {
-        const s = { Hyprland: H, tlState: st, closingWins: cw, tlTick: tick.v, tlGen: tick.g, Qt: { callLater() {} }, tlArm() {} };
-        s.tlIndex = bind(s, "tlIndex");
-        const tlFor = bind(s, "tlFor");
-        return { tlFor, sync() { s.tlTick = tick.v; s.tlGen = tick.g; } };
-    };
-    for (const n of [10, 30, 60]) {
-        const { list, closing, probes } = mkWorld(n, n);
-        const H = mkHypr(list);
-        const stOld = { ready: {}, last: 0, next: 0 }, stNew = { ready: {}, last: 0, next: 0 };
-        const tick = { v: 0, g: 0 };
-        const nw = mkNew(H, stNew, closing, tick);
-        for (let round = 0; round < 4; round++) {
-            for (const p of probes) {
-                const a = tlForOld(p, H, stOld, closing, { callLater() {} }, () => {});
-                const b = nw.tlFor(p);
-                assert.equal(b, a, `N=${n} round ${round} addr ${JSON.stringify(p)}`);
-            }
-            assert.deepEqual(stNew.ready, stOld.ready, `N=${n}: same admission bookkeeping`);
-            assert.equal(stNew.last, stOld.last);
-            now += 150; tick.v++; nw.sync();
-        }
-        // the list changes (valuesChanged -> tlGen): a removed window disappears at once, a new one appears
-        const gone = list.splice(3, 1)[0];
-        list.push({ address: "0xFEED", wayland: { id: "feed" } });
-        tick.g++; nw.sync();
-        now += 400;
-        for (const p of probes.concat(["0xfeed", gone.address]))
-            assert.equal(nw.tlFor(p), tlForOld(p, H, stOld, closing, { callLater() {} }, () => {}), `N=${n} after list change: ${p}`);
-    }
-    // speed: one tick = every one of N windows asked for by each of 3 consumers (bar, dock, Mission Control backdrops)
-    const median = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
-    const res = {};
-    for (const n of [10, 30, 60]) {
-        const { list, closing } = mkWorld(n, 7);
-        const H = mkHypr(list), addrs = list.map((t) => t.address);
-        const stO = { ready: {}, last: 0, next: 0 }, stN = { ready: {}, last: 0, next: 0 };
-        const tick = { v: 0, g: 0 }, nw = mkNew(H, stN, closing, tick);
-        now += 10_000;
-        const ticks = 200, runs = 7, tOld = [], tNew = [];
-        for (let r = 0; r < runs; r++) {
-            let t0 = performance.now();
-            for (let k = 0; k < ticks; k++) for (let c = 0; c < 3; c++) for (const a of addrs) tlForOld(a, H, stO, closing, { callLater() {} }, () => {});
-            tOld.push((performance.now() - t0) / ticks);
-            t0 = performance.now();
-            for (let k = 0; k < ticks; k++) { tick.v++; nw.sync(); for (let c = 0; c < 3; c++) for (const a of addrs) nw.tlFor(a); }
-            tNew.push((performance.now() - t0) / ticks);
-        }
-        res[n] = { old_us_per_tick: +(median(tOld) * 1000).toFixed(1), new_us_per_tick: +(median(tNew) * 1000).toFixed(1),
-            speedup: +(median(tOld) / median(tNew)).toFixed(1) };
-    }
-    console.log("tlFor per tick (3 consumers x N windows):", JSON.stringify(res));
-    assert.ok(res[30].speedup > 2 && res[60].speedup > 3, `tlFor index must be clearly faster at N=30/60: ${JSON.stringify(res)}`);
-    assert.ok(res[60].speedup > res[10].speedup, "the gain must grow with N (O(N^2) -> O(N) per tick)");
-    // the index is invalidated by the toplevel model itself, not just by the tick
-    assert.match(shell, /Connections \{ target: Hyprland\.toplevels; function onValuesChanged\(\) \{ sharedHub\.tlGen\+\+; \} \}/);
-}
-
-// ── geometry polling: PERF-008 throttle, PERF-006 event-driven rate, BUG-009 no flapping
 function mkGeoHub(opts = {}) {
     const calls = { refreshMonitors: 0, refreshToplevels: 0, requestGeo: 0 };
     const mons = [{ lastIpcObject: { name: "DP-1", x: 0, y: 0, width: 1920, height: 1080, scale: 1, activeWorkspace: { id: 1 } } }];
@@ -291,8 +185,7 @@ function mkGeoHub(opts = {}) {
 }
 const settle = (ms = 3000) => advance(ms);
 
-{
-    // PERF-008: a burst of refresh requests inside 16 ms goes out as one leading + one trailing refresh, monitors merged
+test("PERF-008: refreshGeo burst throttles to one leading + one trailing refresh with monitors merged", () => {
     timers.length = 0;
     const { s, calls } = mkGeoHub({ start: false });
     now += 1000;
@@ -303,10 +196,9 @@ const settle = (ms = 3000) => advance(ms);
     now += 100;
     s.refreshGeo(false);
     assert.equal(calls.refreshToplevels, 3, "an isolated request goes out at once");
-}
+});
 
-{
-    // PERF-006: idle = ~1 read per second; an event = a handful of settle reads, not 1.5 s of 60 Hz
+test("PERF-006: event-driven IPC rate (idle ~1 Hz, event settle <= 8, mouse drag >= 55 Hz)", () => {
     timers.length = 0;
     const { s, calls, wins } = mkGeoHub();
     settle(5000);
@@ -320,7 +212,7 @@ const settle = (ms = 3000) => advance(ms);
     // a window event: the handler refreshes once and starts the settle reads; the layout lands in the settle window
     const r1 = calls.refreshToplevels;
     s.refreshGeo(true); s.geoSettle();
-    wins[0].lastIpcObject = { ...wins[0].lastIpcObject, at: [100, 0] };       // Hyprland reports the animation's goal
+    wins[0].lastIpcObject = { ...wins[0].lastIpcObject, at: [100, 0] };
     settle(1500);
     const perEvent = calls.refreshToplevels - r1;
     console.log("IPC refreshes in the 1.5 s after one window event:", perEvent, "(was ~94 at 60 Hz)");
@@ -330,7 +222,6 @@ const settle = (ms = 3000) => advance(ms);
 
     // an unannounced change (a mouse drag): 60 Hz while it lasts, then warm, then idle again
     settle(10_000);
-    // (the first move is seen by the idle poll, within 1 s; from then on every frame is read)
     let r2 = 0;
     for (let i = 0; i < 40; i++) {
         if (i === 20) r2 = calls.refreshToplevels;
@@ -345,10 +236,9 @@ const settle = (ms = 3000) => advance(ms);
     assert.equal(s.geoHot, false); assert.equal(s.geoWarm, true);
     settle(6000);
     assert.equal(s.geoWarm, false, "back to the idle safety poll");
-}
+});
 
-{
-    // BUG-009: IPC misses keep the last good geometry; hyprctl only takes over after 3 misses in a row, never next to IPC
+test("BUG-009: IPC misses keep last good geometry and hyprctl fallback takes over only after 3 misses", () => {
     timers.length = 0;
     const { s, calls, wins } = mkGeoHub({ start: false });
     s.ipcPoll();
@@ -356,7 +246,7 @@ const settle = (ms = 3000) => advance(ms);
     const good = s.glassClients;
     assert.equal(good.length, 1);
     const saved = wins[0].lastIpcObject;
-    wins[0].lastIpcObject = null;                       // Hyprland has not answered the refresh yet
+    wins[0].lastIpcObject = null;
     s.ipcPoll();
     assert.equal(s.ipcOk, false);
     assert.equal(s.glassClients, good, "a miss must not blank the backdrops");
@@ -372,7 +262,6 @@ const settle = (ms = 3000) => advance(ms);
     s.ipcPoll();
     assert.equal(s.ipcMiss, 0); assert.equal(s.ipcOk, true);
     assert.equal(s.geoFallback, false, "IPC back: the fallback stops");
-    // a hyprctl answer that lands after IPC came back is dropped
     for (const id of ["geoProc", "geoProcLegacy"]) {
         const at = shell.indexOf(`id: ${id}`);
         const collector = block(shell, shell.indexOf("onStreamFinished:", at));
@@ -380,10 +269,9 @@ const settle = (ms = 3000) => advance(ms);
     }
     assert.match(shell, /Timer \{\s*interval: sharedHub\.geoHot \? 90 : [^\n]*\n\s*repeat: true\n\s*running: sharedHub\.geoFallback/);
     assert.match(shell, /readonly property bool geoFallback: geoWanted && !ipcOk && \(ipcBroken \|\| ipcMiss >= 3\)/);
-}
+});
 
-// ── PERF-007: a workspace switch runs one direct query (no shell); only a changed answer runs the full wpProc
-{
+test("PERF-007: workspace switch runs one direct wallpaper query and only changed answers run wpProc", async () => {
     const mk = (tools, answers) => {
         const procs = [];
         const s = { wallpaperTools: tools, wpSig: "", wpStart: 0, full: 0, refreshWallpaper() { this.full++; } };
@@ -440,6 +328,4 @@ const settle = (ms = 3000) => advance(ms);
     assert.match(shell, /id: wpFileKick; interval: 250; onTriggered: sharedHub\.refreshWallpaper\(\)/);
     assert.equal((shell.match(/onFileChanged: \{ sharedHub\.wpAttempts = 0; wpFileKick\.restart\(\); \}/g) || []).length, 2);
     assert.doesNotMatch(block(shell, shell.indexOf("function wallpaperSwitchProbe(")), /wpProc|"sh"/);
-}
-
-console.log("ok");
+});
