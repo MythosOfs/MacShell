@@ -206,10 +206,12 @@ function arrayExprAfter(src, needle) {
         "MacShell/QuickLook.qml": ["openScreen"],
     })) {
         const src = read(file);
+        const surfaceSrc = file === "MacShell/WritingTools.qml" ? read("MacShell/WritingToolsWindow.qml") : src;
         assert.doesNotMatch(src, /screen:\s*(?:root\.)?focusedScreen\(\)/, `${file}: live focusedScreen binding remains`);
+        assert.doesNotMatch(surfaceSrc, /screen:\s*(?:root\.)?focusedScreen\(\)/, `${file} surface: live focusedScreen binding remains`);
         for (const prop of screens) {
             assert.match(src, new RegExp(`property var ${prop}:`), `${file}: missing ${prop}`);
-            assert.match(src, new RegExp(`screen: root\\.${prop}`), `${file}: ${prop} not wired to a surface`);
+            assert.match(surfaceSrc, new RegExp(`screen: root\\.${prop}`), `${file}: ${prop} not wired to a surface`);
         }
     }
     const eco = read("MacShell/EcosystemApps.qml");
@@ -272,7 +274,8 @@ function readFileSyncAbs(p) { return readFileSync(p, "utf8"); }
         assert.match(body, /focusInstruction\(\)/, `${fn} requests focus through the root signal`);
     }
     assert.match(wt, /property int instrFocusRequest:\s*0/);
-    const field = wt.slice(wt.indexOf("id: instrField"), wt.indexOf("Text {", wt.indexOf("id: instrField")));
+    const wtWin = read("MacShell/WritingToolsWindow.qml");
+    const field = wtWin.slice(wtWin.indexOf("id: instrField"), wtWin.indexOf("Text {", wtWin.indexOf("id: instrField")));
     assert.match(field, /onInstrFocusRequestChanged\(\)/, "focus happens from inside the TextInput scope");
     assert.match(field, /instrField\.forceActiveFocus\(\)/);
 }

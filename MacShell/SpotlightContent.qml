@@ -22,6 +22,7 @@ Scope {
     property bool providerFailed: false
     property string failedFor: ""     // last query whose provider run crashed (avoids binding-driven crash loops)
     property bool providerClientReady: false
+    property bool providerStopping: false
     property int providerReqSeq: 0
     property int providerActiveReqId: 0
     property string providerPendingQuery: ""
@@ -50,8 +51,8 @@ Scope {
                 run: sc.actionRun(h.action)
             });
         }
-        sc.rows = rows;
         sc.resultsFor = forQ;
+        sc.rows = rows;
         sc.failedFor = "";
     }
     function sendProviderQuery(q) {
@@ -73,6 +74,7 @@ Scope {
         sc.providerFailed = false;
         clientIdleTimer.restart();
         if (!providerProc.running) {
+            sc.providerStopping = false;
             sc.providerClientReady = false;
             sc.providerPendingQuery = sc.runFor;
             providerProc.running = true;
@@ -96,6 +98,7 @@ Scope {
         }
         if (!msg || typeof msg !== "object") { sc.providerFailed = true; return; }
         if (msg.type === "ready") {
+            if (sc.providerStopping) return;
             sc.providerClientReady = true;
             var pq = sc.providerPendingQuery || sc.query;
             sc.providerPendingQuery = "";
@@ -124,8 +127,14 @@ Scope {
         stdout: SplitParser { onRead: line => sc.handleProviderLine(line) }
         onExited: (exitCode, exitStatus) => {
             var wasReady = sc.providerClientReady;
+            var wasStopping = sc.providerStopping;
+            sc.providerStopping = false;
             sc.providerClientReady = false;
             sc.providerPendingQuery = "";
+            if (wasStopping) {
+                sc.providerFailed = false;
+                return;
+            }
             var crashed = exitCode !== 0 || exitStatus !== 0 || sc.providerFailed;
             sc.providerFailed = false;
             if (sc.query.length >= 2 && sc.runFor !== sc.query) { debounce.restart(); return; }      // the user typed on: latest query wins
@@ -206,6 +215,8 @@ Scope {
     property string semFailedFor: ""
     property bool semUseClient: true
     property bool semClientReady: false
+    property bool semStopping: false
+    property int semClientFailCount: 0
     property int semReqSeq: 0
     property int semActiveReqId: 0
     property string semPendingQuery: ""
@@ -241,8 +252,8 @@ Scope {
             });
         }
         sc.semHits = Array.isArray(a) ? a : [];
-        sc.semRows = rows;
         sc.semResultsFor = forQ;
+        sc.semRows = rows;
         sc.semFailedFor = "";
     }
     function sendSemanticQuery(q) {
@@ -268,6 +279,7 @@ Scope {
         }
         sc.semFor = sc.semQuery;
         if (!semProc.running) {
+            sc.semStopping = false;
             sc.semClientReady = false;
             sc.semGotLine = false;
             sc.semPendingQuery = sc.semFor;
@@ -293,7 +305,9 @@ Scope {
         }
         if (!msg || typeof msg !== "object") { sc.semFailed = true; return; }
         if (msg.type === "ready") {
+            if (sc.semStopping) return;
             sc.semClientReady = true;
+            sc.semClientFailCount = 0;
             var pq = sc.semPendingQuery || sc.semQuery;
             sc.semPendingQuery = "";
             if (pq.length >= 2) sc.sendSemanticQuery(pq);
@@ -313,12 +327,14 @@ Scope {
         debounce.stop();
         semDebounce.stop();
         clientIdleTimer.stop();
-        if (providerProc.running && sc.providerClientReady) {
+        if (providerProc.running) {
+            sc.providerStopping = true;
             sc.providerClientReady = false;
             sc.providerPendingQuery = "";
             providerProc.running = false;
         }
-        if (semProc.running && sc.semClientReady) {
+        if (semProc.running) {
+            sc.semStopping = true;
             sc.semClientReady = false;
             sc.semPendingQuery = "";
             semProc.running = false;
@@ -329,12 +345,14 @@ Scope {
         interval: 30000
         repeat: false
         onTriggered: {
-            if (providerProc.running && sc.providerClientReady) {
+            if (providerProc.running) {
+                sc.providerStopping = true;
                 sc.providerClientReady = false;
                 sc.providerPendingQuery = "";
                 providerProc.running = false;
             }
-            if (semProc.running && sc.semClientReady) {
+            if (semProc.running) {
+                sc.semStopping = true;
                 sc.semClientReady = false;
                 sc.semPendingQuery = "";
                 semProc.running = false;
@@ -354,19 +372,35 @@ Scope {
         stdout: SplitParser { onRead: line => sc.handleSemanticLine(line) }
         onExited: (exitCode, exitStatus) => {
             var wasReady = sc.semClientReady;
+            var wasStopping = sc.semStopping;
             var gotLine = sc.semGotLine;
+            sc.semStopping = false;
             sc.semClientReady = false;
             sc.semPendingQuery = "";
             sc.semGotLine = false;
+            if (wasStopping) {
+                sc.semFailed = false;
+                return;
+            }
             // Clean fallback when semantic-search.py does not yet expose `client` (exits 2 with usage).
             if (sc.semUseClient && !wasReady && !gotLine && exitCode === 2) {
                 sc.semUseClient = false;
+                sc.semClientFailCount = 0;
                 sc.semFailed = false;
                 if (sc.semQuery.length >= 2) semDebounce.restart();
                 return;
             }
             var crashed = exitCode !== 0 || exitStatus !== 0 || sc.semFailed;
             sc.semFailed = false;
+            // AI3-BUG-007: fall back to CLI after 2 pre-ready crashes of any exit code (e.g. exitCode === 1).
+            if (sc.semUseClient && !wasReady && crashed) {
+                sc.semClientFailCount++;
+                if (sc.semClientFailCount >= 2) {
+                    sc.semUseClient = false;
+                    if (sc.semQuery.length >= 2) semDebounce.restart();
+                    return;
+                }
+            }
             if (sc.semQuery.length >= 2 && sc.semFor !== sc.semQuery) { semDebounce.restart(); return; }
             if (crashed && sc.semFor === sc.semQuery) sc.semFailedFor = sc.semFor;
             else if (sc.semFor === sc.semQuery && !wasReady) sc.semFailedFor = "";
