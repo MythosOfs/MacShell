@@ -209,15 +209,239 @@ def _scan_roots_for(root: str) -> list[str]:
             if os.path.isdir(p)] or [root]
 
 
+# ── Linux inotify support (lazy-loaded only in client_loop index mode) ───────
+
+_IN_MODIFY = 0x00000002
+_IN_CLOSE_WRITE = 0x00000008
+_IN_MOVED_FROM = 0x00000040
+_IN_MOVED_TO = 0x00000080
+_IN_CREATE = 0x00000100
+_IN_DELETE = 0x00000200
+_IN_DELETE_SELF = 0x00000400
+_IN_MOVE_SELF = 0x00000800
+_IN_UNMOUNT = 0x00002000
+_IN_Q_OVERFLOW = 0x00004000
+_IN_IGNORED = 0x00008000
+_IN_ISDIR = 0x40000000
+_IN_NONBLOCK = 0o0004000
+_IN_CLOEXEC = 0o2000000
+_IN_WATCH_MASK = (
+    _IN_CLOSE_WRITE | _IN_MODIFY | _IN_CREATE | _IN_DELETE |
+    _IN_MOVED_TO | _IN_MOVED_FROM | _IN_DELETE_SELF | _IN_MOVE_SELF
+)
+_IN_REBUILD_MASK = _IN_Q_OVERFLOW | _IN_DELETE_SELF | _IN_MOVE_SELF | _IN_UNMOUNT | _IN_IGNORED
+
+_INOTIFY_LIBC = None
+_INOTIFY_LOADED = False
+_INOTIFY_STRUCT = None
+
+
+def _get_inotify_libc():
+    global _INOTIFY_LIBC, _INOTIFY_LOADED, _INOTIFY_STRUCT
+    if _INOTIFY_LOADED:
+        return _INOTIFY_LIBC
+    _INOTIFY_LOADED = True
+    try:
+        import ctypes
+        import ctypes.util
+        import struct
+        lib_name = ctypes.util.find_library("c") or "libc.so.6"
+        libc = ctypes.CDLL(lib_name, use_errno=True)
+        libc.inotify_init1.argtypes = [ctypes.c_int]
+        libc.inotify_init1.restype = ctypes.c_int
+        libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        libc.inotify_add_watch.restype = ctypes.c_int
+        _INOTIFY_STRUCT = struct.Struct("=iIII")
+        _INOTIFY_LIBC = libc
+    except Exception:
+        _INOTIFY_LIBC = None
+    return _INOTIFY_LIBC
+
+
+def _inotify_init() -> int:
+    libc = _get_inotify_libc()
+    if libc is None:
+        return -1
+    try:
+        fd = int(libc.inotify_init1(_IN_NONBLOCK | _IN_CLOEXEC))
+    except Exception:
+        return -1
+    return fd if fd >= 0 else -1
+
+
+def _inotify_add_watch(fd: int, path: str) -> int:
+    if fd < 0:
+        return -1
+    libc = _get_inotify_libc()
+    if libc is None:
+        return -1
+    try:
+        return int(libc.inotify_add_watch(fd, os.fsencode(path), _IN_WATCH_MASK))
+    except Exception:
+        return -1
+
+
+def _close_root_inotify(idx: dict | None) -> None:
+    if idx is None:
+        return
+    fd = idx.get("inotify_fd", -1)
+    if fd >= 0:
+        idx["inotify_fd"] = -1
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _close_all_root_indexes() -> None:
+    old_list: list[dict] = []
+    if _INDEX_LOCK is not None:
+        with _INDEX_LOCK:
+            old_list = list(_ROOT_INDEXES.values())
+            _ROOT_INDEXES.clear()
+    else:
+        old_list = list(_ROOT_INDEXES.values())
+        _ROOT_INDEXES.clear()
+    for idx in old_list:
+        _close_root_inotify(idx)
+
+
+def _root_remove_text(idx: dict, fpath: str) -> None:
+    tidx = idx["text_by_path"].pop(fpath, None)
+    if tidx is None:
+        return
+    text_files = idx["text_files"]
+    item = text_files[tidx]
+    if item is None:
+        return
+    _p, _sz, _mt, _mns, _raw, low, cost = item
+    trigrams = idx["trigrams"]
+    if len(low) >= 3:
+        for tg in {low[i:i + 3] for i in range(len(low) - 2)}:
+            bucket = trigrams.get(tg)
+            if bucket is not None:
+                bucket.discard(tidx)
+                if not bucket:
+                    del trigrams[tg]
+    idx["ram_bytes"] -= cost
+    text_files[tidx] = None
+    idx["free_text_slots"].append(tidx)
+
+
+def _root_remove_entry(idx: dict, fpath: str) -> None:
+    _root_remove_text(idx, fpath)
+    eidx = idx["entry_by_path"].pop(fpath, None)
+    if eidx is None:
+        return
+    idx["entries"][eidx] = None
+    idx["free_entry_slots"].append(eidx)
+
+
+def _root_upsert_path(idx: dict, path: str) -> bool:
+    """Incrementally update/remove one file in root index. Return False if a full rebuild is required."""
+    name = os.path.basename(path)
+    if not name or name[0] == ".":
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        _root_remove_entry(idx, path)
+        return True
+    is_sym = stat.S_ISLNK(st.st_mode)
+    if stat.S_ISDIR(st.st_mode):
+        return name in SKIP_DIRS
+    if is_sym:
+        try:
+            if os.path.isdir(path):
+                return name in SKIP_DIRS
+        except OSError:
+            pass
+    is_reg = (not is_sym) and stat.S_ISREG(st.st_mode)
+    sz = int(st.st_size)
+    mt = float(st.st_mtime)
+    mns = int(st.st_mtime_ns)
+    entry_by_path = idx["entry_by_path"]
+    entries = idx["entries"]
+    eidx = entry_by_path.get(path)
+    rec = (path, name, name.lower(), False, sz, mt, mns)
+    if eidx is not None:
+        entries[eidx] = rec
+    else:
+        if len(entry_by_path) >= INDEX_MAX_ENTRIES:
+            return False
+        free_e = idx["free_entry_slots"]
+        if free_e:
+            eidx = free_e.pop()
+            entries[eidx] = rec
+        else:
+            eidx = len(entries)
+            entries.append(rec)
+        entry_by_path[path] = eidx
+    if idx["over_text_cap"]:
+        return True
+    dot = name.rfind(".")
+    if not is_reg or dot < 0 or name[dot:].lower() not in TEXT_EXTS or sz > INDEX_MAX_FILE_BYTES:
+        _root_remove_text(idx, path)
+        return True
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(INDEX_MAX_FILE_BYTES + 1)
+    except OSError:
+        _root_remove_text(idx, path)
+        return True
+    if len(raw) > INDEX_MAX_FILE_BYTES or b"\x00" in raw:
+        _root_remove_text(idx, path)
+        return True
+    _root_remove_text(idx, path)
+    cost = len(raw) * 2
+    if idx["ram_bytes"] + cost > INDEX_MAX_RAM_BYTES:
+        return False
+    if len(idx["text_by_path"]) >= INDEX_MAX_TEXT_FILES:
+        return False
+    text = raw.decode("utf-8", errors="replace")
+    low = text.lower()
+    t_rec = (path, sz, mt, mns, text, low, cost)
+    text_files = idx["text_files"]
+    free_t = idx["free_text_slots"]
+    if free_t:
+        tidx = free_t.pop()
+        text_files[tidx] = t_rec
+    else:
+        tidx = len(text_files)
+        text_files.append(t_rec)
+    idx["text_by_path"][path] = tidx
+    idx["ram_bytes"] += cost
+    trigrams = idx["trigrams"]
+    if len(low) >= 3:
+        for tg in {low[i:i + 3] for i in range(len(low) - 2)}:
+            bucket = trigrams.get(tg)
+            if bucket is None:
+                trigrams[tg] = {tidx}
+            else:
+                bucket.add(tidx)
+    return True
+
+
 def _build_root_index(root: str) -> dict:
     scan_roots = _scan_roots_for(root)
     dir_mtimes: dict[str, int] = {}
+    inotify_fd = _inotify_init()
+    wd_to_dir: dict[int, str] = {}
+    inotify_ok = inotify_fd >= 0
+    if inotify_fd >= 0:
+        wd = _inotify_add_watch(inotify_fd, root)
+        if wd >= 0:
+            wd_to_dir[wd] = root
+        else:
+            inotify_ok = False
     try:
         dir_mtimes[root] = os.stat(root).st_mtime_ns
     except OSError:
         pass
-    entries: list[tuple[str, str, str, bool, int, float]] = []
-    text_files: list[tuple[str, int, float, str, str]] = []
+    entries: list[tuple[str, str, str, bool, int, float, int] | None] = []
+    entry_by_path: dict[str, int] = {}
+    text_files: list[tuple[str, int, float, int, str, str, int] | None] = []
+    text_by_path: dict[str, int] = {}
     trigrams: dict[str, set[int]] = {}
     ram_bytes = 0
     over_entry_cap = False
@@ -229,12 +453,19 @@ def _build_root_index(root: str) -> dict:
     stack: list[tuple[str, int]] = [(base, 0) for base in reversed(scan_roots)]
     while stack and not _INDEX_STOP:
         dirpath, depth = stack.pop()
+        # Register watch BEFORE scanning so concurrent edits land in inotify queue.
+        if inotify_fd >= 0 and dirpath != root:
+            wd = _inotify_add_watch(inotify_fd, dirpath)
+            if wd >= 0:
+                wd_to_dir[wd] = dirpath
+            else:
+                inotify_ok = False
         try:
             dir_mtimes[dirpath] = os.stat(dirpath).st_mtime_ns
         except OSError:
             continue
-        dir_entries: list[tuple[str, str, str, bool, int, float]] = []
-        file_entries: list[tuple[str, str, str, bool, int, float]] = []
+        dir_entries: list[tuple[str, str, str, bool, int, float, int]] = []
+        file_entries: list[tuple[str, str, str, bool, int, float, int]] = []
         subdirs: list[tuple[str, int]] = []
         try:
             with scandir(dirpath) as it:
@@ -257,10 +488,10 @@ def _build_root_index(root: str) -> dict:
                             subdirs.append((entry.path, depth + 1))
                         try:
                             st = entry.stat(follow_symlinks=False)
-                            sz, mt = int(st.st_size), float(st.st_mtime)
+                            sz, mt, mns = int(st.st_size), float(st.st_mtime), int(st.st_mtime_ns)
                         except OSError:
-                            sz, mt = 0, 0.0
-                        dir_entries.append((entry.path, name, name.lower(), True, sz, mt))
+                            sz, mt, mns = 0, 0.0, 0
+                        dir_entries.append((entry.path, name, name.lower(), True, sz, mt, mns))
                         continue
                     is_dir = False
                     if is_sym:
@@ -272,18 +503,18 @@ def _build_root_index(root: str) -> dict:
                             continue
                     try:
                         st = entry.stat(follow_symlinks=False)
-                        sz, mt = int(st.st_size), float(st.st_mtime)
+                        sz, mt, mns = int(st.st_size), float(st.st_mtime), int(st.st_mtime_ns)
                         is_reg = (not is_sym) and stat.S_ISREG(st.st_mode)
                     except OSError:
-                        sz, mt, is_reg = 0, 0.0, False
+                        sz, mt, mns, is_reg = 0, 0.0, 0, False
                     if is_dir:
-                        dir_entries.append((entry.path, name, name.lower(), True, sz, mt))
+                        dir_entries.append((entry.path, name, name.lower(), True, sz, mt, mns))
                     else:
-                        file_entries.append((entry.path, name, name.lower(), False, sz, mt))
+                        file_entries.append((entry.path, name, name.lower(), False, sz, mt, mns))
                         if is_reg and not over_text_cap:
                             dot = name.rfind(".")
                             if dot >= 0 and name[dot:].lower() in text_exts and sz <= INDEX_MAX_FILE_BYTES:
-                                if len(text_files) >= INDEX_MAX_TEXT_FILES:
+                                if len(text_by_path) >= INDEX_MAX_TEXT_FILES:
                                     over_text_cap = True
                                 else:
                                     try:
@@ -300,7 +531,8 @@ def _build_root_index(root: str) -> dict:
                                             text = raw.decode("utf-8", errors="replace")
                                             low = text.lower()
                                             tidx = len(text_files)
-                                            text_files.append((entry.path, sz, mt, text, low))
+                                            text_files.append((entry.path, sz, mt, mns, text, low, cost))
+                                            text_by_path[entry.path] = tidx
                                             if len(low) >= 3:
                                                 for tg in {low[i:i + 3] for i in range(len(low) - 2)}:
                                                     bucket = trigrams.get(tg)
@@ -311,12 +543,14 @@ def _build_root_index(root: str) -> dict:
         except OSError:
             continue
         for item in dir_entries:
+            entry_by_path[item[0]] = len(entries)
             entries.append(item)
             if len(entries) >= INDEX_MAX_ENTRIES:
                 over_entry_cap = True
                 break
         if not over_entry_cap:
             for item in file_entries:
+                entry_by_path[item[0]] = len(entries)
                 entries.append(item)
                 if len(entries) >= INDEX_MAX_ENTRIES:
                     over_entry_cap = True
@@ -328,34 +562,117 @@ def _build_root_index(root: str) -> dict:
 
     if over_text_cap:
         text_files = []
+        text_by_path = {}
         trigrams = {}
+        ram_bytes = 0
+    if inotify_fd >= 0 and (over_entry_cap or not wd_to_dir):
+        try:
+            os.close(inotify_fd)
+        except OSError:
+            pass
+        inotify_fd = -1
+        wd_to_dir = {}
+        inotify_ok = False
     return {
         "root": root,
         "scan_roots": scan_roots,
         "dir_mtimes": dir_mtimes,
         "entries": entries,
+        "entry_by_path": entry_by_path,
+        "free_entry_slots": [],
         "text_files": text_files,
+        "text_by_path": text_by_path,
+        "free_text_slots": [],
         "trigrams": trigrams,
+        "ram_bytes": ram_bytes,
         "over_entry_cap": over_entry_cap,
         "over_text_cap": over_text_cap,
+        "inotify_fd": inotify_fd,
+        "wd_to_dir": wd_to_dir,
+        "inotify_ok": inotify_ok,
         "last_check": time.monotonic(),
     }
 
 
 def _index_mtimes_stale(idx: dict) -> bool:
-    dir_mtimes: dict[str, int] = idx["dir_mtimes"]
-    if len(dir_mtimes) > 64:
-        now = time.monotonic()
-        if now - idx["last_check"] < 1.0:
-            return False
-        idx["last_check"] = now
-    for d, old_mt in dir_mtimes.items():
+    """Fallback staleness check when inotify is unavailable or incomplete: checks dir mtimes AND file (mtime_ns, size)."""
+    for d, old_mt in idx["dir_mtimes"].items():
         try:
             if os.stat(d).st_mtime_ns != old_mt:
                 return True
         except OSError:
             return True
+    for item in idx["entries"]:
+        if item is None:
+            continue
+        path, _name, _low, is_dir, old_sz, _mt, old_mns = item
+        if is_dir:
+            continue
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return True
+        if st.st_mtime_ns != old_mns or st.st_size != old_sz:
+            return True
     return False
+
+
+def _sync_root_inotify(idx: dict) -> bool:
+    """Drain queued inotify events (~1 us on EAGAIN) and apply incremental updates. Return False if rebuild needed."""
+    fd = idx["inotify_fd"]
+    if fd < 0:
+        return not _index_mtimes_stale(idx)
+    wd_to_dir = idx["wd_to_dir"]
+    root = idx["root"]
+    changed_paths: set[str] = set()
+    unpack = _INOTIFY_STRUCT.unpack_from
+    while True:
+        try:
+            buf = os.read(fd, 65536)
+        except BlockingIOError:
+            break
+        except InterruptedError:
+            continue
+        except OSError:
+            return False
+        if not buf:
+            break
+        off = 0
+        blen = len(buf)
+        while off + 16 <= blen:
+            wd, mask, _cookie, name_len = unpack(buf, off)
+            off += 16
+            raw_name = buf[off:off + name_len]
+            off += name_len
+            if mask & _IN_REBUILD_MASK:
+                return False
+            dirpath = wd_to_dir.get(wd)
+            if dirpath is None:
+                continue
+            name_bytes = raw_name.rstrip(b"\x00")
+            if not name_bytes:
+                return False
+            try:
+                name = os.fsdecode(name_bytes)
+            except Exception:
+                return False
+            if name.startswith("."):
+                continue
+            if dirpath == root and idx["scan_roots"] != [root]:
+                if name in ("Documents", "Desktop", "Downloads", "Pictures", "Notes", "Projects", "src"):
+                    return False
+                continue
+            if mask & _IN_ISDIR:
+                if name not in SKIP_DIRS:
+                    return False
+                continue
+            changed_paths.add(os.path.join(dirpath, name))
+    if not idx["inotify_ok"] and _index_mtimes_stale(idx):
+        return False
+    for p in changed_paths:
+        if not _root_upsert_path(idx, p):
+            return False
+    return True
 
 
 def _start_index_build(root: str) -> None:
@@ -371,11 +688,20 @@ def _start_index_build(root: str) -> None:
         try:
             idx = _build_root_index(root)
             if _INDEX_STOP:
+                _close_root_inotify(idx)
                 return
+            old_evicted: list[dict] = []
             with _INDEX_LOCK:
                 if len(_ROOT_INDEXES) >= INDEX_MAX_ROOTS and root not in _ROOT_INDEXES:
-                    _ROOT_INDEXES.pop(next(iter(_ROOT_INDEXES)), None)
+                    evicted = _ROOT_INDEXES.pop(next(iter(_ROOT_INDEXES)), None)
+                    if evicted is not None:
+                        old_evicted.append(evicted)
+                prev = _ROOT_INDEXES.get(root)
                 _ROOT_INDEXES[root] = idx
+                if prev is not None and prev is not idx:
+                    old_evicted.append(prev)
+            for old in old_evicted:
+                _close_root_inotify(old)
         finally:
             with _INDEX_LOCK:
                 _INDEX_BUILDING.discard(root)
@@ -408,7 +734,10 @@ def _query_trigram_text(idx: dict, ql: str, results: list[dict], seen: set[str],
     for tidx in cand:
         if len(results) >= cap:
             break
-        fpath, sz, mt, raw_text, low = text_files[tidx]
+        item = text_files[tidx]
+        if item is None:
+            continue
+        fpath, sz, mt, _mns, raw_text, low, _cost = item
         if fpath in seen:
             continue
         pos = low.find(ql)
@@ -487,7 +816,10 @@ def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
     cap = limit * 2
     results: list[dict] = []
     seen: set[str] = set()
-    for path_str, _name, name_low, is_dir, sz, mt in idx["entries"]:
+    for item in idx["entries"]:
+        if item is None:
+            continue
+        path_str, _name, name_low, is_dir, sz, mt, _mns = item
         if len(results) >= cap:
             break
         if ql in name_low:
@@ -525,20 +857,45 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
         return []
 
     if _INDEX_ENABLED and _INDEX_LOCK is not None:
+        need_sync_rebuild = False
+        active_entries = 0
         with _INDEX_LOCK:
             idx = _ROOT_INDEXES.get(root)
-        if idx is not None:
-            if _index_mtimes_stale(idx):
-                if len(idx["entries"]) <= 2000:
-                    idx = _build_root_index(root)
-                    with _INDEX_LOCK:
-                        _ROOT_INDEXES[root] = idx
+            if idx is not None:
+                if idx["over_entry_cap"]:
+                    now = time.monotonic()
+                    if now - idx["last_check"] >= 2.0:
+                        idx["last_check"] = now
+                        for d, old_mt in idx["dir_mtimes"].items():
+                            try:
+                                if os.stat(d).st_mtime_ns != old_mt:
+                                    need_sync_rebuild = True
+                                    break
+                            except OSError:
+                                need_sync_rebuild = True
+                                break
+                        active_entries = len(idx["entry_by_path"])
+                elif not _sync_root_inotify(idx):
+                    need_sync_rebuild = True
+                    active_entries = len(idx["entry_by_path"])
                 else:
-                    _start_index_build(root)
-            if not idx["over_entry_cap"]:
-                return _search_indexed(idx, q, ql, limit)
-        else:
+                    return _search_indexed(idx, q, ql, limit)
+        if idx is None:
             _start_index_build(root)
+        elif need_sync_rebuild:
+            if active_entries <= 2000:
+                new_idx = _build_root_index(root)
+                old_idx = None
+                with _INDEX_LOCK:
+                    old_idx = _ROOT_INDEXES.get(root)
+                    _ROOT_INDEXES[root] = new_idx
+                if old_idx is not None and old_idx is not new_idx:
+                    _close_root_inotify(old_idx)
+                if not new_idx["over_entry_cap"]:
+                    with _INDEX_LOCK:
+                        return _search_indexed(new_idx, q, ql, limit)
+            else:
+                _start_index_build(root)
 
     results: list[dict] = []
     seen: set[str] = set()
@@ -690,7 +1047,7 @@ def _client_idle() -> float:
 
 
 def _handle_client_request(req: dict) -> tuple[dict, bool]:
-    req_id = _safe_req_id(req.get("id"))
+    req_id = _safe_req_id(req["id"]) if "id" in req else None
     op = str(req.get("op") or req.get("cmd") or "").strip().lower()
     if op == "ping":
         return {"id": req_id, "ok": True, "op": "ping", "pid": os.getpid()}, False
@@ -781,7 +1138,8 @@ def client_loop() -> int:
                 try:
                     resp, should_stop = _handle_client_request(req)
                 except Exception as err:  # noqa: BLE001
-                    resp, should_stop = {"id": _safe_req_id(req.get("id")), "ok": False, "error": str(err)}, False
+                    err_id = _safe_req_id(req["id"]) if "id" in req else None
+                    resp, should_stop = {"id": err_id, "ok": False, "error": str(err)}, False
                 if not write_line(dumps(resp) + "\n"):
                     return 0
                 if should_stop:
@@ -791,6 +1149,7 @@ def client_loop() -> int:
     finally:
         _INDEX_STOP = True
         _INDEX_ENABLED = False
+        _close_all_root_indexes()
 
 
 def main(argv: list[str]) -> int:

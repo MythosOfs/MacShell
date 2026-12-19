@@ -266,9 +266,12 @@ def _close_caches() -> None:
     with _MEDIA_REFRESH_LOCK:
         _MEDIA_REFRESH_STATE["running"] = False
     with _CONTENT_IDX_LOCK:
+        old_state = _CONTENT_IDX["state"]
         _CONTENT_IDX["state"] = None
         _CONTENT_IDX["building_key"] = None
         _CONTENT_IDX["building"] = False
+    if old_state is not None:
+        _close_content_inotify(old_state)
 
 
 def _reset_closing() -> None:
@@ -922,17 +925,201 @@ def content_dirs() -> list[str]:
     return out
 
 
+# ── Linux inotify support for zero-overhead incremental index updates ────────
+
+_IN_MODIFY = 0x00000002
+_IN_CLOSE_WRITE = 0x00000008
+_IN_MOVED_FROM = 0x00000040
+_IN_MOVED_TO = 0x00000080
+_IN_CREATE = 0x00000100
+_IN_DELETE = 0x00000200
+_IN_DELETE_SELF = 0x00000400
+_IN_MOVE_SELF = 0x00000800
+_IN_UNMOUNT = 0x00002000
+_IN_Q_OVERFLOW = 0x00004000
+_IN_IGNORED = 0x00008000
+_IN_ISDIR = 0x40000000
+_IN_NONBLOCK = 0o0004000
+_IN_CLOEXEC = 0o2000000
+_IN_WATCH_MASK = (
+    _IN_CLOSE_WRITE | _IN_MODIFY | _IN_CREATE | _IN_DELETE |
+    _IN_MOVED_TO | _IN_MOVED_FROM | _IN_DELETE_SELF | _IN_MOVE_SELF
+)
+_IN_REBUILD_MASK = _IN_Q_OVERFLOW | _IN_DELETE_SELF | _IN_MOVE_SELF | _IN_UNMOUNT | _IN_IGNORED
+
+_INOTIFY_LIBC = None
+_INOTIFY_LOADED = False
+_INOTIFY_STRUCT = None
+
+
+def _get_inotify_libc():
+    global _INOTIFY_LIBC, _INOTIFY_LOADED, _INOTIFY_STRUCT
+    if _INOTIFY_LOADED:
+        return _INOTIFY_LIBC
+    _INOTIFY_LOADED = True
+    try:
+        import ctypes
+        import ctypes.util
+        import struct
+        lib_name = ctypes.util.find_library("c") or "libc.so.6"
+        libc = ctypes.CDLL(lib_name, use_errno=True)
+        libc.inotify_init1.argtypes = [ctypes.c_int]
+        libc.inotify_init1.restype = ctypes.c_int
+        libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        libc.inotify_add_watch.restype = ctypes.c_int
+        _INOTIFY_STRUCT = struct.Struct("=iIII")
+        _INOTIFY_LIBC = libc
+    except Exception:
+        _INOTIFY_LIBC = None
+    return _INOTIFY_LIBC
+
+
+def _inotify_init() -> int:
+    libc = _get_inotify_libc()
+    if libc is None:
+        return -1
+    try:
+        fd = int(libc.inotify_init1(_IN_NONBLOCK | _IN_CLOEXEC))
+    except Exception:
+        return -1
+    return fd if fd >= 0 else -1
+
+
+def _inotify_add_watch(fd: int, path: str) -> int:
+    if fd < 0:
+        return -1
+    libc = _get_inotify_libc()
+    if libc is None:
+        return -1
+    try:
+        return int(libc.inotify_add_watch(fd, os.fsencode(path), _IN_WATCH_MASK))
+    except Exception:
+        return -1
+
+
+def _close_content_inotify(state: dict) -> None:
+    fd = state.get("inotify_fd", -1)
+    if fd >= 0:
+        state["inotify_fd"] = -1
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _content_remove_idx(state: dict, idx: int) -> None:
+    files = state["files"]
+    entry = files[idx]
+    if entry is None:
+        return
+    path, _name, _shown, _raw_text, low, _mt, _sz, cost = entry
+    trigrams = state["trigrams"]
+    if len(low) >= 3:
+        for tg in {low[i:i + 3] for i in range(len(low) - 2)}:
+            bucket = trigrams.get(tg)
+            if bucket is not None:
+                bucket.discard(idx)
+                if not bucket:
+                    del trigrams[tg]
+    state["ram_bytes"] -= cost
+    files[idx] = None
+    state["path_to_idx"].pop(path, None)
+    state["free_slots"].append(idx)
+
+
+def _content_upsert_path(state: dict, path: str) -> bool:
+    """Incrementally update/remove one file in content index. Return False if a full rebuild is required."""
+    name = os.path.basename(path)
+    if not name or name[0] == ".":
+        return True
+    path_to_idx = state["path_to_idx"]
+    old_idx = path_to_idx.get(path)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        if old_idx is not None:
+            _content_remove_idx(state, old_idx)
+        return True
+    if stat.S_ISDIR(st.st_mode):
+        return name in _CONTENT_SKIP_DIRS
+    if not stat.S_ISREG(st.st_mode):
+        if old_idx is not None:
+            _content_remove_idx(state, old_idx)
+        return True
+    dot = name.rfind(".")
+    if dot < 0 or name[dot:].lower() not in _CONTENT_EXT_SET:
+        if old_idx is not None:
+            _content_remove_idx(state, old_idx)
+        return True
+    if st.st_size > CONTENT_MAX_FILE_BYTES:
+        if old_idx is not None:
+            _content_remove_idx(state, old_idx)
+        return True
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(CONTENT_MAX_FILE_BYTES + 1)
+    except OSError:
+        if old_idx is not None:
+            _content_remove_idx(state, old_idx)
+        return True
+    if len(raw) > CONTENT_MAX_FILE_BYTES or b"\x00" in raw:
+        if old_idx is not None:
+            _content_remove_idx(state, old_idx)
+        return True
+    if old_idx is not None:
+        _content_remove_idx(state, old_idx)
+    cost = len(raw) * 2
+    if state["ram_bytes"] + cost > CONTENT_MAX_RAM_BYTES:
+        return False
+    if len(path_to_idx) >= CONTENT_MAX_FILES:
+        return False
+    text = raw.decode("utf-8", errors="replace")
+    low = text.lower()
+    home = state["home"]
+    shown = "~" + path[len(home):] if path.startswith(state["home_prefix"]) else path
+    files = state["files"]
+    free_slots = state["free_slots"]
+    if free_slots:
+        idx = free_slots.pop()
+        files[idx] = (path, name, shown, text, low, st.st_mtime_ns, st.st_size, cost)
+    else:
+        idx = len(files)
+        files.append((path, name, shown, text, low, st.st_mtime_ns, st.st_size, cost))
+    path_to_idx[path] = idx
+    state["ram_bytes"] += cost
+    trigrams = state["trigrams"]
+    if len(low) >= 3:
+        for tg in {low[i:i + 3] for i in range(len(low) - 2)}:
+            bucket = trigrams.get(tg)
+            if bucket is None:
+                trigrams[tg] = {idx}
+            else:
+                bucket.add(idx)
+    return True
+
+
 def _build_content_index(dirs: tuple[str, ...]) -> dict:
     home = os.path.expanduser("~")
     home_prefix = home + "/"
     dir_mtimes: dict[str, int] = {}
-    files: list[tuple[str, str, str, str, str]] = []   # (path, name, shown, raw_text, lower_text)
+    files: list[tuple[str, str, str, str, str, int, int, int] | None] = []
+    path_to_idx: dict[str, int] = {}
     trigrams: dict[str, set[int]] = {}
     ram_bytes = 0
     over_cap = False
+    inotify_fd = _inotify_init()
+    wd_to_dir: dict[int, str] = {}
+    inotify_ok = inotify_fd >= 0
     stack: list[tuple[str, int]] = [(d, 0) for d in reversed(dirs)]
     while stack:
         dirpath, depth = stack.pop()
+        # Register watch BEFORE scanning so concurrent edits land in inotify queue.
+        if inotify_fd >= 0:
+            wd = _inotify_add_watch(inotify_fd, dirpath)
+            if wd >= 0:
+                wd_to_dir[wd] = dirpath
+            else:
+                inotify_ok = False
         try:
             dst = os.stat(dirpath)
             dir_mtimes[dirpath] = dst.st_mtime_ns
@@ -962,7 +1149,7 @@ def _build_content_index(dirs: tuple[str, ...]) -> dict:
                         continue
                     if not stat.S_ISREG(st.st_mode) or st.st_size > CONTENT_MAX_FILE_BYTES:
                         continue
-                    if len(files) >= CONTENT_MAX_FILES:
+                    if len(path_to_idx) >= CONTENT_MAX_FILES:
                         over_cap = True
                         stack.clear()
                         break
@@ -984,7 +1171,8 @@ def _build_content_index(dirs: tuple[str, ...]) -> dict:
                     path = entry.path
                     shown = "~" + path[len(home):] if path.startswith(home_prefix) else path
                     idx = len(files)
-                    files.append((path, name, shown, text, low))
+                    files.append((path, name, shown, text, low, st.st_mtime_ns, st.st_size, cost))
+                    path_to_idx[path] = idx
                     if len(low) >= 3:
                         seen_tg = {low[i:i + 3] for i in range(len(low) - 2)}
                         for tg in seen_tg:
@@ -995,31 +1183,113 @@ def _build_content_index(dirs: tuple[str, ...]) -> dict:
                                 bucket.add(idx)
         except OSError:
             continue
+    if inotify_fd >= 0 and (over_cap or not wd_to_dir):
+        try:
+            os.close(inotify_fd)
+        except OSError:
+            pass
+        inotify_fd = -1
+        wd_to_dir = {}
+        inotify_ok = False
     return {
         "key": dirs,
         "dir_mtimes": dir_mtimes,
         "files": files,
+        "path_to_idx": path_to_idx,
+        "free_slots": [],
         "trigrams": trigrams,
+        "ram_bytes": ram_bytes,
         "over_cap": over_cap,
         "home": home,
+        "home_prefix": home_prefix,
+        "inotify_fd": inotify_fd,
+        "wd_to_dir": wd_to_dir,
+        "inotify_ok": inotify_ok,
         "last_check": time.monotonic(),
     }
 
 
 def _content_mtimes_stale(state: dict) -> bool:
-    dir_mtimes: dict[str, int] = state["dir_mtimes"]
-    if len(dir_mtimes) > 64:
-        now = time.monotonic()
-        if now - state["last_check"] < 1.0:
-            return False
-        state["last_check"] = now
-    for d, old_mt in dir_mtimes.items():
+    """Fallback staleness check when inotify is unavailable or incomplete: checks dir mtimes AND file (mtime_ns, size)."""
+    for d, old_mt in state["dir_mtimes"].items():
         try:
             if os.stat(d).st_mtime_ns != old_mt:
                 return True
         except OSError:
             return True
+    for entry in state["files"]:
+        if entry is None:
+            continue
+        path, _name, _shown, _raw_text, _low, old_mt, old_sz, _cost = entry
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return True
+        if st.st_mtime_ns != old_mt or st.st_size != old_sz:
+            return True
     return False
+
+
+def _sync_content_inotify(state: dict) -> bool:
+    """Drain queued inotify events (~1 us on EAGAIN) and apply incremental updates. Return False if rebuild needed."""
+    fd = state["inotify_fd"]
+    if fd < 0:
+        return not _content_mtimes_stale(state)
+    wd_to_dir = state["wd_to_dir"]
+    changed_paths: set[str] = set()
+    unpack = _INOTIFY_STRUCT.unpack_from
+    while True:
+        try:
+            buf = os.read(fd, 65536)
+        except BlockingIOError:
+            break
+        except InterruptedError:
+            continue
+        except OSError:
+            return False
+        if not buf:
+            break
+        off = 0
+        blen = len(buf)
+        while off + 16 <= blen:
+            wd, mask, _cookie, name_len = unpack(buf, off)
+            off += 16
+            raw_name = buf[off:off + name_len]
+            off += name_len
+            if mask & _IN_REBUILD_MASK:
+                return False
+            dirpath = wd_to_dir.get(wd)
+            if dirpath is None:
+                continue
+            name_bytes = raw_name.rstrip(b"\x00")
+            if not name_bytes:
+                return False
+            try:
+                name = os.fsdecode(name_bytes)
+            except Exception:
+                return False
+            if name.startswith("."):
+                continue
+            if mask & _IN_ISDIR:
+                if name not in _CONTENT_SKIP_DIRS:
+                    return False
+                continue
+            changed_paths.add(os.path.join(dirpath, name))
+    if not state["inotify_ok"] and _content_mtimes_stale(state):
+        return False
+    for p in changed_paths:
+        if not _content_upsert_path(state, p):
+            return False
+    return True
+
+
+def _install_content_state(dirs: tuple[str, ...], new_state: dict) -> None:
+    old_state = None
+    with _CONTENT_IDX_LOCK:
+        old_state = _CONTENT_IDX["state"]
+        _CONTENT_IDX["state"] = new_state
+    if old_state is not None and old_state is not new_state:
+        _close_content_inotify(old_state)
 
 
 def _start_content_build(dirs: tuple[str, ...]) -> None:
@@ -1035,10 +1305,17 @@ def _start_content_build(dirs: tuple[str, ...]) -> None:
         try:
             state = _build_content_index(dirs)
             if _CLOSING:
+                _close_content_inotify(state)
                 return
+            old_state = None
             with _CONTENT_IDX_LOCK:
                 if _CONTENT_IDX["building_key"] == dirs:
+                    old_state = _CONTENT_IDX["state"]
                     _CONTENT_IDX["state"] = state
+                else:
+                    old_state = state
+            if old_state is not None and old_state is not state:
+                _close_content_inotify(old_state)
         finally:
             with _CONTENT_IDX_LOCK:
                 if _CONTENT_IDX["building_key"] == dirs:
@@ -1072,7 +1349,10 @@ def _query_content_index(state: dict, query: str) -> list[dict]:
     files = state["files"]
     hits: list[dict] = []
     for idx in cand:
-        path, name, shown, raw_text, low = files[idx]
+        entry = files[idx]
+        if entry is None:
+            continue
+        path, name, shown, raw_text, low, _mt, _sz, _cost = entry
         pos = low.find(ql)
         if pos < 0:
             continue
@@ -1102,21 +1382,47 @@ def _try_indexed_content(query: str) -> list[dict] | None:
     if not dirs:
         return []
     key = tuple(dirs)
+    need_sync_rebuild = False
     with _CONTENT_IDX_LOCK:
         state = _CONTENT_IDX["state"]
-    if state is None or state["key"] != key:
+        if state is None or state["key"] != key:
+            state = None
+        elif state["over_cap"]:
+            now = time.monotonic()
+            if now - state["last_check"] < 2.0:
+                return None
+            state["last_check"] = now
+            dir_changed = False
+            for d, old_mt in state["dir_mtimes"].items():
+                try:
+                    if os.stat(d).st_mtime_ns != old_mt:
+                        dir_changed = True
+                        break
+                except OSError:
+                    dir_changed = True
+                    break
+            if not dir_changed:
+                return None
+            need_sync_rebuild = True
+            active = len(state["path_to_idx"])
+        elif not _sync_content_inotify(state):
+            need_sync_rebuild = True
+            active = len(state["path_to_idx"])
+        else:
+            return _query_content_index(state, q)
+    if state is None:
         _start_content_build(key)
         return None
-    if _content_mtimes_stale(state):
-        if len(state["files"]) <= 1000:
-            state = _build_content_index(key)
+    if need_sync_rebuild:
+        if active <= 1000:
+            new_state = _build_content_index(key)
+            _install_content_state(key, new_state)
+            if new_state["over_cap"]:
+                return None
             with _CONTENT_IDX_LOCK:
-                _CONTENT_IDX["state"] = state
-        else:
-            _start_content_build(key)
-    if state["over_cap"]:
-        return None
-    return _query_content_index(state, q)
+                return _query_content_index(new_state, q)
+        _start_content_build(key)
+    return None
 
 
 def _provide_content_rg(query: str, deadline: float) -> list[dict]:
@@ -1563,7 +1869,7 @@ def client_loop() -> int:
                 if not isinstance(req, dict):
                     emit({"ok": False, "error": "bad request"})
                     continue
-                req_id = _safe_req_id(req.get("id"))
+                req_id = _safe_req_id(req["id"]) if "id" in req else 0
                 op = req.get("op") or req.get("cmd")
                 if op == "ping":
                     emit({"id": req_id, "ok": True, "result": {"pong": True}})

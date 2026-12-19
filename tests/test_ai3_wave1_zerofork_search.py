@@ -215,6 +215,13 @@ class SafeReqIdTests(unittest.TestCase):
                             resp = json.loads(proc.stdout.readline())
                             self.assertTrue(resp["ok"], f"{script.name}: {resp}")
                             self.assertEqual(resp["id"], expected, f"{script.name}: raw={raw_id!r} got={resp['id']!r}")
+                        # Omitted "id" matches main behavior (0 for spotlight-providers, None for spotlight-search)
+                        proc.stdin.write(json.dumps({"op": "ping"}) + "\n")
+                        proc.stdin.flush()
+                        resp_omitted = json.loads(proc.stdout.readline())
+                        self.assertTrue(resp_omitted["ok"])
+                        expected_omitted = 0 if script is PROVIDERS_PY else None
+                        self.assertEqual(resp_omitted["id"], expected_omitted, f"{script.name}: omitted id got {resp_omitted['id']!r}")
                         proc.stdin.write(json.dumps({"id": 999, "op": op_stop}) + "\n")
                         proc.stdin.flush()
                         self.assertTrue(json.loads(proc.stdout.readline())["ok"])
@@ -634,9 +641,158 @@ class IndexInvalidationAndCapsTests(unittest.TestCase):
                     # Force rebuild under cap=1
                     state = sp._build_content_index((str(notes.resolve()),))
                     self.assertTrue(state["over_cap"])
-                    with sp._CONTENT_IDX_LOCK:
-                        sp._CONTENT_IDX["state"] = state
+                    sp._install_content_state((str(notes.resolve()),), state)
                     self.assertIsNone(sp._try_indexed_content("gamma_overcap_tok"))
+
+
+class InPlaceInotifyRegressionTests(unittest.TestCase):
+    """R1 review blocker: in-place edits (`>>`, overwrites) must be visible immediately with 0 rg forks & no FD leaks."""
+
+    @staticmethod
+    def _open_fd_count() -> int:
+        return len(os.listdir("/proc/self/fd"))
+
+    def test_providers_inplace_append_overwrite_and_same_size_edit_zero_forks(self):
+        with tempfile.TemporaryDirectory(prefix="msh-w1-spino-", dir="/tmp") as td:
+            base = pathlib.Path(td)
+            notes = base / "Notes"
+            notes.mkdir()
+            a_md = notes / "a.md"
+            a_md.write_text("initial_word_alpha\n", encoding="utf-8")
+            sp = _load("sp_ino", PROVIDERS_PY)
+            self.addCleanup(sp._close_caches)
+
+            fd_before = self._open_fd_count()
+            with mock.patch.dict(os.environ, {"HOME": str(base), "MACSHELL_SPOTLIGHT_CONTENT_DIRS": str(notes)}, clear=False):
+                sp.search("initial_word_alpha", ["content"])
+                self.assertTrue(_wait_until(lambda: sp._CONTENT_IDX["state"] is not None, timeout=3.0))
+                self.assertGreaterEqual(sp._CONTENT_IDX["state"]["inotify_fd"], 0)
+                dir_mtime_before = os.stat(notes).st_mtime_ns
+
+                with mock.patch.object(os, "posix_spawn", side_effect=AssertionError("forbidden fork")), \
+                     mock.patch.object(subprocess, "Popen", side_effect=AssertionError("forbidden Popen")), \
+                     mock.patch.object(subprocess, "run", side_effect=AssertionError("forbidden run")):
+                    # 1. In-place append (`>>`) without changing directory mtime
+                    with open(a_md, "a", encoding="utf-8") as fh:
+                        fh.write(" brandnewtoken\n")
+                    self.assertEqual(os.stat(notes).st_mtime_ns, dir_mtime_before)
+                    hits = sp.search("brandnewtoken", ["content"])
+                    self.assertEqual([h["title"] for h in hits], ["a.md"])
+
+                    # 2. In-place overwrite removing brandnewtoken (same dir mtime)
+                    with open(a_md, "w", encoding="utf-8") as fh:
+                        fh.write("initial_word_alpha\n")
+                    self.assertEqual(os.stat(notes).st_mtime_ns, dir_mtime_before)
+                    self.assertEqual(sp.search("brandnewtoken", ["content"]), [])
+
+                    # 3. Same-size in-place overwrite (catches coarse mtime_ns + equal size)
+                    with open(a_md, "w", encoding="utf-8") as fh:
+                        fh.write("samesize_tok_12345\n")
+                    self.assertEqual(len(sp.search("samesize_tok_12345", ["content"])), 1)
+                    with open(a_md, "w", encoding="utf-8") as fh:
+                        fh.write("samesize_tok_98765\n")
+                    self.assertEqual(sp.search("samesize_tok_12345", ["content"]), [])
+                    self.assertEqual(len(sp.search("samesize_tok_98765", ["content"])), 1)
+
+                # Rebuild + close must not leak inotify FDs
+                old_state = sp._CONTENT_IDX["state"]
+                sp._install_content_state((str(notes.resolve()),), sp._build_content_index((str(notes.resolve()),)))
+                self.assertEqual(old_state["inotify_fd"], -1)
+                sp._close_caches()
+                self.assertEqual(self._open_fd_count(), fd_before)
+
+    def test_search_inplace_append_overwrite_and_same_size_edit_zero_forks(self):
+        with tempfile.TemporaryDirectory(prefix="msh-w1-ssino-", dir="/tmp") as td:
+            base = pathlib.Path(td)
+            docs = base / "Documents"
+            docs.mkdir()
+            a_md = docs / "a.md"
+            a_md.write_text("initial_search_tok\n", encoding="utf-8")
+            ss = _load("ss_ino", SEARCH_PY)
+            ss._INDEX_ENABLED = True
+            ss._INDEX_LOCK = threading.Lock()
+            ss._INDEX_STOP = False
+            fd_before = self._open_fd_count()
+            try:
+                ss.search_files("initial_search_tok", str(base))
+                self.assertTrue(_wait_until(lambda: str(base) in ss._ROOT_INDEXES, timeout=3.0))
+                self.assertGreaterEqual(ss._ROOT_INDEXES[str(base)]["inotify_fd"], 0)
+                dir_mtime_before = os.stat(docs).st_mtime_ns
+
+                with mock.patch.object(os, "posix_spawn", side_effect=AssertionError("forbidden fork")), \
+                     mock.patch.object(os, "scandir", side_effect=AssertionError("forbidden scandir")), \
+                     mock.patch.object(subprocess, "Popen", side_effect=AssertionError("forbidden Popen")), \
+                     mock.patch.object(subprocess, "run", side_effect=AssertionError("forbidden run")):
+                    # 1. In-place append without changing directory mtime
+                    with open(a_md, "a", encoding="utf-8") as fh:
+                        fh.write(" brandnewtoken\n")
+                    self.assertEqual(os.stat(docs).st_mtime_ns, dir_mtime_before)
+                    hits = ss.search_files("brandnewtoken", str(base))
+                    self.assertEqual(len(hits), 1)
+                    self.assertTrue(hits[0]["path"].endswith("a.md"))
+                    self.assertIn("brandnewtoken", hits[0]["snippet"])
+
+                    # 2. In-place overwrite removing brandnewtoken
+                    with open(a_md, "w", encoding="utf-8") as fh:
+                        fh.write("initial_search_tok\n")
+                    self.assertEqual(os.stat(docs).st_mtime_ns, dir_mtime_before)
+                    self.assertEqual(ss.search_files("brandnewtoken", str(base)), [])
+
+                    # 3. Same-size overwrite
+                    with open(a_md, "w", encoding="utf-8") as fh:
+                        fh.write("samesize_tok_11111\n")
+                    self.assertEqual(len(ss.search_files("samesize_tok_11111", str(base))), 1)
+                    with open(a_md, "w", encoding="utf-8") as fh:
+                        fh.write("samesize_tok_22222\n")
+                    self.assertEqual(ss.search_files("samesize_tok_11111", str(base)), [])
+                    self.assertEqual(len(ss.search_files("samesize_tok_22222", str(base))), 1)
+            finally:
+                ss._INDEX_STOP = True
+                ss._INDEX_ENABLED = False
+                ss._close_all_root_indexes()
+            self.assertEqual(self._open_fd_count(), fd_before)
+
+    def test_inotify_unavailable_fallback_detects_inplace_edit(self):
+        with tempfile.TemporaryDirectory(prefix="msh-w1-inofb-", dir="/tmp") as td:
+            base = pathlib.Path(td)
+            notes = base / "Notes"
+            docs = base / "Documents"
+            notes.mkdir()
+            docs.mkdir()
+            nf = notes / "n.md"
+            df = docs / "d.md"
+            nf.write_text("old_prov_tok\n", encoding="utf-8")
+            df.write_text("old_srch_tok\n", encoding="utf-8")
+
+            sp = _load("sp_inofb", PROVIDERS_PY)
+            self.addCleanup(sp._close_caches)
+            with mock.patch.object(sp, "_inotify_init", return_value=-1), \
+                 mock.patch.dict(os.environ, {"HOME": str(base), "MACSHELL_SPOTLIGHT_CONTENT_DIRS": str(notes)}, clear=False):
+                sp.search("old_prov_tok", ["content"])
+                self.assertTrue(_wait_until(lambda: sp._CONTENT_IDX["state"] is not None, timeout=3.0))
+                self.assertEqual(sp._CONTENT_IDX["state"]["inotify_fd"], -1)
+                with open(nf, "a", encoding="utf-8") as fh:
+                    fh.write(" fallback_prov_added\n")
+                self.assertEqual([h["title"] for h in sp.search("fallback_prov_added", ["content"])], ["n.md"])
+
+            ss = _load("ss_inofb", SEARCH_PY)
+            ss._INDEX_ENABLED = True
+            ss._INDEX_LOCK = threading.Lock()
+            ss._INDEX_STOP = False
+            try:
+                with mock.patch.object(ss, "_inotify_init", return_value=-1):
+                    ss.search_files("old_srch_tok", str(base))
+                    self.assertTrue(_wait_until(lambda: str(base) in ss._ROOT_INDEXES, timeout=3.0))
+                    self.assertEqual(ss._ROOT_INDEXES[str(base)]["inotify_fd"], -1)
+                    with open(df, "a", encoding="utf-8") as fh:
+                        fh.write(" fallback_srch_added\n")
+                    hits = ss.search_files("fallback_srch_added", str(base))
+                    self.assertEqual(len(hits), 1)
+                    self.assertTrue(hits[0]["path"].endswith("d.md"))
+            finally:
+                ss._INDEX_STOP = True
+                ss._INDEX_ENABLED = False
+                ss._close_all_root_indexes()
 
 
 class WarmLatencyBenchmarkTests(unittest.TestCase):
