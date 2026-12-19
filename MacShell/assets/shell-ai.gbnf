@@ -1,8 +1,8 @@
 # GBNF grammar for the MacShell `shell-ai` tiny tool model.
 #
 # The model emits either one to three desktop actions (one per line) or the single
-# token `chat` to hand a free-form question to the larger chat model
-# (qwen4-llama.service). The grammar makes an invalid tool name, an unknown argument,
+# token `chat` to hand a free-form question to the larger chat model (the
+# `macshell-shell-ai` llama-server owned by the shell-ai daemon). The grammar makes an invalid tool name, an unknown argument,
 # a malformed value or a fourth action literally impossible to sample.
 #
 # Wire format per action (compact, far fewer tokens than an OpenAI tool_calls JSON blob):

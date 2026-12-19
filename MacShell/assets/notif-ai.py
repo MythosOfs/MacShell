@@ -36,6 +36,24 @@ finally:
 
 AI_RUNTIME = _core.load_runtime(HERE, "notif-ai.py")
 
+
+_SHARED: list = []
+
+
+def _shared_core():
+    """shell_ai_core, loaded on first use only: the Shell AI daemon owns the shared GPU text server (AI-PERF-003)."""
+    if not _SHARED:
+        spec = _UTIL.spec_from_file_location("macshell_shell_ai_core", os.path.join(HERE, "shell_ai_core.py"))
+        mod = _UTIL.module_from_spec(spec)
+        old = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(mod)
+        finally:
+            sys.dont_write_bytecode = old
+        _SHARED.append(mod)
+    return _SHARED[0]
+
 START_TIMEOUT = 90.0
 ASK_TIMEOUT = 60.0
 HEALTH_POLL_SEC = 0.02
@@ -282,7 +300,7 @@ class NotifDaemon:
         model = resolve_model(cfg)
         if not model:
             return {"ok": False, "error": "no-model"}
-        body = {"model": "macshell-notif-ai", "temperature": 0.0, "max_tokens": max_tokens,
+        body = {"model": "macshell-notif-ai", "temperature": 0.0, "max_tokens": max_tokens, "cache_prompt": True,
                 "messages": messages, "chat_template_kwargs": {"enable_thinking": False}}
         out = self._on_model_thread(lambda: self._complete(model, body))
         if isinstance(out, dict):
@@ -298,6 +316,15 @@ class NotifDaemon:
         return str(content or "")
 
     def _complete(self, model: str, body: dict):
+        shared = _shared_core().lease_shared_text(model)     # AI-PERF-003: Shell AI's GPU server, same GGUF
+        if shared:
+            self.stop_llama()
+            try:
+                return _core.http_json(shared[0], shared[1], "POST", "/v1/chat/completions", body, shared[2],
+                                       ASK_TIMEOUT)
+            except (OSError, Exception) as e:
+                _shared_core().drop_shared_lease()
+                return {"ok": False, "error": "request", "detail": e.__class__.__name__}
         err = self.ensure_llama(model)
         if err:
             return {"ok": False, "error": "server", "detail": err}

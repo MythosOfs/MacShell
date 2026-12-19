@@ -198,6 +198,24 @@ TOOLS = {
 
 _PROVIDERS_MOD = None
 
+
+def _fold(s: str) -> str:
+    return " ".join(s.casefold().split())
+
+
+def slots_verbatim(question: str, actions: list[dict]) -> bool:
+    """Every string slot the tiny router filled is copied from the question (case and spacing aside).
+
+    The router sometimes invents a slot ("notizen über docker" -> query="docker desktop"); the chat model,
+    which sees the whole question, then answers instead of running the made-up action."""
+    q = _fold(question)
+    for action in actions:
+        params = TOOLS.get(action.get("tool"), {}).get("params", {})
+        for name, value in (action.get("args") or {}).items():
+            if params.get(name, ("",))[0].startswith("str") and isinstance(value, str) and _fold(value) not in q:
+                return False
+    return True
+
 def clean_text(s: str, limit: int) -> str:
     return _h("clean_text")(s, limit)
 
@@ -511,6 +529,99 @@ def resolve_llama_prefix(server_override: str | None = None,
     return ["llama-server"]
 
 
+VRAM_RESERVE = 3 * 1024 ** 3        # VRAM left free for the desktop and games, the same floor as the AI bench
+VRAM_WORK = 1024 ** 3               # KV cache (-c 4096) and compute buffers on top of the GGUF files
+
+
+def vram_free_bytes() -> int | None:
+    """Free VRAM of the largest AMD GPU (sysfs), or None when unknown; gpu-job's own guard then decides."""
+    best = None
+    try:
+        names = os.listdir("/sys/class/drm")
+    except OSError:
+        return None
+    for name in names:
+        if not _re().fullmatch(r"card\d+", name):
+            continue
+        dev = os.path.join("/sys/class/drm", name, "device")
+        try:
+            with open(os.path.join(dev, "mem_info_vram_total")) as f:
+                total = int(f.read())
+            with open(os.path.join(dev, "mem_info_vram_used")) as f:
+                used = int(f.read())
+        except (OSError, ValueError):
+            continue
+        if best is None or total > best[0]:
+            best = (total, total - used)
+    return None if best is None else best[1]
+
+
+def gpu_headroom(*paths: str) -> bool:
+    """A GPU server for these GGUF files fits and still leaves VRAM_RESERVE free."""
+    free = _h("vram_free_bytes")()
+    if free is None:
+        return True
+    need = VRAM_WORK + VRAM_RESERVE
+    for p in paths:
+        if p:
+            try:
+                need += os.path.getsize(p)
+            except OSError:
+                pass
+    return free >= need
+
+
+def gpu_prefix() -> bool:
+    """llama-server would start under `gpu-job --shared` (not a test override, not a bare CPU binary)."""
+    return "--shared" in resolve_llama_prefix()
+
+
+def vision_timeout(text: str, max_tokens: int, gpu: bool) -> float:
+    """AI-BUG-007: HTTP timeout from the token count instead of one fixed value, capped at VISION_TIMEOUT.
+
+    Rates are pessimistic (CPU under load1 ~20 measured 1347 prompt tokens in 55 s p95)."""
+    prompt = AI_RUNTIME.image_max_tokens() + len(text) // 3 + 64
+    pp, tg = (400.0, 30.0) if gpu else (20.0, 4.0)
+    return min(VISION_TIMEOUT, 10.0 + prompt / pp + max_tokens / tg)
+
+
+SHELL_AI_SOCK = "macshell-shell-ai.sock"
+LEASE_TIMEOUT = START_TIMEOUT + 10.0
+_LEASE_OWNED: set = set()           # (port, pid) pairs whose listener this process has already proven
+
+
+def lease_shared_text(model: str) -> tuple[str, int, str] | None:
+    """AI-PERF-003 client: borrow the Shell AI daemon's GPU llama-server for `model` (Writing Tools, Notif AI).
+
+    Returns (host, port, key), or None when the caller should run its own CPU server: no gpu-job, no VRAM
+    headroom, Shell AI uses another model, or the daemon is unreachable. The Bearer key is only handed back
+    after this process proved that the port belongs to the pid the daemon reported."""
+    if not gpu_prefix():
+        return None
+    sock = os.path.join(_core.runtime_dir(), SHELL_AI_SOCK)
+    argv = [sys.executable, "-S", "-I", "-B", os.path.join(HERE, "shell-ai.py"), "serve"]
+    try:
+        r = _core.with_daemon(lambda: _core.request_unix(sock, {"op": "lease", "model": model}, LEASE_TIMEOUT),
+                              lambda: _core.spawn_daemon(argv))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(r, dict) or not r.get("ok"):
+        return None
+    port, pid, key = r.get("port"), r.get("pid"), r.get("key")
+    if not (isinstance(port, int) and isinstance(pid, int) and isinstance(key, str) and key):
+        return None
+    if (port, pid) not in _LEASE_OWNED:
+        if not _core.port_owned_by_process_group(port, pid):
+            return None
+        _LEASE_OWNED.add((port, pid))
+    return ("127.0.0.1", port, key)
+
+
+def drop_shared_lease() -> None:
+    """The shared server failed a request: prove ownership again on the next lease."""
+    _LEASE_OWNED.clear()
+
+
 def build_llama_cmd(model: str, port: int, keyfile: Path,
                     server: str | None = None, draft: str | None = None) -> list[str]:
     """Build the optimized llama-server command line (including MTP draft pairing when available)."""
@@ -678,19 +789,19 @@ def resolve_vision_mmproj(configured: str = "") -> str:
 
 
 def build_vision_cmd(model: str, mmproj: str, port: int, keyfile: Path,
-                     server: str | None = None) -> list[str]:
-    """llama-server for Qwen3VL: CPU-only (-ngl 0, 0 MB VRAM, no gpu-job) with the mmproj projector."""
+                     server: str | None = None, gpu: bool = False) -> list[str]:
+    """llama-server for Qwen3VL with the mmproj projector: CPU-only by default (-ngl 0, 0 MB VRAM, no gpu-job);
+    gpu=True runs it under `gpu-job --shared` (AI-PERF-004), unloadable like the chat model."""
+    if gpu:
+        head = [*resolve_llama_prefix(server), "-m", model, "--mmproj", mmproj, "--host", "127.0.0.1",
+                "--port", str(port), "-np", "1", "--no-warmup", "-ngl", "99",
+                *AI_RUNTIME.vision_server_flags(cpu_only=False)]
+    else:
+        head = [*_core.cpu_llama_prefix(server), "-m", model, "--mmproj", mmproj, "--host", "127.0.0.1",
+                "--port", str(port), "-np", "1", "--no-warmup", "-ngl", "0",
+                *AI_RUNTIME.vision_server_flags(cpu_only=True), "--mmproj-device", "none"]
     return [
-        *_core.cpu_llama_prefix(server),
-        "-m", model,
-        "--mmproj", mmproj,
-        "--host", "127.0.0.1",
-        "--port", str(port),
-        "-np", "1",
-        "--no-warmup",
-        "-ngl", "0",
-        *AI_RUNTIME.vision_server_flags(cpu_only=True),
-        "--mmproj-device", "none",
+        *head,
         "--jinja",
         "--no-webui",
         "--alias", "macshell-shell-ai-vision",
@@ -1021,6 +1132,7 @@ class LlamaSlot:
     key_name = "macshell-shell-ai.key"
     log_name = "shell-ai-llama.log"
     _stopping = False               # the daemon is shutting down: a model that is still loading is given up
+    _starting = False               # spawned by start_llama(), /health not yet proven: ensure_llama() waits for it
 
     def __init__(self) -> None:
         self.proc: _subprocess().Popen | None = None
@@ -1031,6 +1143,7 @@ class LlamaSlot:
         self.key = ""
         self.warmed = False
         self._verified = False
+        self._starting = False
 
     def stop_llama(self) -> None:
         p, self.proc = self.proc, None
@@ -1040,11 +1153,13 @@ class LlamaSlot:
         self.tiny = False
         self.warmed = False
         self._verified = False
+        self._starting = False
 
     def reap(self) -> None:
         """The server died by itself: forget it, the next question starts a new one."""
         if self.proc and self.proc.poll() is not None:
             self.proc, self.model, self.draft, self.warmed, self._verified = None, "", "", False, False
+            self._starting = False
 
     def ensure_llama(self, model: str, tiny: bool = False) -> str:
         draft = "" if tiny else _h("find_mtp_draft")(model)
@@ -1055,6 +1170,8 @@ class LlamaSlot:
             # is only paid again after a failed verification or restart.
             if getattr(self, "_verified", False):
                 return ""
+            if self._starting:              # prewarm spawned it in the background: wait for it, do not restart it
+                return self._await_start()
             # Ownership MUST be proven before any request carries the Bearer key: a port racer would
             # otherwise capture it from the Authorization header. Only probe when the listener is ours.
             if _h("_port_owned_by_process_group")(self.port, self.proc.pid):
@@ -1067,6 +1184,12 @@ class LlamaSlot:
                     pass
             self.stop_llama()
         self.stop_llama()
+        return self.start_llama(model, tiny, draft) or self._await_start()
+
+    def start_llama(self, model: str, tiny: bool = False, draft: str = "") -> str:
+        """Spawn the server without waiting for it; ensure_llama() later waits for /health (AI-PERF-009).
+
+        Call only from the daemon's persistent worker thread: PR_SET_PDEATHSIG is tied to the spawning thread."""
         self.port, self.key = _h("free_port")(), _secrets().token_hex(16)
         rd = ensure_runtime_dir()
         keyfile = rd / self.key_name
@@ -1091,6 +1214,11 @@ class LlamaSlot:
         self.model = model
         self.draft = draft
         self.tiny = tiny
+        self._starting = True
+        return ""
+
+    def _await_start(self) -> str:
+        """Wait until the spawned server is ours and healthy."""
         owned = False
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
@@ -1102,6 +1230,7 @@ class LlamaSlot:
                 self.model = ""
                 self.draft = ""
                 self.tiny = False
+                self._starting = False
                 return f"llama-server exited (see ~/.cache/macshell/{self.log_name})"
             # Check ownership strictly BEFORE the health request that carries the Bearer key. When no
             # listener exists yet the model is still loading; when one exists but is not ours, fail closed.
@@ -1115,6 +1244,7 @@ class LlamaSlot:
                     status, _ = _h("http_json")("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                     if status == 200:
                         self._verified = True
+                        self._starting = False
                         return ""
                 except (OSError, _http().HTTPException):
                     pass
@@ -1127,6 +1257,7 @@ class Daemon(LlamaSlot):
     """The socket daemon. It is the chat model's slot itself; `router` is the tiny CPU router's."""
     _routed = False                 # the backend handed out last is the router, not the chat model
     _wake_r = _wake_w = -1          # self-pipe of the accept loop while serve() runs
+    vgpu = False                    # the vision server runs on the GPU (gpu-job --shared)
 
     def __init__(self) -> None:
         super().__init__()
@@ -1161,9 +1292,11 @@ class Daemon(LlamaSlot):
         self.vmodel = ""
         self.vmmproj = ""
         self._vverified = False
+        self.vgpu = False
 
     def ensure_vision(self, model: str, mmproj: str) -> str:
-        """Start (or reuse) the CPU-only vision llama-server with Qwen3VL + mmproj."""
+        """Start (or reuse) the vision llama-server with Qwen3VL + mmproj: on the GPU under `gpu-job --shared` when
+        the VRAM headroom is there (AI-PERF-004), else (or when the GPU start fails) CPU-only."""
         if self.vproc and self.vproc.poll() is None and self.vmodel == model and self.vmmproj == mmproj:
             if getattr(self, "_vverified", False):
                 return ""
@@ -1177,6 +1310,15 @@ class Daemon(LlamaSlot):
                     pass
             self.stop_vision()
         self.stop_vision()
+        err = ""
+        for gpu in ((True, False) if gpu_prefix() and _h("gpu_headroom")(model, mmproj) else (False,)):
+            err = self._start_vision(model, mmproj, gpu)
+            if not err or err == "cancelled":
+                break
+            print(f"shell-ai: vision start failed ({err}){', retrying on the CPU' if gpu else ''}", file=sys.stderr)
+        return err
+
+    def _start_vision(self, model: str, mmproj: str, gpu: bool) -> str:
         self.vport, self.vkey = _h("free_port")(), _secrets().token_hex(16)
         rd = ensure_runtime_dir()
         keyfile = rd / "macshell-shell-ai-vision.key"
@@ -1185,7 +1327,7 @@ class Daemon(LlamaSlot):
             f.write(self.vkey + "\n")
         log = _Path(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")) / "macshell" / "shell-ai-vision.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        cmd = build_vision_cmd(model, mmproj, self.vport, keyfile)
+        cmd = build_vision_cmd(model, mmproj, self.vport, keyfile, gpu=gpu)
         try:
             log_fd = _open_secure_file(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(log_fd, "wb") as lf:
@@ -1195,6 +1337,7 @@ class Daemon(LlamaSlot):
             return f"could not start vision model: {e.strerror}"
         self.vmodel = model
         self.vmmproj = mmproj
+        self.vgpu = gpu
         owned = False
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
@@ -1260,7 +1403,56 @@ class Daemon(LlamaSlot):
             return {"ok": False, "error": "server", "answer": "Shell AI could not start: " + err}, None
         return None, ("127.0.0.1", self.port, self.key)
 
+    def _chat_model(self, cfg: dict) -> str:
+        """The configured chat GGUF (aiModel, "" = Auto), or "" when it is not a usable file."""
+        model = os.path.expanduser(cfg["aiModel"]) or select_auto_model()
+        return model if model and model.endswith(".gguf") and os.path.isfile(model) else ""
+
+    def _start_chat_beside_router(self) -> None:
+        """AI-PERF-009: with the tiny router on, opening Spotlight also starts loading the chat model, so a question
+        the router hands to `chat` (or an @sel question) does not wait for the load. ensure_llama() later waits for
+        /health instead of restarting it. Runs on the worker thread like every spawn (PR_SET_PDEATHSIG)."""
+        cfg = _h("load_config")()
+        if not (cfg["aiEnabled"] and cfg["aiTinyEnabled"]) or cfg["aiEndpoint"] or not resolve_tiny_model(cfg["aiTinyModel"]):
+            return
+        model = self._chat_model(cfg)
+        if not model:
+            return
+        draft = _h("find_mtp_draft")(model)
+        if self.proc and self.proc.poll() is None and self.model == model and self.draft == draft and not self.tiny:
+            return
+        self.stop_llama()
+        err = self.start_llama(model, False, draft)
+        if err:
+            print(f"shell-ai: chat prewarm failed ({err})", file=sys.stderr)
+
+    def lease(self, model: str) -> dict:
+        """AI-PERF-003: lend this chat llama-server (GPU, gpu-job --shared) to Writing Tools and Notif AI when they use
+        the same GGUF, instead of each loading its own CPU copy. Same model, so their sampling and prompts are
+        unchanged; the server still unloads after aiIdleSec without questions or leases."""
+        cfg = _h("load_config")()
+        if cfg["aiEnabled"]:
+            if cfg["aiEndpoint"]:
+                return {"ok": False, "error": "model"}      # Shell AI unloads this slot on every endpoint question
+            chat = self._chat_model(cfg)
+            if chat and os.path.realpath(chat) != os.path.realpath(model):
+                return {"ok": False, "error": "model"}      # sharing would swap models between features
+        alive = self.proc is not None and self.proc.poll() is None and not self.tiny
+        if alive and self.model != model:
+            return {"ok": False, "error": "model"}
+        if not alive and not (gpu_prefix() and _h("gpu_headroom")(model, _h("find_mtp_draft")(model))):
+            return {"ok": False, "error": "no-gpu"}
+        err = self.ensure_llama(model)
+        if err:
+            return {"ok": False, "error": "server"}
+        return self._lease_reply()
+
+    def _lease_reply(self) -> dict:
+        self.last = time.monotonic()
+        return {"ok": True, "port": self.port, "key": self.key, "pid": self.proc.pid, "model": self.model}
+
     def prewarm(self) -> dict:
+        self._start_chat_beside_router()
         err_reply, backend = self._prepare_backend()
         if err_reply or not backend:
             return err_reply or {"ok": False, "error": "server"}
@@ -1331,6 +1523,8 @@ class Daemon(LlamaSlot):
             parsed = {"kind": "chat"}
         except WireError:
             parsed = {"kind": "chat"}
+        if parsed["kind"] == "actions" and not slots_verbatim(question, parsed["actions"]):
+            parsed = {"kind": "chat"}       # AI-BUG-009: a slot the router made up is not the user's words
         if parsed["kind"] == "chat":
             # Free question: hand it to the chat model (same fallback as today's single-model path).
             err_reply, backend = self._prepare_backend(force_chat=True)
@@ -1421,8 +1615,11 @@ class Daemon(LlamaSlot):
                 return {"ok": False, "error": "server", "answer": "Shell AI could not start the vision model: " + err}
             host, port, key = "127.0.0.1", self.vport, self.vkey
         body = build_vision_body(question, image_b64, window=win)
+        # A loopback endpoint's hardware is unknown: it keeps the full VISION_TIMEOUT.
+        timeout = VISION_TIMEOUT if endpoint else vision_timeout(
+            body["messages"][0]["content"][0]["text"], body["max_tokens"], self.vgpu)
         try:
-            status, data = self._complete(host, port, body, key, VISION_TIMEOUT, on_delta, cancel)
+            status, data = self._complete(host, port, body, key, timeout, on_delta, cancel)
         except (OSError, _http().HTTPException) as e:
             self.stop_vision()
             return {"ok": False, "error": "request", "answer": f"The vision model did not answer ({e.__class__.__name__})."}
@@ -1588,7 +1785,7 @@ class Daemon(LlamaSlot):
                 self._send(conn, {"type": "done", "ok": False, "error": "cancelled", "answer": ""})
                 return
             if q is None:
-                reply = self.prewarm()
+                reply = self.lease(req["model"]) if req.get("op") == "lease" else self.prewarm()
             elif req.get("stream"):
                 def emit_delta(delta: str) -> None:
                     if self._cancel.is_set():
@@ -1656,6 +1853,18 @@ class Daemon(LlamaSlot):
         elif op == "prewarm":
             self._jobs.put((conn, req, None, 0))     # generation worker owns and closes the connection
             return False
+        elif op == "lease":
+            model = req.get("model")
+            p = self.proc
+            if not (isinstance(model, str) and os.path.isabs(model) and model.endswith(".gguf")
+                    and os.path.isfile(model)):
+                reply, keep = {"ok": False, "error": "bad request"}, True
+            elif (not self._stopping and p is not None and p.poll() is None and self.model == model
+                  and self._verified and not self.tiny):
+                reply, keep = self._lease_reply(), True      # loaded: no queueing behind a running question
+            else:
+                self._jobs.put((conn, req, None, 0))         # a spawn must run on the worker thread (PDEATHSIG)
+                return False
         elif op == "ask" and isinstance(req.get("q"), str) and req["q"].strip():
             q = clean_text(req["q"], MAX_QUESTION)
             self._jobs.put((conn, req, q, self._gate.ticket()))

@@ -1,0 +1,427 @@
+"""Item 547 AI-Wave 3+4+5A: shared GPU text server, Writing prompt layout, GPU vision, router slot check, prewarm.
+
+Everything runs against fake llama-servers in a private HOME / XDG runtime dir; nothing touches a live daemon,
+a real model or the GPU. The real speedups are measured by the isolated gpu-job bench, not here.
+"""
+import contextlib
+import importlib.util
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import unittest.mock
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+ASSETS = ROOT / "MacShell" / "assets"
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ASSETS / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+host = load("shell_ai_w345", "shell-ai.py")
+core = host._core()
+writing = load("writing_tools_w345", "writing-tools.py")
+notif = load("notif_ai_w345", "notif-ai.py")
+
+# Fake llama-server: logs argv and request bodies, exits at once on -ngl 99 when FAKE_GPU_FAIL is set (gpu-job's
+# exit 75 on low VRAM), sleeps FAKE_LOAD_SEC before listening. The router (model *-tiny) answers FAKE_WIRE or `chat`.
+FAKE_LLAMA = r'''
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+argv = sys.argv[1:]
+open(os.environ["FAKE_ARGS"], "a").write(json.dumps(argv) + "\n")
+if os.environ.get("FAKE_GPU_FAIL") and "-ngl" in argv and argv[argv.index("-ngl") + 1] == "99":
+    sys.exit(75)
+port = int(argv[argv.index("--port") + 1])
+key = open(argv[argv.index("--api-key-file") + 1]).read().strip()
+time.sleep(float(os.environ.get("FAKE_LOAD_SEC", "0")))
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def reply(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        self.reply(200, {"status": "ok"})
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers.get("Authorization") != "Bearer " + key:
+            return self.reply(401, {})
+        open(os.environ["FAKE_BODIES"], "a").write(json.dumps(body) + "\n")
+        if str(body.get("model", "")).endswith("-tiny"):
+            return self.reply(200, {"choices": [{"message": {"content": os.environ.get("FAKE_WIRE", "chat")}}]})
+        if not body.get("stream"):
+            return self.reply(200, {"choices": [{"message": {"content": "ok"}}]})
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        for piece in ("Gut ", "so."):
+            self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": piece}}]}) + "\n\n").encode())
+        self.wfile.write(b"data: [DONE]\n\n"); self.wfile.flush()
+ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+'''
+
+# The Shell AI daemon as it runs for real, except that gpu-job is "present" and the VRAM reading comes from FAKE_VRAM.
+DAEMON = r'''
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("shell_ai_host", os.path.join(sys.argv[1], "shell-ai.py"))
+host = importlib.util.module_from_spec(spec); spec.loader.exec_module(host)
+core = host._core()
+core.gpu_prefix = lambda: True
+core.vram_free_bytes = lambda: int(os.environ["FAKE_VRAM"])
+sys.exit(core.serve_main())
+'''
+
+GIB = 1024 ** 3
+
+
+class Sandbox(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.t = pathlib.Path(self.tmp.name)
+        (t / "run").mkdir(mode=0o700)
+        (t / "cfg" / "macbar").mkdir(parents=True)
+        self.model = t / "model.gguf"
+        self.model.write_bytes(b"GGUF" * 8)
+        self.llama = t / "llama-server"
+        self.llama.write_text("#!" + sys.executable + " -I\n" + FAKE_LLAMA, encoding="utf-8")
+        self.llama.chmod(0o755)
+        self.args, self.bodies = t / "args", t / "bodies"
+        self.env = {"PATH": "/usr/bin:/bin", "HOME": str(t), "XDG_RUNTIME_DIR": str(t / "run"),
+                    "XDG_CONFIG_HOME": str(t / "cfg"), "XDG_CACHE_HOME": str(t / "cache"),
+                    "MACSHELL_MODELS_DIR": str(t / "models"), "MACSHELL_LLAMA_SERVER": str(self.llama),
+                    "MACSHELL_SHELL_AI_IDLE": "20", "FAKE_ARGS": str(self.args), "FAKE_BODIES": str(self.bodies),
+                    "FAKE_VRAM": str(16 * GIB)}
+        self.daemon = None
+
+    def tearDown(self):
+        if self.daemon is not None:
+            with contextlib.suppress(OSError, ValueError):
+                core._core.request_unix(str(self.t / "run" / core.SHELL_AI_SOCK), {"op": "stop"}, 10)
+            try:
+                self.daemon.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.daemon.kill()
+                self.daemon.wait(5)
+        self.tmp.cleanup()
+
+    def shell_config(self, **cfg):
+        (self.t / "cfg" / "macbar" / "spotlight-content.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+    def start_daemon(self, **env):
+        self.daemon = subprocess.Popen([sys.executable, "-B", "-I", "-c", DAEMON, str(ASSETS)], env={**self.env, **env},
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        sock, end = self.t / "run" / core.SHELL_AI_SOCK, time.monotonic() + 10
+        while not sock.exists():
+            self.assertIsNone(self.daemon.poll(), "shell-ai daemon died")
+            self.assertLess(time.monotonic(), end, "shell-ai daemon did not listen")
+            time.sleep(0.02)
+
+    def starts(self):
+        return [json.loads(l) for l in self.args.read_text().splitlines()] if self.args.exists() else []
+
+    def bodies_sent(self):
+        return [json.loads(l) for l in self.bodies.read_text().splitlines()] if self.bodies.exists() else []
+
+    @contextlib.contextmanager
+    def client_side(self, gpu=True):
+        """This process as Writing Tools / Notif AI: private env, gpu-job present (or not) for the lease client."""
+        shared = writing._shared_core()
+        nshared = notif._shared_core()
+        with unittest.mock.patch.dict(os.environ, self.env, clear=False), \
+                unittest.mock.patch.object(shared, "gpu_prefix", lambda: gpu), \
+                unittest.mock.patch.object(nshared, "gpu_prefix", lambda: gpu):
+            shared._LEASE_OWNED.clear()
+            nshared._LEASE_OWNED.clear()
+            yield
+
+
+class SharedGpuTextServer(Sandbox):
+    """AI-PERF-003: Writing Tools and Notif AI borrow the Shell AI daemon's GPU server instead of CPU copies."""
+
+    def setUp(self):
+        super().setUp()
+        self.shell_config(aiEnabled=True, aiModel=str(self.model), notifAiEnabled=True, notifAiModel=str(self.model))
+        (self.t / "cfg" / "macbar" / "writing-tools.json").write_text(json.dumps({"model": str(self.model)}))
+
+    def test_writing_and_notif_share_one_server_that_outlives_the_lease_connection(self):
+        self.start_daemon()
+        with self.client_side():
+            d = writing.Daemon()
+            first = d.rewrite("proofread", "Das is ein Tset.", "")
+            second = d.rewrite("concise", "Das is ein Tset.", "")
+            n = notif.NotifDaemon()
+            triage = n._chat([{"role": "user", "content": "Signal: hallo"}], 8)
+        self.assertEqual((first["ok"], first["text"], first["model"]), (True, "Gut so.", str(self.model)))
+        self.assertTrue(second["ok"])
+        self.assertEqual(triage, "ok")
+        self.assertIsNone(d.proc, "Writing Tools started its own CPU server next to the shared one")
+        self.assertIsNone(n.proc, "Notif AI started its own CPU server next to the shared one")
+        starts = self.starts()
+        self.assertEqual(len(starts), 1, "the shared server was started more than once")
+        self.assertEqual(starts[0][starts[0].index("-ngl") + 1], "99")
+        self.assertIn("--cache-prompt", starts[0])
+        bodies = self.bodies_sent()
+        self.assertEqual([b["model"] for b in bodies],
+                         ["macshell-writing-tools", "macshell-writing-tools", "macshell-notif-ai"])
+        self.assertTrue(all(b.get("cache_prompt") is True for b in bodies), "a request went out without cache_prompt")
+        self.assertEqual([b["temperature"] for b in bodies], [0.2, 0.2, 0.0], "sampling changed per feature")
+        # The server was spawned for a connection thread that has ended by now: PDEATHSIG must hang on the
+        # daemon's persistent worker thread, or the model would have died with that thread.
+        time.sleep(0.5)
+        status = core._core.request_unix(str(self.t / "run" / core.SHELL_AI_SOCK), {"op": "status"}, 5)
+        self.assertTrue(status["llama"], "the shared server died with the thread that leased it")
+
+    def test_no_vram_headroom_falls_back_to_the_cpu_server(self):
+        self.start_daemon(FAKE_VRAM=str(3 * GIB))           # below model + work buffers + 3 GiB reserve
+        with self.client_side():
+            d = writing.Daemon()
+            try:
+                out = d.rewrite("proofread", "Das is ein Tset.", "")
+            finally:
+                proc = d.proc
+                d.stop_llama()
+        self.assertTrue(out["ok"])
+        self.assertIsNotNone(proc, "no CPU fallback server")
+        starts = self.starts()
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(starts[0][starts[0].index("-ngl") + 1], "0")
+        self.assertIn("--device", starts[0])
+
+    def test_a_different_shell_chat_model_is_not_swapped_out(self):
+        other = self.t / "other.gguf"
+        other.write_bytes(b"GGUF" * 8)
+        self.shell_config(aiEnabled=True, aiModel=str(other))
+        self.start_daemon()
+        lease = core._core.request_unix(str(self.t / "run" / core.SHELL_AI_SOCK),
+                                        {"op": "lease", "model": str(self.model)}, 10)
+        self.assertEqual(lease, {"ok": False, "error": "model"})
+        self.assertEqual(self.starts(), [])
+
+    def test_lease_rejects_a_non_gguf_path(self):
+        self.start_daemon()
+        lease = core._core.request_unix(str(self.t / "run" / core.SHELL_AI_SOCK),
+                                        {"op": "lease", "model": "relative.gguf"}, 10)
+        self.assertEqual(lease, {"ok": False, "error": "bad request"})
+
+    def test_without_gpu_job_no_daemon_is_contacted(self):
+        with self.client_side(gpu=False):
+            self.assertIsNone(writing._shared_core().lease_shared_text(str(self.model)))
+        self.assertFalse((self.t / "run" / core.SHELL_AI_SOCK).exists(), "a Shell AI daemon was spawned")
+
+    def test_a_listener_that_is_not_the_reported_pid_gets_no_trust(self):
+        srv = socket.socket()                            # a port racer: this process, not the reported server
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        fake = {"ok": True, "port": srv.getsockname()[1], "key": "k", "pid": other.pid, "model": str(self.model)}
+        shared = writing._shared_core()
+        try:
+            with self.client_side(), unittest.mock.patch.object(shared._core, "request_unix", lambda *a: fake):
+                self.assertIsNone(shared.lease_shared_text(str(self.model)))
+        finally:
+            srv.close()
+            other.kill()
+            other.wait()
+
+
+class WritingPromptLayout(unittest.TestCase):
+    """AI-PERF-006: the system prompt is the same for every mode, the text comes before the mode instruction."""
+    TEXT = "Hallo Team, morgen ist das Meeting um zehn. Bitte bringt die Zahlen mit."
+
+    def test_system_prompt_is_shared_and_the_text_precedes_the_task(self):
+        systems = set()
+        for mode in ("concise", "professional", "casual", "proofread", "summary"):
+            system, user = (m["content"] for m in writing.build_messages(mode, self.TEXT))
+            systems.add(system)
+            self.assertTrue(user.startswith("Text:\n" + self.TEXT + "\n\n"), mode)
+            self.assertTrue(user.endswith(writing.MODE_PROMPTS[mode]), mode)
+        self.assertEqual(len(systems), 1, "a mode switch changes the system prompt and drops the cached prefix")
+        translate = writing.build_messages("translate", self.TEXT)[0]["content"]
+        self.assertTrue(translate.startswith(systems.pop()), "translate does not reuse the shared prefix")
+
+    def test_the_user_text_is_one_shared_prefix_across_modes(self):
+        a = writing.build_messages("concise", self.TEXT)
+        b = writing.build_messages("proofread", self.TEXT, "Für Slack.")
+        prefix = os.path.commonprefix([a[1]["content"], b[1]["content"]])
+        self.assertTrue(prefix.startswith("Text:\n" + self.TEXT))
+        self.assertIn("Zusätzliche Anweisung: Für Slack.", b[1]["content"])
+
+    def test_requests_ask_for_prompt_caching(self):
+        self.assertIs(writing.build_chat_body([], True)["cache_prompt"], True)
+
+
+class VisionOnGpu(Sandbox):
+    """AI-PERF-004 + AI-BUG-007: vision under gpu-job --shared with headroom, CPU when that fails, timeout from tokens."""
+
+    def bare(self):
+        d = core.Daemon.__new__(core.Daemon)
+        core.LlamaSlot.__init__(d)
+        d.router = core.LlamaSlot()
+        d.vproc, d.vmodel, d.vmmproj, d.vport, d.vkey, d._vverified = None, "", "", 0, "", False
+        return d
+
+    def vision(self, vram, **env):
+        mm = self.t / "mmproj.gguf"
+        mm.write_bytes(b"GGUF" * 8)
+        d = self.bare()
+        with unittest.mock.patch.dict(os.environ, {**self.env, **env}), \
+                unittest.mock.patch.object(core, "gpu_prefix", lambda: True), \
+                unittest.mock.patch.object(core, "vram_free_bytes", lambda: vram):
+            try:
+                err = d.ensure_vision(str(self.model), str(mm))
+                return err, d.vgpu, [a[a.index("-ngl") + 1] for a in self.starts()]
+            finally:
+                d.stop_vision()
+
+    def test_gpu_vision_cmd_keeps_the_image_token_cap(self):
+        cmd = core.build_vision_cmd("/m.gguf", "/mm.gguf", 1, pathlib.Path("/k"), server="/fake/llama", gpu=True)
+        self.assertEqual(cmd[0], "/fake/llama")
+        self.assertEqual(cmd[cmd.index("-ngl") + 1], "99")
+        self.assertEqual(cmd[cmd.index("--image-max-tokens") + 1], str(core.AI_RUNTIME.image_max_tokens()))
+        self.assertNotIn("--device", cmd)
+        self.assertNotIn("--mmproj-device", cmd)
+        cpu = core.build_vision_cmd("/m.gguf", "/mm.gguf", 1, pathlib.Path("/k"), server="/fake/llama")
+        self.assertEqual(cpu[cpu.index("-ngl") + 1], "0")
+
+    def test_headroom_puts_vision_on_the_gpu(self):
+        self.assertEqual(self.vision(16 * GIB), ("", True, ["99"]))
+
+    def test_without_headroom_vision_stays_on_the_cpu(self):
+        self.assertEqual(self.vision(3 * GIB), ("", False, ["0"]))
+
+    def test_a_failed_gpu_start_retries_on_the_cpu(self):
+        self.assertEqual(self.vision(16 * GIB, FAKE_GPU_FAIL="1"), ("", False, ["99", "0"]))
+
+    def test_timeout_follows_the_token_count(self):
+        t = core.vision_timeout
+        self.assertLess(t("x", 400, True), t("x", 400, False))
+        self.assertLess(t("x", 100, False), t("x", 400, False))
+        self.assertLess(t("x", 400, True), t("x" * 3000, 400, True))
+        self.assertLessEqual(t("x" * 100000, 4000, False), core.VISION_TIMEOUT)
+        self.assertGreater(t("x", 400, False), 60, "the CPU fallback gets less time than the old 60 s cut-off")
+
+    def test_screen_question_uses_the_derived_timeout(self):
+        d = self.bare()
+        d.vgpu, seen = True, []
+        cfg = {**host.load_config(), "aiVisionEnabled": True, "aiVisionEndpoint": ""}
+        with unittest.mock.patch.object(host, "load_config", lambda: cfg), \
+                unittest.mock.patch.object(core, "capture_screen_b64", lambda: ("aW1n", {}, "")), \
+                unittest.mock.patch.object(core, "resolve_vision_model", lambda c: "/m.gguf"), \
+                unittest.mock.patch.object(core, "resolve_vision_mmproj", lambda c: "/mm.gguf"), \
+                unittest.mock.patch.object(d, "ensure_vision", lambda m, mm: ""), \
+                unittest.mock.patch.object(d, "_complete", lambda h, p, b, k, timeout, *a: seen.append(timeout) or (
+                    200, {"choices": [{"message": {"content": "Ein Editor."}}]})):
+            out = d.answer_screen("Was ist das?")
+        self.assertEqual(out["answer"], "Ein Editor.")
+        self.assertEqual(seen, [core.vision_timeout(core.context_question("screen", "Was ist das?"), 400, True)])
+        self.assertLess(seen[0], core.VISION_TIMEOUT)
+
+
+class FakeRouter:
+    def __init__(self, wire):
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                b = json.dumps({"choices": [{"message": {"content": wire}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class RouterSlotsAreVerbatim(unittest.TestCase):
+    """AI-BUG-009: a string slot the router did not copy from the question hands the question to the chat model."""
+
+    def route(self, question, wire):
+        router = FakeRouter(wire)
+        d = core.Daemon.__new__(core.Daemon)
+        core.LlamaSlot.__init__(d)
+        d.router = core.LlamaSlot()
+        chat = []
+        try:
+            with unittest.mock.patch.object(d, "_prepare_backend", lambda force_chat=False: (None, ("h", 1, "k"))), \
+                    unittest.mock.patch.object(d, "_answer_chat", lambda q, *a, **k: chat.append(q) or {"chat": q}), \
+                    unittest.mock.patch.object(core, "content_search", lambda q: []):
+                return d._answer_tiny(question, "127.0.0.1", router.srv.server_address[1], "k"), chat
+        finally:
+            router.close()
+
+    def test_an_invented_query_falls_back_to_chat(self):
+        q = "suche nach meinen notizen über docker"
+        out, chat = self.route(q, 'search_files query="docker desktop"')
+        self.assertEqual((out, chat), ({"chat": q}, [q]))
+
+    def test_copied_slots_still_run_as_actions(self):
+        out, chat = self.route("Öffne  SPOTIFY und Lautstärke 30", 'open_app name="Spotify"\nset_volume percent=30')
+        self.assertEqual(chat, [])
+        self.assertEqual(out["actions"], [{"tool": "open_app", "args": {"name": "Spotify"}},
+                                          {"tool": "set_volume", "args": {"percent": 30}}])
+        out, chat = self.route("suche nach docker in meinen notizen", 'search_files query="docker"')
+        self.assertEqual(chat, [])
+
+    def test_an_invented_timer_label_falls_back_too(self):
+        self.assertEqual(self.route("timer 5 minuten", 'start_timer minutes=5, label="Nudeln"')[1],
+                         ["timer 5 minuten"])
+
+
+class ParallelPrewarm(Sandbox):
+    """AI-PERF-009: Spotlight-open loads the chat model next to the router, so a `chat` question does not wait."""
+
+    def setUp(self):
+        super().setUp()
+        tiny = self.t / "models" / "shell-ai-tiny" / "phase2d_orpo-Q4_K_M.gguf"
+        tiny.parent.mkdir(parents=True)
+        tiny.write_bytes(b"GGUF" * 8)
+        self.shell_config(aiEnabled=True, aiModel=str(self.model))
+        self.env["FAKE_LOAD_SEC"] = "2.0"
+
+    def tearDown(self):
+        subprocess.run([sys.executable, "-B", "-I", str(ASSETS / "shell-ai.py"), "stop"], env=self.env,
+                       capture_output=True, timeout=30)
+        super().tearDown()
+
+    def run_cli(self, *args):
+        out = subprocess.run([sys.executable, "-B", "-I", str(ASSETS / "shell-ai.py"), *args], env=self.env,
+                             capture_output=True, text=True, timeout=60, check=True).stdout
+        return json.loads(out)
+
+    def test_router_and_chat_model_load_at_the_same_time(self):
+        t0 = time.monotonic()
+        warm = self.run_cli("prewarm")
+        answer = self.run_cli("ask", "Was ist ein Thread?")
+        elapsed = time.monotonic() - t0
+        self.assertTrue(warm["ok"] and warm["tiny"])
+        self.assertEqual(answer["answer"], "ok")
+        self.assertEqual(sorted("--grammar-file" in a for a in self.starts()), [False, True],
+                         "expected exactly one router and one chat model start")
+        self.assertLess(elapsed, 3.6, "the chat model only started loading after the router (2 s + 2 s)")
+
+
+class GrammarComment(unittest.TestCase):
+    def test_no_reference_to_the_removed_service(self):
+        for path in (ASSETS / "shell-ai.gbnf", ROOT / "tools" / "shell-ai-tiny" / "shell_ai.gbnf"):
+            self.assertNotIn("qwen4-llama.service", path.read_text(encoding="utf-8"), path)
+
+
+if __name__ == "__main__":
+    unittest.main()

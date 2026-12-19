@@ -37,6 +37,24 @@ try:
 finally:
     sys.dont_write_bytecode = _old_dwb
 AI_RUNTIME = _core.load_runtime(HERE, "writing-tools.py")
+
+
+_SHARED: list = []
+
+
+def _shared_core():
+    """shell_ai_core, loaded on first use only: the Shell AI daemon owns the shared GPU text server (AI-PERF-003)."""
+    if not _SHARED:
+        spec = _UTIL.spec_from_file_location("macshell_shell_ai_core", os.path.join(HERE, "shell_ai_core.py"))
+        mod = _UTIL.module_from_spec(spec)
+        old = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(mod)
+        finally:
+            sys.dont_write_bytecode = old
+        _SHARED.append(mod)
+    return _SHARED[0]
 _LAZY = {}
 
 
@@ -145,6 +163,14 @@ def detect_language(text: str) -> str:
     return "de" if de > en else "en"
 
 
+# AI-PERF-006: one static system prompt for every mode (all mode instructions as a catalogue), so a mode
+# switch keeps the cached prefix; the text follows and the chosen task closes the user message.
+STATIC_SYSTEM = (
+    COMMON_SYSTEM + "\nDie Aufgabe steht am Ende der Nutzernachricht und ist eine dieser:\n"
+    + "\n".join("- " + MODES[m] + ": " + MODE_PROMPTS[m] for m in MODES)
+)
+
+
 def build_messages(mode: str, text: str, instruction: str = "") -> list[dict]:
     """Build the system + user messages for one mode. Raises RewriteError on bad input."""
     if mode not in MODES:
@@ -155,17 +181,17 @@ def build_messages(mode: str, text: str, instruction: str = "") -> list[dict]:
     note = clean_text(instruction, MAX_INSTRUCTION)
     if mode == "custom" and not note:
         raise RewriteError("custom mode needs an instruction")
-    system = COMMON_SYSTEM + "\n" + MODE_PROMPTS[mode]
+    system = STATIC_SYSTEM
     if mode == "translate":
         target = "Englisch" if detect_language(body) == "de" else "Deutsch"
         system += "\nZielsprache: " + target + "."
+    task = "Aufgabe (" + MODES[mode] + "): " + MODE_PROMPTS[mode]
     if mode == "custom":
         system += "\nAnweisung: " + note
-        user = body
-    else:
-        user = body
-        if note:
-            user = "Zusätzliche Anweisung: " + note + "\n\nText:\n" + body
+        task += "\nAnweisung: " + note
+    elif note:
+        task += "\nZusätzliche Anweisung: " + note
+    user = "Text:\n" + body + "\n\n" + task
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
@@ -279,6 +305,7 @@ def build_chat_body(messages: list[dict], stream: bool) -> dict:
         "top_p": 0.9,
         "max_tokens": 1024,
         "stream": bool(stream),
+        "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": False},
     }
 
@@ -451,6 +478,8 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
 
 
 class Daemon:
+    shared_model = ""               # the rewrite runs on the Shell AI daemon's GPU server with this GGUF
+
     def __init__(self) -> None:
         self.proc: _subprocess().Popen | None = None
         self.model = ""
@@ -547,6 +576,12 @@ class Daemon:
             return {"ok": False, "error": "no-model", "text": "",
                     "message": "Kein Modell gefunden. Lege " + DEFAULT_MODEL_REL + " unter ~/models ab oder wähle "
                                "in den Einstellungen ein GGUF."}, None
+        shared = _shared_core().lease_shared_text(model)
+        if shared:
+            self.stop_llama()           # the GPU server answers: give the CPU copy's RAM back
+            self.shared_model = model
+            return None, shared
+        self.shared_model = ""
         err = self.ensure_llama(model)
         if err:
             return {"ok": False, "error": "server", "text": "", "message": "Modell konnte nicht starten: " + err}, None
@@ -565,7 +600,11 @@ class Daemon:
             status, raw = http_chat_stream(host, port, build_chat_body(messages, True), key,
                                             REWRITE_TIMEOUT, on_delta, cancel)
         except (OSError, _http().HTTPException) as e:
-            self.stop_llama()
+            if self.shared_model:
+                _shared_core().drop_shared_lease()     # the next rewrite leases again or starts the CPU server
+                self.shared_model = ""
+            else:
+                self.stop_llama()
             return {"ok": False, "error": "server", "text": "", "message": "Verbindung zum Modell fehlgeschlagen: "
                     + str(getattr(e, "strerror", e))}
         if status == 499:
@@ -577,7 +616,7 @@ class Daemon:
         result = clean_output(raw)
         if not result:
             return {"ok": False, "error": "empty", "text": "", "message": "Das Modell hat keinen Text geliefert."}
-        return {"ok": True, "text": result, "mode": mode, "model": self.model or "endpoint"}
+        return {"ok": True, "text": result, "mode": mode, "model": self.shared_model or self.model or "endpoint"}
 
     def serve(self) -> int:
         rd = ensure_runtime_dir()
