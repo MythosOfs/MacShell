@@ -351,6 +351,82 @@ class GreeterApplySymlinkTest(unittest.TestCase):
             self.assertFalse(paths["BIN"].exists())
             self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
 
+    def _snapshot_spy(self, base: Path) -> tuple[Path, Path]:
+        """Log-only wrappers around setpriv/tar so a test can see which snapshot path ran (the work stays real)."""
+        setpriv_log = base / "setpriv.log"
+        tar_log = base / "tar.log"
+        stub_dir = base / "stub-bin"
+        setpriv = stub_dir / "setpriv"
+        setpriv.write_text(
+            "#!/bin/sh\n"
+            f'printf \'%s\\n\' "$*" >> {setpriv_log}\n'
+            'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\n'
+            '[ "$#" -gt 0 ] && shift\n'
+            'exec "$@"\n',
+            encoding="utf-8",
+        )
+        setpriv.chmod(0o755)
+        tar = stub_dir / "tar"
+        tar.write_text(
+            "#!/bin/sh\n" f'printf \'%s\\n\' "$*" >> {tar_log}\n' 'exec /usr/bin/tar "$@"\n',
+            encoding="utf-8",
+        )
+        tar.chmod(0o755)
+        return setpriv_log, tar_log
+
+    def test_snapshot_reads_as_the_sudo_user_when_sudo_ids_are_usable(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            script, paths, _calls, env = self._apply_with_stubs(base)
+            setpriv_log, tar_log = self._snapshot_spy(base)
+            stage = self._stage(base)
+            env.update({"SUDO_UID": "1000", "SUDO_GID": "1000"})
+            r = self._run(script, env, "install", str(stage), "leon")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue(setpriv_log.exists(), "the snapshot did not drop to the invoking user")
+            self.assertIn("--reuid=1000 --regid=1000 --clear-groups --", setpriv_log.read_text(encoding="utf-8"))
+            calls = tar_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls), 2, calls)
+            self.assertIn(f"-C {stage} -cf - sys macshell-greeter", calls)
+            extract = [c for c in calls if "--no-same-owner -xf -" in c]
+            self.assertEqual(len(extract), 1, calls)
+            self.assertIn(".macshell-greeter-stage.", extract[0], "the archive is unpacked into the private copy")
+            self.assertEqual((paths["SYS"] / "shell.qml").read_text(encoding="utf-8"), "// greeter\n")
+            self.assertEqual(stat.S_IMODE((paths["SYS"] / "run-greeter.sh").stat().st_mode), 0o755)
+            self.assertTrue(paths["BIN"].exists())
+            self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
+
+    def test_snapshot_stays_plain_without_a_usable_sudo_user(self) -> None:
+        for sudo_ids in (
+            {"SUDO_UID": "0", "SUDO_GID": "0"},
+            {"SUDO_UID": "notanumber", "SUDO_GID": "1000"},
+            {"SUDO_UID": "-5", "SUDO_GID": "1000"},
+            {"SUDO_UID": "1000"},  # SUDO_GID missing
+        ):
+            with self.subTest(sudo=sudo_ids):
+                with tempfile.TemporaryDirectory() as td:
+                    base = Path(td)
+                    script, paths, _calls, env = self._apply_with_stubs(base)
+                    setpriv_log, tar_log = self._snapshot_spy(base)
+                    stage = self._stage(base)
+                    env.update(sudo_ids)
+                    r = self._run(script, env, "install", str(stage), "leon")
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertFalse(setpriv_log.exists(), "setpriv ran without a usable SUDO_UID/SUDO_GID")
+                    self.assertFalse(tar_log.exists())
+                    self.assertEqual((paths["SYS"] / "shell.qml").read_text(encoding="utf-8"), "// greeter\n")
+                    self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
+
+    def test_sudo_ids_are_validated_before_they_reach_setpriv(self) -> None:
+        self.assertIn('positive_id() {', self.src)
+        self.assertIn('positive_id "${SUDO_UID:-}" || return 1', self.src)
+        self.assertIn('positive_id "${SUDO_GID:-}" || return 1', self.src)
+        self.assertIn('setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --', self.src)
+        # the checks on the private copy stay unconditional, in both paths
+        for check in ('[ -L "$priv/sys" ]', 'find "$priv" ! -type d ! -type f', '[ -f "$priv/sys/shell.qml" ]'):
+            self.assertGreater(self.src.index(check), self.src.index('setpriv --reuid="$SUDO_UID"'),
+                               f"{check} must run on the snapshot result")
+
     def test_remove_rejects_an_invalid_remembered_display_manager(self) -> None:
         for bad in ("--now", "../evil.service", "evil.service; rm -rf /", "greeter", "-evil.service"):
             with self.subTest(bad=bad):
