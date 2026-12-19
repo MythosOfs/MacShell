@@ -116,8 +116,25 @@ def _lease_shared(core, model: str):
 
 # ── settings ─────────────────────────────────────────────────────────────────
 
+_CFG_CACHE = {"key": None, "cfg": None}
+
+
 def config() -> dict:
-    return _core.load_shell_config()
+    """Stat-cached shell config: unchanged mtime/size/inode never re-opens or re-parses the JSON file."""
+    path = _core.shell_config_path()
+    try:
+        st = os.stat(path)
+        key = (path, st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        key = None
+    if key is not None and _CFG_CACHE.get("key") == key and _CFG_CACHE.get("cfg") is not None:
+        cfg = _CFG_CACHE["cfg"]
+        return {**cfg, "contentDirs": list(cfg.get("contentDirs", []))}
+    cfg = _core.load_shell_config()
+    if key is not None:
+        _CFG_CACHE["key"] = key
+        _CFG_CACHE["cfg"] = cfg
+    return {**cfg, "contentDirs": list(cfg.get("contentDirs", []))}
 
 
 def enabled(cfg: dict | None = None) -> bool:
@@ -334,6 +351,8 @@ class NotifDaemon:
         self._accept_seq = 0        # strictly monotone order assigned in the single-thread accept() loop
         self._triage_cv = None      # burst collector (150 ms window) while serve() runs
         self._triage_pending: list = []
+        self._inflight_seqs: set = set()   # accept_seq values whose connection thread has not enqueued/finished yet
+        self._triage_fallback_seq = 0      # monotone ordering for handle() calls without an accept_seq
         self._triage_stop = False
         self.wait_timeout = WAIT_TIMEOUT   # AI3-BUG-003: overridable so unit tests can force the timeout path fast
         cfg = config()
@@ -460,8 +479,6 @@ class NotifDaemon:
                 except Exception as e:
                     self.stop_llama()
                     return {"ok": False, "error": "request", "detail": e.__class__.__name__}
-            if failure is not None:
-                return {"ok": False, "error": "request", "detail": failure}
             return status, data
         err = self.ensure_llama(model)
         if err:
@@ -513,19 +530,51 @@ class NotifDaemon:
             return None, out
         return parse_triage_batch(out, len(items)), None
 
+    def _inflight_add(self, accept_seq: int) -> None:
+        cv = getattr(self, "_triage_cv", None)
+        if cv is None or not accept_seq or accept_seq <= 0:
+            return
+        with cv:
+            seqs = getattr(self, "_inflight_seqs", None)
+            if seqs is None:
+                seqs = self._inflight_seqs = set()
+            seqs.add(accept_seq)
+            cv.notify_all()
+
+    def _inflight_discard(self, accept_seq: int) -> None:
+        cv = getattr(self, "_triage_cv", None)
+        if cv is None or not accept_seq or accept_seq <= 0:
+            return
+        with cv:
+            seqs = getattr(self, "_inflight_seqs", None)
+            if seqs is not None and accept_seq in seqs:
+                seqs.discard(accept_seq)
+                cv.notify_all()
+
     def _triage_queued(self, app: str, summary: str, body: str, accept_seq: int = 0) -> dict:
         """AI2-PERF-010: hand a triage request to the 150-ms burst collector (serve() only).
 
-        AI5-BUG-002: accept_seq comes from the single-thread accept() loop and orders the batch deterministically.
+        AI5-BUG-002 / AI6-Wave 1: accept_seq comes from the single-thread accept() loop; requests without one get a
+        monotone fallback_seq. The seq leaves _inflight_seqs atomically when the entry enters _triage_pending.
         """
         box: list = []
         done = _lazy("threading").Event()
         cv = self._triage_cv
+        seq = int(accept_seq or 0)
         with cv:
             # AI3-BUG-003: a stop or a dead collector must be seen under the lock, before the wait.
             if self._triage_stop:
                 return {"ok": False, "error": "stopping"}
-            self._triage_pending.append(((app, summary, body), box, done, int(accept_seq or 0)))
+            if seq <= 0:
+                self._triage_fallback_seq = int(getattr(self, "_triage_fallback_seq", 0)) + 1
+                fallback = self._triage_fallback_seq
+            else:
+                fallback = 0
+            seqs = getattr(self, "_inflight_seqs", None)
+            if seqs is not None and seq in seqs:
+                seqs.discard(seq)
+            self._triage_pending.append(((app, summary, body), box, done, seq, fallback))
+            cv.notify_all()
             cv.notify()
         if not done.wait(getattr(self, "wait_timeout", WAIT_TIMEOUT)) or not box:
             with cv:
@@ -535,6 +584,12 @@ class NotifDaemon:
                         break
             return {"ok": False, "error": "timeout"}        # AI3-BUG-003: bounded, never an endless hang
         return box[0]
+
+    @staticmethod
+    def _triage_entry_key(entry) -> tuple:
+        seq = entry[3] if len(entry) > 3 else 0
+        fallback = entry[4] if len(entry) > 4 else 0
+        return (int(seq or 0), int(fallback or 0))
 
     def _triage_batcher(self) -> None:
         cv = self._triage_cv
@@ -548,14 +603,21 @@ class NotifDaemon:
                     if self._triage_stop or not self._triage_pending:
                         return
                     deadline = time.monotonic() + TRIAGE_BATCH_WINDOW
-                    while len(self._triage_pending) < MAX_TRIAGE_BATCH and not self._triage_stop:
+                    while not self._triage_stop:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             break
+                        ordered = sorted(self._triage_pending, key=self._triage_entry_key)
+                        if len(ordered) >= MAX_TRIAGE_BATCH:
+                            # FIFO barrier: never dispatch a later accept_seq while an older one is still in flight.
+                            boundary_seq = self._triage_entry_key(ordered[MAX_TRIAGE_BATCH - 1])[0]
+                            seqs = getattr(self, "_inflight_seqs", None) or ()
+                            if not any(0 < s < boundary_seq for s in seqs):
+                                break
                         cv.wait(remaining)
                     if self._triage_stop:
                         return
-                    self._triage_pending.sort(key=lambda entry: entry[3] if len(entry) > 3 else 0)
+                    self._triage_pending.sort(key=self._triage_entry_key)
                     batch = self._triage_pending[:MAX_TRIAGE_BATCH]
                     del self._triage_pending[:len(batch)]
                 items = [{"app": entry[0][0], "summary": entry[0][1], "body": entry[0][2]} for entry in batch]
@@ -654,6 +716,21 @@ class NotifDaemon:
                 except (BlockingIOError, OSError):
                     pass
 
+    def _touch_activity(self) -> None:
+        """Update self.last under the same lock as _wake and wake the accept loop once."""
+        lock = getattr(self, "_wake_lock", None)
+        if lock is None:
+            lock = _lazy("threading").RLock()
+            self._wake_lock = lock
+        with lock:
+            self.last = time.monotonic()
+            fd = self._wake_w
+            if fd >= 0:
+                try:
+                    os.write(fd, b"x")
+                except (BlockingIOError, OSError):
+                    pass
+
     def serve(self) -> int:
         rd = _core.ensure_runtime_dir()
         lock_fd = _core.open_secure_file(os.path.join(rd, LOCK_NAME), os.O_WRONLY | os.O_CREAT, 0o600)
@@ -679,6 +756,8 @@ class NotifDaemon:
         self._wake_r, self._wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
         self._triage_cv = threading.Condition()
         self._triage_stop = False
+        self._inflight_seqs = set()
+        self._triage_fallback_seq = 0
         self._accept_seq = 0
         self._conns = set()
         threading.Thread(target=self._triage_batcher, daemon=True).start()
@@ -688,7 +767,7 @@ class NotifDaemon:
         struct_mod = _lazy("struct")
         json_mod = _lazy("json")
 
-        def serve_conn(conn, accept_seq: int) -> None:
+        def serve_conn(conn, accept_seq: int, overloaded: bool = False) -> None:
             try:
                 with conn:
                     try:
@@ -712,7 +791,12 @@ class NotifDaemon:
                         if len(line) > MAX_REQUEST_BYTES:
                             res = {"ok": False, "error": "request too large"}
                         else:
-                            res = self.handle(json_mod.loads(line or b"{}"), accept_seq)
+                            req = json_mod.loads(line or b"{}")
+                            op = req.get("op") if isinstance(req, dict) else None
+                            if overloaded and op not in ("status", "ping", "stop"):
+                                res = {"ok": False, "error": "busy"}
+                            else:
+                                res = self.handle(req, accept_seq)
                         try:
                             payload = json_mod.dumps(res, separators=(",", ":"), allow_nan=False).encode() + b"\n"
                         except (ValueError, TypeError):
@@ -724,14 +808,15 @@ class NotifDaemon:
                     except (OSError, ValueError, RecursionError, struct_mod.error):
                         pass
                     finally:
-                        self.last = time.monotonic()
-                        self._wake()
+                        self._touch_activity()
             finally:
+                self._inflight_discard(accept_seq)
                 self._conns.discard(conn)
-                sem.release()
+                if not overloaded:
+                    sem.release()
 
-        def conn_worker(conn, accept_seq: int) -> None:
-            serve_conn(conn, accept_seq)
+        def conn_worker(conn, accept_seq: int, overloaded: bool = False) -> None:
+            serve_conn(conn, accept_seq, overloaded)
 
         srv, bound_inode = _core.bind_unix_listener(sock, backlog=64)
         stale_fd = _core.inotify_watch_dir(rd)
@@ -768,22 +853,25 @@ class NotifDaemon:
                 # Strictly monotone accept order from this single-thread loop drives deterministic triage batches.
                 self._accept_seq += 1
                 accept_seq = self._accept_seq
-                acquired = False
-                while not self._stop and _core.socket_matches(sock, bound_inode):
-                    if sem.acquire(timeout=0.05):
-                        acquired = True
-                        break
-                if not acquired:
+                self._inflight_add(accept_seq)
+                # AI6-Wave 1: never block the accept loop on the worker semaphore. Excess connections still get a
+                # thread: control ops (status/ping/stop) answer immediately, everything else returns busy.
+                acquired = sem.acquire(blocking=False)
+                self._conns.add(conn)
+                # A connection per thread: a slow model call no longer holds a status query or a stop.
+                t = threading.Thread(target=conn_worker, args=(conn, accept_seq, not acquired), daemon=True)
+                workers.append(t)
+                try:
+                    t.start()
+                except RuntimeError:
+                    if acquired:
+                        sem.release()
+                    self._inflight_discard(accept_seq)
+                    self._conns.discard(conn)
                     try:
                         conn.close()
                     except OSError:
                         pass
-                    break
-                self._conns.add(conn)
-                # A connection per thread: a slow model call no longer holds a status query or a stop.
-                t = threading.Thread(target=conn_worker, args=(conn, accept_seq), daemon=True)
-                workers.append(t)
-                t.start()
         finally:
             if stale_fd >= 0:
                 try:
