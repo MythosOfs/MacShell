@@ -110,6 +110,107 @@ class SpotlightSearchTests(unittest.TestCase):
             # growth well below the file size (a few MB of read + decode is fine, 2 GB is not)
             self.assertLess((after - before) * 1024, 200 * 1024 * 1024)
 
+    def test_persistent_client_search_preview_batch_and_eof(self):
+        import json
+        import subprocess
+        import sys
+
+        script = str(ROOT / "MacShell" / "assets" / "spotlight-search.py")
+        with tempfile.TemporaryDirectory() as d:
+            docs = pathlib.Path(d) / "Documents"
+            docs.mkdir()
+            note = docs / "wave6-notes.md"
+            note.write_text("# Wave 6\nPersistent client body line\n", encoding="utf-8")
+            env = dict(os.environ, MACSHELL_SPOTLIGHT_SEARCH_CLIENT_IDLE="5")
+            with subprocess.Popen(
+                [sys.executable, "-S", "-I", "-B", script, "client"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            ) as proc:
+                try:
+                    ready = json.loads(proc.stdout.readline())
+                    self.assertEqual(ready, {"type": "ready"})
+                    # Batch multiple requests in one write (including malformed + unknown op recovery)
+                    batch = [
+                        json.dumps({"id": 1, "op": "ping"}),
+                        json.dumps({"id": 2, "op": "search", "query": "wave6", "root": d, "limit": 10}),
+                        json.dumps({"id": 3, "op": "preview", "path": str(note)}),
+                        "not-valid-json",
+                        json.dumps({"id": 4, "op": "bogus"}),
+                        json.dumps({"id": 5, "op": "preview", "path": str(docs)}),
+                    ]
+                    proc.stdin.write("\n".join(batch) + "\n")
+                    proc.stdin.flush()
+                    replies = [json.loads(proc.stdout.readline()) for _ in range(len(batch))]
+                    self.assertEqual(replies[0]["id"], 1)
+                    self.assertTrue(replies[0]["ok"])
+                    self.assertEqual(replies[0]["pid"], proc.pid)
+                    self.assertEqual(replies[1]["id"], 2)
+                    self.assertTrue(replies[1]["ok"])
+                    self.assertTrue(any(h["path"].endswith("wave6-notes.md") for h in replies[1]["result"]))
+                    self.assertEqual(replies[2]["id"], 3)
+                    self.assertTrue(replies[2]["ok"])
+                    self.assertEqual(replies[2]["result"]["kind"], "text")
+                    self.assertIn("Persistent client body line", replies[2]["result"]["text"])
+                    self.assertFalse(replies[3]["ok"])
+                    self.assertIsNone(replies[3]["id"])
+                    self.assertEqual(replies[4]["id"], 4)
+                    self.assertFalse(replies[4]["ok"])
+                    self.assertEqual(replies[5]["id"], 5)
+                    self.assertTrue(replies[5]["ok"])
+                    self.assertEqual(replies[5]["result"]["kind"], "dir")
+                    self.assertIn("wave6-notes.md", replies[5]["result"]["text"])
+                    # EOF exits cleanly with code 0
+                    proc.stdin.close()
+                    self.assertEqual(proc.wait(timeout=5), 0)
+                    self.assertEqual(proc.stderr.read().strip(), "")
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+
+    def test_persistent_client_idle_exit_and_cli_compat(self):
+        import json
+        import subprocess
+        import sys
+
+        script = str(ROOT / "MacShell" / "assets" / "spotlight-search.py")
+        with tempfile.TemporaryDirectory() as d:
+            docs = pathlib.Path(d) / "Documents"
+            docs.mkdir()
+            note = docs / "compat-check.txt"
+            note.write_text("hello compat\n", encoding="utf-8")
+            # CLI subcommands remain 100% backwards-compatible
+            r_search = subprocess.run(
+                [sys.executable, "-S", "-I", "-B", script, "search", "compat-check", d],
+                capture_output=True, text=True, timeout=10, check=True,
+            )
+            hits = json.loads(r_search.stdout)
+            self.assertTrue(any(h["path"].endswith("compat-check.txt") for h in hits))
+            r_prev = subprocess.run(
+                [sys.executable, "-S", "-I", "-B", script, "preview", str(note)],
+                capture_output=True, text=True, timeout=10, check=True,
+            )
+            prev = json.loads(r_prev.stdout)
+            self.assertTrue(prev["ok"])
+            self.assertIn("hello compat", prev["text"])
+            # Idle timeout exits cleanly
+            env = dict(os.environ, MACSHELL_SPOTLIGHT_SEARCH_CLIENT_IDLE="0.15")
+            with subprocess.Popen(
+                [sys.executable, "-S", "-I", "-B", script, "client"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+            ) as proc:
+                try:
+                    self.assertEqual(json.loads(proc.stdout.readline()), {"type": "ready"})
+                    self.assertEqual(proc.wait(timeout=5), 0)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()

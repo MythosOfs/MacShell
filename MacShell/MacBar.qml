@@ -3263,7 +3263,20 @@ Scope {
         return m + ":" + (r < 10 ? "0" : "") + r;
     }
 
-    // ── local live transcription ──
+    // ── local live transcription (AI2-BUG-005 / AI2-PERF-001: persistent NDJSON push client, 0 per-second forks) ──
+    property bool txClientFallback: false
+    property bool txClientReady: false
+    property bool txClientGotLine: false
+    property bool txClientStopping: false
+    property bool txSubscribed: false
+    property int txSubReqId: 0
+    property int txClientReqSeq: 0
+    property int txInflightCmdId: 0
+    property string txInflightCmd: ""
+    property double txIgnoreRecordingUntilMs: 0
+    property int txClientFailCount: 0
+    property var txClientQueue: []
+
     function txParseJson(raw) {
         var lines = String(raw || "").trim().split("\n");
         for (var i = lines.length - 1; i >= 0; i--) {
@@ -3286,6 +3299,233 @@ Scope {
         if (o.model !== undefined) txModel = String(o.model || "");
         if (o.dir !== undefined) txDir = String(o.dir || "");
         if (o.running !== undefined) txDaemonRunning = !!o.running;
+    }
+    function txClientQueuePush(payload) {
+        var q = txClientQueue.slice();
+        if (payload.cmd === "status" || payload.cmd === "subscribe") {
+            for (var i = 0; i < q.length; i++) {
+                if (q[i] && q[i].cmd === payload.cmd) return;
+            }
+        }
+        q.push(payload);
+        txClientQueue = q;
+    }
+    function txClientWriteObj(payload) {
+        try {
+            txClientProc.write(JSON.stringify(payload) + "\n");
+            return true;
+        } catch (e) {
+            txClientReady = false;
+            txSubscribed = false;
+            txSubReqId = 0;
+            if (payload.cmd !== "status" && payload.cmd !== "subscribe") txClientQueuePush(payload);
+            if (txClientProc.running) txClientProc.running = false;
+            return false;
+        }
+    }
+    function txClientSend(payload) {
+        var req = payload;
+        var id = ++txClientReqSeq;
+        req.id = id;
+        if (req.cmd === "start" || req.cmd === "stop" || req.cmd === "summary") {
+            txInflightCmdId = id;
+            txInflightCmd = req.cmd;
+            txIgnoreRecordingUntilMs = req.cmd === "stop" ? (Date.now() + 500) : 0;
+        }
+        txClientIdleTimer.stop();
+        txClientRestartTimer.stop();
+        if (!txClientProc.running) {
+            txClientStopping = false;
+            txClientReady = false;
+            txClientGotLine = false;
+            txSubscribed = false;
+            txSubReqId = 0;
+            txClientQueuePush(req);
+            txClientProc.running = true;
+            return id;
+        }
+        if (!txClientReady) {
+            txClientQueuePush(req);
+            return id;
+        }
+        txClientWriteObj(req);
+        return id;
+    }
+    function txClientEnsureSubscribed() {
+        if (txSubscribed || txClientFallback) return;
+        for (var i = 0; i < txClientQueue.length; i++) {
+            if (txClientQueue[i] && txClientQueue[i].cmd === "subscribe") return;
+        }
+        txSubscribed = true;
+        txSubReqId = txClientSend({ cmd: "subscribe" });
+    }
+    function txClientStopIdle() {
+        if (txPopOpen || txRecording || txBusy || txClientQueue.length > 0) return;
+        if (txClientProc.running) {
+            txClientStopping = true;
+            txClientReady = false;
+            txSubscribed = false;
+            txSubReqId = 0;
+            txClientProc.running = false;
+        }
+    }
+    function txOnPopOpenChanged() {
+        if (txPopOpen) {
+            txClientIdleTimer.stop();
+            txClientRestartTimer.stop();
+            if (txClientFallback) { txRefresh(); return; }
+            txClientFailCount = 0;
+            txClientSend({ cmd: "status" });
+        } else if (!txRecording && !txBusy && txClientQueue.length === 0 && txClientProc.running) {
+            txClientIdleTimer.restart();
+        }
+    }
+    onTxPopOpenChanged: txOnPopOpenChanged()
+    onTxStateChanged: {
+        if (!txPopOpen && !txRecording && !txBusy && txClientQueue.length === 0 && txClientProc.running)
+            txClientIdleTimer.restart();
+    }
+    function txHandleClientLine(line) {
+        var s = String(line || "").trim();
+        if (!s) return;
+        txClientGotLine = true;
+        var msg = null;
+        try { msg = JSON.parse(s); } catch (e) { return; }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "ready") {
+            txClientReady = true;
+            txClientFailCount = 0;
+            var queued = txClientQueue;
+            txClientQueue = [];
+            for (var i = 0; i < queued.length; i++) {
+                if (!txClientWriteObj(queued[i])) break;
+            }
+            return;
+        }
+        if (msg.type === "event") {
+            txDaemonRunning = true;
+            if (txInflightCmdId !== 0) return;
+            if (txState === "transcribing" && String(msg.state || "") === "recording" && Date.now() < txIgnoreRecordingUntilMs) return;
+            txApplyStatus(msg);
+            if (!txPopOpen && !txRecording && !txBusy && txClientQueue.length === 0) txClientIdleTimer.restart();
+            return;
+        }
+        if (msg.type === "done") {
+            var mid = Number(msg.id || 0);
+            if (msg.subscribe === true || (txSubReqId !== 0 && mid === txSubReqId)) {
+                txSubscribed = false;
+                txSubReqId = 0;
+                if (msg.ok === false) {
+                    txDaemonRunning = false;
+                    if (txState === "transcribing" || txState === "summarizing" || txState === "recording") {
+                        txState = "idle";
+                        if (txError === "") txError = String(msg.error || "Transcription daemon stopped");
+                    }
+                }
+                return;
+            }
+            if (txInflightCmdId !== 0 && mid !== txInflightCmdId) return;
+            var finishedCmd = "";
+            if (txInflightCmdId !== 0 && mid === txInflightCmdId) {
+                finishedCmd = txInflightCmd;
+                txInflightCmdId = 0;
+                txInflightCmd = "";
+            }
+            if (msg.ok === false) {
+                var errStr = String(msg.error || "");
+                if (errStr === "no-daemon") {
+                    txDaemonRunning = false;
+                    if (finishedCmd === "start" || finishedCmd === "stop" || finishedCmd === "summary") {
+                        txState = "idle";
+                        if (txError === "") txError = errStr;
+                    } else if (txState === "transcribing" || txState === "summarizing") {
+                        txState = "idle";
+                    }
+                } else {
+                    if (errStr !== "") txError = errStr;
+                    if (msg.state !== undefined) txApplyStatus(msg);
+                    else if (finishedCmd !== "" || txState === "transcribing" || txState === "summarizing") txState = "idle";
+                }
+            } else {
+                if (msg.running === false) txDaemonRunning = false;
+                else if (msg.ok === true) txDaemonRunning = true;
+                txApplyStatus(msg);
+                if (txRecording || txBusy || (txPopOpen && txDaemonRunning)) txClientEnsureSubscribed();
+            }
+            if (!txPopOpen && !txRecording && !txBusy && txClientQueue.length === 0) txClientIdleTimer.restart();
+        }
+    }
+    function txHandleClientExit(exitCode, exitStatus) {
+        var wasReady = txClientReady;
+        var gotLine = txClientGotLine;
+        var stopping = txClientStopping;
+        txClientReady = false;
+        txClientGotLine = false;
+        txClientStopping = false;
+        txSubscribed = false;
+        txSubReqId = 0;
+        txInflightCmdId = 0;
+        txInflightCmd = "";
+        if (stopping) { txClientQueue = []; return; }
+        if (!wasReady && !gotLine && exitCode === 2) {
+            txClientFallback = true;
+            txClientQueue = [];
+            txRefresh();
+            return;
+        }
+        var crashed = exitCode !== 0 || exitStatus !== 0;
+        if (txState === "transcribing" || txState === "summarizing") {
+            txState = "idle";
+            if (crashed && txError === "") txError = "Transcription process exited (" + exitCode + ")";
+        }
+        if (crashed || !wasReady) {
+            txClientFailCount = Math.min(6, txClientFailCount + 1);
+            if (txClientFailCount >= 5) {
+                if (txRecording || txBusy) txState = "idle";
+                if (txError === "") txError = "Transcription client failed repeatedly";
+                txClientQueue = [];
+                return;
+            }
+            if (txClientQueue.length > 0 || txRecording || txPopOpen) {
+                txClientRestartTimer.interval = Math.min(10000, 500 * Math.pow(2, txClientFailCount - 1));
+                txClientRestartTimer.restart();
+            }
+            return;
+        }
+        if (txClientQueue.length > 0 || txRecording || txBusy) {
+            txClientRestartTimer.interval = 500;
+            txClientRestartTimer.restart();
+        }
+    }
+    Process {
+        id: txClientProc
+        command: ["python3", "-S", "-I", "-B", root.transcribeScript, "client"]
+        stdinEnabled: true
+        stdout: SplitParser { onRead: line => root.txHandleClientLine(line) }
+        stderr: SplitParser { onRead: line => { if (line.trim() !== "") console.log("[macshell-tx]", line.trim()); } }
+        onExited: (exitCode, exitStatus) => root.txHandleClientExit(exitCode, exitStatus)
+    }
+    Timer {
+        id: txClientRestartTimer
+        interval: 500
+        repeat: false
+        onTriggered: {
+            if (root.txClientFallback || txClientProc.running) return;
+            if (root.txClientQueue.length === 0 && !root.txRecording && !root.txBusy && !root.txPopOpen) return;
+            if (root.txClientQueue.length === 0) root.txClientSend({ cmd: "status" });
+            else {
+                root.txClientStopping = false;
+                root.txClientReady = false;
+                root.txClientGotLine = false;
+                txClientProc.running = true;
+            }
+        }
+    }
+    Timer {
+        id: txClientIdleTimer
+        interval: 15000
+        repeat: false
+        onTriggered: root.txClientStopIdle()
     }
     // BUG-124: a start / stop / summary that arrives while the helper still runs (a status read) is queued and run when it
     // exits instead of being dropped after the UI already switched to its optimistic state.
@@ -3368,21 +3608,31 @@ Scope {
     function txStart() {
         txError = ""; txTranscript = ""; txSummary = ""; txFile = ""; txSecs = 0;
         txState = "recording";
-        txRun(txStartArgs());
+        if (txClientFallback) { txRun(txStartArgs()); return; }
+        txClientSend({
+            cmd: "start",
+            source: txSource === "system" ? "system" : "mic",
+            mode: txMode === "dictation" ? "dictation" : "note",
+            language: txLanguage,
+            autoPaste: txMode === "dictation" && txAutoPaste,
+            nano: txNano
+        });
     }
     function txStop() {
         if (!txRecording) return;
         txState = "transcribing";
-        txRun(["stop"]);
+        if (txClientFallback) { txRun(["stop"]); return; }
+        txClientSend({ cmd: "stop" });
     }
     function txToggle() {
         if (txRecording) txStop(); else txStart();
     }
     function txSummarize() {
-        if (txTranscript === "" || txBusy) return;
+        if (txTranscript === "" || txBusy || txRecording) return;
         txSummary = "";
         txState = "summarizing";
-        txRun(["summary"]);
+        if (txClientFallback) { txRun(["summary"]); return; }
+        txClientSend({ cmd: "summary" });
     }
     function txCopy() {
         if (txTranscript === "") return;
@@ -3391,6 +3641,17 @@ Scope {
     // the transcription popover is owned by the per-screen bar UI (id: ui); the IPC / shell scope asks for it here
     signal txRequest()
     function txOpen() { root.txRequest(); }
+    Timer {
+        id: txFallbackRecoverTimer
+        interval: 150
+        repeat: false
+        onTriggered: {
+            if (!txProcess.running && !root.txPendingArgs && (root.txState === "transcribing" || root.txState === "summarizing")) {
+                root.txState = "idle";
+                if (root.txError === "") root.txError = "Transcription helper exited without status";
+            }
+        }
+    }
     Process {
         id: txProcess
         property bool isStatus: false
@@ -3398,40 +3659,176 @@ Scope {
             onStreamFinished: {
                 var o = root.txParseJson(text);
                 if (!o) return;
+                txFallbackRecoverTimer.stop();
                 if (txProcess.isStatus && root.txPendingArgs) return;       // older than the queued command's optimistic state
                 if (o.ok === false && o.error) root.txError = String(o.error);
                 root.txApplyStatus(o);
             }
         }
         stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[macshell-tx]", text.trim()) }
-        onExited: if (root.txPendingArgs) { var a = root.txPendingArgs; root.txPendingArgs = null; Qt.callLater(function () { root.txRun(a); }); }
+        onExited: if (root.txPendingArgs) { var a = root.txPendingArgs; root.txPendingArgs = null; Qt.callLater(function () { root.txRun(a); }); } else if (root.txState === "transcribing" || root.txState === "summarizing") { txFallbackRecoverTimer.restart(); }
     }
     Timer {
         interval: 1000
         repeat: true
-        running: root.txRecording || root.txBusy
+        running: root.txClientFallback && (root.txRecording || root.txBusy)
         onTriggered: root.txRefresh()
     }
-    Timer { interval: 1400; running: root.txRecording || root.txBusy || root.txPopOpen; onTriggered: root.txRefresh() }
+    Timer { interval: 1400; running: root.txClientFallback && (root.txRecording || root.txBusy || root.txPopOpen); onTriggered: root.txRefresh() }
     function pickColor() { sh("c=$(hyprpicker -a) && [ -n \"$c\" ] && notify-send -a macbar 'Color copied' \"$c\""); }
+    // ── Spotlight file search + Quick Look preview (AI2-PERF-001: persistent NDJSON clients, 0 forks/keystroke) ──
     readonly property string spotlightSearchScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-search.py")).replace(/^file:\/\//, ""))
+    property bool fileSearchUseClient: true
+    property bool fileSearchClientReady: false
+    property bool fileSearchGotLine: false
+    property bool fileSearchStopping: false
+    property int fileSearchReqSeq: 0
+    property int fileSearchActiveReqId: 0
+    property string fileSearchPendingQuery: ""
+    property int fileSearchFailCount: 0
+    property string fileSearchFailedFor: ""
+
+    onFileQueryChanged: { fileSearchFailCount = 0; fileSearchFailedFor = ""; }
+
+    function sendFileSearchQuery(q) {
+        if (!q || q.length === 0) return;
+        root.fileSearchFor = q;
+        root.fileSearchPending = true;
+        root.fileSearchActiveReqId = ++root.fileSearchReqSeq;
+        spotSearchIdleTimer.restart();
+        try {
+            fileSearchProc.write(JSON.stringify({ id: root.fileSearchActiveReqId, op: "search", query: q }) + "\n");
+        } catch (e) {
+            root.fileSearchClientReady = false;
+            root.fileSearchPending = false;
+            if (fileSearchProc.running) fileSearchProc.running = false;
+        }
+    }
+    function dispatchFileSearch() {
+        if (root.fileQuery.length === 0) return;
+        if (root.fileSearchFailedFor === root.fileQuery && root.fileSearchFailCount >= 3) {
+            root.fileSearchPending = false;
+            return;
+        }
+        spotSearchIdleTimer.restart();
+        if (!root.fileSearchUseClient) {
+            if (!fileSearchFallbackProc.running) {
+                root.fileSearchFor = root.fileQuery;
+                root.fileSearchGotLine = false;
+                root.fileSearchPending = true;
+                fileSearchFallbackProc.running = true;
+            }
+            return;
+        }
+        root.fileSearchFor = root.fileQuery;
+        root.fileSearchPending = true;
+        if (!fileSearchProc.running) {
+            root.fileSearchStopping = false;
+            root.fileSearchClientReady = false;
+            root.fileSearchGotLine = false;
+            root.fileSearchPendingQuery = root.fileQuery;
+            fileSearchProc.running = true;
+            return;
+        }
+        if (!root.fileSearchClientReady) {
+            root.fileSearchPendingQuery = root.fileQuery;
+            return;
+        }
+        root.sendFileSearchQuery(root.fileQuery);
+    }
+    function applyFileSearchHits(a) {
+        if (root.fileQuery.length === 0) { root.fileHits = []; root.fileSearchPending = false; return; }
+        if (root.fileSearchFor === root.fileQuery) { root.fileHits = a; root.fileSearchPending = false; }
+        else {
+            if (root.fileSearchFor.length > 0 && root.fileQuery.toLowerCase().indexOf(root.fileSearchFor.toLowerCase()) === 0 && a.length > 0) root.fileHits = a;
+            if (root.fileSearchUseClient && root.fileSearchClientReady) root.sendFileSearchQuery(root.fileQuery);
+            else fileDebounce.restart();
+        }
+    }
+    function handleFileSearchLine(line) {
+        var s = String(line || "").trim();
+        if (!s) return;
+        root.fileSearchGotLine = true;
+        var msg = null;
+        try { msg = JSON.parse(s); } catch (e) { return; }
+        if (Array.isArray(msg)) {
+            root.fileSearchFailCount = 0;
+            root.fileSearchFailedFor = "";
+            root.applyFileSearchHits(msg);
+            return;
+        }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "ready") {
+            root.fileSearchClientReady = true;
+            root.fileSearchFailCount = 0;
+            var pq = root.fileSearchPendingQuery || root.fileQuery;
+            root.fileSearchPendingQuery = "";
+            if (pq.length > 0) root.sendFileSearchQuery(pq);
+            return;
+        }
+        if (msg.id !== undefined && Number(msg.id) !== root.fileSearchActiveReqId) return;
+        if (msg.ok === true && Array.isArray(msg.result)) {
+            root.fileSearchFailCount = 0;
+            root.fileSearchFailedFor = "";
+            root.applyFileSearchHits(msg.result);
+        } else {
+            root.fileSearchPending = false;
+        }
+    }
     Process {
         id: fileSearchProc
-        command: ["python3", "-S", "-B", root.spotlightSearchScript, "search", root.fileSearchFor]
-        stdout: StdioCollector { onStreamFinished: {
-            var a = Spotlight.parseSearchJson(text);
-            if (root.fileQuery.length === 0) { root.fileHits = []; root.fileSearchPending = false; return; }
-            if (root.fileSearchFor === root.fileQuery) { root.fileHits = a; root.fileSearchPending = false; }
-            else {
-                if (root.fileSearchFor.length > 0 && root.fileQuery.toLowerCase().indexOf(root.fileSearchFor.toLowerCase()) === 0 && a.length > 0) root.fileHits = a;
-                fileDebounce.restart();
+        command: ["python3", "-S", "-I", "-B", root.spotlightSearchScript, "client"]
+        stdinEnabled: true
+        stdout: SplitParser { onRead: line => root.handleFileSearchLine(line) }
+        onExited: (exitCode, exitStatus) => {
+            var wasReady = root.fileSearchClientReady;
+            var gotLine = root.fileSearchGotLine;
+            var stopping = root.fileSearchStopping;
+            root.fileSearchClientReady = false;
+            root.fileSearchPendingQuery = "";
+            root.fileSearchGotLine = false;
+            root.fileSearchStopping = false;
+            if (stopping) { root.fileSearchPending = false; return; }
+            if (root.fileSearchUseClient && !wasReady && !gotLine && exitCode === 2) {
+                root.fileSearchUseClient = false;
+                root.fileSearchFailCount = 0;
+                if (root.fileQuery.length > 0) fileSearchRetryTimer.restart();
+                return;
             }
-        } }
-        onExited: if (root.fileQuery.length > 0 && root.fileSearchFor !== root.fileQuery) fileDebounce.restart()
+            var crashed = exitCode !== 0 || exitStatus !== 0;
+            if (crashed) {
+                root.fileSearchFailCount = Math.min(5, root.fileSearchFailCount + 1);
+                root.fileSearchFailedFor = root.fileQuery;
+                root.fileSearchPending = false;
+                if (root.fileQuery.length > 0 && root.fileSearchFailCount < 3) {
+                    fileSearchRetryTimer.interval = Math.min(4000, 300 * Math.pow(2, root.fileSearchFailCount - 1));
+                    fileSearchRetryTimer.restart();
+                }
+                return;
+            }
+            if (root.fileQuery.length > 0 && root.fileSearchFor !== root.fileQuery) {
+                fileSearchRetryTimer.interval = 60;
+                fileSearchRetryTimer.restart();
+            } else if (!gotLine) {
+                root.fileSearchPending = false;
+            }
+        }
     }
-    Timer { id: fileDebounce; interval: 90; onTriggered: {
-        if (root.fileQuery.length > 0 && !fileSearchProc.running) { root.fileSearchFor=root.fileQuery; root.fileSearchPending=true; fileSearchProc.running=true; }
-    } }
+    Process {
+        id: fileSearchFallbackProc
+        command: ["python3", "-S", "-B", root.spotlightSearchScript, "search", root.fileSearchFor]
+        stdout: StdioCollector { onStreamFinished: root.applyFileSearchHits(Spotlight.parseSearchJson(text)) }
+        onExited: (exitCode, exitStatus) => {
+            if (root.fileQuery.length > 0 && root.fileSearchFor !== root.fileQuery) {
+                fileSearchRetryTimer.interval = 60;
+                fileSearchRetryTimer.restart();
+            } else if (exitCode !== 0 || exitStatus !== 0) {
+                root.fileSearchPending = false;
+            }
+        }
+    }
+    Timer { id: fileDebounce; interval: 25; onTriggered: root.dispatchFileSearch() }
+    Timer { id: fileSearchRetryTimer; interval: 300; repeat: false; onTriggered: root.dispatchFileSearch() }
     function updateFileSearch(q) {
         q = String(q || "");
         if (q === fileQuery) return;
@@ -3448,47 +3845,178 @@ Scope {
     // On-demand Quick Look preview snippet reader for Spotlight split-view preview pane
     property string spPreviewPath: ""
     property var spPreviewData: null
+    property bool spPreviewUseClient: true
+    property bool spPreviewClientReady: false
+    property bool spPreviewGotLine: false
+    property bool spPreviewStopping: false
+    property bool spPreviewInFlight: false
+    property int spPreviewReqSeq: 0
+    property int spPreviewActiveReqId: 0
+    property string spPreviewPendingPath: ""
+    property int spPreviewFailCount: 0
+    property string spPreviewFailedPath: ""
+
+    function sendSpotPreview(p) {
+        if (!p) return;
+        spPreviewProc.forPath = p;
+        root.spPreviewActiveReqId = ++root.spPreviewReqSeq;
+        root.spPreviewInFlight = true;
+        spotSearchIdleTimer.restart();
+        try {
+            spPreviewProc.write(JSON.stringify({ id: root.spPreviewActiveReqId, op: "preview", path: p }) + "\n");
+        } catch (e) {
+            root.spPreviewInFlight = false;
+            root.spPreviewClientReady = false;
+            if (spPreviewProc.running) spPreviewProc.running = false;
+        }
+    }
+    function handleSpotPreviewLine(line) {
+        var s = String(line || "").trim();
+        if (!s) return;
+        root.spPreviewGotLine = true;
+        var msg = null;
+        try { msg = JSON.parse(s); } catch (e) { return; }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "ready") {
+            root.spPreviewClientReady = true;
+            root.spPreviewFailCount = 0;
+            var pp = root.spPreviewPendingPath || root.spPreviewPath;
+            root.spPreviewPendingPath = "";
+            if (pp && Spotlight.fileKindFromPath(pp, false) !== "image") root.sendSpotPreview(pp);
+            return;
+        }
+        if (!root.spPreviewUseClient) {
+            root.spPreviewInFlight = false;
+            if (spPreviewProc.forPath === root.spPreviewPath) root.spPreviewData = msg;
+            return;
+        }
+        if (msg.id !== undefined && Number(msg.id) !== root.spPreviewActiveReqId) return;
+        root.spPreviewInFlight = false;
+        root.spPreviewFailCount = 0;
+        root.spPreviewFailedPath = "";
+        if (spPreviewProc.forPath === root.spPreviewPath) {
+            root.spPreviewData = (msg.ok === true && msg.result && typeof msg.result === "object")
+                ? msg.result : { ok: false, text: "" };
+        } else if (root.spPreviewPath && Spotlight.fileKindFromPath(root.spPreviewPath, false) !== "image") {
+            root.sendSpotPreview(root.spPreviewPath);
+        }
+    }
     Process {
         id: spPreviewProc
         property string forPath: ""
-        property int openParts: 0       // output and exit both still to come for the current run
-        command: ["python3", "-S", "-B", root.spotlightSearchScript, "preview", forPath]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                if (spPreviewProc.forPath === root.spPreviewPath) {
-                    try { root.spPreviewData = JSON.parse(text); } catch (e) { root.spPreviewData = null; }
+        command: root.spPreviewUseClient
+            ? ["python3", "-S", "-I", "-B", root.spotlightSearchScript, "client"]
+            : ["python3", "-S", "-I", "-B", root.spotlightSearchScript, "preview", forPath]
+        stdinEnabled: true
+        stdout: SplitParser { onRead: line => root.handleSpotPreviewLine(line) }
+        onExited: (exitCode, exitStatus) => {
+            var wasReady = root.spPreviewClientReady;
+            var gotLine = root.spPreviewGotLine;
+            var stopping = root.spPreviewStopping;
+            var prevPath = forPath;
+            root.spPreviewClientReady = false;
+            root.spPreviewPendingPath = "";
+            root.spPreviewGotLine = false;
+            root.spPreviewStopping = false;
+            root.spPreviewInFlight = false;
+            if (stopping) return;
+            if (root.spPreviewUseClient && !wasReady && !gotLine && exitCode === 2) {
+                root.spPreviewUseClient = false;
+                root.spPreviewFailCount = 0;
+                if (root.spPreviewPath) spPreviewRetryTimer.restart();
+                return;
+            }
+            var crashed = exitCode !== 0 || exitStatus !== 0;
+            if (crashed) {
+                root.spPreviewFailCount = Math.min(5, root.spPreviewFailCount + 1);
+                root.spPreviewFailedPath = prevPath;
+                if (prevPath === root.spPreviewPath && !gotLine) root.spPreviewData = { ok: false, text: "" };
+                if (root.spPreviewPath && root.spPreviewPath !== prevPath && root.spPreviewFailCount < 3) {
+                    spPreviewRetryTimer.interval = Math.min(4000, 300 * Math.pow(2, root.spPreviewFailCount - 1));
+                    spPreviewRetryTimer.restart();
                 }
-                spPreviewProc.settle();
+                return;
+            }
+            if (root.spPreviewPath && prevPath !== root.spPreviewPath) {
+                spPreviewRetryTimer.interval = 60;
+                spPreviewRetryTimer.restart();
             }
         }
-        onExited: settle()
-        // The selection moved while the reader ran (requestSpotPreview found it busy): once this run is over (its output
-        // read, the process gone) the current file is read (BUG-016).
-        function settle() {
-            if (--openParts === 0 && forPath !== root.spPreviewPath) Qt.callLater(function () { root.requestSpotPreview(root.spPreviewPath); });
-        }
     }
+    Timer { id: spPreviewRetryTimer; interval: 300; repeat: false; onTriggered: if (root.spPreviewPath) root.requestSpotPreview(root.spPreviewPath) }
     // BUG-109: a reader that hangs (a FIFO, a stalled mount) is killed after 4 s so later selections get previews again.
     Timer {
         id: spPreviewWatchdog
         interval: 4000
-        running: spPreviewProc.running
+        running: spPreviewProc.running && root.spPreviewInFlight
         onTriggered: {
             var p = spPreviewProc.forPath;
+            root.spPreviewInFlight = false;
+            root.spPreviewClientReady = false;
+            root.spPreviewPendingPath = "";
             spPreviewProc.running = false;
             if (p === root.spPreviewPath) root.spPreviewData = { ok: false, text: "" };
         }
     }
+    function stopSpotlightSearchClients() {
+        fileDebounce.stop();
+        fileSearchRetryTimer.stop();
+        spPreviewRetryTimer.stop();
+        spotSearchIdleTimer.stop();
+        root.fileSearchPending = false;
+        root.fileSearchPendingQuery = "";
+        root.spPreviewPendingPath = "";
+        root.spPreviewInFlight = false;
+        if (fileSearchProc.running) {
+            root.fileSearchStopping = true;
+            root.fileSearchClientReady = false;
+            fileSearchProc.running = false;
+        }
+        if (fileSearchFallbackProc.running) fileSearchFallbackProc.running = false;
+        if (spPreviewProc.running) {
+            root.spPreviewStopping = true;
+            root.spPreviewClientReady = false;
+            spPreviewProc.running = false;
+        }
+    }
+    Timer {
+        id: spotSearchIdleTimer
+        interval: 45000
+        repeat: false
+        onTriggered: root.stopSpotlightSearchClients()
+    }
     function requestSpotPreview(p) {
         var clean = String(p || "").trim();
+        if (clean !== spPreviewPath) { spPreviewFailCount = 0; spPreviewFailedPath = ""; }
         spPreviewPath = clean;
-        if (!clean) { spPreviewData = null; return; }
+        if (!clean) { spPreviewData = null; spPreviewPendingPath = ""; return; }
         var k = Spotlight.fileKindFromPath(clean, false);
-        if (k === "image") { spPreviewData = { ok: true, kind: "image", text: "" }; return; }
-        if (spPreviewProc.running) return;
-        spPreviewProc.forPath = clean;
-        spPreviewProc.openParts = 2;
-        spPreviewProc.running = true;
+        if (k === "image") { spPreviewData = { ok: true, kind: "image", text: "" }; spPreviewPendingPath = ""; return; }
+        if (spPreviewFailedPath === clean && spPreviewFailCount >= 3) return;
+        spotSearchIdleTimer.restart();
+        if (!spPreviewUseClient) {
+            if (spPreviewProc.running) return;
+            spPreviewProc.forPath = clean;
+            spPreviewGotLine = false;
+            spPreviewInFlight = true;
+            spPreviewProc.running = true;
+            return;
+        }
+        if (!spPreviewProc.running) {
+            spPreviewStopping = false;
+            spPreviewClientReady = false;
+            spPreviewGotLine = false;
+            spPreviewPendingPath = clean;
+            spPreviewProc.forPath = clean;
+            spPreviewInFlight = true;
+            spPreviewProc.running = true;
+            return;
+        }
+        if (!spPreviewClientReady) {
+            spPreviewPendingPath = clean;
+            return;
+        }
+        sendSpotPreview(clean);
     }
 
     // On-demand live FX rates (cached in RAM once fetched) & dictionary lookup for Spotlight Knowledge Cards
@@ -7279,6 +7807,7 @@ Scope {
                     var su = loaderItem(spotUi);
                     // the content providers forget the closed session's query too, so reopening shows no stale rows
                     if (typeof spotContent !== "undefined" && spotContent) spotContent.request("");
+                    root.stopSpotlightSearchClients();
                     if (spMode === "home" && spQuery === "" && (su ? su.searchTextEmpty() : true) && !clipMenu && armed === "" && spScope === "all" && spAppCat === "") return;
                     spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
                     spCloseActions();

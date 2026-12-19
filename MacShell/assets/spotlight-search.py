@@ -19,7 +19,9 @@ except ImportError:                                       # no C accelerator: th
 
 
 def dumps(value) -> str:
-    """Compact JSON for the flat results of this script (str, bool, int, float, list, dict), like json.dumps."""
+    """Compact JSON for the flat results of this script (None, str, bool, int, float, list, dict), like json.dumps."""
+    if value is None:
+        return "null"
     if isinstance(value, str):
         return _quote(value)
     if isinstance(value, bool):
@@ -31,13 +33,23 @@ def dumps(value) -> str:
     return "[" + ",".join(dumps(v) for v in value) + "]"
 
 
+_WHICH_CACHE: dict[tuple[str, str], str] = {}
+
+
 def _which(name: str) -> str:
-    for d in (os.environ.get("PATH") or os.defpath).split(os.pathsep):
+    path_env = os.environ.get("PATH") or os.defpath
+    key = (name, path_env)
+    cached = _WHICH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    for d in path_env.split(os.pathsep):
         if not d:
             continue
         p = os.path.join(d, name)
         if os.path.isfile(p) and os.access(p, os.X_OK):
+            _WHICH_CACHE[key] = p
             return p
+    _WHICH_CACHE[key] = ""
     return ""
 
 
@@ -348,7 +360,114 @@ def read_preview(path_str: str, max_chars: int = 2400) -> dict:
     return {"ok": True, "kind": "file", "size": sz, "mtime": mt, "text": ""}
 
 
+def _client_idle() -> float:
+    for key in ("MACSHELL_SPOTLIGHT_SEARCH_CLIENT_IDLE", "MACSHELL_CLIENT_IDLE"):
+        raw = os.environ.get(key)
+        if raw:
+            try:
+                return max(0.05, min(86400.0, float(raw)))
+            except ValueError:
+                pass
+    return 600.0
+
+
+def _handle_client_request(req: dict) -> tuple[dict, bool]:
+    req_id = req.get("id")
+    op = str(req.get("op") or req.get("cmd") or "").strip().lower()
+    if op == "ping":
+        return {"id": req_id, "ok": True, "op": "ping", "pid": os.getpid()}, False
+    if op in ("quit", "stop"):
+        return {"id": req_id, "ok": True, "op": op}, True
+    if op == "search":
+        query = str(req.get("query") or "")
+        root_dir = str(req.get("root") or "") or os.path.expanduser("~")
+        raw_limit = req.get("limit", 40)
+        try:
+            limit = max(1, min(200, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit = 40
+        return {"id": req_id, "ok": True, "op": "search", "result": search_files(query, root_dir, limit=limit)}, False
+    if op == "preview":
+        path_str = str(req.get("path") or "")
+        raw_max = req.get("maxChars", 2400)
+        try:
+            max_chars = max(64, min(65536, int(raw_max)))
+        except (TypeError, ValueError):
+            max_chars = 2400
+        return {"id": req_id, "ok": True, "op": "preview", "result": read_preview(path_str, max_chars=max_chars)}, False
+    return {"id": req_id, "ok": False, "error": f"unknown op: {op}"}, False
+
+
+def client_loop() -> int:
+    """Persistent stdin/stdout NDJSON client (AI2-PERF-001): eliminates per-keystroke/preview Python forks."""
+    import json
+
+    def write_line(text: str) -> bool:
+        try:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+            return True
+        except (BrokenPipeError, OSError):
+            return False
+
+    if not write_line('{"type":"ready"}\n'):
+        return 0
+    stdin_fd = sys.stdin.fileno()
+    idle = _client_idle()
+    pending = b""
+    while True:
+        try:
+            ready, _, _ = select.select([stdin_fd], [], [], idle)
+        except InterruptedError:
+            continue
+        except (OSError, ValueError):
+            return 0
+        if not ready:
+            return 0
+        try:
+            chunk = os.read(stdin_fd, 65536)
+        except InterruptedError:
+            continue
+        except OSError:
+            return 0
+        if not chunk:
+            if pending.strip():
+                lines = [pending]
+                pending = b""
+            else:
+                return 0
+        else:
+            parts = (pending + chunk).split(b"\n")
+            lines, pending = parts[:-1], parts[-1]
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line.decode("utf-8", errors="replace"))
+            except ValueError:
+                if not write_line(dumps({"id": None, "ok": False, "error": "invalid json"}) + "\n"):
+                    return 0
+                continue
+            if not isinstance(req, dict):
+                if not write_line(dumps({"id": None, "ok": False, "error": "invalid request"}) + "\n"):
+                    return 0
+                continue
+            try:
+                resp, should_stop = _handle_client_request(req)
+            except Exception as err:  # noqa: BLE001
+                resp, should_stop = {"id": req.get("id"), "ok": False, "error": str(err)}, False
+            if not write_line(dumps(resp) + "\n"):
+                return 0
+            if should_stop:
+                return 0
+        if not chunk:
+            return 0
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) >= 2 and argv[1] == "client":
+        return client_loop()
     if len(argv) >= 3 and argv[1] == "search":
         root_dir = argv[3] if len(argv) >= 4 else os.path.expanduser("~")
         sys.stdout.write(dumps(search_files(argv[2], root_dir)))

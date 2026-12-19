@@ -26,6 +26,7 @@ Item {
         if (latchOn) mx = uiRef.menuX;
         if (barRef) barRef.txPopOpen = latchOn;
     }
+    Component.onDestruction: if (barRef && latchOn) barRef.txPopOpen = false
 
     width: 396
     height: txCol.height + 28
@@ -355,6 +356,7 @@ Item {
             border.width: 1
             border.color: palRef.tileBorder
             Flickable {
+                id: txScroll
                 anchors.fill: parent
                 anchors.margins: 10
                 contentWidth: width
@@ -366,12 +368,17 @@ Item {
                     id: txText
                     width: parent.width
                     text: barRef.txTranscript !== "" ? barRef.txTranscript
-                                                     : (txPop.busy ? "Working\u2026" : "The transcript appears here after you stop recording.")
+                                                     : (txPop.recording ? "Listening\u2026 live transcript will appear here."
+                                                     : (txPop.busy ? "Working\u2026" : "The transcript appears here after you stop recording."))
                     color: barRef.txTranscript !== "" ? palRef.fg : palRef.fg3
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
                     font.family: barRef.fontForWeight(Font.Normal, palRef.fam)
                     font.pixelSize: 12
+                    onImplicitHeightChanged: {
+                        if (txPop.recording && txScroll.contentHeight > txScroll.height)
+                            txScroll.contentY = txScroll.contentHeight - txScroll.height;
+                    }
                 }
             }
         }
@@ -398,7 +405,7 @@ Item {
                     color: summarizeMa.pressed ? palRef.btnHover : palRef.tile
                     border.width: 1
                     border.color: palRef.tileBorder
-                    opacity: barRef.txSummaryAvailable && !txPop.busy ? 1 : 0.4
+                    opacity: barRef.txSummaryAvailable && !txPop.busy && !txPop.recording ? 1 : 0.4
                     Text {
                         anchors.centerIn: parent
                         text: barRef.txSummary !== "" ? "Regenerate" : "Summarize"
@@ -411,7 +418,7 @@ Item {
                         id: summarizeMa
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        enabled: barRef.txSummaryAvailable && !txPop.busy
+                        enabled: barRef.txSummaryAvailable && !txPop.busy && !txPop.recording
                         onClicked: barRef.txSummarize()
                     }
                 }
