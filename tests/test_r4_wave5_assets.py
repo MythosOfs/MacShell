@@ -126,6 +126,7 @@ exit 0
 printf '%s\\n' "$*" >> "$LOG/ddcutil.log"
 case "$*" in
     *detect*) printf 'Display 1\\n' ;;
+    *setvcp*) [ -n "${DDC_FAIL:-}" ] && exit 1; exit 0 ;;
 esac
 exit 0
 """)
@@ -135,9 +136,15 @@ exit 0
         cache.write_text("1\n")
         r = self.run_script(BRIGHT, "set", "50", env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse(cache.exists(), "DDC display cache must be invalidated after set")
+        self.assertTrue(cache.exists(), "DDC display cache must be kept after a successful set")
+        self.assertEqual(cache.read_text(), "1\n")
         log = (self.logs / "ddcutil.log").read_text()
         self.assertIn("setvcp 10 50", log)
+
+        env_fail = self.env(path=restricted, DDC_FAIL="1")
+        r = self.run_script(BRIGHT, "set", "50", env=env_fail)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(cache.exists(), "DDC display cache must be invalidated when setvcp fails")
 
 
 class SetwallAtomicThumbTests(TmpCase):
