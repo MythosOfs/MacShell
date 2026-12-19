@@ -33,6 +33,9 @@ Item {
     property bool stopping: false
     property bool wantClient: false
     property int reqTimeoutMs: 45000
+    property int restartBackoffMs: 250
+    property int restartAttempts: 0
+    readonly property int maxRestartAttempts: 2
 
     signal configChanged()
 
@@ -112,6 +115,8 @@ Item {
         wantClient = false;
         sendQueue = [];
         pendingTs = [];
+        restartTimer.stop();
+        restartAttempts = 0;
         var p = pending;
         pending = ({});
         clientReady = false;
@@ -136,6 +141,14 @@ Item {
         pendingTs = next;
     }
 
+    function dropFromSendQueue(id) {
+        var sid = String(id), next = [];
+        for (var i = 0; i < sendQueue.length; i++) {
+            if (String(sendQueue[i].id) !== sid) next.push(sendQueue[i]);
+        }
+        sendQueue = next;
+    }
+
     function dropPendingTs(id) {
         var sid = String(id), next = [];
         for (var i = 0; i < pendingTs.length; i++) {
@@ -152,7 +165,22 @@ Item {
             else next.push(entry);
         }
         pendingTs = next;
-        for (var j = 0; j < expired.length; j++) deliver(expired[j], { ok: false, error: "timeout" });
+        for (var j = 0; j < expired.length; j++) {
+            dropFromSendQueue(expired[j]);
+            deliver(expired[j], { ok: false, error: "timeout" });
+        }
+    }
+
+    Timer {
+        id: restartTimer
+        interval: nai.restartBackoffMs
+        repeat: false
+        onTriggered: {
+            if (!nai.aiEnabled || !nai.wantClient || nai.sendQueue.length === 0) return;
+            if (aiClient.running || nai.stopping) return;
+            nai.starting = true;
+            aiClient.running = true;
+        }
     }
 
     Timer {
@@ -190,6 +218,7 @@ Item {
 
     function deliver(id, res) {
         dropPendingTs(id);
+        dropFromSendQueue(id);
         var p = pending[id];
         if (!p) return;
         var next = {};
@@ -204,8 +233,50 @@ Item {
         var msg = null;
         try { msg = JSON.parse(s); } catch (e) { return; }
         if (!msg || typeof msg !== "object") return;
-        if (msg.type === "ready") { clientReady = true; starting = false; flushQueue(); }
+        if (msg.type === "ready") { clientReady = true; starting = false; restartAttempts = 0; flushQueue(); }
         else if (msg.type === "done") deliver(msg.id, msg);
+    }
+
+    function handleClientExit(wasStopping) {
+        stopping = false;
+        clientReady = false;
+        starting = false;
+        // Only restart when the old client exited from an intentional stopClient() and the user
+        // re-enabled + queued a new request mid-shutdown. Unexpected exits before "ready" never
+        // loop in a 0-ms fork-exec storm, and restarts are capped + backed off via restartTimer.
+        if (wasStopping && wantClient && sendQueue.length > 0 && aiEnabled && restartAttempts < maxRestartAttempts) {
+            var isQueued = function (id) {
+                for (var qi = 0; qi < sendQueue.length; qi++) {
+                    if (String(sendQueue[qi].id) === String(id)) return true;
+                }
+                return false;
+            };
+            var keys = Object.keys(pending);
+            for (var ki = 0; ki < keys.length; ki++) {
+                var pk = keys[ki];
+                if (!isQueued(pk)) deliver(pk, { ok: false, error: "stopped" });
+            }
+            if (sendQueue.length > 0) {
+                restartAttempts++;
+                restartTimer.interval = restartBackoffMs * restartAttempts;
+                restartTimer.restart();
+                return;
+            }
+        }
+        restartTimer.stop();
+        restartAttempts = 0;
+        sendQueue = [];
+        var p = pending;
+        pending = ({});
+        pendingTs = [];
+        var err = wasStopping ? "stopped" : "exited";
+        var pKeys = Object.keys(p);
+        for (var i = 0; i < pKeys.length; i++) {
+            var ent = p[pKeys[i]];
+            if (ent && typeof ent.cb === "function") {
+                try { ent.cb({ ok: false, error: err }); } catch (e) {}
+            }
+        }
     }
 
     Process {
@@ -214,45 +285,7 @@ Item {
         command: ["python3", "-S", "-B", "-I", nai.scriptPath, "client"]
         stdinEnabled: true
         stdout: SplitParser { onRead: line => nai.handleLine(line) }
-        onExited: {
-            var wasStopping = nai.stopping;
-            nai.stopping = false;
-            nai.clientReady = false;
-            nai.starting = false;
-            if (nai.wantClient && nai.sendQueue.length > 0 && nai.aiEnabled) {
-                var isQueued = function (id) {
-                    for (var qi = 0; qi < nai.sendQueue.length; qi++) {
-                        if (String(nai.sendQueue[qi].id) === String(id)) return true;
-                    }
-                    return false;
-                };
-                var keepPairs = [], failList = [];
-                var keys = Object.keys(nai.pending);
-                for (var ki = 0; ki < keys.length; ki++) {
-                    var pk = keys[ki];
-                    var ent = nai.pending[pk];
-                    if (isQueued(pk)) keepPairs.push([pk, ent]);
-                    else { failList.push(ent); nai.dropPendingTs(pk); }
-                }
-                nai.pending = Object.fromEntries(keepPairs);
-                for (var fi = 0; fi < failList.length; fi++) {
-                    if (failList[fi] && typeof failList[fi].cb === "function") {
-                        try { failList[fi].cb({ ok: false, error: wasStopping ? "stopped" : "exited" }); } catch (e) {}
-                    }
-                }
-                nai.starting = true;
-                nai.aiClient.running = true;
-                return;
-            }
-            var p = nai.pending;
-            nai.pending = ({});
-            nai.pendingTs = [];
-            for (var k in p) {
-                if (p[k] && typeof p[k].cb === "function") {
-                    try { p[k].cb({ ok: false, error: wasStopping ? "stopped" : "exited" }); } catch (e) {}
-                }
-            }
-        }
+        onExited: nai.handleClientExit(nai.stopping)
     }
 
     // ── requests ──

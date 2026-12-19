@@ -352,6 +352,124 @@ Item {
             res = subprocess.run([qml_bin, str(hp)], env=env, capture_output=True, text=True, timeout=20)
             self.assertIn("WAVE17_QML_OK=true", res.stdout + res.stderr, res.stdout + res.stderr)
 
+    def test_offscreen_notif_ai_qv4_exit_and_expiry(self):
+        """BUG-194 + BUG-195 (review B1 + B2): exercise NotifAi.qml exit/restart/expiry functions directly under Qt6 QV4."""
+        nai_src = (ROOT / "MacShell" / "NotifAi.qml").read_text(encoding="utf-8")
+        self.assertNotIn("Object.fromEntries", nai_src)
+
+        def extract_fn(src, name):
+            start = src.index(f"function {name}(")
+            b_start = src.index("{", start)
+            depth = 0
+            for i in range(b_start, len(src)):
+                if src[i] == "{":
+                    depth += 1
+                elif src[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return src[start:i + 1]
+            raise AssertionError(f"unclosed {name}")
+
+        fns = "\n    ".join(
+            extract_fn(nai_src, name)
+            for name in ("dropFromSendQueue", "dropPendingTs", "expirePending", "deliver", "stopClient", "handleClientExit")
+        )
+        harness = f"""
+import QtQuick
+
+Item {{
+    id: nai
+    property bool aiEnabled: true
+    property bool wantClient: true
+    property bool clientReady: false
+    property bool starting: false
+    property bool stopping: true
+    property var pending: ({{}})
+    property var pendingTs: []
+    property var sendQueue: []
+    property int reqTimeoutMs: 1000
+    property int restartBackoffMs: 250
+    property int restartAttempts: 0
+    readonly property int maxRestartAttempts: 2
+    property int restarts: 0
+    property int stops: 0
+    property int lastInterval: 0
+    property var aiClient: ({{ running: false }})
+    QtObject {{
+        id: restartTimer
+        property int interval: 0
+        function restart() {{ nai.restarts++; nai.lastInterval = interval; }}
+        function stop() {{ nai.stops++; }}
+    }}
+
+    {fns}
+
+    Component.onCompleted: {{
+        var ok = true;
+        var log = [];
+
+        // 1. Check QV4 genuinely lacks Object.fromEntries (ensures this test catches B1)
+        if (typeof Object.fromEntries !== "undefined") {{
+            console.log("NOTIF_AI_QV4_NOTE=has_fromEntries");
+        }}
+
+        // 2. Intentional stop + re-enable + queued request -> fails unqueued, keeps queued, backs off restartTimer
+        var cb1 = function(r) {{ log.push("1:" + r.error); }};
+        var cb2 = function(r) {{ log.push("2:" + r.error); }};
+        pending = {{ "1": {{ cb: cb1 }}, "2": {{ cb: cb2 }} }};
+        pendingTs = [{{ id: "1", ts: 1 }}, {{ id: "2", ts: 2 }}];
+        sendQueue = [{{ id: 2, op: "triage" }}];
+        stopping = true; wantClient = true; aiEnabled = true; restartAttempts = 0; restarts = 0;
+        handleClientExit(true);
+        if (log.join(",") !== "1:stopped") ok = false;
+        if (!pending["2"] || pending["1"]) ok = false;
+        if (sendQueue.length !== 1 || String(sendQueue[0].id) !== "2") ok = false;
+        if (restarts !== 1 || lastInterval !== 250 || restartAttempts !== 1) ok = false;
+        if (aiClient.running !== false) ok = false;
+
+        // 3. Second stop-restart caps at maxRestartAttempts, third refuses to restart & drains queue
+        handleClientExit(true);
+        if (restarts !== 2 || lastInterval !== 500 || restartAttempts !== 2) ok = false;
+        handleClientExit(true);
+        if (restarts !== 2 || sendQueue.length !== 0 || Object.keys(pending).length !== 0) ok = false;
+        if (log.join(",") !== "1:stopped,2:stopped") ok = false;
+
+        // 4. Unexpected crash before ready (!wasStopping) NEVER restarts and drains sendQueue (B2)
+        log = []; restarts = 0; stops = 0;
+        pending = {{ "3": {{ cb: function(r) {{ log.push("3:" + r.error); }} }} }};
+        pendingTs = [{{ id: "3", ts: Date.now() }}];
+        sendQueue = [{{ id: 3, op: "summary" }}];
+        stopping = false; wantClient = true; aiEnabled = true; restartAttempts = 0;
+        handleClientExit(false);
+        if (restarts !== 0 || sendQueue.length !== 0 || Object.keys(pending).length !== 0) ok = false;
+        if (log.join(",") !== "3:exited") ok = false;
+
+        // 5. expirePending prunes expired IDs from sendQueue as well as pending/pendingTs
+        log = [];
+        pending = {{ "4": {{ cb: function(r) {{ log.push("4:" + r.error); }} }}, "5": {{ cb: function(r) {{ log.push("5:" + r.error); }} }} }};
+        pendingTs = [{{ id: "4", ts: Date.now() - 5000 }}, {{ id: "5", ts: Date.now() }}];
+        sendQueue = [{{ id: 4, op: "triage" }}, {{ id: 5, op: "triage" }}];
+        expirePending();
+        if (log.join(",") !== "4:timeout") ok = false;
+        if (sendQueue.length !== 1 || String(sendQueue[0].id) !== "5") ok = false;
+        if (pending["4"] || !pending["5"]) ok = false;
+
+        console.log("WAVE17_NOTIF_AI_QV4_OK=" + ok + " log=" + log.join(","));
+        Qt.quit();
+    }}
+}}
+"""
+        qml_bin = shutil.which("qml") or "/usr/lib/qt6/bin/qml"
+        env = dict(os.environ)
+        for k in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"):
+            env.pop(k, None)
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        with tempfile.TemporaryDirectory() as d:
+            hp = pathlib.Path(d) / "notif_ai_harness.qml"
+            hp.write_text(harness, encoding="utf-8")
+            res = subprocess.run([qml_bin, str(hp)], env=env, capture_output=True, text=True, timeout=20)
+            self.assertIn("WAVE17_NOTIF_AI_QV4_OK=true", res.stdout + res.stderr, res.stdout + res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

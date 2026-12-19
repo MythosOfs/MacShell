@@ -217,14 +217,20 @@ function extractFn(src, name) {
     assert.match(nai, /property bool wantClient:\s*false/);
     assert.match(nai, /property bool stopping:\s*false/);
     assert.match(nai, /id:\s*reqTimeoutTimer/);
+    assert.match(nai, /id:\s*restartTimer/);
+    assert.doesNotMatch(nai, /Object\.fromEntries/, "Qt6 QV4 does not support Object.fromEntries");
+    assert.match(nai, /if \(wasStopping && wantClient && sendQueue\.length > 0 && aiEnabled && restartAttempts < maxRestartAttempts\)/);
     // Behavioral test of stopClient() delivering ok:false to pending callbacks
     const stopSpec = extractFn(nai, "stopClient");
     let delivered = [];
+    let timerStopped = false;
     const env = {
         wantClient: true,
         sendQueue: [{ id: 1 }],
         pendingTs: [{ id: "1", ts: 1 }],
         pending: { 1: { cb: (r) => delivered.push([1, r]) }, 2: { cb: (r) => delivered.push([2, r]) } },
+        restartTimer: { stop() { timerStopped = true; } },
+        restartAttempts: 1,
         clientReady: true,
         starting: false,
         stopping: false,
@@ -238,6 +244,8 @@ function extractFn(src, name) {
     assert.equal(env.stopping, true);
     assert.equal(env.aiClient.running, false);
     assert.equal(env.sendQueue.length, 0);
+    assert.equal(env.restartAttempts, 0);
+    assert.equal(timerStopped, true);
     assert.equal(Object.keys(env.pending).length, 0);
     assert.deepEqual(delivered, [[1, { ok: false, error: "stopped" }], [2, { ok: false, error: "stopped" }]]);
 }
