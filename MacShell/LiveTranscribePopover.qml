@@ -17,6 +17,7 @@ Item {
         btnHover: Qt.rgba(1, 1, 1, 0.16),
         fam: "Open Runde"
     })
+    readonly property color _accentColor: Qt.color(_pal.accent)
     readonly property real _popupScale: (barRef && typeof barRef.barPopupScale === "number") ? barRef.barPopupScale : 1
     function _font(weight) {
         return (barRef && typeof barRef.fontForWeight === "function")
@@ -472,9 +473,9 @@ Item {
             width: parent.width
             height: Math.max(58, txSummaryText.implicitHeight + 20)
             radius: 12
-            color: Qt.rgba(Qt.color(txPop._pal.accent).r, Qt.color(txPop._pal.accent).g, Qt.color(txPop._pal.accent).b, 0.10)
+            color: Qt.rgba(txPop._accentColor.r, txPop._accentColor.g, txPop._accentColor.b, 0.10)
             border.width: 1
-            border.color: Qt.rgba(Qt.color(txPop._pal.accent).r, Qt.color(txPop._pal.accent).g, Qt.color(txPop._pal.accent).b, 0.24)
+            border.color: Qt.rgba(txPop._accentColor.r, txPop._accentColor.g, txPop._accentColor.b, 0.24)
             Text {
                 id: txSummaryText
                 x: 10; y: 10

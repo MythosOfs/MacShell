@@ -723,18 +723,45 @@ def paste_text(text: str) -> bool:
     return False
 
 
+_AVAIL_CACHE: dict[str, Any] = {"key": None, "at": 0.0, "exists": {}}
+_AVAIL_TTL_S = 1.0
+
+
+def _cached_exists(key: tuple, path: str, now: float) -> bool:
+    """os.path.exists() with a 1 s TTL, so a per-second status poll never stats the model tree twice.
+
+    The cache key includes every relevant path/env value, so a path or env change in tests invalidates
+    the entry immediately instead of serving a stale answer.
+    """
+    cache = _AVAIL_CACHE
+    if cache["key"] != key or (now - cache["at"]) >= _AVAIL_TTL_S:
+        cache["key"] = key
+        cache["at"] = now
+        cache["exists"] = {}
+    seen = cache["exists"]
+    if path not in seen:
+        seen[path] = bool(path and os.path.exists(path))
+    return seen[path]
+
+
 def availability() -> dict[str, Any]:
     ep = os.environ.get("MACSHELL_SUMMARY_ENDPOINT", "") or SUMMARY_ENDPOINT
+    # Keyed by the relevant paths/env values: a path or env change in tests can never hit a stale entry.
+    cache_key = (TRANSCRIBE_BIN, TRANSCRIBE_MODEL, TRANSCRIBE_NANO_MODEL,
+                 SUMMARY_BIN, SUMMARY_MODEL, ep)
+    now = time.monotonic()
+    bin_ok = _cached_exists(cache_key, TRANSCRIBE_BIN, now)
+    model_ok = (_cached_exists(cache_key, TRANSCRIBE_MODEL, now)
+                or _cached_exists(cache_key, TRANSCRIBE_NANO_MODEL, now))
     return {
-        "available": bool(TRANSCRIBE_BIN and os.path.exists(TRANSCRIBE_BIN)
-                          and TRANSCRIBE_MODEL and os.path.exists(TRANSCRIBE_MODEL)),
+        "available": bool(bin_ok and model_ok),
         "bin": TRANSCRIBE_BIN,
         "model": TRANSCRIBE_MODEL,
         "nanoModel": TRANSCRIBE_NANO_MODEL,
         "sttProfile": AI_RUNTIME.stt_profile(),
         "summaryAvailable": bool(
-            (SUMMARY_BIN and os.path.exists(SUMMARY_BIN)
-             and SUMMARY_MODEL and os.path.exists(SUMMARY_MODEL))
+            (_cached_exists(cache_key, SUMMARY_BIN, now)
+             and _cached_exists(cache_key, SUMMARY_MODEL, now))
             or bool(ep)
         ),
         "summaryBin": SUMMARY_BIN,
@@ -1231,6 +1258,46 @@ def _native_ctypes(lib_path: str):
     return wrapped
 
 
+_S16LE_ACCEL: list[Any] = []      # [callable | None] one-shot feature detection cache
+
+
+def _s16le_to_f32_accel() -> Any:
+    """Optional libvec_accel.so `s16le_to_f32` helper, feature-detected once (None when absent).
+
+    The STT hot path works with the pure-stdlib fallback; this only engages when a libvec_accel.so
+    that actually exports the symbol is already present on disk (ABI: `int s16le_to_f32(const
+    int16_t *src, size_t n, float *dst)`, returns the number of samples written or -1).
+    """
+    if _S16LE_ACCEL:
+        return _S16LE_ACCEL[0]
+    fn = None
+    explicit = os.environ.get("MACSHELL_VEC_ACCEL_LIB", "")
+    candidates = [explicit] if explicit else []
+    candidates.append(os.path.join(HERE, "libvec_accel.so"))
+    for cand in candidates:
+        if not cand or not os.path.isfile(cand):
+            continue
+        try:
+            c = _lazy("ctypes")
+            lib = c.CDLL(cand)
+            raw = getattr(lib, "s16le_to_f32", None)
+            if raw is None:
+                continue
+            raw.restype = c.c_int
+            raw.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p]
+
+            def _call(ints: Any, n: int, dst: Any, _raw: Any = raw) -> int:
+                src = (c.c_int16 * n).from_buffer_copy(bytes(memoryview(ints).cast("B")[: n * 2]))
+                return int(_raw(src, n, dst))
+
+            fn = _call
+            break
+        except (OSError, AttributeError, ValueError):
+            continue
+    _S16LE_ACCEL.append(fn)
+    return fn
+
+
 def _pcm_s16le_to_f32(frames: bytes, c: Any) -> tuple[Any, int]:
     """Convert little-endian int16 PCM bytes to a ctypes c_float array without any LUT (AI6-W6).
 
@@ -1251,7 +1318,16 @@ def _pcm_s16le_to_f32(frames: bytes, c: Any) -> tuple[Any, int]:
         s_ints.byteswap()
         ints = s_ints
     inv = 1.0 / 32768.0
-    floats = array.array("f", [x * inv for x in ints])
+    accel = _s16le_to_f32_accel()
+    if accel is not None:
+        dst = (c.c_float * n)()
+        try:
+            if accel(ints, n, dst) >= 0:
+                return dst, n
+        except (OSError, TypeError, ValueError):
+            pass  # feature-detected helper misbehaved: fall through to the portable path
+    # One C-level array construction from a map iterator: no intermediate float list (0 MB temp alloc).
+    floats = array.array("f", map(inv.__mul__, ints))
     return (c.c_float * n).from_buffer(floats), n
 
 
@@ -1823,6 +1899,15 @@ def worker_serve(
     conn_sem = _threading().BoundedSemaphore(32)
     workers: list[Any] = []
     bound_inode: int | None = None
+    ino_ref = [-1]      # AI7-W3: one idempotent owner for the inotify fd (cleanup() + finally, never leaked)
+
+    def close_ino() -> None:
+        fd, ino_ref[0] = ino_ref[0], -1
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     def wake() -> None:
         with wake_lock:
@@ -1861,6 +1946,7 @@ def worker_serve(
         except OSError:
             pass
         _unlink_socket_if_inode(sock_path, bound_inode)
+        close_ino()
         close_wake()
 
     atexit = _lazy("atexit")
@@ -1876,6 +1962,7 @@ def worker_serve(
 
     server, bound_inode = _bind_daemon_socket(sock_path)
     ino_fd = ac.inotify_watch_dir(os.path.dirname(sock_path) or ".")
+    ino_ref[0] = int(ino_fd)
 
     select = _lazy("select")
     struct = _lazy("struct")
@@ -2001,6 +2088,7 @@ def worker_serve(
             pass
         _join_threads_bounded(workers, 1.0)
         _unlink_socket_if_inode(sock_path, bound_inode)
+        close_ino()
         close_wake()
         try:
             atexit.unregister(cleanup)
@@ -2191,15 +2279,37 @@ class StreamingTranscriber:
         self._vad_buf = bytearray()
         self._vad_rms: list[float] = []
         self._pcm_reads = 0     # diagnostics: number of PCM bytes read from disk (O(T), never O(T²))
+        self._wav_fd = -1       # persistent read-only WAV fd: os.pread() instead of open/seek/read per tick
 
     def start(self) -> None:
         self._thread = _threading().Thread(target=self._run, daemon=True)
         self._thread.start()
 
+    def _wav_read_fd(self) -> int:
+        """Lazily open and keep one read-only WAV fd (closed by finalize()/abort(), idempotent)."""
+        if self._wav_fd >= 0:
+            return self._wav_fd
+        try:
+            self._wav_fd = os.open(self.wav_path, os.O_RDONLY)
+        except OSError:
+            self._wav_fd = -1
+        return self._wav_fd
+
+    def _close_wav_fd(self) -> None:
+        fd, self._wav_fd = self._wav_fd, -1
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
     def abort(self) -> None:
-        self._stop_event.set()
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=5.0)
+        try:
+            self._stop_event.set()
+            if self._thread is not None and self._thread.is_alive():
+                self._thread.join(timeout=5.0)
+        finally:
+            self._close_wav_fd()
 
     def _call_stt(
         self,
@@ -2263,19 +2373,26 @@ class StreamingTranscriber:
         frames = (len(self._vad_buf) - done) // frame_bytes
         if frames <= 0:
             return
+        segment = memoryview(self._vad_buf)[done:done + frames * frame_bytes]
+        if sys.byteorder == "little":
+            # Zero-copy int16 lane view straight into the C-level RMS loop (no bytes() copy per tick).
+            self._vad_rms.extend(frames_rms(segment.cast("h"), frame_samples))
+            return
         array = _lazy("array")
         samples = array.array("h")
-        samples.frombytes(bytes(self._vad_buf[done:done + frames * frame_bytes]))
-        if sys.byteorder != "little":
-            samples.byteswap()
+        samples.frombytes(segment.tobytes())
+        samples.byteswap()
         self._vad_rms.extend(frames_rms(samples, frame_samples))
 
     def _append_new_pcm(self) -> int:
         """Read only bytes beyond the cached tail (AI6-W6) and extend the incremental frame-RMS cache."""
         if not self._ensure_header():
             return 0
+        fd = self._wav_read_fd()
+        if fd < 0:
+            return 0
         try:
-            size = os.path.getsize(self.wav_path)
+            size = os.fstat(fd).st_size
         except OSError:
             return 0
         start = self._data_offset + self._cursor + len(self._vad_buf)
@@ -2283,14 +2400,12 @@ class StreamingTranscriber:
         if avail <= 0:
             return 0
         try:
-            with open(self.wav_path, "rb") as f:
-                f.seek(start)
-                data = f.read(avail)
+            data = os.pread(fd, avail, start)
         except OSError:
             return 0
         if not data:
             return 0
-        self._vad_buf.extend(data)
+        self._extend_vad_buf(data)
         self._pcm_reads += len(data)
         self._extend_frame_cache()
         return len(data)
@@ -2300,12 +2415,31 @@ class StreamingTranscriber:
         self._append_new_pcm()
         return bytes(self._vad_buf)
 
+    def _extend_vad_buf(self, data: bytes) -> None:
+        """Append PCM without tripping over a live memoryview export of the tail buffer.
+
+        The zero-copy VAD path exports views of `_vad_buf`; a tracing tool or test mock retaining such
+        a view would make `bytearray.resize()` fail. Rebinding a fresh buffer keeps the hot path safe.
+        """
+        try:
+            self._vad_buf.extend(data)
+        except BufferError:
+            self._vad_buf = bytearray(self._vad_buf)
+            self._vad_buf.extend(data)
+
+    def _trim_vad_buf(self, advance: int) -> None:
+        """Consume the first `advance` bytes, rebinding on BufferError (see _extend_vad_buf)."""
+        try:
+            del self._vad_buf[:advance]
+        except BufferError:
+            self._vad_buf = bytearray(self._vad_buf[advance:])
+
     def _advance_cursor(self, advance: int) -> None:
         """Consume `advance` bytes of the cached tail and keep the frame cache aligned with it."""
         frame_bytes = self._frame_samples() * 2
         self._cursor += advance
         if advance > 0:
-            del self._vad_buf[:advance]
+            self._trim_vad_buf(advance)
             dropped = advance // frame_bytes
             if dropped:
                 del self._vad_rms[:dropped]
@@ -2353,11 +2487,11 @@ class StreamingTranscriber:
         overlap_bytes = int(self.overlap_s * self._sample_rate) * 2
         while not self._stop_event.is_set():
             self._append_new_pcm()
-            tail = bytes(self._vad_buf)
-            if not tail:
+            if not self._vad_buf:
                 break
+            # Pass the live tail buffer (not a bytes() copy): a poll tick without a cut copies nothing.
             cut = find_vad_cut_point(
-                tail,
+                self._vad_buf,
                 sample_rate=self._sample_rate,
                 min_chunk_s=self.min_chunk_s,
                 max_chunk_s=self.max_chunk_s,
@@ -2368,13 +2502,12 @@ class StreamingTranscriber:
             cut_bytes, need_overlap = cut
             if cut_bytes <= 0:
                 break
-            chunk_pcm = tail[:cut_bytes]
+            chunk_pcm = bytes(self._vad_buf[:cut_bytes])   # copy only when a chunk is actually emitted
             step = cut_bytes - (overlap_bytes if need_overlap and cut_bytes > overlap_bytes else 0)
             advance = max(2, (step // 2) * 2)
             had_ov = self._prev_overlap
             frame_bytes = self._frame_samples() * 2
-            if not pcm_has_speech(chunk_pcm, sample_rate=self._sample_rate,
-                                  rms=self._vad_rms[:cut_bytes // frame_bytes]):
+            if not pcm_has_speech(chunk_pcm, sample_rate=self._sample_rate, rms=self._vad_rms[:cut_bytes // frame_bytes]):
                 # Silence-skipped chunk: advance past it without touching the transcript.
                 self._advance_cursor(advance)
                 self._prev_overlap = need_overlap
@@ -2416,6 +2549,12 @@ class StreamingTranscriber:
 
     def finalize(self) -> dict[str, Any]:
         """Stop background polling, finalize with Q4 (hybrid) or fast Nano tail (stt_stream_fast)."""
+        try:
+            return self._finalize()
+        finally:
+            self._close_wav_fd()
+
+    def _finalize(self) -> dict[str, Any]:
         self._stop_event.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=60.0)
@@ -2457,7 +2596,7 @@ class StreamingTranscriber:
             }
         if self.chunks_processed > 0:
             tail = self._read_available_pcm()
-            if tail and pcm_has_speech(tail, sample_rate=self._sample_rate):
+            if tail and pcm_has_speech(tail, sample_rate=self._sample_rate, rms=self._vad_rms):
                 self._transcribe_pcm_chunk(tail, had_overlap=self._prev_overlap, allow_empty=True)
             if self.transcript.strip():
                 return {
@@ -3052,10 +3191,12 @@ def _spawn_daemon() -> bool:
     except OSError:
         return False
     deadline = time.monotonic() + 4.0
+    delay = 0.005
     while time.monotonic() < deadline:
         if request({"cmd": "status"}, timeout=0.3) is not None:
             return True
-        time.sleep(0.05)
+        time.sleep(delay)
+        delay = min(0.02, delay * 2)      # 0.005 -> 0.01 -> 0.02: warm socket is usually up on the 2nd poll
     return False
 
 
@@ -3146,14 +3287,35 @@ def serve() -> int:
     wake_lock = _threading().RLock()
     wake_closed = [False]
     conns: set = set()
+    sub_conns: set = set()      # AI7-W3: open subscribe streams, so an idle shutdown can say goodbye
     conns_lock = _threading().Lock()
     conn_sem = _threading().BoundedSemaphore(32)
     sub_sem = _threading().BoundedSemaphore(MAX_SUBSCRIBER_CONNS)
     active_lock = _threading().Lock()
     active = [0]      # RPC connections only: an open subscribe stream never pins the idle shutdown
     subs = [0]
+    idle_shutdown = [False]     # regular idle-timeout exit (not a signal / stale-socket stop)
     workers: list[Any] = []
     bound_inode: int | None = None
+    ino_ref = [-1]      # AI7-W3: one idempotent owner for the inotify fd (cleanup() + finally, never leaked)
+
+    def close_ino() -> None:
+        fd, ino_ref[0] = ino_ref[0], -1
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def announce_idle_shutdown() -> None:
+        """Tell every open popover subscriber why the stream ends, before their sockets go away."""
+        with conns_lock:
+            open_subs = list(sub_conns)
+        for c in open_subs:
+            try:
+                c.sendall(b'{"type":"done","ok":true,"idleShutdown":true,"subscribe":true}\n')
+            except (OSError, ValueError):
+                pass
 
     def close_wake() -> None:
         with wake_lock:
@@ -3183,6 +3345,7 @@ def serve() -> int:
         except OSError:
             pass
         _unlink_socket_if_inode(sock_path, bound_inode)
+        close_ino()
         close_wake()
 
     atexit = _lazy("atexit")
@@ -3214,6 +3377,7 @@ def serve() -> int:
 
     server, bound_inode = _bind_daemon_socket(sock_path)
     ino_fd = ac.inotify_watch_dir(os.path.dirname(sock_path) or ".")
+    ino_ref[0] = int(ino_fd)
 
     def send_line(conn: Any, obj: dict[str, Any]) -> None:
         conn.sendall((json_mod.dumps(obj, ensure_ascii=False, allow_nan=False) + "\n").encode())
@@ -3292,6 +3456,8 @@ def serve() -> int:
                     with active_lock:
                         active[0] -= 1        # hand the pending RPC slot over to the subscriber counter
                         subs[0] += 1
+                    with conns_lock:
+                        sub_conns.add(conn)
                     pending = False
                     wake()
                     last_activity[0] = time.monotonic()
@@ -3312,6 +3478,7 @@ def serve() -> int:
         finally:
             with conns_lock:
                 conns.discard(conn)
+                sub_conns.discard(conn)
             try:
                 conn.close()
             except OSError:
@@ -3351,6 +3518,7 @@ def serve() -> int:
             if state == "idle" and n_active == 0:
                 remaining = (last_activity[0] + idle_timeout) - now
                 if remaining <= 0:
+                    idle_shutdown[0] = True
                     break
                 timeout = remaining
             watch = [server, wake_r] + ([ino_fd] if ino_fd >= 0 else [])
@@ -3404,6 +3572,8 @@ def serve() -> int:
                 break
     finally:
         stop_event.set()
+        if idle_shutdown[0]:
+            announce_idle_shutdown()
         try:
             wake_all_events()
         except (OSError, RuntimeError, ValueError):
@@ -3413,17 +3583,13 @@ def serve() -> int:
         except (OSError, RuntimeError, ValueError):
             pass
         close_client_sockets()
+        _unlink_socket_if_inode(sock_path, bound_inode)   # unlink before close: no orphan socket path
         try:
             server.close()
         except OSError:
             pass
         _join_threads_bounded(workers, 1.0)
-        _unlink_socket_if_inode(sock_path, bound_inode)
-        if ino_fd >= 0:
-            try:
-                os.close(ino_fd)
-            except OSError:
-                pass
+        close_ino()
         close_wake()
         try:
             atexit.unregister(cleanup)
@@ -3458,6 +3624,49 @@ def _safe_req_id(val: Any) -> int | str | None:
     return None
 
 
+class _RetryOnEmptyEofSocket:
+    """Socket proxy that transparently reconnects (and respawns) once on an empty EOF.
+
+    An idle-shutdown daemon can close a freshly accepted connection before replying: the client then
+    sees EOF with not a single byte read. `ndjson_client` is another wave's file, so the retry lives
+    here as a thin `fileno()`-preserving proxy that select() and `recv()` keep working with unchanged.
+    """
+
+    def __init__(self, connect: Any, retries: int = 1) -> None:
+        self._connect = connect
+        self._sock = connect()
+        self._retries = max(0, int(retries))
+        self._got_bytes = False
+
+    def fileno(self) -> int:
+        return self._sock.fileno()
+
+    def recv(self, size: int) -> bytes:
+        data = self._sock.recv(size)
+        if data:
+            self._got_bytes = True
+            return data
+        if not self._got_bytes and self._retries > 0:
+            self._retries -= 1
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = self._connect()     # fresh connect -> with_daemon respawns the dead daemon
+            return self._sock.recv(size)
+        return data
+
+    def close(self) -> None:
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
+# one-shot RPCs that must never fail on a daemon that idle-shut down between connect() and reply
+_RETRY_EMPTY_EOF_CMDS = frozenset(("start", "toggle", "summary"))
+
+
 def _client_request(req: dict[str, Any], client: Any) -> None:
     req_id = _safe_req_id(req.get("id", req.get("reqId", 0)))
     cmd = str(req.get("cmd") or req.get("op") or "")
@@ -3487,8 +3696,18 @@ def _client_request(req: dict[str, Any], client: Any) -> None:
     }
     timeout = 8.0 if cmd in ("start", "toggle", "summary", "status", "list", "copy", "paste", "worker_status") else 15.0
     if cmd in ("start", "toggle", "summary", "subscribe"):
+        def _connect() -> Any:
+            return ac.with_daemon(
+                lambda: ac.open_unix(SOCKET_PATH, payload, timeout + 20.0), _spawn_daemon)
+
+        if cmd in _RETRY_EMPTY_EOF_CMDS:
+            # feature-detected wrapper: transparent 1x retry on an empty EOF, no ndjson_client change
+            def _open() -> Any:
+                return _RetryOnEmptyEofSocket(_connect)
+        else:
+            _open = _connect
         client.open(
-            lambda: ac.with_daemon(lambda: ac.open_unix(SOCKET_PATH, payload, timeout + 20.0), _spawn_daemon),
+            _open,
             req_id, "done", {"ok": False, "error": "no-daemon"}, timeout + 20.0,
         )
         return

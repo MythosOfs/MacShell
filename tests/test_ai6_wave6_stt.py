@@ -294,6 +294,9 @@ class SlowlorisAndSubscribeIsolationTests(unittest.TestCase):
                 th.join(timeout=3.0)
                 self.assertFalse(th.is_alive(), "open subscribe stream pinned the idle shutdown")
                 sub.settimeout(1.0)
+                # AI7-W3: the idle shutdown says goodbye first, then the stream ends with a clean EOF.
+                self.assertEqual(_read_json_line(sub), {"type": "done", "ok": True,
+                                                       "idleShutdown": True, "subscribe": True})
                 self.assertEqual(sub.recv(4096), b"", "subscriber did not get a clean EOF")
             finally:
                 sub.close()
