@@ -485,6 +485,7 @@ Scope {
     FileView {
         id: store
         path: root.configDir + "/settings.json"
+        atomicWrites: true             // R5-WAVE4: setText writes a unique temp file and renames it, so a crash mid-save never leaves a truncated settings.json
         printErrors: false
         // No save after loading: a file that does not parse stays as it is (plus a .bak copy) until the user changes something.
         onLoaded: {
@@ -783,6 +784,7 @@ Scope {
     FileView {
         id: wxCache
         path: root.configDir + "/weather-cache.json"
+        atomicWrites: true             // R5-WAVE4: same rename-into-place write as settings.json, no 0-byte weather cache after a hard kill
         printErrors: false
         onLoaded: {
             try {

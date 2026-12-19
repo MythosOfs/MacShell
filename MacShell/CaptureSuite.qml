@@ -626,6 +626,9 @@ Scope {
                                 property bool staged: false
                                 Timer { interval: 0; running: mkStage.width > 0 && mkStage.height > 0; onTriggered: mkImg.staged = true }
                                 source: mkImg.staged ? FileUrl.fromPath(root.markupPath) : ""
+                                // R5-WAVE4: a 4K/5K screenshot is several megapixels; decode it on the
+                                // scene-graph thread instead of blocking the UI thread when Markup opens.
+                                asynchronous: true
                                 smooth: true
                             }
 

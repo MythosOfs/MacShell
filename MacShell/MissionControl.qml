@@ -573,21 +573,31 @@ Scope {
         onTriggered: root.refreshNow()
     }
 
+    // R5-WAVE4: the window-event body moved into a function so both the hub signal and the Hyprland fallback
+    // can call it. Prefer the shell's pre-filtered hub over a second listener on Hyprland.rawEvent, so
+    // Mission Control is not woken by our own `screencast` / `screencastv2` previews (the hub drops them).
+    function handleWindowEvent(name, data) {
+        var en = String(name === undefined || name === null ? "" : name);
+        if (["openwindow", "closewindow", "movewindow", "movewindowv2", "workspace", "workspacev2", "fullscreen", "changefloatingmode"].indexOf(en) < 0) return;
+        var sc = WM.mcEventScopes(en, data, root.wsNameOf);
+        root.evSeq++;
+        if (sc.length) root.dirtyWs = WM.mcMark(root.dirtyWs, sc, root.evSeq);
+        if (root.capLog) console.log("[mc] event " + en + " p=" + root.progress.toFixed(3) + " t=" + Date.now());
+        if (!root.armed || (root.open && root.progress >= 1)) { refreshDelayed.restart(); return; }
+        // the cards fly frozen: a window that may have changed fades its workspace's cards now, not after the re-read
+        if (sc.length) root.staleWs = WM.mcMark(root.staleWs, sc, true);
+        root.refreshNow();
+    }
     Connections {
-        target: Hyprland
+        target: root.hasHyprHub ? root.hub : null
+        enabled: root.shown && !root.warmHold
+        function onHyprRawEvent(name, data) { root.handleWindowEvent(name, data); }
+    }
+    Connections {
+        // fallback: no hub (standalone / test harness) — listen to Hyprland directly as before
+        target: root.hasHyprHub ? null : Hyprland
         enabled: root.shown && !root.warmHold     // also while closing: a window that closes or re-tiles mid-flight fades instead of landing on its old place
-        function onRawEvent(event) {
-            var en = event.name;
-            if (["openwindow", "closewindow", "movewindow", "movewindowv2", "workspace", "workspacev2", "fullscreen", "changefloatingmode"].indexOf(en) < 0) return;
-            var sc = WM.mcEventScopes(en, event.data, root.wsNameOf);
-            root.evSeq++;
-            if (sc.length) root.dirtyWs = WM.mcMark(root.dirtyWs, sc, root.evSeq);
-            if (root.capLog) console.log("[mc] event " + en + " p=" + root.progress.toFixed(3) + " t=" + Date.now());
-            if (!root.armed || (root.open && root.progress >= 1)) { refreshDelayed.restart(); return; }
-            // the cards fly frozen: a window that may have changed fades its workspace's cards now, not after the re-read
-            if (sc.length) root.staleWs = WM.mcMark(root.staleWs, sc, true);
-            root.refreshNow();
-        }
+        function onRawEvent(event) { root.handleWindowEvent(event.name, event.data); }
     }
 
     // The whole overlay (windows, captures) exists only while Mission Control / App Exposé is shown
@@ -955,6 +965,9 @@ Scope {
                                                 anchors.fill: parent
                                                 visible: mcWin.wpUrl !== ""
                                                 source: mcWin.wpUrl
+                                                // R5-WAVE4: the (up to 24 MP) wallpaper decode must not block the
+                                                // UI thread while Mission Control's open animation runs.
+                                                asynchronous: true
                                                 fillMode: Image.PreserveAspectCrop
                                                 // same url + sourceSize (+ mipmap) as the dimmed wallpaper backdrop below, so Qt
                                                 // reuses its decoded pixmap instead of decoding the large JPEG a second time

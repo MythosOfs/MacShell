@@ -179,7 +179,7 @@ Scope {
             }
         }
     }
-    readonly property bool actVisibleNow: root.activityOpen && actLoader.status === Loader.Ready && !!actLoader.item && actLoader.item.visible
+    readonly property bool actVisibleNow: root.activityOpen && actLoader.status === Loader.Ready && !!actLoader.item && (actLoader.item as PanelWindow).visible
     function refreshProcs() {
         if (!root.activityOpen) return;
         if (!procPoll.running) procPoll.running = true;

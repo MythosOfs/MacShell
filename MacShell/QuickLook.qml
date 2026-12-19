@@ -49,7 +49,7 @@ Scope {
     }
     function startQl(path) {
         stopQl();
-        var job = qlRunComp.createObject(root, { token: qlToken, targetPath: path });
+        var job = qlRunComp.createObject(root, { token: qlToken, targetPath: path }) as Process;
         qlProc = job;
         if (job) job.running = true;
     }

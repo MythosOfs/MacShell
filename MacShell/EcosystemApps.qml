@@ -216,7 +216,7 @@ Scope {
         tmFiles = [];
         tmListToken++;
         stopProc(tmListProc);
-        var job = tmListComp.createObject(root, { runToken: tmListToken });
+        var job = tmListComp.createObject(root, { runToken: tmListToken }) as Process;
         tmListProc = job;
         if (job) job.running = true;
     }
@@ -239,7 +239,7 @@ Scope {
     function startTmDir(full) {
         root.tmDirToken++;
         root.stopProc(root.tmDirProc);
-        var job = tmDirComp.createObject(root, { runToken: root.tmDirToken, targetPath: full });
+        var job = tmDirComp.createObject(root, { runToken: root.tmDirToken, targetPath: full }) as Process;
         root.tmDirProc = job;
         if (job) job.running = true;
     }
@@ -571,14 +571,14 @@ Scope {
     function startFinderCur(path) {
         root.fnCurToken++;
         root.stopProc(root.fnCurProc);
-        var job = fnCurComp.createObject(root, { runToken: root.fnCurToken, targetPath: path });
+        var job = fnCurComp.createObject(root, { runToken: root.fnCurToken, targetPath: path }) as Process;
         root.fnCurProc = job;
         if (job) job.running = true;
     }
     function startFinderPar(path) {
         root.fnParToken++;
         root.stopProc(root.fnParProc);
-        var job = fnParComp.createObject(root, { runToken: root.fnParToken, targetPath: path });
+        var job = fnParComp.createObject(root, { runToken: root.fnParToken, targetPath: path }) as Process;
         root.fnParProc = job;
         if (job) job.running = true;
     }

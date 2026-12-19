@@ -75,9 +75,12 @@ Item {
 
     property var now: new Date()
 
-    // Update often enough that the second ticks glide smoothly; pause while hidden behind windows or gaming.
+    // R5-WAVE4: 1 Hz instead of 33 ms. The dial ticks are interpolated on the render thread by a
+    // `Behavior on opacity` (see the Repeater delegate below), so the JS engine wakes up once a second
+    // instead of 30 times (~7200 binding evaluations/s -> ~240) and still gets a smooth sweep.
+    // Pause while hidden behind windows or gaming.
     Timer {
-        interval: 33
+        interval: 1000
         repeat: true
         running: !w.preview && w.visible && !w.occluded
         onTriggered: w.now = new Date()
@@ -85,16 +88,30 @@ Item {
     onOccludedChanged: if (!occluded && !preview) now = new Date()
     onVisibleChanged: if (visible && !preview) now = new Date()
 
-    readonly property string liveTime: {
-        var hour = w.now.getHours() % 12
+    // The minute is all `displayTime` depends on, so it is extracted into its own key: the text only
+    // re-evaluates when the minute actually changed (once a minute), not on every 1 Hz tick.
+    readonly property string minuteKey: {
+        var d = w.now
+        return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate()
+             + "T" + d.getHours() + ":" + d.getMinutes()
+    }
+
+    property string liveTime: ""
+    function syncMinute() {
+        var d = w.now
+        var hour = d.getHours() % 12
         if (hour === 0)
             hour = 12
 
-        return hour + ":" + ("0" + w.now.getMinutes()).slice(-2)
+        var t = hour + ":" + ("0" + d.getMinutes()).slice(-2)
+        if (t !== liveTime)
+            liveTime = t
     }
+    onMinuteKeyChanged: w.syncMinute()
+    Component.onCompleted: w.syncMinute()
 
     readonly property string displayTime:
-        preview ? previewTime : liveTime
+        preview ? previewTime : w.liveTime
 
     // seconds into the minute (fractional); the Settings preview freezes the dial half way round, like the macOS picture
     readonly property real secs:
@@ -238,6 +255,9 @@ Item {
             rotation: tick.a
             color: w.dark ? "white" : "#0C0D0F"
             opacity: (w.dark ? 0.9 : 1.0) * (ahead + (past - ahead) * frac)
+            // R5-WAVE4: the 1 Hz tick only sets the target opacity; the render thread glides between
+            // the two values (950 of 1000 ms, linear), so the sweep stays smooth without JS wakeups.
+            Behavior on opacity { NumberAnimation { duration: 950; easing.type: Easing.Linear } }
         }
     }
 
