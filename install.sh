@@ -1789,12 +1789,49 @@ LOCK_EXCLUDES=(.git .github shared)
 
 # the destination is emptied of files the source does not have (rsync --delete): refuse folders that are obviously not a
 # shell's own config folder (a mistyped MACSHELL_DEST=$HOME would otherwise be wiped)
-safe_dest() { # safe_dest <path> <variable name>
-    local p="${1%/}"
-    case "$p" in
-        ""|"$HOME"|"$CONFIG_HOME"|"$CONFIG_HOME/quickshell"|"$DATA_HOME"|"$HOME/.local"|/usr|/etc|/home|/opt|/var|/tmp)
-            die "$2=$1 is not a safe place to install into (pick a folder of its own, e.g. $CONFIG_HOME/quickshell/$NAME)" ;;
-    esac
+safe_dest() { # safe_dest <path> <variable name> [allowed parent] — prints the canonical path, returns 1 when unsafe
+    local raw="${1:-}" name="${2:-destination}" allowed="${3:-}" p home cfg data base protected
+    if [ -z "$raw" ]; then warn "$name is empty"; return 1; fi
+    if [[ "$raw" == *".."* ]] && [[ "$raw" =~ (^|/)\.\.(/|$) ]]; then
+        warn "$name=$raw contains '..'; refusing to install there"; return 1
+    fi
+    if [ -L "$raw" ]; then warn "$name=$raw is a symlink; refusing to install there"; return 1; fi
+    if ! command -v realpath >/dev/null 2>&1; then warn "realpath is required to validate $name"; return 1; fi
+    p=$(realpath -m -- "$raw" 2>/dev/null) || { warn "$name=$raw cannot be resolved"; return 1; }
+    p="${p%/}"; [ -n "$p" ] || p="/"
+    home=$(realpath -m -- "${HOME:-/}" 2>/dev/null || printf '%s' "${HOME:-/}")
+    cfg=$(realpath -m -- "${CONFIG_HOME:-${HOME:-}/.config}" 2>/dev/null || printf '%s' "${CONFIG_HOME:-}")
+    data=$(realpath -m -- "${DATA_HOME:-${HOME:-}/.local/share}" 2>/dev/null || printf '%s' "${DATA_HOME:-}")
+    home="${home%/}"; [ -n "$home" ] || home="/"
+    cfg="${cfg%/}"; [ -n "$cfg" ] || cfg="/"
+    data="${data%/}"; [ -n "$data" ] || data="/"
+    if [ -z "$allowed" ]; then
+        case "$name" in
+            GUI_DEST|GREETER_DEST) allowed="$data/macshell" ;;
+            *) allowed="$cfg/quickshell" ;;
+        esac
+    fi
+    base=$(realpath -m -- "$allowed" 2>/dev/null) || { warn "$name=$raw has an invalid target parent"; return 1; }
+    base="${base%/}"; [ -n "$base" ] || base="/"
+    for protected in / /usr /etc /var /opt /bin /sbin /lib /lib64 /boot /home /root /tmp /dev /proc /sys /run \
+        "$home" "$cfg" "$data" "$home/.local" "$cfg/quickshell"; do
+        [ -n "$protected" ] || continue
+        if [ "$protected" = "/" ]; then
+            [ "$p" = "/" ] && { warn "$name=$raw is not a safe place to install into (pick a folder of its own, e.g. $CONFIG_HOME/quickshell/$NAME)"; return 1; }
+            continue
+        fi
+        if [ "$p" = "$protected" ] || [[ "$protected" == "$p"/* ]]; then
+            warn "$name=$raw is not a safe place to install into (pick a folder of its own, e.g. $CONFIG_HOME/quickshell/$NAME)"
+            return 1
+        fi
+    done
+    if [ "$base" = "/" ]; then
+        [ "$p" != "/" ] || { warn "$name=$raw is not a safe place to install into"; return 1; }
+    elif [ "$p" = "$base" ] || [[ "$p" != "$base"/* ]]; then
+        warn "$name=$raw is not a dedicated folder inside $base; refusing to install there"
+        return 1
+    fi
+    printf '%s\n' "$p"
     return 0
 }
 
@@ -1812,8 +1849,21 @@ swap_tree() {
     local stage dest old
     stage=$(dir_path "$1"); dest=$(dir_path "$2")
     old="$dest.macshell-old.$$"
+    # No previous tree: a single rename creates the destination atomically.
+    if [ ! -e "$dest" ]; then
+        if mv -T "$stage" "$dest"; then return 0; fi
+        warn "could not activate $dest"
+        return 1
+    fi
+    # renaming two existing trees over each other with renameat2(RENAME_EXCHANGE) leaves no moment where the
+    # destination is missing; the old tree ends up in $stage and is removed afterwards.
+    if mv --exchange -T -- "$stage" "$dest" 2>/dev/null; then
+        rm -rf "$stage"
+        return 0
+    fi
+    # Fallback for coreutils without --exchange: keep the old tree next to the destination between the two renames.
     rm -rf "$old"
-    if [ -e "$dest" ] && ! mv -T "$dest" "$old"; then warn "could not move $dest aside"; return 1; fi
+    if ! mv -T "$dest" "$old"; then warn "could not move $dest aside"; return 1; fi
     if ! mv -T "$stage" "$dest"; then
         [ -e "$old" ] && mv -T "$old" "$dest"
         warn "could not activate $dest"
@@ -2553,7 +2603,7 @@ maybe_offer_gui() {
 # copy MacInstaller out of the (temporary) source into a permanent place, plus the launcher and a desktop entry
 install_gui_files() {
     [ -n "${GUI_ROOT:-}" ] || return 1
-    safe_dest "$GUI_DEST" GUI_DEST
+    GUI_DEST=$(safe_dest "$GUI_DEST" GUI_DEST "$DATA_HOME/macshell") || return 1
     sync_files "$GUI_ROOT" "$GUI_DEST" .git shared || return 1
     sync_shared "$GUI_ROOT" "$GUI_DEST" || warn "could not install shared/ for the graphical installer"
     mkdir -p "$BIN_DIR" "$LINK_DIR" "$APPS_DIR"
@@ -2735,8 +2785,8 @@ if [ "$GUI" = yes ]; then
     # the dependency check was left to the window: do it now
     if [ "$GUI_SKIPPED_DEPS" = 1 ]; then SKIP_DEPS=0; check_deps; fi
 fi
-safe_dest "$DEST" MACSHELL_DEST
-safe_dest "$LOCK_DEST" MACLOCK_DEST
+DEST=$(safe_dest "$DEST" MACSHELL_DEST "$CONFIG_HOME/quickshell")
+LOCK_DEST=$(safe_dest "$LOCK_DEST" MACLOCK_DEST "$CONFIG_HOME/quickshell")
 [ "$DEST" != "$LOCK_DEST" ] || die "MACSHELL_DEST and MACLOCK_DEST are the same folder: MacShell and MacLock are two separate configs"
 LOCK_ROOT=""
 GREETER_ROOT=""
@@ -2765,7 +2815,7 @@ if [ -n "$LOCK_ROOT" ]; then
     ok "MacLock files copied"
     GREETER_ROOT=$(find_component_root "$SRC_ROOT" "$GREETER_NAME" || true)
     if [ -n "$GREETER_ROOT" ]; then
-        safe_dest "$GREETER_DEST" GREETER_DEST
+        GREETER_DEST=$(safe_dest "$GREETER_DEST" GREETER_DEST "$DATA_HOME/macshell")
         sync_files "$GREETER_ROOT" "$GREETER_DEST" .git
         fix_modes "$GREETER_DEST"
         chmod +x "$GREETER_DEST"/macshell-greeter* 2>/dev/null || true
