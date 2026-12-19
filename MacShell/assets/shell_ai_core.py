@@ -1490,6 +1490,9 @@ def stream_guard(sock, cancel, deadline: float):
     else:
         remover = None
     done = _GuardDone(cancel, remover)
+    if cancel is not None and cancel.is_set():
+        # A cancel set before registration (or racing add_watcher) must abort immediately, not wait for deadline.
+        shutdown()
 
     def watch() -> None:
         remaining = max(0.0, deadline - time.monotonic())

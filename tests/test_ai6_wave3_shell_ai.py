@@ -263,6 +263,26 @@ class TinyCacheAndSSETests(unittest.TestCase):
             srv.server_close()
         self.assertEqual(status, 413)
 
+    def test_cancel_already_set_before_guard_aborts_under_100ms(self):
+        gate = ai_core.CancelGate()
+        gate.event.set()
+        a, b = socket.socketpair()
+        try:
+            guard = core.stream_guard(a, gate.event, time.monotonic() + 2.5)
+            t0 = time.monotonic()
+            a.settimeout(2.0)
+            try:
+                data = a.recv(16)
+            except OSError:
+                data = b""
+            elapsed = time.monotonic() - t0
+            guard.set()
+        finally:
+            a.close()
+            b.close()
+        self.assertEqual(data, b"")
+        self.assertLess(elapsed, 0.1, f"pre-set cancel did not abort guard ({elapsed * 1000:.1f} ms)")
+
     def test_cancel_wakes_guard_without_20hz_polling(self):
         class WatchingCancel(ai_core._WatchEvent):
             def __init__(self):
