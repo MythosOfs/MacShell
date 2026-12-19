@@ -800,5 +800,18 @@ var strings = {
     "Scale applied while TV mode is on (": "Escala aplicada mientras el modo TV está activo (",
     "Dock icon size while TV mode is on (": "Tamaño de iconos del Dock mientras el modo TV está activo (",
     "On – press Return to turn off": "Activado – pulsa Intro para desactivar",
-    "Off – press Return to turn on": "Desactivado – pulsa Intro para activar"
+    "Off – press Return to turn on": "Desactivado – pulsa Intro para activar",
+    "%1 image": "%1 imagen",
+    "%1 images": "%1 imágenes",
+    "Copied %1": "Copiado %1",
+    "Copied Yesterday, %1": "Copiado ayer, %1",
+    "No folder dialog found (install zenity or kdialog) - type the path instead.": "No se encontró un diálogo de carpetas (instala zenity o kdialog): escribe la ruta manualmente.",
+    "Type to search, Enter apply, Space favourite": "Escribe para buscar, Intro para aplicar, Espacio para favorito",
+    "★ first": "★ primero",
+    "Use Stacks": "Usar pilas",
+    "Group Stacks By: %1": "Agrupar pilas por: %1",
+    "Kind": "Tipo",
+    "now": "ahora",
+    "m ago": " min",
+    "Online lyrics are off": "La letra en línea está desactivada"
 };

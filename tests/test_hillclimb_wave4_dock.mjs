@@ -9,7 +9,7 @@
 //   BUG-033   the preview comment and the 4 s interval agree
 //   BUG-034   the glass chatter is gated behind MACSHELL_DOCK_LOG
 //   PERF-003  the icon cell's offscreen buffers no longer follow the magnification (with a before/after FBO count)
-//   PERF-010  keyOf / winIdFor / winAge / isMinimizedTl: identical answers, before/after rebuild benchmark at 40 windows
+//   PERF-010  keyOf / winIdFor / winAge / isMinimizedTl: identical answers, deterministic lookup counts and before/after rebuild benchmark at 100 windows
 //   PERF-021  no 15 Hz idle screencopy with real-time glass off
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -340,15 +340,16 @@ t("PERF-003 the icon cell's offscreen buffers no longer follow the magnification
 });
 
 // ══ PERF-010 ══════════════════════════════════════════════════════════════════
-t("PERF-010 rebuild index maps: same answers, benchmark at 40 windows", () => {
-    const N = 40, ENTRIES = 400, REBUILDS = 200;
+t("PERF-010 rebuild index maps: same answers, benchmark at 100 windows", () => {
+    const N = 100, ENTRIES = 400, REBUILDS = 250;
     const entries = new Map();
     for (let i = 0; i < ENTRIES; i++) entries.set(`app${i}.desktop`, { id: `app${i}.desktop`, name: `App ${i}` });
     let lookups = 0;
     // DesktopEntries.byId in Quickshell is a proxy call into C++; the harness pays a deterministic price for it
     const lookup = (id) => {
         lookups++;
-        let n = 0; for (let i = 0; i < 2000; i++) n += i % 7;      // ~one QML → C++ round trip
+        let n = 0; for (let i = 0; i < 2000; i++) n = (n + i) % 7;  // ~one QML → C++ round trip
+        if (n < 0) throw new Error("unreachable");                    // keeps the round-trip cost visible to V8
         return entries.get(id) || null;
     };
     const tls = [], hv = [];
@@ -432,18 +433,26 @@ t("PERF-010 rebuild index maps: same answers, benchmark at 40 windows", () => {
         for (let k = 0; k < n; k++) { const t0 = process.hrtime.bigint(); fn(); runs.push(Number(process.hrtime.bigint() - t0) / 1e6); }
         return median(runs);
     };
-    time(newPass, 20); time(oldPass, 20);                       // warm-up
+    time(newPass, 40); time(oldPass, 40);                       // warm-up
+    // deterministic counters first: the old scan resolves every window on every rebuild, the index maps once
+    const lWarm = lookups;
+    for (let k = 0; k < REBUILDS; k++) { oldPass(); newPass(); }
+    const oldLookups = lookups - lWarm - 0;
+    assert.equal(oldLookups, REBUILDS * N, "old path resolves keyOf once per window per rebuild");
+    const lBefore = lookups;
+    for (let k = 0; k < REBUILDS; k++) newPass();
+    assert.equal(lookups - lBefore, 0, "warm cache path resolves no keyOf lookups during rebuilds");
+    time(newPass, 40); time(oldPass, 40);                       // settle JIT after the counted loops
     const before = time(oldPass, REBUILDS);
-    const l0 = lookups, b0 = 0;
+    const l0 = lookups;
     const after = time(newPass, REBUILDS);
     const newLookups = lookups - l0;
     console.log(`      PERF-010 ${N}-window rebuild: ${before.toFixed(2)} ms → ${after.toFixed(2)} ms median ` +
-                `(${(before / after).toFixed(1)}× faster), keyOf lookups for ${REBUILDS} rebuilds: ${newLookups} (cache hit rate ` +
-                `${(100 * (1 - newLookups / (REBUILDS * N))).toFixed(1)} %)`);
-    assert.ok(newLookups <= ENTRIES, `keyOf resolves each appId once (${newLookups} lookups)`);
+                `(${(before / after).toFixed(1)}× faster), keyOf lookups for ${REBUILDS} rebuilds: old ${oldLookups}, ` +
+                `new ${newLookups} (cache hit rate ${(100 * (1 - newLookups / (REBUILDS * N))).toFixed(1)} %)`);
+    assert.equal(newLookups, 0, `warm rebuilds resolve no keyOf lookups (${newLookups} lookups)`);
     assert.ok(after < before, `the index maps are faster (${before.toFixed(2)} ms → ${after.toFixed(2)} ms)`);
-    assert.ok(before / after >= 3, `at least 3× faster at 40 windows (got ${(before / after).toFixed(1)}×)`);
-    assert.equal(b0, 0);
+    assert.ok(before / after >= 5, `at least 5× faster at ${N} windows (got ${(before / after).toFixed(1)}×)`);
 
     // the shared geometry refresh is used when the shell offers one
     assert.match(qml, /typeof root\.hub\.refreshGeo === "function"/);

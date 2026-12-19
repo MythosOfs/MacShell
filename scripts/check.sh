@@ -35,13 +35,38 @@ require_tool() {
     fi
 }
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
 list_file=$work/list
 smoke_dir=$work/smoke
 mkdir "$smoke_dir"
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
-list_file=$work/list
+job_pids=()
+cleaned=0
+# Stop only this gate's own child jobs (never signal process group zero: it may hold the live session).
+cleanup() {
+    [ "$cleaned" = 1 ] && return
+    cleaned=1
+    trap - EXIT INT TERM
+    local pid
+    # Stop the scheduler first so it cannot start another job while the recorded jobs are reaped.
+    if [ -n "${sched:-}" ]; then
+        kill -TERM -- "$sched" 2>/dev/null || true
+        wait "$sched" 2>/dev/null || true
+    fi
+    for pid in "${job_pids[@]}"; do
+        [ -n "$pid" ] && [ "$pid" != "${sched:-}" ] || continue
+        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM -- "$pid" 2>/dev/null || true
+    done
+    if [ -f "$work/jobpids" ]; then
+        while IFS= read -r pid; do
+            [ -n "$pid" ] || continue
+            kill -TERM -- "-$pid" 2>/dev/null || kill -TERM -- "$pid" 2>/dev/null || true
+        done < "$work/jobpids"
+    fi
+    wait 2>/dev/null || true
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 # Node tests and python test modules run as parallel jobs from the start, next to the static checks below; their logs
 # are printed in a fixed order in the "node tests" / "python tests" steps. Each job gets its own short TMPDIR (tests put
@@ -55,13 +80,8 @@ py_mods=(tests/test*.py)
 times_file=$(git rev-parse --git-path macshell-check-times 2>/dev/null)
 mkdir "$work/jobs"
 # A job name says what runs: node-<file> is a node test, py-<file> one python module through the same discover root
-# that one serial discover uses, so its imports behave the same.
-run_job() {
-    case "$1" in
-        node-*) timeout 300 node -- "tests/${1#node-}" ;;
-        py-*) python3 -B -m unittest discover -s tests -p "${1#py-}" -v ;;
-    esac
-}
+# that one serial discover uses, so its imports behave the same. Each job runs in its own session (`setsid`) and its
+# PID is recorded, so a signal can reap the whole job tree without touching the caller's process group.
 {
     command -v node >/dev/null && for t in "${node_tests[@]}"; do echo "node-${t##*/}"; done
     for m in "${py_mods[@]}"; do echo "py-${m##*/}"; done
@@ -76,16 +96,24 @@ run_job() {
         while [ "$(jobs -rp | wc -l)" -ge "$njobs" ]; do wait -n; done
         n=$((n + 1))
         mkdir "$work/$n"
-        (
+        setsid bash -c '
+            name=$1; work=$2; slot=$3
             start=${EPOCHREALTIME/[!0-9]/}
-            TMPDIR=$work/$n run_job "$name" > "$work/jobs/$name.log" 2>&1
-            echo "$?" > "$work/jobs/$name.rc"
+            case "$name" in
+                node-*) TMPDIR="$work/$slot" timeout 300 node -- "tests/${name#node-}" ;;
+                py-*) TMPDIR="$work/$slot" python3 -B -m unittest discover -s tests -p "${name#py-}" -v ;;
+            esac
+            rc=$?
+            echo "$rc" > "$work/jobs/$name.rc"
             echo "$start ${EPOCHREALTIME/[!0-9]/} $name" > "$work/jobs/$name.time"
-        ) &
+            exit "$rc"
+        ' _ "$name" "$work" "$n" > "$work/jobs/$name.log" 2>&1 &
+        printf '%s\n' "$!" >> "$work/jobpids"
     done < "$work/order"
     wait
 ) &
 sched=$!
+job_pids=("$sched")
 # show_job <name> <label>: print a finished job's log; a non-zero or missing exit code fails the gate.
 show_job() {
     cat -- "$work/jobs/$1.log"

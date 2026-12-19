@@ -220,8 +220,8 @@ function parse(q) {
     var SLOT_ARTICLES = /^(?:the|my|a|an|den|das|die|dem|ein|eine|einen|einem|einer|meinen|meine|mein)\s+/i;
     var SLOT_BAD_START = /^(?:on|about|of|at|to|for|with|in|von|\u00fcber|nach|auf|an|mit|f\u00fcr|und|or)\b/i;
     var QUESTION_WORDS = /\b(?:was|wie|warum|wieso|weshalb|wann|wer|wo|wohin|woher|welch\w*|ob|what|how|why|when|who|where|which)\b/i;
-    var BLOCKED_APP = /^(?:it|this|that|them|these|those|something|anything|everything|nothing|me|mich|dich|uns|etwas|irgendwas|alles|nichts|ein|eine|einen|einem|einer|irgendein\w*|das|den|die|der|dem|the|my|a|an)$/i;
-    var BLOCKED_WORD = /\b(?:licht|light|ton|sound|musik|music|radio|tv|fernseher|computer|rechner|bildschirm|screen|fenster|window|door|t\u00fcr|book|buch|box|kiste|link|url|website|mail|brief|menu|men\u00fc|download|downloads|screensaver|passwort|password|abo|email|e-mail|nachricht|message|anruf|call|wetter|weather|uhrzeit|zeit|datum|date|fehler|error|erkl\u00e4rung|erkl\u00e4rung|erklaerung|pizzeria|restaurant|frage|question|diskussion|discussion|geschichte|story|conversation|recherche|suche|search|reminder|reminders|erinnerung|erinnerungen|installier\w*)\b/i;
+    var BLOCKED_APP = /^(?:it|this|that|them|these|those|something|anything|everything|nothing|me|mich|dich|uns|etwas|irgendwas|alles|nichts|ein|eine|einen|einem|einer|irgendein\w*|das|den|die|der|dem|the|my|a|an|neu|new)$/i;
+    var BLOCKED_WORD = /\b(?:licht|light|ton|sound|musik|music|radio|tv|fernseher|computer|rechner|bildschirm|screen|fenster|window|door|t\u00fcr|book|buch|box|kiste|link|url|website|mail|brief|menu|men\u00fc|download|downloads|screensaver|passwort|password|abo|email|e-mail|nachricht|message|anruf|call|wetter|weather|uhrzeit|zeit|datum|date|fehler|error|erkl\u00e4rung|erklaerung|lampe|lamp|source|pizzeria|restaurant|frage|question|diskussion|discussion|geschichte|story|conversation|recherche|suche|search|reminder|reminders|erinnerung|erinnerungen|installier\w*)\b/i;
 
     function cleanSlot(raw) {
         var v = String(raw || "").trim().replace(/^["'\u201e\u201c]+|[\"'\u201c\u201d]+$/g, "").replace(/\s+/g, " ");

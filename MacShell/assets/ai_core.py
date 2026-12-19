@@ -541,6 +541,16 @@ def model_root() -> str:
     return os.environ.get("MACSHELL_MODELS_DIR") or os.path.join(home(), "models")
 
 
+def _is_chat_gguf(path: str) -> bool:
+    """False for router, embedding, vision and STT GGUFs that share ~/models with the chat models (AI-BUG-010)."""
+    p = path.lower()
+    tokens = ("shell-ai-tiny", "phase2d_orpo", "/router", "router-", "-router",
+              "/embed/", "embedding", "e5-small", "bge-m3", "jina", "qwen3-embedding",
+              "/vision/", "vision-", "qwen3vl", "smolvlm", "minicpm-v", "mmproj", "-vl-", "vl-instruct",
+              "/stt/", "cohere", "whisper", "parakeet", "transcribe")
+    return not any(t in p for t in tokens)
+
+
 def find_models(runtime=None) -> list[dict]:
     root = model_root()
     out = []
@@ -566,7 +576,7 @@ def find_models(runtime=None) -> list[dict]:
                 continue
             for p in candidates:
                 name = os.path.basename(p)
-                if _is_aux_gguf(name):
+                if _is_aux_gguf(name) or not _is_chat_gguf(p):
                     continue
                 try:
                     size = os.stat(p).st_size
@@ -588,6 +598,8 @@ def find_models(runtime=None) -> list[dict]:
         if 0 < size <= 5 * 1024 ** 3:
             out.append({"path": rec, "name": os.path.splitext(os.path.basename(rec))[0], "size": size})
     out.sort(key=lambda m: m["size"])
+    if rec and any(m["path"] == rec for m in out):
+        out = [m for m in out if m["path"] == rec] + [m for m in out if m["path"] != rec]
     return out[:12]
 
 

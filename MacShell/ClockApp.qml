@@ -114,9 +114,25 @@ Scope {
         printErrors: false
         onLoaded: { try { var o = JSON.parse(text()); if (o.clockEnabled !== undefined) { root.manualVal = !!o.clockEnabled; root.manualOverride = true; } else { root.manualOverride = false; } } catch (e) {} }
     }
+    // Fresh install: ~/.config/macshell may not exist yet, and FileView.setText cannot create its folder.
+    property bool configDirReady: false
+    property bool savePending: false
+    Process {
+        id: configDirProc
+        command: ["mkdir", "-p", root.home + "/.config/macshell"]
+        onExited: {
+            root.configDirReady = true;
+            if (root.savePending) { root.savePending = false; root.saveNow(); }
+        }
+    }
     Timer { id: saveLater; interval: 150; onTriggered: root.saveNow() }
     function save() { if (loaded) saveLater.restart(); }
     function saveNow() {
+        if (!configDirReady) {
+            savePending = true;
+            if (!configDirProc.running) configDirProc.running = true;
+            return;
+        }
         store.setText(JSON.stringify({ alarms: alarms, cities: cities, timer: timer, sw: sw, recents: recents, snoozes: snoozes, ringing: ringing }, null, 1) + "\n");
     }
 

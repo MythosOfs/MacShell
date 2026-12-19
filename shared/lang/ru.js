@@ -798,5 +798,18 @@ var strings = {
     "Scale applied while TV mode is on (": "Масштаб, применяемый в ТВ-режиме (",
     "Dock icon size while TV mode is on (": "Размер значков Dock в ТВ-режиме (",
     "On – press Return to turn off": "Включено – нажмите Enter, чтобы выключить",
-    "Off – press Return to turn on": "Выключено – нажмите Enter, чтобы включить"
+    "Off – press Return to turn on": "Выключено – нажмите Enter, чтобы включить",
+    "%1 image": "%1 изображение",
+    "%1 images": "%1 изображений",
+    "Copied %1": "Скопировано %1",
+    "Copied Yesterday, %1": "Скопировано вчера, %1",
+    "No folder dialog found (install zenity or kdialog) - type the path instead.": "Диалог выбора папки не найден (установите zenity или kdialog) — введите путь вручную.",
+    "Type to search, Enter apply, Space favourite": "Введите для поиска, Enter — применить, Пробел — в избранное",
+    "★ first": "★ сначала",
+    "Use Stacks": "Использовать стопки",
+    "Group Stacks By: %1": "Группировать стопки по: %1",
+    "Kind": "Тип",
+    "now": "сейчас",
+    "m ago": " мин назад",
+    "Online lyrics are off": "Онлайн-тексты отключены"
 };

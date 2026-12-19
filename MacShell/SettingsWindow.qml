@@ -2239,7 +2239,11 @@ Window {
                     id: modelRow
                     t: pal
                     visible: spotCard.sc ? spotCard.sc.aiEnabled : false
-                    readonly property var models: spotCard.sc ? spotCard.sc.models : []
+                    readonly property var models: (spotCard.sc ? spotCard.sc.models : []).filter(function (m) {
+                        var s = (String((m && m.path) || "") + " " + String((m && m.name) || "")).toLowerCase();
+                        // Chat models only: the same GGUF inventory also holds router, embedding, vision and STT files.
+                        return !/(^|\/)(shell-ai-tiny|shell-ai-router|router|tiny)(\/|$)|tiny|router|orpo|\/embed\/|embed|e5-small|bge-|jina|embeddinggemma|qwen3-embedding|\/stt\/|cohere|whisper|parakeet|transcribe|\bstt\b|\/vision\/|vision|mmproj|qwen3vl|smolvlm|minicpm-v|-vl-|vl-instruct/.test(s);
+                    })
                     readonly property string path: spotCard.sc ? spotCard.sc.aiModel : ""
                     readonly property int pick: AiModels.choice(models, path, spotCard.aiCustom)
                     title: I18n.tr("Model")

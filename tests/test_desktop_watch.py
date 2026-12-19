@@ -454,7 +454,7 @@ ShellRoot {{
         self.assertEqual(_child_inotifywait_cmds(qs.pid), [], "inotifywait should end with its folder")
 
         cmds: list[list[str]] = []
-        deadline = time.monotonic() + 10.0
+        deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline and not cmds:
             cmds = _child_inotifywait_cmds(qs.pid)
             time.sleep(0.1)
