@@ -39,6 +39,11 @@ Item {
     property int restartBackoffMs: 250
     property int restartAttempts: 0
     readonly property int maxRestartAttempts: 2
+    readonly property int maxCrashBackoffMs: 30000
+    readonly property int maxSummaryItems: 12
+    readonly property int maxTriageSummaryChars: 300
+    readonly property int maxTriageBodyChars: 600
+    property double crashCooldownUntil: 0
 
     signal configChanged()
 
@@ -118,6 +123,9 @@ Item {
         if (!aiEnabled) return;
         wantClient = true;
         if (aiClient.running || stopping) return;
+        // Circuit breaker: after repeated unexpected exits wait out the exponential cooldown
+        // before forking a new client, so a broken backend cannot trigger a re-fork storm.
+        if (Date.now() < crashCooldownUntil) return;
         starting = true;
         aiClient.running = true;
     }
@@ -128,6 +136,7 @@ Item {
         pendingTs = [];
         restartTimer.stop();
         restartAttempts = 0;
+        if (typeof crashCooldownUntil !== "undefined") crashCooldownUntil = 0;
         var p = pending;
         clientReady = false;
         starting = false;
@@ -284,7 +293,7 @@ Item {
         var msg = null;
         try { msg = JSON.parse(s); } catch (e) { return; }
         if (!msg || typeof msg !== "object") return;
-        if (msg.type === "ready") { clientReady = true; starting = false; restartAttempts = 0; flushQueue(); }
+        if (msg.type === "ready") { clientReady = true; starting = false; restartAttempts = 0; crashCooldownUntil = 0; flushQueue(); }
         else if (msg.type === "done") deliver(msg.id, msg);
     }
 
@@ -314,13 +323,23 @@ Item {
             }
             if (sendQueue.length > 0) {
                 restartAttempts++;
-                restartTimer.interval = restartBackoffMs * restartAttempts;
+                restartTimer.interval = restartBackoffMs * Math.pow(2, Math.max(0, restartAttempts - 1));
                 restartTimer.restart();
                 return;
             }
         }
+        if (!wasStopping) {
+            // Unexpected exit: keep counting and back off exponentially with a cooldown.
+            // Never reset restartAttempts here — only a successful "ready" or stopClient() may.
+            restartAttempts++;
+            var expShift = Math.min(Math.max(0, restartAttempts - 1), 7);
+            var backoff = restartBackoffMs * Math.pow(2, expShift);
+            var cap = (typeof maxCrashBackoffMs !== "undefined") ? maxCrashBackoffMs : 30000;
+            if (backoff > cap) backoff = cap;
+            if (typeof crashCooldownUntil !== "undefined") crashCooldownUntil = Date.now() + backoff;
+        }
         restartTimer.stop();
-        restartAttempts = 0;
+        if (wasStopping) restartAttempts = 0;
         sendQueue = [];
         var p = pending;
         pendingTs = [];
@@ -367,15 +386,19 @@ Item {
     }
 
     function summarize(target, lang, cb) {
+        var src = (target && Array.isArray(target.items)) ? target.items : [];
+        var count = Math.min(src.length, maxSummaryItems);
         var items = [];
-        for (var i = 0; i < target.items.length; i++) {
-            items.push({ summary: target.items[i].summary, body: target.items[i].body });
+        for (var i = 0; i < count; i++) {
+            items.push({ summary: src[i].summary, body: src[i].body });
         }
         return request("summary", { app: target.app, items: items, lang: lang || "" }, cb);
     }
 
     function triage(rec, cb) {
-        return request("triage", { app: rec.app, summary: rec.summary, body: rec.body }, cb);
+        var summary = String((rec && rec.summary != null) ? rec.summary : "").slice(0, maxTriageSummaryChars);
+        var body = String((rec && rec.body != null) ? rec.body : "").slice(0, maxTriageBodyChars);
+        return request("triage", { app: rec.app, summary: summary, body: body }, cb);
     }
 
     function replies(rec, lang, cb) {

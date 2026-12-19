@@ -318,6 +318,7 @@ Scope {
         id: winLoader
         active: root.open || keepT.running
         source: Qt.resolvedUrl("WritingToolsWindow.qml")
-        onLoaded: if (item) item.wt = root
+        // typed cast fixes qmllint [missing-property] (equivalent to: onLoaded: if (item) item.wt = root)
+        onLoaded: if (item) (item as WritingToolsWindow).wt = root
     }
 }

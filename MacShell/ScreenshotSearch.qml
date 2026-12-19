@@ -43,10 +43,21 @@ Scope {
         refresh();
     }
     onEnabledChanged: {
-        if (enabled) { watchRestartPending = false; watchWanted = true; runIndex(); refresh(); }
+        if (enabled) {
+            watchRestartPending = false;
+            watchWanted = true;
+            daemonEventing = false;
+            daemonProbePending = true;
+            if (!daemonProbe.running) daemonProbe.running = true;
+            runIndex();
+            refresh();
+        }
         else {
             watchRestartPending = false;
             watchWanted = false;
+            daemonProbePending = false;
+            daemonEventing = false;
+            if (daemonProbe.running) daemonProbe.running = false;
             watchRetry.stop();
             debounce.stop();
             clientIdleTimer.stop();
@@ -82,7 +93,40 @@ Scope {
     property bool watchWanted: false
     property bool watchFallback: false
     property bool watchRestartPending: false
-    readonly property bool watchActive: root.enabled && !root.paused && root.watchWanted && !root.watchFallback
+    // AI6-Wave 8: the screenshot daemon already owns a native inotify watch (delta index pass), so the
+    // external inotifywait watcher is only a fallback when no daemon eventing is available.
+    property bool daemonEventing: false
+    property bool daemonProbePending: false
+    readonly property bool watchActive: root.enabled && !root.paused && root.watchWanted && !root.watchFallback && !root.daemonEventing && !root.daemonProbePending
+    readonly property string daemonProbeScript: [
+        'p="${MACSHELL_SCREENSHOT_DAEMON_SOCKET:-${MACSHELL_SCREENSHOT_SEARCH_SOCKET:-${MACSHELL_SCREENSHOT_SOCKET:-${MACSHELL_SEARCH_DAEMON_SOCKET:-}}}}"',
+        'if [ -z "$p" ]; then',
+        '  cache="${XDG_CACHE_HOME:-$HOME/.cache}"',
+        '  p="$cache/macbar/run/screenshot-search.sock"',
+        '  if [ "$(printf %s "$p" | wc -c)" -gt 100 ]; then',
+        '    p="/tmp/macshell-$(id -u)/$(printf %s "$p" | sha1sum | cut -c1-10)-shot.sock"',
+        '  fi',
+        'fi',
+        'if [ -S "$p" ]; then echo 1; else echo 0; fi'
+    ].join('\n')
+    function handleDaemonProbe(line) {
+        root.daemonProbePending = false;
+        root.daemonEventing = String(line || "").trim() === "1";
+        if (root.daemonEventing) root.watchWanted = false;
+    }
+    Process {
+        id: daemonProbe
+        running: false
+        command: ["sh", "-c", root.daemonProbeScript]
+        stdout: SplitParser { onRead: line => root.handleDaemonProbe(line) }
+        onExited: {
+            if (root.daemonProbePending) {
+                // probe failed: keep the inotifywait fallback path
+                root.daemonProbePending = false;
+                root.daemonEventing = false;
+            }
+        }
+    }
     readonly property string watchScript: [
         'cfg="${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs"',
         '[ -r "$cfg" ] && . "$cfg" 2>/dev/null',
@@ -115,14 +159,14 @@ Scope {
     Timer { id: indexDebounce; interval: 800; onTriggered: root.runIndex() }
     Timer {
         interval: 20000
-        running: root.enabled && !root.paused && !root.watchActive
+        running: root.enabled && !root.paused && !root.watchActive && !root.daemonEventing && !root.daemonProbePending
         repeat: true
         triggeredOnStart: true
         onTriggered: root.runIndex()
     }
     Timer {
         interval: 300000
-        running: root.enabled && !root.paused && root.watchActive
+        running: root.enabled && !root.paused && (root.watchActive || root.daemonEventing)
         repeat: true
         onTriggered: root.runIndex()
     }

@@ -6,6 +6,12 @@
 
 var QUESTION_HEAD = /^(?:was|wie|warum|wieso|weshalb|wann|wer|wo|wohin|woher|welch\w*|what|how|why|when|who|where|which|erkl[äa]r\w*|explain|tell\s+me|sag\s+mir|ist|sind|kann|kannst|k[öo]nntest|darf|gibt\s+es|is|are|can|could|does|do\s+you|should)\b/i;
 var MULTI_CLAUSE = /(?:;\s*\S|\s+(?:dann|then|oder|or|aber|but)\s+)/i;
+// Hoisted module-scope regexes (AI6-Wave 8): avoid re-compiling on every parse() call.
+var SLOT_ARTICLES = /^(?:the|my|a|an|den|das|die|dem|ein|eine|einen|einem|einer|meinen|meine|mein)\s+/i;
+var SLOT_BAD_START = /^(?:on|about|of|at|to|for|with|in|von|\u00fcber|nach|auf|an|mit|f\u00fcr|und|or)\b/i;
+var QUESTION_WORDS = /\b(?:was|wie|warum|wieso|weshalb|wann|wer|wo|wohin|woher|welch\w*|ob|what|how|why|when|who|where|which)\b/i;
+var BLOCKED_APP = /^(?:it|this|that|them|these|those|something|anything|everything|nothing|me|mich|dich|uns|etwas|irgendwas|alles|nichts|ein|eine|einen|einem|einer|irgendein\w*|das|den|die|der|dem|the|my|a|an|neu|new)$/i;
+var BLOCKED_WORD = /\b(?:licht|light|ton|sound|musik|music|radio|tv|fernseher|computer|rechner|bildschirm|screen|fenster|window|door|t\u00fcr|book|buch|box|kiste|link|url|website|mail|brief|menu|men\u00fc|download|downloads|screensaver|passwort|password|abo|email|e-mail|nachricht|message|anruf|call|wetter|weather|uhrzeit|zeit|datum|date|fehler|error|erkl\u00e4rung|erklaerung|lampe|lamp|source|pizzeria|restaurant|frage|question|diskussion|discussion|geschichte|story|conversation|recherche|suche|search|reminder|reminders|erinnerung|erinnerungen|installier\w*)\b/i;
 function norm(q) {
     var s = String(q || "").trim();
     if (!s || s.length > 120) return "";
@@ -216,12 +222,6 @@ function parse(q) {
     // 11. open_app / focus_window (AI-PERF-002). Only actions with a real runAction() handler in
     // SpotlightContent.qml are fast-pathed client-side; list_reminders/search_files run server-side.
     // Leading command verbs are case-sensitive: capitalised/question-like input stays with the router.
-
-    var SLOT_ARTICLES = /^(?:the|my|a|an|den|das|die|dem|ein|eine|einen|einem|einer|meinen|meine|mein)\s+/i;
-    var SLOT_BAD_START = /^(?:on|about|of|at|to|for|with|in|von|\u00fcber|nach|auf|an|mit|f\u00fcr|und|or)\b/i;
-    var QUESTION_WORDS = /\b(?:was|wie|warum|wieso|weshalb|wann|wer|wo|wohin|woher|welch\w*|ob|what|how|why|when|who|where|which)\b/i;
-    var BLOCKED_APP = /^(?:it|this|that|them|these|those|something|anything|everything|nothing|me|mich|dich|uns|etwas|irgendwas|alles|nichts|ein|eine|einen|einem|einer|irgendein\w*|das|den|die|der|dem|the|my|a|an|neu|new)$/i;
-    var BLOCKED_WORD = /\b(?:licht|light|ton|sound|musik|music|radio|tv|fernseher|computer|rechner|bildschirm|screen|fenster|window|door|t\u00fcr|book|buch|box|kiste|link|url|website|mail|brief|menu|men\u00fc|download|downloads|screensaver|passwort|password|abo|email|e-mail|nachricht|message|anruf|call|wetter|weather|uhrzeit|zeit|datum|date|fehler|error|erkl\u00e4rung|erklaerung|lampe|lamp|source|pizzeria|restaurant|frage|question|diskussion|discussion|geschichte|story|conversation|recherche|suche|search|reminder|reminders|erinnerung|erinnerungen|installier\w*)\b/i;
 
     function cleanSlot(raw) {
         var v = String(raw || "").trim().replace(/^["'\u201e\u201c]+|[\"'\u201c\u201d]+$/g, "").replace(/\s+/g, " ");

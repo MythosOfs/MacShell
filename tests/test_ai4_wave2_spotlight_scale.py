@@ -47,19 +47,53 @@ def _rss_mib() -> float:
     return 0.0
 
 
-def _build_realistic_vocab() -> list[str]:
-    words: set[str] = set()
-    for p in (ROOT / "MacShell").rglob("*.qml"):
-        try:
-            text = p.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        for tok in text.split():
-            w = "".join(ch for ch in tok if ch.isalnum() or ch == "_").lower()
-            if 3 <= len(w) <= 16:
-                words.add(w)
-    return sorted(words) if len(words) >= 50 else [f"token_{i:03d}" for i in range(500)]
+# Deterministic synthetic vocabulary (Cross-Audit #1): no dependency on scanning MacShell/*.qml.
+# Realistic code/desktop terms so the 4,000-doc scale corpus stays representative (~10 MiB) and
+# the test no longer puts QML edits on an ~12 s critical path.
+_REALISTIC_VOCAB = (
+    "acceleration", "account", "activate", "address", "administration", "afternoon", "annotation", "appearance",
+    "architecture", "argument", "artifact", "attachment", "attribute", "authorization", "background", "balance",
+    "battery", "benchmark", "bookmark", "borderless", "brightness", "browser", "buffer", "button",
+    "callback", "campaign", "capacity", "category", "challenge", "character", "clipboard", "cluster",
+    "color", "command", "communication", "compatibility", "component", "computer", "configuration", "connection",
+    "constraint", "content", "continue", "control", "coordinate", "correction", "counter", "creative",
+    "critical", "current", "customization", "database", "debugger", "decision", "decoration", "default",
+    "delegate", "dependency", "description", "destination", "developer", "device", "dialog", "difference",
+    "directory", "disconnect", "display", "distribution", "documentation", "dragging", "dynamic", "editor",
+    "element", "empty", "encoding", "endpoint", "engine", "equalizer", "estimation", "exception",
+    "exercise", "expansion", "experiment", "expression", "external", "factory", "fallback", "feedback",
+    "filename", "final", "fingerprint", "firmware", "focus", "foreground", "formula", "frequency",
+    "gallery", "gesture", "graphics", "guidance", "hardware", "height", "highlight", "holiday",
+    "horizontal", "hotkey", "identity", "image", "import", "incoming", "index", "infinite",
+    "infrastructure", "injection", "input", "installation", "instruction", "integration", "interaction", "internal",
+    "interval", "inventory", "invocation", "iteration", "keyboard", "keyword", "launcher", "library",
+    "lifecycle", "limitation", "listing", "location", "logging", "lookup", "maintenance", "mapping",
+    "marker", "matching", "maximum", "mechanism", "memory", "message", "method", "microphone",
+    "millisecond", "mirror", "modifier", "monitoring", "movement", "namespace", "network", "number",
+    "observation", "offset", "online", "operation", "optimization", "organization", "original", "overlay",
+    "package", "pagination", "parent", "partition", "pasteboard", "path", "pause", "pending",
+    "permission", "personal", "physical", "picture", "pixel", "placement", "player", "plugin",
+    "policy", "position", "prefix", "preparation", "preview", "privacy", "probability", "process",
+    "production", "program", "project", "prompt", "protocol", "provisioning", "publication", "purchase",
+    "quantity", "queue", "random", "ranking", "ratio", "readability", "reboot", "recognition",
+    "recording", "rectangle", "reduction", "refresh", "register", "regular", "release", "reminder",
+    "rendering", "repeat", "reply", "report", "requirement", "reset", "resolution", "response",
+    "restore", "result", "retention", "reveal", "reward", "routine", "runtime", "samples",
+    "saturation", "scaling", "schedule", "science", "script", "search", "security", "selector",
+    "sensor", "serialization", "service", "setting", "shader", "sharing", "sidebar", "signature",
+    "simulation", "single", "skipping", "snapshot", "software", "sorted", "spacing", "speaker",
+    "specification", "speed", "spinner", "sponsor", "stack", "startup", "static", "status",
+    "stream", "stretch", "structure", "subscription", "suggestion", "sunrise", "supervisor", "surface",
+    "symbol", "syntax", "system", "tagging", "task", "template", "terminal", "texture",
+    "thinking", "thumbnail", "timeout", "timezone", "toolbar", "tracking", "trailing", "transcript",
+    "transform", "translation", "transport", "trimming", "truncation", "typography", "understanding", "unique",
+    "unlock", "upgrade", "upside", "usage", "validation", "variable", "vector", "vendor",
+    "version", "visibility", "visual", "voucher", "walkthrough", "watchdog", "weather", "website",
+    "welcome", "window", "workspace", "wrapper", "zoom",
+)
 
+def _build_realistic_vocab() -> list[str]:
+    return list(_REALISTIC_VOCAB)
 
 def _populate_4k_corpus(base: pathlib.Path, *, count: int = 4000) -> tuple[pathlib.Path, int]:
     docs = base / "Documents"
