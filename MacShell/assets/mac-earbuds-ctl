@@ -23,6 +23,7 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -308,6 +309,22 @@ def get_active_bt_codec():
     return "A2DP Stereo"
 
 
+def write_pid_atomic(path, pid):
+    """Publish a PID file atomically: tmp file in the same directory, then os.replace (0600, never a symlink)."""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(str(pid))
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def spatial_pid():
     try:
         with open(SPATIAL_PID_FILE, "r", encoding="utf-8") as f:
@@ -333,7 +350,7 @@ def is_spatial_running():
 def set_spatial_360(enable):
     currently_on = is_spatial_running()
     if enable and not currently_on:
-        os.makedirs(RUNTIME_DIR, exist_ok=True)
+        os.makedirs(RUNTIME_DIR, mode=0o700, exist_ok=True)
         cmd = None
         if not os.path.exists(SPATIAL_SOFA_CONF):
             for candidate in [
@@ -362,11 +379,7 @@ def set_spatial_360(enable):
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
-            try:
-                with open(SPATIAL_PID_FILE, "w", encoding="utf-8") as f:
-                    f.write(str(proc.pid))
-            except Exception:
-                pass
+            write_pid_atomic(SPATIAL_PID_FILE, proc.pid)
             if command_exists("wpctl"):
                 subprocess.Popen(
                     [
@@ -601,7 +614,7 @@ def run_daemon():
     if not hasattr(socket, "AF_BLUETOOTH"):
         sys.exit(1)
 
-    os.makedirs(RUNTIME_DIR, exist_ok=True)
+    os.makedirs(RUNTIME_DIR, mode=0o700, exist_ok=True)
     lock_fd = os.open(os.path.join(RUNTIME_DIR, "mac-earbuds.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try:
@@ -636,14 +649,25 @@ def run_daemon():
                 bound_inode = None
 
         try:
+            # Only ever replace a stale socket: a regular file or directory someone dropped in the runtime dir
+            # (or a symlink) must make the daemon refuse instead of unlinking foreign data.
             try:
-                if os.path.exists(UNIX_SOCK_PATH):
+                st_sock = os.lstat(UNIX_SOCK_PATH)
+            except OSError:
+                st_sock = None
+            if st_sock is not None and stat.S_ISSOCK(st_sock.st_mode):
+                try:
                     os.remove(UNIX_SOCK_PATH)
-            except Exception:
-                pass
+                except OSError:
+                    pass
 
             unix_server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            unix_server.bind(UNIX_SOCK_PATH)
+            # 0600 from the first instant the path exists: bind creates it, so the umask must already be strict.
+            old_umask = os.umask(0o177)
+            try:
+                unix_server.bind(UNIX_SOCK_PATH)
+            finally:
+                os.umask(old_umask)
             try:
                 bound_inode = os.stat(UNIX_SOCK_PATH).st_ino
             except OSError:
@@ -667,7 +691,12 @@ def run_daemon():
             connected_mac = ""
             rx_buf = bytearray()
             target_dev = None
-            last_bt_check = 0.0
+            # Without a matching pair attached this loop used to fork busctl/bluetoothctl every 2 s forever (30/min).
+            # The idle window now grows 2 s -> 5 s -> 15 s -> 30 s and any UI request resets it, so a pair that
+            # shows up is still noticed immediately while a disconnected daemon stays at <= 2 forks/min.
+            idle_delays = (2.0, 5.0, 15.0, 30.0)
+            backoff_step = 0
+            next_bt_check = 0.0
 
             def cleanup_rfcomm():
                 nonlocal rfcomm_sock, connected_mac, rx_buf
@@ -687,33 +716,47 @@ def run_daemon():
                 except Exception:
                     pass
 
+            def serve_idle_request(wait):
+                """Wait up to `wait` seconds for a UI request; answer ERR and return True if one arrived."""
+                r, _, _ = select.select([unix_server], [], [], wait)
+                if unix_server not in r:
+                    return False
+                try:
+                    conn, _ = unix_server.accept()
+                except OSError:
+                    return True
+                if conn is not None:
+                    with conn:
+                        try:
+                            conn.settimeout(1.0)
+                            conn.sendall(b"ERR\n")
+                        except (TimeoutError, OSError):
+                            pass
+                return True
+
             while True:
                 try:
                     st = load_state()
-                    # Skip the busctl poll while the RFCOMM link is up; recheck every 15 s.
-                    if rfcomm_sock is None or time.monotonic() - last_bt_check >= 15.0:
-                        last_bt_check = time.monotonic()
+                    now = time.monotonic()
+                    if now >= next_bt_check:
                         target_dev = None
                         for d in get_bt_audio_devices():
                             if d["connected"] and re.search(r"buds|galaxy|samsung", d["name"], re.I):
                                 target_dev = d
                                 break
+                        if target_dev is not None:
+                            backoff_step = 0
+                            next_bt_check = now + 15.0      # link up: recheck BlueZ every 15 s
+                        else:
+                            next_bt_check = now + idle_delays[backoff_step]
+                            backoff_step = min(backoff_step + 1, len(idle_delays) - 1)
 
                     if not target_dev:
                         cleanup_rfcomm()
-                        r, _, _ = select.select([unix_server], [], [], 2.0)
-                        if unix_server in r:
-                            try:
-                                conn, _ = unix_server.accept()
-                            except OSError:
-                                conn = None
-                            if conn is not None:
-                                with conn:
-                                    try:
-                                        conn.settimeout(1.0)
-                                        conn.sendall(b"ERR\n")
-                                    except (TimeoutError, OSError):
-                                        pass
+                        # The poll deadline bounds the wait; a UI request just wakes us (and restarts the poll).
+                        if serve_idle_request(max(0.0, next_bt_check - time.monotonic())):
+                            backoff_step = 0
+                            next_bt_check = 0.0
                         continue
 
                     current_mac = target_dev["mac"]
@@ -745,8 +788,16 @@ def run_daemon():
                                         pass
                         if not rfcomm_sock:
                             cleanup_rfcomm()
-                            time.sleep(2.0)
+                            target_dev = None
+                            delay = idle_delays[backoff_step]
+                            # Never sweep the nine RFCOMM channels in a tight loop: pause, but stay reachable.
+                            next_bt_check = time.monotonic() + delay
+                            backoff_step = min(backoff_step + 1, len(idle_delays) - 1)
+                            if serve_idle_request(delay):
+                                backoff_step = 0
+                                next_bt_check = 0.0
                             continue
+                        backoff_step = 0
 
                     read_socks = [unix_server]
                     if rfcomm_sock:

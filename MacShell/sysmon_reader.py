@@ -9,6 +9,11 @@ STATE_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("XD
                          or os.path.join(os.path.expanduser("~"), ".cache"), "macshell")
 STATE_FILE = os.path.join(STATE_DIR, "sysmon.json")
 
+MIN_DELTA = 0.5       # one-shot: a state file this fresh is another widget's twin sample, not a baseline
+MAX_DELTA = 10.0      # an older baseline would hide a suspend/resume in the averages
+SAMPLE_SLEEP = 0.05   # length of the fallback measurement when there is no usable baseline
+GAUGE_ERRORS = (OSError, ValueError, ZeroDivisionError)
+
 
 def _entries(directory, prefix):
     """Paths in `directory` whose name starts with `prefix` (glob's "prefix*"), in listing order."""
@@ -32,14 +37,17 @@ def _usage(now, idle, total, net, rc6, prev_time, prev_idle, prev_total, prev_ne
             gpu_pct = max(0, min(100, round(100 - (d_rc6 / dt_ms) * 100)))
     return cpu_pct, net_bytes_sec, gpu_pct
 
-def get_current_counters():
+
+def get_current_counters(clock=time.time):
+    """(timestamp, cpu idle jiffies, cpu total jiffies, network bytes, rc6 ms) from /proc and /sys."""
     # CPU
     i, t = 0, 1
     try:
         with open('/proc/stat') as f:
             fields = [float(x) for x in f.readline().strip().split()[1:8]]
-        i, t = fields[3] + fields[4], sum(fields)
-    except:
+        if len(fields) >= 5:
+            i, t = fields[3] + fields[4], sum(fields)
+    except GAUGE_ERRORS:
         pass
 
     # Network
@@ -51,54 +59,43 @@ def get_current_counters():
                     parts = line.split(':')[1].split()
                     if len(parts) >= 9:
                         net_bytes += int(parts[0]) + int(parts[8])
-    except:
+    except GAUGE_ERRORS:
         pass
 
     # GPU
     gpu_rc6 = -1
     for p in ['/sys/class/drm/card1/power/rc6_residency_ms', '/sys/class/drm/card0/power/rc6_residency_ms']:
-        if os.path.exists(p):
-            try:
-                with open(p) as f:
-                    gpu_rc6 = int(f.read().strip())
-                break
-            except:
-                pass
-
-    return time.time(), i, t, net_bytes, gpu_rc6
-
-def get_sysmon():
-    now, curr_idle, curr_total, curr_net, curr_gpu_rc6 = get_current_counters()
-
-    prev_state = None
-    if os.path.exists(STATE_FILE):
         try:
-            with open(STATE_FILE, "r") as f:
-                prev_state = json.load(f)
-        except:
-            pass
+            with open(p) as f:
+                gpu_rc6 = int(f.read().strip())
+            break
+        except GAUGE_ERRORS:
+            continue
 
+    return clock(), i, t, net_bytes, gpu_rc6
+
+
+def _prev_from_state():
+    """Previous counters published by another sampler, or None (missing, foreign or unparsable file)."""
     try:
-        prev = (prev_state["time"], prev_state["idle"], prev_state["total"], prev_state["net"],
-                prev_state.get("gpu_rc6", -1))
-        usable = 0.5 <= now - prev[0] <= 10.0
-    except (KeyError, TypeError, AttributeError):       # no state yet, or not ours: it must not stop the reader
-        usable = False
-    if usable:
-        cpu_pct, net_bytes_sec, gpu_pct = _usage(now, curr_idle, curr_total, curr_net, curr_gpu_rc6, *prev)
-    else:
-        # No sample to compare with (first run), or one that is too fresh or too old: measure over 50 ms.
-        time.sleep(0.05)
-        cpu_pct, net_bytes_sec, gpu_pct = _usage(*get_current_counters(), now, curr_idle, curr_total, curr_net,
-                                                 curr_gpu_rc6)
+        with open(STATE_FILE, "r") as f:
+            state = json.load(f)
+        return (float(state["time"]), float(state["idle"]), float(state["total"]),
+                float(state["net"]), float(state.get("gpu_rc6", -1)))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        # No state yet, or not ours: a broken or foreign file must never stop the reader.
+        return None
 
-    # Other widgets and screens can sample at the same time.
+
+def _publish_state(counters):
+    """Hand this sample to the other widgets and screens sampling at the same time (atomic, 0600, no symlinks)."""
     tmp_path = f"{os.fspath(STATE_FILE)}.{os.getpid()}.tmp"
     try:
         os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
         fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as f:
-            json.dump({"time": now, "idle": curr_idle, "total": curr_total, "net": curr_net, "gpu_rc6": curr_gpu_rc6}, f)
+            json.dump({"time": counters[0], "idle": counters[1], "total": counters[2],
+                       "net": counters[3], "gpu_rc6": counters[4]}, f)
         os.replace(tmp_path, STATE_FILE)
     except OSError:
         try:
@@ -106,12 +103,29 @@ def get_sysmon():
         except OSError:
             pass
 
+
+def _delta(prev, min_delta, clock):
+    """(cpu %, net bytes/s, gpu %) since `prev` plus the fresh counters. Without a usable baseline the delta is
+    measured over SAMPLE_SLEEP instead."""
+    curr = get_current_counters(clock)
+    if prev is None or not (min_delta <= curr[0] - prev[0] <= MAX_DELTA):
+        time.sleep(SAMPLE_SLEEP)
+        prev, curr = curr, get_current_counters(clock)
+    return _usage(curr[0], curr[1], curr[2], curr[3], curr[4], *prev), curr
+
+
+def _snapshot(prev, clock, min_delta, publish):
+    """One full snapshot dict plus the counters that this snapshot measured from."""
+    (cpu_pct, net_bytes_sec, gpu_pct), counters = _delta(prev, min_delta, clock)
+    if publish:
+        _publish_state(counters)
+
     for card in _entries("/sys/class/drm", "card"):
         try:
             with open(os.path.join(card, "device", "gpu_busy_percent")) as f:
                 gpu_pct = max(0, min(100, int(f.read())))
             break
-        except (OSError, ValueError):
+        except GAUGE_ERRORS:
             continue
 
     if net_bytes_sec >= 1024 * 1024:
@@ -129,24 +143,32 @@ def get_sysmon():
                 parts = line.split(':')
                 if len(parts) == 2:
                     mem[parts[0].strip()] = int(parts[1].split()[0])
-        total_kb = mem.get('MemTotal', 1)
+    except (OSError, ValueError, IndexError):
+        mem = {}
+    total_kb = mem.get('MemTotal', 0)
+    if total_kb > 0:
         avail_kb = mem.get('MemAvailable', mem.get('MemFree', 0))
         used_kb = max(0, total_kb - avail_kb)
         ram_pct = round((used_kb / total_kb) * 100)
         ram_used_gb = round(used_kb / (1024 * 1024), 1)
         ram_total_gb = round(total_kb / (1024 * 1024), 1)
-    except:
+    else:
         ram_pct, ram_used_gb, ram_total_gb = 0, 0, 0
 
     # Disk
     try:
         st = os.statvfs('/')
-        du_total, du_used, du_free = st.f_blocks * st.f_frsize, (st.f_blocks - st.f_bfree) * st.f_frsize, st.f_bavail * st.f_frsize
+        du_total = st.f_blocks * st.f_frsize
+        du_used = (st.f_blocks - st.f_bfree) * st.f_frsize
+        du_free = st.f_bavail * st.f_frsize
+    except GAUGE_ERRORS:
+        du_total = du_used = du_free = 0
+    if du_total > 0:
         disk_pct = round((du_used / du_total) * 100)
         disk_used_gb = round(du_used / (1024**3), 1)
         disk_free_gb = round(du_free / (1024**3), 1)
         disk_total_gb = round(du_total / (1024**3), 1)
-    except:
+    else:
         disk_pct, disk_used_gb, disk_free_gb, disk_total_gb = 0, 0, 0, 0
 
     # Temperature
@@ -157,26 +179,26 @@ def get_sysmon():
             try:
                 with open(p) as f:
                     v = int(f.read().strip())
-                    if v > 1000: v /= 1000
-                    if 20 <= v <= 115:
-                        temps.append(v)
-            except:
+                if v > 1000:
+                    v /= 1000
+                if 20 <= v <= 115:
+                    temps.append(v)
+            except (OSError, ValueError):
                 pass
-        if temps:
-            temp_c = round(sum(temps) / len(temps))
-        else:
-            for p in (t for h in _entries('/sys/class/hwmon', 'hwmon') for t in _entries(h, 'temp') if t.endswith('_input')):
+        if not temps:
+            for p in (t for h in _entries('/sys/class/hwmon', 'hwmon') for t in _entries(h, 'temp')
+                      if t.endswith('_input')):
                 try:
                     with open(p) as f:
                         v = int(f.read().strip()) / 1000
-                        if 20 <= v <= 115:
-                            temps.append(v)
-                except:
+                    if 20 <= v <= 115:
+                        temps.append(v)
+                except (OSError, ValueError):
                     pass
-            if temps:
-                temp_c = round(sum(temps) / len(temps))
-    except:
-        pass
+        if temps:
+            temp_c = round(sum(temps) / len(temps))
+    except (OSError, ValueError):
+        temp_c = 0
 
     return {
         "cpu": cpu_pct,
@@ -189,16 +211,26 @@ def get_sysmon():
         "disk_free": disk_free_gb,
         "disk_total": disk_total_gb,
         "temp": temp_c,
-        "net": net_str
-    }
+        "net": net_str,
+    }, counters
+
+
+def get_sysmon():
+    """One snapshot for the one-shot CLI: the baseline comes from (and is written back to) the shared state file,
+    so separately spawned samplers still see a real delta."""
+    return _snapshot(_prev_from_state(), time.time, MIN_DELTA, publish=True)[0]
+
 
 def stream(interval):
-    """Print one JSON snapshot per line forever, so a widget keeps one process instead of
-    spawning a fresh interpreter every few seconds. Each snapshot still shares the state
-    file with other samplers, exactly like the one-shot mode."""
+    """Print one JSON snapshot per line forever, so a widget keeps one process instead of spawning a fresh
+    interpreter every few seconds. The baseline stays in memory (time.monotonic), so the resident reader writes
+    no state file at all (0 disk writes/min) and cannot race another widget for it."""
+    prev = None
     while True:
-        print(json.dumps(get_sysmon()), flush=True)
+        data, prev = _snapshot(prev, time.monotonic, 0.0, publish=False)
+        print(json.dumps(data), flush=True)
         time.sleep(interval)
+
 
 if __name__ == '__main__':
     import sys

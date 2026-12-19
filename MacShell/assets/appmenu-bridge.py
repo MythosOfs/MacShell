@@ -9,13 +9,13 @@ queries on stdin without any idle polling.
 from __future__ import annotations
 
 import codecs
+import concurrent.futures
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
 from typing import Any
 
@@ -212,8 +212,27 @@ def window_owner_pid(xid: int) -> int:
 
 
 def emit(obj: dict[str, Any]) -> None:
-    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
-    sys.stdout.flush()
+    """One JSON line on stdout. A vanished reader (the shell restarted, the pipe closed) must not kill the bridge."""
+    line = json.dumps(obj, separators=(",", ":")) + "\n"
+    try:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    except (BrokenPipeError, ValueError):
+        pass
+
+
+def forget_window_queries(seq_by_window: dict[Any, int], xid: Any) -> None:
+    """Drop the query generations of a window that went away: the map must not grow with every window ever seen.
+
+    The keys are (xid, service, path), so a re-registered window simply starts again at generation 1.
+    """
+    for key in [k for k in seq_by_window if k[0] == xid]:
+        seq_by_window.pop(key, None)
+
+
+def valid_menu_target(service: str, path: str) -> bool:
+    """Sane service name and an absolute object path without traversal segments."""
+    return bool(service) and path.startswith("/") and ".." not in path.split("/")
 
 
 MAX_STDIN_LINE = 64 * 1024
@@ -245,6 +264,7 @@ def run_watch() -> int:
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     by_win: dict[int, dict[str, Any]] = {}
     name_owners: dict[str, set[int]] = {}
+    query_seq_by_window: dict[Any, int] = {}
     menu_subs: dict[tuple[str, str], list[int]] = {}
     pending_refresh: dict[tuple[str, str], int] = {}
 
@@ -271,6 +291,9 @@ def run_watch() -> int:
         except Exception:
             on_done(0)
 
+    # Two workers at most: a spamming XWayland app used to spawn one xprop thread per RegisterWindow call.
+    owner_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="appmenu-xprop")
+
     def window_owner_pid_async(xid: int, on_done) -> None:
         if xid <= 0 or not shutil.which("xprop"):
             on_done(0)
@@ -278,7 +301,10 @@ def run_watch() -> int:
         def worker() -> None:
             owner = window_owner_pid(xid)
             GLib.idle_add(lambda: (on_done(owner), False)[1])
-        threading.Thread(target=worker, daemon=True).start()
+        try:
+            owner_pool.submit(worker)
+        except RuntimeError:        # pool already shut down while the main loop drains
+            on_done(0)
 
     def notify_changed() -> None:
         pids = sorted({int(e["pid"]) for e in by_win.values() if e.get("pid", 0) > 0})
@@ -454,6 +480,7 @@ def run_watch() -> int:
             by_win.pop(wid, None)
             if entry["service"] in name_owners:
                 name_owners[entry["service"]].discard(wid)
+            forget_window_queries(query_seq_by_window, wid)
             prune_unused_subs()
             invocation.return_value(None)
             try:
@@ -487,6 +514,7 @@ def run_watch() -> int:
                 entry = by_win.get(wid)
                 if entry is not None and entry.get("service") == name:
                     by_win.pop(wid, None)
+                    forget_window_queries(query_seq_by_window, wid)
             prune_unused_subs()
             if wids:
                 notify_changed()
@@ -509,8 +537,6 @@ def run_watch() -> int:
         None,
         None,
     )
-
-    query_seq_by_window: dict[Any, int] = {}
 
     def fetch_layout_async(service: str, path: str, on_done, on_error,
                            parent_id: int = 0, depth: int = MENU_DEPTH) -> None:
@@ -578,9 +604,11 @@ def run_watch() -> int:
                 item_id = int(msg.get("id") or 0)
             except (TypeError, ValueError):
                 return
-            # Only the service that actually registered a window may be driven, with a sane object path
-            # and item id. This keeps a foreign/rogue service from being activated through the bridge.
-            if not service or service not in name_owners or not path.startswith("/") or ".." in path.split("/"):
+            # Only the service that actually registered a menu for this (service, path) may be driven, with a sane
+            # object path and item id. This keeps a foreign/rogue service from being activated through the bridge.
+            if not valid_menu_target(service, path):
+                return
+            if _entry_for_menu(service, path) is None:
                 return
             if item_id < 0 or item_id > 0x7FFFFFFF:
                 return
@@ -611,7 +639,9 @@ def run_watch() -> int:
                 item_id = int(msg.get("id") or 0)
             except (TypeError, ValueError):
                 return
-            if not service or service not in name_owners or not path.startswith("/") or ".." in path.split("/"):
+            if not valid_menu_target(service, path):
+                return
+            if _entry_for_menu(service, path) is None:
                 return
             if item_id < 0 or item_id > 0x7FFFFFFF:
                 return
@@ -647,6 +677,8 @@ def run_watch() -> int:
         # carrying two commands could leave the second one stuck in Python's buffer.
         try:
             chunk = os.read(sys.stdin.fileno(), 65536)
+        except BlockingIOError:
+            return True             # level-triggered watch woke us without data: stay subscribed
         except OSError:
             loop.quit()
             return False
@@ -664,6 +696,12 @@ def run_watch() -> int:
             return False
         return True
 
+    # Non-blocking stdin so the watch can never block the main loop (a blocking read would stall every D-Bus
+    # callback while the writer keeps the pipe open without sending a full line).
+    try:
+        os.set_blocking(sys.stdin.fileno(), False)
+    except (OSError, ValueError):
+        pass
     stdin_ch = GLib.IOChannel.unix_new(sys.stdin.fileno())
     GLib.io_add_watch(
         stdin_ch,
@@ -687,6 +725,7 @@ def run_watch() -> int:
     finally:
         Gio.bus_unown_name(own_id)
         bus.unregister_object(reg_id)
+        owner_pool.shutdown(wait=False, cancel_futures=True)
     return 0
 
 

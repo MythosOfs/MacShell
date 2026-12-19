@@ -54,7 +54,7 @@ class FrameDecoder:
     an oversized frame (the stream cannot be resynchronised after that)."""
 
     def __init__(self, limit=MAX_FRAME):
-        self.buf = b""
+        self.buf = bytearray()
         self.limit = limit
 
     def feed(self, data):
@@ -66,7 +66,8 @@ class FrameDecoder:
                 raise ValueError("frame too large: %d" % n)
             if len(self.buf) < 4 + n:
                 break
-            raw, self.buf = self.buf[4:4 + n], self.buf[4 + n:]
+            raw = bytes(self.buf[4:4 + n])
+            del self.buf[:4 + n]
             try:
                 out.append(json.loads(raw.decode()))
             except (UnicodeDecodeError, ValueError):
@@ -155,6 +156,8 @@ class Bridge:
         self.ino = None
         self.clients = {}
         self.decoder = FrameDecoder()
+        self.browser_outbuf = bytearray()
+        self._watching_browser = False
         self.tabs = []
         self.snapshot_line = self._line({"type": "tabs", "tabs": []})
 
@@ -200,13 +203,43 @@ class Bridge:
                     os.unlink(self.path)
             except OSError:
                 pass
+        # Closes the epoll fd too: a restarted in-process bridge must not leak one selector per instance.
+        try:
+            self.sel.close()
+        except OSError:
+            pass
 
     # ── browser side ──
     def to_browser(self, obj):
-        data = encode_frame(obj)
-        while data:
-            n = os.write(self.fout, data)
-            data = data[n:]
+        """Queue one frame for the browser. stdout is non-blocking here: a browser that stops reading used to
+        block this single-threaded select() loop forever, so a partial write stays buffered until EVENT_WRITE."""
+        self.browser_outbuf += encode_frame(obj)
+        self._flush_browser()
+
+    def _flush_browser(self):
+        try:
+            while self.browser_outbuf:
+                n = os.write(self.fout, self.browser_outbuf)
+                del self.browser_outbuf[:n]
+        except BlockingIOError:
+            pass
+        except OSError:
+            raise SystemExit(0)     # browser closed its end of the pipe: nothing left to talk to
+        self._watch_browser_writes()
+
+    def _watch_browser_writes(self):
+        """Watch stdout for EVENT_WRITE only while a partial frame is pending (pipes can be polled, files not)."""
+        want = bool(self.browser_outbuf)
+        if want == self._watching_browser:
+            return
+        try:
+            if want:
+                self.sel.register(self.fout, selectors.EVENT_WRITE, "browser_out")
+            else:
+                self.sel.unregister(self.fout)
+        except (KeyError, OSError, ValueError):
+            return                  # not pollable (plain file/terminal): the writes above already drained it
+        self._watching_browser = want
 
     def on_browser(self, msg):
         if not isinstance(msg, dict) or msg.get("type") != "tabs":
@@ -295,6 +328,7 @@ class Bridge:
     # ── loop ──
     def run(self):
         os.set_blocking(self.fin, False)
+        os.set_blocking(self.fout, False)
         self.sel.register(self.fin, selectors.EVENT_READ, "browser")
         while True:
             for key, ev in self.sel.select():
@@ -311,6 +345,8 @@ class Bridge:
                         return 1
                     for m in msgs:
                         self.on_browser(m)
+                elif key.data == "browser_out":
+                    self._flush_browser()
                 elif key.data == "accept":
                     self._accept()
                 else:
