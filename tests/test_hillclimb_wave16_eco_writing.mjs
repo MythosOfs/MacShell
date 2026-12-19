@@ -130,7 +130,7 @@ function arrayExprAfter(src, needle) {
 
 // ── BUG-110 + BUG-166: Ecosystem snapper/timeshift fixture parsing and QML wiring ──
 {
-    const EC = lib("MacShell/Ecosystem.js", ["parseSnapperList", "parseTimeshiftList", "parseTimeMachineOutput", "parseCsv"]);
+    const EC = lib("MacShell/Ecosystem.js", ["parseSnapperList", "parseTimeshiftList", "parseTimeMachineOutput", "parseCsv", "snapshotsPrefixForSubvolume"]);
     const csv = "config,subvolume,number,default,active,type,pre-number,date,user,used-space,cleanup,description,userdata\n" +
         "root,/,0,yes,yes,single,,2026-11-01,root,,number,current,\n" +
         "home,/home,41,no,no,pre,,2026-11-23 12:00,root,12 MiB,number,\"before pacman, kernel update\",\n" +
@@ -154,10 +154,21 @@ function arrayExprAfter(src, needle) {
     // Config covering $HOME: home config snapshots @home, so subPath is basename(HOME)
     const homeOut = EC.parseTimeMachineOutput("TM_CONFIG:home\n" + csv, "/home/leon");
     assert.equal(homeOut.config, "home");
+    assert.equal(homeOut.subvolume, "/home");
+    assert.equal(homeOut.snapshotsPrefix, "/home/.snapshots");
+    assert.equal(homeOut.snapshots[0].path, "/home/.snapshots/42/snapshot", "home config snapshots live under /home/.snapshots");
     assert.equal(homeOut.subPath, "leon");
     assert.equal(homeOut.snapshots.length, 2);
+    const homeExplicit = EC.parseTimeMachineOutput("TM_CONFIG:home\nTM_SUBVOLUME:/home\n" + csv, "/home/leon");
+    assert.equal(homeExplicit.snapshotsPrefix, "/home/.snapshots");
+    assert.equal(homeExplicit.snapshots[0].path, "/home/.snapshots/42/snapshot");
     const rootOut = EC.parseTimeMachineOutput("TM_CONFIG:root\n" + csv.replace(/home,\/home/g, "root,/"), "/home/leon");
+    assert.equal(rootOut.subvolume, "/");
+    assert.equal(rootOut.snapshotsPrefix, "/.snapshots");
+    assert.equal(rootOut.snapshots[0].path, "/.snapshots/42/snapshot", "root config snapshots live under /.snapshots");
     assert.equal(rootOut.subPath, "home/leon");
+    assert.equal(EC.snapshotsPrefixForSubvolume("/"), "/.snapshots");
+    assert.equal(EC.snapshotsPrefixForSubvolume("/home"), "/home/.snapshots");
     // Permission error text is shown instead of being swallowed
     const err = EC.parseTimeMachineOutput("TM_ERROR:home\nKeine Berechtigungen.", "/home/leon");
     assert.equal(err.snapshots.length, 0);
@@ -170,6 +181,8 @@ function arrayExprAfter(src, needle) {
     assert.match(ecoQml, /snapper -c \\"\$cfg\\" --csvout list 2>&1/, "snapper stderr is captured, not discarded");
     assert.match(ecoQml, /TM_ERROR:/, "permission errors are surfaced");
     assert.match(ecoQml, /\/run\/timeshift\/\*\/backup/, "Timeshift backups under /run/timeshift/*/backup are probed");
+    assert.match(ecoQml, /TM_SUBVOLUME:/, "QML emits the snapper config SUBVOLUME for the parser");
+    assert.match(ecoQml, /SUBVOLUME=/, "QML reads SUBVOLUME from /etc/snapper/configs/<cfg>");
     assert.match(ecoQml, /Eco\.parseTimeMachineOutput/, "QML uses the tested parser");
 }
 
@@ -335,11 +348,19 @@ function readFileSyncAbs(p) { return readFileSync(p, "utf8"); }
     assert.equal(DL.badgeCountFor(app("mail", "Mail"), { mail: 7 }, {}), 7);
     assert.equal(DL.badgeCountFor(app("ab", "AB"), { "ab cd": 2 }, {}), 0, "partial matches need at least 4 chars");
 
-    assert.deepEqual(DL.buildOpenFilesArgs(["app", "%f"], ["/a", "/b"]),
-        [["app", "/a"], ["app", "/b"]], "%f spawns one instance per file");
-    assert.deepEqual(DL.buildOpenFilesArgs(["app", "%u", "--flag"], ["/a", "/b"]),
-        [["app", "/a", "--flag"], ["app", "/b", "--flag"]], "%u spawns one instance per file");
-    assert.deepEqual(DL.buildOpenFilesInvocations(["app", "%f"], ["/a", "/b"]).length, 2);
+    assert.deepEqual(DL.buildOpenFilesArgs(["app", "%f"], ["/a", "/b"]), ["app", "/a"],
+        "buildOpenFilesArgs stays a flat string[] for one invocation (MacDock calls execDetached directly)");
+    assert.deepEqual(DL.buildOpenFilesArgs(["app", "%u", "--flag"], ["/a", "/b"]), ["app", "/a", "--flag"]);
+    assert.deepEqual(DL.buildOpenFilesArgs(["app", "%f"], ["/a"]), ["app", "/a"]);
+    assert.deepEqual(DL.buildOpenFilesInvocations(["app", "%f"], ["/a", "/b"]),
+        [["app", "/a"], ["app", "/b"]], "%f spawns one invocation per file");
+    assert.deepEqual(DL.buildOpenFilesInvocations(["app", "%u", "--flag"], ["/a", "/b"]),
+        [["app", "/a", "--flag"], ["app", "/b", "--flag"]], "%u spawns one invocation per file");
+    for (const args of [DL.buildOpenFilesArgs(["app", "%f"], ["/a", "/b"]),
+                        DL.buildOpenFilesArgs(["app", "%u"], ["/a", "/b"]),
+                        DL.buildOpenFilesArgs(["app", "%F"], ["/a", "/b"])]) {
+        assert.ok(Array.isArray(args) && args.every(x => typeof x === "string"), "buildOpenFilesArgs never nests");
+    }
     assert.deepEqual(DL.buildOpenFilesArgs(["app", "%F"], ["/a", "/b"]), ["app", "/a", "/b"], "%F stays one instance");
     assert.deepEqual(DL.buildOpenFilesArgs(["app", "%U"], ["/a", "/b"]), ["app", "/a", "/b"], "%U stays one instance");
     assert.deepEqual(DL.buildOpenFilesArgs(["app"], ["/a", "/b"]), ["app", "/a", "/b"], "no file code appends all paths");

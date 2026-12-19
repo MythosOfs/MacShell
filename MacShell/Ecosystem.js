@@ -156,6 +156,45 @@ function parseTimeshiftList(text, rootPrefix) {
     return out;
 }
 
+// Snapper keeps a config's snapshots next to its subvolume: / -> /.snapshots, /home -> /home/.snapshots.
+function snapshotsPrefixForSubvolume(subvol) {
+    var sv = String(subvol || "/").trim().replace(/\/+$/, "");
+    if (!sv) return "/.snapshots";
+    if (sv.charAt(0) !== "/") sv = "/" + sv;
+    return sv + "/.snapshots";
+}
+
+function subvolumeFromCsv(text, config) {
+    var raw = String(text || "");
+    if (!/(?:^|\n)\s*config\s*,\s*subvolume\s*,\s*number\b/i.test(raw)) return "";
+    var rows = parseCsv(raw), iCfg = -1, iSub = -1, firstSub = "";
+    for (var r = 0; r < rows.length; r++) {
+        var cells = rows[r];
+        if (iCfg < 0) {
+            if (String(cells[0] || "").trim().toLowerCase() === "config") {
+                iCfg = headerIndex(cells, ["config"]);
+                iSub = headerIndex(cells, ["subvolume"]);
+            }
+            continue;
+        }
+        if (iSub < 0 || iSub >= cells.length) continue;
+        var sv = String(cells[iSub] || "").trim();
+        if (!sv) continue;
+        if (!firstSub) firstSub = sv;
+        if (iCfg >= 0 && String(cells[iCfg] || "").trim() === config) return sv;
+    }
+    return firstSub;
+}
+
+function relativeSubPath(home, subvol) {
+    var h = String(home || "").replace(/\/+$/, "");
+    var sv = String(subvol || "/").trim().replace(/\/+$/, "") || "/";
+    if (sv === "/") return h.replace(/^\/+/, "");
+    if (h === sv) return "";
+    if (h.indexOf(sv + "/") === 0) return h.substring(sv.length + 1);
+    return h.substring(h.lastIndexOf("/") + 1);
+}
+
 // Parse the tagged output of EcosystemApps' Time Machine probe (BUG-110). Snapper errors (e.g. missing ALLOW_USERS
 // permission) are carried back instead of being discarded; the selected config decides the snapshot sub-path:
 // the "home" config snapshots the @home subvolume, so files live at snapshot/<basename HOME>, not home/<user>.
@@ -164,14 +203,26 @@ function parseTimeMachineOutput(text, home) {
     var h = String(home || "").replace(/\/+$/, "");
     var baseName = h.substring(h.lastIndexOf("/") + 1);
     var first = lines.length ? lines[0].trim() : "";
-    var res = { backend: "", config: "", snapshots: [], error: "", subPath: "" };
+    var res = { backend: "", config: "", subvolume: "", snapshotsPrefix: "", snapshots: [], error: "", subPath: "" };
     if (first.indexOf("TM_CONFIG:") === 0) {
         res.backend = "snapper";
-        res.config = first.substring(10).trim();
-        res.snapshots = parseSnapperList(lines.slice(1).join("\n"), "/.snapshots");
-        res.subPath = res.config === "root"
-            ? (h.indexOf("/") === 0 ? h.substring(1) : h)
-            : baseName;
+        var cfgPart = first.substring(10).trim();
+        var explicitSub = "";
+        var colon = cfgPart.indexOf(":");
+        if (colon >= 0) { explicitSub = cfgPart.substring(colon + 1).trim(); cfgPart = cfgPart.substring(0, colon).trim(); }
+        res.config = cfgPart;
+        // Optional marker lines (TM_SUBVOLUME:...) come before the CSV/table body.
+        var bodyStart = 1;
+        while (bodyStart < lines.length && lines[bodyStart].indexOf("TM_SUBVOLUME:") === 0) {
+            explicitSub = lines[bodyStart].substring(13).trim();
+            bodyStart++;
+        }
+        var body = lines.slice(bodyStart).join("\n");
+        var subvol = explicitSub || subvolumeFromCsv(body, res.config) || (res.config === "home" ? "/home" : "/");
+        res.subvolume = subvol;
+        res.snapshotsPrefix = snapshotsPrefixForSubvolume(subvol);
+        res.snapshots = parseSnapperList(body, res.snapshotsPrefix);
+        res.subPath = relativeSubPath(h, subvol);
         return res;
     }
     if (first.indexOf("TM_ERROR:") === 0) {

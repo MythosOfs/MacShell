@@ -140,9 +140,9 @@ function normalizeLocalPaths(paths) {
 // command: the entry's Exec as an argv (Quickshell's DesktopEntry.command, quoting already resolved). It runs as it is,
 // never through a shell: a file field code (%f %F %u %U) is replaced by the paths, other field codes are dropped, and
 // without a file code the paths are appended.
-// %F/%U take the whole list in one invocation. %f/%u are single-file codes (BUG-184): one invocation per path, so
-// buildOpenFilesArgs returns an array of argv arrays whenever %f/%u is present. buildOpenFilesInvocations always
-// returns the list of invocations (also for the single list-invocation case).
+// %F/%U take the whole list in one invocation. %f/%u are single-file codes (BUG-184): one invocation per path.
+// buildOpenFilesArgs stays backward compatible (always a flat string[] for one invocation, as MacDock passes it
+// straight to execDetached); buildOpenFilesInvocations returns every invocation for multi-file %f/%u drops.
 function buildOneOpenInvocation(command, paths, singlePath) {
     var out = [], placed = false;
     if (Array.isArray(command)) {
@@ -186,7 +186,7 @@ function buildOpenFilesArgs(command, paths) {
     if (cleanPaths.length === 0) return null;
     var plan = buildOpenFilesInvocations(command, cleanPaths);
     if (plan.length === 0) return null;
-    return plan.length === 1 ? plan[0] : plan;
+    return plan[0];
 }
 
 function parseFolderListing(stdoutText, folderPath) {

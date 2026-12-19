@@ -304,9 +304,14 @@ Scope {
                 "    done; " +
                 "  fi; " +
                 "  [ -n \"$cfg\" ] || cfg=root; " +
+                "  sv=\"\"; " +
+                "  if [ -f \"/etc/snapper/configs/$cfg\" ]; then " +
+                "    sv=$(sed -n 's/^SUBVOLUME=\"//; s/\"$//p' \"/etc/snapper/configs/$cfg\" 2>/dev/null | head -n1); " +
+                "  fi; " +
+                "  if [ -z \"$sv\" ]; then case \"$cfg\" in home) sv=/home;; *) sv=/;; esac; fi; " +
                 "  out=$(snapper -c \"$cfg\" --csvout list 2>&1); rc=$?; " +
                 "  if [ \"$rc\" -ne 0 ]; then printf 'TM_ERROR:%s\\n%s\\n' \"$cfg\" \"$out\"; " +
-                "  else printf 'TM_CONFIG:%s\\n%s\\n' \"$cfg\" \"$out\"; fi; " +
+                "  else printf 'TM_CONFIG:%s\\nTM_SUBVOLUME:%s\\n%s\\n' \"$cfg\" \"$sv\" \"$out\"; fi; " +
                 "else " +
                 "  b=\"\"; for d in /run/timeshift/*/backup /run/timeshift/backup; do [ -d \"$d/timeshift-btrfs/snapshots\" ] && b=\"$d\" && break; done; " +
                 "  if [ -n \"$b\" ]; then printf 'TM_TIMESHIFT:%s\\n' \"$b\"; ls -1r \"$b/timeshift-btrfs/snapshots\" 2>/dev/null; " +
