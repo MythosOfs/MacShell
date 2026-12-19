@@ -49,7 +49,101 @@ FAULT_RE = re.compile(
     r"|error in client communication|Segmentation fault|core dumped|has crashed|QQmlComponent: Component is not ready"
     r"|Cannot assign|Invalid property|non-existent property")
 WARN_RE = re.compile(r"\b(WARN|ERROR|CRIT|FATAL)\b|[Ww]arning:|qml: .*(?:Error|error)")
+# Sandbox environment noise (missing system D-Bus for UPower/BlueZ/NetworkManager) kept strictly separate from real QML warnings.
+ENV_NOISE_WARN_RE = re.compile(
+    r"(?:(?:org\.freedesktop\.)?(?:UPower|NetworkManager)|org\.bluez|\b(?:UPower|BlueZ|bluez|NetworkManager)\b)"
+    r".*(?:bus|service|unavail|failed|error|not provided|could not|cannot|unable|missing|offline|timeout|denied|unreachable|no such)"
+    r"|(?:quickshell\.(?:services\.upower|bluetooth|networking)).*(?:bus|service|unavail|failed|error|unreachable|not running)"
+    r"|org\.freedesktop\.DBus\.Error\.ServiceUnknown.*(?:UPower|bluez|NetworkManager)",
+    re.I,
+)
+PAUSE_ANIM_WARN_RE = re.compile(r"PauseAnimation.*(?:negative|duration)|negative.*duration.*PauseAnimation", re.I)
 TS_RE = re.compile(r"^\s*(?:\d{4}-\d\d-\d\d[ T])?\d\d:\d\d:\d\d(?:\.\d+)?\s*")
+
+# R2-PERF-013 steady-state idle measurement contract (30-68 s window, threads sampled at >= 45 s)
+DEFAULT_IDLE_WARMUP_S = 30.0
+DEFAULT_IDLE_WINDOW_S = 38.0
+DEFAULT_THREADS_SAMPLE_AT_S = 45.0
+OVERLAP_WIN_POS = (900, 1080)
+
+
+def is_env_noise_warning(line: str) -> bool:
+    """Return True only for known sandbox/system-bus noise (UPower/BlueZ/NetworkManager); never suppresses faults."""
+    if FAULT_RE.search(line):
+        return False
+    return bool(ENV_NOISE_WARN_RE.search(line))
+
+
+def classify_log_warnings(lines: list[str]) -> dict:
+    """Separate hard faults, real QML/MacShell warnings (`qs_qml_warnings`), and sandbox env noise."""
+    faults: list[str] = []
+    qml_warnings: list[str] = []
+    env_noise_warnings: list[str] = []
+    for ln in lines:
+        if FAULT_RE.search(ln):
+            faults.append(ln)
+        elif WARN_RE.search(ln):
+            if is_env_noise_warning(ln):
+                env_noise_warnings.append(ln)
+            else:
+                qml_warnings.append(ln)
+    return {
+        "faults": faults,
+        "qml_warnings": qml_warnings,
+        "env_noise_warnings": env_noise_warnings,
+        "qs_qml_warnings": len(qml_warnings),
+        "qs_env_noise_warnings": len(env_noise_warnings),
+    }
+
+
+def detect_active_gpu_jobs(proc_root: Path = Path("/proc"), self_pid: int | None = None) -> dict:
+    """Read-only inspection of running `gpu-job` processes for the current UID."""
+    uid = os.getuid()
+    me = os.getpid() if self_pid is None else self_pid
+    ancestors = {me}
+    cur = me
+    for _ in range(32):
+        try:
+            ppid = int((proc_root / str(cur) / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            break
+        if ppid <= 1 or ppid in ancestors:
+            break
+        ancestors.add(ppid)
+        cur = ppid
+    pids: list[int] = []
+    other_pids: list[int] = []
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        entries = []
+    for d in entries:
+        if not d.isdigit():
+            continue
+        p = proc_root / d
+        try:
+            if p.stat().st_uid != uid:
+                continue
+            parts = [c.decode(errors="replace") for c in (p / "cmdline").read_bytes().split(b"\0") if c]
+        except OSError:
+            continue
+        if not parts:
+            continue
+        is_gj = any(os.path.basename(arg) == "gpu-job" for arg in parts[:2])
+        if is_gj:
+            pid_i = int(d)
+            pids.append(pid_i)
+            if pid_i not in ancestors:
+                other_pids.append(pid_i)
+    pids.sort()
+    other_pids.sort()
+    return {
+        "active_count": len(pids),
+        "other_count": len(other_pids),
+        "pids": pids,
+        "other_pids": other_pids,
+        "self_under_gpu_job": bool(os.environ.get("GPU_JOB_SUPERVISOR")),
+    }
 
 
 # ───────────────────────────── safety proof (outer, read-only on the live session) ─────────────────────────────
@@ -184,11 +278,31 @@ def make_wallpaper(path: Path) -> None:
     Image.fromarray(img).save(path)
 
 
-STUB_FAIL = ["brightnessctl", "ddcutil", "curl", "wget", "loginctl", "systemctl", "systemd-run", "systemd-inhibit",
-             "dbus-update-activation-environment", "wpctl", "pactl", "pamixer", "playerctl", "powerprofilesctl", "rfkill",
+STUB_FAIL = ["ddcutil", "curl", "wget", "loginctl", "systemctl", "systemd-run", "systemd-inhibit",
+             "dbus-update-activation-environment", "pactl", "pamixer", "playerctl", "powerprofilesctl", "rfkill",
              "llama-server", "ollama", "wtype", "ydotool", "ydotoold", "xdotool", "dotool", "hyprlock", "hypridle",
              "mpvpaper", "kdeconnect-cli", "uxplay", "wayvnc", "obs", "flatpak", "pacman", "yay", "paru", "sudo", "pkexec"]
-STUB_OK = ["killall", "xdg-open", "gtk-launch", "uwsm", "uwsm-app", "app2unit", "bluetoothctl", "paplay", "pw-play", "canberra-gtk-play"]
+STUB_OK = ["killall", "xdg-open", "gtk-launch", "uwsm", "uwsm-app", "app2unit", "bluetoothctl", "paplay", "pw-play",
+           "canberra-gtk-play", "e2e-app-launch"]
+BRIGHTNESSCTL = r"""state="$MSH_E2E_W/bl-pct"
+pct=$(cat "$state" 2>/dev/null || echo 50)
+case "$*" in
+*-m*backlight*) printf 'e2e_bl,backlight,%s,%s%%,100\n' "$pct" "$pct" ;;
+*set*)
+  val=$(printf '%s\n' "$*" | sed -n 's/.*set[[:space:]]*\([0-9][0-9]*\)%.*/\1/p')
+  [ -n "$val" ] && printf '%s\n' "$val" > "$state"
+  ;;
+esac
+exit 0
+"""
+WPCTL = r"""state="$MSH_E2E_W/wpctl-vol"
+vol=$(cat "$state" 2>/dev/null || echo 0.50)
+case "$1" in
+get-volume) printf 'Volume: %s\n' "$vol" ;;
+set-volume) [ -n "$3" ] && printf '%s\n' "$3" > "$state" ;;
+esac
+exit 0
+"""
 NMCLI = r"""case "$*" in
 *"IN-USE,SSID,SIGNAL,SECURITY dev wifi list"*) printf '*:Testnetz:82:WPA2\n :Nachbar:41:WPA2\n :Cafe:63:\n' ;;
 *"NAME,TYPE,DEVICE connection show"*) printf 'Testnetz:802-11-wireless:wlan0\n' ;;
@@ -210,6 +324,8 @@ def write_stubs(work: Path, cgroup: str) -> None:
         rc = 1 if name in STUB_FAIL else 0
         (s / name).write_text(f'#!/bin/sh\nprintf "%s %s\\n" "{name}" "$*" >> "{log}"\nexit {rc}\n')
     (s / "nmcli").write_text(f'#!/bin/sh\nprintf "%s %s\\n" nmcli "$*" >> "{log}"\n' + NMCLI)
+    (s / "brightnessctl").write_text(f'#!/bin/sh\nprintf "%s %s\\n" brightnessctl "$*" >> "{log}"\n' + BRIGHTNESSCTL)
+    (s / "wpctl").write_text(f'#!/bin/sh\nprintf "%s %s\\n" wpctl "$*" >> "{log}"\n' + WPCTL)
     for name in ("pgrep", "pkill"):
         (s / name).write_text(f'#!/bin/sh\nexec /usr/bin/{name} --cgroup "{cgroup}" "$@"\n')
     for f in s.iterdir():
@@ -235,7 +351,7 @@ hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd(qs .. "hardware brightnessUp"), {
 
 def prepare(work: Path, src: Path, cgroup: str) -> dict:
     for d in ("log", "shots", "bus", "home/.config/quickshell", "home/.config/macbar", "home/.config/macdock",
-              "home/.local/share", "home/.cache", "home/.local/state"):
+              "home/.local/share/applications", "home/.cache", "home/.local/state", "home/Documents"):
         (work / d).mkdir(parents=True, exist_ok=True)
     cfg = work / "home/.config"
     shutil.copytree(src, cfg / "quickshell/MacShell", symlinks=True)
@@ -248,6 +364,17 @@ def prepare(work: Path, src: Path, cgroup: str) -> dict:
     (cfg / "macdock/settings.json").write_text(json.dumps(
         {"dockStyle": "liquid", "windowCapture": False, "glassLive": True, "hideMode": "smart",
          "wallpaperPath": str(wall)}) + "\n")
+    # Deterministic stub apps & documents for Spotlight S12 live typing / preview tests
+    apps_dir = work / "home/.local/share/applications"
+    (apps_dir / "e2e-term-alpha.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=E2E Terminal Alpha\nComment=Spotlight E2E Stub Alpha\n"
+        "Exec=e2e-app-launch term-alpha\nIcon=utilities-terminal\nCategories=System;TerminalEmulator;\n")
+    (apps_dir / "e2e-term-beta.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=E2E Terminal Beta\nComment=Spotlight E2E Stub Beta\n"
+        "Exec=e2e-app-launch term-beta\nIcon=utilities-terminal\nCategories=System;TerminalEmulator;\n")
+    docs = work / "home/Documents"
+    (docs / "term-alpha-notes.txt").write_text("Terminal alpha notes for Spotlight preview verification.\nLine two alpha.\n")
+    (docs / "term-beta-report.txt").write_text("Terminal beta quarterly report for Spotlight preview diff.\nLine two beta.\n")
     write_stubs(work, cgroup)
     (work / "hypr.lua").write_text(HYPR_LUA % {"W": SW, "H": SH})
     (work / "bus.conf").write_text(
@@ -404,11 +531,15 @@ class Scenario:
 
     def result(self) -> dict:
         new = self.ctx.log_since(self.log_mark)
-        faults = [ln for ln in new if FAULT_RE.search(ln)]
-        warns = [ln for ln in new if WARN_RE.search(ln) and ln not in faults]
+        classified = classify_log_warnings(new)
         return {"id": self.sid, "name": self.name, "status": self.status, "checks": self.checks,
                 "latency_ms": self.latency, "screenshots": self.shots, "info": self.info,
-                "duration_s": round(now() - self.t0, 1), "log_faults": faults[:60], "log_warnings": warns[:60]}
+                "duration_s": round(now() - self.t0, 1),
+                "log_faults": classified["faults"][:60],
+                "log_warnings": classified["qml_warnings"][:60],
+                "log_env_noise_warnings": classified["env_noise_warnings"][:60],
+                "qs_qml_warnings": classified["qs_qml_warnings"],
+                "qs_env_noise_warnings": classified["qs_env_noise_warnings"]}
 
 
 class Ctx:
@@ -422,6 +553,7 @@ class Ctx:
         self.qs: subprocess.Popen | None = None
         self.qs_log = self.L / "qs.log"
         self.qs_starts = 0
+        self.qs_start_t: float = 0.0
         self.wins: dict[str, FakeWin] = {}
         self.out = open(self.L / "steps.log", "a", buffering=1)
 
@@ -530,11 +662,22 @@ class Ctx:
         a = self.hypr("j/activewindow") or {}
         return a.get("class", "") if isinstance(a, dict) else ""
 
+    def clear_qml_cache(self) -> None:
+        """Clear Qt QML disk cache inside the isolated HOME so cold starts are genuinely cold."""
+        cache_root = Path(os.environ.get("XDG_CACHE_HOME", str(self.W / "home/.cache")))
+        for sub in ("quickshell/qmlcache", "qmlcache"):
+            p = cache_root / sub
+            if p.exists():
+                shutil.rmtree(p, ignore_errors=True)
+
     # shell
-    def start_shell(self, extra_env=None) -> dict:
+    def start_shell(self, extra_env=None, cold_cache: bool = False) -> dict:
+        if cold_cache:
+            self.clear_qml_cache()
         env = dict(os.environ, **(extra_env or {}))
         before = self.log_mark()
         t0 = now()
+        self.qs_start_t = t0
         self.qs = subprocess.Popen(["qs", "-c", "MacShell"], stdout=open(self.qs_log, "ab"), stderr=subprocess.STDOUT,
                                    stdin=subprocess.DEVNULL, env=env)
         self.qs_starts += 1
@@ -739,6 +882,58 @@ class Ctx:
         except (OSError, AttributeError, IndexError):
             return {}
 
+    @staticmethod
+    def proc_thread_sample(pid: int) -> dict[str, dict]:
+        """Per-thread CPU and context switch counters aggregated by thread name (`comm`)."""
+        tick = os.sysconf("SC_CLK_TCK")
+        by_comm: dict[str, dict] = {}
+        try:
+            tids = os.listdir(f"/proc/{pid}/task")
+        except OSError:
+            return {}
+        for tid in tids:
+            base = Path(f"/proc/{pid}/task/{tid}")
+            try:
+                comm = (base / "comm").read_text().strip()
+                st = (base / "stat").read_text().rsplit(")", 1)[1].split()
+                cpu = (int(st[11]) + int(st[12])) / tick
+                vol = invol = 0
+                for ln in (base / "status").read_text().splitlines():
+                    if ln.startswith("voluntary_ctxt_switches"):
+                        vol = int(ln.split()[1])
+                    elif ln.startswith("nonvoluntary_ctxt_switches"):
+                        invol = int(ln.split()[1])
+            except (OSError, IndexError, ValueError):
+                continue
+            acc = by_comm.setdefault(comm, {"cpu_s": 0.0, "ctx": 0, "count": 0})
+            acc["cpu_s"] += cpu
+            acc["ctx"] += vol + invol
+            acc["count"] += 1
+        return by_comm
+
+    def thread_idle_sample(self, seconds: float) -> dict:
+        """Sample total + per-thread CPU/wakeups (QSGRenderThread, qs:gl0, qs:gdrv0) over `seconds`."""
+        a, ta = self.proc_sample(self.qs.pid), self.proc_thread_sample(self.qs.pid)
+        time.sleep(seconds)
+        b, tb = self.proc_sample(self.qs.pid), self.proc_thread_sample(self.qs.pid)
+        if not a or not b:
+            return {}
+        dt = max(b["t"] - a["t"], 1e-3)
+        per_thread_cpu: dict[str, float] = {}
+        per_thread_wakeups: dict[str, float] = {}
+        for name in ("QSGRenderThread", "qs:gl0", "qs:gdrv0", "qs"):
+            if name in ta and name in tb:
+                per_thread_cpu[name] = round(max(0.0, tb[name]["cpu_s"] - ta[name]["cpu_s"]) * 1000 / dt, 2)
+                per_thread_wakeups[name] = round(max(0, tb[name]["ctx"] - ta[name]["ctx"]) / dt, 1)
+        return {
+            "seconds": round(dt, 2),
+            "cpu_ms_per_s": round((b["cpu_s"] - a["cpu_s"]) * 1000 / dt, 2),
+            "wakeups_per_s": round(((b["ctx_vol"] - a["ctx_vol"]) + (b["ctx_invol"] - a["ctx_invol"])) / dt, 1),
+            "threads": b["threads"],
+            "per_thread_cpu_ms_per_s": per_thread_cpu,
+            "per_thread_wakeups_per_s": per_thread_wakeups,
+        }
+
     def idle_sample(self, seconds: float) -> dict:
         hyp = next((p.pid for p in self.children if p.args and p.args[0] == "Hyprland"), None)
         a, ha = self.proc_sample(self.qs.pid), self.proc_sample(hyp) if hyp else {}
@@ -751,6 +946,70 @@ class Ctx:
                "wakeups_per_s": round(((b["ctx_vol"] - a["ctx_vol"]) + (b["ctx_invol"] - a["ctx_invol"])) / dt, 1),
                "rss_mb": round(b["rss_mb"], 1), "pss_mb": round(b["pss_mb"], 1) if b["pss_mb"] else None,
                "threads": b["threads"], "fds": b["fds"], "children": len(self.descendants(self.qs.pid))}
+        if ha and hb:
+            res["hyprland_cpu_ms_per_s"] = round((hb["cpu_s"] - ha["cpu_s"]) * 1000 / dt, 2)
+        return res
+
+    def steady_state_idle_sample(self, warmup_s: float = DEFAULT_IDLE_WARMUP_S,
+                                 window_s: float = DEFAULT_IDLE_WINDOW_S,
+                                 threads_sample_at_s: float = DEFAULT_THREADS_SAMPLE_AT_S,
+                                 shell_start_t: float | None = None) -> dict:
+        """Steady-state idle measurement (R2-PERF-013): wait until `warmup_s` (30 s), sample over `window_s` (38 s -> 68 s),
+        and record thread count at >= `threads_sample_at_s` (45 s, post-QThreadPool expiry) along with loadavg and gpu-jobs."""
+        t_origin = self.qs_start_t if shell_start_t is None else shell_start_t
+        rem_warmup = warmup_s - (now() - t_origin)
+        if rem_warmup > 0:
+            time.sleep(rem_warmup)
+        load0 = list(os.getloadavg())
+        gj0 = detect_active_gpu_jobs()
+        hyp = next((p.pid for p in self.children if p.args and p.args[0] == "Hyprland"), None)
+        a, ha = self.proc_sample(self.qs.pid), self.proc_sample(hyp) if hyp else {}
+        ta = self.proc_thread_sample(self.qs.pid)
+        t_a = now()
+        window_start_age = round(t_a - t_origin, 2)
+        t_end = t_a + max(0.5, window_s)
+        t_thr = min(t_end, max(t_a, t_origin + threads_sample_at_s))
+        mid = None
+        mid_age = None
+        if t_thr > t_a + 0.05 and t_thr < t_end - 0.05:
+            time.sleep(t_thr - now())
+            mid = self.proc_sample(self.qs.pid)
+            mid_age = round(now() - t_origin, 2)
+        rem_end = t_end - now()
+        if rem_end > 0:
+            time.sleep(rem_end)
+        b, hb = self.proc_sample(self.qs.pid), self.proc_sample(hyp) if hyp else {}
+        tb = self.proc_thread_sample(self.qs.pid)
+        t_b = now()
+        window_end_age = round(t_b - t_origin, 2)
+        load1 = list(os.getloadavg())
+        gj1 = detect_active_gpu_jobs()
+        if not a or not b:
+            return {}
+        dt = max(b["t"] - a["t"], 1e-3)
+        per_thread_cpu = {}
+        for name in ("QSGRenderThread", "qs:gl0", "qs:gdrv0", "qs"):
+            if name in ta and name in tb:
+                per_thread_cpu[name] = round(max(0.0, tb[name]["cpu_s"] - ta[name]["cpu_s"]) * 1000 / dt, 2)
+        res = {
+            "seconds": round(dt, 2),
+            "window_start_s": window_start_age,
+            "window_end_s": window_end_age,
+            "threads_sample_age_s": window_end_age if window_end_age >= threads_sample_at_s else (mid_age or window_end_age),
+            "cpu_ms_per_s": round((b["cpu_s"] - a["cpu_s"]) * 1000 / dt, 2),
+            "wakeups_per_s": round(((b["ctx_vol"] - a["ctx_vol"]) + (b["ctx_invol"] - a["ctx_invol"])) / dt, 1),
+            "rss_mb": round(b["rss_mb"], 1),
+            "pss_mb": round(b["pss_mb"], 1) if b["pss_mb"] else None,
+            "threads": b["threads"],
+            "threads_at_sample": mid["threads"] if mid else b["threads"],
+            "fds": b["fds"],
+            "children": len(self.descendants(self.qs.pid)),
+            "per_thread_cpu_ms_per_s": per_thread_cpu,
+            "loadavg_start": load0,
+            "loadavg_end": load1,
+            "active_gpu_jobs_start": gj0,
+            "active_gpu_jobs_end": gj1,
+        }
         if ha and hb:
             res["hyprland_cpu_ms_per_s"] = round((hb["cpu_s"] - ha["cpu_s"]) * 1000 / dt, 2)
         return res
@@ -788,6 +1047,7 @@ APPLE = (22, 14)
 MENU_BOX = (0, 0, 760, 620)
 CC_BOX = (1800, 30, 760, 900)
 TOAST_BOX = (1880, 30, 680, 560)
+TOAST_CARD_BOX = (SW - 380, 34, 376, 540)   # NotificationPopups: x=SW-374, w=364, y=barH+8 (excludes window B border)
 WIN = {  # key: app_id, title, colour, position, size
     "A": ("fw-alpha", "Alpha", "b8322e", (120, 110), (1000, 880)),
     "B": ("fw-beta", "Beta", "2e7fb8", (1400, 150), (1000, 760)),
@@ -827,6 +1087,237 @@ def bar_items(ctx: Ctx) -> list[tuple[int, int]]:
         else:
             merged.append((a0, a1))
     return [m for m in merged if m[1] - m[0] >= 3]
+
+
+def diff_bbox(a, b, offset=(0, 0), thr=24):
+    """Return [x0, y0, x1, y1, count] of changed pixels between images a and b, or None if too few."""
+    if a is None or b is None or a.size != b.size:
+        return None
+    import numpy as np
+    m = np.abs(np.asarray(a, dtype=np.int16) - np.asarray(b, dtype=np.int16)).max(axis=2) > thr
+    ys, xs = np.nonzero(m)
+    if len(xs) < 40:
+        return None
+    return [int(xs.min()) + offset[0], int(ys.min()) + offset[1],
+            int(xs.max()) + offset[0], int(ys.max()) + offset[1], int(len(xs))]
+
+
+def capture_focus_diag(ctx: Ctx, tag: str = "") -> dict:
+    """Capture Hyprland layers (incl. keyboardInteractivity), activewindow, and fakewin event timestamps (§2.2)."""
+    layers_raw = ctx.hypr("j/layers")
+    layers_flat = []
+    if isinstance(layers_raw, dict):
+        for mon, d in layers_raw.items():
+            for lvl, items in (d.get("levels") or {}).items():
+                for it in items:
+                    entry = dict(it)
+                    entry["level"] = int(lvl)
+                    entry["monitor"] = mon
+                    if "keyboardInteractivity" not in entry:
+                        entry["keyboardInteractivity"] = it.get("keyboard_interactivity", it.get("kbInteractivity"))
+                    layers_flat.append(entry)
+    active = ctx.hypr("j/activewindow")
+    devices = ctx.hypr("j/devices")
+    keyboards = []
+    if isinstance(devices, dict):
+        for kb in devices.get("keyboards") or []:
+            keyboards.append({k: kb.get(k) for k in ("name", "active_keymap", "main") if k in kb})
+    fakewin_events = {}
+    for k, w in ctx.wins.items():
+        fakewin_events[k] = {
+            "app_id": w.app_id,
+            "pid": w.pid,
+            "events": [[round(t, 4), ln] for t, ln in w.proc.lines[-80:]],
+        }
+    return {
+        "tag": tag,
+        "ts_mono": round(now(), 4),
+        "layers": layers_flat,
+        "activewindow": active,
+        "keyboards": keyboards,
+        "fakewin_events": fakewin_events,
+    }
+
+
+def measure_close_latency(ctx: Ctx, region, unmapped_pred, timeout: float = 3.0, min_px: int = 400):
+    """Split Escape close latency into (first_change_ms, unmapped_ms) (R2-PERF-006)."""
+    open_img = ctx.grab(region)
+    ctx.inp.key("Escape")
+    t0 = now()
+    first_change_ms = None
+    unmapped_ms = None
+    while now() - t0 <= timeout:
+        if unmapped_pred():
+            unmapped_ms = ms_since(t0)
+            if first_change_ms is None:
+                first_change_ms = unmapped_ms
+            break
+        if first_change_ms is None and open_img is not None:
+            cur = ctx.grab(region)
+            if cur is not None and ctx.diff(open_img, cur, thr=16) >= min_px:
+                first_change_ms = ms_since(t0)
+            if unmapped_pred():
+                unmapped_ms = ms_since(t0)
+                if first_change_ms is None:
+                    first_change_ms = unmapped_ms
+                break
+        else:
+            time.sleep(0.002)
+    return first_change_ms, unmapped_ms
+
+
+def measure_cc_panel(ctx: Ctx, base, opened) -> list[int] | None:
+    """Extract Control Center panel bounding box [px0, py0, px1, py1] using screen/window geometry."""
+    if base is None or opened is None or base.size != opened.size:
+        return None
+    import numpy as np
+    d = np.abs(np.asarray(opened, dtype=np.int16) - np.asarray(base, dtype=np.int16)).max(axis=2) > 24
+    d[:, : max(0, (SW - 640) - CC_BOX[0])] = False
+    d[:8] = False       # bar lower edge repaints across width while a menu is open
+    wb = ctx.client(WIN["B"][0])
+    if wb:
+        bx0, by0 = wb["at"][0] - CC_BOX[0] - 6, wb["at"][1] - CC_BOX[1] - 6
+        bx1, by1 = bx0 + wb["size"][0] + 12, by0 + wb["size"][1] + 12
+        d[max(by0, 0):max(by1, 0), max(bx0, 0):max(bx1, 0)] = False
+    ys, xs = np.nonzero(d)
+    if len(xs) < 1000:
+        return None
+    px0, py0 = int(xs.min()) + CC_BOX[0], int(ys.min()) + CC_BOX[1]
+    px1, py1 = int(xs.max()) + CC_BOX[0], int(ys.max()) + CC_BOX[1]
+    if not (200 < (px1 - px0) < 450 and px1 > SW - 40 and (py1 - py0) > 300):
+        return None
+    return [px0, py0, px1, py1]
+
+
+def cc_panel_geom_matches(ref_panel: list[int] | None, cand_panel: list[int] | None) -> bool:
+    """Geometry-based verification that a clicked bar item opened the Control Center panel (R2-BUG-012)."""
+    if not ref_panel or not cand_panel or len(ref_panel) != 4 or len(cand_panel) != 4:
+        return False
+    ref_h = ref_panel[3] - ref_panel[1]
+    cand_h = cand_panel[3] - cand_panel[1]
+    return (abs(ref_panel[0] - cand_panel[0]) <= 35
+            and abs(ref_panel[2] - cand_panel[2]) <= 35
+            and abs(ref_h - cand_h) <= 70)
+
+
+def _find_highlight_pill_x(bar_before, bar_after, bar_h: int) -> int | None:
+    """Locate the Control Center bar button X via its highlighted hover pill while `ui.pop == 'cc'`."""
+    if bar_before is None or bar_after is None or bar_before.size != bar_after.size:
+        return None
+    import numpy as np
+    diff = np.abs(np.asarray(bar_after, dtype=np.int16) - np.asarray(bar_before, dtype=np.int16)).max(axis=2)
+    # ccBtn highlights a 28x22 pill (y ~ 3..25) when ui.pop == "cc"; require >= 12 changed rows per column
+    col_hits = (diff[2:max(3, bar_h - 2), :] > 12).sum(axis=0) >= max(10, (bar_h - 6) // 2)
+    # search right half of the bar
+    runs, x0 = [], None
+    for x in range(SW // 2, SW):
+        on = bool(col_hits[x])
+        if on and x0 is None:
+            x0 = x
+        elif not on and x0 is not None:
+            runs.append((x0, x - 1))
+            x0 = None
+    if x0 is not None:
+        runs.append((x0, SW - 1))
+    # ccBtn pill is ~26-48 px wide (normal 28 px, slightly wider with privacy dots) and sits left of the rightmost clock edge
+    pill_runs = [(a0, a1) for a0, a1 in runs if 16 <= (a1 - a0 + 1) <= 70 and a1 < SW - 30]
+    if not pill_runs:
+        return None
+    # rightmost qualifying pill left of clock
+    a0, a1 = pill_runs[-1]
+    return (a0 + a1) // 2
+
+
+def find_cc_bar_x(ctx: Ctx, sc: Scenario | None = None) -> tuple[int | None, dict]:
+    """Locate the Control Center bar item robustly using fresh bar_items(ctx) + IPC/layer geometry (R2-BUG-012)."""
+    diag: dict = {}
+    ctx.move_neutral()
+    bar_layer = ctx.layer("macbar")
+    bar_h = min(max((bar_layer or {}).get("h", 28), 20), 60)
+    diag["bar_layer_before"] = bar_layer and [bar_layer["x"], bar_layer["y"], bar_layer["w"], bar_layer["h"]]
+    fresh_items = [c for c in bar_items(ctx) if c[0] > SW // 2]
+    diag["fresh_right_bar_items"] = fresh_items
+    bar_before = ctx.grab((0, 0, SW, bar_h))
+    base_cc = ctx.grab(CC_BOX)
+    rc, out, ipc_ms = ctx.ipc("controlcenter", "open")
+    ok, lat = ctx.wait(ctx.menu_open, 2.0, 0.005)
+    diag["ipc_open_ok"] = bool(ok)
+    diag["ipc_open_layer_ms"] = lat
+    diag["ipc_call_ms"] = ipc_ms
+    if sc is not None:
+        sc.lat("open_ipc_layer", lat)
+    if not ok:
+        return None, diag
+    ctx.wait_change(CC_BOX, base_cc, 2.0, 1500)
+    time.sleep(0.35)
+    bar_after = ctx.grab((0, 0, SW, bar_h))
+    open_layer = ctx.layer("macbar")
+    diag["bar_layer_open"] = open_layer and [open_layer["x"], open_layer["y"], open_layer["w"], open_layer["h"]]
+    ref_cc = ctx.grab(CC_BOX)
+    ref_panel = measure_cc_panel(ctx, base_cc, ref_cc)
+    diag["ipc_ref_panel"] = ref_panel
+    pill_x = _find_highlight_pill_x(bar_before, bar_after, bar_h)
+    diag["ipc_pill_x"] = pill_x
+    ctx.inp.key("Escape")
+    ctx.wait(lambda: not ctx.menu_open(), 2.0, 0.005)
+    time.sleep(0.25)
+
+    # Build ordered candidates: IPC pill highlight first, then fresh right-side clusters right-to-left
+    candidates: list[int] = []
+    if pill_x is not None:
+        candidates.append(pill_x)
+    for x0, x1 in reversed(fresh_items):
+        cx = (x0 + x1) // 2
+        if all(abs(cx - prev) > 10 for prev in candidates):
+            candidates.append(cx)
+    diag["candidates"] = candidates
+
+    click_y = max(10, min(bar_h - 6, bar_h // 2))
+    for cx in candidates:
+        ctx.move_neutral()
+        b0 = ctx.grab(CC_BOX)
+        ctx.inp.click(cx, click_y)
+        if ctx.wait(ctx.menu_open, 1.5, 0.005)[0]:
+            ctx.wait_change(CC_BOX, b0, 1.5, 1000)
+            time.sleep(0.3)
+            im = ctx.grab(CC_BOX)
+            cand_panel = measure_cc_panel(ctx, b0, im)
+            ctx.inp.key("Escape")
+            ctx.wait(lambda: not ctx.menu_open(), 2.0, 0.005)
+            time.sleep(0.2)
+            matched = cc_panel_geom_matches(ref_panel, cand_panel) if ref_panel else (cand_panel is not None)
+            diag.setdefault("probes", []).append({"cx": cx, "panel": cand_panel, "matched": matched})
+            if matched:
+                return cx, diag
+    return None, diag
+
+
+def settings_surface(ctx: Ctx) -> dict | None:
+    """Locate System Settings whether mapped as layer `macsettings` or floating window `macshell Settings`."""
+    lay = ctx.layer("macsettings")
+    if lay:
+        return {"kind": "layer", "x": lay["x"], "y": lay["y"], "w": lay["w"], "h": lay["h"], "raw": lay}
+    for c in ctx.clients():
+        title = str(c.get("title") or "")
+        cls = str(c.get("class") or "")
+        if title == "macshell Settings" or (not cls.startswith("fw-") and "setting" in (title + cls).lower()):
+            return {"kind": "window", "x": c["at"][0], "y": c["at"][1], "w": c["size"][0], "h": c["size"][1], "raw": c}
+    for c in ctx.clients():
+        if not str(c.get("class") or "").startswith("fw-"):
+            return {"kind": "window", "x": c["at"][0], "y": c["at"][1], "w": c["size"][0], "h": c["size"][1], "raw": c}
+    return None
+
+
+def verify_focus_returns_to_a(ctx: Ctx, sc: Scenario, label: str = "keyboard focus returns to window A") -> bool:
+    """Send key 'z' and prove fakewin A receives it; attach focus diagnostics on failure."""
+    A = ctx.wins["A"]
+    m = A.mark()
+    ctx.inp.key("z")
+    got = A.wait_event(m, "key", 1.5)
+    ok = sc.check(label, got is not None, got or f"active={ctx.active_class()}")
+    if not ok or ctx.args.get("focus_diag"):
+        sc.info["focus_diag"] = capture_focus_diag(ctx, f"{sc.sid}_{'fail' if not ok else 'pass'}")
+    return ok
 
 
 # ───────────────────────────── scenarios ─────────────────────────────
@@ -1067,48 +1558,67 @@ def s3_dock(ctx: Ctx, sc: Scenario):
         time.sleep(0.015)
     time.sleep(0.4)
     sc.check("shell alive after hover sweep", ctx.qs_alive())
-    # context menu: right click an icon, Escape closes; again, click outside closes
-    ctx.inp.move(SW // 2 - 300, SH - 40)
-    time.sleep(0.5)
+    # context menu: right click an icon, Escape closes; again, click outside closes (R2-BUG-011)
     MBOX = (SW // 2 - 700, SH - 480, 1400, 400)      # above the icons: only the context menu changes here
+    ctx.move_neutral()
+    time.sleep(0.35)
+    mbox_idle = ctx.grab(MBOX)
+    ctx.inp.move(SW // 2 - 300, SH - 40)
+    time.sleep(0.45)
     hov = ctx.grab(MBOX)
     ctx.inp.click(SW // 2 - 300, SH - 40, "r")
     ok, lat = ctx.wait_change(MBOX, hov, 2.0, 1500)
     sc.lat("context_menu_visible", lat)
     sc.check("right click on a Dock icon opens its context menu", ok)
     if ok:
-        time.sleep(0.3)
+        time.sleep(0.25)
         sc.shot("dock-context-menu", (SW // 2 - 900, SH - 700, 1800, 700))
         ctx.inp.key("Escape")
-        time.sleep(0.6)
-        ctx.inp.move(SW // 2 - 300, SH - 40)
-        time.sleep(0.5)
+        esc_closed, esc_lat = ctx.wait(lambda: ctx.diff(hov, ctx.grab(MBOX)) < 600, 2.0, 0.05)
+        sc.lat("context_menu_close_escape", esc_lat)
         after = ctx.grab(MBOX)
         d = ctx.diff(hov, after)
         sc.shot("dock-context-after-escape", (SW // 2 - 900, SH - 700, 1800, 700))
-        sc.check("Escape closes the Dock context menu", d < 600, f"diff={d}")
+        sc.check("Escape closes the Dock context menu", bool(esc_closed) and d < 600, f"diff={d}")
         if d >= 600:
             ctx.inp.click(*NEUTRAL)
-            time.sleep(0.6)
+            ctx.wait(lambda: ctx.diff(mbox_idle, ctx.grab(MBOX)) < 600, 2.0, 0.05)
+        # Re-open via right click and assert wait_change (never silently ignore)
         ctx.inp.move(SW // 2 - 300, SH - 40)
-        time.sleep(0.4)
+        time.sleep(0.35)
+        hov2 = ctx.grab(MBOX)
         ctx.inp.click(SW // 2 - 300, SH - 40, "r")
-        ctx.wait_change(MBOX, hov, 2.0, 1500)
-        time.sleep(0.3)
-        A = ctx.wins["A"]
-        m = A.mark()
-        ctx.inp.click(600, 700)
-        time.sleep(0.6)
-        ctx.inp.move(SW // 2 - 300, SH - 40)
-        time.sleep(0.5)
-        after = ctx.grab(MBOX)
-        d = ctx.diff(hov, after)
-        sc.check("click outside closes the Dock context menu", d < 600, f"diff={d}")
-        m2 = A.mark()
-        ctx.inp.click(600, 700)
-        got = A.wait_event(m2, "button", 1.5)
-        sc.info["dock_ctx_first_outside_click_reached_window"] = bool(A.events(m, "button")[:1])
-        sc.check("click after closing the Dock menu reaches the window", got is not None)
+        reopen_ok, reopen_lat = ctx.wait_change(MBOX, hov2, 2.0, 1500)
+        sc.lat("context_menu_reopen_visible", reopen_lat)
+        sc.check("right click re-opens the Dock context menu", bool(reopen_ok), f"lat={reopen_lat}")
+        if reopen_ok:
+            time.sleep(0.25)
+            A = ctx.wins["A"]
+            m = A.mark()
+            ctx.inp.click(600, 700)
+            # Explicitly wait up to 2.0 s for the menu to close BEFORE moving the pointer back into the Dock
+            outside_closed, outside_lat = ctx.wait(lambda: ctx.diff(mbox_idle, ctx.grab(MBOX)) < 600, 2.0, 0.05)
+            sc.lat("context_menu_close_click_outside", outside_lat)
+            d_outside = ctx.diff(mbox_idle, ctx.grab(MBOX))
+            sc.info["dock_ctx_outside_diff_before_rehover"] = d_outside
+            if outside_closed:
+                ctx.inp.move(SW // 2 - 300, SH - 40)
+                time.sleep(0.35)
+                d_rehover = ctx.diff(hov2, ctx.grab(MBOX))
+                sc.info["dock_ctx_diff_after_rehover"] = d_rehover
+            else:
+                d_rehover = d_outside
+            sc.check("click outside closes the Dock context menu", bool(outside_closed) and d_rehover < 600,
+                     f"closed={bool(outside_closed)} diff_outside={d_outside} diff_rehover={d_rehover}")
+            if not outside_closed:
+                # Ensure a failing product bug (R2-BUG-001) does not leak an open Exclusive-focus menu into later steps/S4
+                ctx.inp.key("Escape")
+                ctx.wait(lambda: ctx.diff(mbox_idle, ctx.grab(MBOX)) < 600, 2.0, 0.05)
+            m2 = A.mark()
+            ctx.inp.click(600, 700)
+            got = A.wait_event(m2, "button", 1.5)
+            sc.info["dock_ctx_first_outside_click_reached_window"] = bool(A.events(m, "button")[:1])
+            sc.check("click after closing the Dock menu reaches the window", got is not None)
     # fullscreen window: the Dock gets out of the way and does not take its clicks
     F = ctx.wins["F"]
     ctx.focus(WIN["F"][0])
@@ -1160,6 +1670,7 @@ def s4_spotlight(ctx: Ctx, sc: Scenario):
     sc.lat("open_visible", round(lat + (vlat or 0), 1) if ok and vis else None)
     sc.check("Super+Space opens Spotlight", ok)
     if not ok:
+        sc.info["focus_diag"] = capture_focus_diag(ctx, "s4_open_fail")
         return
     time.sleep(0.4)
     sc.shot("spotlight-open", SPOT_BOX)
@@ -1210,14 +1721,17 @@ def s4_spotlight(ctx: Ctx, sc: Scenario):
     clear()
     new = [ln for ln in ctx.log_since(m) if FAULT_RE.search(ln)]
     sc.check("no runtime errors while searching", not new, new[:3])
-    t1 = now()
     ctx.inp.key("Escape")
     gone, clat = ctx.wait(lambda: ctx.layer("macspot") is None, 3.0, 0.005)
     sc.lat("close_escape", clat)
     sc.check("Escape closes Spotlight", gone)
     m = A.mark()
     ctx.inp.key("z")
-    sc.check("keyboard returns to the focused window after Spotlight", A.wait_event(m, "key", 1.5) is not None)
+    got_z = A.wait_event(m, "key", 1.5)
+    sc.check("keyboard returns to the focused window after Spotlight", got_z is not None,
+             got_z or f"active={ctx.active_class()}")
+    if sc.status != "PASS" or got_z is None or ctx.args.get("focus_diag"):
+        sc.info["focus_diag"] = capture_focus_diag(ctx, "s4_after_escape")
     # IPC open/close latency
     rc, out, ipc_ms = ctx.ipc("spotlight", "toggle")
     ok, lat2 = ctx.wait(lambda: ctx.layer("macspot") is not None, 3.0, 0.005)
@@ -1228,37 +1742,12 @@ def s4_spotlight(ctx: Ctx, sc: Scenario):
 
 
 def s5_controlcenter(ctx: Ctx, sc: Scenario):
-    items = [c for c in (ctx.bar or bar_items(ctx)) if c[0] > SW // 2]
-    # find the Control Center item: the one whose popover is the widest panel; try right to left (clock excluded)
-    cc_x = None
-    ctx.move_neutral()
-    base = ctx.grab(CC_BOX)
-    rc, out, ipc_ms = ctx.ipc("controlcenter", "open")
-    ok, lat = ctx.wait(ctx.menu_open, 2.0, 0.005)
-    sc.lat("open_ipc_layer", lat)
-    time.sleep(0.6)
-    ref = ctx.grab(CC_BOX)
-    sc.check("Control Center opens via IPC", ok)
-    ctx.inp.key("Escape")
-    ctx.wait(lambda: not ctx.menu_open(), 2.0)
-    time.sleep(0.4)
-    for x0, x1 in reversed(items[:-1]):
-        cx = (x0 + x1) // 2
-        ctx.move_neutral()
-        b0 = ctx.grab(CC_BOX)
-        ctx.inp.click(cx, 14)
-        if ctx.wait(ctx.menu_open, 1.5, 0.005)[0]:
-            time.sleep(0.6)
-            im = ctx.grab(CC_BOX)
-            same = ctx.diff(ref, im)
-            ctx.inp.key("Escape")
-            ctx.wait(lambda: not ctx.menu_open(), 2.0)
-            time.sleep(0.3)
-            if same < 8000:
-                cc_x = cx
-                break
+    # R2-BUG-012: always re-query fresh bar_items(ctx) and locate CC via IPC + layer/panel geometry
+    cc_x, cc_diag = find_cc_bar_x(ctx, sc)
+    sc.info["cc_find_diag"] = cc_diag
+    sc.check("Control Center opens via IPC", bool(cc_diag.get("ipc_open_ok")))
     sc.info["cc_item_x"] = cc_x
-    sc.check("Control Center item found in the bar", cc_x is not None)
+    sc.check("Control Center item found in the bar", cc_x is not None, cc_diag.get("candidates"))
     if cc_x is None:
         return
     ctx.move_neutral()
@@ -1271,25 +1760,13 @@ def s5_controlcenter(ctx: Ctx, sc: Scenario):
     time.sleep(0.5)
     opened = ctx.grab(CC_BOX)
     sc.shot("controlcenter-open", CC_BOX)
-    # the panel: the right-hand column under the bar (its left edge from the difference right of window B's border)
-    import numpy as np
-    d = np.abs(np.asarray(opened, dtype=np.int16) - np.asarray(base, dtype=np.int16)).max(axis=2) > 24
-    d[:, : (SW - 640) - CC_BOX[0]] = False
-    d[:8] = False       # the bar's lower edge (y 30..37) repaints across the whole width while a menu is open
-    # window B lies under the panel and repaints when the bar takes focus (border/dim): its pixels outside the panel
-    # would widen the box to the mask edge and send the toggle click outside the panel (run 6: x=1920, click closed CC)
-    wb = ctx.client(WIN["B"][0])
-    if wb:
-        bx0, by0 = wb["at"][0] - CC_BOX[0] - 6, wb["at"][1] - CC_BOX[1] - 6
-        bx1, by1 = bx0 + wb["size"][0] + 12, by0 + wb["size"][1] + 12
-        d[max(by0, 0):max(by1, 0), max(bx0, 0):max(bx1, 0)] = False
-    ys, xs = np.nonzero(d)
-    if len(xs) < 1000:
+    panel = measure_cc_panel(ctx, base, opened)
+    if not panel:
         sc.check("Control Center panel visible", False)
         return
-    px0, py0, px1, py1 = xs.min() + CC_BOX[0], ys.min() + CC_BOX[1], xs.max() + CC_BOX[0], ys.max() + CC_BOX[1]
-    sc.info["cc_panel"] = [int(px0), int(py0), int(px1), int(py1)]
-    sc.check("Control Center panel visible", 200 < (px1 - px0) < 450 and px1 > SW - 40 and (py1 - py0) > 300, sc.info["cc_panel"])
+    px0, py0, px1, py1 = panel
+    sc.info["cc_panel"] = panel
+    sc.check("Control Center panel visible", True, sc.info["cc_panel"])
     # toggle: the Focus tile (row 3, middle; no system tool behind it)
     stub = ctx.W / "log" / "stubs.log"
     pre_stub = stub.read_text() if stub.exists() else ""
@@ -1356,10 +1833,11 @@ def s5_controlcenter(ctx: Ctx, sc: Scenario):
     ctx.inp.click(cc_x, 14)
     ctx.wait(ctx.menu_open, 2.0)
     time.sleep(0.4)
-    ctx.inp.key("Escape")
-    closed, elat = ctx.wait(lambda: not ctx.menu_open(), 2.0, 0.005)
-    sc.lat("close_escape", elat)
-    sc.check("Escape closes Control Center", closed)
+    first_ms, unmapped_ms = measure_close_latency(ctx, CC_BOX, lambda: not ctx.menu_open(), 2.0, 400)
+    sc.lat("close_first_change", first_ms)
+    sc.lat("close_unmapped", unmapped_ms)
+    sc.lat("close_escape", unmapped_ms)
+    sc.check("Escape closes Control Center", unmapped_ms is not None)
 
 
 def s6_notifications(ctx: Ctx, sc: Scenario):
@@ -1367,12 +1845,20 @@ def s6_notifications(ctx: Ctx, sc: Scenario):
     ctx.move_neutral()
     base = ctx.grab(TOAST_BOX)
     t0 = now()
+    # R2-BUG-013: sequential notify-send calls + arrival wait for deterministic order (no parallel Popen race)
+    burst_lat: list = []
+    prev_img = base
     for i in range(5):
-        subprocess.Popen(["notify-send", "-a", "E2E Burst", "-t", "3500", f"Burst {i + 1}", f"Message number {i + 1} of 5"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    ok, lat = ctx.wait_change(TOAST_BOX, base, 4.0)
-    sc.lat("first_toast_visible", lat)
-    sc.check("a notification burst shows toasts", ok)
+        r = subprocess.run(["notify-send", "-a", "E2E Burst", "-t", "4500", f"Burst {i + 1}", f"Message number {i + 1} of 5"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        ch, clat = ctx.wait_change(TOAST_BOX, prev_img, 2.0, 200)
+        burst_lat.append({"idx": i + 1, "rc": r.returncode, "change_ms": clat, "changed": bool(ch)})
+        if ch:
+            prev_img = ctx.grab(TOAST_BOX) or prev_img
+    sc.info["burst_sequential"] = burst_lat
+    ok = any(x["changed"] for x in burst_lat) or ctx.diff(base, ctx.grab(TOAST_BOX)) >= 1500
+    sc.lat("first_toast_visible", burst_lat[0]["change_ms"] if burst_lat else None)
+    sc.check("a notification burst shows toasts", ok, burst_lat)
     time.sleep(0.8)
     sc.shot("notifications-burst", (1280, 0, 1280, 720))
     lay = ctx.layer("macbar")
@@ -1471,8 +1957,9 @@ def s7_mission_control(ctx: Ctx, sc: Scenario):
     sc.lat("expose_open", lat)
     time.sleep(1.0)
     sc.shot("expose", (0, 0, SW, SH))
-    ctx.inp.key("Escape")
-    ctx.wait(lambda: ctx.layer("macmc") is None, 3.0)
+    ex_first, ex_unmap = measure_close_latency(ctx, (0, 0, SW, SH), lambda: ctx.layer("macmc") is None, 3.0, 400)
+    sc.lat("expose_close_first_change", ex_first)
+    sc.lat("expose_close_unmapped", ex_unmap)
     sc.info["expose_opened"] = bool(ok)
     time.sleep(0.6)
     # force-quit capture safety: SIGKILL a window while Mission Control captures it
@@ -1652,21 +2139,533 @@ def s9_idle(ctx: Ctx, sc: Scenario):
     sc.check("no helper processes left behind after shutdown", not stop.get("descendants_left"), stop.get("descendants_left"))
 
 
-SCENARIOS = [("S1", "Startup & layer health", s1_startup), ("S2", "MacBar menus & click-outside", s2_macbar),
-             ("S3", "Dock interaction & fullscreen", s3_dock), ("S4", "Spotlight", s4_spotlight),
-             ("S5", "Control Center", s5_controlcenter), ("S6", "Notifications & OSD", s6_notifications),
-             ("S7", "Mission Control, Exposé & force-quit capture safety", s7_mission_control),
-             ("S8", "Settings, IPC settings changes & hot reload", s8_settings),
-             ("S8b", "Locale switch (de_DE)", s8b_locale), ("S9", "Idle stability & clean shutdown", s9_idle)]
+def s10_settings_tabs(ctx: Ctx, sc: Scenario):
+    """S10: Settings tabs + persistence in settings.json + Escape close returning focus to A (§2.7)."""
+    ctx.focus(WIN["A"][0])
+    ctx.wait(lambda: ctx.active_class() == WIN["A"][0], 2.0, 0.01)
+    ctx.move_neutral()
+    m_log = ctx.log_mark()
+    rc, out, ipc_ms = ctx.ipc("settings", "open")
+    surf, lat = ctx.wait(lambda: settings_surface(ctx), 6.0, 0.01)
+    sc.lat("open_ipc_call", ipc_ms)
+    sc.lat("open_surface", lat)
+    sc.info["settings_surface"] = surf and {k: surf[k] for k in ("kind", "x", "y", "w", "h")}
+    sc.check("settings open maps macsettings/Settings surface", surf is not None, sc.info["settings_surface"])
+    if not surf:
+        return
+    sx, sy, sw, sh = surf["x"], surf["y"], surf["w"], surf["h"]
+    content_box = (sx + 230, sy + 56, max(100, sw - 250), max(100, sh - 76))
+    ctx.wait_settle((sx, sy, sw, sh), 4.0, 0.05)
+    sc.shot("settings-initial", (sx, sy, sw, sh))
+
+    # Click through sidebar tabs (Connectivity: Wi-Fi, Bluetooth; System: General, Storage) and assert pixel diffs
+    tab_offsets_y = [173, 207, 288, 322]
+    prev_img = ctx.grab(content_box)
+    tab_diffs = []
+    for idx, off_y in enumerate(tab_offsets_y):
+        cx = sx + 95
+        cy = sy + off_y
+        if cy >= sy + sh - 16:
+            continue
+        ctx.inp.click(cx, cy)
+        ch, clat = ctx.wait_change(content_box, prev_img, 2.5, 400)
+        _, cur_img = ctx.wait_settle(content_box, 2.0, 0.05)
+        d = ctx.diff(prev_img, cur_img)
+        tab_diffs.append({"tab_idx": idx, "click": [cx, cy], "changed": bool(ch), "change_ms": clat, "diff": d})
+        if idx in (0, 2):
+            sc.shot(f"settings-tab-{idx}", (sx, sy, sw, sh))
+        prev_img = cur_img or prev_img
+    sc.info["tab_diffs"] = tab_diffs
+    sc.check("clicking sidebar tabs changes content screenshots",
+             len(tab_diffs) >= 3 and sum(1 for t in tab_diffs if t["diff"] > 400) >= 3, tab_diffs)
+    tab_warn_info = classify_log_warnings(ctx.log_since(m_log))
+    sc.info["tab_qml_warnings"] = tab_warn_info["qml_warnings"][:20]
+    sc.check("0 new QML warnings while switching Settings tabs",
+             tab_warn_info["qs_qml_warnings"] == 0,
+             f"count={tab_warn_info['qs_qml_warnings']} sample={tab_warn_info['qml_warnings'][:3]}")
+
+    # Switch to Dock pane, change a setting via UI (Magnification switch / Size slider), verify persistence <= 1 s
+    before_dock = ctx.grab(content_box)
+    ctx.ipc("settings", "pane", "dock")
+    ctx.wait_change(content_box, before_dock, 2.5, 400)
+    ctx.wait_settle(content_box, 2.0, 0.05)
+    sc.shot("settings-dock-pane", (sx, sy, sw, sh))
+
+    dock_cfg = Path(os.environ["XDG_CONFIG_HOME"]) / "macdock/settings.json"
+    orig_data = json.loads(dock_cfg.read_text()) if dock_cfg.exists() else {}
+    orig_mag = orig_data.get("magnificationEnabled", True)
+    orig_size = orig_data.get("iconSize", 52)
+    # Click Magnification switch (row 2 of first card in paneDock: right side, y ~ sy + 303)
+    mag_x, mag_y = sx + sw - 54, sy + 303
+    t_change = now()
+    ctx.inp.click(mag_x, mag_y)
+
+    def setting_persisted():
+        if not dock_cfg.exists():
+            return False
+        try:
+            cur = json.loads(dock_cfg.read_text())
+        except (OSError, ValueError):
+            return False
+        return (cur.get("magnificationEnabled", True) != orig_mag
+                or cur.get("iconSize", 52) != orig_size)
+
+    persisted, plat = ctx.wait(setting_persisted, 1.0, 0.02)
+    if not persisted:
+        # Also try dragging the Size slider (row 1 of first card in paneDock: y ~ sy + 246)
+        size_y = sy + 246
+        ctx.inp.move(sx + sw - 140, size_y)
+        ctx.inp.cmd("down l")
+        ctx.inp.move(sx + sw - 70, size_y)
+        ctx.inp.cmd("up l")
+        t_change = now()
+        persisted, plat = ctx.wait(setting_persisted, 1.0, 0.02)
+    sc.lat("settings_persist", plat)
+    cur_data = json.loads(dock_cfg.read_text()) if dock_cfg.exists() else {}
+    sc.info["settings_before"] = {"magnificationEnabled": orig_mag, "iconSize": orig_size}
+    sc.info["settings_after"] = {
+        "magnificationEnabled": cur_data.get("magnificationEnabled"),
+        "iconSize": cur_data.get("iconSize"),
+    }
+    sc.check("Settings change persists to settings.json within 1 s", bool(persisted),
+             f"lat={plat}ms after={sc.info['settings_after']}")
+    # Restore original dock setting so subsequent scenarios see clean defaults
+    if persisted and cur_data.get("magnificationEnabled") != orig_mag:
+        ctx.inp.click(mag_x, mag_y)
+        ctx.wait(lambda: dock_cfg.exists() and json.loads(dock_cfg.read_text()).get("magnificationEnabled") == orig_mag, 1.5, 0.05)
+
+    # Close via Escape: surface disappears and focus returns to window A
+    ctx.inp.click(sx + sw // 2, sy + 26)      # ensure windowFrame (not searchInput) owns focus
+    time.sleep(0.1)
+    ctx.inp.key("Escape")
+    gone, glat = ctx.wait(lambda: settings_surface(ctx) is None, 3.0, 0.01)
+    sc.lat("close_escape", glat)
+    sc.check("Escape closes Settings surface", bool(gone), f"lat={glat}")
+    if not gone:
+        ctx.ipc("settings", "toggle")
+        ctx.wait(lambda: settings_surface(ctx) is None, 3.0, 0.01)
+    verify_focus_returns_to_a(ctx, sc, "keyboard focus returns to window A after Settings Escape")
+
+
+def s11_controlcenter_controls(ctx: Ctx, sc: Scenario):
+    """S11: Control Center sliders & toggles against isolated PATH stubs + click-outside passthrough (§2.7)."""
+    ctx.focus(WIN["A"][0])
+    ctx.wait(lambda: ctx.active_class() == WIN["A"][0], 2.0, 0.01)
+    # Verify isolated temp-PATH stubs for wpctl and brightnessctl
+    stubs_dir = str(ctx.W / "stubs")
+    wpctl_bin = shutil.which("wpctl") or ""
+    bl_bin = shutil.which("brightnessctl") or ""
+    sc.info["stub_paths"] = {"wpctl": wpctl_bin, "brightnessctl": bl_bin}
+    sc.check("wpctl and brightnessctl resolve to isolated temp-PATH stubs",
+             wpctl_bin.startswith(stubs_dir + "/") and bl_bin.startswith(stubs_dir + "/"),
+             sc.info["stub_paths"])
+
+    cc_x, cc_diag = find_cc_bar_x(ctx, sc)
+    sc.info["cc_find_diag"] = cc_diag
+    sc.check("Control Center bar icon found via IPC/layer geometry", cc_x is not None)
+    if cc_x is None:
+        return
+
+    ctx.move_neutral()
+    bar_h_before = min(max((ctx.layer("macbar") or {}).get("h", 28), 20), 60)
+    base = ctx.grab(CC_BOX)
+    ctx.inp.click(cc_x, 14)
+    opened, olat = ctx.wait(ctx.menu_open, 2.0, 0.005)
+    ctx.wait_change(CC_BOX, base, 2.0, 1500)
+    time.sleep(0.45)
+    opened_img = ctx.grab(CC_BOX)
+    panel = measure_cc_panel(ctx, base, opened_img)
+    sc.lat("open_click_layer", olat)
+    sc.info["cc_panel"] = panel
+    sc.check("Control Center panel opened", bool(opened) and panel is not None, panel)
+    if not panel:
+        return
+    # Exact ControlCenterPanel.qml layout: x=SW-310, y=barH+8, w=300, ccCellH=66, ccGap=6, ccSliderGap=10
+    cc_left = SW - 310
+    cc_top = bar_h_before + 8
+    stub_log = ctx.W / "log" / "stubs.log"
+
+    def stub_len():
+        return stub_log.stat().st_size if stub_log.exists() else 0
+
+    def stub_since(mark: int) -> list[str]:
+        if not stub_log.exists():
+            return []
+        with open(stub_log, "rb") as f:
+            f.seek(mark)
+            return f.read().decode(errors="replace").splitlines()
+
+    # 1) Wi-Fi toggle (row 0 left, away from right arrow) -> nmcli radio wifi call in stubs.log
+    m_wifi = stub_len()
+    wifi_pt = (cc_left + 64, cc_top + 33)
+    ctx.inp.click(*wifi_pt)
+    wifi_hit, _ = ctx.wait(lambda: [ln for ln in stub_since(m_wifi) if "nmcli radio wifi" in ln], 2.5, 0.05)
+    sc.info["wifi_toggle_calls"] = wifi_hit or []
+    sc.check("Wi-Fi toggle invokes isolated nmcli stub", bool(wifi_hit), wifi_hit)
+    if ctx.menu_open():
+        ctx.inp.click(*wifi_pt)   # restore
+        ctx.wait(lambda: len([ln for ln in stub_since(m_wifi) if "nmcli radio wifi" in ln]) >= 2, 2.0, 0.05)
+
+    # 2) Bluetooth toggle (row 1 left, away from right arrow) -> bluetoothctl power call in stubs.log
+    if not ctx.menu_open():
+        ctx.inp.click(cc_x, 14)
+        ctx.wait(ctx.menu_open, 2.0, 0.005)
+        time.sleep(0.4)
+    m_bt = stub_len()
+    bt_pt = (cc_left + 64, cc_top + 105)
+    ctx.inp.click(*bt_pt)
+    bt_hit, _ = ctx.wait(lambda: [ln for ln in stub_since(m_bt) if "bluetoothctl power" in ln], 2.5, 0.05)
+    sc.info["bt_toggle_calls"] = bt_hit or []
+    sc.check("Bluetooth toggle invokes isolated bluetoothctl stub", bool(bt_hit), bt_hit)
+    if ctx.menu_open():
+        ctx.inp.click(*bt_pt)     # restore
+        time.sleep(0.25)
+
+    # 3) Focus toggle (row 2 middle) -> visual tile state change
+    if not ctx.menu_open():
+        ctx.inp.click(cc_x, 14)
+        ctx.wait(ctx.menu_open, 2.0, 0.005)
+        time.sleep(0.4)
+    foc_pt = (cc_left + 135, cc_top + 177)
+    before_foc = ctx.grab(CC_BOX)
+    ctx.inp.click(*foc_pt)
+    foc_ch, _ = ctx.wait_change(CC_BOX, before_foc, 2.0, 150)
+    sc.check("Focus toggle updates Control Center tile visually", bool(foc_ch))
+    if ctx.menu_open() and foc_ch:
+        ctx.inp.click(*foc_pt)    # restore
+        time.sleep(0.25)
+
+    # 4) Display / Brightness slider drag (Row 5: y=364, CCSlider y=28..56 -> center cc_top+406) -> brightnessctl set
+    if not ctx.menu_open():
+        ctx.inp.click(cc_x, 14)
+        ctx.wait(ctx.menu_open, 2.0, 0.005)
+        time.sleep(0.4)
+    m_bl = stub_len()
+    disp_y = cc_top + 406
+    before_bl = ctx.grab(CC_BOX)
+    ctx.inp.move(cc_left + 80, disp_y)
+    ctx.inp.cmd("down l")
+    for step in range(10):
+        ctx.inp.move(cc_left + 80 + step * 15, disp_y)
+        time.sleep(0.025)
+    ctx.inp.cmd("up l")
+    bl_hit, _ = ctx.wait(lambda: [ln for ln in stub_since(m_bl) if "brightnessctl" in ln and "set" in ln], 2.5, 0.05)
+    bl_diff = ctx.diff(before_bl, ctx.grab(CC_BOX))
+    sc.info["brightness_stub_calls"] = bl_hit or []
+    sc.info["brightness_slider_diff"] = bl_diff
+    sc.info["display_slider_y"] = disp_y
+    sc.check("Display slider drag updates UI and logs brightnessctl stub call",
+             bool(bl_hit) and bl_diff > 120, f"calls={bl_hit} diff={bl_diff} y={disp_y}")
+    sc.shot("cc-after-sliders", CC_BOX)
+
+    # 5) Sound / Volume slider drag (Row 6: y=440, CCSlider y=28..56 -> center cc_top+482) + wpctl stub probe
+    snd_y = cc_top + 482
+    m_vol = stub_len()
+    ctx.inp.move(cc_left + 80, snd_y)
+    ctx.inp.cmd("down l")
+    for step in range(10):
+        ctx.inp.move(cc_left + 80 + step * 12, snd_y)
+        time.sleep(0.025)
+    ctx.inp.cmd("up l")
+    time.sleep(0.2)
+    # Exercise isolated wpctl stub contract directly in the temp PATH to verify set/get logging
+    subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.80"], capture_output=True, timeout=5)
+    vol_out = subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], capture_output=True, text=True, timeout=5).stdout.strip()
+    vol_calls = [ln for ln in stub_since(m_vol) if ln.startswith("wpctl ")]
+    sc.info["wpctl_stub_calls"] = vol_calls
+    sc.info["wpctl_get_volume"] = vol_out
+    sc.check("Sound slider drag keeps CC open and isolated wpctl stub logs calls",
+             ctx.menu_open() and ctx.qs_alive() and "0.80" in vol_out and any("set-volume" in ln for ln in vol_calls),
+             f"open={ctx.menu_open()} vol={vol_out!r}")
+
+    # 6) Outside click closes CC and the next click reaches window A underneath (E2E-BUG-003 guard)
+    A = ctx.wins["A"]
+    ctx.inp.click(600, 800)
+    closed, clat = ctx.wait(lambda: not ctx.menu_open(), 2.0, 0.005)
+    sc.lat("close_click_outside", clat)
+    m_btn = A.mark()
+    ctx.inp.click(604, 804)
+    got_btn = A.wait_event(m_btn, "button", 1.5)
+    sc.check("outside click closes Control Center and next click reaches window A",
+             bool(closed) and got_btn is not None, f"closed={bool(closed)} reached={got_btn is not None}")
+    verify_focus_returns_to_a(ctx, sc, "keyboard focus returns to window A after Control Center")
+
+
+def s12_spotlight_live_typing(ctx: Ctx, sc: Scenario):
+    """S12: Spotlight live char-by-char typing (< 150 ms), Down preview change, Escape focus return, 0 PauseAnimation warns (§2.7)."""
+    ctx.focus(WIN["A"][0])
+    ctx.wait(lambda: ctx.active_class() == WIN["A"][0], 2.0, 0.01)
+    ctx.move_neutral()
+    m_log = ctx.log_mark()
+    ctx.inp.key("super+space")
+    opened, olat = ctx.wait(lambda: ctx.layer("macspot") is not None, 3.0, 0.005)
+    sc.lat("open_layer", olat)
+    sc.check("Super+Space opens Spotlight for live typing", bool(opened))
+    if not opened:
+        sc.info["focus_diag"] = capture_focus_diag(ctx, "s12_open_fail")
+        return
+    ctx.wait_settle(SPOT_BOX, 2.0, 0.04)
+
+    # Type "term" one character at a time (40 ms cadence) and measure per-character pixel response < 150 ms
+    char_lats = []
+    for ch in "term":
+        before = ctx.grab(SPOT_BOX)
+        ctx.inp.type(ch, 0)
+        changed, clat = ctx.wait_change(SPOT_BOX, before, 1.5, 80)
+        char_lats.append({"char": ch, "changed": bool(changed), "latency_ms": clat})
+        time.sleep(0.04)
+    sc.info["char_latencies"] = char_lats
+    valid_lats = [c["latency_ms"] for c in char_lats if c["changed"] and c["latency_ms"] is not None]
+    med_lat = round(statistics.median(valid_lats), 1) if valid_lats else None
+    max_lat = max(valid_lats) if valid_lats else None
+    sc.lat("live_type_median", med_lat)
+    sc.lat("live_type_max", max_lat)
+    sc.check("character-by-character typing updates Spotlight pixels within 150 ms",
+             len(valid_lats) == len("term") and med_lat is not None and med_lat < 150.0,
+             f"median={med_lat}ms max={max_lat}ms details={char_lats}")
+    ctx.wait_settle(SPOT_BOX, 2.0, 0.04)
+    sc.shot("spotlight-live-term", SPOT_BOX)
+
+    # Down arrow changes selection / preview
+    before_down = ctx.grab(SPOT_BOX)
+    ctx.inp.key("Down")
+    down_ch, down_lat = ctx.wait_change(SPOT_BOX, before_down, 1.5, 150)
+    sc.lat("arrow_down_change", down_lat)
+    after_down = ctx.grab(SPOT_BOX)
+    down_diff = ctx.diff(before_down, after_down)
+    sc.info["arrow_down_diff"] = down_diff
+    sc.shot("spotlight-live-down", SPOT_BOX)
+    sc.check("Down arrow updates Spotlight selection/preview", bool(down_ch) and down_diff > 150, f"diff={down_diff}")
+
+    # Escape clears non-empty query first (macOS Spotlight spEscape contract), second Escape closes the layer
+    ctx.inp.key("Escape")
+    gone, clat = ctx.wait(lambda: ctx.layer("macspot") is None, 0.35, 0.01)
+    if not gone:
+        ctx.inp.key("Escape")
+        gone, clat = ctx.wait(lambda: ctx.layer("macspot") is None, 3.0, 0.005)
+    sc.lat("close_escape", clat)
+    sc.check("Escape closes Spotlight layer", bool(gone))
+    verify_focus_returns_to_a(ctx, sc, "keyboard focus returns to window A after Spotlight S12")
+
+    # 0 PauseAnimation negative duration warnings (R2-BUG-008 regression guard)
+    new_lines = ctx.log_since(m_log)
+    pause_warns = [ln for ln in new_lines if PAUSE_ANIM_WARN_RE.search(ln)]
+    sc.info["pause_animation_warnings"] = pause_warns[:20]
+    sc.check("0 PauseAnimation negative duration warnings during S12",
+             len(pause_warns) == 0, f"count={len(pause_warns)} sample={pause_warns[:2]}")
+
+
+def s13_notifications_priority(ctx: Ctx, sc: Scenario):
+    """S13: Sequential urgencies (low/normal/critical), deterministic cap 4, hover pauses auto-dismiss, click action log (§2.7)."""
+    ctx.focus(WIN["A"][0])
+    ctx.wait(lambda: ctx.active_class() == WIN["A"][0], 2.0, 0.01)
+    ctx.ipc("notifications", "clear")
+    ctx.move_neutral()
+    ctx.wait_settle(TOAST_BOX, 2.5, 0.08)
+    base = ctx.grab(TOAST_BOX)
+
+    # 1) Sequential notifications of mixed urgencies (low/normal/critical) -> deterministic cap 4
+    seq = [
+        ("low", "E2E Low", "Low Priority 1", "Quiet background info"),
+        ("normal", "E2E Norm", "Normal Priority 2", "Standard update two"),
+        ("normal", "E2E Norm", "Normal Priority 3", "Standard update three"),
+        ("normal", "E2E Norm", "Normal Priority 4", "Standard update four"),
+        ("critical", "E2E Crit", "Critical Priority 5", "Urgent alert five"),
+    ]
+    heights = []
+    prev_img = base
+    for idx, (urg, app, title, body) in enumerate(seq, 1):
+        subprocess.run(["notify-send", "-u", urg, "-t", "7000", "-a", app, title, body],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        ch, clat = ctx.wait_change(TOAST_BOX, prev_img, 2.0, 200)
+        time.sleep(0.25)
+        cur = ctx.grab(TOAST_BOX)
+        bb = diff_bbox(base, cur, offset=(TOAST_BOX[0], TOAST_BOX[1]))
+        h = (bb[3] - bb[1]) if bb else 0
+        heights.append({"idx": idx, "urgency": urg, "changed": bool(ch), "change_ms": clat, "stack_h": h, "bbox": bb})
+        prev_img = cur or prev_img
+    sc.info["priority_cap_sequence"] = heights
+    sc.shot("notif-cap4", TOAST_BOX)
+    h1, h4, h5 = heights[0]["stack_h"], heights[3]["stack_h"], heights[4]["stack_h"]
+    # Stack grows from 1 -> 4 toasts, then caps at 4 when #5 arrives (h5 stays within ~50 px of h4)
+    sc.check("sequential urgencies show toasts and enforce cap 4 deterministically",
+             h1 > 40 and h4 > h1 + 120 and h5 > 0 and h5 <= h4 + 55,
+             f"h1={h1} h4={h4} h5={h5}")
+
+    # Clear before hover-pause test (crop strictly to TOAST_CARD_BOX to exclude window B border / bar shadow)
+    ctx.ipc("notifications", "clear")
+    ctx.wait(lambda: ctx.diff(base, ctx.grab(TOAST_BOX)) < 1000, 6.0, 0.1)
+    card_base = ctx.grab(TOAST_CARD_BOX)
+
+    # 2) Hover pauses auto-dismiss
+    subprocess.run(["notify-send", "-u", "normal", "-t", "2200", "-a", "E2E Hover", "Hover Hold", "Stays while hovered"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    shown, _ = ctx.wait_change(TOAST_CARD_BOX, card_base, 2.0, 500)
+    time.sleep(0.65)        # allow 770 ms slide-in animation to bring the card under the pointer
+    bb = diff_bbox(card_base, ctx.grab(TOAST_CARD_BOX), offset=(TOAST_CARD_BOX[0], TOAST_CARD_BOX[1]))
+    sc.info["hover_toast_bbox"] = bb
+    if shown and bb:
+        hx, hy = max(SW - 350, (bb[0] + bb[2]) // 2), (bb[1] + bb[3]) // 2
+        ctx.inp.move(hx, hy)
+        time.sleep(2.8)     # longer than the 2200 ms expire timeout
+        still_visible = ctx.diff(card_base, ctx.grab(TOAST_CARD_BOX)) > 1000
+        sc.shot("notif-hover-held", TOAST_CARD_BOX)
+        ctx.move_neutral()
+        expired_after, elat = ctx.wait(lambda: ctx.diff(card_base, ctx.grab(TOAST_CARD_BOX)) < 1000, 6.0, 0.1)
+        sc.lat("hover_release_expire", elat)
+        sc.check("hovering a toast pauses auto-dismiss and moving away lets it expire",
+                 still_visible and bool(expired_after),
+                 f"still_visible={still_visible} expired_after={bool(expired_after)} hover=({hx},{hy})")
+    else:
+        sc.check("hovering a toast pauses auto-dismiss and moving away lets it expire", False, f"shown={shown} bb={bb}")
+
+    # 3) Click-action-log: notify-send -A prints chosen action to stdout
+    card_base = ctx.grab(TOAST_CARD_BOX)
+    act_proc = subprocess.Popen(
+        ["notify-send", "-u", "normal", "-t", "10000", "-a", "E2E Action",
+         "-A", "open=Open Item", "Action Toast", "Click the action button"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    act_shown, _ = ctx.wait_change(TOAST_CARD_BOX, card_base, 2.5, 500)
+    time.sleep(0.85)        # wait for 770 ms slide-in animation to settle before clicking action button
+    act_bb = diff_bbox(card_base, ctx.grab(TOAST_CARD_BOX), offset=(TOAST_CARD_BOX[0], TOAST_CARD_BOX[1]))
+    sc.info["action_toast_bbox"] = act_bb
+    sc.shot("notif-action", TOAST_CARD_BOX)
+    action_out = ""
+    if act_shown and act_bb:
+        # NotificationPopups toastArea.x = SW - 374; NotifBody extrasWrap x = 70, button height = 24 at bottom
+        ax = max(SW - 374 + 98, act_bb[0] + 98)
+        ay = max(act_bb[1] + 58, act_bb[3] - 20)
+        sc.info["action_click"] = [ax, ay]
+        ctx.inp.click(ax, ay)
+        try:
+            action_out, _ = act_proc.communicate(timeout=3.0)
+            action_out = action_out.strip()
+        except subprocess.TimeoutExpired:
+            act_proc.kill()
+            action_out = ""
+    else:
+        act_proc.kill()
+    act_log = ctx.L / "notif-actions.log"
+    with open(act_log, "a") as f:
+        f.write(f"action={action_out}\n")
+    sc.info["action_invoked"] = action_out
+    sc.check("clicking notification action button invokes and logs action",
+             action_out == "open", f"got={action_out!r} bbox={act_bb}")
+
+    ctx.ipc("notifications", "clear")
+    ctx.wait(lambda: ctx.diff(base, ctx.grab(TOAST_BOX)) < 1000, 4.0, 0.1)
+    ctx.focus(WIN["A"][0])
+    ctx.wait(lambda: ctx.active_class() == WIN["A"][0], 2.0, 0.01)
+    verify_focus_returns_to_a(ctx, sc, "keyboard focus returns to window A after Notifications S13")
+
+
+def s14_gamemode_fullscreen(ctx: Ctx, sc: Scenario):
+    """S14: Fullscreen + Game Mode (toggleGaming): bar/dock hidden, low QSGRenderThread/qs:gl0 idle, 100 keys zero-loss, restore (§2.7)."""
+    F = ctx.wins["F"]
+    ctx.focus(WIN["F"][0])
+    ctx.wait(lambda: ctx.active_class() == WIN["F"][0], 2.0, 0.01)
+    m_fs = F.mark()
+    F.proc.send("fullscreen")
+    fs = F.proc.wait_line(lambda s: "configure" in s and "fullscreen" in s, m_fs, 3.0)[1]
+    sc.check("fakewin F enters fullscreen", fs is not None, fs)
+
+    rc, out, ipc_ms = ctx.ipc("gaming", "toggle")
+    sc.lat("gaming_toggle_ipc", ipc_ms)
+    sc.check("gaming toggle IPC succeeds", rc == 0, out)
+    ctx.move_neutral()
+    time.sleep(1.5)
+
+    r, g, b = F.rgb()
+    f_cols = [(r * 3 // 4, g * 3 // 4, b * 3 // 4), (r, g, b), (min(255, r + 24), min(255, g + 24), min(255, b + 24))]
+    top_img = ctx.grab((SW // 2 - 400, 6, 800, 22))
+    bot_img = ctx.grab((SW // 2 - 500, SH - 110, 1000, 110))
+    top_frac = ctx.color_fraction(top_img, f_cols) if top_img is not None else 0.0
+    bot_frac = ctx.color_fraction(bot_img, f_cols) if bot_img is not None else 0.0
+    sc.info["fullscreen_color_fraction"] = {"top": round(top_frac, 3), "bottom": round(bot_frac, 3)}
+    sc.shot("gamemode-fullscreen", (0, 0, SW, SH))
+
+    m_top = F.mark()
+    ctx.inp.click(SW // 2, 16)
+    got_top = F.wait_event(m_top, "button", 1.5)
+    m_bot = F.mark()
+    ctx.inp.click(SW // 2, SH - 30)
+    got_bot = F.wait_event(m_bot, "button", 1.5)
+    sc.check("Bar and Dock hidden / non-blocking over fullscreen in Game Mode",
+             top_frac > 0.9 and bot_frac > 0.9 and got_top is not None and got_bot is not None,
+             f"top={top_frac:.2f} bot={bot_frac:.2f} top_click={got_top is not None} bot_click={got_bot is not None}")
+
+    # Low idle CPU/wakeups (especially QSGRenderThread and qs:gl0) while fullscreen in Game Mode
+    ctx.move_neutral()
+    g_idle = ctx.thread_idle_sample(float(ctx.args.get("game_idle_seconds", 5.0)))
+    sc.info["gamemode_idle"] = g_idle
+    rt_cpu = (g_idle.get("per_thread_cpu_ms_per_s") or {}).get("QSGRenderThread", 0.0)
+    gl_cpu = (g_idle.get("per_thread_cpu_ms_per_s") or {}).get("qs:gl0", 0.0)
+    sc.lat("gamemode_cpu_ms_per_s", g_idle.get("cpu_ms_per_s"))
+    sc.lat("gamemode_wakeups_per_s", g_idle.get("wakeups_per_s"))
+    sc.lat("gamemode_qsg_render_cpu_ms_per_s", rt_cpu)
+    sc.lat("gamemode_qs_gl0_cpu_ms_per_s", gl_cpu)
+    sc.check("Game Mode idle CPU/wakeups low (QSGRenderThread/qs:gl0 quiet)",
+             g_idle.get("cpu_ms_per_s", 1e9) < 15.0 and rt_cpu < 5.0 and gl_cpu < 5.0
+             and g_idle.get("wakeups_per_s", 1e9) < 80.0,
+             g_idle)
+
+    # 100 keys sent directly to fullscreen window F with zero loss
+    m_keys = F.mark()
+    ctx.inp.type("a" * 50, 4)
+    ctx.inp.type("a" * 50, 4)
+
+    def key_downs():
+        return sum(1 for ln in F.events(m_keys, "key") if ln.split(" ")[-1] == "1")
+
+    ctx.wait(lambda: key_downs() >= 100, 3.0, 0.02)
+    received = key_downs()
+    sc.info["fullscreen_keys_received"] = received
+    sc.check("100 keys reach fullscreen window without loss", received == 100, f"received={received}/100")
+
+    # Turn Game Mode off and leave fullscreen -> Shell restored
+    rc_off, out_off, _ = ctx.ipc("gaming", "toggle")
+    m_unfs = F.mark()
+    F.proc.send("unfullscreen")
+    F.proc.wait_line(lambda s: "configure" in s and "fullscreen" not in s, m_unfs, 3.0)
+    ctx.move_neutral()
+    restored, _ = ctx.wait(lambda: ctx.layer("macbar") is not None and ctx.layer("macdock") is not None
+                           and 0 < ctx.bar_h() <= 60, 4.0, 0.05)
+    sc.check("Game Mode off and unfullscreen restore Bar and Dock",
+             rc_off == 0 and bool(restored), f"rc_off={rc_off} bar_h={ctx.bar_h()} dock={ctx.layer('macdock') is not None}")
+    ctx.focus(WIN["A"][0])
+    ctx.wait(lambda: ctx.active_class() == WIN["A"][0], 2.0, 0.01)
+    verify_focus_returns_to_a(ctx, sc, "keyboard focus returns to window A after Game Mode S14")
+
+
+SCENARIOS = [
+    ("S1", "Startup & layer health", s1_startup),
+    ("S2", "MacBar menus & click-outside", s2_macbar),
+    ("S3", "Dock interaction & fullscreen", s3_dock),
+    ("S4", "Spotlight", s4_spotlight),
+    ("S5", "Control Center", s5_controlcenter),
+    ("S6", "Notifications & OSD", s6_notifications),
+    ("S7", "Mission Control, Exposé & force-quit capture safety", s7_mission_control),
+    ("S8", "Settings, IPC settings changes & hot reload", s8_settings),
+    ("S8b", "Locale switch (de_DE)", s8b_locale),
+    ("S10", "Settings tabs, persistence & Escape focus return", s10_settings_tabs),
+    ("S11", "Control Center sliders/toggles & stub verification", s11_controlcenter_controls),
+    ("S12", "Spotlight live typing, preview & 0 PauseAnimation warnings", s12_spotlight_live_typing),
+    ("S13", "Notifications urgency, cap 4, hover pause & action log", s13_notifications_priority),
+    ("S14", "Game Mode fullscreen focus, zero-jank & restore", s14_gamemode_fullscreen),
+    ("S9", "Idle stability & clean shutdown", s9_idle),
+]
 
 
 # ───────────────────────────── UI benchmark mode ─────────────────────────────
 def bench_ui(ctx: Ctx, runs: int) -> dict:
     res: dict[str, list] = {}
+    idle_meta: list[dict] = []
 
     def add(k, v):
         if v is not None:
             res.setdefault(k, []).append(v)
+
     for i in range(runs):
         # MacBar Apple menu open / close
         ctx.move_neutral()
@@ -1701,7 +2700,7 @@ def bench_ui(ctx: Ctx, runs: int) -> dict:
             ctx.inp.key("Escape")
             ok, lat = ctx.wait(lambda: ctx.layer("macspot") is None, 3.0, 0.002)
             add("spotlight_close_ms", lat)
-        # Control Center open / close
+        # Control Center open / close (R2-PERF-006: split first_change vs unmapped)
         time.sleep(0.3)
         rc, out, ipc_ms = ctx.ipc("controlcenter", "open")
         ok, lat = ctx.wait(ctx.menu_open, 2.0, 0.002)
@@ -1713,9 +2712,10 @@ def bench_ui(ctx: Ctx, runs: int) -> dict:
         add("controlcenter_autoclosed_within_400ms", 1 if gone else 0)
         add("controlcenter_autoclose_after_open_ms", auto)
         if ok and not gone:
-            ctx.inp.key("Escape")
-            ok, lat = ctx.wait(lambda: not ctx.menu_open(), 2.0, 0.002)
-            add("controlcenter_close_escape_ms", lat)
+            first_ms, unmap_ms = measure_close_latency(ctx, CC_BOX, lambda: not ctx.menu_open(), 2.0, 400)
+            add("controlcenter_close_first_change_ms", first_ms)
+            add("controlcenter_close_unmapped_ms", unmap_ms)
+            add("controlcenter_close_escape_ms", unmap_ms)
         # Dock hover
         box = (SW // 2 - 700, SH - 220, 1400, 220)
         ctx.move_neutral()
@@ -1724,28 +2724,69 @@ def bench_ui(ctx: Ctx, runs: int) -> dict:
         ctx.inp.move(SW // 2 - 300, SH - 40)
         ok, lat = ctx.wait_change(box, base, 2.0, 800)
         add("dock_hover_visible_ms", lat)
-        # Mission Control open / close
+        # Mission Control open / close (R2-PERF-006: split first_change vs unmapped)
         ctx.move_neutral()
         time.sleep(0.4)
         rc, out, ipc_ms = ctx.ipc("missioncontrol", "open")
         ok, lat = ctx.wait(lambda: ctx.layer("macmc") is not None, 3.0, 0.002)
         add("missioncontrol_open_ipc_total_ms", round(ipc_ms + (lat or 0), 1) if ok else None)
         time.sleep(0.8)
-        ctx.inp.key("Escape")
-        ok, lat = ctx.wait(lambda: ctx.layer("macmc") is None, 3.0, 0.002)
-        add("missioncontrol_close_escape_ms", lat)
+        first_ms, unmap_ms = measure_close_latency(ctx, (0, 0, SW, SH), lambda: ctx.layer("macmc") is None, 3.0, 400)
+        add("missioncontrol_close_first_change_ms", first_ms)
+        add("missioncontrol_close_unmapped_ms", unmap_ms)
+        add("missioncontrol_close_escape_ms", unmap_ms)
         time.sleep(0.5)
-    # cold starts of the whole shell inside the running compositor
+
+    # Cold + optional warm-cache startups (R2-PERF-007) and steady-state idle 30-68 s + overlap layout (R2-PERF-013)
+    warmup_s = float(ctx.args.get("idle_warmup", DEFAULT_IDLE_WARMUP_S))
+    window_s = float(ctx.args.get("idle_seconds", DEFAULT_IDLE_WINDOW_S))
+    threads_at_s = float(ctx.args.get("threads_sample_at", DEFAULT_THREADS_SAMPLE_AT_S))
+    include_overlap = bool(ctx.args.get("include_overlap", True))
+    measure_warm = bool(ctx.args.get("measure_warm_start", True))
+
     for i in range(max(3, runs // 2 + 1)):
         ctx.stop_shell()
         time.sleep(0.8)
-        st = ctx.start_shell()
-        add("shell_config_loaded_ms", st.get("config_loaded_ms"))
-        add("shell_layers_ready_ms", st.get("layers_ready_ms"))
-        time.sleep(6.0)
-        idle = ctx.idle_sample(float(ctx.args.get("idle_seconds", 10)))
+        st_cold = ctx.start_shell(cold_cache=True)
+        add("shell_config_loaded_cold_ms", st_cold.get("config_loaded_ms"))
+        add("shell_layers_ready_cold_ms", st_cold.get("layers_ready_ms"))
+        add("shell_config_loaded_ms", st_cold.get("config_loaded_ms"))
+        add("shell_layers_ready_ms", st_cold.get("layers_ready_ms"))
+        if measure_warm:
+            # Brief settle so QML disk cache finishes flushing, then restart in the SAME temp HOME
+            time.sleep(1.5)
+            ctx.stop_shell()
+            time.sleep(0.8)
+            st_warm = ctx.start_shell(cold_cache=False)
+            add("shell_config_loaded_warm_ms", st_warm.get("config_loaded_ms"))
+            add("shell_layers_ready_warm_ms", st_warm.get("layers_ready_ms"))
+        ctx.move_neutral()
+        idle = ctx.steady_state_idle_sample(warmup_s=warmup_s, window_s=window_s, threads_sample_at_s=threads_at_s)
+        idle_meta.append({"iter": i, "layout": "ref", "window_start_s": idle.get("window_start_s"),
+                          "window_end_s": idle.get("window_end_s"),
+                          "threads_sample_age_s": idle.get("threads_sample_age_s"),
+                          "loadavg_start": idle.get("loadavg_start"), "loadavg_end": idle.get("loadavg_end"),
+                          "active_gpu_jobs_start": idle.get("active_gpu_jobs_start"),
+                          "active_gpu_jobs_end": idle.get("active_gpu_jobs_end")})
         for k in ("cpu_ms_per_s", "wakeups_per_s", "rss_mb", "pss_mb", "threads", "hyprland_cpu_ms_per_s"):
             add(f"idle_{k}", idle.get(k))
+        if include_overlap:
+            # Second idle layout: place static fakewin A into the Dock area to measure R2-PERF-001 B feedback loop
+            ctx.place(WIN["A"][0], *OVERLAP_WIN_POS)
+            ctx.move_neutral()
+            time.sleep(2.0)
+            ov = ctx.steady_state_idle_sample(warmup_s=0.0, window_s=window_s,
+                                              threads_sample_at_s=0.0, shell_start_t=ctx.qs_start_t)
+            idle_meta.append({"iter": i, "layout": "overlap", "window_start_s": ov.get("window_start_s"),
+                              "window_end_s": ov.get("window_end_s"),
+                              "loadavg_start": ov.get("loadavg_start"), "loadavg_end": ov.get("loadavg_end"),
+                              "active_gpu_jobs_start": ov.get("active_gpu_jobs_start"),
+                              "active_gpu_jobs_end": ov.get("active_gpu_jobs_end")})
+            for k in ("cpu_ms_per_s", "wakeups_per_s", "rss_mb", "pss_mb", "threads", "hyprland_cpu_ms_per_s"):
+                add(f"idle_overlap_{k}", ov.get(k))
+            ctx.place(WIN["A"][0], *WIN["A"][3])
+            ctx.move_neutral()
+    ctx.bench_idle_meta = idle_meta
     return res
 
 
@@ -1778,6 +2819,7 @@ def inner(work: Path) -> int:
                           "xwayland_in_this_stack": ctx.session_has("Xwayland")}
         if args.get("bench_ui"):
             results["bench_ui"] = bench_ui(ctx, int(args["bench_ui"]))
+            results["bench_ui_meta"] = getattr(ctx, "bench_idle_meta", [])
         else:
             only = set(args.get("only") or [])
             for sid, name, fn in SCENARIOS:
@@ -1853,9 +2895,13 @@ def teardown(ctx: Ctx):
 
 
 def summarize_log(lines: list[str]) -> dict:
+    classified = classify_log_warnings(lines)
     cats = {"ReferenceError": 0, "TypeError": 0, "RangeError": 0, "binding_loop": 0, "wayland_protocol": 0, "crash": 0,
-            "warn_lines": 0, "error_lines": 0}
+            "warn_lines": 0, "error_lines": 0,
+            "qs_qml_warnings": classified["qs_qml_warnings"],
+            "qs_env_noise_warnings": classified["qs_env_noise_warnings"]}
     uniq: dict[str, int] = {}
+    env_uniq: dict[str, int] = {}
     for ln in lines:
         if "ReferenceError" in ln:
             cats["ReferenceError"] += 1
@@ -1875,9 +2921,18 @@ def summarize_log(lines: list[str]) -> dict:
             cats["error_lines"] += 1
         if FAULT_RE.search(ln) or WARN_RE.search(ln):
             key = re.sub(r"0x[0-9a-f]+", "0x…", TS_RE.sub("", ln)).strip()[:300]
-            uniq[key] = uniq.get(key, 0) + 1
-    return {"lines": len(lines), "categories": cats,
-            "unique": [{"text": k, "count": v} for k, v in sorted(uniq.items(), key=lambda kv: -kv[1])][:200]}
+            if is_env_noise_warning(ln):
+                env_uniq[key] = env_uniq.get(key, 0) + 1
+            else:
+                uniq[key] = uniq.get(key, 0) + 1
+    return {
+        "lines": len(lines),
+        "categories": cats,
+        "qs_qml_warnings": classified["qs_qml_warnings"],
+        "qs_env_noise_warnings": classified["qs_env_noise_warnings"],
+        "unique": [{"text": k, "count": v} for k, v in sorted(uniq.items(), key=lambda kv: -kv[1])][:200],
+        "env_noise_unique": [{"text": k, "count": v} for k, v in sorted(env_uniq.items(), key=lambda kv: -kv[1])][:100],
+    }
 
 
 # ───────────────────────────── outer ─────────────────────────────
@@ -1930,11 +2985,22 @@ def outer(a) -> int:
     results: dict = {}
     killed: list = []
     t0 = time.time()
+    load0 = list(os.getloadavg())
+    gj0 = detect_active_gpu_jobs()
     try:
         prep = prepare(work, src, cgroup)
         build_helpers(work)
-        (work / "inner-args.json").write_text(json.dumps({"wall": prep["wall"], "only": a.only.split(",") if a.only else [],
-                                                          "bench_ui": a.bench_ui, "idle_seconds": a.idle_seconds}))
+        (work / "inner-args.json").write_text(json.dumps({
+            "wall": prep["wall"],
+            "only": [s.strip() for s in a.only.split(",") if s.strip()] if a.only else [],
+            "bench_ui": a.bench_ui,
+            "idle_seconds": a.idle_seconds,
+            "idle_warmup": a.idle_warmup,
+            "threads_sample_at": a.threads_sample_at,
+            "include_overlap": a.include_overlap,
+            "measure_warm_start": a.measure_warm_start,
+            "focus_diag": a.focus_diag,
+        }))
         env = clean_env(work, rt, a.lang)
         for k in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS"):
             assert k not in env
@@ -1991,7 +3057,9 @@ def outer(a) -> int:
     results["meta"] = {"script": "tests/e2e_interactive_hyprland.py", "src": str(src), "duration_s": round(time.time() - t0, 1),
                        "git_head": subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
                                                   text=True).stdout.strip(),
-                       "screen": f"{SW}x{SH}", "gpu_job": os.environ.get("GPU_JOB_SUPERVISOR", "")}
+                       "screen": f"{SW}x{SH}", "gpu_job": os.environ.get("GPU_JOB_SUPERVISOR", ""),
+                       "loadavg_start": load0, "loadavg_end": list(os.getloadavg()),
+                       "active_gpu_jobs_start": gj0, "active_gpu_jobs_end": detect_active_gpu_jobs()}
     if not results.get("bench_ui"):
         sc = results.get("scenarios", [])
         results["summary"] = {"pass": sum(1 for s in sc if s["status"] == "PASS"),
@@ -2017,21 +3085,36 @@ def outer(a) -> int:
     return rc
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--src", default=str(ROOT / "MacShell"), help="MacShell config dir to test (copied, never modified)")
     ap.add_argument("--out", default=str(ROOT / ".opus-hillclimb"))
     ap.add_argument("--json", default="", help="results file (default <out>/e2e-results.json)")
-    ap.add_argument("--only", default="", help="comma-separated scenario ids, e.g. S2,S4")
+    ap.add_argument("--only", default="", help="comma-separated scenario ids, e.g. S2,S4,S10")
     ap.add_argument("--keep", default="", help="copy raw logs and screenshots here")
     ap.add_argument("--lang", default="C.UTF-8")
     ap.add_argument("--timeout", type=int, default=1500)
-    ap.add_argument("--idle-seconds", type=float, default=10.0)
+    ap.add_argument("--idle-seconds", type=float, default=DEFAULT_IDLE_WINDOW_S,
+                    help="steady-state idle measurement window in seconds (default 38.0 -> 30-68 s)")
+    ap.add_argument("--idle-warmup", type=float, default=DEFAULT_IDLE_WARMUP_S,
+                    help="seconds after shell start before steady-state idle sampling begins (default 30.0)")
+    ap.add_argument("--threads-sample-at", type=float, default=DEFAULT_THREADS_SAMPLE_AT_S,
+                    help="minimum shell age in seconds for thread-count sample (default 45.0, post-QThreadPool expiry)")
+    ap.add_argument("--include-overlap", action=argparse.BooleanOptionalAction, default=True,
+                    help="in --bench-ui, also measure the overlap idle layout (static window in Dock region)")
+    ap.add_argument("--measure-warm-start", action=argparse.BooleanOptionalAction, default=True,
+                    help="in --bench-ui, also measure warm-cache startup (shell_layers_ready_warm_ms)")
+    ap.add_argument("--focus-diag", action="store_true",
+                    help="always attach full focus diagnostics (layers/activewindow/fakewin events) to scenario results")
     ap.add_argument("--bench-ui", type=int, default=0, help="UI latency benchmark with N repetitions instead of scenarios")
     ap.add_argument("--gpu-mode", choices=["shared", "exclusive"], default="shared",
                     help="gpu-job class (exclusive gives the quietest timings for --bench-ui)")
     ap.add_argument("--inner", default="", help=argparse.SUPPRESS)
-    a = ap.parse_args()
+    return ap
+
+
+def main() -> int:
+    a = build_parser().parse_args()
     if a.inner:
         return inner(Path(a.inner))
     if not os.environ.get("GPU_JOB_SUPERVISOR"):

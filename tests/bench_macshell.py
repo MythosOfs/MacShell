@@ -38,6 +38,60 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "MacShell" / "assets"
 
+# R2-PERF-013 steady-state idle measurement contract (30-68 s window, threads sampled at >= 45 s)
+DEFAULT_IDLE_WARMUP_S = 30.0
+DEFAULT_IDLE_WINDOW_S = 38.0
+DEFAULT_THREADS_SAMPLE_AT_S = 45.0
+
+
+def detect_active_gpu_jobs(proc_root: Path = Path("/proc"), self_pid: int | None = None) -> dict:
+    """Read-only check for active `gpu-job` processes belonging to the current UID."""
+    uid = os.getuid()
+    me = os.getpid() if self_pid is None else self_pid
+    ancestors = {me}
+    cur = me
+    for _ in range(32):
+        try:
+            ppid = int((proc_root / str(cur) / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            break
+        if ppid <= 1 or ppid in ancestors:
+            break
+        ancestors.add(ppid)
+        cur = ppid
+    pids: list[int] = []
+    other_pids: list[int] = []
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        entries = []
+    for d in entries:
+        if not d.isdigit():
+            continue
+        p = proc_root / d
+        try:
+            if p.stat().st_uid != uid:
+                continue
+            parts = [c.decode(errors="replace") for c in (p / "cmdline").read_bytes().split(b"\0") if c]
+        except OSError:
+            continue
+        if not parts:
+            continue
+        if any(os.path.basename(arg) == "gpu-job" for arg in parts[:2]):
+            pid_i = int(d)
+            pids.append(pid_i)
+            if pid_i not in ancestors:
+                other_pids.append(pid_i)
+    pids.sort()
+    other_pids.sort()
+    return {
+        "active_count": len(pids),
+        "other_count": len(other_pids),
+        "pids": pids,
+        "other_pids": other_pids,
+        "self_under_gpu_job": bool(os.environ.get("GPU_JOB_SUPERVISOR")),
+    }
+
 
 def stats(samples: list[float], unit: str) -> dict:
     s = sorted(x for x in samples if x is not None)
@@ -187,22 +241,65 @@ def sec_py(runs: int, tmp: Path) -> dict:
     return res
 
 
-def sec_ui(runs: int, tmp: Path, gpu_mode: str, idle_seconds: float) -> dict:
+UI_METRIC_UNITS = {
+    "cpu_ms_per_s": "ms/s",
+    "wakeups_per_s": "1/s",
+    "rss_mb": "MB",
+    "pss_mb": "MB",
+    "threads": "count",
+    "_failed": "count",
+    "_within_400ms": "count",
+}
+
+
+def build_ui_cmd(runs: int, out: Path, gpu_mode: str, idle_seconds: float,
+                 idle_warmup: float = DEFAULT_IDLE_WARMUP_S,
+                 threads_sample_at: float = DEFAULT_THREADS_SAMPLE_AT_S,
+                 include_overlap: bool = True,
+                 measure_warm_start: bool = True) -> list[str]:
+    return [
+        sys.executable, "-I", str(ROOT / "tests/e2e_interactive_hyprland.py"),
+        "--bench-ui", str(runs),
+        "--json", str(out),
+        "--gpu-mode", gpu_mode,
+        "--idle-warmup", str(idle_warmup),
+        "--idle-seconds", str(idle_seconds),
+        "--threads-sample-at", str(threads_sample_at),
+        "--include-overlap" if include_overlap else "--no-include-overlap",
+        "--measure-warm-start" if measure_warm_start else "--no-measure-warm-start",
+    ]
+
+
+def format_ui_metrics(data: dict) -> dict:
+    """Map raw e2e_interactive_hyprland --bench-ui JSON into the bench_macshell metrics schema."""
+    res = {}
+    bench = data.get("bench_ui") or {}
+    for k, v in bench.items():
+        unit = next((u for s, u in UI_METRIC_UNITS.items() if k.endswith(s)), "ms")
+        res[f"ui.{k}"] = stats(v, unit)
+    res["ui._safety_all_ok"] = {"unit": "bool", "n": 1, "value": data.get("safety", {}).get("verdict", {}).get("all_ok")}
+    res["ui._startup"] = {"unit": "", "n": 1, "value": data.get("startup")}
+    if "bench_ui_meta" in data:
+        res["ui._idle_meta"] = {"unit": "", "n": len(data.get("bench_ui_meta") or []), "value": data.get("bench_ui_meta")}
+    return res
+
+
+def sec_ui(runs: int, tmp: Path, gpu_mode: str, idle_seconds: float,
+           idle_warmup: float = DEFAULT_IDLE_WARMUP_S,
+           threads_sample_at: float = DEFAULT_THREADS_SAMPLE_AT_S,
+           include_overlap: bool = True,
+           measure_warm_start: bool = True) -> dict:
     out = tmp / "ui.json"
-    cmd = [sys.executable, "-I", str(ROOT / "tests/e2e_interactive_hyprland.py"), "--bench-ui", str(runs), "--json", str(out),
-           "--gpu-mode", gpu_mode, "--idle-seconds", str(idle_seconds)]
+    cmd = build_ui_cmd(
+        runs=runs, out=out, gpu_mode=gpu_mode, idle_seconds=idle_seconds,
+        idle_warmup=idle_warmup, threads_sample_at=threads_sample_at,
+        include_overlap=include_overlap, measure_warm_start=measure_warm_start,
+    )
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
     if not out.exists():
         return {"ui.error": {"unit": "", "n": 0, "error": f"exit {r.returncode}: {(r.stdout + r.stderr)[-600:]}"}}
     data = json.loads(out.read_text())
-    units = {"cpu_ms_per_s": "ms/s", "wakeups_per_s": "1/s", "rss_mb": "MB", "pss_mb": "MB", "threads": "count", "_failed": "count", "_within_400ms": "count"}
-    res = {}
-    for k, v in (data.get("bench_ui") or {}).items():
-        unit = next((u for s, u in units.items() if k.endswith(s)), "ms")
-        res[f"ui.{k}"] = stats(v, unit)
-    res["ui._safety_all_ok"] = {"unit": "bool", "n": 1, "value": data.get("safety", {}).get("verdict", {}).get("all_ok")}
-    res["ui._startup"] = {"unit": "", "n": 1, "value": data.get("startup")}
-    return res
+    return format_ui_metrics(data)
 
 
 SECTIONS = ["static", "qml", "js", "py", "ui"]
@@ -223,7 +320,7 @@ def table(metrics: dict, base: dict | None) -> str:
     return "\n".join(rows)
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", type=int, default=7, help="repetitions per metric (median/p95 over these)")
     ap.add_argument("--ui-runs", type=int, default=7)
@@ -233,15 +330,29 @@ def main() -> int:
     ap.add_argument("--no-ui", action="store_true", help="skip the headless Hyprland section")
     ap.add_argument("--gpu-mode", choices=["shared", "exclusive"], default="shared",
                     help="gpu-job class for the ui section (exclusive gives the quietest timings)")
-    ap.add_argument("--idle-seconds", type=float, default=10.0)
+    ap.add_argument("--idle-warmup", type=float, default=DEFAULT_IDLE_WARMUP_S,
+                    help="seconds after shell start before steady-state idle sampling begins (default 30.0)")
+    ap.add_argument("--idle-seconds", type=float, default=DEFAULT_IDLE_WINDOW_S,
+                    help="steady-state idle sampling window in seconds (default 38.0 -> 30-68 s)")
+    ap.add_argument("--threads-sample-at", type=float, default=DEFAULT_THREADS_SAMPLE_AT_S,
+                    help="minimum shell age in seconds for thread-count sample (default 45.0, post-QThreadPool expiry)")
+    ap.add_argument("--include-overlap", action=argparse.BooleanOptionalAction, default=True,
+                    help="also measure the overlap idle layout (static window overlapping the Dock, R2-PERF-001 B)")
+    ap.add_argument("--measure-warm-start", action=argparse.BooleanOptionalAction, default=True,
+                    help="also measure warm-cache startup (shell_layers_ready_warm_ms, R2-PERF-007)")
     ap.add_argument("--compare", default="", help="baseline JSON: print speedup = baseline median / new median")
-    a = ap.parse_args()
+    return ap
+
+
+def main() -> int:
+    a = build_parser().parse_args()
     only = [s for s in (a.only.split(",") if a.only else SECTIONS) if s]
     if a.no_ui and "ui" in only:
         only.remove("ui")
     metrics: dict = {}
     t0 = time.time()
-    load0 = os.getloadavg()
+    load0 = list(os.getloadavg())
+    gj0 = detect_active_gpu_jobs()
     with tempfile.TemporaryDirectory(prefix="msh-bench.") as d:
         tmp = Path(d)
         for sec in only:
@@ -251,16 +362,42 @@ def main() -> int:
             if fn:
                 metrics.update(fn(a.runs, tmp))
             elif sec == "ui":
-                metrics.update(sec_ui(a.ui_runs, tmp, a.gpu_mode, a.idle_seconds))
+                metrics.update(sec_ui(
+                    a.ui_runs, tmp, a.gpu_mode, a.idle_seconds,
+                    idle_warmup=a.idle_warmup,
+                    threads_sample_at=a.threads_sample_at,
+                    include_overlap=a.include_overlap,
+                    measure_warm_start=a.measure_warm_start,
+                ))
             print(f"   {sec} done in {time.time() - ts:.1f}s", file=sys.stderr, flush=True)
-    meta = {"script": "tests/bench_macshell.py", "argv": sys.argv[1:], "runs": a.runs, "ui_runs": a.ui_runs,
-            "gpu_mode": a.gpu_mode, "sections": only, "duration_s": round(time.time() - t0, 1),
-            "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "git_head": subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(),
-            "host": platform.node(), "cpu": next((ln.split(":", 1)[1].strip() for ln in open("/proc/cpuinfo") if ln.startswith("model name")), ""),
-            "python": platform.python_version(),
-            "node": subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip() if shutil.which("node") else "",
-            "loadavg_start": load0, "loadavg_end": os.getloadavg()}
+    gj1 = detect_active_gpu_jobs()
+    meta = {
+        "script": "tests/bench_macshell.py",
+        "argv": sys.argv[1:],
+        "runs": a.runs,
+        "ui_runs": a.ui_runs,
+        "gpu_mode": a.gpu_mode,
+        "sections": only,
+        "duration_s": round(time.time() - t0, 1),
+        "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "git_head": subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(),
+        "host": platform.node(),
+        "cpu": next((ln.split(":", 1)[1].strip() for ln in open("/proc/cpuinfo") if ln.startswith("model name")), ""),
+        "python": platform.python_version(),
+        "node": subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip() if shutil.which("node") else "",
+        "loadavg_start": load0,
+        "loadavg_end": list(os.getloadavg()),
+        "active_gpu_jobs_start": gj0,
+        "active_gpu_jobs_end": gj1,
+        "idle_profile": {
+            "warmup_s": a.idle_warmup,
+            "window_s": a.idle_seconds,
+            "window_end_s": round(a.idle_warmup + a.idle_seconds, 1),
+            "threads_sample_at_s": a.threads_sample_at,
+            "include_overlap": a.include_overlap,
+            "measure_warm_start": a.measure_warm_start,
+        },
+    }
     base = None
     if a.compare:
         base = json.loads(Path(a.compare).read_text()).get("metrics", {})
