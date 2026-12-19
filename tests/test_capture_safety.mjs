@@ -10,6 +10,7 @@ const shellQml = read("../MacShell/shell.qml");
 const dockQml = read("../MacShell/MacDock.qml");
 const barQml = read("../MacShell/MacBar.qml");
 const backdropQml = read("../MacShell/Backdrop.qml");
+const backdropPoolQml = read("../MacShell/BackdropPool.qml");
 const minFxQml = read("../MacShell/MinimizeFx.qml");
 
 function extractFn(src, name) {
@@ -63,7 +64,9 @@ function extractFn(src, name) {
 
     // Sweep timers in both MacDock and MacBar refuse to remove a delegate whose capture is still held
     assert.match(dockQml, /id:\s*sweep[\s\S]{0,400}it\.cap\.held !== null/);
-    assert.match(backdropQml, /id:\s*sweep[\s\S]{0,400}it\.cap\.held !== null/);
+    // MacBar's backdrops share one window list per screen (BackdropPool): its sweep waits until no view holds the capture
+    assert.match(backdropPoolQml, /id:\s*sweep[\s\S]{0,400}pool\.rowHeld\(q\)/);
+    assert.match(backdropQml, /function holdsCapture\(q\)[^\n]*it\.cap\.held !== null/);
 
     // Overlay backdrops in MacBar stay detached while hidden and only capture overlapping windows
     assert.match(barQml, /id:\s*spotBackdrop[\s\S]{0,500}spotWin\.openish && !root\.gaming/);

@@ -5264,6 +5264,23 @@ Scope {
         else if (backdropLoaded) { backdropDraining = true; backdropUnloadT.restart(); }
     }
     Timer { id: backdropUnloadT; interval: 450; onTriggered: if (!root.liquidActive) { root.backdropLoaded = false; root.backdropDraining = false; } }
+    // One BackdropPool per screen: the window list, desktop-icon layout and wallpaper decode that every glass backdrop of
+    // that screen (bar, Spotlight, switcher, OSD, wallpaper picker) shares. Unplugging a screen drops its pool.
+    Variants {
+        id: backdropPools
+        model: root.backdropLoaded ? Quickshell.screens : []
+        BackdropPool {
+            required property var modelData
+            screen: modelData
+            barRef: root
+        }
+    }
+    function backdropPool(name) {
+        var ps = backdropPools.instances;
+        for (var i = 0; i < ps.length; i++)
+            if (ps[i] && ps[i].name === name) return ps[i];
+        return null;
+    }
     // liquidglass.frag ships precompiled next to this file (scripts/check.sh keeps the .qsb in sync with the .frag)
     readonly property url glassShaderUrl: Qt.resolvedUrl("shared/liquidglass.frag.qsb")
 
@@ -7261,6 +7278,7 @@ Scope {
                     sourceComponent: backdropComp
                     onLoaded: {
                         var it = loaderItem(glassBackdrop);
+                        it.primary = true;      // publishes its flattened copy as the screen's pool.texture
                         it.region = Qt.binding(function () { return ui.glassRect; });
                         it.needed = Qt.binding(function () { return ui.anyVisible || root.barGlass || ui.pop !== ""; });
                         it.hostShown = Qt.binding(function () { return !(root.screenFullscreen[win.modelData.name] === true) || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown; });
@@ -9724,18 +9742,22 @@ Scope {
             screen: perScreen.modelData
             // Mapped only while open (or fading out) and on the Overlay layer, so it shows above fullscreen windows: changing the
             // layer of an already-mapped surface is ignored by Hyprland, so it cannot just stay mapped on Top. The glass backdrop
-            // below stays warm (hostShown is not tied to this window), so it still opens on ready-made frames. If the layer fade
+            // below stays loaded while open and for overlayUnloadMs after closing (bdWarm), so quick reopens find it ready; after that
+            // it is unloaded, so a hidden Spotlight keeps no backdrop copy (FBO + item tree) in its window. If the layer fade
             // looks off:  layerrule = noanim, macspot
             visible: root.spotlightEnabled && openish
             function spotItem() { var su = loaderItem(spotUi); return su ? su.spotItem : null; }
             readonly property bool openish: ui.pop === "spot" || (spotItem() !== null && spotItem().vis > 0)
             // set on the first open: the Spotlight UI (spotUi below) is built then and kept from that point on
             property bool spotEver: false
-            onOpenishChanged: { root.popCount += (openish ? 1 : -1); if (!openish) glassGo = false; else spotEver = true; }     // keeps the window-geometry poller running while Spotlight is open
+            onOpenishChanged: { root.popCount += (openish ? 1 : -1); if (!openish) glassGo = false; else spotEver = true; bdLinger = true; }     // keeps the window-geometry poller running while Spotlight is open
             // The windows behind Spotlight only start STREAMING once its open animation is over: starting every window capture
             // (a compositor round trip each) in the middle of the 220 ms pop was what made toggling Spotlight stutter. Until then the
             // backdrop shows the warm single captures (refreshed 4x a second), which is not visible in a half-transparent pop.
             property bool glassGo: false
+            property bool bdLinger: false
+            readonly property bool bdWarm: openish || bdLinger
+            Timer { interval: root.overlayUnloadMs; running: !spotWin.openish && spotWin.bdLinger; onTriggered: spotWin.bdLinger = false }
             Timer { interval: 420; running: spotWin.openish && !spotWin.glassGo; onTriggered: spotWin.glassGo = true }
             mask: Region { item: spotWin.openish ? spotShell : spotNoInput }
             Item { id: spotNoInput; width: 0; height: 0 }
@@ -9770,7 +9792,7 @@ Scope {
 
                 Loader {
                     id: spotBackdrop
-                    active: root.backdropLoaded
+                    active: root.backdropLoaded && spotWin.bdWarm
                     sourceComponent: backdropComp
                     onLoaded: { var it = loaderItem(spotBackdrop); it.regionOnly = true;
                                 it.hostShown = Qt.binding(function () { return spotWin.openish && !root.gaming; });
@@ -9780,7 +9802,7 @@ Scope {
                 }
 
                 // The Spotlight UI itself is built on its first open on this screen and then kept (startup cost: R4-1). Only the
-                // window shell, the auto-contrast timers and the warm glass backdrop above stay eager. `ui` reaches the search
+                // window shell and the auto-contrast timers stay eager (the glass backdrop above loads with each open, see bdWarm). `ui` reaches the search
                 // fields through the handles below, which are no-ops while Spotlight was never opened (its fields are empty then).
                 Loader {
                     id: spotUi

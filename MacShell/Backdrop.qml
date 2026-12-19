@@ -5,6 +5,33 @@ import Quickshell
     property var barRef: null
     property var uiRef: null
     property var winRef: null
+    // the screen's shared state (window list, desktop-icon layout, wallpaper decode key): see BackdropPool.qml.
+    // This view only draws it into its own window (textures cannot cross windows).
+    property var pool: barRef && winRef ? barRef.backdropPool(winRef.modelData.name) : null
+    property bool primary: false       // the bar's own view: publishes its flattened copy as pool.texture
+    readonly property Item texture: flatSrc
+    property var attachedPool: null
+    // leave a pool; one that is being destroyed (its screen was unplugged) has no methods left and needs no cleanup
+    function leavePool(p) {
+        if (!p || typeof p.detach !== "function") return;
+        p.detach(flatRoot);
+        if (p.texture === flatSrc) p.texture = null;
+    }
+    function bindPool() {
+        if (attachedPool === pool) return;
+        leavePool(attachedPool);
+        attachedPool = pool;
+        if (pool) {
+            pool.attach(flatRoot);
+            if (primary) pool.texture = flatSrc;
+        }
+    }
+    onPoolChanged: bindPool()
+    onPrimaryChanged: if (primary && attachedPool) attachedPool.texture = flatSrc
+    Component.onCompleted: bindPool()
+    Component.onDestruction: leavePool(attachedPool)
+    // does this view still hold the capture of row q of the shared model? (the pool's sweep waits for every view)
+    function holdsCapture(q) { var it = bd.repItem(wrep, q); return !!(it && it.cap && it.cap.held !== null); }
                         id: flatRoot
                         opacity: 0
                         property alias hostShown: bd.hostShown
@@ -127,20 +154,13 @@ import Quickshell
                             }
                         }
 
-                        // the desktop icons (files, folders, apps), same layout as the real desktop, so the glass shows them too
-                        property var deskLayout: {
-                            var d = barRef.hub ? barRef.hub.desktop : null;
-                            if (!d || !d.enabled || Quickshell.screens.length === 0) return ({});
-                            var wd = barRef.hub.widgets;
-                            var _items = d.items.length, _places = d.places, _rev = wd ? wd.rev : 0, _scale = wd ? wd.widgetScale : 1;
-                            return d.computeLayout(winRef.modelData.name, bd.width, bd.height);
-                        }
+                        // the desktop icons (files, folders, apps), same layout as the real desktop (pool.deskLayout), so the glass shows them too
                         Repeater {
                             model: (barRef.hub && barRef.hub.desktop && barRef.hub.desktop.enabled) ? barRef.hub.desktop.items : null
                             delegate: DesktopIcon {
                                 id: di
                                 required property var modelData
-                                readonly property var place: bd.deskLayout[modelData.name] || null
+                                readonly property var place: flatRoot.pool ? flatRoot.pool.deskLayout[modelData.name] || null : null
                                 visible: place !== null
                                 z: -1
                                 x: place ? place.x : 0
@@ -153,10 +173,10 @@ import Quickshell
                             }
                         }
 
-                        ListModel { id: wm }
+                        // one delegate per window behind the glass, over the screen's shared list (pool.model)
                         Repeater {
                             id: wrep
-                            model: wm
+                            model: flatRoot.pool ? flatRoot.pool.model : null
                             delegate: Item {
                                 id: gw
                                 required property string addr
@@ -289,60 +309,14 @@ import Quickshell
                                 if (it && it.cap) it.cap.snap();
                             }
                         }
+                        // the bar changed size: the pool re-synced the window list, now take fresh frames
                         Connections {
-                            target: barRef
-                            function onBarRelayout() { bd.sync(); bd.recapture(); }
-                        }
-                        function sync() {
-                            var mon = null, i;
-                            for (i = 0; i < barRef.monData.length; i++)
-                                if (barRef.monData[i].name === winRef.modelData.name) mon = barRef.monData[i];
-                            if (!mon) return;
-                            var ws = [mon.activeWorkspace ? mon.activeWorkspace.id : -999];
-                            if (mon.specialWorkspace && mon.specialWorkspace.id !== 0) ws.push(mon.specialWorkspace.id);
-                            var zoneBottom = bd.height;
-                            var want = {};
-                            var cs = barRef.glassClients;
-                            for (var c = 0; c < cs.length; c++) {
-                                var cl = cs[c];
-                                if (!cl.mapped || cl.hidden || cl.monitor !== mon.id || ws.indexOf(cl.workspace.id) < 0) continue;
-                                var x = cl.at[0] - mon.x, y = cl.at[1] - mon.y, w = cl.size[0], h = cl.size[1];
-                                if (x + w <= 0 || x >= bd.width || y + h <= 0 || y >= zoneBottom) continue;
-                                var z = cl.floating ? 100 - Math.min(cl.focusHistoryID, 90) : 0;
-                                want[cl.address] = { addr: cl.address, wx: x, wy: y, ww: w, wh: h, wz: z, gone: false };
-                            }
-                            for (var j = wm.count - 1; j >= 0; j--) {
-                                var cur = wm.get(j), a = cur.addr;
-                                if (want[a] === undefined) { if (!cur.gone) { wm.setProperty(j, "gone", true); sweep.restart(); } }
-                                else {
-                                    var nw = want[a];
-                                    if (cur.wx !== nw.wx || cur.wy !== nw.wy || cur.ww !== nw.ww || cur.wh !== nw.wh || cur.wz !== nw.wz || cur.gone !== nw.gone)
-                                        wm.set(j, nw);
-                                    delete want[a];
-                                }
-                            }
-                            for (var k in want) wm.append(want[k]);
-                        }
-                        // a closed window first lets go of its capture (gone → captureSource null), the item itself is removed a moment later
-                        Timer {
-                            id: sweep
-                            interval: 700
-                            onTriggered: {
-                                var retry = false;
-                                for (var q = wm.count - 1; q >= 0; q--) {
-                                    if (!wm.get(q).gone) continue;
-                                    var it = repItem(wrep, q);
-                                    if (it && it.cap && it.cap.held !== null) { retry = true; continue; }
-                                    wm.remove(q);
-                                }
-                                if (retry) restart();
-                            }
+                            target: flatRoot.pool
+                            function onRelaid() { bd.recapture(); }
                         }
                         Connections {
                             target: barRef
-                            function onGlassClientsChanged() { bd.sync(); if (bd.hostShown) bd.burst(); }
-                            function onMonDataChanged() { bd.sync(); }
+                            function onGlassClientsChanged() { if (bd.hostShown) bd.burst(); }
                         }
-                        Component.onCompleted: sync()
                     }
                     }
