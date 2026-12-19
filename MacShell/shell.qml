@@ -115,7 +115,16 @@ ShellRoot {
             var mx = mon ? mon.x : 0, my = mon ? mon.y : 0, mw = mon ? mon.width : 1920, mh = mon ? mon.height : 1080;
             return { x: mx + mw / 2 - 26, y: my + mh - 64, width: 52, height: 52 };
         }
+        // the focused window's address ("" when none): Hyprland's own active toplevel, else the last activewindowv2 event
+        function activeWindowAddr() {
+            var at = Hyprland.activeToplevel;
+            var a = normAddr(at ? at.address : "");
+            return a !== "" ? a : normAddr(lastActive);
+        }
         function minimizeWindow(addr) {
+            // "minimize active" (IPC / shortcut) passes no address: resolve the focused window first, so it gets the same
+            // record as a Dock minimize and can be restored from the Dock
+            if (normAddr(addr) === "") addr = activeWindowAddr();
             var hit = findToplevel(addr);
             var norm = hit ? hit.addr : normAddr(addr);
             if (!hit || !hit.ipc || !hit.ipc.at || !hit.ipc.size) {
@@ -204,6 +213,12 @@ ShellRoot {
             }
             return true;
         }
+        // Was notification `id` unread? The unread ones are the newest `unread` entries of the history; rows = macBar.notifSummaryRows()
+        // (newest first, capped at 40). An id beyond those 40 rows counts as unread only when the badge itself reaches past them.
+        function notifWasUnread(rows, unread, id) {
+            for (var i = 0; i < rows.length; i++) if (String(rows[i].nid) === String(id)) return i < unread;
+            return rows.length >= 40 && unread > rows.length;
+        }
         function hasMinimizedRecord(addr) {
             var norm = normAddr(addr);
             return norm !== "" && minimizedInfo[norm] !== undefined;
@@ -252,7 +267,7 @@ ShellRoot {
         // The glass no longer pauses while windows open / close (that made it lazy when a bunch of tiled terminals were opened / closed:
         // every open or close froze the whole backdrop for 350 ms, and a series of them kept it frozen). Only a close the shell itself is about
         // to send (preClose) and gaming pause it. MACSHELL_CHURNPAUSE=1 (environment) brings the old pause back.
-        readonly property bool glassHold: (churn && Quickshell.env("MACSHELL_CHURNPAUSE") !== "0") || storm || preClose || macBar.gaming
+        readonly property bool glassHold: (churn && Quickshell.env("MACSHELL_CHURNPAUSE") === "1") || storm || preClose || macBar.gaming
         property bool captureCut: false
         // ── capture storm ──
         // Windows opening / closing / re-tiling make Hyprland fail the frames that are in flight, and every failed capture is a context that is
@@ -268,9 +283,9 @@ ShellRoot {
         // Dock previews no longer pause as a whole while windows open / close (that froze every preview for ~1.5 s):
         // only the CLOSING window's own preview stops its live capture, the moment Hyprland announces the close
         // (before the toplevel is destroyed, so no frame is ever aborted in flight). Everything else keeps running.
-        // The menu bar's glass (Control Center, menus, popovers) sits out during capture storms, window churn,
-        // intentional closes and gaming so rapid open/close bursts never abort in-flight frames.
-        readonly property bool barHold: preClose || macBar.gaming || storm || (churn && Quickshell.env("MACSHELL_CHURNPAUSE") !== "0")
+        // The menu bar's glass (Control Center, menus, popovers) sits out during capture storms, intentional closes and gaming
+        // so rapid open/close bursts never abort in-flight frames; window churn pauses it only with MACSHELL_CHURNPAUSE=1, like the glass above.
+        readonly property bool barHold: preClose || macBar.gaming || storm || (churn && Quickshell.env("MACSHELL_CHURNPAUSE") === "1")
         readonly property bool previewHold: !windowCapture || storm || preClose || macBar.gaming
         property var closingWins: ({})
         onCaptureHoldChanged: { if (captureHold) cutDelay.restart(); else { cutDelay.stop(); captureCut = false; } }
@@ -313,21 +328,23 @@ ShellRoot {
         }
 
         property int wpAttempts: 0
-        Timer { id: wpKick; interval: 250; onTriggered: sharedHub.refreshWallpaper() }
+        // workspace / monitor events: only look whether the wallpaper changed (wallpaperSwitchProbe); settings files: full re-read
+        Timer { id: wpKick; interval: 250; onTriggered: sharedHub.wallpaperSwitchProbe() }
+        Timer { id: wpFileKick; interval: 250; onTriggered: sharedHub.refreshWallpaper() }
         function refreshWallpaper() { if (!wpProc.running) wpProc.running = true; }
         FileView {
             path: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/noctalia/settings.toml"
             preload: false
             watchChanges: true
             printErrors: false
-            onFileChanged: { sharedHub.wpAttempts = 0; wpKick.restart(); }
+            onFileChanged: { sharedHub.wpAttempts = 0; wpFileKick.restart(); }
         }
         FileView {
             path: Quickshell.env("HOME") + "/.config/hypr/hyprpaper.conf"
             preload: false
             watchChanges: true
             printErrors: false
-            onFileChanged: { sharedHub.wpAttempts = 0; wpKick.restart(); }
+            onFileChanged: { sharedHub.wpAttempts = 0; wpFileKick.restart(); }
         }
 
         // A wallpaper set from outside the shell (another tool, a script) sends no event. With awww/swww installed a
@@ -342,11 +359,55 @@ ShellRoot {
                 wpProc.running = true;                              // hyprpaper/Noctalia fallback: full parse
             }
         }
+        property var wallpaperTools: []                 // the installed ones of awww, swww, in that order
         Process {
             id: wallpaperToolCheck
-            command: ["sh", "-c", "command -v awww >/dev/null 2>&1 || command -v swww >/dev/null 2>&1"]
-            onExited: code => { sharedHub.wallpaperToolAvailable = (code === 0); }
+            command: ["sh", "-c", "for t in awww swww; do command -v $t >/dev/null 2>&1 && echo $t; done; true"]
+            stdout: StdioCollector {
+                onStreamFinished: {
+                    sharedHub.wallpaperTools = text.split("\n").map(function (t) { return t.trim(); }).filter(function (t) { return t !== ""; });
+                    sharedHub.wallpaperToolAvailable = sharedHub.wallpaperTools.length > 0;
+                    sharedHub.wallpaperSwitchProbe();       // first answer: the baseline later switches compare against
+                }
+            }
         }
+
+        // Workspace / monitor events (wpKick): did the wallpaper change? The full wpProc (a shell, an awk per settings file, several
+        // query | sed | head pipelines: 10-15 processes) ran on every workspace switch. Now one direct query of what shows the
+        // wallpaper (awww, else swww, else hyprpaper; the next one only when the one before has nothing to say) is compared with
+        // the last answer, and only a different answer runs wpProc. Noctalia's settings and hyprpaper.conf are watched files.
+        // The walk starts where the last answer came from, so a steady setup costs one process per switch.
+        property string wpSig: ""
+        property int wpStart: 0
+        function wpSwitchCmd(step) {
+            if (step < wallpaperTools.length) return [wallpaperTools[step], "query"];
+            return step === wallpaperTools.length ? ["hyprctl", "hyprpaper", "listactive"] : null;
+        }
+        function wallpaperSwitchProbe() {
+            var qs = [wpQuery0, wpQuery1, wpQuery2];
+            for (var i = 0; i < qs.length; i++) if (qs[i].running) return;
+            var st = wpSwitchCmd(wpStart) ? wpStart : 0;
+            qs[st].command = wpSwitchCmd(st);
+            qs[st].running = true;
+        }
+        function wpSwitchResult(step, text) {
+            var out = String(text || "").trim(), next = wpSwitchCmd(step + 1);
+            if (out === "" && next) {
+                var q = [wpQuery0, wpQuery1, wpQuery2][step + 1];
+                q.command = next;
+                q.running = true;
+                return;
+            }
+            wpStart = step;
+            var sig = step + ":" + out;
+            if (sig === wpSig) return;
+            var first = wpSig === "";
+            wpSig = sig;
+            if (!first) refreshWallpaper();
+        }
+        Process { id: wpQuery0; stdout: StdioCollector { onStreamFinished: sharedHub.wpSwitchResult(0, text) } }
+        Process { id: wpQuery1; stdout: StdioCollector { onStreamFinished: sharedHub.wpSwitchResult(1, text) } }
+        Process { id: wpQuery2; stdout: StdioCollector { onStreamFinished: sharedHub.wpSwitchResult(2, text) } }
         Process {
             id: liveWallpaperProc
             command: ["sh", "-c",
@@ -380,11 +441,12 @@ ShellRoot {
             command: ["hyprctl", "--batch", "j/monitors; j/clients"]
             stdout: StdioCollector {
                 onStreamFinished: {
+                    if (sharedHub.ipcOk) return;                     // the IPC path came back while this ran: it owns the geometry
                     if (text === sharedHub.geoLast) return;          // nothing moved: no JSON parse, no re-sync of every backdrop
                     var pair = BatchSplit.split(text);
                     if (!pair) { sharedHub.geoBatchBroken = true; sharedHub.requestGeo(); return; }
+                    sharedHub.geoChanged();                          // an unannounced change (a drag): keep polling fast for a moment
                     sharedHub.geoLast = text;
-                    sharedHub.geoHot = true; geoCool.restart();      // something changed: keep polling fast for a moment
                     sharedHub.monData = pair[0]; sharedHub.glassClients = pair[1];
                 }
             }
@@ -395,24 +457,80 @@ ShellRoot {
             command: ["sh", "-c", "printf '{\"m\":'; hyprctl -j monitors; printf ',\"c\":'; hyprctl -j clients; printf '}'"]
             stdout: StdioCollector {
                 onStreamFinished: {
+                    if (sharedHub.ipcOk || text === sharedHub.geoLast) return;   // (it used to count every poll as a change: 90 ms forever)
                     try {
                         var o = JSON.parse(text);
-                        sharedHub.geoLast = "";
-                        sharedHub.geoHot = true; geoCool.restart();
+                        sharedHub.geoChanged();
+                        sharedHub.geoLast = text;
                         sharedHub.monData = o.m; sharedHub.glassClients = o.c;
                     } catch (err) { }
                 }
             }
         }
-        // Fast (90 ms, exactly as before) while windows are opening / moving / being dragged, relaxed (250 ms) once
-        // nothing has changed for 1.5 s. A poll is one hyprctl process.
-        property bool geoHot: true
+        // How often geometry is read (IPC path and hyprctl fallback alike):
+        //   hot  (16 ms IPC / 90 ms hyprctl): a change nobody announced, i.e. a window dragged or resized with the mouse (Hyprland sends
+        //        no event for that), for 1.5 s after the last such change;
+        //   warm (250 ms): the 5 s after that, so the next drag is picked up quickly;
+        //   idle (1 s): a safety poll. Window / workspace events do not make it hot: j/clients already reports where a window is
+        //        animating TO, so a few settle reads after the event (geoSettle) see the final layout. (Every event used to mean
+        //        1.5 s of 60 Hz, ~90 refreshes, our own popovers' layer events included, and the idle poll ran at 2.5 Hz.)
+        readonly property bool geoWanted: barWantsGeo || dockWantsGeo || decorWantsGeo || wmWantsGeo
+        property bool geoHot: false
+        property bool geoWarm: false
         property string lastActive: ""
         property string geoLast: ""
         property string decorLast: ""
-        Timer { id: geoCool; interval: 1500; onTriggered: sharedHub.geoHot = false }
+        Timer { id: geoCool; interval: 1500; onTriggered: { sharedHub.geoHot = false; sharedHub.geoWarm = true; geoWarmT.restart(); } }
+        Timer { id: geoWarmT; interval: 5000; onTriggered: sharedHub.geoWarm = false }
+        // new geometry arrived: unless it is the first read after a reset (start, kickGeo) or an event's layout landing inside its settle
+        // window, it is an unannounced change (a drag) and the polling goes hot
+        function geoChanged() {
+            if (geoLast !== "" && (geoHot || Date.now() >= geoSettleUntil)) { geoHot = true; geoCool.restart(); }
+        }
+        // After a window / workspace / layer event: read at 16, 50, 120, 250 and 500 ms, then back to the idle rate.
+        property double geoSettleUntil: 0
+        property int settlePass: 0
+        readonly property var settleSteps: [16, 34, 70, 130, 250]
+        function geoSettle() {
+            if (!geoWanted) return;
+            geoSettleUntil = Date.now() + 600;
+            if (settleT.running && settleT.interval <= 50) return;        // a read is due within a frame or two anyway
+            settlePass = 0; settleT.interval = settleSteps[0]; settleT.restart();
+        }
+        Timer {
+            id: settleT
+            onTriggered: {
+                sharedHub.geoRead();
+                if (++sharedHub.settlePass < sharedHub.settleSteps.length) { interval = sharedHub.settleSteps[sharedHub.settlePass]; restart(); }
+            }
+        }
+        // one read from whichever source owns the geometry: IPC, or hyprctl while the fallback is active
+        readonly property bool geoFallback: geoWanted && !ipcOk && (ipcBroken || ipcMiss >= 3)
+        onGeoFallbackChanged: geoLast = ""                                 // the two sources fingerprint differently
+        function geoRead() {
+            if (!ipcBroken) ipcPoll();
+            if (geoFallback) requestGeo();
+        }
+        // One throttled way to ask Hyprland for fresh monitors / windows (events, kicks and polls all land here): the first call goes
+        // out at once, further calls within 16 ms fold into one trailing refresh. A workspace switch sends 4-6 events, each used to
+        // send its own refresh pair. monitors = also refresh the monitors (the windows are always refreshed).
+        property double geoReqAt: 0
+        property bool geoReqMon: false
+        function refreshGeo(monitors) {
+            if (monitors) geoReqMon = true;
+            if (geoReqT.running) return;
+            var wait = 16 - (Date.now() - geoReqAt);
+            if (wait <= 0) geoFlush();
+            else { geoReqT.interval = wait; geoReqT.restart(); }
+        }
+        function geoFlush() {
+            var mon = geoReqMon;
+            geoReqAt = Date.now(); geoReqMon = false;
+            try { if (mon) Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { ipcBroken = true; ipcOk = false; }
+        }
+        Timer { id: geoReqT; onTriggered: sharedHub.geoFlush() }
         // Relaxed one-shot refresh for WindowDecor title / focus updates without waking 60 Hz geometry polling
-        Timer { id: decorSync; interval: 40; onTriggered: { if (sharedHub.ipcOk && !sharedHub.ipcBroken) sharedHub.ipcPoll(); else if (sharedHub.decorWantsGeo) sharedHub.requestGeo(); } }
+        Timer { id: decorSync; interval: 40; onTriggered: sharedHub.geoRead() }
         Connections {
             target: Hyprland
             function onRawEvent(event) {
@@ -441,7 +559,7 @@ ShellRoot {
                 var en = event.name;
                 if (en === "windowtitle" || en === "windowtitlev2" || en === "activewindow") {
                     if (sharedHub.decorWantsGeo) {
-                        try { Hyprland.refreshToplevels(); } catch (err) { }
+                        sharedHub.refreshGeo(false);
                         decorSync.restart();
                     }
                     return;
@@ -454,7 +572,7 @@ ShellRoot {
                     || en === "moveworkspace" || en === "moveworkspacev2" || en === "movewindow" || en === "movewindowv2" || en === "fullscreen"
                     || en === "changefloatingmode" || en === "openwindow" || en === "closewindow"
                     || en === "monitoradded" || en === "monitoraddedv2" || en === "monitorremoved" || en === "monitorremovedv2") {
-                    try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
+                    sharedHub.refreshGeo(true);
                     if (en.indexOf("workspace") >= 0 || en.indexOf("focusedmon") === 0 || en.indexOf("monitor") === 0) wpKick.restart();   // per-workspace / per-monitor wallpapers
                     if (en === "monitoradded" || en === "monitoraddedv2" || en === "monitorremoved" || en === "monitorremovedv2") sharedHub.kickGeo();
                 }
@@ -464,12 +582,13 @@ ShellRoot {
                     sharedHub.lastActive = event.data;
                     tlDebounce.restart();
                     if (sharedHub.decorWantsGeo) {
-                        try { Hyprland.refreshToplevels(); } catch (err) { }
+                        sharedHub.refreshGeo(false);
                         decorSync.restart();
                     }
                     return;
                 }
-                sharedHub.geoHot = true; geoCool.restart(); tlDebounce.restart();
+                // everything else that moves windows (open / close, layers reserving space, ...): a few settle reads
+                sharedHub.geoSettle(); tlDebounce.restart();
             }
         }
         Connections {
@@ -477,8 +596,9 @@ ShellRoot {
             function onRawEvent(event) {
                 var en = event.name;
                 if (en === "closewindow") {
-                    var a = sharedHub.normAddr(String(event.data).replace(/^0x/i, "").trim().toLowerCase());
-                    if (a && a === sharedHub.lastActive) sharedHub.lastActive = "";
+                    // lastActive holds activewindowv2's raw data (no 0x prefix): compare both sides normalized
+                    var a = sharedHub.normAddr(event.data);
+                    if (a && a === sharedHub.normAddr(sharedHub.lastActive)) sharedHub.lastActive = "";
                 } else if (en === "monitoradded" || en === "monitoraddedv2" || en === "monitorremoved" || en === "monitorremovedv2") {
                     sharedHub.lastActive = "";
                 }
@@ -510,30 +630,45 @@ ShellRoot {
                 if (st.ready[a] === undefined) { st.ready[a] = Math.max(now + 220, st.last + 90); st.last = st.ready[a]; }
             }
         }
+        // normalized address (no 0x, lower case) -> toplevel, built once per tlTick / toplevel-list change. tlFor used to copy the whole
+        // toplevel list into JS and re-normalize every address on EVERY call: each backdrop / preview asks for each window, so a tick
+        // cost O(N^2). Reading tlTick and tlGen here keeps the callers' bindings re-evaluating on a list change, as the old scan did.
+        // First match wins, like the scan. Keys carry the 0x prefix.
+        property int tlGen: 0
+        Connections { target: Hyprland.toplevels; function onValuesChanged() { sharedHub.tlGen++; } }
+        function tlIndex() {
+            var st = tlState, key = tlTick + ":" + tlGen;
+            if (st.idx && st.idxKey === key) return st.idx;
+            var ts = Hyprland.toplevels.values, idx = {};
+            for (var i = 0; i < ts.length; i++) {
+                var a = String(ts[i].address || "").replace(/^0x/i, "").trim().toLowerCase();
+                if (a && idx["0x" + a] === undefined) idx["0x" + a] = ts[i];     // (prefixed: no key can hit Object.prototype)
+            }
+            st.idx = idx; st.idxKey = key;
+            return idx;
+        }
         function tlFor(addr) {
             var a = String(addr || "").replace(/^0x/i, "").trim().toLowerCase();
             if (!a || closingWins[a] === true) return null;
-            var ts = Hyprland.toplevels.values;
-            for (var i = 0; i < ts.length; i++) {
-                if (String(ts[i].address || "").replace(/^0x/i, "").trim().toLowerCase() !== a) continue;
-                var st = tlState, now = Date.now();
-                if (st.ready[a] === undefined) {
-                    st.ready[a] = Math.max(now + 220, st.last + 90);
-                    st.last = st.ready[a];
-                }
-                if (st.ready[a] > now) {
-                    if (st.next === 0 || st.ready[a] < st.next) { st.next = st.ready[a]; Qt.callLater(tlArm); }
-                    return null;
-                }
-                return ts[i].wayland;
+            var t = tlIndex()["0x" + a];
+            if (!t) return null;
+            var st = tlState, now = Date.now();
+            if (st.ready[a] === undefined) {
+                st.ready[a] = Math.max(now + 220, st.last + 90);
+                st.last = st.ready[a];
             }
-            return null;
+            if (st.ready[a] > now) {
+                if (st.next === 0 || st.ready[a] < st.next) { st.next = st.ready[a]; Qt.callLater(tlArm); }
+                return null;
+            }
+            return t.wayland;
         }
-        // Fallback path (hyprctl, three processes per poll). Only used while the fast path below is not available.
+        // Fallback path (one hyprctl process per poll). Only while the fast path below is broken or has missed 3 reads in a row
+        // (geoFallback), never next to it: the two used to alternate and the backdrops flapped between their answers.
         Timer {
-            interval: sharedHub.geoHot ? 90 : 250
+            interval: sharedHub.geoHot ? 90 : (sharedHub.geoWarm ? 250 : 1000)
             repeat: true
-            running: (sharedHub.barWantsGeo || sharedHub.dockWantsGeo || sharedHub.decorWantsGeo || sharedHub.wmWantsGeo) && !sharedHub.ipcOk
+            running: sharedHub.geoFallback
             triggeredOnStart: true
             onTriggered: sharedHub.requestGeo()
         }
@@ -546,6 +681,7 @@ ShellRoot {
         property int ipcFailCount: 0
         readonly property int ipcRetryMs: Math.min(60000, 2000 * Math.pow(2, Math.min(Math.max(0, ipcFailCount - 1), 5)))
         property int monTick: 0
+        property int ipcMiss: 0                 // IPC reads in a row that came back without data
         onIpcBrokenChanged: {
             if (ipcBroken) {
                 ipcFailCount = Math.min(ipcFailCount + 1, 10);
@@ -553,21 +689,23 @@ ShellRoot {
             }
         }
         onIpcOkChanged: if (ipcOk) ipcFailCount = 0
-        function ipcPoll() {
+        function ipcPoll(withMonitors) {
             var ts, ms, i, o, m, cl = [], mo = [];
             try {
                 ts = Hyprland.toplevels.values;
                 ms = Hyprland.monitors.values;
                 for (i = 0; i < ts.length; i++) { o = ts[i].lastIpcObject; if (o && o.address !== undefined) cl.push(o); }
                 for (i = 0; i < ms.length; i++) { m = ms[i].lastIpcObject; if (m && m.name !== undefined) mo.push(m); }
-                Hyprland.refreshToplevels();      // the answer lands in lastIpcObject and is read on the next tick
-                // monitors only change on workspace / monitor events (those refresh them right away, see onRawEvent): every 6th tick is plenty
-                if ((++monTick % 6) === 0) Hyprland.refreshMonitors();
+                // the answer lands in lastIpcObject and is read on the next poll. Monitors only change on workspace / monitor events
+                // (those refresh them right away, see onRawEvent): every 6th poll is plenty
+                refreshGeo(withMonitors === true || (++monTick % 6) === 0);
             } catch (err) { ipcBroken = true; ipcOk = false; return; }
-            if (mo.length === 0 || (ts.length > 0 && cl.length === 0)) { ipcOk = false; monData = []; glassClients = []; return; }
+            // no answer (yet): keep the last good geometry (clearing it blanked every backdrop until the next read) and leave it to
+            // the hyprctl fallback only after 3 misses in a row (geoFallback)
+            if (mo.length === 0 || (ts.length > 0 && cl.length === 0)) { ipcOk = false; ipcMiss++; return; }
+            ipcMiss = 0;
             ipcBroken = false;
             ipcOk = true;
-            tlSeed();
             // fingerprint the GEOMETRY only: a window retitling itself (a terminal, a browser tab, a player) is no
             // reason to wake the 60 Hz path — that kept it hot (and the main thread busy) the whole time.
             // A plain string (no JSON.stringify of nested arrays): this runs up to 60 times a second.
@@ -592,16 +730,18 @@ ShellRoot {
                 }
                 return;
             }
+            tlSeed();                             // only when the window list / layout changed: new windows always do
+            geoChanged();
             geoLast = key;
             decorLast = decorKey;
-            geoHot = true; geoCool.restart();
             monData = mo;
             glassClients = cl;
         }
         // Re-read monitors + windows right now (the bar changed size, so every tiled window just moved) and keep re-reading for a moment
         // while Hyprland settles, even when nothing is polling at the time. Forgets the last fingerprint so the result is always applied.
         function kickGeo() {
-            geoLast = ""; geoHot = true; geoCool.restart(); tlDebounce.restart();
+            geoLast = ""; tlDebounce.restart();
+            refreshGeo(true);
             kickPass = 0; kickT.restart();
         }
         property int kickPass: 0
@@ -609,8 +749,8 @@ ShellRoot {
             id: kickT; interval: 120; repeat: true
             onTriggered: {
                 sharedHub.kickPass++;
-                if (sharedHub.ipcOk && !sharedHub.ipcBroken) sharedHub.ipcPoll();
-                else { try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { } sharedHub.requestGeo(); }
+                if (!sharedHub.ipcBroken) sharedHub.ipcPoll(true);
+                if (sharedHub.geoFallback) sharedHub.requestGeo();      // (it forked hyprctl whenever IPC had not answered yet)
                 if (sharedHub.kickPass >= 6) kickT.stop();
             }
         }
@@ -623,12 +763,13 @@ ShellRoot {
             onTriggered: sharedHub.ipcBroken = false // main poll Timer (triggeredOnStart: true) immediately runs ipcPoll()
         }
         Timer {
-            // fast (60 Hz) for 1.5 s after any window event, otherwise a relaxed 2.5 Hz check (idle CPU)
-            interval: sharedHub.geoHot ? 16 : 400
+            // 60 Hz while a window is dragged / resized, 4 Hz for 5 s after that, otherwise a 1 Hz safety check (see geoHot above)
+            interval: sharedHub.geoHot ? 16 : (sharedHub.geoWarm ? 250 : 1000)
             repeat: true
             running: (sharedHub.barWantsGeo || sharedHub.dockWantsGeo || sharedHub.decorWantsGeo || sharedHub.wmWantsGeo) && !sharedHub.ipcBroken
             triggeredOnStart: true
             onTriggered: sharedHub.ipcPoll()
+            onRunningChanged: if (running) sharedHub.geoSettle()     // the first answer lands a few ms after the start read
         }
 
         // wallpaper the glass refracts (Noctalia settings.toml -> awww/swww/hyprpaper)
@@ -793,7 +934,12 @@ ShellRoot {
         function close(): void { macBar.notifPopRequest(false); }
         function clear(): void { macBar.notifClearAnimated(); }
         // the lock screen: a notification swiped away
-        function dismiss(id: int): void { macBar.notifDelete(id); macBar.notifUnread = Math.max(0, macBar.notifUnread - 1); }
+        // (only an unread card lowers the badge: dismissing an already-read or unknown id left the badge one short)
+        function dismiss(id: int): void {
+            var wasUnread = sharedHub.notifWasUnread(macBar.notifSummaryRows(), macBar.notifUnread, id);
+            macBar.notifDelete(id);
+            if (wasUnread) macBar.notifUnread = Math.max(0, macBar.notifUnread - 1);
+        }
     }
     // qs -c MacShell ipc call gaming toggle | on | off
     IpcHandler {

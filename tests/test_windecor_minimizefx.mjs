@@ -269,8 +269,10 @@ assert.match(barQml, /hub\.minimizeWindow/);
         lastActive: "aaa",
         geoHot: false,
         normAddr,
+        refreshGeo(monitors) { counters.refreshGeo++; if (monitors) counters.refreshMon++; },
+        geoSettle() { counters.geoSettle++; },
     };
-    const counters = { geoCool: 0, tlDebounce: 0, decorSync: 0, wpKick: 0, churnRelease: 0, closingForget: 0 };
+    const counters = { geoCool: 0, tlDebounce: 0, decorSync: 0, wpKick: 0, churnRelease: 0, closingForget: 0, refreshGeo: 0, refreshMon: 0, geoSettle: 0 };
     const mkT = (k) => ({ restart() { counters[k]++; } });
     const onRawEvent = new Function(
         ...rawSpec.params,
@@ -286,6 +288,9 @@ assert.match(barQml, /hub\.minimizeWindow/);
     assert.equal(counters.geoCool, 0);
     assert.equal(counters.tlDebounce, 1);
     assert.equal(counters.decorSync, 1);
+    assert.equal(counters.geoSettle, 0, "activewindowv2 must not start settle reads");
+    assert.equal(counters.refreshGeo, 1, "one throttled window refresh for the decor");
+    assert.equal(counters.refreshMon, 0);
 
     // S4 regression (poll path): ipcPoll publishes title/focus change when decorWantsGeo is true without waking geoHot
     const pState = {
@@ -298,12 +303,16 @@ assert.match(barQml, /hub\.minimizeWindow/);
         decorWantsGeo: true,
         monData: [],
         glassClients: [],
+        ipcMiss: 0,
+        geoSettleUntil: 0,
         geoCool: { restarts: 0, restart() { this.restarts++; } },
+        refreshGeo() {},
+        geoChanged() { if (this.geoLast !== "" && (this.geoHot || Date.now() >= this.geoSettleUntil)) { this.geoHot = true; this.geoCool.restart(); } },
     };
     const ipcPoll = new Function(
-        "Hyprland", "tlSeed", "geoCool", "s",
+        "Hyprland", "tlSeed", "geoCool", "s", ...pollSpec.params,
         pollSpec.body
-            .replace(/\b(ipcOk|ipcBroken|monTick|geoLast|decorLast|geoHot|decorWantsGeo|monData|glassClients)\b/g, "s.$1"),
+            .replace(/\b(ipcOk|ipcBroken|monTick|geoLast|decorLast|geoHot|decorWantsGeo|monData|glassClients|ipcMiss|refreshGeo|geoChanged)\b/g, "s.$1"),
     );
     ipcPoll(Hyprland, () => {}, pState.geoCool, pState);
     pState.geoHot = false;

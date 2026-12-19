@@ -75,8 +75,9 @@ function extractFn(src, name) {
     // MacBar burst() typo fixed (opt-in with === "1", not running by default via === "0")
     assert.match(backdropQml, /function burst\(\)\s*\{\s*if \(Quickshell\.env\("MACSHELL_BURST"\) !== "1"/);
 
-    // shell.qml barHold pauses on storm and churn by default
-    assert.match(shellQml, /readonly property bool barHold:.*storm.*churn && Quickshell\.env\("MACSHELL_CHURNPAUSE"\) !== "0"/);
+    // shell.qml barHold pauses on storm always and on churn only with MACSHELL_CHURNPAUSE=1, like glassHold (Item 546 BUG-010)
+    assert.match(shellQml, /readonly property bool barHold:.*storm.*churn && Quickshell\.env\("MACSHELL_CHURNPAUSE"\) === "1"/);
+    assert.match(shellQml, /readonly property bool glassHold:.*churn && Quickshell\.env\("MACSHELL_CHURNPAUSE"\) === "1"/);
 
     // MacDock glassRT respects glassHold/storm/churn
     assert.match(dockQml, /readonly property bool quiet:\s*root\.backdropDraining \|\| root\.glassHold/);
@@ -199,7 +200,12 @@ function extractFn(src, name) {
     const tlArm = () => {};
 
     const tlSeed = new Function("Hyprland", "tlState", "closingWins", "Date", tlSeedSpec.body);
-    const tlFor = new Function(...tlForSpec.params, "Hyprland", "tlState", "closingWins", "Date", "Qt", "tlArm", tlForSpec.body);
+    // tlFor looks the address up in tlIndex() (rebuilt per tlTick / toplevel-list generation, Item 546 PERF-005)
+    const tlIndexSpec = extractFn(shellQml, "tlIndex");
+    const tlIndexFn = new Function("Hyprland", "tlState", "tlTick", "tlGen", tlIndexSpec.body);
+    let tlGen = 0;
+    const tlForRaw = new Function(...tlForSpec.params, "Hyprland", "tlState", "closingWins", "Date", "Qt", "tlArm", "tlIndex", tlForSpec.body);
+    const tlFor = (addr, H, st, cw, D, Q, arm) => tlForRaw(addr, H, st, cw, D, Q, arm, () => tlIndexFn(H, st, 0, tlGen));
     const tlPrune = new Function("Hyprland", "tlState", tlPruneSpec.body);
 
     tlSeed(Hyprland, tlState, closingWins, FakeDate);
@@ -218,6 +224,8 @@ function extractFn(src, name) {
 
     // Once window disappears from Hyprland.toplevels, tlPrune removes normalized key
     Hyprland.toplevels.values = [];
+    tlGen++;                                   // the toplevel model's valuesChanged
+    assert.equal(tlFor("abc123", Hyprland, tlState, closingWins, FakeDate, Qt, tlArm), null, "a gone window must not come from a stale index");
     tlPrune(Hyprland, tlState);
     assert.equal(tlState.ready["abc123"], undefined);
 }
