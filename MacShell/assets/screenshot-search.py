@@ -39,8 +39,12 @@ def __getattr__(name: str):
 
 def _client_fast_entry() -> int:
     # AI4-PERF-002: emit ready before importing os/json/core so cold-start stays ~5-7 ms.
-    sys.stdout.write('{"type":"ready"}\n')
-    sys.stdout.flush()
+    try:
+        sys.stdout.write('{"type":"ready"}\n')
+        sys.stdout.flush()
+    except BrokenPipeError:
+        _silence_stdout()
+        return 0
     import os
     import select
     idle = 600.0
@@ -61,10 +65,26 @@ def _client_fast_entry() -> int:
     return _core().client_loop(ready_emitted=True, initial_data=first)
 
 
+def _silence_stdout() -> None:
+    try:
+        import os
+        fd = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(fd, sys.stdout.fileno())
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
+
+
 def main() -> int:
-    if len(sys.argv) >= 2 and sys.argv[1] == "client":
-        return _client_fast_entry()
-    return _core().main(description=__doc__)
+    try:
+        if len(sys.argv) >= 2 and sys.argv[1] == "client":
+            return _client_fast_entry()
+        return _core().main(description=__doc__)
+    except BrokenPipeError:
+        _silence_stdout()
+        return 0
 
 
 if __name__ == "__main__":

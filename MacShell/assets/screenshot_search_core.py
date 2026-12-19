@@ -14,6 +14,7 @@ _LAZY_MODS = {
     "errno": "errno",
     "fcntl": "fcntl",
     "json": "json",
+    "math": "math",
     "re": "re",
     "shutil": "shutil",
     "sqlite3": "sqlite3",
@@ -451,6 +452,16 @@ PROMPT_WITH_WINDOW_APP = (
 )
 
 
+def _safe_limit(raw, default: int = 60) -> int:
+    """AI5-BUG-012: reject bool/NaN/Infinity/malformed limits instead of crashing a worker."""
+    try:
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and _mod("math").isfinite(raw):
+            return max(1, min(60, int(raw)))
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return default
+
+
 def _safe_req_id(val):
     """Allow only int (excluding bool) or str (max 64 chars); otherwise None."""
     if isinstance(val, bool):
@@ -488,24 +499,29 @@ def file_stamp(info):
     return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
 
 
-def screenshot_files(folder):
+def _screenshot_source_dirs(folder):
     desktop = _h("desktop_folder")().resolve()
     home = _Path(os.path.expanduser("~"))
     path = _Path(folder).expanduser() if folder else home / "Pictures" / "Screenshots"
     chosen = (home / path).resolve()
-    for source in dict.fromkeys((desktop, chosen)):
+    return desktop, home.resolve(), list(dict.fromkeys((desktop, chosen)))
+
+
+def screenshot_files(folder):
+    desktop, home, sources = _screenshot_source_dirs(folder)
+    for source in sources:
         try:
             entries = list(source.iterdir())
-        except FileNotFoundError:
+        except OSError:
             continue
         for image in entries:
             if image.suffix.lower() not in IMAGE_TYPES:
                 continue
-            if source in (desktop, home.resolve()) and not image.name.lower().startswith("screenshot-"):
+            if source in (desktop, home) and not image.name.lower().startswith("screenshot-"):
                 continue
             try:
                 info = image.lstat()
-            except FileNotFoundError:
+            except OSError:
                 continue
             if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_IMAGE_BYTES:
                 yield str(image), _h("file_stamp")(info), info.st_mtime_ns
@@ -1045,7 +1061,7 @@ def describe(data, mime_type, port, window_app=""):
         headers["Authorization"] = "Bearer " + token
     try:
         with _closing(http.client.HTTPConnection("127.0.0.1", port, timeout=_h("vision_timeout")(prompt, 512))) as conn:
-            conn.request("POST", "/v1/chat/completions", json_mod.dumps(request), headers)
+            conn.request("POST", "/v1/chat/completions", json_mod.dumps(request, allow_nan=False), headers)
             response = conn.getresponse()
             if response.status in (400, 413, 422):
                 raise ImageRejected
@@ -1249,38 +1265,276 @@ def open_index_db(db_path=None, timeout: float = 2.0):
     return db
 
 
-def index(db, folder, port, rename_since_ms):
-    sub = _mod("subprocess")
-    _h("ensure_schema")(db)
-    files = {path: (stamp, mtime) for path, stamp, mtime in _h("screenshot_files")(folder)}
-    existing = db.execute("SELECT id, path, stamp FROM shots_meta").fetchall()
-    to_delete = []
-    for rowid, path, stamp in existing:
-        current = files.get(path)
-        if current is None or stamp != current[0]:
-            to_delete.append((rowid,))
-        else:
-            del files[path]
-    to_insert = [(os.path.basename(path), path, stamp, mtime) for path, (stamp, mtime) in files.items()]
-    if not existing and len(to_insert) >= 256:
-        # Bulk initial load: insert into shots_meta without per-row trigger overhead, then single FTS5 rebuild (~2x faster).
-        def _bulk_load():
-            db.execute("DROP TRIGGER IF EXISTS shots_meta_ai")
-            db.executemany("INSERT INTO shots_meta(name, path, stamp, modified) VALUES (?, ?, ?, ?)", to_insert)
-            db.execute("INSERT INTO shots(shots) VALUES('rebuild')")
-            db.execute(_SCHEMA_TRIGGER_AI_SQL)
-        _run_atomic_ddl(db, _bulk_load)
-    elif to_delete or to_insert:
-        with db:
-            if to_delete:
-                db.executemany("DELETE FROM shots_meta WHERE id = ?", to_delete)
-            if to_insert:
-                db.executemany("INSERT INTO shots_meta(name, path, stamp, modified) VALUES (?, ?, ?, ?)", to_insert)
+# ── AI5-PERF-005: Linux inotify incremental screenshot indexer ──
 
-    # tesseract --list-langs starts a process on every pass; with an empty index there is nothing to OCR or re-OCR.
-    languages = (_h("ocr_languages")()
-                 if _mod("shutil").which("tesseract") and db.execute("SELECT 1 FROM shots_meta LIMIT 1").fetchone()
-                 else "")
+_IN_MODIFY = 0x00000002
+_IN_CLOSE_WRITE = 0x00000008
+_IN_MOVED_FROM = 0x00000040
+_IN_MOVED_TO = 0x00000080
+_IN_CREATE = 0x00000100
+_IN_DELETE = 0x00000200
+_IN_DELETE_SELF = 0x00000400
+_IN_MOVE_SELF = 0x00000800
+_IN_UNMOUNT = 0x00002000
+_IN_Q_OVERFLOW = 0x00004000
+_IN_IGNORED = 0x00008000
+_IN_ISDIR = 0x40000000
+_IN_NONBLOCK = 0o0004000
+_IN_CLOEXEC = 0o2000000
+_IN_WATCH_MASK = (
+    _IN_CLOSE_WRITE | _IN_MODIFY | _IN_CREATE | _IN_DELETE |
+    _IN_MOVED_TO | _IN_MOVED_FROM | _IN_DELETE_SELF | _IN_MOVE_SELF
+)
+_IN_REBUILD_MASK = _IN_Q_OVERFLOW | _IN_DELETE_SELF | _IN_MOVE_SELF | _IN_UNMOUNT | _IN_IGNORED
+
+_INOTIFY_LIBC = None
+_INOTIFY_LOADED = False
+_INOTIFY_STRUCT = None
+_INOTIFY_STATES = {}
+_INOTIFY_ATEXIT = False
+
+
+def _inotify_libc():
+    global _INOTIFY_LIBC, _INOTIFY_LOADED, _INOTIFY_STRUCT
+    if _INOTIFY_LOADED:
+        return _INOTIFY_LIBC
+    _INOTIFY_LOADED = True
+    try:
+        import ctypes
+        import ctypes.util
+        import struct
+        lib_name = ctypes.util.find_library("c") or "libc.so.6"
+        libc = ctypes.CDLL(lib_name, use_errno=True)
+        libc.inotify_init1.argtypes = [ctypes.c_int]
+        libc.inotify_init1.restype = ctypes.c_int
+        libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        libc.inotify_add_watch.restype = ctypes.c_int
+        _INOTIFY_STRUCT = struct.Struct("=iIII")
+        _INOTIFY_LIBC = libc
+    except Exception:
+        _INOTIFY_LIBC = None
+    return _INOTIFY_LIBC
+
+
+def _inotify_init() -> int:
+    libc = _inotify_libc()
+    if libc is None:
+        return -1
+    try:
+        fd = int(libc.inotify_init1(_IN_NONBLOCK | _IN_CLOEXEC))
+    except Exception:
+        return -1
+    return fd if fd >= 0 else -1
+
+
+def _inotify_add_watch(fd: int, path: str) -> int:
+    if fd < 0:
+        return -1
+    libc = _inotify_libc()
+    if libc is None:
+        return -1
+    try:
+        return int(libc.inotify_add_watch(fd, os.fsencode(path), _IN_WATCH_MASK))
+    except Exception:
+        return -1
+
+
+def _inotify_drain(fd: int):
+    """Non-blocking inotify drain. Returns list of (wd, mask, name_bytes), or None on hard error."""
+    if fd is None or fd < 0:
+        return None
+    import errno as _errno
+    events = []
+    st = _INOTIFY_STRUCT
+    if st is None:
+        _inotify_libc()
+        st = _INOTIFY_STRUCT
+        if st is None:
+            return None
+    while True:
+        try:
+            data = os.read(fd, 65536)
+        except BlockingIOError:
+            break
+        except OSError as error:
+            if error.errno in (_errno.EAGAIN, _errno.EWOULDBLOCK):
+                break
+            return None
+        if not data:
+            break
+        off = 0
+        size = len(data)
+        while off + 16 <= size:
+            wd, mask, _cookie, length = st.unpack_from(data, off)
+            off += 16
+            name = data[off:off + min(length, max(0, size - off))].split(b"\x00", 1)[0]
+            off += (length + 15) & ~15
+            events.append((wd, mask, name))
+    return events
+
+
+def _inotify_destroy_state(key) -> None:
+    state = _INOTIFY_STATES.pop(key, None)
+    if state is None:
+        return
+    fd = state.get("fd", -1)
+    if fd is not None and fd >= 0:
+        state["fd"] = -1
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _close_all_inotify_states() -> None:
+    for key in list(_INOTIFY_STATES):
+        _inotify_destroy_state(key)
+
+
+def _register_inotify_atexit() -> None:
+    global _INOTIFY_ATEXIT
+    if not _INOTIFY_ATEXIT:
+        import atexit
+        atexit.register(_close_all_inotify_states)
+        _INOTIFY_ATEXIT = True
+
+
+def _db_state_key(db) -> str:
+    try:
+        for _seq, name, filename in db.execute("PRAGMA database_list").fetchall():
+            if name == "main" and filename:
+                return os.path.abspath(filename)
+    except Exception:
+        pass
+    return f"id:{id(db)}"
+
+
+def _folder_state_key(folder) -> str:
+    home = _Path(os.path.expanduser("~"))
+    path = _Path(folder).expanduser() if folder else home / "Pictures" / "Screenshots"
+    return str((home / path).resolve())
+
+
+def _make_inotify_state(key, folder):
+    desktop, home, sources = _screenshot_source_dirs(folder)
+    fd = _inotify_init()
+    if fd < 0:
+        return None
+    watches = {}
+    dir_sig = []
+    try:
+        for src in sources:
+            spath = str(src)
+            try:
+                info = os.stat(spath)
+            except OSError:
+                dir_sig.append((spath, 0))
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                dir_sig.append((spath, 0))
+                continue
+            wd = _inotify_add_watch(fd, spath)
+            if wd < 0:
+                raise OSError("inotify_add_watch failed")
+            watches[wd] = spath
+            dir_sig.append((spath, info.st_ino))
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None
+    state = {
+        "fd": fd,
+        "watches": watches,
+        "dir_sig": dir_sig,
+        "desktop_dir": str(desktop),
+        "home_dir": str(home),
+        "languages": "",
+        "languages_known": False,
+        "last_port": None,
+        "pending": False,
+        "last_result": None,
+    }
+    _INOTIFY_STATES[key] = state
+    _register_inotify_atexit()
+    return state
+
+
+def _inotify_state_valid(state) -> bool:
+    fd = state.get("fd", -1)
+    if fd is None or fd < 0:
+        return False
+    for spath, ino in state.get("dir_sig", ()):
+        try:
+            info = os.stat(spath)
+        except OSError:
+            if ino != 0:
+                return False
+            continue
+        if ino == 0 or not stat.S_ISDIR(info.st_mode) or info.st_ino != ino:
+            return False
+    return True
+
+
+def _apply_inotify_events(db, state, events) -> bool:
+    desktop = _Path(state["desktop_dir"])
+    home = _Path(state["home_dir"])
+    touched = {}
+    for wd, mask, name in events:
+        if mask & _IN_REBUILD_MASK:
+            return False
+        if wd < 0:
+            return False
+        dpath = state["watches"].get(wd)
+        if dpath is None:
+            return False
+        if mask & _IN_ISDIR:
+            return False  # New/removed subdirectory: fall back to a full scan.
+        if not name:
+            continue
+        fname = os.fsdecode(name)
+        path = os.path.join(dpath, fname)
+        touched[path] = (dpath, fname)
+    try:
+        with db:
+            for path, (dpath, fname) in touched.items():
+                if _Path(fname).suffix.lower() not in IMAGE_TYPES:
+                    continue
+                if _Path(dpath) in (desktop, home) and not fname.lower().startswith("screenshot-"):
+                    continue
+                try:
+                    info = os.lstat(path)
+                except OSError:
+                    info = None
+                valid = (info is not None and stat.S_ISREG(info.st_mode)
+                         and 0 < info.st_size <= MAX_IMAGE_BYTES)
+                if valid:
+                    stamp = _h("file_stamp")(info)
+                    row = db.execute("SELECT id, stamp FROM shots_meta WHERE path = ?", (path,)).fetchone()
+                    if row is not None and row[1] == stamp:
+                        continue
+                    if row is not None:
+                        db.execute("DELETE FROM shots_meta WHERE id = ?", (row[0],))
+                    db.execute(
+                        "INSERT INTO shots_meta(name, path, stamp, modified) VALUES (?, ?, ?, ?)",
+                        (fname, path, stamp, info.st_mtime_ns),
+                    )
+                else:
+                    db.execute("DELETE FROM shots_meta WHERE path = ?", (path,))
+    except Exception:
+        return False
+    return True
+
+
+def _compute_languages(db) -> str:
+    if _mod("shutil").which("tesseract") and db.execute("SELECT 1 FROM shots_meta LIMIT 1").fetchone():
+        return _h("ocr_languages")()
+    return ""
+
+
+def _process_media(db, port, rename_since_ms, languages):
+    sub = _mod("subprocess")
     if languages:
         pending = db.execute("""SELECT id, path, stamp FROM shots_meta
             WHERE ocr_lang IS NULL OR ocr_lang <> ? ORDER BY modified DESC LIMIT 24""",
@@ -1334,7 +1588,79 @@ def index(db, folder, port, rename_since_ms):
         pending = True
     if port and db.execute("SELECT 1 FROM shots_meta WHERE vision_done IS NULL LIMIT 1").fetchone():
         pending = True
-    return {"ocr": bool(languages), "vision": vision, "pending": pending}
+    return vision, pending
+
+
+def _full_index(db, folder, port, rename_since_ms):
+    files = {path: (stamp, mtime) for path, stamp, mtime in _h("screenshot_files")(folder)}
+    existing = db.execute("SELECT id, path, stamp FROM shots_meta").fetchall()
+    to_delete = []
+    for rowid, path, stamp in existing:
+        current = files.get(path)
+        if current is None or stamp != current[0]:
+            to_delete.append((rowid,))
+        else:
+            del files[path]
+    to_insert = [(os.path.basename(path), path, stamp, mtime) for path, (stamp, mtime) in files.items()]
+    if not existing and len(to_insert) >= 256:
+        # Bulk initial load: insert into shots_meta without per-row trigger overhead, then single FTS5 rebuild (~2x faster).
+        def _bulk_load():
+            db.execute("DROP TRIGGER IF EXISTS shots_meta_ai")
+            db.executemany("INSERT INTO shots_meta(name, path, stamp, modified) VALUES (?, ?, ?, ?)", to_insert)
+            db.execute("INSERT INTO shots(shots) VALUES('rebuild')")
+            db.execute(_SCHEMA_TRIGGER_AI_SQL)
+        _run_atomic_ddl(db, _bulk_load)
+    elif to_delete or to_insert:
+        with db:
+            if to_delete:
+                db.executemany("DELETE FROM shots_meta WHERE id = ?", to_delete)
+            if to_insert:
+                db.executemany("INSERT INTO shots_meta(name, path, stamp, modified) VALUES (?, ?, ?, ?)", to_insert)
+
+    # tesseract --list-langs starts a process on every pass; with an empty index there is nothing to OCR or re-OCR.
+    languages = _compute_languages(db)
+    vision, pending = _process_media(db, port, rename_since_ms, languages)
+    return {"ocr": bool(languages), "vision": vision, "pending": pending}, languages
+
+
+def index(db, folder, port, rename_since_ms):
+    _h("ensure_schema")(db)
+    key = (_db_state_key(db), _folder_state_key(folder))
+    state = _INOTIFY_STATES.get(key)
+    if state is not None:
+        if _inotify_state_valid(state):
+            events = _h("_inotify_drain")(state["fd"])
+            if events is not None and not any(mask & _IN_REBUILD_MASK for _wd, mask, _name in events):
+                if not events:
+                    # AI5-PERF-005 no-op fast path: zero events + unchanged dirs -> skip 10k lstat/FTS scan.
+                    if (state.get("languages_known") and state.get("last_port") == port
+                            and not state.get("pending") and state.get("last_result") is not None):
+                        return dict(state["last_result"])
+                    languages = state.get("languages", "")
+                    vision, pending = _process_media(db, port, rename_since_ms, languages)
+                    result = {"ocr": bool(languages), "vision": vision, "pending": pending}
+                    state["last_result"] = dict(result)
+                    state["last_port"] = port
+                    state["pending"] = bool(pending)
+                    return result
+                if _apply_inotify_events(db, state, events):
+                    languages = state.get("languages", "")
+                    vision, pending = _process_media(db, port, rename_since_ms, languages)
+                    result = {"ocr": bool(languages), "vision": vision, "pending": pending}
+                    state["last_result"] = dict(result)
+                    state["last_port"] = port
+                    state["pending"] = bool(pending)
+                    return result
+        _inotify_destroy_state(key)
+    state = _make_inotify_state(key, folder)
+    result, languages = _full_index(db, folder, port, rename_since_ms)
+    if state is not None:
+        state["languages"] = languages
+        state["languages_known"] = True
+        state["last_result"] = dict(result)
+        state["last_port"] = port
+        state["pending"] = bool(result.get("pending"))
+    return result
 
 
 # ── AI2-PERF-011 / AI4-PERF-004: cached read-only SQLite connection + mmap_size ──
@@ -1627,7 +1953,7 @@ def _daemon_connect(timeout: float = 30.0):
 def _sock_roundtrip(sock, req: dict, timeout: float = 30.0):
     json_mod = _mod("json")
     sock.settimeout(timeout)
-    sock.sendall(json_mod.dumps(req, separators=(",", ":")).encode("utf-8") + b"\n")
+    sock.sendall(json_mod.dumps(req, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n")
     buf = b""
     while b"\n" not in buf and len(buf) < DAEMON_MAX_LINE_BYTES:
         chunk = sock.recv(65536)
@@ -1722,7 +2048,7 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
         nonlocal json_mod
         if json_mod is None:
             json_mod = _mod("json")
-        emit_raw(json_mod.dumps(obj, separators=(",", ":")) + "\n")
+        emit_raw(json_mod.dumps(obj, separators=(",", ":"), allow_nan=False) + "\n")
 
     def handle_line(line: bytes) -> None:
         nonlocal json_mod
@@ -1735,7 +2061,7 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
             json_mod = _mod("json")
         try:
             req = json_mod.loads(line.decode("utf-8", errors="replace"))
-        except ValueError:
+        except (ValueError, RecursionError):
             emit({"ok": False, "error": "bad request"})
             return
         if not isinstance(req, dict):
@@ -1751,10 +2077,7 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
             emit({"id": req_id, "ok": True, "result": {"stopped": True}})
         elif op == "search":
             query = str(req.get("query") or "")[:400]
-            try:
-                limit = max(1, min(60, int(req.get("limit", 60))))
-            except (TypeError, ValueError):
-                limit = 60
+            limit = _safe_limit(req.get("limit", 60))
             try:
                 out = call_daemon({"op": "search", "query": query, "limit": limit})
             except Exception:
@@ -1917,7 +2240,12 @@ def serve() -> int:
     stop = threading_mod.Event()
     wake_r, wake_w = _make_wake_pipe()
 
+    wake_closed = [False]
+    sem = threading_mod.BoundedSemaphore(32)
+
     def wake() -> None:
+        if wake_closed[0]:
+            return
         try:
             os.write(wake_w, b"\x01")
         except OSError:
@@ -1940,16 +2268,24 @@ def serve() -> int:
     def handle(conn) -> None:
         cur_thread = threading_mod.current_thread()
         try:
-            # 0-Hz idle in worker threads: shutdown/idle-exit unblocks recv() via SHUT_RDWR.
-            conn.settimeout(None)
+            # AI5-BUG-014: monotone 5.0 s request-read deadline (slowloris disconnect, bounded keepalive).
             buf = b""
+            read_deadline = None
             while not stop.is_set():
+                wait = 5.0 if read_deadline is None else read_deadline - time.monotonic()
+                if wait <= 0:
+                    break
                 try:
+                    conn.settimeout(wait)
                     chunk = conn.recv(65536)
+                except (socket.timeout, TimeoutError):
+                    break
                 except OSError:
                     break
                 if not chunk:
                     break
+                if read_deadline is None:
+                    read_deadline = time.monotonic() + 5.0
                 buf += chunk
                 # AI4-BUG-011: bound daemon NDJSON buffer to DAEMON_MAX_LINE_BYTES (4 MiB).
                 if len(buf) > DAEMON_MAX_LINE_BYTES:
@@ -1960,6 +2296,7 @@ def serve() -> int:
                     break
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
+                    read_deadline = None if not buf else time.monotonic() + 5.0
                     if not line.strip():
                         continue
                     want_stop = False
@@ -1969,7 +2306,7 @@ def serve() -> int:
                     try:
                         try:
                             req = json_mod.loads(line.decode("utf-8", errors="replace"))
-                        except ValueError:
+                        except (ValueError, RecursionError):
                             resp = {"ok": False, "error": "bad request"}
                         else:
                             req = req if isinstance(req, dict) else {}
@@ -1980,10 +2317,7 @@ def serve() -> int:
                             elif op == "ping":
                                 resp = {"ok": True, "result": {"pong": True}}
                             elif op == "search":
-                                try:
-                                    limit = max(1, min(60, int(req.get("limit", 60))))
-                                except (TypeError, ValueError):
-                                    limit = 60
+                                limit = _safe_limit(req.get("limit", 60))
                                 try:
                                     resp = {"ok": True, "result": _h("search")(str(req.get("query") or "")[:400], limit=limit)}
                                 except Exception as error:
@@ -1992,13 +2326,13 @@ def serve() -> int:
                                 resp = {"ok": False, "error": "unsupported request"}
                         # AI2-BUG-003: send reply before stop.set() so stop callers never hit EOF / JSONDecodeError.
                         try:
-                            conn.sendall(json_mod.dumps(resp, separators=(",", ":")).encode("utf-8") + b"\n")
+                            conn.sendall(json_mod.dumps(resp, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n")
                             if want_stop:
                                 try:
                                     conn.shutdown(socket.SHUT_WR)
                                 except OSError:
                                     pass
-                        except OSError:
+                        except (OSError, ValueError):
                             if want_stop:
                                 stop.set()
                                 wake()
@@ -2024,6 +2358,10 @@ def serve() -> int:
             try:
                 conn.close()
             except OSError:
+                pass
+            try:
+                sem.release()
+            except (ValueError, AttributeError):
                 pass
 
     try:
@@ -2072,12 +2410,32 @@ def serve() -> int:
                 except OSError:
                     pass
                 continue
-            t = threading_mod.Thread(target=handle, args=(conn,), daemon=True)
-            with active_lock:
-                conns.add(conn)
-                threads.add(t)
-                last[0] = time.monotonic()
-            t.start()
+            if not sem.acquire(False):
+                try:
+                    conn.sendall(b'{"ok":false,"error":"busy"}\n')
+                except OSError:
+                    pass
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                continue
+            try:
+                t = threading_mod.Thread(target=handle, args=(conn,), daemon=True)
+                with active_lock:
+                    conns.add(conn)
+                    threads.add(t)
+                    last[0] = time.monotonic()
+                t.start()
+            except Exception:
+                try:
+                    sem.release()
+                except ValueError:
+                    pass
+                try:
+                    conn.close()
+                except OSError:
+                    pass
     finally:
         stop.set()
         try:
@@ -2098,11 +2456,13 @@ def serve() -> int:
             if rem <= 0:
                 break
             t.join(timeout=rem)
-        for fd in (wake_r, wake_w):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+        with active_lock:
+            wake_closed[0] = True
+            for fd in (wake_r, wake_w):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         _h("_close_db_cache")()
         if bound_inode is not None:
             try:
@@ -2134,7 +2494,7 @@ def main(description=None) -> int:
                         out = _h("_daemon_call")({"op": "search", "query": rest[0]})
                     except Exception:
                         out = _h("search")(rest[0])
-                    print(_mod("json").dumps(out))
+                    print(_mod("json").dumps(out, allow_nan=False))
                     return 0
                 except Exception as error:
                     sqlite_mod = sys.modules.get("sqlite3")
@@ -2173,7 +2533,7 @@ def main_cli(argv=None, description=None) -> int:
                 out = _h("_daemon_call")({"op": "search", "query": args.query})
             except Exception:
                 out = _h("search")(args.query)
-            print(json_mod.dumps(out))
+            print(json_mod.dumps(out, allow_nan=False))
         elif args.action == "tag":
             window_class, window_title = _h("resolve_hyprland_window")(args.mode, args.arg1, args.arg2, args.arg3)
             if window_class or window_title:
@@ -2202,9 +2562,9 @@ def main_cli(argv=None, description=None) -> int:
                 if signature:  # set by assets/screenshot-index-check.py: remember the state for the next cheap check
                     stamp = directory / "scan.stamp"
                     temp = stamp.with_name("scan.stamp.tmp")
-                    temp.write_text(signature + "\n" + ("pending" if pending else "clean") + "\n" + json_mod.dumps(result) + "\n")
+                    temp.write_text(signature + "\n" + ("pending" if pending else "clean") + "\n" + json_mod.dumps(result, allow_nan=False) + "\n")
                     temp.replace(stamp)
-                print(json_mod.dumps(result))
+                print(json_mod.dumps(result, allow_nan=False))
     except (OSError, ValueError, sqlite.Error, sub_mod.SubprocessError) as error:
         print(f"Screenshot search: {error}", file=sys.stderr)
         return 1
