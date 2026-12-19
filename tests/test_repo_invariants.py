@@ -27,8 +27,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 75
-EXPECTED_ALLOWLIST_SHA256 = "7388ffa41663e6f08b344393fee5b96978022d781dab9d8849f16de5d6f9298f"
+EXPECTED_ALLOWLIST_COUNT = 68
+EXPECTED_ALLOWLIST_SHA256 = "c362aa21e30d24f45ed3e33624bf8eeeaf5bb3de5d0b901c7104104fcb5708c0"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -1056,6 +1056,22 @@ public:
         return !hasQmlAssetSuffix(lit);
     }
 
+    bool isRootUnshadowedProperty(ExpressionNode *e, const QString &prop) const {
+        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(e));
+        if (!fm || fm->name != prop) return false;
+        auto *baseId = cast<IdentifierExpression *>(unwrapExpr(fm->base));
+        return baseId && baseId->name == QLatin1String("root") && !isShadowedLocalVar(QStringLiteral("root"));
+    }
+
+    bool isQuickshellHomePlusExactLiteral(ExpressionNode *e, const QString &expectedLit) const {
+        auto *be = cast<BinaryExpression *>(unwrapExpr(e));
+        if (!be || be->op != QSOperator::Add) return false;
+        if (!isQuickshellEnvCall(be->left, QStringLiteral("HOME"))) return false;
+        QString lit;
+        if (!evalPureStringLiteral(be->right, lit)) return false;
+        return lit == expectedLit;
+    }
+
     bool isSafeConfigBase(ExpressionNode *e) const {
         e = unwrapExpr(e);
         if (auto *id = cast<IdentifierExpression *>(e)) {
@@ -1073,6 +1089,11 @@ public:
                 || mn == QLatin1String("dockConfigDir")
                 || mn == QLatin1String("settingsDir")
                 || mn == QLatin1String("cfgDir");
+        }
+        if (auto *be = cast<BinaryExpression *>(e); be && be->op == QSOperator::Or) {
+            // Exact XDG state fallback: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state"))
+            if (!isQuickshellEnvCall(be->left, QStringLiteral("XDG_STATE_HOME"))) return false;
+            return isQuickshellHomePlusExactLiteral(be->right, QStringLiteral("/.local/state"));
         }
         if (auto *ce = cast<CallExpression *>(e)) {
             auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
@@ -1109,6 +1130,93 @@ public:
         if (hasQmlAssetSuffix(lit))
             return false;
         return true;
+    }
+
+    bool isPureIdentifierMemberChain(ExpressionNode *e) const {
+        e = unwrapExpr(e);
+        if (cast<IdentifierExpression *>(e)) return true;
+        if (auto *fm = cast<FieldMemberExpression *>(e))
+            return isPureIdentifierMemberChain(fm->base);
+        return false;
+    }
+
+    bool isExactGenieSanitizeReplace(ExpressionNode *e) const {
+        auto *ce = cast<CallExpression *>(unwrapExpr(e));
+        if (!ce) return false;
+        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
+        if (!fm || fm->name != QLatin1String("replace")) return false;
+        if (!isPureIdentifierMemberChain(fm->base)) return false;
+        auto *args = ce->arguments;
+        if (!args || !args->next || args->next->next) return false;
+        auto *re = cast<RegExpLiteral *>(unwrapExpr(args->expression));
+        if (!re) return false;
+        if (re->pattern.toString() != QStringLiteral("[^a-zA-Z0-9_.-]")) return false;
+        if (sliceSrc(src, re) != QStringLiteral("/[^a-zA-Z0-9_.-]/g")) return false;
+        QString repl;
+        if (!evalPureStringLiteral(args->next->expression, repl) || repl != QLatin1String("_")) return false;
+        return true;
+    }
+
+    bool isSafeGenieDockRectsPath(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
+        if (curType != QLatin1String("FileView") || lastProp != QLatin1String("path")) return false;
+        auto *tail = cast<BinaryExpression *>(unwrapExpr(rhs));
+        if (!tail || tail->op != QSOperator::Add) return false;
+        QString suffix;
+        if (!evalPureStringLiteral(tail->right, suffix) || suffix != QLatin1String(".json")) return false;
+        auto *mid = cast<BinaryExpression *>(unwrapExpr(tail->left));
+        if (!mid || mid->op != QSOperator::Add) return false;
+        if (!isExactGenieSanitizeReplace(mid->right)) return false;
+        auto *head = cast<BinaryExpression *>(unwrapExpr(mid->left));
+        if (!head || head->op != QSOperator::Add) return false;
+        QString prefix;
+        if (!evalPureStringLiteral(head->right, prefix) || prefix != QLatin1String("/macshell-dock-rects-")) return false;
+        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(head->left));
+        if (!fm || fm->name != QLatin1String("genieRuntime")) return false;
+        auto *baseId = cast<IdentifierExpression *>(unwrapExpr(fm->base));
+        return baseId && baseId->name == QLatin1String("root") && !isShadowedLocalVar(QStringLiteral("root"));
+    }
+
+    bool isSafeSysfsBacklightPath(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
+        if (curType != QLatin1String("FileView") || lastProp != QLatin1String("path")) return false;
+        auto *cond = cast<ConditionalExpression *>(unwrapExpr(rhs));
+        if (!cond) return false;
+        if (!isRootUnshadowedProperty(cond->expression, QStringLiteral("brightDev"))) return false;
+        QString ko;
+        if (!evalPureStringLiteral(cond->ko, ko) || !ko.isEmpty()) return false;
+        auto *outer = cast<BinaryExpression *>(unwrapExpr(cond->ok));
+        if (!outer || outer->op != QSOperator::Add) return false;
+        QString suffix;
+        if (!evalPureStringLiteral(outer->right, suffix)) return false;
+        if (suffix != QLatin1String("/brightness") && suffix != QLatin1String("/max_brightness")) return false;
+        auto *inner = cast<BinaryExpression *>(unwrapExpr(outer->left));
+        if (!inner || inner->op != QSOperator::Add) return false;
+        QString prefix;
+        if (!evalPureStringLiteral(inner->left, prefix) || prefix != QLatin1String("/sys/class/backlight/")) return false;
+        return isRootUnshadowedProperty(inner->right, QStringLiteral("brightDev"));
+    }
+
+    bool isSafeFaceFromPathCall(ExpressionNode *e) const {
+        auto *ce = cast<CallExpression *>(unwrapExpr(e));
+        if (!ce || !ce->arguments || ce->arguments->next) return false;
+        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
+        auto *baseId = fm ? cast<IdentifierExpression *>(unwrapExpr(fm->base)) : nullptr;
+        if (!baseId || baseId->name != QLatin1String("FileUrl") || fm->name != QLatin1String("fromPath")) return false;
+        if (isShadowedName(QStringLiteral("FileUrl"))) return false;
+        return isQuickshellHomePlusExactLiteral(ce->arguments->expression, QStringLiteral("/.face"));
+    }
+
+    bool isSafeLiteralHomeFaceSource(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
+        if (curType != QLatin1String("Image") || lastProp != QLatin1String("source")) return false;
+        ExpressionNode *u = unwrapExpr(rhs);
+        if (isSafeFaceFromPathCall(u)) return true;
+        auto *be = cast<BinaryExpression *>(u);
+        if (!be || be->op != QSOperator::Add) return false;
+        auto *qbe = cast<BinaryExpression *>(unwrapExpr(be->left));
+        if (!qbe || qbe->op != QSOperator::Add) return false;
+        QString qlit;
+        if (!evalPureStringLiteral(qbe->right, qlit) || qlit != QLatin1String("?")) return false;
+        if (!isSafeFaceFromPathCall(qbe->left)) return false;
+        return isPureIdentifierMemberChain(be->right);
     }
 
     static bool isSafeBareIconName(const QString &lit) {
@@ -1720,6 +1828,12 @@ public:
         if (isSafeLiteralFontPath(curType, last, rhs))
             return true;
         if (isSafeRuntimeSocketPath(curType, last, rhs))
+            return true;
+        if (isSafeGenieDockRectsPath(curType, last, rhs))
+            return true;
+        if (isSafeSysfsBacklightPath(curType, last, rhs))
+            return true;
+        if (isSafeLiteralHomeFaceSource(curType, last, rhs))
             return true;
         if (isSafeNonUrlPathProperty(curType, last))
             return true;
@@ -4216,7 +4330,12 @@ class RepoInvariantsTest(unittest.TestCase):
         """
         offenders: list[str] = []
         pattern = re.compile(r"read\s+(?:-[A-Za-z]+\s+)*-p\b")
-        for rel in git_paths("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.qml"):
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell", "MacLock", "MacGreeter", "MacInstaller", "shared", "compat", "tests",
+        ):
+            if not rel.endswith(".qml"):
+                continue
             path = ROOT / rel
             if path.is_symlink():
                 continue
@@ -4524,8 +4643,12 @@ class RepoInvariantsTest(unittest.TestCase):
         )
 
     def test_no_bytecode_or_archives(self):
-        tracked = git_paths("ls-files", "-z")
-        untracked = git_paths("ls-files", "--others", "--exclude-standard", "-z")
+        top_dirs = (
+            "MacShell", "MacLock", "MacGreeter", "MacInstaller", "shared", "compat",
+            "tests", "scripts", "contrib", "docs", "hypr-macshell", "tools",
+        )
+        tracked = git_paths("ls-files", "-z", "--", *top_dirs)
+        untracked = git_paths("ls-files", "--others", "--exclude-standard", "-z", "--", *top_dirs)
         bad: list[str] = []
         for rel in sorted(set(tracked) | set(untracked)):
             lower = rel.lower()
@@ -4535,11 +4658,37 @@ class RepoInvariantsTest(unittest.TestCase):
             elif is_archive(rel):
                 bad.append(f"archive: {rel}")
 
-        for path in ROOT.rglob("*"):
-            if ".git" in path.parts:
+        # Non-recursive top-level entry sweep: covers top-level files and catches unexpected
+        # new top-level directories (which are still walked below so artifacts are never missed).
+        seen_top_dirs: set[str] = set()
+        for entry in sorted(os.scandir(ROOT), key=lambda e: e.name):
+            if entry.name == ".git":
                 continue
-            if path.is_dir() and path.name == "__pycache__":
-                bad.append(f"bytecode dir: {path.relative_to(ROOT)}")
+            if entry.is_dir(follow_symlinks=False):
+                seen_top_dirs.add(entry.name)
+                for root_s, dirs, files in os.walk(entry.path, followlinks=False):
+                    for d in dirs:
+                        if d == "__pycache__":
+                            bad.append(f"bytecode dir: {Path(root_s, d).relative_to(ROOT)}")
+                    for f in files:
+                        frel = str(Path(root_s, f).relative_to(ROOT))
+                        lower = frel.lower()
+                        if lower.endswith(BYTECODE_SUFFIXES):
+                            bad.append(f"bytecode: {frel}")
+                        elif is_archive(frel):
+                            bad.append(f"archive: {frel}")
+            else:
+                lower = entry.name.lower()
+                if lower.endswith(BYTECODE_SUFFIXES):
+                    bad.append(f"bytecode: {entry.name}")
+                elif is_archive(entry.name):
+                    bad.append(f"archive: {entry.name}")
+        missing_top_dirs = sorted(set(top_dirs) - seen_top_dirs)
+        self.assertEqual(
+            missing_top_dirs,
+            [],
+            f"explicit top-level directory list out of sync with repo: missing {missing_top_dirs}",
+        )
         self.assertEqual(bad, [], "disallowed bytecode/archive artifacts:\n" + "\n".join(bad))
 
 

@@ -393,34 +393,6 @@
   },
   {
     "file": "MacShell/MacBar.qml",
-    "object_type": "FileView",
-    "enclosing_scope": "bind:path",
-    "scope_sha256": "e8de7536c994715026f01ec1ba3ea7451250e7bd1816feeaea7bb8c034b69ab3",
-    "target_type": "FileView",
-    "kind": "BIND",
-    "property": "path",
-    "expr_sha256": "8d554b8b2fc20c34f9e4d8fd3003c8cd07aa16a544203c36080a75c746c0dd0a",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "root.brightDev ? \"/sys/class/backlight/\" + root.brightDev + \"/brightness\" : \"\";",
-    "reason": "UI/data FileView.path binding in MacBar.qml (bind:path): sysfs backlight read (MAC-045), device name checked against [A-Za-z0-9_.:-]+"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "FileView",
-    "enclosing_scope": "bind:path",
-    "scope_sha256": "f20d1bf62b458f62857c86e461d65c78bbab46ff6c7897c34fa0f5df9e9bfe64",
-    "target_type": "FileView",
-    "kind": "BIND",
-    "property": "path",
-    "expr_sha256": "1848990f7518fa7cc5d9773ec4edb5839b0fd9a1796fae0ba37b240fda439c94",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "root.brightDev ? \"/sys/class/backlight/\" + root.brightDev + \"/max_brightness\" : \"\";",
-    "reason": "UI/data FileView.path binding in MacBar.qml (bind:path): sysfs backlight read (MAC-045), device name checked against [A-Za-z0-9_.:-]+"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
     "scope_sha256": "33b659dbfedcdcb461c9058a022d7e4e6d003d8c6da3b08fc7123659b2515cea",
@@ -505,20 +477,6 @@
   },
   {
     "file": "MacShell/MacDock.qml",
-    "object_type": "FileView",
-    "enclosing_scope": "bind:path",
-    "scope_sha256": "6fb73083e1726b149566d498b705fab44897a76a8506b51efc04c618e7a83fdc",
-    "target_type": "FileView",
-    "kind": "BIND",
-    "property": "path",
-    "expr_sha256": "a72c18a48b04fe39364619648b54736bb3df2c6f81e4c417aa5f2495d5a92e62",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "root.genieRuntime + \"/macshell-dock-rects-\" + win.modelData.name.replace(/[^a-zA-Z0-9_.-]/g, \"_\") + \".json\"",
-    "reason": "UI/data FileView.path binding in MacDock.qml (bind:path)"
-  },
-  {
-    "file": "MacShell/MacDock.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:onStatusChanged",
     "scope_sha256": "79fd643e07b26b639dc2bc7e2c15ea9137cae095a2bda39e1b2afc6f00821b40",
@@ -599,20 +557,6 @@
     "rhs_deps_sha256": "none",
     "expected_count": 1,
     "expr_preview": "img.source",
-    "reason": "UI/data Image.source binding in MacDock.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/MacDock.qml",
-    "object_type": "Image",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "bc9175e785d44e9a02baf91635fa7f8fa96e7ccc4cabbc904488ed494a42bf35",
-    "target_type": "Image",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "5dbd250a3ca40871320e2641b087b523e7274908ddfaf595ea5eaa17ec7123f7",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "root.iconSrc(slRow.modelData.isDir ? \"folder\" : \"text-x-generic\")",
     "reason": "UI/data Image.source binding in MacDock.qml (bind:source)"
   },
   {
@@ -801,20 +745,6 @@
     "file": "MacShell/SettingsWindow.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
-    "scope_sha256": "2de6f1ce9a23d9392e7186d4fd8ffcf14f16535b485729633d3c2b657a6b9865",
-    "target_type": "Image",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "381dd820e75176bc524de717b0fb06ab36c381cb9532fae2ee10a1a7382db624",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "FileUrl.fromPath(Quickshell.env(\"HOME\") + \"/.face\") + \"?\" + upic.ver",
-    "reason": "UI/data Image.source binding in SettingsWindow.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/SettingsWindow.qml",
-    "object_type": "Image",
-    "enclosing_scope": "bind:source",
     "scope_sha256": "7a6b976b1e655462779394541e7b55f4e7c6f6c84c46dfd748f12915ed639b04",
     "target_type": "Image",
     "kind": "BIND",
@@ -851,20 +781,6 @@
     "rhs_deps_sha256": "none",
     "expected_count": 1,
     "expr_preview": "FileUrl.fromPath(wt.modelData.video ? wt.modelData.thumb : wt.modelData.path)",
-    "reason": "UI/data Image.source binding in SettingsWindow.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/SettingsWindow.qml",
-    "object_type": "Image",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "cd856f3e9a8d9735b503c802220e889dd135844ed1b12d09b2905d64ad33b968",
-    "target_type": "Image",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "08742670221b336cb446804569c62217cf9479e21817437b9177bf229c7029f1",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "FileUrl.fromPath(Quickshell.env(\"HOME\") + \"/.face\");",
     "reason": "UI/data Image.source binding in SettingsWindow.qml (bind:source)"
   },
   {
@@ -1034,19 +950,5 @@
     "expected_count": 1,
     "expr_preview": "barRef.swIcon(swCell.modelData)",
     "reason": "UI/data Image.source binding in WindowSwitcherPanel.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/shell.qml",
-    "object_type": "FileView",
-    "enclosing_scope": "bind:path",
-    "scope_sha256": "351ca16b12519062a0823c3adf19f6fbf3aa570874dece8ecdeb86a353c6a9aa",
-    "target_type": "FileView",
-    "kind": "BIND",
-    "property": "path",
-    "expr_sha256": "bad10ac317017e9bf54f71759037cbbf17424e55c14c5d16122ca0a805c5e39a",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "(Quickshell.env(\"XDG_STATE_HOME\") || (Quickshell.env(\"HOME\") + \"/.local/state\")) + \"/noctalia/settings.toml\"",
-    "reason": "UI/data FileView.path binding in shell.qml (bind:path): watch Noctalia wallpaper settings.toml"
   }
 ]

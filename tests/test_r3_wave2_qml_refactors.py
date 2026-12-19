@@ -142,7 +142,7 @@ for (const ev of ["workspacev2", "activewindowv2", "activespecialv2"]) {{
 
     def test_allowlist_reduced_to_at_most_95_with_zero_additions(self) -> None:
         entries = json.loads(tri.ALLOWLIST_PATH.read_text(encoding="utf-8"))
-        self.assertLessEqual(len(entries), 95, f"expected <= 95 allowlist entries, got {len(entries)}")
+        self.assertLessEqual(len(entries), 68, f"expected <= 68 allowlist entries, got {len(entries)}")
         self.assertEqual(len(entries), tri.EXPECTED_ALLOWLIST_COUNT)
         lines, counts = tri.load_and_validate_allowlist(tri.ALLOWLIST_PATH, check_pinned_integrity=True)
         self.assertEqual(len(lines), len(entries))
@@ -157,7 +157,7 @@ for (const ev of ["workspacev2", "activewindowv2", "activespecialv2"]) {{
 
         # If base commit f8249c405b15597105448e89923b6c5e045b9a96 is in git, verify net removal >= 21, total <= 75,
         # and only the 3 R5-Wave 3 internal wrapper property renames (source -> iconUrl/mediaUrl) differ in hash.
-        self.assertLessEqual(len(entries), 75, f"expected <= 75 allowlist entries after R5-Wave 3, got {len(entries)}")
+        self.assertLessEqual(len(entries), 68, f"expected <= 68 allowlist entries after R6-Wave 5, got {len(entries)}")
         base_rev = "f8249c405b15597105448e89923b6c5e045b9a96:tests/qml_ast_allowlist.json"
         g = subprocess.run(["git", "show", base_rev], cwd=ROOT, capture_output=True, text=True, timeout=15)
         if g.returncode == 0:
