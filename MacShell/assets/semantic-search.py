@@ -737,12 +737,13 @@ def _embed_server_argv(prefix, model, flags, port, key_file) -> list[str]:
 
 def _embed_api_key(create: bool = False) -> str:
     """The 0600 key file of the auto-started embedding server; empty when it is missing or not private."""
-    path = cache_root() / "embed.api-key"
+    path = _embed_api_key_path()
     raw = ""
     try:
         info = os.stat(path)
-        if (info.st_mode & 0o777) == 0o600 and info.st_uid == os.getuid():
-            raw = path.read_text(encoding="utf-8").strip()
+        if stat_is_private(info):
+            with open(path, encoding="utf-8") as fh:
+                raw = fh.read().strip()
     except OSError:
         raw = ""
     if raw and len(raw) >= 16:
@@ -764,6 +765,23 @@ def _embed_api_key(create: bool = False) -> str:
         return token
     except OSError:
         return ""
+
+
+def _embed_api_key_path() -> str:
+    """The 0600 file llama-server reads its bearer token from (`--api-key-file`), not the token itself."""
+    return str(cache_root() / "embed.api-key")
+
+
+def _embed_key_file_ready(path: str) -> bool:
+    try:
+        info = os.stat(path)
+    except OSError:
+        return False
+    return stat_is_private(info) and os.path.isfile(path)
+
+
+def stat_is_private(info) -> bool:
+    return (info.st_mode & 0o777) == 0o600 and info.st_uid == os.getuid()
 
 
 def _embed_health(port: int, timeout: float) -> bool:
@@ -859,7 +877,12 @@ def _start_local_embedding_locked() -> str:
         sock.close()
     import subprocess
     env = dict(os.environ)
-    argv = _embed_server_argv(prefix, model, flags, port, _embed_api_key(create=True))
+    # llama-server wants a FILE PATH here (it reads the token itself), never the raw token: passing the token made
+    # the real binary abort with RC=1 ("cannot open file <hex-token>") and silently dropped us to lexical ranking.
+    key_file = _embed_api_key_path() if _embed_api_key(create=True) else ""
+    if not key_file or not _embed_key_file_ready(key_file):
+        key_file = ""                         # no private key file: start the server without auth rather than garbage
+    argv = _embed_server_argv(prefix, model, flags, port, key_file)
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, env=env, start_new_session=True, close_fds=True)
@@ -1139,7 +1162,7 @@ def _schedule_background_embed() -> bool:
 
 
 def _background_embed_loop() -> None:
-    """Embed the missing documents in throttled 32-batches until every document has a vector (AI2-BUG-004)."""
+    """Embed the missing documents in throttled 8-document batches until every document has a vector (AI2-BUG-004)."""
     try:
         budget = float(os.environ.get("MACSHELL_SEMANTIC_EMBED_BUDGET") or 300.0)
     except ValueError:
@@ -1693,15 +1716,31 @@ def client() -> int:
             continue
         ident = None
         req: dict = {}
+        parsed = None
         try:
             parsed = _json().loads(line)
+        except ValueError:
+            parsed = None
+            # a truncated/garbled request object still has a usable "id": mirror it so QML never waits out its timeout
+            found = _re().search(r'^\s*\{[^}]*?"id"\s*:\s*(-?\d+|"[^"]*")', line)
+            if found:
+                ident = found.group(1)
+                if ident.startswith('"'):
+                    ident = ident[1:-1]
+                else:
+                    ident = int(ident)
+        if isinstance(parsed, dict):
+            ident = parsed.get("id")      # keep a salvageable "id" so QML never waits out its timeout on a bad request
+        try:
             if not isinstance(parsed, dict):
                 raise ValueError("request must be a JSON object")
             req = parsed
-            ident = req.get("id")
             payload = _payload(req)
         except ValueError:
-            if not emit({"ok": False, "error": "bad request"}):
+            reply = {"ok": False, "error": "bad request"}
+            if ident is not None:
+                reply = {"id": ident, "ok": False, "error": "bad request"}
+            if not emit(reply):
                 break
             continue
         op = req.get("op") or req.get("cmd")

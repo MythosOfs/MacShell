@@ -213,6 +213,17 @@ class CpuEmbeddingServerNeverTakesGpuLock(Base):
         key = self.cache / "macbar" / "semantic-index" / "embed.api-key"
         self.assertTrue(key.is_file())
         self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        # P1 (AI2-Wave 1B): llama-server receives the PATH of the 0600 key file, never the raw hex token as a filename
+        key_arg = recorded[recorded.index("--api-key-file") + 1]
+        self.assertTrue(os.path.isfile(key_arg), f"--api-key-file is not a file: {key_arg!r}")
+        self.assertEqual(os.path.realpath(key_arg), os.path.realpath(str(key)))
+        self.assertEqual(os.stat(key_arg).st_mode & 0o777, 0o600, "key file must stay 0600")
+        self.assertEqual(os.stat(os.path.dirname(key_arg)).st_mode & 0o777, 0o700, "key dir must stay 0700")
+        with open(key_arg, encoding="utf-8") as fh:
+            token = fh.read().strip()
+        self.assertTrue(token and all(c in "0123456789abcdef" for c in token), f"token is not hex: {token!r}")
+        self.assertEqual(token, sem._embed_api_key(create=False), "the bearer token must be the file content")
+        self.assertNotIn(token, [os.path.basename(key_arg)], "the raw token must never be passed as a path")
 
     def test_embedding_url_never_starts_a_server_on_the_request_path(self):
         with unittest.mock.patch.object(sem, "_start_local_embedding_locked",
@@ -525,6 +536,25 @@ class ClientNdjson(Base):
         self.assertEqual(again["id"], 2)
         self.assertTrue(again["ok"], again)
         self.assertEqual(again["result"][0]["title"], "vulkan.md")
+        proc.stdin.close()
+        self.assertEqual(proc.wait(timeout=30), 0)
+
+    def test_a_bad_request_that_still_carries_an_id_mirrors_it_back(self):
+        proc = self.start_client()
+        self.assertEqual(json.loads(proc.stdout.readline()), {"type": "ready"})
+        # a JSON object with "id" but an unusable payload: QML must get its id back instead of timing out
+        for ident, line in ((42, '{"id": 42, "op": "search", "query": "vulkan"'),
+                            (43, '{"id": 43, "limit": }'),
+                            ("abc", '{"id": "abc", "op": ')):
+            proc.stdin.write(line + "\n")
+            proc.stdin.flush()
+            reply = json.loads(proc.stdout.readline())
+            self.assertEqual(reply.get("id"), ident, f"id not mirrored for {line!r}: {reply}")
+            self.assertFalse(reply["ok"], reply)
+            self.assertIn("error", reply)
+        proc.stdin.write(json.dumps({"id": 45, "op": "search", "query": "vulkan", "limit": 12}) + "\n")
+        proc.stdin.flush()
+        self.assertTrue(json.loads(proc.stdout.readline())["ok"], "client must survive bad requests")
         proc.stdin.close()
         self.assertEqual(proc.wait(timeout=30), 0)
 
