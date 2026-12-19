@@ -4,6 +4,8 @@
 # Sources: recently used files of GTK/Qt apps (recently-used.xbel) + whatever changed lately in Downloads, Documents,
 # Desktop, Pictures, Videos, Music and the top of $HOME. "Changed" is the newer of mtime / ctime, so a file that was just
 # downloaded or moved there counts as recent even when it carries an old modification date.
+# Bash 5.2+ patsub_replacement treats "&" in a replacement as the matched text; keep plain literal replacements.
+shopt -u patsub_replacement 2>/dev/null || true
 N="${1:-40}"
 H="${HOME:-/}"
 dirs=()
@@ -36,7 +38,7 @@ PRUNE=( \( -name '.*' -o -name node_modules -o -name __pycache__ -o -name $'*\n*
             p=${p//&gt;/>}
             p=${p//&quot;/\"}
             p=${p//&apos;/\'}
-            p=${p//&amp;/&}
+            p=${p//&amp;/\&}
             # Escape literal backslashes so printf %b only decodes the %xx escapes we added.
             p=${p//\\/\\\\}
             printf -v p '%b' "${p//%/\\x}"

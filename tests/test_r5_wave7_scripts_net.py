@@ -135,8 +135,11 @@ class RecentFilesTests(Base):
     def test_xml_entities_and_literal_backslash_paths_are_found(self):
         dl = self.home / "Downloads"
         dl.mkdir()
-        amp = dl / "a&b.txt"
-        slash = dl / "back\\slash.txt"
+        # Keep these outside every directory find traverses, so only the XBEL decode can report them.
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        amp = outside / "Tom & Jerry.txt"
+        slash = outside / "back\\slash.txt"
         for p in (amp, slash):
             p.write_text("x", encoding="utf-8")
         data = self.tmp / "data"
