@@ -11,21 +11,27 @@ Tracks exact runtime file, directory, and subprocess dependencies:
 from __future__ import annotations
 
 import argparse
+import errno
+import functools
 import hashlib
 import json
 import os
 import re
 import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 SELF_PATH = Path(__file__).resolve()
+STAT_CACHE_RACY_WINDOW_NS = 2_000_000_000  # 2 s guard against same-tick mutations
 
 ENV_KEYS_ALWAYS = (
     "LANG",
@@ -33,6 +39,10 @@ ENV_KEYS_ALWAYS = (
     "TZ",
     "PATH",
     "QT_QPA_PLATFORM",
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
     "CXX",
     "CC",
     "OMP_NUM_THREADS",
@@ -45,6 +55,8 @@ ENV_IGNORED_MACSHELL = frozenset({
     "MACSHELL_CHECK_NOCACHE",
     "MACSHELL_NODE_DEP_OUT",
     "MACSHELL_REPO_ROOT",
+    "MACSHELL_DEPTRACE_LIB",
+    "MACSHELL_DEPTRACE_DIR",
 })
 
 SUBPROCESS_TREE_TOOLS = frozenset({
@@ -52,9 +64,36 @@ SUBPROCESS_TREE_TOOLS = frozenset({
     "qml", "qml6", "qs", "quickshell", "sway",
 })
 SHELL_RUNNERS = frozenset({"bash", "sh", "dash", "zsh", "ksh", "ash"})
-SCRIPT_RUNNER_BASES = SHELL_RUNNERS | frozenset({
+LUA_RUNNERS = frozenset({"lua", "luajit"})
+SCRIPT_RUNNER_BASES = SHELL_RUNNERS | LUA_RUNNERS | frozenset({
     "node", "perl", "awk", "gawk", "mawk", "nawk", "ruby",
 })
+NON_WRAPPER_TOOLS = SUBPROCESS_TREE_TOOLS | frozenset({
+    "grep", "egrep", "fgrep", "rg", "sed", "jq", "echo", "printf",
+    "tar", "gzip", "gunzip", "xz", "bzip2", "zip", "unzip", "curl", "wget",
+    "make", "ninja", "qmllint", "qmlformat", "shellcheck",
+    "cat", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "diff", "cmp",
+    "cp", "mv", "rm", "mkdir", "rmdir", "chmod", "chown", "ln", "touch",
+    "ls", "stat", "readlink", "realpath", "basename", "dirname", "mktemp",
+    "date", "uname", "id", "whoami", "pwd", "which", "file", "sleep",
+    "true", "false", "test", "[", "expr", "seq", "tee", "install", "rsync",
+    "ffmpeg", "ffprobe", "hyprctl", "pactl", "wpctl", "brightnessctl",
+    "notify-send", "pkill", "pgrep", "kill", "dbus-send", "gdbus", "busctl",
+    "systemctl", "loginctl", "journalctl", "pytest",
+})
+DEPTRACE_KNOWN_STATIC_LEAF_BASES = frozenset({
+    "ldconfig",
+    "ld-linux-x86-64.so.2",
+    "ld-linux.so.2",
+    "ld-linux-aarch64.so.1",
+    "ld-musl-x86_64.so.1",
+    "ld-musl-aarch64.so.1",
+})
+DEPTRACE_SYSTEM_DIR_PREFIXES = (
+    "/sbin/", "/usr/sbin/", "/usr/bin/", "/bin/",
+    "/lib/", "/lib64/", "/usr/lib/", "/usr/lib64/",
+)
+DEPTRACE_TAGS = frozenset({"R", "L", "S", "X", "E"})
 QML_TOOLS = frozenset({"qml", "qml6", "qs", "quickshell"})
 QML_IMPORT_RE = re.compile(r'^\s*import\s+"([^"]+)"(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?', re.M)
 QML_JS_IMPORT_RE = re.compile(r'^\s*\.import\s+"([^"]+)"', re.M)
@@ -67,21 +106,52 @@ GIT_WORKTREE_SUBCMDS = frozenset({
 QML_TOP_DIRS = frozenset({"MacShell", "MacLock", "MacGreeter", "MacInstaller"})
 UNSAFE_SUBDIR_PARENTS = frozenset({"", ".", "tests", "scripts"}) | QML_TOP_DIRS
 EXTERNAL_VOLATILE_PREFIXES = ("/proc/", "/sys/", "/dev/", "/run/", "/tmp/")
+STAT_VOLATILE_PREFIXES = ("/proc/", "/sys/", "/dev/")
+NICE_NUM_RE = re.compile(r"^-[+-]?\d+$|^--\d+$")
 
 
 def _is_script_runner(cmd_base: str) -> bool:
-    return cmd_base in SCRIPT_RUNNER_BASES or cmd_base.startswith("python")
+    return (
+        cmd_base in SCRIPT_RUNNER_BASES
+        or cmd_base.startswith("python")
+        or cmd_base.startswith("lua")
+    )
+
+
+def _has_short_flag(arg: str, chars: str) -> bool:
+    return arg.startswith("-") and not arg.startswith("--") and len(arg) > 1 and any(c in arg[1:] for c in chars)
 
 
 def _unwrap_wrapper_cmd(cmd0: str, args: list[str]) -> tuple[str, list[str], bool]:
-    """Unwrap `env` / `timeout` wrappers to find the real inner command.
+    """Unwrap common process wrappers to find the real inner command.
+
+    Handles env, timeout, setsid, nice, ionice, flock, dbus-run-session,
+    command, stdbuf, chrt, taskset. Forces whole-repo fallback ('.') for
+    xargs, lua -e, sh|bash|dash|zsh -s (stdin script), and unknown wrappers
+    whose downstream argv references a script runner or -c/-e.
 
     Returns (eff_cmd0, eff_args, force_tree_root_dot).
     """
     cur_cmd = cmd0
     cur_args = list(args)
-    for _ in range(4):
+    for _ in range(16):
         base = os.path.basename(cur_cmd)
+        if base == "xargs":
+            return cur_cmd, cur_args, True
+        if base in SHELL_RUNNERS:
+            for a in cur_args:
+                if a == "--":
+                    break
+                if a == "-" or _has_short_flag(a, "s"):
+                    return cur_cmd, cur_args, True
+            break
+        if base in LUA_RUNNERS or base.startswith("lua"):
+            for a in cur_args:
+                if a == "--":
+                    break
+                if a == "-" or _has_short_flag(a, "e"):
+                    return cur_cmd, cur_args, True
+            break
         if base == "env":
             i = 0
             while i < len(cur_args):
@@ -126,7 +196,258 @@ def _unwrap_wrapper_cmd(cmd0: str, args: list[str]) -> tuple[str, list[str], boo
                 cur_cmd = cur_args[i]
                 cur_args = cur_args[i + 1:]
                 continue
+            break
+        if base == "setsid":
+            i = 0
+            while i < len(cur_args):
+                a = cur_args[i]
+                if a == "--":
+                    i += 1
+                    break
+                if a.startswith("-"):
+                    i += 1
+                    continue
+                break
+            if i < len(cur_args):
+                cur_cmd = cur_args[i]
+                cur_args = cur_args[i + 1:]
+                continue
+            break
+        if base == "nice":
+            i = 0
+            while i < len(cur_args):
+                a = cur_args[i]
+                if a == "--":
+                    i += 1
+                    break
+                if a in ("-n", "--adjustment"):
+                    i += 2
+                    continue
+                if a.startswith("--adjustment=") or (a.startswith("-n") and len(a) > 2):
+                    i += 1
+                    continue
+                if NICE_NUM_RE.match(a):
+                    i += 1
+                    continue
+                if a.startswith("-"):
+                    i += 1
+                    continue
+                break
+            if i < len(cur_args):
+                cur_cmd = cur_args[i]
+                cur_args = cur_args[i + 1:]
+                continue
+            break
+        if base == "ionice":
+            i = 0
+            no_cmd = False
+            while i < len(cur_args):
+                a = cur_args[i]
+                if a == "--":
+                    i += 1
+                    break
+                if a in ("-p", "--pid", "-P", "--pgid", "-u", "--uid"):
+                    no_cmd = True
+                    i += 2
+                    continue
+                if a.startswith(("--pid=", "--pgid=", "--uid=")):
+                    no_cmd = True
+                    i += 1
+                    continue
+                if a in ("-c", "--class", "-n", "--classdata"):
+                    i += 2
+                    continue
+                if a.startswith(("--class=", "--classdata=")) or (
+                    len(a) > 2 and a[:2] in ("-c", "-n")
+                ):
+                    i += 1
+                    continue
+                if a.startswith("-"):
+                    i += 1
+                    continue
+                break
+            if not no_cmd and i < len(cur_args):
+                cur_cmd = cur_args[i]
+                cur_args = cur_args[i + 1:]
+                continue
+            break
+        if base == "flock":
+            i = 0
+            while i < len(cur_args):
+                a = cur_args[i]
+                if a == "--":
+                    i += 1
+                    break
+                if a == "-c" or a == "--command" or a.startswith("--command="):
+                    return cur_cmd, cur_args, True
+                if a in ("-w", "--wait", "--timeout", "-E", "--conflict-exit-code"):
+                    i += 2
+                    continue
+                if a.startswith(("--wait=", "--timeout=", "--conflict-exit-code=")):
+                    i += 1
+                    continue
+                if a.startswith("-") and not a.startswith("--") and len(a) > 1:
+                    flags = a[1:]
+                    if "c" in flags:
+                        return cur_cmd, cur_args, True
+                    # If short flag ends with w or E (taking next argv as value)
+                    if flags.endswith(("w", "E")):
+                        i += 2
+                    else:
+                        i += 1
+                    continue
+                if a.startswith("--"):
+                    i += 1
+                    continue
+                # First positional arg is lockfile or fd; next is the command
+                i += 1
+                break
+            if i < len(cur_args):
+                nxt = cur_args[i]
+                if (
+                    nxt == "-c"
+                    or nxt == "--command"
+                    or nxt.startswith("--command=")
+                    or (nxt.startswith("-") and not nxt.startswith("--") and "c" in nxt[1:])
+                ):
+                    return cur_cmd, cur_args, True
+                cur_cmd = nxt
+                cur_args = cur_args[i + 1:]
+                continue
+            break
+        if base == "dbus-run-session":
+            i = 0
+            while i < len(cur_args):
+                a = cur_args[i]
+                if a == "--":
+                    i += 1
+                    break
+                if a in ("--config-file", "--dbus-daemon"):
+                    i += 2
+                    continue
+                if a.startswith(("--config-file=", "--dbus-daemon=")):
+                    i += 1
+                    continue
+                if a.startswith("-"):
+                    i += 1
+                    continue
+                break
+            if i < len(cur_args):
+                cur_cmd = cur_args[i]
+                cur_args = cur_args[i + 1:]
+                continue
+            break
+        if base == "command":
+            i = 0
+            query_only = False
+            while i < len(cur_args):
+                a = cur_args[i]
+                if a == "--":
+                    i += 1
+                    break
+                if a.startswith("-") and not a.startswith("--") and len(a) > 1:
+                    if "v" in a[1:] or "V" in a[1:]:
+                        query_only = True
+                    i += 1
+                    continue
+                if a.startswith("-"):
+                    i += 1
+                    continue
+                break
+            if query_only:
+                return cur_cmd, cur_args, False
+            if i < len(cur_args):
+                cur_cmd = cur_args[i]
+                cur_args = cur_args[i + 1:]
+                continue
+            break
+        if base == "stdbuf":
+            i = 0
+            while i < len(cur_args):
+                a = cur_args[i]
+                if a == "--":
+                    i += 1
+                    break
+                if a in ("-i", "--input", "-o", "--output", "-e", "--error"):
+                    i += 2
+                    continue
+                if a.startswith(("--input=", "--output=", "--error=")) or (
+                    len(a) > 2 and a[:2] in ("-i", "-o", "-e")
+                ):
+                    i += 1
+                    continue
+                if a.startswith("-"):
+                    i += 1
+                    continue
+                break
+            if i < len(cur_args):
+                cur_cmd = cur_args[i]
+                cur_args = cur_args[i + 1:]
+                continue
+            break
+        if base == "chrt":
+            i = 0
+            no_cmd = False
+            while i < len(cur_args):
+                a = cur_args[i]
+                if a == "--":
+                    i += 1
+                    break
+                if a in ("-p", "--pid", "-m", "--max"):
+                    no_cmd = True
+                    i += 1
+                    continue
+                if a in ("--sched-runtime", "--sched-period", "--sched-deadline"):
+                    i += 2
+                    continue
+                if a.startswith(("--sched-runtime=", "--sched-period=", "--sched-deadline=")):
+                    i += 1
+                    continue
+                if a.startswith("-"):
+                    i += 1
+                    continue
+                # First positional arg is priority; next is the command
+                i += 1
+                break
+            if not no_cmd and i < len(cur_args):
+                cur_cmd = cur_args[i]
+                cur_args = cur_args[i + 1:]
+                continue
+            break
+        if base == "taskset":
+            i = 0
+            no_cmd = False
+            while i < len(cur_args):
+                a = cur_args[i]
+                if a == "--":
+                    i += 1
+                    break
+                if a in ("-p", "--pid") or _has_short_flag(a, "p"):
+                    no_cmd = True
+                    i += 1
+                    continue
+                if a.startswith("-"):
+                    i += 1
+                    continue
+                # First positional arg is mask/cpu-list; next is the command
+                i += 1
+                break
+            if not no_cmd and i < len(cur_args):
+                cur_cmd = cur_args[i]
+                cur_args = cur_args[i + 1:]
+                continue
+            break
         break
+
+    # Conservative rule for unknown wrappers whose downstream argv executes a script runner or -c/-e
+    eff_base = os.path.basename(cur_cmd)
+    if eff_base and not _is_script_runner(eff_base) and eff_base not in NON_WRAPPER_TOOLS:
+        for a in cur_args:
+            if a in ("-c", "-e"):
+                return cur_cmd, cur_args, True
+            if not a.startswith("-") and a and _is_script_runner(os.path.basename(a)):
+                return cur_cmd, cur_args, True
+
     return cur_cmd, cur_args, False
 
 
@@ -240,6 +561,26 @@ def _classify_script_runner_call(
                 continue
             script_arg = a
             break
+    elif cmd_base in LUA_RUNNERS or cmd_base.startswith("lua"):
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                if i + 1 < len(args):
+                    script_arg = args[i + 1]
+                break
+            if a == "-":
+                return True, None, None
+            if a in ("-e", "-l"):
+                return True, None, None
+            if a.startswith("-") and len(a) > 1:
+                flags = a[1:]
+                if "e" in flags or "l" in flags:
+                    return True, None, None
+                i += 1
+                continue
+            script_arg = a
+            break
     else:
         return True, None, None
 
@@ -276,11 +617,96 @@ def results_cache_dir() -> Path:
     return cache_base_dir() / "results-v1"
 
 
+def sha256_stat_cache_path() -> Path:
+    return cache_base_dir() / "sha256-stat-v1.json"
+
+
+class _PersistentSha256Cache:
+    """Safe persistent (mtime_ns, size, ino, ctime_ns) -> sha256 cache.
+
+    Guards against racily clean files by refusing to read or persist entries
+    whose mtime is within STAT_CACHE_RACY_WINDOW_NS of the current clock.
+    """
+
+    def __init__(self, path: Path | None = None, enabled: bool = True) -> None:
+        self.path = path or sha256_stat_cache_path()
+        self.enabled = enabled and not nocache_enabled()
+        self._data: dict[str, list] = {}
+        self._loaded = False
+        self._dirty = False
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded or not self.enabled:
+            return
+        self._loaded = True
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("v") == 1 and isinstance(raw.get("entries"), dict):
+                self._data = raw["entries"]
+        except (OSError, ValueError):
+            self._data = {}
+
+    def get(self, real_path: str, st: os.stat_result) -> str | None:
+        if not self.enabled:
+            return None
+        self._ensure_loaded()
+        now_ns = time.time_ns()
+        if (now_ns - st.st_mtime_ns) < STAT_CACHE_RACY_WINDOW_NS:
+            return None
+        rec = self._data.get(real_path)
+        if (
+            isinstance(rec, list)
+            and len(rec) == 5
+            and rec[0] == st.st_mtime_ns
+            and rec[1] == st.st_size
+            and rec[2] == st.st_ino
+            and rec[3] == st.st_ctime_ns
+            and isinstance(rec[4], str)
+        ):
+            return rec[4]
+        return None
+
+    def put(self, real_path: str, st: os.stat_result, digest: str) -> None:
+        if not self.enabled:
+            return
+        self._ensure_loaded()
+        now_ns = time.time_ns()
+        if (now_ns - st.st_mtime_ns) < STAT_CACHE_RACY_WINDOW_NS:
+            return
+        rec = [st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns, digest]
+        if self._data.get(real_path) != rec:
+            self._data[real_path] = rec
+            self._dirty = True
+
+    def save(self) -> None:
+        if not self.enabled or not self._dirty:
+            return
+        try:
+            write_cache_entry(self.path, {"v": 1, "entries": self._data})
+            self._dirty = False
+        except OSError:
+            pass
+
+
+_ACTIVE_STAT_CACHE: _PersistentSha256Cache | None = None
+
+
 def sha256_file(path: str | Path, memo: dict[str, str | None] | None = None) -> str | None:
     key = str(path)
     if memo is not None and key in memo:
         return memo[key]
+    digest: str | None = None
     try:
+        st = os.stat(path)
+        sc = _ACTIVE_STAT_CACHE
+        real_key = ""
+        if sc is not None and sc.enabled:
+            real_key = os.path.realpath(key)
+            cached = sc.get(real_key, st)
+            if cached is not None:
+                if memo is not None:
+                    memo[key] = cached
+                return cached
         h = hashlib.sha256()
         with open(path, "rb") as fh:
             while True:
@@ -289,11 +715,277 @@ def sha256_file(path: str | Path, memo: dict[str, str | None] | None = None) -> 
                     break
                 h.update(chunk)
         digest = h.hexdigest()
+        if sc is not None and sc.enabled:
+            st_after = os.stat(path)
+            if (
+                st_after.st_mtime_ns == st.st_mtime_ns
+                and st_after.st_size == st.st_size
+                and st_after.st_ino == st.st_ino
+                and st_after.st_ctime_ns == st.st_ctime_ns
+            ):
+                sc.put(real_key, st_after, digest)
     except OSError:
         digest = None
     if memo is not None:
         memo[key] = digest
     return digest
+
+
+def _mode_to_kind(mode: int) -> str:
+    import stat as stat_mod
+    if stat_mod.S_ISLNK(mode):
+        return "link"
+    if stat_mod.S_ISREG(mode):
+        return "file"
+    if stat_mod.S_ISDIR(mode):
+        return "dir"
+    return "other"
+
+
+def stat_dep_sig(
+    path: str | Path,
+    *,
+    check_exec: bool = False,
+    memo: dict[tuple[str, bool], dict] | None = None,
+    orig_lstat=None,
+    orig_stat=None,
+) -> dict:
+    """Return existence+kind dependency signature for S-dependencies.
+
+    Kinds: 'missing', 'file', 'dir', 'link' (with 'target_kind'), 'other'.
+    When check_exec=True and path resolves to an existing entry, also includes 'exec'.
+    """
+    key = (str(path), check_exec)
+    if memo is not None and key in memo:
+        return memo[key]
+    _lstat = orig_lstat or os.lstat
+    _stat = orig_stat or os.stat
+    sig: dict
+    try:
+        lst = _lstat(path)
+        lkind = _mode_to_kind(lst.st_mode)
+        if lkind == "link":
+            try:
+                fst = _stat(path)
+                tkind = _mode_to_kind(fst.st_mode)
+            except OSError as exc:
+                tkind = "missing" if exc.errno in (errno.ENOENT, errno.ENOTDIR) else "error"
+            sig = {"exists": True, "kind": "link", "target_kind": tkind}
+        else:
+            sig = {"exists": True, "kind": lkind}
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            sig = {"exists": False, "kind": "missing"}
+        else:
+            sig = {"exists": False, "kind": "error"}
+    if check_exec and sig.get("exists"):
+        sig["exec"] = bool(os.access(path, os.X_OK))
+    if memo is not None:
+        memo[key] = sig
+    return sig
+
+
+def git_head_state(repo_dir: str | Path, memo: dict[str, dict | None] | None = None) -> dict | None:
+    """Resolve current git HEAD commit SHA + symbolic ref, working in both normal repos and linked worktrees."""
+    key = os.path.realpath(repo_dir)
+    if memo is not None and key in memo:
+        return memo[key]
+    state: dict | None = None
+    try:
+        r_sha = subprocess.run(
+            ["git", "-C", key, "rev-parse", "--verify", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        sha = r_sha.stdout.strip() if r_sha.returncode == 0 else None
+        r_ref = subprocess.run(
+            ["git", "-C", key, "symbolic-ref", "-q", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        ref = r_ref.stdout.strip() if r_ref.returncode == 0 else None
+        if sha is not None or ref is not None:
+            state = {"sha": sha, "ref": ref}
+    except (OSError, subprocess.TimeoutExpired):
+        state = None
+    if memo is not None:
+        memo[key] = state
+    return state
+
+
+def _append_ld_preload(existing: str | None, lib_path: str) -> str:
+    parts = [p for p in (existing or "").split(":") if p]
+    real_lib = os.path.realpath(lib_path)
+    if not any(os.path.realpath(p) == real_lib for p in parts):
+        parts.append(lib_path)
+    return ":".join(parts)
+
+
+def _is_known_static_leaf(exe_path: str) -> bool:
+    for cand in (exe_path, os.path.realpath(exe_path)):
+        base = os.path.basename(cand)
+        if (
+            base in DEPTRACE_KNOWN_STATIC_LEAF_BASES
+            or base.startswith("ld-linux")
+            or base.startswith("ld-musl")
+        ) and any(cand.startswith(pref) for pref in DEPTRACE_SYSTEM_DIR_PREFIXES):
+            return True
+    return False
+
+
+def _is_static_elf(exe_path: str, memo: dict[tuple, bool] | None = None) -> bool:
+    """Return True iff exe_path is an existing ELF executable with no PT_INTERP segment."""
+    try:
+        real_exe = os.path.realpath(exe_path)
+        st = os.stat(real_exe)
+    except OSError:
+        return False
+    mkey = (real_exe, st.st_mtime_ns, st.st_size, st.st_ino)
+    if memo is not None and mkey in memo:
+        return memo[mkey]
+    is_static = False
+    try:
+        with open(real_exe, "rb") as fh:
+            hdr = fh.read(64)
+            if len(hdr) >= 52 and hdr[:4] == b"\x7fELF":
+                ei_class = hdr[4]
+                ei_data = hdr[5]
+                endian = "<" if ei_data == 1 else (">" if ei_data == 2 else "")
+                if not endian or ei_class not in (1, 2):
+                    is_static = True
+                else:
+                    if ei_class == 2 and len(hdr) >= 64:
+                        e_phoff = struct.unpack_from(endian + "Q", hdr, 32)[0]
+                        e_phentsize, e_phnum = struct.unpack_from(endian + "HH", hdr, 54)
+                    elif ei_class == 1:
+                        e_phoff = struct.unpack_from(endian + "I", hdr, 28)[0]
+                        e_phentsize, e_phnum = struct.unpack_from(endian + "HH", hdr, 42)
+                    else:
+                        e_phoff, e_phentsize, e_phnum = 0, 0, 0
+                    if e_phnum == 0 or e_phentsize < 4:
+                        is_static = True
+                    else:
+                        fh.seek(e_phoff)
+                        has_interp = False
+                        for _ in range(e_phnum):
+                            ph = fh.read(e_phentsize)
+                            if len(ph) < 4:
+                                break
+                            p_type = struct.unpack_from(endian + "I", ph, 0)[0]
+                            if p_type == 3:  # PT_INTERP
+                                has_interp = True
+                                break
+                        is_static = not has_interp
+    except OSError:
+        is_static = False
+    if memo is not None:
+        memo[mkey] = is_static
+    return is_static
+
+
+def parse_deptrace_logs(
+    deptrace_dir: str | Path,
+    *,
+    require_logs: bool = True,
+    static_elf_memo: dict[tuple, bool] | None = None,
+) -> dict:
+    """Parse MACSHELL_DEPTRACE_DIR/<pid>.log files written by libdeptrace.so.
+
+    Log protocol (one record per line):
+      R <abs_path>  Content read dependency (sha256 with stat cache)
+      L <abs_dir>   Directory listing dependency (sorted entry names only)
+      S <abs_path>  Stat/access dependency ((exists, kind))
+      X <abs_exe>   Executed binary (unknown static ELFs force '.' fallback)
+      E <reason>    Incomplete trace / shim error (forces '.' fallback)
+    """
+    reads: set[str] = set()
+    listings: set[str] = set()
+    stats: set[str] = set()
+    execs: set[str] = set()
+    errors: list[str] = []
+    static_unknown: list[str] = []
+    force_dot = False
+    memo = static_elf_memo if static_elf_memo is not None else {}
+
+    dpath = Path(deptrace_dir)
+    if not dpath.is_dir():
+        return {
+            "reads": reads,
+            "listings": listings,
+            "stats": stats,
+            "execs": execs,
+            "errors": ["missing-deptrace-dir"],
+            "static_unknown": static_unknown,
+            "force_dot": True,
+        }
+
+    log_files = sorted(p for p in dpath.iterdir() if p.is_file() and p.name.endswith(".log"))
+    if not log_files and require_logs:
+        return {
+            "reads": reads,
+            "listings": listings,
+            "stats": stats,
+            "execs": execs,
+            "errors": ["no-deptrace-logs"],
+            "static_unknown": static_unknown,
+            "force_dot": True,
+        }
+
+    for lf in log_files:
+        try:
+            raw_bytes = lf.read_bytes()
+        except OSError as exc:
+            errors.append(f"read-error:{lf.name}:{exc}")
+            force_dot = True
+            continue
+        for raw_line in raw_bytes.splitlines():
+            line = raw_line.decode("utf-8", "surrogateescape").rstrip("\r")
+            if not line:
+                continue
+            if " " not in line:
+                errors.append(f"malformed-line:{lf.name}")
+                force_dot = True
+                continue
+            tag, payload = line.split(" ", 1)
+            if tag not in DEPTRACE_TAGS or not payload:
+                errors.append(f"malformed-record:{lf.name}:{tag}")
+                force_dot = True
+                continue
+            if tag == "E":
+                errors.append(payload)
+                force_dot = True
+                continue
+            if not payload.startswith("/"):
+                errors.append(f"relative-path:{lf.name}:{tag}")
+                force_dot = True
+                continue
+            norm = os.path.abspath(payload)
+            if tag == "R":
+                reads.add(norm)
+            elif tag == "L":
+                listings.add(norm)
+            elif tag == "S":
+                stats.add(norm)
+            elif tag == "X":
+                execs.add(norm)
+
+    for exe in sorted(execs):
+        if _is_static_elf(exe, memo) and not _is_known_static_leaf(exe):
+            static_unknown.append(exe)
+            errors.append(f"unknown-static-elf:{exe}")
+            force_dot = True
+
+    return {
+        "reads": reads,
+        "listings": listings,
+        "stats": stats,
+        "execs": execs,
+        "errors": errors,
+        "static_unknown": static_unknown,
+        "force_dot": force_dot,
+    }
 
 
 def stat_sig(path: str | Path, memo: dict[str, dict | None] | None = None) -> dict | None:
@@ -345,7 +1037,9 @@ def env_fingerprint(kind: str, env_override: dict[str, str] | None = None) -> di
     if kind in ("node", "node-batch") and "NODE_OPTIONS" in merged:
         fp["NODE_OPTIONS"] = merged["NODE_OPTIONS"]
     for k, v in merged.items():
-        if k.startswith("MACSHELL_") and k not in ENV_IGNORED_MACSHELL:
+        if k.startswith("QT_"):
+            fp[k] = v
+        elif k.startswith("MACSHELL_") and k not in ENV_IGNORED_MACSHELL:
             fp[k] = v
     return fp
 
@@ -656,6 +1350,27 @@ def _trace_qml_file(
                     _trace_qml_file(cand_full, sub_text, repo_real, repo_files, tree_roots, file_memo, visited)
 
 
+def _is_ignored_stat_path(
+    abs_path: str,
+    cache_prefix: str,
+    extra_ignore_prefixes: tuple[str, ...] = (),
+) -> bool:
+    if not abs_path.startswith("/"):
+        return True
+    for pref in STAT_VOLATILE_PREFIXES:
+        if abs_path.startswith(pref):
+            return True
+    for pref in EXTERNAL_STDLIB_PREFIXES:
+        if abs_path.startswith(pref):
+            return True
+    if abs_path == cache_prefix or abs_path.startswith(cache_prefix + "/"):
+        return True
+    for ep in extra_ignore_prefixes:
+        if ep and (abs_path == ep or abs_path.startswith(ep + "/")):
+            return True
+    return False
+
+
 def finalize_dependencies(
     repo_root: Path,
     raw_files: set[str],
@@ -663,6 +1378,9 @@ def finalize_dependencies(
     raw_subprocesses: list[dict],
     cache_policy: str = "auto",
     explicit_tree_roots: list[str] | None = None,
+    raw_stat_deps: dict[str, dict] | None = None,
+    deptrace_trace: dict | None = None,
+    extra_ignore_prefixes: tuple[str, ...] = (),
 ) -> dict:
     repo_real = os.path.realpath(repo_root)
     cache_prefix = os.path.realpath(cache_base_dir())
@@ -673,26 +1391,59 @@ def finalize_dependencies(
             tmp_candidates.append(os.path.realpath(v))
             tmp_candidates.append(os.path.abspath(v))
     tmp_prefixes = tuple(dict.fromkeys(tmp_candidates))
+    ignore_extras = tuple(dict.fromkeys(
+        p for p in (
+            *(os.path.realpath(x) for x in extra_ignore_prefixes if x),
+            *(os.path.abspath(x) for x in extra_ignore_prefixes if x),
+        ) if p
+    ))
 
     repo_files: dict[str, str | None] = {}
     repo_dirs: dict[str, list[str] | None] = {}
+    repo_stat_deps: dict[str, dict] = {}
     external_files: dict[str, dict | None] = {}
+    external_dirs: dict[str, list[str] | None] = {}
+    external_stat_deps: dict[str, dict] = {}
     tree_roots: set[str] = set(explicit_tree_roots or [])
     if cache_policy == "tree" and not tree_roots:
         tree_roots.add(".")
 
+    deptrace_used = deptrace_trace is not None
+    deptrace_force_dot_reasons: list[str] = []
+    deptrace_active_clean = False
+    if deptrace_trace is not None:
+        if deptrace_trace.get("force_dot"):
+            tree_roots.add(".")
+            deptrace_force_dot_reasons.extend(deptrace_trace.get("errors") or ["deptrace-force-dot"])
+        else:
+            deptrace_active_clean = True
+
     file_memo: dict[str, str | None] = {}
     stat_memo: dict[str, dict | None] = {}
+    stat_dep_memo: dict[tuple[str, bool], dict] = {}
     dir_memo: dict[str, list[str] | None] = {}
+    track_git_head = False
+
+    def _is_pyc_missing(rel: str, full: str) -> bool:
+        return (rel.endswith((".pyc", ".pyo")) or "/__pycache__/" in f"/{rel}") and not os.path.lexists(full)
+
+    def _is_under_tmp(p: str) -> bool:
+        real_p = os.path.realpath(p)
+        return any(
+            p == tp or p.startswith(tp + "/") or real_p == tp or real_p.startswith(tp + "/")
+            for tp in tmp_prefixes if tp
+        )
 
     def record_any_path(p: str, track_external_always: bool = False) -> None:
         if not p:
             return
         abs_p = os.path.abspath(p)
+        if any(abs_p == ep or abs_p.startswith(ep + "/") for ep in ignore_extras):
+            return
         rel = _rel_in_repo(abs_p, repo_real)
         if rel is not None:
             full = repo_real if rel == "." else os.path.join(repo_real, rel)
-            if (rel.endswith((".pyc", ".pyo")) or "/__pycache__/" in f"/{rel}") and not os.path.lexists(full):
+            if _is_pyc_missing(rel, full):
                 return
             if os.path.isdir(full):
                 repo_dirs[rel] = listdir_sorted(full, dir_memo)
@@ -708,13 +1459,12 @@ def finalize_dependencies(
             if track_external_always or real_p.startswith(("/home/", "/opt/", "/usr/local/", "/var/")):
                 external_files[real_p] = stat_sig(real_p, stat_memo)
 
-    for p in raw_files:
-        record_any_path(p, track_external_always=False)
-
-    for d in raw_dirs:
+    def record_listing_path(d: str, *, include_external: bool = False) -> None:
         if not d:
-            continue
+            return
         abs_d = os.path.abspath(d)
+        if any(abs_d == ep or abs_d.startswith(ep + "/") for ep in ignore_extras):
+            return
         rel = _rel_in_repo(abs_d, repo_real)
         if rel is not None:
             full = repo_real if rel == "." else os.path.join(repo_real, rel)
@@ -722,6 +1472,66 @@ def finalize_dependencies(
                 repo_dirs[rel] = listdir_sorted(full, dir_memo)
             else:
                 repo_dirs[rel] = None
+            return
+        if include_external:
+            real_d = os.path.realpath(abs_d)
+            if _is_ignored_external(real_d, tmp_prefixes, cache_prefix):
+                return
+            if real_d.startswith(("/home/", "/opt/", "/usr/local/", "/var/")):
+                external_dirs[real_d] = listdir_sorted(real_d, dir_memo)
+
+    def record_stat_path(p: str, sig_at_call: dict | None = None, *, from_deptrace: bool = False) -> None:
+        if not p:
+            return
+        abs_p = os.path.abspath(p)
+        if _is_ignored_stat_path(abs_p, cache_prefix, ignore_extras):
+            return
+        real_p = os.path.realpath(abs_p)
+        if _is_ignored_stat_path(real_p, cache_prefix, ignore_extras):
+            return
+        check_exec = bool(isinstance(sig_at_call, dict) and "exec" in sig_at_call)
+        rel = _rel_in_repo(abs_p, repo_real)
+        if rel is not None:
+            full = repo_real if rel == "." else os.path.join(repo_real, rel)
+            if _is_pyc_missing(rel, full):
+                return
+            repo_stat_deps[rel] = stat_dep_sig(full, check_exec=check_exec, memo=stat_dep_memo)
+            return
+        if from_deptrace:
+            if _is_under_tmp(abs_p):
+                return
+            if not real_p.startswith(("/home/", "/opt/", "/usr/local/", "/var/", "/etc/", "/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/")):
+                return
+            external_stat_deps[abs_p] = stat_dep_sig(abs_p, check_exec=False, memo=stat_dep_memo)
+            return
+        sig_now = stat_dep_sig(abs_p, check_exec=check_exec, memo=stat_dep_memo)
+        # Skip ephemeral temp files created and torn down during the test run itself,
+        # while always keeping persistent probes (e.g. missing which() candidates / exists() probes).
+        if _is_under_tmp(abs_p) and sig_at_call is not None and sig_now != sig_at_call:
+            return
+        external_stat_deps[abs_p] = sig_now
+
+    for p in raw_files:
+        record_any_path(p, track_external_always=False)
+
+    for d in raw_dirs:
+        record_listing_path(d, include_external=False)
+
+    if raw_stat_deps:
+        for p, sig_at_call in raw_stat_deps.items():
+            record_stat_path(p, sig_at_call, from_deptrace=False)
+
+    if deptrace_trace is not None:
+        for p in deptrace_trace.get("reads") or ():
+            record_any_path(p, track_external_always=False)
+        for d in deptrace_trace.get("listings") or ():
+            record_listing_path(d, include_external=True)
+        for p in deptrace_trace.get("stats") or ():
+            record_stat_path(p, None, from_deptrace=True)
+        for exe in deptrace_trace.get("execs") or ():
+            record_any_path(exe, track_external_always=True)
+            if os.path.basename(exe) == "git":
+                track_git_head = True
 
     for sp in raw_subprocesses:
         cmd = str(sp.get("cmd") or "")
@@ -735,7 +1545,7 @@ def finalize_dependencies(
 
         cmd0 = cmd or (args[0] if args else "")
         eff_cmd0, eff_args, wrapper_force_dot = _unwrap_wrapper_cmd(cmd0, args)
-        if wrapper_force_dot:
+        if wrapper_force_dot and not deptrace_active_clean:
             tree_roots.add(".")
         cmd_base = os.path.basename(eff_cmd0)
 
@@ -752,32 +1562,35 @@ def finalize_dependencies(
             rel_exe = _rel_in_repo(exe_resolved, repo_real)
             if rel_exe is not None:
                 record_any_path(exe_resolved, track_external_always=True)
-                safe_dir = _is_safe_repo_script_subdir(rel_exe)
-                if safe_dir is None:
-                    tree_roots.add(".")
-                else:
-                    tree_roots.add(safe_dir)
+                if not deptrace_active_clean:
+                    safe_dir = _is_safe_repo_script_subdir(rel_exe)
+                    if safe_dir is None:
+                        tree_roots.add(".")
+                    else:
+                        tree_roots.add(safe_dir)
             else:
                 real_exe = os.path.realpath(exe_resolved)
                 if any(real_exe == tp or real_exe.startswith(tp + "/") for tp in tmp_prefixes) or real_exe.startswith("/tmp/"):
                     # Direct execution of a temporary harness/script can source/import arbitrary repo files.
-                    tree_roots.add(".")
+                    if not deptrace_active_clean:
+                        tree_roots.add(".")
                 else:
                     record_any_path(exe_resolved, track_external_always=True)
 
-        # Conservative rule for script runners (bash/sh/dash/zsh/python*/node/perl/awk/ruby, including via env):
-        # require an explicit script strictly inside a safe isolated repo subdir with no inline code (-c/-e/-m)
-        # and no external/TMPDIR harness script; otherwise fall back to hashing the whole repo tree ('.').
+        # Conservative rule for script runners (bash/sh/dash/zsh/lua*/python*/node/perl/awk/ruby, including via wrappers):
+        # when deptrace is NOT active, require an explicit script strictly inside a safe isolated repo subdir
+        # with no inline code (-c/-e/-m) and no external/TMPDIR harness script; otherwise hash '.'.
         if _is_script_runner(cmd_base):
             force_dot, safe_dir, rel_script = _classify_script_runner_call(cmd_base, eff_args, abs_cwd, repo_real)
             if rel_script is not None:
                 full_s = os.path.join(repo_real, rel_script)
                 if os.path.isfile(full_s):
                     repo_files[rel_script] = sha256_file(full_s, file_memo)
-            if force_dot:
-                tree_roots.add(".")
-            elif safe_dir is not None:
-                tree_roots.add(safe_dir)
+            if not deptrace_active_clean:
+                if force_dot:
+                    tree_roots.add(".")
+                elif safe_dir is not None:
+                    tree_roots.add(safe_dir)
 
         # Inspect subprocess arguments
         git_target_dir: str | None = None
@@ -803,19 +1616,23 @@ def finalize_dependencies(
                 if rel is not None:
                     full = repo_real if rel == "." else os.path.join(repo_real, rel)
                     if os.path.isdir(full):
-                        tree_roots.add(rel)
+                        if not deptrace_active_clean:
+                            tree_roots.add(rel)
+                        else:
+                            repo_dirs.setdefault(rel, listdir_sorted(full, dir_memo))
                         saw_repo_dir_arg = True
                     elif os.path.isfile(full):
                         repo_files[rel] = sha256_file(full, file_memo)
                         parent = os.path.dirname(rel)
-                        if cmd_base in QML_TOOLS and parent:
-                            top = parent.split("/", 1)[0]
-                            tree_roots.add(top if top in ("MacShell", "MacLock", "MacGreeter", "shared") else parent)
-                            saw_repo_dir_arg = True
-                        elif cmd_base in ("g++", "gcc", "clang++", "clang", "cmake"):
-                            safe_dir = _is_safe_repo_script_subdir(rel)
-                            tree_roots.add(safe_dir if safe_dir is not None else ".")
-                            saw_repo_dir_arg = True
+                        if not deptrace_active_clean:
+                            if cmd_base in QML_TOOLS and parent:
+                                top = parent.split("/", 1)[0]
+                                tree_roots.add(top if top in ("MacShell", "MacLock", "MacGreeter", "shared") else parent)
+                                saw_repo_dir_arg = True
+                            elif cmd_base in ("g++", "gcc", "clang++", "clang", "cmake"):
+                                safe_dir = _is_safe_repo_script_subdir(rel)
+                                tree_roots.add(safe_dir if safe_dir is not None else ".")
+                                saw_repo_dir_arg = True
                 else:
                     record_any_path(joined, track_external_always=True)
 
@@ -843,17 +1660,14 @@ def finalize_dependencies(
         if cmd_base == "git":
             target = git_target_dir or abs_cwd
             if _rel_in_repo(target, repo_real) is not None:
-                if not git_subcmd or git_subcmd in GIT_WORKTREE_SUBCMDS:
+                # Always track git HEAD (SHA + symref) in a worktree-safe way (R4-BUG-003)
+                track_git_head = True
+                if not deptrace_active_clean and (not git_subcmd or git_subcmd in GIT_WORKTREE_SUBCMDS):
                     tree_roots.add(".")
-                else:
-                    # Commit-object/ref queries (e.g. `git show <rev>:<path>`, `git rev-parse`): track git HEAD
-                    head_p = os.path.join(repo_real, ".git", "HEAD")
-                    if os.path.isfile(head_p):
-                        external_files[head_p] = stat_sig(head_p, stat_memo)
-        elif cmd_base in ("qs", "quickshell"):
+        elif not deptrace_active_clean and cmd_base in ("qs", "quickshell"):
             if not saw_repo_dir_arg and _rel_in_repo(abs_cwd, repo_real) is not None:
                 tree_roots.add(".")
-        elif cmd_base == "cmake" and not saw_repo_dir_arg and not cmake_has_explicit_dir:
+        elif not deptrace_active_clean and cmd_base == "cmake" and not saw_repo_dir_arg and not cmake_has_explicit_dir:
             cwd_rel = _rel_in_repo(abs_cwd, repo_real)
             if cwd_rel is not None:
                 tree_roots.add(cwd_rel)
@@ -862,14 +1676,23 @@ def finalize_dependencies(
     tree_hashed = bool(norm_roots)
     tree_digest = compute_tree_digest(repo_root, norm_roots, file_memo) if tree_hashed else ""
 
-    return {
+    out: dict = {
         "tree_hashed": tree_hashed,
         "tree_roots": norm_roots,
         "tree_digest": tree_digest,
         "repo_files": repo_files,
         "repo_dirs": repo_dirs,
+        "repo_stat_deps": repo_stat_deps,
         "external_files": external_files,
+        "external_dirs": external_dirs,
+        "external_stat_deps": external_stat_deps,
+        "deptrace_used": deptrace_used,
     }
+    if deptrace_force_dot_reasons:
+        out["deptrace_force_dot_reasons"] = sorted(set(deptrace_force_dot_reasons))
+    if track_git_head:
+        out["git_head"] = git_head_state(repo_real)
+    return out
 
 
 def validate_entry(
@@ -885,6 +1708,8 @@ def validate_entry(
     tree_memo: dict[tuple[str, ...], str],
     tool_memo: dict[str, str],
     env_override: dict[str, str] | None = None,
+    stat_dep_memo: dict[tuple[str, bool], dict] | None = None,
+    git_head_memo: dict[str, dict | None] | None = None,
 ) -> bool:
     if cache_policy == "never" or nocache_enabled():
         return False
@@ -937,6 +1762,33 @@ def validate_entry(
             if stat_sig(ext_path, stat_memo) != expected:
                 return False
 
+    external_dirs = entry.get("external_dirs") or {}
+    for ext_dir, expected in external_dirs.items():
+        if expected is None:
+            if os.path.isdir(ext_dir):
+                return False
+        else:
+            if listdir_sorted(ext_dir, dir_memo) != expected:
+                return False
+
+    sdep_memo = stat_dep_memo if stat_dep_memo is not None else {}
+    repo_stat_deps = entry.get("repo_stat_deps") or {}
+    for rel, expected in repo_stat_deps.items():
+        full = repo_real if rel == "." else os.path.join(repo_real, rel)
+        check_exec = bool(isinstance(expected, dict) and "exec" in expected)
+        if stat_dep_sig(full, check_exec=check_exec, memo=sdep_memo) != expected:
+            return False
+
+    external_stat_deps = entry.get("external_stat_deps") or {}
+    for abs_path, expected in external_stat_deps.items():
+        check_exec = bool(isinstance(expected, dict) and "exec" in expected)
+        if stat_dep_sig(abs_path, check_exec=check_exec, memo=sdep_memo) != expected:
+            return False
+
+    if "git_head" in entry:
+        if git_head_state(repo_real, git_head_memo) != entry.get("git_head"):
+            return False
+
     return True
 
 
@@ -979,6 +1831,7 @@ def parse_ran_count(kind: str, output: str) -> int | None:
 
 
 def cmd_preflight(args: argparse.Namespace) -> int:
+    global _ACTIVE_STAT_CACHE
     repo_root = Path(args.repo).resolve()
     specs = json.loads(Path(args.specs).read_text(encoding="utf-8"))
     jobs_dir = Path(args.jobs_dir)
@@ -999,28 +1852,39 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     dir_memo: dict[str, list[str] | None] = {}
     tree_memo: dict[tuple[str, ...], str] = {}
     tool_memo: dict[str, str] = {}
+    stat_dep_memo: dict[tuple[str, bool], dict] = {}
+    git_head_memo: dict[str, dict | None] = {}
 
-    for spec in specs:
-        job_id = spec["job_id"]
-        kind = spec["kind"]
-        cmd = spec["cmd"]
-        policy = spec.get("cache_policy", "auto")
-        if policy == "never":
-            misses.append(job_id)
-            continue
-        cpath = rdir / f"{job_cache_key(job_id, kind, cmd)}.json"
-        entry = load_cache_entry(cpath)
-        if entry is not None and validate_entry(
-            entry, repo_root, job_id, kind, cmd, policy,
-            file_memo, stat_memo, dir_memo, tree_memo, tool_memo,
-            env_override=spec.get("env"),
-        ):
-            (jobs_dir / f"{job_id}.log").write_text(entry.get("stdout_stderr", ""), encoding="utf-8")
-            (jobs_dir / f"{job_id}.rc").write_text("0\n", encoding="utf-8")
-            (jobs_dir / f"{job_id}.cached").write_text("1\n", encoding="utf-8")
-            hits.append(job_id)
-        else:
-            misses.append(job_id)
+    sc = _PersistentSha256Cache(enabled=True)
+    prev_sc = _ACTIVE_STAT_CACHE
+    _ACTIVE_STAT_CACHE = sc
+    try:
+        for spec in specs:
+            job_id = spec["job_id"]
+            kind = spec["kind"]
+            cmd = spec["cmd"]
+            policy = spec.get("cache_policy", "auto")
+            if policy == "never":
+                misses.append(job_id)
+                continue
+            cpath = rdir / f"{job_cache_key(job_id, kind, cmd)}.json"
+            entry = load_cache_entry(cpath)
+            if entry is not None and validate_entry(
+                entry, repo_root, job_id, kind, cmd, policy,
+                file_memo, stat_memo, dir_memo, tree_memo, tool_memo,
+                env_override=spec.get("env"),
+                stat_dep_memo=stat_dep_memo,
+                git_head_memo=git_head_memo,
+            ):
+                (jobs_dir / f"{job_id}.log").write_text(entry.get("stdout_stderr", ""), encoding="utf-8")
+                (jobs_dir / f"{job_id}.rc").write_text("0\n", encoding="utf-8")
+                (jobs_dir / f"{job_id}.cached").write_text("1\n", encoding="utf-8")
+                hits.append(job_id)
+            else:
+                misses.append(job_id)
+    finally:
+        sc.save()
+        _ACTIVE_STAT_CACHE = prev_sc
 
     Path(args.hits_out).write_text("\n".join(hits) + ("\n" if hits else ""), encoding="utf-8")
     Path(args.misses_out).write_text("\n".join(misses) + ("\n" if misses else ""), encoding="utf-8")
@@ -1028,6 +1892,7 @@ def cmd_preflight(args: argparse.Namespace) -> int:
 
 
 def cmd_run_py(args: argparse.Namespace) -> int:
+    global _ACTIVE_STAT_CACHE
     repo_root = Path(args.repo).resolve()
     unittest_args = list(args.cmd)
     if unittest_args and unittest_args[0] == "--":
@@ -1040,14 +1905,23 @@ def cmd_run_py(args: argparse.Namespace) -> int:
 
     if not args.skip_lookup and not nocache_enabled() and policy != "never":
         entry = load_cache_entry(cpath)
-        if entry is not None and validate_entry(
-            entry, repo_root, job_id, "python", cmd, policy, {}, {}, {}, {}, {},
-        ):
-            sys.stdout.write(entry.get("stdout_stderr", ""))
-            sys.stdout.flush()
-            if args.hit_marker:
-                Path(args.hit_marker).write_text("1\n", encoding="utf-8")
-            return 0
+        if entry is not None:
+            sc_lookup = _PersistentSha256Cache(enabled=True)
+            prev_sc = _ACTIVE_STAT_CACHE
+            _ACTIVE_STAT_CACHE = sc_lookup
+            try:
+                is_hit = validate_entry(
+                    entry, repo_root, job_id, "python", cmd, policy, {}, {}, {}, {}, {},
+                )
+            finally:
+                sc_lookup.save()
+                _ACTIVE_STAT_CACHE = prev_sc
+            if is_hit:
+                sys.stdout.write(entry.get("stdout_stderr", ""))
+                sys.stdout.flush()
+                if args.hit_marker:
+                    Path(args.hit_marker).write_text("1\n", encoding="utf-8")
+                return 0
 
     if nocache_enabled() or policy == "never":
         # Direct execution without audit/cache overhead
@@ -1066,8 +1940,19 @@ def cmd_run_py(args: argparse.Namespace) -> int:
 
     raw_files: set[str] = set()
     raw_dirs: set[str] = set()
+    raw_stat_deps: dict[str, dict] = {}
     raw_subprocesses: list[dict] = []
     recording = True
+    _tl = threading.local()
+
+    # Capture unwrapped originals before installing in-process S-dependency hooks (R4-BUG-002)
+    orig_stat = os.stat
+    orig_lstat = os.lstat
+    orig_exists = os.path.exists
+    orig_isfile = os.path.isfile
+    orig_isdir = os.path.isdir
+    orig_lexists = os.path.lexists
+    orig_which = shutil.which
 
     def _path_str(val: object) -> str | None:
         if val is None or isinstance(val, int):
@@ -1082,9 +1967,102 @@ def cmd_run_py(args: argparse.Namespace) -> int:
         except TypeError:
             return None
 
+    def _record_stat(path_val: object, *, check_exec: bool = False) -> None:
+        if not recording or getattr(_tl, "busy", False):
+            return
+        p = _path_str(path_val)
+        if not p:
+            return
+        _tl.busy = True
+        try:
+            abs_p = os.path.abspath(p)
+            sig = stat_dep_sig(
+                abs_p, check_exec=check_exec, orig_lstat=orig_lstat, orig_stat=orig_stat,
+            )
+            prev = raw_stat_deps.get(abs_p)
+            # Preserve 'exec' tracking if this path was also probed by shutil.which
+            if prev is not None and "exec" in prev and "exec" not in sig and sig.get("exists"):
+                sig["exec"] = bool(os.access(abs_p, os.X_OK))
+            raw_stat_deps[abs_p] = sig
+        except BaseException:
+            pass
+        finally:
+            _tl.busy = False
+
+    def _which_candidates(cmd_s: str, path_arg: str | None) -> list[str]:
+        if os.path.dirname(cmd_s):
+            return [os.path.abspath(cmd_s)]
+        if path_arg is None:
+            path_arg = os.environ.get("PATH")
+            if path_arg is None:
+                path_arg = os.defpath
+        if not path_arg:
+            return []
+        out: list[str] = []
+        for entry in path_arg.split(os.pathsep):
+            d = entry if entry else os.curdir
+            out.append(os.path.abspath(os.path.join(d, cmd_s)))
+        return out
+
+    @functools.wraps(orig_stat)
+    def wrapped_stat(path, *, dir_fd=None, follow_symlinks=True):
+        if dir_fd is None or (_path_str(path) or "").startswith("/"):
+            _record_stat(path)
+        return orig_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+    @functools.wraps(orig_lstat)
+    def wrapped_lstat(path, *, dir_fd=None):
+        if dir_fd is None or (_path_str(path) or "").startswith("/"):
+            _record_stat(path)
+        return orig_lstat(path, dir_fd=dir_fd)
+
+    @functools.wraps(orig_exists)
+    def wrapped_exists(path):
+        _record_stat(path)
+        return orig_exists(path)
+
+    @functools.wraps(orig_isfile)
+    def wrapped_isfile(path):
+        _record_stat(path)
+        return orig_isfile(path)
+
+    @functools.wraps(orig_isdir)
+    def wrapped_isdir(path):
+        _record_stat(path)
+        return orig_isdir(path)
+
+    @functools.wraps(orig_lexists)
+    def wrapped_lexists(path):
+        _record_stat(path)
+        return orig_lexists(path)
+
+    @functools.wraps(orig_which)
+    def wrapped_which(cmd_name, mode=os.F_OK | os.X_OK, path=None):
+        if not recording or getattr(_tl, "busy", False):
+            return orig_which(cmd_name, mode=mode, path=path)
+        _tl.busy = True
+        try:
+            res = orig_which(cmd_name, mode=mode, path=path)
+            cmd_s = _path_str(cmd_name)
+            path_s = _path_str(path) if path is not None else None
+            if cmd_s:
+                cands = _which_candidates(cmd_s, path_s)
+                check_exec = bool(mode & os.X_OK)
+                res_abs = os.path.abspath(res) if res else None
+                for cand in cands:
+                    sig = stat_dep_sig(
+                        cand, check_exec=check_exec, orig_lstat=orig_lstat, orig_stat=orig_stat,
+                    )
+                    raw_stat_deps[cand] = sig
+                    if res_abs is not None and os.path.normpath(cand) == os.path.normpath(res_abs):
+                        break
+            return res
+        finally:
+            _tl.busy = False
+
     def audit_hook(event: str, ev_args: tuple) -> None:
         nonlocal recording
-        if not recording:
+        if not recording or getattr(_tl, "busy", False):
             return
         try:
             if event == "open":
@@ -1123,11 +2101,11 @@ def cmd_run_py(args: argparse.Namespace) -> int:
                         proj_links: list[str] = []
                         if a.endswith(".qml"):
                             cand = a if os.path.isabs(a) else os.path.join(cwd_s, a)
-                            if os.path.isfile(cand):
+                            if orig_isfile(cand):
                                 qp = cand
                         elif idx_a > 0 and sp_args[idx_a - 1] in ("-p", "--path"):
                             cand = a if os.path.isabs(a) else os.path.join(cwd_s, a)
-                            if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, "shell.qml")):
+                            if orig_isdir(cand) and orig_isfile(os.path.join(cand, "shell.qml")):
                                 qp = os.path.join(cand, "shell.qml")
                                 recording = False
                                 try:
@@ -1189,6 +2167,16 @@ def cmd_run_py(args: argparse.Namespace) -> int:
             # Audit hook must never disrupt test execution
             pass
 
+    # Optional R4-Wave 2 LD_PRELOAD dependency shim hook
+    deptrace_lib = os.environ.get("MACSHELL_DEPTRACE_LIB", "")
+    deptrace_dir: str | None = None
+    prev_ld_preload = os.environ.get("LD_PRELOAD")
+    prev_deptrace_dir = os.environ.get("MACSHELL_DEPTRACE_DIR")
+    if deptrace_lib and orig_isfile(deptrace_lib):
+        deptrace_dir = tempfile.mkdtemp(prefix="macshell-deptrace-")
+        os.environ["LD_PRELOAD"] = _append_ld_preload(prev_ld_preload, deptrace_lib)
+        os.environ["MACSHELL_DEPTRACE_DIR"] = deptrace_dir
+
     # Capture combined stdout+stderr at fd level so both Python and child outputs are cached verbatim.
     cap_fd, cap_path = tempfile.mkstemp(prefix="macshell-pycap-", suffix=".log")
     saved_stdout = os.dup(1)
@@ -1209,6 +2197,15 @@ def cmd_run_py(args: argparse.Namespace) -> int:
         sys.argv = ["unittest", *unittest_args]
         sys.addaudithook(audit_hook)
 
+        # Install in-process S-dependency wrappers (R4-BUG-002)
+        os.stat = wrapped_stat
+        os.lstat = wrapped_lstat
+        os.path.exists = wrapped_exists
+        os.path.isfile = wrapped_isfile
+        os.path.isdir = wrapped_isdir
+        os.path.lexists = wrapped_lexists
+        shutil.which = wrapped_which
+
         try:
             runpy.run_module("unittest", run_name="__main__")
             rc = 0
@@ -1223,12 +2220,36 @@ def cmd_run_py(args: argparse.Namespace) -> int:
             rc = 1
         finally:
             recording = False
+            # Restore unwrapped originals before finalizing
+            os.stat = orig_stat
+            os.lstat = orig_lstat
+            os.path.exists = orig_exists
+            os.path.isfile = orig_isfile
+            os.path.isdir = orig_isdir
+            os.path.lexists = orig_lexists
+            shutil.which = orig_which
             sys.stdout.flush()
             sys.stderr.flush()
             os.dup2(saved_stdout, 1)
             os.dup2(saved_stderr, 2)
     finally:
         recording = False
+        os.stat = orig_stat
+        os.lstat = orig_lstat
+        os.path.exists = orig_exists
+        os.path.isfile = orig_isfile
+        os.path.isdir = orig_isdir
+        os.path.lexists = orig_lexists
+        shutil.which = orig_which
+        if deptrace_dir is not None:
+            if prev_ld_preload is None:
+                os.environ.pop("LD_PRELOAD", None)
+            else:
+                os.environ["LD_PRELOAD"] = prev_ld_preload
+            if prev_deptrace_dir is None:
+                os.environ.pop("MACSHELL_DEPTRACE_DIR", None)
+            else:
+                os.environ["MACSHELL_DEPTRACE_DIR"] = prev_deptrace_dir
         if cap_fd >= 0:
             os.close(cap_fd)
         os.close(saved_stdout)
@@ -1246,34 +2267,57 @@ def cmd_run_py(args: argparse.Namespace) -> int:
     sys.stdout.buffer.write(output_bytes)
     sys.stdout.buffer.flush()
 
-    if rc == 0:
-        # Belt-and-suspenders: also record every imported module file under repo_root
-        for mod in list(sys.modules.values()):
-            mf = getattr(mod, "__file__", None)
-            if isinstance(mf, str) and mf:
-                raw_files.add(os.path.abspath(mf))
-        deps = finalize_dependencies(
-            repo_root, raw_files, raw_dirs, raw_subprocesses,
-            cache_policy=policy, explicit_tree_roots=tree_roots,
-        )
-        entry = {
-            "version": CACHE_VERSION,
-            "job_id": job_id,
-            "kind": "python",
-            "cmd": cmd,
-            "tool_fingerprint": tool_fingerprint("python", repo_root),
-            "env_fingerprint": env_fingerprint("python"),
-            "stdout_stderr": output_text,
-            "ran_count": parse_ran_count("python", output_text),
-            "exit_code": 0,
-            **deps,
-        }
-        write_cache_entry(cpath, entry)
+    try:
+        if rc == 0:
+            # Belt-and-suspenders: also record every imported module file under repo_root
+            for mod in list(sys.modules.values()):
+                mf = getattr(mod, "__file__", None)
+                if isinstance(mf, str) and mf:
+                    raw_files.add(os.path.abspath(mf))
+            deptrace_trace = None
+            extra_ignores: tuple[str, ...] = (cap_path,)
+            if deptrace_dir is not None:
+                extra_ignores = (cap_path, deptrace_dir)
+                # Only require shim logs when child subprocesses were actually spawned.
+                deptrace_trace = parse_deptrace_logs(
+                    deptrace_dir, require_logs=bool(raw_subprocesses),
+                )
+            sc = _PersistentSha256Cache(enabled=True)
+            prev_sc = _ACTIVE_STAT_CACHE
+            _ACTIVE_STAT_CACHE = sc
+            try:
+                deps = finalize_dependencies(
+                    repo_root, raw_files, raw_dirs, raw_subprocesses,
+                    cache_policy=policy, explicit_tree_roots=tree_roots,
+                    raw_stat_deps=raw_stat_deps,
+                    deptrace_trace=deptrace_trace,
+                    extra_ignore_prefixes=extra_ignores,
+                )
+                entry = {
+                    "version": CACHE_VERSION,
+                    "job_id": job_id,
+                    "kind": "python",
+                    "cmd": cmd,
+                    "tool_fingerprint": tool_fingerprint("python", repo_root),
+                    "env_fingerprint": env_fingerprint("python"),
+                    "stdout_stderr": output_text,
+                    "ran_count": parse_ran_count("python", output_text),
+                    "exit_code": 0,
+                    **deps,
+                }
+                write_cache_entry(cpath, entry)
+            finally:
+                sc.save()
+                _ACTIVE_STAT_CACHE = prev_sc
+    finally:
+        if deptrace_dir is not None:
+            shutil.rmtree(deptrace_dir, ignore_errors=True)
 
     return rc
 
 
 def cmd_run_node(args: argparse.Namespace) -> int:
+    global _ACTIVE_STAT_CACHE
     repo_root = Path(args.repo).resolve()
     node_args = list(args.cmd)
     if node_args and node_args[0] == "--":
@@ -1287,14 +2331,23 @@ def cmd_run_node(args: argparse.Namespace) -> int:
 
     if not args.skip_lookup and not nocache_enabled() and policy != "never":
         entry = load_cache_entry(cpath)
-        if entry is not None and validate_entry(
-            entry, repo_root, job_id, kind, cmd, policy, {}, {}, {}, {}, {},
-        ):
-            sys.stdout.write(entry.get("stdout_stderr", ""))
-            sys.stdout.flush()
-            if args.hit_marker:
-                Path(args.hit_marker).write_text("1\n", encoding="utf-8")
-            return 0
+        if entry is not None:
+            sc_lookup = _PersistentSha256Cache(enabled=True)
+            prev_sc = _ACTIVE_STAT_CACHE
+            _ACTIVE_STAT_CACHE = sc_lookup
+            try:
+                is_hit = validate_entry(
+                    entry, repo_root, job_id, kind, cmd, policy, {}, {}, {}, {}, {},
+                )
+            finally:
+                sc_lookup.save()
+                _ACTIVE_STAT_CACHE = prev_sc
+            if is_hit:
+                sys.stdout.write(entry.get("stdout_stderr", ""))
+                sys.stdout.flush()
+                if args.hit_marker:
+                    Path(args.hit_marker).write_text("1\n", encoding="utf-8")
+                return 0
 
     if nocache_enabled() or policy == "never":
         r = subprocess.run(["node", *node_args], timeout=args.timeout)
@@ -1306,6 +2359,13 @@ def cmd_run_node(args: argparse.Namespace) -> int:
     env = dict(os.environ)
     env["MACSHELL_NODE_DEP_OUT"] = dep_path
     env["MACSHELL_REPO_ROOT"] = str(repo_root)
+
+    deptrace_lib = os.environ.get("MACSHELL_DEPTRACE_LIB", "")
+    deptrace_dir: str | None = None
+    if deptrace_lib and os.path.isfile(deptrace_lib):
+        deptrace_dir = tempfile.mkdtemp(prefix="macshell-deptrace-")
+        env["LD_PRELOAD"] = _append_ld_preload(env.get("LD_PRELOAD"), deptrace_lib)
+        env["MACSHELL_DEPTRACE_DIR"] = deptrace_dir
 
     is_batch_cli = bool(node_args) and os.path.realpath(node_args[0]) == os.path.realpath(runner_path)
     if is_batch_cli:
@@ -1346,30 +2406,46 @@ def cmd_run_node(args: argparse.Namespace) -> int:
 
             # If dependency capture file was not written (e.g. abrupt signal), do not cache blindly!
             if dep_loaded:
-                deps = finalize_dependencies(
-                    repo_root, raw_files, raw_dirs, raw_subprocesses,
-                    cache_policy=policy, explicit_tree_roots=tree_roots,
-                )
-                out_text = out_bytes.decode("utf-8", "replace")
-                entry = {
-                    "version": CACHE_VERSION,
-                    "job_id": job_id,
-                    "kind": kind,
-                    "cmd": cmd,
-                    "tool_fingerprint": tool_fingerprint(kind, repo_root),
-                    "env_fingerprint": env_fingerprint(kind),
-                    "stdout_stderr": out_text,
-                    "ran_count": parse_ran_count(kind, out_text),
-                    "exit_code": 0,
-                    **deps,
-                }
-                write_cache_entry(cpath, entry)
+                deptrace_trace = None
+                extra_ignores: tuple[str, ...] = (dep_path,)
+                if deptrace_dir is not None:
+                    extra_ignores = (dep_path, deptrace_dir)
+                    deptrace_trace = parse_deptrace_logs(deptrace_dir, require_logs=True)
+                sc = _PersistentSha256Cache(enabled=True)
+                prev_sc = _ACTIVE_STAT_CACHE
+                _ACTIVE_STAT_CACHE = sc
+                try:
+                    deps = finalize_dependencies(
+                        repo_root, raw_files, raw_dirs, raw_subprocesses,
+                        cache_policy=policy, explicit_tree_roots=tree_roots,
+                        deptrace_trace=deptrace_trace,
+                        extra_ignore_prefixes=extra_ignores,
+                    )
+                    out_text = out_bytes.decode("utf-8", "replace")
+                    entry = {
+                        "version": CACHE_VERSION,
+                        "job_id": job_id,
+                        "kind": kind,
+                        "cmd": cmd,
+                        "tool_fingerprint": tool_fingerprint(kind, repo_root),
+                        "env_fingerprint": env_fingerprint(kind),
+                        "stdout_stderr": out_text,
+                        "ran_count": parse_ran_count(kind, out_text),
+                        "exit_code": 0,
+                        **deps,
+                    }
+                    write_cache_entry(cpath, entry)
+                finally:
+                    sc.save()
+                    _ACTIVE_STAT_CACHE = prev_sc
         return rc
     finally:
         try:
             os.unlink(dep_path)
         except OSError:
             pass
+        if deptrace_dir is not None:
+            shutil.rmtree(deptrace_dir, ignore_errors=True)
 
 
 def main(argv: list[str] | None = None) -> int:

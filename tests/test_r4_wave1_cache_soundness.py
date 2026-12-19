@@ -1,0 +1,780 @@
+"""Hard regression tests for R4-Wave 1: scripts/check-cache.py soundness & libdeptrace.so hook.
+
+Covers:
+  1. R4-BUG-001: Wrapper unwrapping (setsid, nice, ionice, flock, dbus-run-session,
+     command, stdbuf, chrt, taskset, xargs, lua -e, sh -s, unknown wrappers)
+  2. R4-BUG-002: In-process shutil.which / os.stat / os.lstat / os.path.exists /
+     isfile / isdir / lexists S-dependency tracking (including negative PATH candidates)
+  3. R4-BUG-003: Git worktree HEAD tracking (.git file + symbolic ref + empty commits)
+  4. R4-BUG-004: env_fingerprint invalidation on XDG_CONFIG_HOME / HOME / XDG_DATA_HOME /
+     XDG_STATE_HOME / QT_* without breaking hits on isolated XDG_CACHE_HOME / TMPDIR
+  5. R4-Wave 2 hook: MACSHELL_DEPTRACE_DIR log parser (R/L/S/X/E, listing vs content,
+     static ELF fallback vs known system leaf, malformed log fallback) & racy-clean stat cache
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+
+ROOT = Path(__file__).resolve().parents[1]
+CACHE_SCRIPT = ROOT / "scripts" / "check-cache.py"
+
+
+def _load_cache_module():
+    spec = importlib.util.spec_from_file_location("macshell_check_cache_r4", CACHE_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _make_fake_repo(base: Path) -> Path:
+    repo = base / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "data").mkdir(parents=True)
+    return repo
+
+
+def _run_py(
+    repo: Path,
+    cache_dir: Path,
+    job_id: str,
+    unittest_args: list[str],
+    *,
+    nocache: bool = False,
+    hit_marker: Path | None = None,
+    extra_env: dict[str, str] | None = None,
+    unset_env: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env["MACSHELL_CACHE_DIR"] = str(cache_dir)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.pop("MACSHELL_DEPTRACE_LIB", None)
+    env.pop("MACSHELL_DEPTRACE_DIR", None)
+    if nocache:
+        env["MACSHELL_CHECK_NOCACHE"] = "1"
+    else:
+        env.pop("MACSHELL_CHECK_NOCACHE", None)
+    for k in unset_env:
+        env.pop(k, None)
+    if extra_env:
+        for k, v in extra_env.items():
+            env[k] = v
+    cmd = [
+        sys.executable, "-B", str(CACHE_SCRIPT), "run-py",
+        "--repo", str(repo),
+        "--job-id", job_id,
+    ]
+    if hit_marker is not None:
+        cmd.extend(["--hit-marker", str(hit_marker)])
+    cmd.append("--")
+    cmd.extend(unittest_args)
+    return subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True, timeout=30)
+
+
+def _write_minimal_elf64(path: Path, *, with_interp: bool) -> None:
+    """Write a minimal valid ELF64 header + single program header (PT_INTERP or PT_LOAD)."""
+    # ELF64 header: 64 bytes; program header table starts at offset 64; 1 entry of 56 bytes
+    e_ident = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\x00" * 8
+    ehdr = e_ident + struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+    p_type = 3 if with_interp else 1  # PT_INTERP=3, PT_LOAD=1
+    phdr = struct.pack("<IIQQQQQQ", p_type, 5, 0, 0, 0, 0, 0, 4096)
+    path.write_bytes(ehdr + phdr)
+    path.chmod(0o755)
+
+
+class WrapperUnwrappingTests(unittest.TestCase):
+    """R4-BUG-001: indirect sh -c / sh -s / lua -e via wrappers must never produce stale hits."""
+
+    def test_unwrap_unit_cases(self):
+        cc = _load_cache_module()
+        # Standard wrappers unwrap cleanly to inner command
+        eff, eargs, force = cc._unwrap_wrapper_cmd("setsid", ["-w", "--", "sh", "-c", "echo hi"])
+        self.assertEqual((eff, eargs, force), ("sh", ["-c", "echo hi"], False))
+
+        eff, eargs, force = cc._unwrap_wrapper_cmd("nice", ["-n", "5", "cat", "data.txt"])
+        self.assertEqual((eff, eargs, force), ("cat", ["data.txt"], False))
+
+        eff, eargs, force = cc._unwrap_wrapper_cmd("nice", ["-10", "cat", "data.txt"])
+        self.assertEqual((eff, eargs, force), ("cat", ["data.txt"], False))
+
+        eff, eargs, force = cc._unwrap_wrapper_cmd("ionice", ["-c", "2", "-n", "7", "cat", "a"])
+        self.assertEqual((eff, eargs, force), ("cat", ["a"], False))
+
+        eff, eargs, force = cc._unwrap_wrapper_cmd("flock", ["-n", "-x", "-w", "5", "/tmp/l", "cat", "a"])
+        self.assertEqual((eff, eargs, force), ("cat", ["a"], False))
+
+        # flock -c executes via shell -> conservative '.'
+        _, _, force = cc._unwrap_wrapper_cmd("flock", ["/tmp/l", "-c", "cat a"])
+        self.assertTrue(force)
+
+        eff, eargs, force = cc._unwrap_wrapper_cmd("dbus-run-session", ["--", "python3", "-c", "print(1)"])
+        self.assertEqual((eff, eargs, force), ("python3", ["-c", "print(1)"], False))
+
+        eff, eargs, force = cc._unwrap_wrapper_cmd("command", ["-p", "sh", "-c", "echo hi"])
+        self.assertEqual((eff, eargs, force), ("sh", ["-c", "echo hi"], False))
+
+        eff, eargs, force = cc._unwrap_wrapper_cmd("stdbuf", ["-o0", "-e", "L", "cat", "a"])
+        self.assertEqual((eff, eargs, force), ("cat", ["a"], False))
+
+        eff, eargs, force = cc._unwrap_wrapper_cmd("chrt", ["-r", "50", "cat", "a"])
+        self.assertEqual((eff, eargs, force), ("cat", ["a"], False))
+
+        eff, eargs, force = cc._unwrap_wrapper_cmd("taskset", ["-c", "0", "cat", "a"])
+        self.assertEqual((eff, eargs, force), ("cat", ["a"], False))
+
+        # Chained wrappers
+        eff, eargs, force = cc._unwrap_wrapper_cmd(
+            "env", ["FOO=1", "setsid", "nice", "-n", "1", "flock", "-n", "/tmp/l", "dbus-run-session", "--", "sh", "-c", "cat x"],
+        )
+        self.assertEqual((eff, eargs, force), ("sh", ["-c", "cat x"], False))
+
+        # Conservative '.' cases
+        for cmd0, argv in (
+            ("xargs", ["cat"]),
+            ("setsid", ["xargs", "cat"]),
+            ("lua", ["-e", "print(1)"]),
+            ("sh", ["-s"]),
+            ("bash", ["-s"]),
+            ("dash", ["-s"]),
+            ("zsh", ["-s"]),
+            ("unknown-wrap", ["sh", "-c", "cat data.txt"]),
+            ("unknown-wrap", ["-c", "cat data.txt"]),
+            ("unknown-wrap", ["-e", "print(1)"]),
+            ("unknown-wrap", ["python3", "foo.py"]),
+        ):
+            _, _, forced = cc._unwrap_wrapper_cmd(cmd0, argv)
+            self.assertTrue(forced, f"expected force_dot=True for {cmd0} {argv}")
+
+        # Non-wrapper tools with -c / -e must NOT trigger unknown-wrapper fallback
+        for cmd0, argv in (
+            ("git", ["-c", "core.pager=cat", "rev-parse", "HEAD"]),
+            ("grep", ["-e", "pattern", "file.txt"]),
+            ("sed", ["-e", "s/a/b/", "file.txt"]),
+            ("command", ["-v", "sh"]),
+        ):
+            _, _, forced = cc._unwrap_wrapper_cmd(cmd0, argv)
+            self.assertFalse(forced, f"unexpected force_dot=True for {cmd0} {argv}")
+
+    def test_wrappers_indirect_read_invalidate_on_mutation(self):
+        """Parametrized end-to-end test: warm hit -> mutate indirect file -> guaranteed MISS + rc=1."""
+        cases: list[tuple[str, str]] = [
+            ("setsid", "['setsid']"),
+            ("nice", "['nice', '-n', '1']"),
+            ("flock", "['flock', str(lock_file)]"),
+            ("dbus-run-session", "['dbus-run-session', '--']"),
+            ("command", "['command']"),
+            ("stdbuf", "['stdbuf', '-o0']"),
+            ("sh-s", "['sh', '-s']"),
+            ("lua-e", "['lua', '-e', '']"),
+        ]
+        # Only run lua-e live if lua is installed; otherwise verify via stubbed wrapper binary
+        has_lua = shutil.which("lua") is not None
+        has_dbus = shutil.which("dbus-run-session") is not None
+
+        for label, prefix_expr in cases:
+            with self.subTest(wrapper=label):
+                with tempfile.TemporaryDirectory() as td:
+                    base = Path(td)
+                    repo = _make_fake_repo(base)
+                    cache_dir = base / "cache"
+                    counter = base / "count.txt"
+                    bin_dir = base / "bin"
+                    bin_dir.mkdir()
+                    lock_file = base / "zzlock"
+                    (repo / "data" / "data.txt").write_text("good-data\n", encoding="utf-8")
+
+                    # Stub missing tools in PATH so every wrapper executes cleanly CPU-only
+                    extra_path = os.environ.get("PATH", "")
+                    if label == "dbus-run-session" and not has_dbus:
+                        stub = bin_dir / "dbus-run-session"
+                        stub.write_text("#!/bin/sh\n[ \"$1\" = \"--\" ] && shift\nexec \"$@\"\n", encoding="utf-8")
+                        stub.chmod(0o755)
+                        extra_path = f"{bin_dir}:{extra_path}"
+                    if label == "command" and shutil.which("command") is None:
+                        stub = bin_dir / "command"
+                        stub.write_text("#!/bin/sh\n[ \"$1\" = \"-p\" ] && shift\n[ \"$1\" = \"--\" ] && shift\nexec \"$@\"\n", encoding="utf-8")
+                        stub.chmod(0o755)
+                        extra_path = f"{bin_dir}:{extra_path}"
+                    if label == "lua-e" and not has_lua:
+                        stub = bin_dir / "lua"
+                        stub.write_text(
+                            "#!/bin/sh\n"
+                            "exec sh -c 'cat \"$1\"' sh \"$2\"\n",
+                            encoding="utf-8",
+                        )
+                        stub.chmod(0o755)
+                        extra_path = f"{bin_dir}:{extra_path}"
+
+                    if label == "sh-s":
+                        body = (
+                            "r = subprocess.run(['sh', '-s'], input='cat data/da' + \"'\" + \"'\" + 'ta.txt\\n', "
+                            "cwd=ROOT, capture_output=True, text=True, check=True)\n"
+                        )
+                    elif label == "lua-e":
+                        if has_lua:
+                            lua_code = "local f=assert(io.open('data/da'..'ta.txt','r')); io.write(f:read('*a')); f:close()"
+                            body = (
+                                f"r = subprocess.run(['lua', '-e', {lua_code!r}], "
+                                "cwd=ROOT, capture_output=True, text=True, check=True)\n"
+                            )
+                        else:
+                            body = (
+                                "r = subprocess.run(['lua', '-e', 'data/da' + 'ta.txt'], "
+                                "cwd=ROOT, capture_output=True, text=True, check=True)\n"
+                            )
+                    else:
+                        body = (
+                            f"prefix = {prefix_expr}\n"
+                            "        r = subprocess.run(prefix + ['sh', '-c', \"cat data/da''ta.txt\"], "
+                            "cwd=ROOT, capture_output=True, text=True, check=True)\n"
+                        )
+
+                    # Use relative split string so check-cache cannot see literal 'data/data.txt' path in argv
+                    (repo / "tests" / "test_wrap.py").write_text(
+                        "import os, subprocess, unittest\n"
+                        "from pathlib import Path\n"
+                        "ROOT = Path(__file__).resolve().parents[1]\n"
+                        "class WrapTest(unittest.TestCase):\n"
+                        "    def test_indirect_read(self):\n"
+                        "        lock_file = Path(os.environ['LOCK_FILE'])\n"
+                        "        c = Path(os.environ['COUNTER_FILE'])\n"
+                        "        c.write_text(str((int(c.read_text()) if c.exists() else 0) + 1))\n"
+                        f"        {body}"
+                        "        self.assertEqual(r.stdout.strip(), 'good-data')\n",
+                        encoding="utf-8",
+                    )
+
+                    extra = {"COUNTER_FILE": str(counter), "LOCK_FILE": str(lock_file), "PATH": extra_path}
+                    uargs = ["discover", "-s", "tests", "-p", "test_wrap.py", "-v"]
+                    job_id = f"py-wrap-{label}"
+
+                    # 1) Cold pass
+                    r1 = _run_py(repo, cache_dir, job_id, uargs, extra_env=extra)
+                    self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+                    self.assertEqual(counter.read_text(), "1")
+
+                    # 2) Warm hit
+                    m2 = base / "hit2"
+                    r2 = _run_py(repo, cache_dir, job_id, uargs, hit_marker=m2, extra_env=extra)
+                    self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+                    self.assertTrue(m2.exists(), f"{label}: second identical run must be a cache hit")
+                    self.assertEqual(counter.read_text(), "1")
+
+                    # 3) Mutate indirectly read file -> guaranteed MISS + rc=1
+                    (repo / "data" / "data.txt").write_text("bad-data\n", encoding="utf-8")
+                    m3 = base / "hit3"
+                    r3 = _run_py(repo, cache_dir, job_id, uargs, hit_marker=m3, extra_env=extra)
+                    self.assertNotEqual(r3.returncode, 0, f"{label}: stale PASS replayed after mutation!")
+                    self.assertFalse(m3.exists(), f"{label}: must be a cache MISS after mutation")
+                    self.assertEqual(counter.read_text(), "2")
+
+
+class InProcessStatAndWhichTests(unittest.TestCase):
+    """R4-BUG-002: shutil.which / os.path.exists negative dependencies must invalidate cache."""
+
+    def test_which_miss_skip_invalidates_when_tool_installed_and_chmodded(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            cache_dir = base / "cache"
+            counter = base / "count.txt"
+            tool_dir = base / "fakebin"
+            tool_dir.mkdir()
+
+            (repo / "tests" / "test_which.py").write_text(
+                "import os, shutil, unittest\n"
+                "from pathlib import Path\n"
+                "class WhichProbeTest(unittest.TestCase):\n"
+                "    def test_probe(self):\n"
+                "        c = Path(os.environ['COUNTER_FILE'])\n"
+                "        c.write_text(str((int(c.read_text()) if c.exists() else 0) + 1))\n"
+                "        if not shutil.which('zzprobe-tool'):\n"
+                "            self.skipTest('zzprobe-tool missing')\n"
+                "        self.fail('zzprobe-tool appeared!')\n",
+                encoding="utf-8",
+            )
+
+            extra = {
+                "COUNTER_FILE": str(counter),
+                "PATH": f"{tool_dir}:{os.environ.get('PATH', '')}",
+            }
+            uargs = ["discover", "-s", "tests", "-p", "test_which.py", "-v"]
+
+            # 1) Cold skip
+            r1 = _run_py(repo, cache_dir, "py-which", uargs, extra_env=extra)
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertIn("skipped", r1.stdout.lower())
+            self.assertEqual(counter.read_text(), "1")
+
+            # 2) Warm hit (still missing)
+            m2 = base / "hit2"
+            r2 = _run_py(repo, cache_dir, "py-which", uargs, hit_marker=m2, extra_env=extra)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertTrue(m2.exists())
+            self.assertEqual(counter.read_text(), "1")
+
+            # 3) Install executable zzprobe-tool in PATH dir -> guaranteed MISS + FAILED
+            tool = tool_dir / "zzprobe-tool"
+            tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            tool.chmod(0o755)
+            m3 = base / "hit3"
+            r3 = _run_py(repo, cache_dir, "py-which", uargs, hit_marker=m3, extra_env=extra)
+            self.assertNotEqual(r3.returncode, 0, "installed tool must invalidate skipped cache entry!")
+            self.assertFalse(m3.exists(), "must be cache MISS after zzprobe-tool is installed")
+            self.assertIn("zzprobe-tool appeared!", r3.stdout + r3.stderr)
+            self.assertEqual(counter.read_text(), "2")
+
+    def test_os_path_exists_negative_dependency_invalidates(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            cache_dir = base / "cache"
+            counter = base / "count.txt"
+            target_in_repo = repo / "data" / "flag.txt"
+            target_outside = base / "external-flag.txt"
+
+            (repo / "tests" / "test_exists.py").write_text(
+                "import os, unittest\n"
+                "from pathlib import Path\n"
+                "class ExistsTest(unittest.TestCase):\n"
+                "    def test_neg_dep(self):\n"
+                "        c = Path(os.environ['COUNTER_FILE'])\n"
+                "        c.write_text(str((int(c.read_text()) if c.exists() else 0) + 1))\n"
+                "        self.assertFalse(os.path.exists(os.environ['FLAG_REPO']))\n"
+                "        self.assertFalse(os.path.exists(os.environ['FLAG_EXT']))\n",
+                encoding="utf-8",
+            )
+
+            extra = {
+                "COUNTER_FILE": str(counter),
+                "FLAG_REPO": str(target_in_repo),
+                "FLAG_EXT": str(target_outside),
+            }
+            uargs = ["discover", "-s", "tests", "-p", "test_exists.py", "-v"]
+
+            r1 = _run_py(repo, cache_dir, "py-exists", uargs, extra_env=extra)
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertEqual(counter.read_text(), "1")
+
+            # Warm hit
+            m2 = base / "hit2"
+            r2 = _run_py(repo, cache_dir, "py-exists", uargs, hit_marker=m2, extra_env=extra)
+            self.assertEqual(r2.returncode, 0)
+            self.assertTrue(m2.exists())
+            self.assertEqual(counter.read_text(), "1")
+
+            # Create repo flag -> guaranteed MISS + FAIL
+            target_in_repo.write_text("present\n", encoding="utf-8")
+            m3 = base / "hit3"
+            r3 = _run_py(repo, cache_dir, "py-exists", uargs, hit_marker=m3, extra_env=extra)
+            self.assertNotEqual(r3.returncode, 0, "creating repo negative-dep file must invalidate cache")
+            self.assertFalse(m3.exists())
+            self.assertEqual(counter.read_text(), "2")
+
+            # Remove repo flag, create external flag -> guaranteed MISS + FAIL
+            target_in_repo.unlink()
+            r4 = _run_py(repo, cache_dir, "py-exists", uargs, extra_env=extra)
+            self.assertEqual(r4.returncode, 0)
+            target_outside.write_text("ext\n", encoding="utf-8")
+            m5 = base / "hit5"
+            r5 = _run_py(repo, cache_dir, "py-exists", uargs, hit_marker=m5, extra_env=extra)
+            self.assertNotEqual(r5.returncode, 0, "creating external negative-dep file must invalidate cache")
+            self.assertFalse(m5.exists())
+
+    def test_stat_only_dependency_tracks_kind_not_content(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            cache_dir = base / "cache"
+            counter = base / "count.txt"
+            target = repo / "data" / "probe.dat"
+            target.write_text("v1\n", encoding="utf-8")
+
+            (repo / "tests" / "test_stat.py").write_text(
+                "import os, unittest\n"
+                "from pathlib import Path\n"
+                "class StatTest(unittest.TestCase):\n"
+                "    def test_isfile_only(self):\n"
+                "        c = Path(os.environ['COUNTER_FILE'])\n"
+                "        c.write_text(str((int(c.read_text()) if c.exists() else 0) + 1))\n"
+                "        st = os.stat(os.environ['TARGET'])\n"
+                "        self.assertIsNotNone(st)\n"
+                "        self.assertTrue(os.path.isfile(os.environ['TARGET']))\n"
+                "        self.assertFalse(os.path.isdir(os.environ['TARGET']))\n"
+                "        self.assertTrue(os.path.lexists(os.environ['TARGET']))\n",
+                encoding="utf-8",
+            )
+
+            extra = {"COUNTER_FILE": str(counter), "TARGET": str(target)}
+            uargs = ["discover", "-s", "tests", "-p", "test_stat.py", "-v"]
+
+            r1 = _run_py(repo, cache_dir, "py-stat", uargs, extra_env=extra)
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertEqual(counter.read_text(), "1")
+
+            # Content edit alone keeps S-dep HIT
+            target.write_text("v2-different-content\n", encoding="utf-8")
+            m2 = base / "hit2"
+            r2 = _run_py(repo, cache_dir, "py-stat", uargs, hit_marker=m2, extra_env=extra)
+            self.assertEqual(r2.returncode, 0)
+            self.assertTrue(m2.exists(), "S-only dep must remain a hit on content-only edit")
+            self.assertEqual(counter.read_text(), "1")
+
+            # Changing type file -> dir MUST invalidate and fail
+            target.unlink()
+            target.mkdir()
+            m3 = base / "hit3"
+            r3 = _run_py(repo, cache_dir, "py-stat", uargs, hit_marker=m3, extra_env=extra)
+            self.assertNotEqual(r3.returncode, 0)
+            self.assertFalse(m3.exists())
+            self.assertEqual(counter.read_text(), "2")
+
+
+class GitWorktreeHeadTrackingTests(unittest.TestCase):
+    """R4-BUG-003: linked git worktree (.git is a file) HEAD changes must invalidate cache."""
+
+    def test_git_worktree_empty_commit_invalidates_head_job(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            main_repo = base / "main"
+            wt_repo = base / "wt"
+            cache_dir = base / "cache"
+            counter = base / "count.txt"
+            main_repo.mkdir()
+
+            def git(cwd: Path, *args: str) -> str:
+                r = subprocess.run(
+                    ["git", *args],
+                    cwd=cwd,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    env={
+                        **os.environ,
+                        "GIT_AUTHOR_NAME": "Test",
+                        "GIT_AUTHOR_EMAIL": "test@example.com",
+                        "GIT_COMMITTER_NAME": "Test",
+                        "GIT_COMMITTER_EMAIL": "test@example.com",
+                    },
+                )
+                return r.stdout.strip()
+
+            git(main_repo, "init", "-b", "main")
+            (main_repo / "README.md").write_text("hi\n", encoding="utf-8")
+            git(main_repo, "add", "README.md")
+            git(main_repo, "commit", "-m", "init")
+            git(main_repo, "worktree", "add", "-b", "wt-branch", str(wt_repo))
+
+            # Confirm .git in worktree is indeed a file (the R4-BUG-003 trigger)
+            self.assertTrue((wt_repo / ".git").is_file())
+            old_sha = git(wt_repo, "rev-parse", "HEAD")
+
+            (wt_repo / "tests").mkdir()
+            (wt_repo / "tests" / "test_git_head.py").write_text(
+                "import os, subprocess, unittest\n"
+                "from pathlib import Path\n"
+                "class GitHeadTest(unittest.TestCase):\n"
+                "    def test_head_matches(self):\n"
+                "        c = Path(os.environ['COUNTER_FILE'])\n"
+                "        c.write_text(str((int(c.read_text()) if c.exists() else 0) + 1))\n"
+                "        sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+                "        self.assertEqual(sha, os.environ['EXPECTED_SHA'])\n",
+                encoding="utf-8",
+            )
+
+            extra = {"COUNTER_FILE": str(counter), "EXPECTED_SHA": old_sha}
+            uargs = ["discover", "-s", "tests", "-p", "test_git_head.py", "-v"]
+
+            # 1) Cold pass on worktree
+            r1 = _run_py(wt_repo, cache_dir, "py-git-head", uargs, extra_env=extra)
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertEqual(counter.read_text(), "1")
+
+            # 2) Warm hit
+            m2 = base / "hit2"
+            r2 = _run_py(wt_repo, cache_dir, "py-git-head", uargs, hit_marker=m2, extra_env=extra)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertTrue(m2.exists())
+            self.assertEqual(counter.read_text(), "1")
+
+            # 3) Empty commit in worktree (working tree files unchanged!) -> guaranteed MISS + FAIL
+            git(wt_repo, "commit", "--allow-empty", "-m", "empty bump")
+            m3 = base / "hit3"
+            r3 = _run_py(wt_repo, cache_dir, "py-git-head", uargs, hit_marker=m3, extra_env=extra)
+            self.assertNotEqual(r3.returncode, 0, "empty commit in linked worktree must invalidate git rev-parse HEAD")
+            self.assertFalse(m3.exists(), "must be a cache MISS after empty commit in worktree")
+            self.assertEqual(counter.read_text(), "2")
+
+
+class EnvFingerprintTests(unittest.TestCase):
+    """R4-BUG-004: HOME, XDG_CONFIG_HOME/DATA_HOME/STATE_HOME, QT_* invalidate; XDG_CACHE_HOME/TMPDIR don't."""
+
+    def test_xdg_config_home_and_qt_vars_invalidate_but_cache_tmpdir_do_not(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            cache_dir = base / "cache"
+            counter = base / "count.txt"
+            cfg_a = base / "cfg-a"
+            cfg_b = base / "cfg-b"
+            tmp_a = base / "tmp-a"
+            tmp_b = base / "tmp-b"
+            xcache_a = base / "xcache-a"
+            xcache_b = base / "xcache-b"
+            for d in (cfg_a, cfg_b, tmp_a, tmp_b, xcache_a, xcache_b):
+                d.mkdir()
+
+            (repo / "tests" / "test_env.py").write_text(
+                "import os, unittest\n"
+                "from pathlib import Path\n"
+                "class EnvTest(unittest.TestCase):\n"
+                "    def test_config_home(self):\n"
+                "        c = Path(os.environ['COUNTER_FILE'])\n"
+                "        c.write_text(str((int(c.read_text()) if c.exists() else 0) + 1))\n"
+                "        self.assertEqual(os.environ.get('XDG_CONFIG_HOME'), os.environ['EXPECT_CFG'])\n",
+                encoding="utf-8",
+            )
+
+            uargs = ["discover", "-s", "tests", "-p", "test_env.py", "-v"]
+            base_extra = {
+                "COUNTER_FILE": str(counter),
+                "EXPECT_CFG": str(cfg_a),
+                "XDG_CONFIG_HOME": str(cfg_a),
+                "XDG_CACHE_HOME": str(xcache_a),
+                "TMPDIR": str(tmp_a),
+                "QT_QUICK_BACKEND": "software",
+            }
+
+            r1 = _run_py(repo, cache_dir, "py-env", uargs, extra_env=base_extra)
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertEqual(counter.read_text(), "1")
+
+            # Changing XDG_CACHE_HOME + TMPDIR must STILL be a cache HIT
+            m_hit = base / "hit_ok"
+            r_hit = _run_py(
+                repo, cache_dir, "py-env", uargs, hit_marker=m_hit,
+                extra_env={**base_extra, "XDG_CACHE_HOME": str(xcache_b), "TMPDIR": str(tmp_b)},
+            )
+            self.assertEqual(r_hit.returncode, 0)
+            self.assertTrue(m_hit.exists(), "isolated XDG_CACHE_HOME / TMPDIR must not break cache hits")
+            self.assertEqual(counter.read_text(), "1")
+
+            # Changing XDG_CONFIG_HOME MUST miss and fail (no false hit!)
+            m_cfg = base / "hit_cfg"
+            r_cfg = _run_py(
+                repo, cache_dir, "py-env", uargs, hit_marker=m_cfg,
+                extra_env={**base_extra, "XDG_CONFIG_HOME": str(cfg_b)},
+            )
+            self.assertNotEqual(r_cfg.returncode, 0, "XDG_CONFIG_HOME change must invalidate cache")
+            self.assertFalse(m_cfg.exists())
+            self.assertEqual(counter.read_text(), "2")
+
+            # Changing any QT_* var MUST miss
+            m_qt = base / "hit_qt"
+            r_qt = _run_py(
+                repo, cache_dir, "py-env", uargs, hit_marker=m_qt,
+                extra_env={**base_extra, "QT_QUICK_BACKEND": "opengl"},
+            )
+            self.assertEqual(r_qt.returncode, 0)
+            self.assertFalse(m_qt.exists(), "QT_* change must invalidate cache")
+            self.assertEqual(counter.read_text(), "3")
+
+            # Verify env_fingerprint helper explicitly includes HOME, XDG_DATA_HOME, XDG_STATE_HOME, QT_*
+            cc = _load_cache_module()
+            fp = cc.env_fingerprint("python", {
+                "HOME": "/home/u1",
+                "XDG_CONFIG_HOME": "/c1",
+                "XDG_DATA_HOME": "/d1",
+                "XDG_STATE_HOME": "/s1",
+                "XDG_CACHE_HOME": "/ignored-cache",
+                "TMPDIR": "/ignored-tmp",
+                "QT_SCALE_FACTOR": "2",
+            })
+            self.assertEqual(fp["HOME"], "/home/u1")
+            self.assertEqual(fp["XDG_CONFIG_HOME"], "/c1")
+            self.assertEqual(fp["XDG_DATA_HOME"], "/d1")
+            self.assertEqual(fp["XDG_STATE_HOME"], "/s1")
+            self.assertEqual(fp["QT_SCALE_FACTOR"], "2")
+            self.assertNotIn("XDG_CACHE_HOME", fp)
+            self.assertNotIn("TMPDIR", fp)
+
+
+class DeptraceParserHookTests(unittest.TestCase):
+    """R4-Wave 2 hook: MACSHELL_DEPTRACE_DIR log parsing, L vs R vs S digests, static ELF fallback."""
+
+    def test_deptrace_r_l_s_x_e_and_listing_vs_content_and_static_elf(self):
+        cc = _load_cache_module()
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            unread = repo / "data" / "unread.txt"
+            unread.write_text("content-v1\n", encoding="utf-8")
+            read_file = repo / "data" / "read.txt"
+            read_file.write_text("read-v1\n", encoding="utf-8")
+            stat_probe = repo / "data" / "maybe.txt"
+
+            dyn_bin = base / "dyn_bin"
+            static_bin = base / "static_bin"
+            _write_minimal_elf64(dyn_bin, with_interp=True)
+            _write_minimal_elf64(static_bin, with_interp=False)
+
+            # 1) Clean trace with R, L, S, X (dynamic ELF)
+            dt_ok = base / "dt_ok"
+            dt_ok.mkdir()
+            (dt_ok / "101.log").write_text(
+                f"R {read_file}\n"
+                f"L {repo / 'data'}\n"
+                f"S {stat_probe}\n"
+                f"X {dyn_bin}\n",
+                encoding="utf-8",
+            )
+            parsed = cc.parse_deptrace_logs(dt_ok)
+            self.assertFalse(parsed["force_dot"], parsed["errors"])
+            self.assertEqual(parsed["reads"], {os.path.abspath(read_file)})
+            self.assertEqual(parsed["listings"], {os.path.abspath(repo / "data")})
+            self.assertEqual(parsed["stats"], {os.path.abspath(stat_probe)})
+            self.assertEqual(parsed["execs"], {os.path.abspath(dyn_bin)})
+
+            # Build deps with an inline sh -c subprocess -> clean deptrace avoids '.' fallback!
+            deps = cc.finalize_dependencies(
+                repo, set(), set(),
+                [{"cmd": "sh", "args": ["-c", "cat x"], "cwd": str(repo)}],
+                deptrace_trace=parsed,
+            )
+            self.assertFalse(deps["tree_hashed"])
+            self.assertEqual(deps["tree_roots"], [])
+            self.assertTrue(deps["deptrace_used"])
+            self.assertIn("data/read.txt", deps["repo_files"])
+            self.assertNotIn("data/unread.txt", deps["repo_files"])
+            self.assertEqual(deps["repo_dirs"]["data"], ["read.txt", "unread.txt"])
+            self.assertEqual(deps["repo_stat_deps"]["data/maybe.txt"], {"exists": False, "kind": "missing"})
+
+            entry = {
+                "version": cc.CACHE_VERSION,
+                "job_id": "dt-test",
+                "kind": "python",
+                "cmd": ["unittest"],
+                "tool_fingerprint": cc.tool_fingerprint("python", repo),
+                "env_fingerprint": cc.env_fingerprint("python"),
+                "exit_code": 0,
+                **deps,
+            }
+
+            def is_valid() -> bool:
+                with mock.patch.dict(os.environ, {"MACSHELL_CHECK_NOCACHE": "0"}):
+                    return cc.validate_entry(entry, repo, "dt-test", "python", ["unittest"], "auto", {}, {}, {}, {}, {})
+
+            self.assertTrue(is_valid())
+
+            # Mutating content of an UNREAD file in L <dir> MUST stay a HIT!
+            unread.write_text("content-v2-changed\n", encoding="utf-8")
+            self.assertTrue(is_valid(), "L <dir> must NOT invalidate on content edit of unread file")
+
+            # Mutating content of a READ file (R) MUST invalidate!
+            read_file.write_text("read-v2\n", encoding="utf-8")
+            self.assertFalse(is_valid(), "R <file> must invalidate on content edit")
+            read_file.write_text("read-v1\n", encoding="utf-8")
+            self.assertTrue(is_valid())
+
+            # Adding a new file (name change) in L <dir> MUST invalidate!
+            added = repo / "data" / "added.txt"
+            added.write_text("new\n", encoding="utf-8")
+            self.assertFalse(is_valid(), "L <dir> must invalidate on directory entry change")
+            added.unlink()
+            self.assertTrue(is_valid())
+
+            # Creating S <missing> file MUST invalidate!
+            stat_probe.write_text("hi\n", encoding="utf-8")
+            self.assertFalse(is_valid(), "S <path> must invalidate when missing path appears")
+            stat_probe.unlink()
+            self.assertTrue(is_valid())
+
+            # 2) Unknown static ELF forces '.' fallback
+            dt_static = base / "dt_static"
+            dt_static.mkdir()
+            (dt_static / "102.log").write_text(
+                f"L {repo / 'data'}\n"
+                f"X {static_bin}\n",
+                encoding="utf-8",
+            )
+            parsed_static = cc.parse_deptrace_logs(dt_static)
+            self.assertTrue(parsed_static["force_dot"])
+            self.assertEqual(parsed_static["static_unknown"], [os.path.abspath(static_bin)])
+            deps_static = cc.finalize_dependencies(repo, set(), set(), [], deptrace_trace=parsed_static)
+            self.assertEqual(deps_static["tree_roots"], ["."])
+
+            # 3) Known static system leaf (/sbin/ldconfig if present) does NOT force '.'
+            ldcfg = Path("/sbin/ldconfig")
+            if ldcfg.is_file():
+                dt_leaf = base / "dt_leaf"
+                dt_leaf.mkdir()
+                (dt_leaf / "103.log").write_text(f"X {ldcfg}\n", encoding="utf-8")
+                parsed_leaf = cc.parse_deptrace_logs(dt_leaf)
+                self.assertFalse(parsed_leaf["force_dot"], parsed_leaf["errors"])
+
+            # 4) E <reason> forces '.' fallback
+            dt_err = base / "dt_err"
+            dt_err.mkdir()
+            (dt_err / "104.log").write_text("E preload-lost\n", encoding="utf-8")
+            parsed_err = cc.parse_deptrace_logs(dt_err)
+            self.assertTrue(parsed_err["force_dot"])
+            self.assertIn("preload-lost", parsed_err["errors"])
+
+            # 5) Empty directory with require_logs=True forces '.' fallback
+            dt_empty = base / "dt_empty"
+            dt_empty.mkdir()
+            parsed_empty = cc.parse_deptrace_logs(dt_empty, require_logs=True)
+            self.assertTrue(parsed_empty["force_dot"])
+
+            # 6) Malformed log line forces '.' fallback
+            dt_bad = base / "dt_bad"
+            dt_bad.mkdir()
+            (dt_bad / "105.log").write_text("CORRUPT_LINE\n", encoding="utf-8")
+            parsed_bad = cc.parse_deptrace_logs(dt_bad)
+            self.assertTrue(parsed_bad["force_dot"])
+
+    def test_persistent_sha256_stat_cache_guards_racy_recent_edits(self):
+        cc = _load_cache_module()
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"MACSHELL_CHECK_NOCACHE": "0"}):
+            base = Path(td)
+            cache_file = base / "sha256-stat-v1.json"
+            f = base / "f.txt"
+            f.write_text("alpha-1\n", encoding="utf-8")
+
+            sc = cc._PersistentSha256Cache(path=cache_file, enabled=True)
+            prev = cc._ACTIVE_STAT_CACHE
+            cc._ACTIVE_STAT_CACHE = sc
+            try:
+                d1 = cc.sha256_file(f)
+                # Same size, immediate rewrite -> must NEVER return stale cached hash
+                f.write_text("alpha-2\n", encoding="utf-8")
+                d2 = cc.sha256_file(f)
+                self.assertNotEqual(d1, d2)
+
+                # Old mtime (> 2s ago) is safely persisted and reused
+                old_ts = 1_700_000_000
+                os.utime(f, (old_ts, old_ts))
+                d3 = cc.sha256_file(f)
+                self.assertEqual(d2, d3)
+                sc.save()
+                self.assertTrue(cache_file.is_file())
+                raw = json.loads(cache_file.read_text(encoding="utf-8"))
+                self.assertIn(os.path.realpath(f), raw["entries"])
+            finally:
+                cc._ACTIVE_STAT_CACHE = prev
+
+
+if __name__ == "__main__":
+    unittest.main()
