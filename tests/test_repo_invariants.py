@@ -953,18 +953,26 @@ public:
         if (auto *id = cast<IdentifierExpression *>(u)) {
             const QString nm = id->name.toString();
             if (isShadowedLocalVar(nm)) return false;
-            auto it = idTypes.find(nm);
-            if (it != idTypes.end()) {
-                return it->second != QLatin1String("Component")
-                    && it->second != QLatin1String("FileView");
-            }
-            for (auto sit = objPropTypesStack.rbegin(); sit != objPropTypesStack.rend(); ++sit) {
-                auto pit = sit->find(nm);
-                if (pit != sit->end()) {
+            // Only the innermost (current object) property scope may supply a typed Item property,
+            // and any property declaration with the same name in an enclosing object rejects lookup
+            // so ancestor/shadowing properties (e.g. string "file:///etc/passwd") cannot bypass audit.
+            if (!objPropTypesStack.empty()) {
+                auto pit = objPropTypesStack.back().find(nm);
+                if (pit != objPropTypesStack.back().end()) {
                     return pit->second == QLatin1String("Item")
                         || pit->second == QLatin1String("Image")
                         || pit->second == QLatin1String("ShaderEffectSource");
                 }
+            }
+            if (objPropTypesStack.size() > 1) {
+                for (size_t idx = objPropTypesStack.size() - 1; idx-- > 0; ) {
+                    if (objPropTypesStack[idx].count(nm) > 0) return false;
+                }
+            }
+            auto it = idTypes.find(nm);
+            if (it != idTypes.end()) {
+                return it->second != QLatin1String("Component")
+                    && it->second != QLatin1String("FileView");
             }
             return false;
         }

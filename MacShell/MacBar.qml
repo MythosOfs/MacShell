@@ -5704,7 +5704,7 @@ Scope {
                 }
 
                 Image {
-                    id: frozen; anchors.fill: parent; source: shw.snap; sourceSize: Qt.size(Math.max(1, Math.round(width * shw.k)), Math.max(1, Math.round(height * shw.k))); fillMode: Image.Stretch; smooth: true; asynchronous: true; cache: false
+                    id: frozen; anchors.fill: parent; source: shw.snap; fillMode: Image.Stretch; smooth: true; asynchronous: true; cache: false
                     onStatusChanged: if (status === Image.Ready && shw.grabbing) grabTimer.restart()
                 }
                 // Dim everything outside the selection (avoids a second full-screen Image copy of shw.snap)

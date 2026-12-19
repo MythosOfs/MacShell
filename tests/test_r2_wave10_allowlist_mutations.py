@@ -131,6 +131,26 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
                 "MultiEffect.source: non-literal URL-sink binding rejected",
             ),
             (
+                "multieffect_ancestor_item_prop_forbidden",
+                "import QtQuick\nimport QtQuick.Effects\nItem { property Item img: null; MultiEffect { source: img } }\n",
+                "MultiEffect.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "multieffect_inner_string_shadows_id_forbidden",
+                'import QtQuick\nimport QtQuick.Effects\nItem { Item { id: a } MultiEffect { property string a: "file:///etc/passwd"; source: a } }\n',
+                "MultiEffect.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "multieffect_enclosing_string_shadows_id_forbidden",
+                'import QtQuick\nimport QtQuick.Effects\nItem { Item { id: a } Item { property string a: "file:///etc/passwd"; MultiEffect { source: a } } }\n',
+                "MultiEffect.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "multieffect_nested_component_shadows_outer_item_prop_forbidden",
+                'import QtQuick\nimport QtQuick.Effects\nItem { property Item img: null; Component { Item { property string img: "file:///etc/passwd"; MultiEffect { source: img } } } }\n',
+                "MultiEffect.source: non-literal URL-sink binding rejected",
+            ),
+            (
                 "loader_ternary_item_ids_forbidden",
                 "import QtQuick\nItem { property bool c: true; Item { id: a } Item { id: b } Loader { source: c ? a : b } }\n",
                 "Loader.source: non-literal URL-sink binding rejected",
