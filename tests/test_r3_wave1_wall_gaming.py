@@ -253,6 +253,35 @@ class OwnProcessesOnlyBug002(Env):
         time.sleep(0.3)
         self.assertNotEqual(proc_state(foreign.pid), "T")
 
+    def test_gaming_supfile_honours_xdg_cache_home(self):
+        src = GAMING.read_text()
+        self.assertIn('supfile="${XDG_CACHE_HOME:-$HOME/.cache}/macshell/wallsup.pid"', src)
+        own = self.start_player(own=False)
+        xdg_cache = self.tmp / "xdgcache"
+        alt = xdg_cache / "macshell"
+        alt.mkdir(parents=True)
+        (alt / "wallsup.pid").write_text(f"{own.pid}\n")
+        r = self.sh(GAMING, "on", env={"XDG_CACHE_HOME": str(xdg_cache)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(wait_for(lambda: proc_state(own.pid) == "T"), "own player from XDG cache must be stopped")
+
+    def test_gaming_off_keeps_state_when_hyprctl_eval_fails(self):
+        src = GAMING.read_text()
+        self.assertIn("[ \"$eval_ok\" = 1 ] || exit 1", src)
+        self.assertLess(src.index("eval_ok=1"), src.index('rm -f "$state"'))
+        self.gaming_state()
+        self.fake("hyprctl", """#!/bin/sh
+case "$*" in
+    eval*) exit 1 ;;
+    getoption*) echo "int: 1" ;;
+esac
+exit 0
+""")
+        r = self.sh(GAMING, "off")
+        self.assertNotEqual(r.returncode, 0, "failed restore must be reported")
+        self.assertTrue((self.run_dir / "macshell-gaming.state").exists(),
+                        "state must be kept until hyprctl eval succeeds")
+
 
 class SupervisorTests(Env):
     def run_supervisor(self, extra_env=None, outs=("DP-1",)):
@@ -371,6 +400,35 @@ class SupervisorTests(Env):
         r = subprocess.run(["flock", "-n", str(self.run_dir / "macshell-setwall.lock"), "true"])
         self.assertEqual(r.returncode, 0, "lock must be free while supervisor and player run")
 
+    def test_paused_marker_is_read_without_forking_cat(self):
+        src = SUPERVISOR.read_text()
+        self.assertNotIn('$(cat "$run/macshell-mpv-$out.paused"', src)
+        self.assertIn('IFS= read -r paused < "$run/macshell-mpv-$out.paused"', src)
+
+    def test_tmp_event_socket_fallback_requires_own_uid(self):
+        src = SUPERVISOR.read_text()
+        self.assertIn('[ "$d" = "/tmp" ] && [ ! -O "$_s" ]', src)
+
+    def test_wallsup_log_is_trimmed_atomically_above_64k(self):
+        src = SUPERVISOR.read_text()
+        self.assertIn("-gt 65536", src)
+        self.assertIn("tail -n 200", src)
+        self.assertIn('mv -f "$_lt" "$log"', src)
+        log = self.logs / "sup.log"
+        log.write_text("old line\n" * 10000)
+        self.run_supervisor()
+        seen = set()
+        for _ in range(5):
+            self.assertTrue(wait_for(lambda: any(p not in seen for p in self.player_pids()), 10),
+                            "player was not respawned")
+            pid = next(p for p in self.player_pids() if p not in seen)
+            seen.add(pid)
+            os.kill(pid, signal.SIGKILL)
+        self.assertTrue(wait_for(lambda: (self.run_dir / "macshell-mpv-DP-1.gaveup").exists(), 15))
+        lines = log.read_text().splitlines()
+        self.assertLessEqual(len(lines), 200, f"log must be rotated to <=200 lines, got {len(lines)}")
+        self.assertIn("give-up DP-1", lines[-1])
+
     def test_state_ok_is_fork_free(self):
         src = SUPERVISOR.read_text()
         self.assertNotIn('$(cat "$state"', src)
@@ -439,6 +497,37 @@ class SetwallTests(Env):
         # every spawned player ran B's optimized copy, never A's
         for line in self.log("mpvpaper.log").splitlines():
             self.assertIn(play, line)
+
+    def test_preview_glass_and_state_use_atomic_pid_temps(self):
+        src = SETWALL.read_text()
+        self.assertIn('cache="${XDG_CACHE_HOME:-$HOME/.cache}/macshell"', src)
+        self.assertIn('tmp="${t%.jpg}.tmp.$$.jpg"', src)
+        self.assertIn('tmp="${w%.webp}.tmp.$$.webp"', src)
+        self.assertIn('tmp="$g.part.$$.webp"', src)
+        self.assertIn('tmp_state="$state.tmp.$$"', src)
+        self.assertIn('mv -f "$tmp_state" "$state"', src)
+        self.assertIn('wall_lock\n    tmp_state="$state.tmp.$$"', src)
+        self.assertNotIn('rm -f "$lock"', src, "unlinking the flock file races concurrent encoders")
+
+        xdg_cache = self.tmp / "xdgcache"
+        f = self.tmp / "clip.mp4"
+        f.write_text("x")
+        self.fake("nice", "#!/bin/sh\nshift 2\nexec \"$@\"\n")
+        self.fake("ffmpeg", """#!/bin/sh
+for a; do last="$a"; done
+case "$last" in
+    *.jpg) printf 'partial' > "$last"; exit 1 ;;
+esac
+echo data > "$last"
+""")
+        r = self.sh(SETWALL, "--prepare", f, env={"XDG_CACHE_HOME": str(xdg_cache)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        thumbs = list((xdg_cache / "macshell" / "thumbs").iterdir())
+        self.assertTrue(any(p.suffix == ".webp" for p in thumbs), thumbs)
+        self.assertFalse(any(p.suffix == ".jpg" for p in thumbs), "failed preview must not publish a partial jpg")
+        self.assertFalse(any(".tmp." in p.name for p in thumbs), "no temp files may be left behind")
+        self.assertEqual([p for p in self.cache.rglob("*") if p.is_file()], [],
+                         "cache must live under XDG_CACHE_HOME, not $HOME/.cache")
 
     def test_flock_guards_critical_section(self):
         src = SETWALL.read_text()

@@ -52,7 +52,9 @@ spawn_out() {
                 kill -0 "$mpid" 2>/dev/null || break
                 i=$((i + 1)); sleep 0.1
             done
-            if [ -S "$run/macshell-mpv-$out.sock" ] && [ "$(cat "$run/macshell-mpv-$out.paused" 2>/dev/null)" = true ]; then
+            paused=""
+            [ -f "$run/macshell-mpv-$out.paused" ] && IFS= read -r paused < "$run/macshell-mpv-$out.paused" 2>/dev/null
+            if [ -S "$run/macshell-mpv-$out.sock" ] && [ "$paused" = true ]; then
                 ipc_send "$run/macshell-mpv-$out.sock" '{"command":["set_property","pause",true]}'
             fi
             # Game Mode is on: a (re)spawned player must not decode while the game runs (R3-BUG-003)
@@ -67,6 +69,11 @@ spawn_out() {
             fi
             if [ "$fails" -ge 5 ]; then
                 printf '%s give-up %s after %s rapid restarts\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$out" "$fails" >> "$log"
+                # keep the log bounded: rotate to the last 200 lines once it exceeds 64 KiB (atomic, fork-light)
+                if [ "$(wc -c < "$log" 2>/dev/null || echo 0)" -gt 65536 ]; then
+                    _lt="$log.tmp.$$"
+                    tail -n 200 "$log" > "$_lt" && mv -f "$_lt" "$log" || rm -f "$_lt"
+                fi
                 # a marker keeps the reconciler from respawning this output forever; a new wallpaper clears it
                 : > "$run/macshell-mpv-$out.gaveup"
                 exit 1
@@ -129,8 +136,12 @@ case "${HYPRLAND_INSTANCE_SIGNATURE:-}" in
     '') ;;
     *)
         for d in "${XDG_RUNTIME_DIR:-}" "/run/user/$(id -u)" "/tmp"; do
-            [ -n "$d" ] && [ -S "$d/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" ] || continue
-            sock2="$d/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock"
+            _s="$d/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock"
+            [ -n "$d" ] && [ -S "$_s" ] || continue
+            # /tmp is world-writable: only trust a socket there if it belongs to our own UID
+            # shellcheck disable=SC3067 # -O is a bash test extension (the scripts run under /bin/sh -> bash)
+            if [ "$d" = "/tmp" ] && [ ! -O "$_s" ]; then continue; fi
+            sock2="$_s"
             break
         done
         ;;

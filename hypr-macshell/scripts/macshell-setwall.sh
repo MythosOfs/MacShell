@@ -10,7 +10,7 @@
 # could wake the NVIDIA GPU. Each video gets a cached copy sized to the largest monitor at 30 fps (H.264, decoded
 # on the Intel iGPU via VA-API): ~5% CPU. The copy is built once in the background; the still frame shows meanwhile.
 state="$HOME/.config/macshell/wallpaper-video"
-cache="$HOME/.cache/macshell"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/macshell"
 mkdir -p "$HOME/.config/macshell" "$cache/frames" "$cache/anim"
 
 # Intel render node (never the NVIDIA one, so the dGPU can stay asleep)
@@ -48,9 +48,25 @@ frame_for() {
 preview_for() {
     k=$(key_of "$1"); mkdir -p "$cache/thumbs"
     t="$cache/thumbs/$k.jpg"; w="$cache/thumbs/$k.webp"
-    [ -s "$t" ] || ffmpeg -loglevel error -y -ss 1 -i "$1" -frames:v 1 -vf "scale=480:-2" "$t" </dev/null
-    [ -s "$w" ] || nice -n 15 ffmpeg -loglevel error -y -t 4 -i "$1" -an -vf "fps=12,scale=360:-2:flags=lanczos" \
-        -c:v libwebp_anim -lossless 0 -q:v 60 -loop 0 "$w" </dev/null
+    if [ ! -s "$t" ]; then
+        tmp="${t%.jpg}.tmp.$$.jpg"
+        (
+            trap 'rm -f "$tmp"' EXIT INT TERM HUP
+            ffmpeg -loglevel error -y -ss 1 -i "$1" -frames:v 1 -vf "scale=480:-2" "$tmp" </dev/null || exit 1
+            [ -s "$tmp" ] || exit 1
+            mv -f "$tmp" "$t"
+        ) || rm -f "$tmp"
+    fi
+    if [ ! -s "$w" ]; then
+        tmp="${w%.webp}.tmp.$$.webp"
+        (
+            trap 'rm -f "$tmp"' EXIT INT TERM HUP
+            nice -n 15 ffmpeg -loglevel error -y -t 4 -i "$1" -an -vf "fps=12,scale=360:-2:flags=lanczos" \
+                -c:v libwebp_anim -lossless 0 -q:v 60 -loop 0 "$tmp" </dev/null || exit 1
+            [ -s "$tmp" ] || exit 1
+            mv -f "$tmp" "$w"
+        ) || rm -f "$tmp"
+    fi
 }
 
 # low-res looping animated WebP of the whole clip: what the Liquid Glass (widgets) refracts — it's blurred anyway,
@@ -59,9 +75,10 @@ glass_for() {
     k=$(key_of "$1"); g="$cache/anim/$k-glass.webp"
     if [ ! -s "$g" ]; then
         # only build (and replace) when it is missing: an existing valid WebP must never be clobbered by a stale .part
+        tmp="$g.part.$$.webp"
         nice -n 15 ionice -c3 ffmpeg -loglevel error -y -i "$1" -an -vf "fps=15,scale=480:-2:flags=bilinear" \
-            -c:v libwebp_anim -lossless 0 -q:v 45 -compression_level 3 -loop 0 "$g.part.webp" </dev/null \
-            && mv -f "$g.part.webp" "$g" || rm -f "$g.part.webp"
+            -c:v libwebp_anim -lossless 0 -q:v 45 -compression_level 3 -loop 0 "$tmp" </dev/null \
+            && [ -s "$tmp" ] && mv -f "$tmp" "$g" || rm -f "$tmp"
     fi
     printf '%s' "$g"
 }
@@ -97,7 +114,6 @@ anim_for() {
                 rm -f "$tmp"
             fi
         ) 9>"$lock"
-        rm -f "$lock"
     fi
     [ -s "$out" ] || { printf '%s' "$1"; return; }
     printf '%s' "$out"
@@ -199,7 +215,10 @@ f=$(abs_path "$f")
 
 if is_video "$f"; then
     still=$(frame_for "$f")
-    printf '%s\n' "$f" > "$state"
+    wall_lock
+    tmp_state="$state.tmp.$$"
+    printf '%s\n' "$f" > "$tmp_state" && mv -f "$tmp_state" "$state" || rm -f "$tmp_state"
+    exec 9>&-
     # the frame goes up first, so there is never a black flash and the glass has something to refract right away
     awww_ready && [ -s "$still" ] && awww img "$still" --transition-type grow --transition-duration 0.8 >/dev/null 2>&1
     printf '%s\n' "$still"

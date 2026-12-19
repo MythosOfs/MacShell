@@ -254,6 +254,59 @@ class RecordScriptTests(Base):
         self.assertIn("*[!0-9]*)", src)
 
 
+    def test_symlinked_run_dir_is_rejected_before_chmod(self):
+        src = RECORD.read_text(encoding="utf-8")
+        self.assertIn('[ ! -L "$run" ] && chmod 700 "$run"', src)
+        state_home = self.tmp / "state"
+        state_home.mkdir()
+        target = self.tmp / "target"
+        target.mkdir()
+        (state_home / "macshell").symlink_to(target)
+        env = self.env(XDG_RUNTIME_DIR=str(self.tmp / "missing-runtime"))
+        out = self.home / "rec.mp4"
+        r = subprocess.run(["/bin/sh", str(RECORD), str(out), "", "", "0"], env=env,
+                           capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((target / "macbar-recorder.pid").exists())
+        self.assertNotEqual(target.stat().st_mode & 0o777, 0o700)
+
+    def test_stuck_recorder_is_polled_up_to_two_seconds(self):
+        src = RECORD.read_text(encoding="utf-8")
+        self.assertNotIn("sleep 0.6", src)
+        self.assertIn('while [ "$i" -lt 20 ] && kill -0 "$op"', src)
+        proc_dir = self.tmp / "procs"
+        proc_dir.mkdir()
+        stuck_bin = proc_dir / "wf-recorder"
+        shutil.copy2("/bin/bash", stuck_bin)
+        stuck = subprocess.Popen([str(stuck_bin), "-c", 'trap "" INT; sleep 5; :'], start_new_session=True)
+        self.addCleanup(self._kill, stuck)
+        deadline = time.time() + 3
+        while time.time() < deadline and pathlib.Path(f"/proc/{stuck.pid}/comm").read_text().strip() != "wf-recorder":
+            time.sleep(0.05)
+        self.assertEqual(pathlib.Path(f"/proc/{stuck.pid}/comm").read_text().strip(), "wf-recorder")
+        (self.run_dir / "macbar-recorder.pid").write_text(f"{stuck.pid}\n", encoding="utf-8")
+        write_exe(self.bin / "wf-recorder", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$LOG/wf.log\"\nexit 0\n")
+        out = self.home / "rec.mp4"
+        start = time.time()
+        r = subprocess.run(["/bin/sh", str(RECORD), str(out), "", "", "0"], env=self.env(),
+                           capture_output=True, text=True, timeout=20)
+        elapsed = time.time() - start
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertGreaterEqual(elapsed, 1.8, "must wait in 0.1s polls up to ~2s for SIGINT to take effect")
+        self.assertLess(elapsed, 5.0)
+        self.assertIn("-f", (self.logs / "wf.log").read_text(encoding="utf-8"))
+
+    def _kill(self, proc):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            pass
+
+
 class CheckUpdateSemverTests(Base):
     def setUp(self):
         super().setUp()
@@ -276,6 +329,35 @@ exit 0
                            capture_output=True, text=True, timeout=20)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout.strip())
+
+    def test_curl_uses_connect_and_global_timeouts(self):
+        src = CHECK_UPDATE.read_text(encoding="utf-8")
+        self.assertIn("--connect-timeout 5", src)
+        self.assertIn("--max-time 10", src)
+        self.assertNotIn("--max-time 15", src)
+
+    def test_connect_dns_timeout_on_releases_latest_fails_fast(self):
+        (self.root / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+        write_exe(self.bin / "curl", """#!/bin/sh
+printf '%s\\n' "$*" >> "$LOG/curl.args"
+case "$*" in
+    *releases/latest*) exit "${CURL_RC:-28}" ;;
+esac
+exit 0
+""")
+        for rc in (6, 7, 28):
+            arglog = self.logs / "curl.args"
+            if arglog.exists():
+                arglog.unlink()
+            r = subprocess.run(["/bin/sh", str(self.script)], env=self.env(CURL_RC=str(rc)),
+                               capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            data = json.loads(r.stdout.strip())
+            self.assertEqual(data["status"], "error", data)
+            calls = arglog.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls), 1, f"curl exit {rc} must fail fast: {calls}")
+            self.assertIn("releases/latest", calls[0])
+            self.assertFalse(any("raw.githubusercontent.com" in c for c in calls))
 
     def test_prerelease_is_older_than_release(self):
         data = self.run_check("1.0.0", "1.0.0-rc1")
@@ -505,6 +587,18 @@ while :; do /bin/sleep 0.2; done
             proc.wait(timeout=3)
         except Exception:
             pass
+
+    def test_paused_marker_read_is_fork_free(self):
+        src = WALLSUP.read_text(encoding="utf-8")
+        self.assertNotIn('$(cat "$run/macshell-mpv-$out.paused"', src)
+        self.assertIn('IFS= read -r paused < "$run/macshell-mpv-$out.paused"', src)
+
+    def test_wallsup_log_rotation_and_tmp_socket_owner_check(self):
+        src = WALLSUP.read_text(encoding="utf-8")
+        self.assertIn("-gt 65536", src)
+        self.assertIn("tail -n 200", src)
+        self.assertIn('mv -f "$_lt" "$log"', src)
+        self.assertIn('[ "$d" = "/tmp" ] && [ ! -O "$_s" ]', src)
 
     def test_python_fallback_caps_event_line_and_ipc_server_is_quoted(self):
         src = WALLSUP.read_text(encoding="utf-8")

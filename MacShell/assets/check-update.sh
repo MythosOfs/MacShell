@@ -76,7 +76,7 @@ json_esc() {
 out() { printf '{"status":"%s","latest":"%s","current":"%s","url":"%s"}\n' "$(json_esc "$1")" "$(json_esc "$2")" "$(json_esc "$3")" "$(json_esc "$4")"; exit 0; }
 
 command -v curl >/dev/null 2>&1 || out error "" "" "https://github.com/$REPO"
-CURL="curl -fsSL --retry 2 --retry-delay 1 --max-time 15"
+CURL="curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 5 --max-time 10"
 
 # installed version: the VERSION file of the running shell, else what the installer remembered
 cur=""
@@ -93,7 +93,10 @@ cur="${cur#v}"
 
 # newest version: the latest release (the redirect has no API rate limit), else the API, else VERSION on the main branch
 latest=""; url="https://github.com/$REPO"
-final=$($CURL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null || true)
+crc=0
+final=$($CURL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null) || crc=$?
+# no network/DNS/connect: fail fast instead of four sequential raw.githubusercontent.com timeouts
+case "$crc" in 6|7|28) out error "" "$cur" "$url" ;; esac
 case "$final" in */releases/tag/*) latest="${final##*/releases/tag/}"; latest="${latest%%[?#]*}" ;; esac
 if ! is_ver "$latest"; then
     latest=$($CURL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \

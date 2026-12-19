@@ -17,7 +17,7 @@ if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
     run="$XDG_RUNTIME_DIR"
 else
     run="${XDG_STATE_HOME:-$HOME/.local/state}/macshell"
-    mkdir -p "$run" && chmod 700 "$run" || exit 1
+    mkdir -p "$run" && [ ! -L "$run" ] && chmod 700 "$run" || exit 1
 fi
 pf="$run/macbar-recorder.pid"; log="$run/macbar-recorder.log"
 [ -n "$f" ] || exit 1
@@ -30,7 +30,13 @@ if [ -f "$pf" ]; then
     op=$(cat "$pf" 2>/dev/null)
     case "$op" in
         ''|*[!0-9]*) : ;;
-        *) if [ "$(cat "/proc/$op/comm" 2>/dev/null)" = wf-recorder ]; then kill -INT "$op" 2>/dev/null; sleep 0.6; fi ;;
+        *) if [ "$(cat "/proc/$op/comm" 2>/dev/null)" = wf-recorder ]; then
+               kill -INT "$op" 2>/dev/null
+               i=0
+               while [ "$i" -lt 20 ] && kill -0 "$op" 2>/dev/null; do
+                   sleep 0.1; i=$((i + 1))
+               done
+           fi ;;
     esac
 fi
 echo $$ > "$pf"

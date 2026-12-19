@@ -17,7 +17,7 @@ state="$state_dir/macshell-gaming.state"
 # Only OUR players: the mpvpaper processes in the process group of the MacShell wallpaper supervisor (pid in $supfile,
 # see macshell-setwall.sh). Never `pkill -x mpvpaper`: that also hit mpvpaper instances the user started (R3-BUG-002).
 # Without a valid supervisor group nothing is signalled.
-supfile="$HOME/.cache/macshell/wallsup.pid"
+supfile="${XDG_CACHE_HOME:-$HOME/.cache}/macshell/wallsup.pid"
 own_players() {
     _g=$(cat "$supfile" 2>/dev/null)
     case "$_g" in ''|*[!0-9]*|0*) return 0 ;; esac
@@ -74,7 +74,8 @@ off)
             profile) profile=$v ;;
         esac
     done < "$state"
-    hyprctl eval "hl.config({ decoration = { blur = { enabled = $(lua_bool "${blur:-1}") }, shadow = { enabled = $(lua_bool "${shadow:-1}") } }, animations = { enabled = $(lua_bool "${anim:-1}") } })" >/dev/null 2>&1
+    eval_ok=0
+    hyprctl eval "hl.config({ decoration = { blur = { enabled = $(lua_bool "${blur:-1}") }, shadow = { enabled = $(lua_bool "${shadow:-1}") } }, animations = { enabled = $(lua_bool "${anim:-1}") } })" >/dev/null 2>&1 && eval_ok=1
     sig_players CONT
     # a monitor that was covered (paused) before/while Game Mode was on must stay paused after it (R3-BUG-001)
     for pf in "$state_dir"/macshell-mpv-*.paused; do
@@ -86,6 +87,7 @@ off)
         ipc_send "$state_dir/macshell-mpv-$po.sock" '{"command":["set_property","pause",true]}'
     done
     case "$profile" in power-saver|balanced|performance) powerprofilesctl set "$profile" 2>/dev/null ;; esac
+    [ "$eval_ok" = 1 ] || exit 1
     rm -f "$state"
     ;;
 status)
