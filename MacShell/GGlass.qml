@@ -90,9 +90,7 @@ Item {
                 x: -gg.pad; y: -gg.pad
                 width: gg.width + 2 * gg.pad
                 height: gg.height + 2 * gg.pad
-                // kept as gg.gx (not the null-safe gg.g) so the static URL-sink allowlist entry stays a literal
-                // property access; this ShaderEffect only exists inside a Loader that already requires gx.liquid.
-                fragmentShader: gg.gx.shaderUrl
+                fragmentShader: Qt.resolvedUrl("shared/liquidglass.frag.qsb")
                 onStatusChanged: if (status === ShaderEffect.Error) gg.g.failed()
                 opacity: gg.g.paneOpacity
                 property variant src: gg.g.src

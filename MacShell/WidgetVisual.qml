@@ -193,7 +193,7 @@ Item {
                 scaleF: host.widgetScale
                 fam: host.fontFamily
                 screenX: v.sx; screenY: v.sy
-                source: host.fileUrl(v.wsrc)
+                mediaUrl: host.fileUrl(v.wsrc)
                 darkGlass: host.darkGlass
                 editing: host.editing
             }
@@ -205,7 +205,7 @@ Item {
                 scaleF: host.widgetScale
                 fam: host.fontFamily
                 screenX: v.sx; screenY: v.sy
-                source: host.fileUrl(v.wsrc)
+                mediaUrl: host.fileUrl(v.wsrc)
                 darkGlass: host.darkGlass
                 editing: host.editing
                 screenName: v.sname

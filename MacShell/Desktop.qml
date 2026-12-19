@@ -1103,7 +1103,7 @@ Scope {
                         selected: root.isSelected(modelData.path)
                         dropTarget: w.dropPath === modelData.path
                         dragging: moving
-                        source: root.iconSourceFor(modelData)
+                        iconUrl: root.iconSourceFor(modelData)
                         emoji: modelData.isDir ? (root.folderEmoji[modelData.path] || "") : ""
                     }
                 }
@@ -1129,6 +1129,7 @@ Scope {
                             source: g.src
                             sourceSize: Qt.size(g.size * 2, g.size * 2)
                             fillMode: Image.PreserveAspectFit
+                            asynchronous: true
                             smooth: true
                         }
                         SequentialAnimation {

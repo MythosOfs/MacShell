@@ -15,7 +15,7 @@ Item {
     property string fam: "Open Runde"
     property real screenX: x
     property real screenY: y
-    property url source: ""
+    property url mediaUrl: ""
     property bool editing: false
     property bool darkGlass: true
     property color borderTint: "#8A9AB5"      // Control Center border colour
@@ -51,7 +51,7 @@ Item {
             width: parent.width - 24
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
-            text: w.source.toString() === "" ? I18n.tr("No image") : (img.status === Image.Loading ? "" : I18n.tr("Image not found"))
+            text: w.mediaUrl.toString() === "" ? I18n.tr("No image") : (img.status === Image.Loading ? "" : I18n.tr("Image not found"))
             color: w.darkGlass ? Qt.rgba(1, 1, 1, 0.5) : Qt.rgba(0, 0, 0, 0.45)
             font.family: w.fam
             font.pixelSize: 14 * w.s
@@ -61,7 +61,7 @@ Item {
     Image {
         id: img
         anchors.fill: parent
-        source: w.source
+        source: w.mediaUrl
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         smooth: true

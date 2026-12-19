@@ -169,7 +169,7 @@ import Quickshell
                                 item: modelData
                                 fam: barRef.fontFamily
                                 iconSize: barRef.hub.desktop.iconSize
-                                source: barRef.hub.desktop.iconSourceFor(modelData)
+                                iconUrl: barRef.hub.desktop.iconSourceFor(modelData)
                             }
                         }
 

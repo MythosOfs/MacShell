@@ -63,7 +63,7 @@ Item { property string role; property string video; property bool live; property
 """,
     "WidgetGlassSource.qml": "import QtQuick\nItem { property real screenW; property real screenH; property url wallUrl; property string wallVideo; property var sharedWall; property real glassBlur }\n",
     "WidgetVisual.qml": "import QtQuick\nItem { property var host; property var sharedWall; property var glassSource; property string wtype; property string wstyle; property string wsize; property string wmode; property string wsrc; property real sx; property real sy; property string sname; property real sw; property real sh }\n",
-    "DesktopIcon.qml": "import QtQuick\nItem { property var item; property string fam; property real iconSize; property url source }\n",
+    "DesktopIcon.qml": "import QtQuick\nItem { property var item; property string fam; property real iconSize; property url iconUrl }\n",
 }
 
 HARNESS = r"""import QtQuick

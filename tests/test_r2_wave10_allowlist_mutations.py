@@ -111,9 +111,29 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
                 "MultiEffect.source: non-literal URL-sink binding rejected",
             ),
             (
-                "multieffect_ternary_expression_source",
-                "import QtQuick\nimport QtQuick.Effects\nItem { property bool c: true; Item { id: a } Item { id: b } MultiEffect { source: c ? a : b } }\n",
+                "multieffect_ternary_with_component_forbidden",
+                "import QtQuick\nimport QtQuick.Effects\nItem { property bool c: true; Item { id: a } Component { id: comp } MultiEffect { source: c ? a : comp } }\n",
                 "MultiEffect.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "multieffect_ternary_with_fileview_forbidden",
+                "import QtQuick\nimport QtQuick.Effects\nItem { property bool c: true; FileView { id: fv } Item { id: b } MultiEffect { source: c ? fv : b } }\n",
+                "MultiEffect.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "multieffect_ternary_with_dyn_var_forbidden",
+                "import QtQuick\nimport QtQuick.Effects\nItem { property bool c: true; property var dyn: null; Item { id: b } MultiEffect { source: c ? dyn : b } }\n",
+                "MultiEffect.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "multieffect_shadowed_item_prop_forbidden",
+                "import QtQuick\nimport QtQuick.Effects\nItem { property Item img: null; MultiEffect { property var img: null; source: img } }\n",
+                "MultiEffect.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "loader_ternary_item_ids_forbidden",
+                "import QtQuick\nItem { property bool c: true; Item { id: a } Item { id: b } Loader { source: c ? a : b } }\n",
+                "Loader.source: non-literal URL-sink binding rejected",
             ),
             (
                 "loader_bare_id_source_forbidden",
@@ -157,6 +177,14 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
         self._assert_allowed(
             "shadereffect_bare_item_id",
             "import QtQuick\nItem { Item { id: src } ShaderEffect { source: src } }\n",
+        )
+        self._assert_allowed(
+            "multieffect_ternary_expression_source",
+            "import QtQuick\nimport QtQuick.Effects\nItem { property bool c: true; Item { id: a } Item { id: b } MultiEffect { source: c ? a : b } }\n",
+        )
+        self._assert_allowed(
+            "multieffect_typed_item_property",
+            "import QtQuick\nimport QtQuick.Effects\nItem { Item { id: a } Item { id: b } MultiEffect { readonly property Item img: a; source: img } }\n",
         )
         self._assert_allowed(
             "item_glassSrc_typed_item",
@@ -496,6 +524,78 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
         self._assert_allowed(
             "pathsvg_dynamic_svg_data_binding",
             'import QtQuick\nimport QtQuick.Shapes\nItem { property string notePath: "M 0 0 L 10 10"; Shape { ShapePath { PathSvg { path: "M 0 0 " + notePath } } } }\n',
+        )
+
+
+    # ── R5-Wave 3: FontLoader static font path & Socket XDG_RUNTIME_DIR path ──
+    def test_r5_wave3_font_and_socket_mutations_stay_red(self) -> None:
+        cases = [
+            (
+                "fontloader_qml_suffix_rejected",
+                'import QtQuick\nFontLoader { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/evil.qml") }\n',
+                "FontLoader.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "fontloader_traversal_rejected",
+                'import QtQuick\nFontLoader { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/../evil.ttf") }\n',
+                "FontLoader.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "fontloader_wrong_dir_rejected",
+                'import QtQuick\nFontLoader { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.config/evil.ttf") }\n',
+                "FontLoader.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "fontloader_evil_env_rejected",
+                'import QtQuick\nFontLoader { source: FileUrl.fromPath(Quickshell.env("EVIL_DIR") + "/.local/share/fonts/a.ttf") }\n',
+                "FontLoader.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "fontloader_shadowed_fileurl_rejected",
+                'import QtQuick\nItem { function f() { var FileUrl = null; } FontLoader { readonly property var FileUrl: null; source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/a.ttf") } }\n',
+                "FontLoader.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "fontloader_non_font_on_loader_rejected",
+                'import QtQuick\nLoader { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/a.ttf") }\n',
+                "Loader.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "socket_traversal_rejected",
+                'import QtQuick\nimport Quickshell.Io\nSocket { path: Quickshell.env("XDG_RUNTIME_DIR") + "/../evil.sock" }\n',
+                "Socket.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "socket_qml_suffix_rejected",
+                'import QtQuick\nimport Quickshell.Io\nSocket { path: Quickshell.env("XDG_RUNTIME_DIR") + "/evil.qml" }\n',
+                "Socket.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "socket_arbitrary_env_rejected",
+                'import QtQuick\nimport Quickshell.Io\nSocket { path: Quickshell.env("EVIL_DIR") + "/a.sock" }\n',
+                "Socket.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "loader_runtime_dir_rejected",
+                'import QtQuick\nLoader { source: Quickshell.env("XDG_RUNTIME_DIR") + "/a.sock" }\n',
+                "Loader.source: non-literal URL-sink binding rejected",
+            ),
+        ]
+        for label, src, msg in cases:
+            self._assert_rejected(label, src, msg)
+
+    def test_r5_wave3_font_and_socket_positive_controls(self) -> None:
+        self._assert_allowed(
+            "fontloader_static_ttf",
+            'import QtQuick\nFontLoader { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/Nunito/Nunito.ttf") }\n',
+        )
+        self._assert_allowed(
+            "fontloader_static_otf",
+            'import QtQuick\nFontLoader { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/OpenRunde/OpenRunde.otf") }\n',
+        )
+        self._assert_allowed(
+            "socket_xdg_runtime_ternary",
+            'import QtQuick\nimport Quickshell.Io\nSocket { path: Quickshell.env("XDG_RUNTIME_DIR") ? Quickshell.env("XDG_RUNTIME_DIR") + "/macshell-helium-audio.sock" : "" }\n',
         )
 
 

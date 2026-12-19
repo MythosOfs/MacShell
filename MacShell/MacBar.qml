@@ -397,7 +397,7 @@ Scope {
     // { v, sd } or null when the grab failed.
     component ToneProbe: Item {
         id: tp
-        property Item tex: null                 // the backdrop's texture (Backdrop.texture: a live ShaderEffectSource)
+        property var tex: null                  // the backdrop's texture (Backdrop.texture: a live ShaderEffectSource)
         property var screen: null               // the screen the texture shows (x / y / width / height)
         property bool usable: true              // the owner's condition that the texture shows what is on screen now
         readonly property bool ready: usable && !!tex && tex.live === true && tex.width > 0 && !!screen
@@ -1812,7 +1812,7 @@ Scope {
     Timer { id: heliumVolTimer; interval: 60; onTriggered: root.heliumFlush() }
     Socket {
         id: heliumSock
-        path: root.heliumSockPath
+        path: Quickshell.env("XDG_RUNTIME_DIR") ? Quickshell.env("XDG_RUNTIME_DIR") + "/macshell-helium-audio.sock" : ""
         parser: SplitParser {
             onRead: line => {
                 var r = root.heliumParse(line, root.heliumIds);
@@ -5704,7 +5704,7 @@ Scope {
                 }
 
                 Image {
-                    id: frozen; anchors.fill: parent; source: shw.snap; fillMode: Image.Stretch; smooth: true; asynchronous: true; cache: false
+                    id: frozen; anchors.fill: parent; source: shw.snap; sourceSize: Qt.size(Math.max(1, Math.round(width * shw.k)), Math.max(1, Math.round(height * shw.k))); fillMode: Image.Stretch; smooth: true; asynchronous: true; cache: false
                     onStatusChanged: if (status === Image.Ready && shw.grabbing) grabTimer.restart()
                 }
                 // Dim everything outside the selection (avoids a second full-screen Image copy of shw.snap)
@@ -6194,12 +6194,54 @@ Scope {
         if (typeof root.queueSettingsWrite === "function") root.queueSettingsWrite(s);
         else store.setText(s);
     }
+    function setSettingKey(k, v) {
+        switch (k) {
+            case "barEnabled": root.barEnabled = v; break; case "darkMode": root.darkMode = v; break; case "appearanceMode": root.appearanceMode = v; break; case "accent": root.accent = v; break;
+            case "fontFamily": root.fontFamily = v; break; case "barHeight": root.barHeight = v; break; case "uiScaleAuto": root.uiScaleAuto = v; break; case "uiScaleManual": root.uiScaleManual = v; break;
+            case "glassOpacity": root.glassOpacity = v; break; case "barStyle": root.barStyle = v; break; case "barGlass": root.barGlass = v; break; case "glassRim": root.glassRim = v; break;
+            case "glassGrain": root.glassGrain = v; break; case "glassLiquid": root.glassLiquid = v; break; case "glassBlur": root.glassBlur = v; break; case "barBgOpacity": root.barBgOpacity = v; break;
+            case "glassRealtime": root.glassRealtime = v; break; case "liveWallGlass": root.liveWallGlass = v; break; case "glassDebug": root.glassDebug = v; break; case "wallpaperPath": root.wallpaperPath = v; break;
+            case "use24h": root.use24h = v; break; case "language": root.language = v; break; case "showDate": root.showDate = v; break; case "showSeconds": root.showSeconds = v; break;
+            case "showBattery": root.showBattery = v; break; case "showBatteryPercent": root.showBatteryPercent = v; break; case "showCpu": root.showCpu = v; break; case "showRam": root.showRam = v; break;
+            case "showGpu": root.showGpu = v; break; case "showDisk": root.showDisk = v; break; case "showTemp": root.showTemp = v; break; case "showNet": root.showNet = v; break;
+            case "showTray": root.showTray = v; break; case "trayCollapse": root.trayCollapse = v; break; case "showSearch": root.showSearch = v; break; case "showAudioHub": root.showAudioHub = v; break;
+            case "spotlightEnabled": root.spotlightEnabled = v; break; case "reduceMotion": root.reduceMotion = v; break; case "reduceTransparency": root.reduceTransparency = v; break; case "showBorders": root.showBorders = v; break;
+            case "increaseContrast": root.increaseContrast = v; break; case "ccEnabled": root.ccEnabled = v; break; case "notificationsEnabled": root.notificationsEnabled = v; break; case "clockAppEnabled": root.clockAppEnabled = v; break;
+            case "ccStyle": root.ccStyle = v; break; case "barLogoMode": root.barLogoMode = v; break; case "barCustomLogoPath": root.barCustomLogoPath = v; break; case "barWidgets": root.barWidgets = v; break;
+            case "weekStartsMonday": root.weekStartsMonday = v; break; case "terminal": root.terminal = v; break; case "launcher": root.launcher = v; break; case "filesCmd": root.filesCmd = v; break;
+            case "clipboardCmd": root.clipboardCmd = v; break; case "appUsage": root.appUsage = v; break; case "clipHistory": root.clipHistory = v; break; case "clipAutoPaste": root.clipAutoPaste = v; break;
+            case "emojiRecent": root.emojiRecent = v; break; case "screenshotDir": root.screenshotDir = v; break; case "screenshotDesktop": root.screenshotDesktop = v; break; case "screenshotSave": root.screenshotSave = v; break;
+            case "screenshotClipboard": root.screenshotClipboard = v; break; case "screenshotNotify": root.screenshotNotify = v; break; case "screenshotSearchEnabled": root.screenshotSearchEnabled = v; break; case "screenshotAutoRename": root.screenshotAutoRename = v; break;
+            case "screenshotRenameSince": root.screenshotRenameSince = v; break; case "nightTemp": root.nightTemp = v; break; case "ccControls": root.ccControls = v; break; case "ccPos": root.ccPos = v; break;
+            case "ccSizes": root.ccSizes = v; break; case "ccMigRec": root.ccMigRec = v; break; case "ccUsage": root.ccUsage = v; break; case "ccMigTv": root.ccMigTv = v; break;
+            case "wallpaperDir": root.wallpaperDir = v; break; case "wallpaperFavs": root.wallpaperFavs = v; break; case "wallpaperCmd": root.wallpaperCmd = v; break; case "wallpaperVideo": root.wallpaperVideo = v; break;
+            case "wpRestorePath": root.wpRestorePath = v; break; case "uiSounds": root.uiSounds = v; break; case "btAudioAutoSwitch": root.btAudioAutoSwitch = v; break; case "iphoneMirroring": root.iphoneMirroring = v; break;
+            case "iphoneMirroringName": root.iphoneMirroringName = v; break; case "iphoneControl": root.iphoneControl = v; break; case "gamingMode": root.gamingMode = v; break; case "gamingAuto": root.gamingAuto = v; break;
+            case "ccMigGame": root.ccMigGame = v; break; case "tvMode": root.tvMode = v; break; case "tvModeScale": root.tvModeScale = v; break; case "tvModeDockIconSize": root.tvModeDockIconSize = v; break;
+            case "tvModeSavedDesktop": root.tvModeSavedDesktop = v; break; case "tvModeOnCmd": root.tvModeOnCmd = v; break; case "tvModeOffCmd": root.tvModeOffCmd = v; break; case "lockArtBackground": root.lockArtBackground = v; break;
+            case "lockClockStyle": root.lockClockStyle = v; break; case "switcherStyle": root.switcherStyle = v; break; case "lockClockFont": root.lockClockFont = v; break; case "lockClockWeight": root.lockClockWeight = v; break;
+            case "lockClockMaterial": root.lockClockMaterial = v; break; case "lockClockIntensity": root.lockClockIntensity = v; break; case "lockClockTint": root.lockClockTint = v; break; case "lockClockDate": root.lockClockDate = v; break;
+            case "lockClockScope": root.lockClockScope = v; break; case "autoContrast": root.autoContrast = v; break; case "wallpaperAppearance": root.wallpaperAppearance = v; break; case "wpPairLight": root.wpPairLight = v; break;
+            case "wpPairDark": root.wpPairDark = v; break; case "wallpaperAllSpaces": root.wallpaperAllSpaces = v; break; case "wallpaperSpaces": root.wallpaperSpaces = v; break; case "recordMicSource": root.recordMicSource = v; break;
+            case "recordSystemAudio": root.recordSystemAudio = v; break; case "notifDnd": root.notifDnd = v; break; case "dnd": root.dnd = v; break; case "nightOn": root.nightOn = v; break;
+            case "keepAwake": root.keepAwake = v; break; case "txEnabled": root.txEnabled = v; break; case "txSource": root.txSource = v; break; case "txMode": root.txMode = v; break;
+            case "txLanguage": root.txLanguage = v; break; case "txAutoPaste": root.txAutoPaste = v; break; case "txNano": root.txNano = v; break; case "barAutoHide": root.barAutoHide = v; break;
+            case "globalMenuEnabled": root.globalMenuEnabled = v; break; case "liveActivities": root.liveActivities = v; break; case "barRightOrder": root.barRightOrder = v; break; case "barItemModes": root.barItemModes = v; break;
+            case "clockStyle": root.clockStyle = v; break; case "clockFlashSep": root.clockFlashSep = v; break; case "clockAnnounce": root.clockAnnounce = v; break; case "trayBlocked": root.trayBlocked = v; break;
+            case "energyModeShow": root.energyModeShow = v; break; case "focusActiveId": root.focusActiveId = v; break; case "focusProfiles": root.focusProfiles = v; break; case "spotlightActions": root.spotlightActions = v; break;
+            case "spotlightQuicklinks": root.spotlightQuicklinks = v; break; case "spotlightSnippets": root.spotlightSnippets = v; break; case "kbRepeatRate": root.kbRepeatRate = v; break; case "kbRepeatDelay": root.kbRepeatDelay = v; break;
+            case "mouseSens": root.mouseSens = v; break; case "mouseNatural": root.mouseNatural = v; break; case "tpNatural": root.tpNatural = v; break; case "tpTap": root.tpTap = v; break;
+            case "tpDwt": root.tpDwt = v; break; case "tpScroll": root.tpScroll = v; break;
+            default: return false;
+        }
+        return true;
+    }
     function applySettings(o, keysToApply) {
         if (!o || typeof o !== "object") return;
         for (var i = 0; i < keysToApply.length; i++) {
             var k = keysToApply[i];
             if (o[k] === undefined) continue;
-            try { root[k] = o[k]; } catch (err) { }
+            try { root.setSettingKey(k, o[k]); } catch (err) { }
         }
     }
     function resetSettings() {
@@ -8419,9 +8461,9 @@ Scope {
                 }
                 // auto contrast in-process from this backdrop (PERF-001), only while its window captures are kept current
                 ToneProbe {
-                    tex: glassBackdrop.item ? glassBackdrop.item.texture : null
+                    tex: (glassBackdrop.item as Backdrop) ? (glassBackdrop.item as Backdrop).texture : null
                     screen: win.modelData
-                    usable: !!glassBackdrop.item && glassBackdrop.item.captureDemand && !root.backdropDraining
+                    usable: !!(glassBackdrop.item as Backdrop) && (glassBackdrop.item as Backdrop).captureDemand && !root.backdropDraining
                     Component.onCompleted: root.toneProbeAdd(this)
                     Component.onDestruction: root.toneProbeDrop(this)
                 }
@@ -8684,6 +8726,7 @@ Scope {
                                     source: !root.barTextDark ? Qt.resolvedUrl("apple-logo-white.svg") : Qt.resolvedUrl("apple-logo-black.svg")
                                     sourceSize: Qt.size(128, 160)
                                     fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
                                     smooth: true
                                     mipmap: true
                                 }
@@ -8695,6 +8738,7 @@ Scope {
                                     source: root.barCustomLogoUrl
                                     sourceSize: Qt.size(64, 64)
                                     fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
                                     smooth: true
                                     mipmap: true
                                 }
@@ -9030,6 +9074,7 @@ Scope {
                                         source: tray.modelData.icon
                                         sourceSize: Qt.size(32, 32)
                                         fillMode: Image.PreserveAspectFit
+                                        asynchronous: true
                                         smooth: true
                                     }
                                     MouseArea {
@@ -10974,7 +11019,7 @@ Scope {
                 }
                 // auto contrast around Spotlight in-process from its own backdrop (PERF-001)
                 ToneProbe {
-                    tex: spotBackdrop.item ? spotBackdrop.item.texture : null
+                    tex: (spotBackdrop.item as Backdrop) ? (spotBackdrop.item as Backdrop).texture : null
                     screen: perScreen.modelData
                     usable: spotWin.openish && !root.backdropDraining
                     Component.onCompleted: root.toneProbeAdd(this)

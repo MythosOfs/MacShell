@@ -14,7 +14,7 @@ Item {
     property string fam: "Inter"
     property real screenX: x
     property real screenY: y
-    property url source: ""
+    property url mediaUrl: ""
     property bool editing: false
     property bool darkGlass: true
     property bool paused: false
@@ -71,7 +71,7 @@ Item {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
-                text: w.source.toString() === "" ? "No GIF selected" : (gif.status === AnimatedImage.Loading ? "Loading GIF…" : "GIF not found")
+                text: w.mediaUrl.toString() === "" ? "No GIF selected" : (gif.status === AnimatedImage.Loading ? "Loading GIF…" : "GIF not found")
                 color: w.darkGlass ? Qt.rgba(1, 1, 1, 0.6) : Qt.rgba(0, 0, 0, 0.55)
                 font.family: w.fam
                 font.pixelSize: 12.5 * w.s
@@ -84,7 +84,7 @@ Item {
     AnimatedImage {
         id: gif
         anchors.fill: parent
-        source: w.source
+        source: w.mediaUrl
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         smooth: true

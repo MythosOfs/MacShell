@@ -106,6 +106,7 @@ Item {
                     id: bblur
                     sourceItem: bblurFx
                     live: true
+                    mipmap: true
                     visible: false
                 }
                 MultiEffect {
@@ -123,7 +124,8 @@ Item {
                     id: bblur2
                     // the 2nd pass is a pure copy unless the blur radius exceeds one pass: skip it then (same pixels, one GPU pass less)
                     sourceItem: lg.bn > 1.0 ? bblur2Fx : null
-                    live: true
+                    live: lg.bn > 1.0
+                    mipmap: true
                     visible: false
                 }
                 ShaderEffect {
@@ -131,11 +133,8 @@ Item {
                     x: -lg.p; y: -lg.p
                     width: g.width + 2 * lg.p
                     height: g.height + 2 * lg.p
-                    fragmentShader: g.shaderUrl
-                    onStatusChanged: {
-                        console.log("[macbar-glass] shader status:", status, "(0 = compiled, 1 = uncompiled, 2 = error)", log);
-                        if (status === ShaderEffect.Error) g.shaderError();
-                    }
+                    fragmentShader: Qt.resolvedUrl("shared/liquidglass.frag.qsb")
+                    onStatusChanged: if (status === ShaderEffect.Error) g.shaderError()
                     property variant src: lg.bn > 1.0 ? bblur2 : bblur
                     property real padPx: lg.p
                     property vector2d itemSize: Qt.vector2d(width, height)

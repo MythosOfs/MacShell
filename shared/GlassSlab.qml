@@ -70,7 +70,7 @@ Item {
     // ── the glass itself ──
     Loader {
         anchors.fill: parent
-        active: gs.glass && gs.shaderUrl.toString() !== ""
+        active: gs.glass
         // the shader sits inside a plain Item: a Loader resizes its root item to its own size, which would squash the
         // padded ShaderEffect to the glass size and crop the rounded shape into a flat rectangle
         sourceComponent: Item {
@@ -78,7 +78,7 @@ Item {
             x: -gs.pad; y: -gs.pad
             width: gs.width + 2 * gs.pad
             height: gs.height + 2 * gs.pad
-            fragmentShader: gs.shaderUrl
+            fragmentShader: Qt.resolvedUrl("liquidglass.frag.qsb")
             onStatusChanged: if (status === ShaderEffect.Error) gs.failed()
             property variant src: gs.own ? ownSes : gs.src
             property vector2d itemSize: Qt.vector2d(width, height)

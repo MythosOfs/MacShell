@@ -85,6 +85,7 @@ Window {
             anchors.verticalCenter: parent.verticalCenter
             sourceSize: Qt.size(64, 64)
             fillMode: Image.PreserveAspectFit
+            asynchronous: true
             smooth: true
             mipmap: true
         }
@@ -876,6 +877,21 @@ Window {
                 readonly property bool ready: wpImg.status === Image.Ready
                 opacity: ready ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                property int capStep: 0
+                function recap() { capStep = 0; capTimer.restart(); }
+                Timer {
+                    id: capTimer
+                    interval: 0
+                    onTriggered: {
+                        if (sgl.capStep === 0) wpSrc.scheduleUpdate();
+                        else wpBlurSrc.scheduleUpdate();
+                        sgl.capStep++;
+                        if (sgl.capStep < 2) capTimer.restart();
+                    }
+                }
+                readonly property string capSig: [prefsGlassGeo.x, prefsGlassGeo.y, prefsGlassGeo.mw, prefsGlassGeo.mh, prefsGlassGeo.mon, wp.width, wp.height, wpImg.source].join("|")
+                onCapSigChanged: recap()
+                Component.onCompleted: recap()
                 Item {
                     id: wp
                     x: -sgl.m; y: -sgl.m
@@ -893,12 +909,14 @@ Window {
                                             Math.max(1, Math.round(Math.min(prefsGlassGeo.mh, wp.height * 2))))
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true; smooth: true
+                        onStatusChanged: if (status === Image.Ready) sgl.recap()
                     }
                 }
                 ShaderEffectSource {
                     id: wpSrc
                     sourceItem: wp
                     hideSource: true
+                    live: false
                     textureSize: Qt.size(Math.max(1, Math.round(wp.width / 2)), Math.max(1, Math.round(wp.height / 2)))
                     visible: false
                 }
@@ -915,6 +933,7 @@ Window {
                 ShaderEffectSource {
                     id: wpBlurSrc
                     sourceItem: wpBlur
+                    live: false
                     mipmap: true                        // liquidglass.frag samples with textureLod(): it needs mip levels
                     visible: false
                 }
@@ -2540,6 +2559,7 @@ Window {
                                 source: root.iconSrc(pi.modelData.icon)
                                 sourceSize: Qt.size(96, 96)
                                 fillMode: Image.PreserveAspectFit
+                                asynchronous: true
                                 smooth: true
                                 mipmap: true
                             }
@@ -6439,6 +6459,7 @@ Window {
                         source: Qt.resolvedUrl("shared/assets/macshell-logo.png")
                         sourceSize.width: 256; sourceSize.height: 256
                         fillMode: Image.PreserveAspectFit
+                        asynchronous: true
                         smooth: true; mipmap: true
                     }
                     Text {
@@ -6534,6 +6555,7 @@ Window {
                     delegate: Item {
                         id: cr
                         required property var modelData
+                        required property int index
                         width: parent.width; height: 72
                         Rectangle { visible: cr.y > 0.5; x: 14; width: parent.width - 14; height: 1; color: pal.sep }
                         Item {
@@ -6543,9 +6565,9 @@ Window {
                             Item { id: crMask; anchors.fill: parent; visible: false; layer.enabled: true; Rectangle { anchors.fill: parent; radius: width / 2; color: "black" } }
                             Image {
                                 anchors.fill: parent
-                                source: Qt.resolvedUrl(cr.modelData.img)
+                                source: cr.index === 0 ? Qt.resolvedUrl("assets/credits/0-ss.jpg") : Qt.resolvedUrl("assets/credits/vsoultann.png")
                                 sourceSize: Qt.size(96, 96)
-                                fillMode: Image.PreserveAspectCrop; smooth: true; mipmap: true
+                                fillMode: Image.PreserveAspectCrop; asynchronous: true; smooth: true; mipmap: true
                                 layer.enabled: true
                                 layer.effect: MultiEffect { maskEnabled: true; maskSource: crMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
                             }

@@ -155,7 +155,9 @@ for (const ev of ["workspacev2", "activewindowv2", "activespecialv2"]) {{
                 f"unexpected PathSvg.path allowlist entry still present: {e}",
             )
 
-        # If base commit f8249c405b15597105448e89923b6c5e045b9a96 is in git, verify strictly 0 additions and 21 removals.
+        # If base commit f8249c405b15597105448e89923b6c5e045b9a96 is in git, verify net removal >= 21, total <= 75,
+        # and only the 3 R5-Wave 3 internal wrapper property renames (source -> iconUrl/mediaUrl) differ in hash.
+        self.assertLessEqual(len(entries), 75, f"expected <= 75 allowlist entries after R5-Wave 3, got {len(entries)}")
         base_rev = "f8249c405b15597105448e89923b6c5e045b9a96:tests/qml_ast_allowlist.json"
         g = subprocess.run(["git", "show", base_rev], cwd=ROOT, capture_output=True, text=True, timeout=15)
         if g.returncode == 0:
@@ -164,12 +166,19 @@ for (const ev of ["workspacev2", "activewindowv2", "activespecialv2"]) {{
                 e["file"], e["object_type"], e["enclosing_scope"], e["scope_sha256"],
                 e["target_type"], e["kind"], e["property"], e["expr_sha256"], e["rhs_deps_sha256"],
             )
+            allowed_renames = {
+                ("MacShell/DesktopIcon.qml", "Image", "source"),
+                ("MacShell/GifWidget.qml", "AnimatedImage", "source"),
+                ("MacShell/ImageWidget.qml", "Image", "source"),
+            }
             base_keys = {key_of(e) for e in base_entries}
             cur_keys = {key_of(e) for e in entries}
             added = cur_keys - base_keys
+            unexpected = {k for k in added if (k[0], k[1], k[6]) not in allowed_renames}
             removed = base_keys - cur_keys
-            self.assertEqual(added, set(), f"allowlist must have 0 additions, found {len(added)}: {added}")
-            self.assertEqual(len(base_entries) - len(entries), 21, f"expected 21 removed (116->95), removed={len(removed)}")
+            self.assertEqual(unexpected, set(), f"allowlist has unexpected additions: {unexpected}")
+            self.assertLessEqual(len(added), len(allowed_renames), f"unexpected extra renames: {added}")
+            self.assertGreaterEqual(len(base_entries) - len(entries), 21, f"expected >= 21 removed (116-> <=75), removed={len(removed)}")
 
     def test_pathsvg_path_mutation_counterexamples_stay_red(self) -> None:
         with tempfile.TemporaryDirectory(prefix="r3-w2-pathsvg-") as td_s:

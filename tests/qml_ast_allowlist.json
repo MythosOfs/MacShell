@@ -98,34 +98,6 @@
     "reason": "UI/data MediaPlayer.source binding in LockScreen.qml (bind:source)"
   },
   {
-    "file": "MacLock/LockScreen.qml",
-    "object_type": "MultiEffect",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "d0d8eb8e7511e7d440467d9e7c036406f8a1c46f641cd6889a3411cf026db9e1",
-    "target_type": "MultiEffect",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "b29814cf5792e684cd75d6a7fce7a67a11887e312f87ca2ac2496d81f365ff72",
-    "rhs_deps_sha256": "df8f4d9f3f099a776ea63ee78fad51a5762a1e4819a93f45858047cca62087fa",
-    "expected_count": 1,
-    "expr_preview": "img",
-    "reason": "UI/data MultiEffect.source binding in LockScreen.qml (bind:source)"
-  },
-  {
-    "file": "MacLock/LockScreen.qml",
-    "object_type": "MultiEffect",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "f569665c54019403f25a657909e5b6114f9ab2e26b47eda602c8837b33c0d357",
-    "target_type": "MultiEffect",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "e5e19c3437ee37388113848b108160ed56015fb05de6850a0cb03eeb055a9eaf",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "wallVideo.active ? wallVideo : wall",
-    "reason": "UI/data MultiEffect.source binding in LockScreen.qml (bind:source)"
-  },
-  {
     "file": "MacShell/AboutApp.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
@@ -168,20 +140,6 @@
     "reason": "UI/data Image.source binding in Backdrop.qml (bind:source)"
   },
   {
-    "file": "MacShell/Backdrop.qml",
-    "object_type": "Item",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "0882f7b93800a103ad0123a977c76c2711fd88951b65344b64f3fdc2ace5c95d",
-    "target_type": "Item",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "233004f26ee68759800862b953870b7853f9f1b618243d61365529d2825de1ce",
-    "rhs_deps_sha256": "d254fc54b93672d46e992b85333a2d0077a67927268a75d98b4032f398b61215",
-    "expected_count": 1,
-    "expr_preview": "barRef.hub.desktop.iconSourceFor(modelData)",
-    "reason": "UI/data Item.source binding in Backdrop.qml (bind:source)"
-  },
-  {
     "file": "MacShell/CaptureSuite.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
@@ -221,7 +179,7 @@
     "rhs_deps_sha256": "none",
     "expected_count": 1,
     "expr_preview": "np.pl && np.pl.trackArtUrl ? np.pl.trackArtUrl : \"\"",
-    "reason": "UI/data Image.source binding in MacBar.qml (bind:source)"
+    "reason": "UI/data Image.source binding in ControlCenterPanel.qml (bind:source)"
   },
   {
     "file": "MacShell/Desktop.qml",
@@ -308,31 +266,17 @@
     "reason": "UI/data Image.source binding in Desktop.qml (bind:source)"
   },
   {
-    "file": "MacShell/Desktop.qml",
-    "object_type": "Item",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "dd74381aa563fa8f68c8c1b53ff135ce69a87fd06a536f5220121b0b19818576",
-    "target_type": "Item",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "0bf0fb307d7616f506e46a039e9db68cf5043918ad8ebe2b0080e8af789be865",
-    "rhs_deps_sha256": "180ca1011dac8dcfc655ac7e6cda12ed0534ac6bb2c16a9104e1adc290e261f2",
-    "expected_count": 1,
-    "expr_preview": "root.iconSourceFor(modelData)",
-    "reason": "UI/data Item.source binding in Desktop.qml (bind:source)"
-  },
-  {
     "file": "MacShell/DesktopIcon.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
-    "scope_sha256": "51313dde3af6b0326cacbcd0d5eee25891cd7cd5ad002fe42c2a7c6864eaeb9d",
+    "scope_sha256": "b5652baefff6047ebe32bfa9f9048d45b997dd201aa632206cdc528ec39a4d30",
     "target_type": "Image",
     "kind": "BIND",
     "property": "source",
-    "expr_sha256": "283113f093acbd74e730ed762f54ef7dcef0a2059d2ab0fa8d6b2cdf5df3a21d",
+    "expr_sha256": "0ca761c1baadd637d77af6bd518dcf43fe0c61d56598eef91abe5c988f38d910",
     "rhs_deps_sha256": "none",
     "expected_count": 1,
-    "expr_preview": "ic.source",
+    "expr_preview": "ic.iconUrl",
     "reason": "UI/data Image.source binding in DesktopIcon.qml (bind:source)"
   },
   {
@@ -364,60 +308,32 @@
     "reason": "UI/data Image.source binding in ExtraWidgets.qml (bind:source)"
   },
   {
-    "file": "MacShell/GGlass.qml",
-    "object_type": "ShaderEffect",
-    "enclosing_scope": "bind:fragmentShader",
-    "scope_sha256": "d8bb6f102429efca451fc24a2f1f0b9f0deed4ba8d16337fccdf33afe6a1b876",
-    "target_type": "ShaderEffect",
-    "kind": "BIND",
-    "property": "fragmentShader",
-    "expr_sha256": "9dd4abdb31fe97db0c17545bf8700e2084ff6f230b40817eb9b45ef4b8a3d327",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "gg.gx.shaderUrl",
-    "reason": "UI/data ShaderEffect.fragmentShader binding in GGlass.qml (bind:fragmentShader)"
-  },
-  {
     "file": "MacShell/GifWidget.qml",
     "object_type": "AnimatedImage",
     "enclosing_scope": "bind:source",
-    "scope_sha256": "031ff4e084f910cdf32e1bc7a60a3989969a44cccd825a26750972e96364b470",
+    "scope_sha256": "e6a9bf1ff336cc7fdf650c485b230cee86ecb2653cb4fae35a3cfaf0b20ae3e8",
     "target_type": "AnimatedImage",
     "kind": "BIND",
     "property": "source",
-    "expr_sha256": "2dce8c613dafe15579d4f8195838373c5ebefa9eb013042838d306db6bc78458",
+    "expr_sha256": "82459e5bf0778fffb6b7fcf89f7f7a7bd466b100343aef50be8d6a365db0639a",
     "rhs_deps_sha256": "none",
     "expected_count": 1,
-    "expr_preview": "w.source",
+    "expr_preview": "w.mediaUrl",
     "reason": "UI/data AnimatedImage.source binding in GifWidget.qml (bind:source)"
   },
   {
     "file": "MacShell/ImageWidget.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
-    "scope_sha256": "031ff4e084f910cdf32e1bc7a60a3989969a44cccd825a26750972e96364b470",
+    "scope_sha256": "e6a9bf1ff336cc7fdf650c485b230cee86ecb2653cb4fae35a3cfaf0b20ae3e8",
     "target_type": "Image",
     "kind": "BIND",
     "property": "source",
-    "expr_sha256": "2dce8c613dafe15579d4f8195838373c5ebefa9eb013042838d306db6bc78458",
+    "expr_sha256": "82459e5bf0778fffb6b7fcf89f7f7a7bd466b100343aef50be8d6a365db0639a",
     "rhs_deps_sha256": "none",
     "expected_count": 1,
-    "expr_preview": "w.source",
+    "expr_preview": "w.mediaUrl",
     "reason": "UI/data Image.source binding in ImageWidget.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/LGlass.qml",
-    "object_type": "ShaderEffect",
-    "enclosing_scope": "bind:fragmentShader",
-    "scope_sha256": "9c5dbc7f07b3aa2bb8c7fa09d355aa68153a3af777356ccca751d0c4db2f8f6a",
-    "target_type": "ShaderEffect",
-    "kind": "BIND",
-    "property": "fragmentShader",
-    "expr_sha256": "441b453251d717ac258475e55b88a5ac5dbdf407ed4e731cf3a1717fc087c8c6",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "g.shaderUrl",
-    "reason": "UI/data ShaderEffect.fragmentShader binding in LGlass.qml (bind:fragmentShader)"
   },
   {
     "file": "MacShell/LiveWall.qml",
@@ -507,6 +423,20 @@
     "file": "MacShell/MacBar.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
+    "scope_sha256": "33b659dbfedcdcb461c9058a022d7e4e6d003d8c6da3b08fc7123659b2515cea",
+    "target_type": "Image",
+    "kind": "BIND",
+    "property": "source",
+    "expr_sha256": "5d2a10a502caaef421239f848b83c4e8204aac08ea6a1c7159c72f0045d0d2f1",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "tp.grabUrl",
+    "reason": "ToneProbe readback: only ever the in-memory itemgrabber: url of its own grabToImage result (PERF-001 auto contrast in-process)"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "object_type": "Image",
+    "enclosing_scope": "bind:source",
     "scope_sha256": "6c13eeda94a72b8826b26373556c31cd3d0f53d5d3a7b209334b77b1df3fb72e",
     "target_type": "Image",
     "kind": "BIND",
@@ -561,34 +491,6 @@
   },
   {
     "file": "MacShell/MacBar.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:applySettings(o,keysToApply)",
-    "scope_sha256": "905edbc1be715e258fb4ba6de0acd5b5c5d0a58ad7834dbe8df49d7c86e4a423",
-    "target_type": "Scope",
-    "kind": "COMP_ASSIGN",
-    "property": "root[k]",
-    "expr_sha256": "4b58df2f818e580997c01e3103f4a8aa51404c0c301f3141a31b884406ef830b",
-    "rhs_deps_sha256": "d8985ab26edd4455317c3d43996c7451f3b6009b2c32a1d8ed06e55032ea009a",
-    "expected_count": 1,
-    "expr_preview": "o[k]",
-    "reason": "non-plain-map computed write root[k] (Scope) in Scope (fn:applySettings(o,keysToApply))"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "Socket",
-    "enclosing_scope": "bind:path",
-    "scope_sha256": "614cd01533e5e94278be3e5b15bd26654b1071acbf493525bae0ddcc907c878f",
-    "target_type": "Socket",
-    "kind": "BIND",
-    "property": "path",
-    "expr_sha256": "b4864cc7e72e0374367cdb1a381798264a99578082637d3d72b6c884807dc80b",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "root.heliumSockPath",
-    "reason": "Helium Tab Mixer bridge socket, fixed $XDG_RUNTIME_DIR/macshell-helium-audio.sock (Socket.path binding in MacBar.qml)"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
     "object_type": "Socket",
     "enclosing_scope": "bind:path",
     "scope_sha256": "dc15882b6d98a9002cb61ce49be918c0fc9c5ca64637c26465bfa5cfe60a9285",
@@ -600,34 +502,6 @@
     "expected_count": 1,
     "expr_preview": "root.txSockPath",
     "reason": "live-transcribe daemon status socket, $MACSHELL_TRANSCRIBE_SOCKET or fixed $XDG_RUNTIME_DIR/macshell/live-transcribe.sock (BUG-124/PERF-103 status poll without a fork)"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "Image",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "33b659dbfedcdcb461c9058a022d7e4e6d003d8c6da3b08fc7123659b2515cea",
-    "target_type": "Image",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "5d2a10a502caaef421239f848b83c4e8204aac08ea6a1c7159c72f0045d0d2f1",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "tp.grabUrl",
-    "reason": "ToneProbe readback: only ever the in-memory itemgrabber: url of its own grabToImage result (PERF-001 auto contrast in-process)"
-  },
-  {
-    "file": "MacShell/MacDock.qml",
-    "object_type": "FileView",
-    "enclosing_scope": "bind:path",
-    "scope_sha256": "659893176f9ceea990f6c969be688252da4edb82741b291f663dc3a9a80b9124",
-    "target_type": "FileView",
-    "kind": "BIND",
-    "property": "path",
-    "expr_sha256": "5f53545842705ce8e483373c4b0667e0be4ea51475ab23b391a8839d72ffba71",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "root.genieHelper;",
-    "reason": "UI/data FileView.path binding in MacDock.qml (bind:path)"
   },
   {
     "file": "MacShell/MacDock.qml",
@@ -756,62 +630,6 @@
     "reason": "UI/data Image.source binding in MacDock.qml (bind:source)"
   },
   {
-    "file": "MacShell/MacDock.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:applySettings(o)",
-    "scope_sha256": "10338add53c5f5831b5efb12dcd7032a61ce91a437d39ce8b4d54bf161a028f5",
-    "target_type": "Scope",
-    "kind": "COMP_ASSIGN",
-    "property": "root[k]",
-    "expr_sha256": "4b58df2f818e580997c01e3103f4a8aa51404c0c301f3141a31b884406ef830b",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "o[k]",
-    "reason": "non-plain-map computed write root[k] (Scope) in Scope (fn:applySettings(o))"
-  },
-  {
-    "file": "MacShell/MacDock.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:setLook(k,v)",
-    "scope_sha256": "a4e39ebc6cb69f21e28e7e27230f17e5950e1de32f838ddc38384efeb7265d83",
-    "target_type": "Scope",
-    "kind": "COMP_ASSIGN",
-    "property": "root[k]",
-    "expr_sha256": "4c94485e0c21ae6c41ce1dfe7b6bfaceea5ab68e40a2476f50208e526f506080",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "v",
-    "reason": "non-plain-map computed write root[k] (Scope) in Scope (fn:setLook(k,v))"
-  },
-  {
-    "file": "MacShell/MacDock.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:setLook(k,v)",
-    "scope_sha256": "a4e39ebc6cb69f21e28e7e27230f17e5950e1de32f838ddc38384efeb7265d83",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "bar[k]",
-    "expr_sha256": "4c94485e0c21ae6c41ce1dfe7b6bfaceea5ab68e40a2476f50208e526f506080",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "v",
-    "reason": "non-plain-map computed write bar[k] (js) in Scope (fn:setLook(k,v))"
-  },
-  {
-    "file": "MacShell/MacDock.qml",
-    "object_type": "ShaderEffect",
-    "enclosing_scope": "bind:fragmentShader",
-    "scope_sha256": "354b375e1400604a19bd1d67fdec64f66091c766a86383930b250602a56ff738",
-    "target_type": "ShaderEffect",
-    "kind": "BIND",
-    "property": "fragmentShader",
-    "expr_sha256": "ce5930c568e785a46c49ce97b5fa9ca017509fd7a6e0c4b39530bf380e40b549",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "root.dockGlassUrl",
-    "reason": "UI/data ShaderEffect.fragmentShader binding in MacDock.qml (bind:fragmentShader)"
-  },
-  {
     "file": "MacShell/MissionControl.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
@@ -865,7 +683,7 @@
     "rhs_deps_sha256": "8ec953874b9a7dcd2a7e5ecf26fe1c48aa6d3d5414cf15b5f3f161ca13271650",
     "expected_count": 1,
     "expr_preview": "primaryFailed ? nb.iconAlt : nb.icon",
-    "reason": "UI/data Image.source binding in MacBar.qml (bind:source)"
+    "reason": "UI/data Image.source binding in NotifBody.qml (bind:source)"
   },
   {
     "file": "MacShell/PictureSheet.qml",
@@ -939,34 +757,6 @@
   },
   {
     "file": "MacShell/SettingsWindow.qml",
-    "object_type": "FontLoader",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "53cf2a61fba8ef16bfdc283b1dc1e323ce455bc3e54ca89933721dbb5c9422bd",
-    "target_type": "FontLoader",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "4ca85a605d248c1da899a29f6ab3ff0eea3719f3593786ed0f06c59a486252cb",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "FileUrl.fromPath(Quickshell.env(\"HOME\") + \"/.local/share/fonts/NotoSerifDisplay/NotoSerifDisplay.ttf\")",
-    "reason": "UI/data FontLoader.source binding in SettingsWindow.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/SettingsWindow.qml",
-    "object_type": "FontLoader",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "d87db09e1d3c0ccc7d44fd10936ad7d8364f7895c3087b8f738f958c3056e943",
-    "target_type": "FontLoader",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "134434bcf54b92b0c1ff7a00306fc3f1b60bed6d88af760859f508b7ff353987",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "FileUrl.fromPath(Quickshell.env(\"HOME\") + \"/.local/share/fonts/Nunito/Nunito.ttf\")",
-    "reason": "UI/data FontLoader.source binding in SettingsWindow.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/SettingsWindow.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
     "scope_sha256": "0f1565a2046aab205af5d317d7cbc9f69956f8f52aab2e64ef1ceef8845117b7",
@@ -1020,34 +810,6 @@
     "expected_count": 1,
     "expr_preview": "FileUrl.fromPath(Quickshell.env(\"HOME\") + \"/.face\") + \"?\" + upic.ver",
     "reason": "UI/data Image.source binding in SettingsWindow.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/SettingsWindow.qml",
-    "object_type": "Image",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "507fb278486fd8f9eff0e0b64dc1dc9c9b010b868d334b9fed8a3708273feeae",
-    "target_type": "Image",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "8152dc1fd376d30c55754169ed6bdda4a83f791dc9bc0f7f4e05d7b7cceb9473",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "Qt.resolvedUrl(cr.modelData.img)",
-    "reason": "UI/data Image.source binding in SettingsWindow.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/SettingsWindow.qml",
-    "object_type": "Image",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "507fb278486fd8f9eff0e0b64dc1dc9c9b010b868d334b9fed8a3708273feeae",
-    "target_type": "Qt",
-    "kind": "RESOLVED_URL",
-    "property": "Qt.resolvedUrl",
-    "expr_sha256": "27870565a3cfb54c4b94e8161afaedcdf53d4e4c6aff00c0abdd04f6cf4ffe1f",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "cr.modelData.img",
-    "reason": "SettingsWindow image asset Qt.resolvedUrl in Image (bind:source)"
   },
   {
     "file": "MacShell/SettingsWindow.qml",
@@ -1117,7 +879,7 @@
     "rhs_deps_sha256": "b5a84a5c2730fc19ae0f3eba1cbdc6367fa11ca4abed33a1512744ce38346379",
     "expected_count": 1,
     "expr_preview": "barCtx.iconSrc(cell.e.icon)",
-    "reason": "UI/data Image.source binding in LockScreen.qml (bind:source)"
+    "reason": "UI/data Image.source binding in SpotlightPanel.qml (bind:source)"
   },
   {
     "file": "MacShell/SpotlightPanel.qml",
@@ -1131,7 +893,7 @@
     "rhs_deps_sha256": "none",
     "expected_count": 1,
     "expr_preview": "shotPeek.src",
-    "reason": "UI/data Image.source binding in MacBar.qml (bind:source)"
+    "reason": "UI/data Image.source binding in SpotlightPanel.qml (bind:source)"
   },
   {
     "file": "MacShell/SpotlightPanel.qml",
@@ -1145,7 +907,7 @@
     "rhs_deps_sha256": "none",
     "expected_count": 1,
     "expr_preview": "spHitIcon.ico",
-    "reason": "UI/data Image.source binding in MacBar.qml (bind:source): Spotlight top-hit icon, same app icon paths as rr.ico"
+    "reason": "UI/data Image.source binding in SpotlightPanel.qml (bind:source): Spotlight top-hit icon, same app icon paths as rr.ico"
   },
   {
     "file": "MacShell/SpotlightPanel.qml",
@@ -1159,7 +921,7 @@
     "rhs_deps_sha256": "none",
     "expected_count": 1,
     "expr_preview": "rr.ico",
-    "reason": "UI/data Image.source binding in MacBar.qml (bind:source)"
+    "reason": "UI/data Image.source binding in SpotlightPanel.qml (bind:source)"
   },
   {
     "file": "MacShell/SpotlightPanel.qml",
@@ -1173,7 +935,7 @@
     "rhs_deps_sha256": "none",
     "expected_count": 1,
     "expr_preview": "clipGhost.en && clipGhost.en.thumb ? clipGhost.en.thumb : \"\"",
-    "reason": "UI/data Image.source binding in MacBar.qml (bind:source)"
+    "reason": "UI/data Image.source binding in SpotlightPanel.qml (bind:source)"
   },
   {
     "file": "MacShell/SpotlightPanel.qml",
@@ -1187,7 +949,7 @@
     "rhs_deps_sha256": "none",
     "expected_count": 1,
     "expr_preview": "cr.modelData.kind === \"image\" ? cr.modelData.thumb : \"\"",
-    "reason": "UI/data Image.source binding in MacBar.qml (bind:source)"
+    "reason": "UI/data Image.source binding in SpotlightPanel.qml (bind:source)"
   },
   {
     "file": "MacShell/SpotlightPanel.qml",
@@ -1201,7 +963,7 @@
     "rhs_deps_sha256": "none",
     "expected_count": 1,
     "expr_preview": "spPreviewPane.isImage ? (spPreviewPane.item.preview || FileUrl.fromPath(spPreviewPane.item.filePath)) : \"\"",
-    "reason": "UI/data Image.source binding in MacBar.qml (bind:source)"
+    "reason": "UI/data Image.source binding in SpotlightPanel.qml (bind:source)"
   },
   {
     "file": "MacShell/TrayMenuPopup.qml",
@@ -1232,20 +994,6 @@
     "reason": "UI/data Image.source binding in VolumePopover.qml (bind:source)"
   },
   {
-    "file": "MacShell/WidgetGlass.qml",
-    "object_type": "ShaderEffect",
-    "enclosing_scope": "bind:fragmentShader",
-    "scope_sha256": "8b76399807267df15b58dd6f7fb00866708c8d351f73656b5ed6141cb0119b8f",
-    "target_type": "ShaderEffect",
-    "kind": "BIND",
-    "property": "fragmentShader",
-    "expr_sha256": "13d20ba3f305f9e242f9c67a534c9b2763705eff5451ad9df3470f27ababe484",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "g.widget ? g.widget.shaderUrl : \"\"",
-    "reason": "UI/data ShaderEffect.fragmentShader binding in WidgetGlass.qml (bind:fragmentShader)"
-  },
-  {
     "file": "MacShell/WidgetGlassSource.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
@@ -1258,20 +1006,6 @@
     "expected_count": 1,
     "expr_preview": "root.wallUrl",
     "reason": "UI/data Image.source binding in WidgetGlassSource.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/WidgetVisual.qml",
-    "object_type": "Item",
-    "enclosing_scope": "bind:source",
-    "scope_sha256": "0126453eca92b1b832f0b127f4b8c5e724c248ad043dba784621ff78c82a680f",
-    "target_type": "Item",
-    "kind": "BIND",
-    "property": "source",
-    "expr_sha256": "218c20092998cc0aa20225a406591c284eef295f0cd7f641740d8342d5e30d62",
-    "rhs_deps_sha256": "39bbf984ad14090933ffd7f15f7e0e979532ffac708f735fb77f7b0b5f53be34",
-    "expected_count": 2,
-    "expr_preview": "host.fileUrl(v.wsrc)",
-    "reason": "UI/data Item.source binding in WidgetVisual.qml (bind:source)"
   },
   {
     "file": "MacShell/WindowMgmt.qml",
@@ -1314,19 +1048,5 @@
     "expected_count": 1,
     "expr_preview": "(Quickshell.env(\"XDG_STATE_HOME\") || (Quickshell.env(\"HOME\") + \"/.local/state\")) + \"/noctalia/settings.toml\"",
     "reason": "UI/data FileView.path binding in shell.qml (bind:path): watch Noctalia wallpaper settings.toml"
-  },
-  {
-    "file": "shared/GlassSlab.qml",
-    "object_type": "ShaderEffect",
-    "enclosing_scope": "bind:fragmentShader",
-    "scope_sha256": "99fb7e3a13a7a8917c9fd55ed05b817d76bc208b1e1fa25459b44c5ebbd02ee4",
-    "target_type": "ShaderEffect",
-    "kind": "BIND",
-    "property": "fragmentShader",
-    "expr_sha256": "7453911e46cc8ed427eb1b3f26f016cc399890d9bf5700e32fd96a7da78d5749",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "gs.shaderUrl",
-    "reason": "UI/data ShaderEffect.fragmentShader binding in GlassSlab.qml (bind:fragmentShader)"
   }
 ]

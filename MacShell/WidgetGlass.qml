@@ -32,7 +32,7 @@ Item {
 
     ShaderEffect {
         anchors.fill: parent
-        fragmentShader: g.widget ? g.widget.shaderUrl : ""
+        fragmentShader: Qt.resolvedUrl("shared/liquidglass.frag.qsb")
         onStatusChanged: if (status === ShaderEffect.Error) g.failed()
 
         property variant src: g.glassProp("texture", null)

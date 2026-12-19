@@ -7,7 +7,7 @@ Item {
     id: ic
 
     property var item: null              // { name, path, isDir, isApp, kind }
-    property string source: ""           // resolved icon image
+    property string iconUrl: ""          // resolved icon image
     property string fam: "Open Runde"
     property int iconSize: 48
     property bool selected: false
@@ -82,7 +82,7 @@ Item {
         asynchronous: true; cache: true; smooth: true; mipmap: true
         fillMode: ic.item && ic.item.kind === "Image" ? Image.PreserveAspectCrop : Image.PreserveAspectFit
         sourceSize: Qt.size(ic.iconSize * 2, ic.iconSize * 2)
-        source: ic.source
+        source: ic.iconUrl
     }
     Rectangle {
         visible: ic.isStack && (ic.item.stackCount || 0) > 1

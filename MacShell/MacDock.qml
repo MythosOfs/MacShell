@@ -88,6 +88,7 @@ Scope {
     FileView {
         id: dispFile
         path: Quickshell.env("HOME") + "/.config/macshell/displays.json"
+        atomicWrites: true
         printErrors: false
         property string lastWritten: ""
         onLoaded: {
@@ -325,7 +326,18 @@ Scope {
     readonly property bool previewHold: hub ? hub.previewHold : false
     readonly property bool captureHold: hub ? hub.captureHold : false     // windows opening / closing: the dock PREVIEW capture stops (source released 0.5 s later); the glass is not affected
     // appearance values shared by Dock and Menu Bar
-    function setLook(k, v) { root[k] = v; if (bar) bar[k] = v; }
+    function setLookKey(k, v) {
+        switch (k) {
+            case "glassOpacity": root.glassOpacity = v; if (bar) bar.glassOpacity = v; break;
+            case "accent": root.accent = v; if (bar) bar.accent = v; break;
+            case "glassBlur": root.glassBlur = v; if (bar) bar.glassBlur = v; break;
+            case "glassLiquid": root.glassLiquid = v; if (bar) bar.glassLiquid = v; break;
+            case "fontFamily": root.fontFamily = v; if (bar) bar.fontFamily = v; break;
+            default: return false;
+        }
+        return true;
+    }
+    function setLook(k, v) { root.setLookKey(k, v); }
     // Appearance: the Menu Bar resolves "auto" (light by day, dark by night) and keeps both windows in step
     function setAppearance(mode) {
         if (["light", "dark", "auto"].indexOf(mode) < 0) return;
@@ -472,7 +484,7 @@ Scope {
     LazyLoader {
         id: prefsLoader
     }
-    readonly property var prefsWindow: prefsLoader.item ? prefsLoader.item.window : null
+    readonly property var prefsWindow: (prefsLoader.item as SettingsWindowHost) ? (prefsLoader.item as SettingsWindowHost).window : null
 
     property string dockPosition: "bottom"     // "bottom" | "left" | "right"
     readonly property bool isVertical: DockLogic.isVerticalPosition(dockPosition)
@@ -635,7 +647,7 @@ Scope {
         root.ensureUserName();
         if (prefsLoader.source === "") prefsLoader.source = Qt.resolvedUrl("SettingsWindowHost.qml");
         prefsLoader.active = true;
-        if (prefsLoader.item) prefsLoader.item.ensure(root);
+        if (prefsLoader.item as SettingsWindowHost) (prefsLoader.item as SettingsWindowHost).ensure(root);
         if (!prefsWindow) return;
         if (bar) {
             darkMode = bar.darkMode;
@@ -720,12 +732,30 @@ Scope {
         settingsStore.setText(s);
     }
 
+    function setSettingKey(k, v) {
+        switch (k) {
+            case "dockEnabled": root.dockEnabled = v; break; case "settingsEnabled": root.settingsEnabled = v; break; case "desktopIcons": root.desktopIcons = v; break; case "desktopIconSize": root.desktopIconSize = v; break;
+            case "iconSize": root.iconSize = v; break; case "magnification": root.magnification = v; break; case "magnificationEnabled": root.magnificationEnabled = v; break; case "spacing": root.spacing = v; break;
+            case "margin": root.margin = v; break; case "cornerRadius": root.cornerRadius = v; break; case "darkMode": root.darkMode = v; break; case "appearanceMode": root.appearanceMode = v; break;
+            case "glassOpacity": root.glassOpacity = v; break; case "dockStyle": root.dockStyle = v; break; case "wallpaperPath": root.wallpaperPath = v; break; case "glassDebug": root.glassDebug = v; break;
+            case "glassRim": root.glassRim = v; break; case "glassGrain": root.glassGrain = v; break; case "glassLiquid": root.glassLiquid = v; break; case "glassBlur": root.glassBlur = v; break;
+            case "accent": root.accent = v; break; case "fontFamily": root.fontFamily = v; break; case "hideMode": root.hideMode = v; break; case "hideDelay": root.hideDelay = v; break;
+            case "monitor": root.monitor = v; break; case "showTrash": root.showTrash = v; break; case "showLabels": root.showLabels = v; break; case "showIndicators": root.showIndicators = v; break;
+            case "showRunningApps": root.showRunningApps = v; break; case "iconTile": root.iconTile = v; break; case "bounceOnLaunch": root.bounceOnLaunch = v; break; case "showThumbs": root.showThumbs = v; break;
+            case "windowCapture": root.windowCapture = v; break; case "glassLive": root.glassLive = v; break; case "iconTint": root.iconTint = v; break; case "iconTintColor": root.iconTintColor = v; break;
+            case "iconTintStrength": root.iconTintStrength = v; break; case "minimizeEffect": root.minimizeEffect = v; break; case "minimizeSpeed": root.minimizeSpeed = v; break; case "minimizeToAppIcon": root.minimizeToAppIcon = v; break;
+            case "dockPosition": root.dockPosition = v; break; case "showBadges": root.showBadges = v; break; case "showRecentApps": root.showRecentApps = v; break; case "maxRecentApps": root.maxRecentApps = v; break;
+            case "recentApps": root.recentApps = v; break; case "dockFolders": root.dockFolders = v; break;
+            default: return false;
+        }
+        return true;
+    }
     function applySettings(o) {
         if (!o || typeof o !== "object") return;
         for (var i = 0; i < settingKeys.length; i++) {
             var k = settingKeys[i];
             if (o[k] === undefined) continue;
-            try { root[k] = o[k]; } catch (err) { }
+            try { root.setSettingKey(k, o[k]); } catch (err) { }
         }
         dockPosition = DockLogic.normalizePosition(dockPosition);
         dockFolders = DockLogic.normalizeFolders(dockFolders, Quickshell.env("HOME") || "");
@@ -734,6 +764,7 @@ Scope {
     FileView {
         id: settingsStore
         path: root.configDir + "/settings.json"
+        atomicWrites: true
         printErrors: false
         onLoaded: {
             root.lastSavedSettings = text();
@@ -949,7 +980,7 @@ Scope {
     // Without the helper nothing changes.
     readonly property string genieHelper: Quickshell.env("HOME") + "/.local/bin/macshell-genie"
     readonly property string genieRuntime: Quickshell.env("XDG_RUNTIME_DIR") || Quickshell.env("HOME") + "/.cache"
-    FileView { id: genieProbe; path: root.genieHelper; printErrors: false }
+    FileView { id: genieProbe; path: Quickshell.env("HOME") + "/.local/bin/macshell-genie"; printErrors: false }
     function genieAddr(tl) {
         var v = Hyprland.toplevels.values;
         for (var i = 0; i < v.length; i++) if (v[i].wayland === tl) return "0x" + String(v[i].address).replace(/^0x/, "");
@@ -1538,14 +1569,23 @@ Scope {
         lastGlassBurstMs = now;
         glassBurstTick++;
     }
+    readonly property bool hasHyprHub: !!(hub && hub.hyprRawEvent)
+    function handleDockHyprEvent(name, data) {
+        if (root.shouldBurstGlassForEvent(name, data)) root.bumpGlassBurst();
+        if (!root.shouldRefreshDockForEvent(name)) return;
+        // a restore leaves special:minimized only after the shell dropped its record: re-read the tiles on the move
+        if (!root.minimizeToAppIcon && name.indexOf("movewindow") === 0) root.minTilesStale = true;
+        busyDebounce.restart(); tickDebounce.restart();
+    }
     Connections {
-        target: Hyprland
+        target: root.hasHyprHub ? root.hub : null
+        function onHyprRawEvent(name, data) { root.handleDockHyprEvent(name, data); }
+    }
+    Connections {
+        target: root.hasHyprHub ? null : Hyprland
         function onRawEvent(event) {
-            if (root.shouldBurstGlassForEvent(event.name, event.data)) root.bumpGlassBurst();
-            if (!root.shouldRefreshDockForEvent(event.name)) return;
-            // a restore leaves special:minimized only after the shell dropped its record: re-read the tiles on the move
-            if (!root.minimizeToAppIcon && event.name.indexOf("movewindow") === 0) root.minTilesStale = true;
-            busyDebounce.restart(); tickDebounce.restart();
+            if (!event || event.name === "screencast" || event.name === "screencastv2") return;
+            root.handleDockHyprEvent(event.name, event.data);
         }
     }
     // 120 ms after the last event: ask Hyprland for a fresh monitor/window snapshot over Quickshell's IPC socket (no process),
@@ -1627,8 +1667,12 @@ Scope {
     }
     Timer { id: ruleReload; interval: 400; onTriggered: root.registerSettingsRule(true) }
     Connections {
-        target: Hyprland
-        function onRawEvent(event) { if (event.name === "configreloaded") ruleReload.restart(); }
+        target: root.hasHyprHub ? root.hub : null
+        function onHyprRawEvent(name, data) { if (name === "configreloaded") ruleReload.restart(); }
+    }
+    Connections {
+        target: root.hasHyprHub ? null : Hyprland
+        function onRawEvent(event) { if (event && event.name === "configreloaded") ruleReload.restart(); }
     }
     // minimized-window tiles follow the shell's minimize / restore record
     Connections {
@@ -1648,6 +1692,7 @@ Scope {
     FileView {
         id: store
         path: root.configDir + "/pinned.json"
+        atomicWrites: true
         printErrors: false
         onLoaded: {
             try {
@@ -2834,7 +2879,7 @@ Scope {
                                 x: -padPx; y: -padPx
                                 width: dock.width + 2 * padPx
                                 height: dock.height + 2 * padPx
-                                fragmentShader: root.dockGlassUrl
+                                fragmentShader: root.dockGlassNew ? Qt.resolvedUrl("dockglass.frag.qsb") : Qt.resolvedUrl("shared/liquidglass.frag.qsb")
                                 onStatusChanged: {
                                     root.dlog("[macdock-glass] shader status:", status, "(0 = compiled, 1 = uncompiled, 2 = error)", log);
                                     if (status === ShaderEffect.Error) {

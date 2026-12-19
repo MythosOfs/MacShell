@@ -27,8 +27,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 95
-EXPECTED_ALLOWLIST_SHA256 = "023b823047dc12419f4b2f84fb7eafc28123a23e5c9993b939c63547c1cdb1fe"
+EXPECTED_ALLOWLIST_COUNT = 75
+EXPECTED_ALLOWLIST_SHA256 = "7388ffa41663e6f08b344393fee5b96978022d781dab9d8849f16de5d6f9298f"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -889,6 +889,7 @@ public:
         std::set<QString> vars;
     };
     std::vector<QString> typeStack;
+    std::vector<std::map<QString, QString>> objPropTypesStack;
     std::vector<ScopeFrame> scopeStack;
     std::vector<BlockLocalFrame> blockLocalStack;
     std::set<Node *> allowedQtIdentifiers;
@@ -928,6 +929,16 @@ public:
         return false;
     }
 
+    void collectObjPropTypes(UiObjectInitializer *init, std::map<QString, QString> &out) const {
+        if (!init) return;
+        for (auto *m = init->members; m; m = m->next) {
+            auto *pm = cast<UiPublicMember *>(m->member);
+            if (!pm || pm->type != UiPublicMember::Property || pm->name.isEmpty()) continue;
+            QString ty = pm->memberType ? shortTypeName(qualifiedName(pm->memberType)) : QString();
+            out[pm->name.toString()] = localRoots ? resolveType(*localRoots, ty) : ty;
+        }
+    }
+
     bool isSafeItemSourceRef(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
         if (lastProp != QLatin1String("source")) return false;
         if (curType != QLatin1String("MultiEffect")
@@ -935,12 +946,27 @@ public:
             && curType != QLatin1String("Item"))
             return false;
         ExpressionNode *u = unwrapExpr(rhs);
+        if (auto *cond = cast<ConditionalExpression *>(u)) {
+            return isSafeItemSourceRef(curType, lastProp, cond->ok)
+                && isSafeItemSourceRef(curType, lastProp, cond->ko);
+        }
         if (auto *id = cast<IdentifierExpression *>(u)) {
             const QString nm = id->name.toString();
             if (isShadowedLocalVar(nm)) return false;
             auto it = idTypes.find(nm);
-            if (it == idTypes.end()) return false;
-            return it->second != QLatin1String("Component") && it->second != QLatin1String("FileView");
+            if (it != idTypes.end()) {
+                return it->second != QLatin1String("Component")
+                    && it->second != QLatin1String("FileView");
+            }
+            for (auto sit = objPropTypesStack.rbegin(); sit != objPropTypesStack.rend(); ++sit) {
+                auto pit = sit->find(nm);
+                if (pit != sit->end()) {
+                    return pit->second == QLatin1String("Item")
+                        || pit->second == QLatin1String("Image")
+                        || pit->second == QLatin1String("ShaderEffectSource");
+                }
+            }
+            return false;
         }
         if (auto *fm = cast<FieldMemberExpression *>(u)) {
             if (fm->name != QLatin1String("glassSrc")) return false;
@@ -952,6 +978,74 @@ public:
             return true;
         }
         return false;
+    }
+
+    bool isShadowedName(const QString &nm) const {
+        if (isShadowedLocalVar(nm)) return true;
+        if (propDecls.count(nm) > 0) return true;
+        for (auto sit = objPropTypesStack.rbegin(); sit != objPropTypesStack.rend(); ++sit) {
+            if (sit->count(nm) > 0) return true;
+        }
+        return false;
+    }
+
+    bool isQuickshellEnvCall(ExpressionNode *e, const QString &varName) const {
+        auto *ce = cast<CallExpression *>(unwrapExpr(e));
+        if (!ce) return false;
+        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
+        auto *baseId = fm ? cast<IdentifierExpression *>(unwrapExpr(fm->base)) : nullptr;
+        if (!baseId || baseId->name != QLatin1String("Quickshell") || fm->name != QLatin1String("env"))
+            return false;
+        if (isShadowedName(QStringLiteral("Quickshell"))) return false;
+        if (!ce->arguments || ce->arguments->next) return false;
+        auto *sl = cast<StringLiteral *>(unwrapExpr(ce->arguments->expression));
+        return sl && sl->value == varName;
+    }
+
+    bool isSafeLiteralFontPath(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
+        if (curType != QLatin1String("FontLoader") || lastProp != QLatin1String("source"))
+            return false;
+        auto *ce = cast<CallExpression *>(unwrapExpr(rhs));
+        if (!ce || !ce->arguments || ce->arguments->next) return false;
+        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
+        auto *baseId = fm ? cast<IdentifierExpression *>(unwrapExpr(fm->base)) : nullptr;
+        if (!baseId || baseId->name != QLatin1String("FileUrl") || fm->name != QLatin1String("fromPath"))
+            return false;
+        if (isShadowedName(QStringLiteral("FileUrl"))) return false;
+        auto *be = cast<BinaryExpression *>(unwrapExpr(ce->arguments->expression));
+        if (!be || be->op != QSOperator::Add) return false;
+        if (!isSafeConfigBase(be->left)) return false;
+        QString lit;
+        if (!evalPureStringLiteral(be->right, lit)) return false;
+        if (!lit.startsWith(QLatin1String("/.local/share/fonts/"))) return false;
+        if (lit.contains(QLatin1Char('\\')) || lit.contains(QLatin1Char(':')) || lit.contains(QChar('\0'))) return false;
+        if (lit.contains(QLatin1Char('?')) || lit.contains(QLatin1Char('#'))) return false;
+        if (lit.split(QLatin1Char('/')).contains(QLatin1String(".."))) return false;
+        QString low = lit.toLower();
+        return low.endsWith(QLatin1String(".ttf")) || low.endsWith(QLatin1String(".otf"));
+    }
+
+    bool isSafeRuntimeSocketPath(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
+        if (curType != QLatin1String("Socket") || lastProp != QLatin1String("path"))
+            return false;
+        ExpressionNode *u = unwrapExpr(rhs);
+        if (auto *cond = cast<ConditionalExpression *>(u)) {
+            if (!isQuickshellEnvCall(cond->expression, QStringLiteral("XDG_RUNTIME_DIR")))
+                return false;
+            QString koLit;
+            if (!evalPureStringLiteral(cond->ko, koLit) || !koLit.isEmpty())
+                return false;
+            u = unwrapExpr(cond->ok);
+        }
+        auto *be = cast<BinaryExpression *>(u);
+        if (!be || be->op != QSOperator::Add) return false;
+        if (!isQuickshellEnvCall(be->left, QStringLiteral("XDG_RUNTIME_DIR"))) return false;
+        QString lit;
+        if (!evalPureStringLiteral(be->right, lit)) return false;
+        static const QRegularExpression sockRe(QStringLiteral("^/[A-Za-z0-9._/-]+\\.sock$"));
+        if (!sockRe.match(lit).hasMatch() || lit.startsWith(QLatin1String("//"))) return false;
+        if (lit.split(QLatin1Char('/')).contains(QLatin1String(".."))) return false;
+        return !hasQmlAssetSuffix(lit);
     }
 
     bool isSafeConfigBase(ExpressionNode *e) const {
@@ -1559,16 +1653,25 @@ public:
         QString shortName = shortTypeName(qualifiedName(node->qualifiedTypeNameId));
         QString resolved = localRoots ? resolveType(*localRoots, shortName) : shortName;
         typeStack.push_back(resolved);
+        std::map<QString, QString> pmap;
+        collectObjPropTypes(node->initializer, pmap);
+        objPropTypesStack.push_back(std::move(pmap));
         if (resolved == QLatin1String("Binding") || resolved == QLatin1String("PropertyAction"))
             inspectPropertyTargetObject(resolved, node->initializer);
         return true;
     }
-    void endVisit(UiObjectDefinition *) override { if (!typeStack.empty()) typeStack.pop_back(); }
+    void endVisit(UiObjectDefinition *) override {
+        if (!objPropTypesStack.empty()) objPropTypesStack.pop_back();
+        if (!typeStack.empty()) typeStack.pop_back();
+    }
 
     bool visit(UiObjectBinding *node) override {
         QString shortName = shortTypeName(qualifiedName(node->qualifiedTypeNameId));
         QString resolved = localRoots ? resolveType(*localRoots, shortName) : shortName;
         typeStack.push_back(resolved);
+        std::map<QString, QString> pmap;
+        collectObjPropTypes(node->initializer, pmap);
+        objPropTypesStack.push_back(std::move(pmap));
         if (node->hasOnToken) {
             inspectOnTargetObject(resolved, qualifiedName(node->qualifiedId), node->initializer);
         } else if (resolved == QLatin1String("Binding") || resolved == QLatin1String("PropertyAction")) {
@@ -1576,7 +1679,10 @@ public:
         }
         return true;
     }
-    void endVisit(UiObjectBinding *) override { if (!typeStack.empty()) typeStack.pop_back(); }
+    void endVisit(UiObjectBinding *) override {
+        if (!objPropTypesStack.empty()) objPropTypesStack.pop_back();
+        if (!typeStack.empty()) typeStack.pop_back();
+    }
 
     bool visit(UiScriptBinding *node) override {
         QString prop = qualifiedName(node->qualifiedId);
@@ -1602,6 +1708,10 @@ public:
         if (isSafeItemSourceRef(curType, last, rhs))
             return true;
         if (isSafeLiteralConfigPath(curType, last, rhs))
+            return true;
+        if (isSafeLiteralFontPath(curType, last, rhs))
+            return true;
+        if (isSafeRuntimeSocketPath(curType, last, rhs))
             return true;
         if (isSafeNonUrlPathProperty(curType, last))
             return true;
