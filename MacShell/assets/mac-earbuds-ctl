@@ -24,6 +24,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 CONFIG_HOME = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
@@ -102,14 +103,30 @@ def load_state():
 
 
 def save_state(st):
+    tmp = None
     try:
-        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-        tmp = STATE_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        d = os.path.dirname(STATE_PATH) or "."
+        os.makedirs(d, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".earbuds-state.", suffix=".tmp", dir=d)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(st, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, STATE_PATH)
+        tmp = None
     except Exception:
-        pass
+        if tmp:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def save_state_merged(changes):
+    """Merge daemon-owned keys into the current on-disk state, so concurrent CLI changes survive."""
+    st = load_state()
+    st.update(changes)
+    save_state(st)
 
 
 def load_drivers():
@@ -651,7 +668,7 @@ def run_daemon():
                         rfcomm_sock = s
                         if ch != pref_ch:
                             st["rfcommChannel"] = ch
-                            save_state(st)
+                            save_state_merged({"rfcommChannel": ch})
                         break
                     except Exception:
                         if s:
@@ -712,6 +729,7 @@ def run_daemon():
                     continue
 
                 state_changed = False
+                changed = {}
                 while len(rx_buf) >= 4:
                     try:
                         start = rx_buf.index(0xFD)
@@ -744,6 +762,7 @@ def run_daemon():
                             new_mode = mode_map_rev.get(new_mode_raw)
                             if new_mode and st.get("noiseControl") != new_mode:
                                 st["noiseControl"] = new_mode
+                                changed["noiseControl"] = new_mode
                                 state_changed = True
                                 sys.stdout.write(f"[daemon] Gesture noise control: {new_mode}\n")
                                 sys.stdout.flush()
@@ -753,6 +772,7 @@ def run_daemon():
                             new_mode = "anc" if pld[0] == 1 else "off"
                             if st.get("noiseControl") != new_mode:
                                 st["noiseControl"] = new_mode
+                                changed["noiseControl"] = new_mode
                                 state_changed = True
                                 sys.stdout.write(f"[daemon] Gesture ANC mode: {new_mode}\n")
                                 sys.stdout.flush()
@@ -762,6 +782,7 @@ def run_daemon():
                             new_mode = "ambient" if pld[0] == 1 else "off"
                             if st.get("noiseControl") != new_mode:
                                 st["noiseControl"] = new_mode
+                                changed["noiseControl"] = new_mode
                                 state_changed = True
                                 sys.stdout.write(f"[daemon] Gesture Ambient mode: {new_mode}\n")
                                 sys.stdout.flush()
@@ -773,9 +794,12 @@ def run_daemon():
                             if st.get("batteryL") != bat_l or st.get("batteryR") != bat_r:
                                 st["batteryL"] = bat_l
                                 st["batteryR"] = bat_r
+                                changed["batteryL"] = bat_l
+                                changed["batteryR"] = bat_r
                                 state_changed = True
-                            if len(pld) >= 7 and pld[6] > 0:
+                            if len(pld) >= 7 and pld[6] > 0 and st.get("batteryCase") != int(pld[6]):
                                 st["batteryCase"] = int(pld[6])
+                                changed["batteryCase"] = int(pld[6])
                                 state_changed = True
 
                         # 5. EXTENDED_STATUS_UPDATED (97 / 0x61) - Comprehensive state
@@ -784,6 +808,7 @@ def run_daemon():
                             new_mode = mode_map_rev.get(new_mode_raw)
                             if new_mode and st.get("noiseControl") != new_mode:
                                 st["noiseControl"] = new_mode
+                                changed["noiseControl"] = new_mode
                                 state_changed = True
                                 sys.stdout.write(f"[daemon] Status noise control: {new_mode}\n")
                                 sys.stdout.flush()
@@ -793,10 +818,13 @@ def run_daemon():
                             if st.get("batteryL") != bat_l or st.get("batteryR") != bat_r:
                                 st["batteryL"] = bat_l
                                 st["batteryR"] = bat_r
+                                changed["batteryL"] = bat_l
+                                changed["batteryR"] = bat_r
                                 state_changed = True
 
-                            if len(pld) >= 7 and pld[6] > 0:
+                            if len(pld) >= 7 and pld[6] > 0 and st.get("batteryCase") != int(pld[6]):
                                 st["batteryCase"] = int(pld[6])
+                                changed["batteryCase"] = int(pld[6])
                                 state_changed = True
 
                             if len(pld) >= 10:
@@ -804,10 +832,11 @@ def run_daemon():
                                 new_eq = eq_map_rev.get(eq_raw)
                                 if new_eq and st.get("eqPreset") != new_eq:
                                     st["eqPreset"] = new_eq
+                                    changed["eqPreset"] = new_eq
                                     state_changed = True
 
-                if state_changed:
-                    save_state(st)
+                if state_changed and changed:
+                    save_state_merged(changed)
 
         except Exception:
             time.sleep(2.0)

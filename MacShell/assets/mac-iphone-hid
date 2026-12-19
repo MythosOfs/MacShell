@@ -22,6 +22,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -221,6 +222,7 @@ class Capture:
         self.handles = []
         self.forwarding = False
         self.busy = False      # waiting to grab or to ungrab
+        self.cancel_grabbing = False
         self.lock = threading.Lock()
 
     @property
@@ -235,9 +237,16 @@ class Capture:
             self.notify("No keyboard or mouse could be opened (is your user in the input group?)")
             return
         self.busy = True
+        self.cancel_grabbing = False
         tries = [0]
 
         def try_grab():
+            if self.cancel_grabbing:
+                self.busy = False
+                self.cancel_grabbing = False
+                for d in devs:
+                    d.close()
+                return False
             if any(d.active_keys() for d in devs):
                 tries[0] += 1
                 if tries[0] < self.WAIT_TRIES:
@@ -284,6 +293,8 @@ class Capture:
     def give_back(self, now=False):
         """Stop forwarding, release everything on the iPhone, then ungrab once no key is held (or at once)."""
         if not self.devices:
+            if self.busy:
+                self.cancel_grabbing = True
             return
         was = self.forwarding
         self.forwarding = False
@@ -618,18 +629,15 @@ def build_dbus_objects():
         def DisplayPasskey(self, device, passkey, entered):
             if not self.bridge.pairing:
                 raise Rejected("not pairing")
-            self.bridge.show_passkey("%06d" % int(passkey))
+            self.bridge.show_passkey("%06d" % int(passkey), str(device))
 
         @dbus.service.method("org.bluez.Agent1", in_signature="ou")
         def RequestConfirmation(self, device, passkey):
-            if not self.bridge.pairing:
-                raise Rejected("not pairing")
-            self.bridge.show_passkey("%06d" % int(passkey))
+            raise Rejected("passkey entry only")
 
         @dbus.service.method("org.bluez.Agent1", in_signature="o")
         def RequestAuthorization(self, device):
-            if not self.bridge.pairing:
-                raise Rejected("not pairing")
+            raise Rejected("passkey entry only")
 
         @dbus.service.method("org.bluez.Agent1", in_signature="os")
         def AuthorizeService(self, device, uuid):
@@ -696,6 +704,7 @@ class Bridge:
         self.adapter_props = dbus.Interface(adapter, "org.freedesktop.DBus.Properties")
         self.pairing = False
         self.passkey = ""
+        self.passkey_device = ""
         self.ready = False
         self.stopping = False
         self.pair_timer = None
@@ -713,10 +722,23 @@ class Bridge:
                  "pairing=%d" % self.pairing, "ready=%d" % self.ready]
         if self.passkey:
             lines.append("passkey=" + self.passkey)
-        tmp = self.state_path + ".tmp"
-        with open(tmp, "w") as f:
-            f.write("\n".join(lines) + "\n")
-        os.replace(tmp, self.state_path)
+        tmp = None
+        try:
+            d = os.path.dirname(self.state_path) or "."
+            os.makedirs(d, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".state.", suffix=".tmp", dir=d)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.state_path)
+            tmp = None
+        finally:
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
     def link_changed(self):
         if not self.app.linked:
@@ -737,7 +759,7 @@ class Bridge:
             # BlueZ does not always call StopNotify on a dropped link: recheck which devices are still there
             om = dbus.Interface(self.bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
             om.GetManagedObjects(reply_handler=self._recheck_link, error_handler=lambda e: None)
-        if changed.get("Paired") is True and self.pairing:
+        if changed.get("Paired") is True and self.pairing and str(path) == self.passkey_device:
             props = dbus.Interface(self.bus.get_object("org.bluez", path), "org.freedesktop.DBus.Properties")
             props.Set("org.bluez.Device1", "Trusted", True, reply_handler=lambda: None, error_handler=lambda e: None)
             self.show_passkey("")
@@ -750,8 +772,9 @@ class Bridge:
             self.app.unlink()
             self.link_changed()
 
-    def show_passkey(self, code):
+    def show_passkey(self, code, device=None):
         self.passkey = code
+        self.passkey_device = str(device) if code and device else ""
         if code:
             notify("Pairing code: %s – type it on your iPhone" % code)
         self.write_state()
@@ -802,6 +825,7 @@ class Bridge:
             return False
         self.pairing = False
         self.passkey = ""
+        self.passkey_device = ""
         try:
             self.agents.UnregisterAgent(dbus.ObjectPath(self.agent.PATH))
             if self.restore_pairable:

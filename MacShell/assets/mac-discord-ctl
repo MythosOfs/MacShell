@@ -136,13 +136,19 @@ def save_state(st):
                 pass
 
 
-def get_status():
+def get_status(pw_state=None, default_mic=None):
     win = get_discord_window()
     proc_running = bool(win) or bool(
         run_cmd(["pgrep", "-xi", "|".join(CLIENT_NAMES)], timeout=0.6)
     )
-    in_streams, out_streams = get_pw_state() if proc_running else ([], [])
-    mic_muted, mic_vol = get_default_mic()
+    if pw_state is not None:
+        in_streams, out_streams = pw_state
+    else:
+        in_streams, out_streams = get_pw_state() if proc_running else ([], [])
+    if default_mic is not None:
+        mic_muted, mic_vol = default_mic
+    else:
+        mic_muted, mic_vol = get_default_mic()
     st = load_saved_state()
 
     in_call = len(in_streams) > 0
@@ -174,20 +180,32 @@ def get_status():
     }
 
 
+def get_live_muted():
+    raw = run_cmd(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], timeout=0.8)
+    if not raw:
+        return None
+    muted = "[MUTED]" in raw
+    in_streams, _ = get_pw_state()
+    return muted or any(s.get("muted") for s in in_streams)
+
+
 def toggle_mute(explicit=None):
     saved = load_saved_state()
     if explicit is not None:
         target_bool = explicit in ("1", "true", "True")
+        live_muted = get_live_muted()
+        current = live_muted if live_muted is not None else bool(saved.get("muted", False))
     else:
         st = get_status()
-        target_bool = not st["muted"]
+        current = st["muted"]
+        target_bool = not current
     target_mute = "1" if target_bool else "0"
     run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", target_mute], timeout=0.8)
     in_streams, _ = get_pw_state()
     for stream in in_streams:
         run_cmd(["wpctl", "set-mute", str(stream["id"]), target_mute], timeout=0.8)
     # Discord's shortcut only toggles: skip it when its state already matches the target.
-    if explicit is None or target_bool != bool(saved.get("muted", False)):
+    if explicit is None or target_bool != current:
         send_discord_shortcut("M")
     saved["muted"] = target_bool
     save_state(saved)
@@ -206,9 +224,25 @@ def toggle_deaf(explicit=None):
     for s in out_streams:
         run_cmd(["wpctl", "set-mute", str(s["id"]), target_val], timeout=0.8)
     if target_deaf:
+        if "muteBeforeDeafen" not in saved:
+            mic_muted, _ = get_default_mic()
+            saved["muteBeforeDeafen"] = {
+                "source": bool(mic_muted),
+                "streams": {str(s["id"]): bool(s.get("muted")) for s in in_streams},
+            }
         run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"], timeout=0.8)
         for s in in_streams:
             run_cmd(["wpctl", "set-mute", str(s["id"]), "1"], timeout=0.8)
+    else:
+        prev = saved.pop("muteBeforeDeafen", None) or {}
+        src_val = "1" if prev.get("source") else "0"
+        run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", src_val], timeout=0.8)
+        prev_streams = prev.get("streams") or {}
+        for s in in_streams:
+            sid = str(s["id"])
+            val = "1" if prev_streams.get(sid, False) else "0"
+            run_cmd(["wpctl", "set-mute", sid, val], timeout=0.8)
+        saved["muted"] = bool(prev.get("source"))
     if explicit is None or target_deaf != bool(saved.get("deafened", False)):
         send_discord_shortcut("D")
     saved["deafened"] = target_deaf
@@ -231,11 +265,13 @@ def set_voice_vol(val):
 
 def set_mic_vol(val):
     v = max(0.0, min(1.5, float(val)))
+    mic_muted, _ = get_default_mic()
+    in_streams, out_streams = get_pw_state()
     run_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", f"{v:.2f}"], timeout=0.8)
-    st = get_status()
-    for s in st["inStreams"]:
+    for s in in_streams:
         run_cmd(["wpctl", "set-volume", str(s["id"]), f"{v:.2f}"], timeout=0.8)
-    return get_status()
+        s["volume"] = round(v, 2)
+    return get_status(pw_state=(in_streams, out_streams), default_mic=(mic_muted, v))
 
 
 def resolve_launch_cmd():
