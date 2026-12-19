@@ -11,6 +11,7 @@ from array import array
 from bisect import bisect_left
 import hashlib
 import heapq
+import math
 import os
 import select
 import stat
@@ -34,7 +35,11 @@ def dumps(value) -> str:
         return _quote(value)
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, (int, float)):
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return "null"
+        return repr(value)
+    if isinstance(value, int):
         return repr(value)
     if isinstance(value, dict):
         return "{" + ",".join(_quote(k) + ":" + dumps(v) for k, v in value.items()) + "}"
@@ -421,7 +426,7 @@ def _root_remove_text(idx: dict, fpath: str) -> None:
     _p, _sz, _mt, _mns, raw_text, text_cost = item
     trigrams = idx["trigrams"]
     # Lowercase copy is not retained; recompute on (rare) removal.
-    low = raw_text.lower()
+    low = raw_text if raw_text.islower() else raw_text.lower()
     if len(low) >= 3:
         for tg in {low[i:i + 3] for i in range(len(low) - 2)}:
             bucket = trigrams.get(tg)
@@ -495,6 +500,11 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
     if not is_reg or dot < 0 or name[dot:].lower() not in TEXT_EXTS or sz > INDEX_MAX_FILE_BYTES:
         _root_remove_text(idx, path)
         return True
+    tidx = idx["text_by_path"].get(path)
+    if tidx is not None:
+        item = idx["text_files"][tidx]
+        if item is not None and item[1] == sz and item[3] == mns:
+            return True
     try:
         with open(path, "rb") as fh:
             raw = fh.read(INDEX_MAX_FILE_BYTES + 1)
@@ -643,52 +653,156 @@ def _save_search_snapshot(root: str, idx: dict) -> None:
                 pass
 
 
+def _discard_corrupt_snapshot(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
 def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
     import marshal
     path = _snapshot_path("search", root.encode("utf-8", errors="surrogatepass"))
     if path is None:
         return None
+    max_snapshot_bytes = 128 * 1024 * 1024
+    fd = -1
+    owned_regular = False
+    corrupt = False
+    raw = b""
     try:
-        with open(path, "rb") as fh:
-            raw = fh.read()
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            # Includes ELOOP for a symlink: never follow or delete its target.
+            return None
+        try:
+            fst = os.fstat(fd)
+        except OSError:
+            return None
+        if not stat.S_ISREG(fst.st_mode):
+            return None
+        if fst.st_uid != os.getuid():
+            return None
+        owned_regular = True
+        if fst.st_size > max_snapshot_bytes:
+            corrupt = True
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_snapshot_bytes:
+                corrupt = True
+                return None
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        fd = -1
+        try:
+            hdr_len = _SNAP_HEADER.size
+            if len(raw) < hdr_len:
+                raise ValueError("truncated snapshot header")
+            magic, version, crc, plen = _SNAP_HEADER.unpack_from(raw, 0)
+            if magic != _SNAP_MAGIC or version != _SNAP_VERSION or plen != len(raw) - hdr_len:
+                raise ValueError("snapshot header mismatch")
+            payload = raw[hdr_len:]
+            if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
+                raise ValueError("snapshot crc mismatch")
+            obj = marshal.loads(payload)
+            if not isinstance(obj, tuple) or len(obj) != 10:
+                raise ValueError("snapshot root tuple invalid")
+            (
+                stored_root,
+                stored_scan,
+                dir_mtimes,
+                entries,
+                text_files,
+                stored_trigrams,
+                text_bytes,
+                posting_count,
+                ram_bytes,
+                flags,
+            ) = obj
+            if stored_root != root or list(stored_scan) != scan_roots:
+                raise ValueError("snapshot root/scan mismatch")
+            if not isinstance(dir_mtimes, dict) or not isinstance(entries, tuple) or not isinstance(text_files, tuple):
+                raise ValueError("snapshot container types invalid")
+            if not isinstance(stored_trigrams, tuple) or not isinstance(flags, int):
+                raise ValueError("snapshot trigrams/flags invalid")
+            if isinstance(flags, bool):
+                raise ValueError("snapshot flags invalid")
+            if not all(isinstance(v, int) and not isinstance(v, bool) for v in
+                       (text_bytes, posting_count, ram_bytes)) or any(v < 0 for v in (text_bytes, posting_count, ram_bytes)):
+                raise ValueError("snapshot counters invalid")
+            for d, old_mt in dir_mtimes.items():
+                if not isinstance(d, str) or not isinstance(old_mt, int) or isinstance(old_mt, bool):
+                    raise ValueError("snapshot dir_mtimes invalid")
+            entries_list = list(entries)
+            for item in entries_list:
+                if item is None:
+                    continue
+                if not isinstance(item, tuple) or len(item) != 6:
+                    raise ValueError("snapshot entry tuple length invalid")
+                pstr, is_dir, esz, emt, emns, nlow = item
+                if not isinstance(pstr, str) or not isinstance(is_dir, bool) or not isinstance(nlow, str):
+                    raise ValueError("snapshot entry types invalid")
+                if not isinstance(esz, int) or isinstance(esz, bool) or not isinstance(emns, int) or isinstance(emns, bool):
+                    raise ValueError("snapshot entry ints invalid")
+                if not isinstance(emt, (int, float)) or isinstance(emt, bool):
+                    raise ValueError("snapshot entry mtime invalid")
+            text_list = list(text_files)
+            for item in text_list:
+                if item is None:
+                    continue
+                if not isinstance(item, tuple) or len(item) != 6:
+                    raise ValueError("snapshot text tuple length invalid")
+                pstr, tsz, tmt, tmns, text, cost = item
+                if not isinstance(pstr, str) or not isinstance(text, str):
+                    raise ValueError("snapshot text types invalid")
+                if any(not isinstance(v, int) or isinstance(v, bool) for v in (tsz, tmns, cost)):
+                    raise ValueError("snapshot text ints invalid")
+                if not isinstance(tmt, (int, float)) or isinstance(tmt, bool):
+                    raise ValueError("snapshot text mtime invalid")
+            n_text = len(text_list)
+            trigrams: dict[str, array] = {}
+            little = sys.byteorder == "little"
+            for entry in stored_trigrams:
+                if not isinstance(entry, tuple) or len(entry) != 2:
+                    raise ValueError("snapshot trigram entry invalid")
+                key, raw_bucket = entry
+                if not isinstance(key, str) or not isinstance(raw_bucket, (bytes, bytearray, memoryview)):
+                    raise ValueError("snapshot trigram types invalid")
+                if len(raw_bucket) % 4 != 0:
+                    raise ValueError("snapshot trigram bucket unaligned")
+                bucket = array("I")
+                bucket.frombytes(raw_bucket)
+                if not little:
+                    bucket.byteswap()
+                for tidx in bucket:
+                    if tidx >= n_text:
+                        raise IndexError("snapshot posting index out of bounds")
+                trigrams[key] = bucket
+        except (ValueError, TypeError, EOFError, MemoryError, RecursionError,
+                IndexError, struct.error, OSError):
+            corrupt = True
+            return None
     except OSError:
         return None
-    hdr_len = _SNAP_HEADER.size
-    if len(raw) < hdr_len:
-        return None
-    try:
-        magic, version, crc, plen = _SNAP_HEADER.unpack_from(raw, 0)
-    except struct.error:
-        return None
-    if magic != _SNAP_MAGIC or version != _SNAP_VERSION or plen != len(raw) - hdr_len:
-        return None
-    payload = raw[hdr_len:]
-    if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
-        return None
-    try:
-        obj = marshal.loads(payload)
-        if not isinstance(obj, tuple) or len(obj) != 10:
-            return None
-        (
-            stored_root,
-            stored_scan,
-            dir_mtimes,
-            entries,
-            text_files,
-            stored_trigrams,
-            text_bytes,
-            posting_count,
-            ram_bytes,
-            flags,
-        ) = obj
-        if stored_root != root or list(stored_scan) != scan_roots:
-            return None
-        if not isinstance(dir_mtimes, dict) or not isinstance(entries, tuple) or not isinstance(text_files, tuple):
-            return None
-        if not isinstance(stored_trigrams, tuple) or not isinstance(flags, int):
-            return None
-    except (ValueError, TypeError, EOFError, MemoryError):
-        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if corrupt and owned_regular:
+            _discard_corrupt_snapshot(path)
     for d, old_mt in dir_mtimes.items():
         try:
             if os.stat(d).st_mtime_ns != old_mt:
@@ -706,18 +820,8 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
                 return None
             if st.st_mtime_ns != mns or st.st_size != sz:
                 return None
-    entries = list(entries)
-    text_files = list(text_files)
-    entry_by_path = {item[0]: i for i, item in enumerate(entries) if item is not None}
-    text_by_path = {item[0]: i for i, item in enumerate(text_files) if item is not None}
-    trigrams: dict[str, array] = {}
-    little = sys.byteorder == "little"
-    for key, raw_bucket in stored_trigrams:
-        bucket = array("I")
-        bucket.frombytes(raw_bucket)
-        if not little:
-            bucket.byteswap()
-        trigrams[key] = bucket
+    entry_by_path = {item[0]: i for i, item in enumerate(entries_list) if item is not None}
+    text_by_path = {item[0]: i for i, item in enumerate(text_list) if item is not None}
     inotify_fd = _inotify_init()
     wd_to_dir: dict[int, str] = {}
     inotify_ok = inotify_fd >= 0
@@ -739,10 +843,10 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
         "root": root,
         "scan_roots": scan_roots,
         "dir_mtimes": dir_mtimes,
-        "entries": entries,
+        "entries": entries_list,
         "entry_by_path": entry_by_path,
         "free_entry_slots": [],
-        "text_files": text_files,
+        "text_files": text_list,
         "text_by_path": text_by_path,
         "free_text_slots": [],
         "trigrams": trigrams,
@@ -757,7 +861,6 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
         "inotify_ok": inotify_ok,
         "last_check": time.monotonic(),
     }
-
 
 def _build_root_index(root: str) -> dict:
     scan_roots = _scan_roots_for(root)
@@ -1088,6 +1191,35 @@ def _start_index_build(root: str) -> None:
     threading.Thread(target=_run, name="spotlight-index", daemon=True).start()
 
 
+def _find_lowercase_in_windows(raw_text: str, ql: str) -> int:
+    """Find ql in raw_text.lower() using 16 KiB windows (len(ql)-1 overlap); return raw char offset."""
+    if not ql:
+        return 0
+    n = len(raw_text)
+    window = max(16 * 1024, len(ql) + 1)
+    overlap = max(len(ql) - 1, 0)
+    start = 0
+    while start < n:
+        end = min(start + window, n)
+        win = raw_text[start:end]
+        lpos = win.lower().find(ql)
+        if lpos >= 0:
+            acc = 0
+            raw_off = 0
+            for ch in win:
+                nxt = acc + len(ch.lower())
+                if lpos < nxt:
+                    break
+                acc = nxt
+                raw_off += 1
+            return start + raw_off
+        if end >= n:
+            break
+        nxt_start = end - overlap
+        start = nxt_start if nxt_start > start else end
+    return -1
+
+
 def _query_trigram_text(idx: dict, ql: str, results: list[dict], seen: set[str], cap: int) -> None:
     trigrams: dict[str, array] = idx["trigrams"]
     lists = []
@@ -1107,20 +1239,36 @@ def _query_trigram_text(idx: dict, ql: str, results: list[dict], seen: set[str],
     if not cand:
         return
     text_files = idx["text_files"]
-    hits: list[tuple[int, float, int, str, int, str, int]] = []
+    valid: list[int] = []
     for tidx in cand:
+        if len(results) >= cap:
+            break
+        item = text_files[tidx]
+        if item is None:
+            continue
+        if item[0] in seen:
+            continue
+        valid.append(tidx)
+    if not valid:
+        return
+    # Newest first: all trigram hits share score 60, so mtime ordering is final ranking.
+    valid.sort(key=lambda t: -text_files[t][2])
+    for tidx in valid:
+        if len(results) >= cap:
+            break
         item = text_files[tidx]
         if item is None:
             continue
         fpath, sz, mt, _mns, raw_text, _cost = item
         if fpath in seen:
             continue
-        # Bodies are stored raw only (no second lowercase copy): lower lazily
-        # for the handful of trigram candidates.
-        low = raw_text.lower()
-        pos = low.find(ql)
+        # Zero-alloc exact-case fast path; only mixed-case candidates fall back
+        # to a lazy lowercase window scan.
+        pos = raw_text.find(ql)
         if pos < 0:
-            continue
+            pos = _find_lowercase_in_windows(raw_text, ql)
+            if pos < 0:
+                continue
         ls = raw_text.rfind("\n", 0, pos) + 1
         le = raw_text.find("\n", pos)
         if le < 0:
@@ -1133,17 +1281,6 @@ def _query_trigram_text(idx: dict, ql: str, results: list[dict], seen: set[str],
                     lineno = i
                     line_text = ln.strip()
                     break
-        hits.append((60, mt, tidx, fpath, sz, line_text, lineno))
-    # Rank all matches first; only then apply the cap so the newest/best hit
-    # cannot be dropped by index order.
-    if not hits:
-        return
-    hits.sort(key=lambda h: (-h[0], -h[1]))
-    for score, mt, _tidx, fpath, sz, line_text, lineno in hits:
-        if len(results) >= cap:
-            break
-        if fpath in seen:
-            continue
         seen.add(fpath)
         results.append({
             "path": fpath,
@@ -1151,9 +1288,8 @@ def _query_trigram_text(idx: dict, ql: str, results: list[dict], seen: set[str],
             "snippet": f"L{lineno}: {line_text}"[:160],
             "size": sz,
             "mtime": mt,
-            "score": score,
+            "score": 60,
         })
-
 
 def _collect_rg_hits(q: str, scan_roots: list[str], limit: int, cap: int,
                      results: list[dict], seen: set[str]) -> None:
@@ -1207,7 +1343,8 @@ def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
     seen: set[str] = set()
     # Bounded top-``cap`` heap over the full entry scan. No early break: a
     # prefix/newest hit behind entry #200 must still win over a weak match at #1.
-    top: list[tuple[int, float, int, dict]] = []
+    # Store slim tuples; only build result dicts for the final winners.
+    top: list[tuple[int, float, int, str, bool, int]] = []
     seq = 0
     for item in idx["entries"]:
         if item is None:
@@ -1217,21 +1354,22 @@ def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
         if ql not in name_low:
             continue
         sc = (100 if name_low.startswith(ql) else 80) if is_dir else (95 if name_low.startswith(ql) else 75)
-        rec = {
+        if len(top) >= cap and (sc, mt) <= (top[0][0], top[0][1]):
+            continue
+        heapq.heappush(top, (sc, mt, seq, path_str, is_dir, sz))
+        seq += 1
+        if len(top) > cap:
+            heapq.heappop(top)
+    for sc, mt, _seq, path_str, is_dir, sz in top:
+        seen.add(path_str)
+        results.append({
             "path": path_str,
             "isDir": is_dir,
             "snippet": "",
             "size": sz,
             "mtime": mt,
             "score": sc,
-        }
-        heapq.heappush(top, (sc, mt, seq, rec))
-        seq += 1
-        if len(top) > cap:
-            heapq.heappop(top)
-    for _sc, _mt, _seq, rec in top:
-        seen.add(rec["path"])
-        results.append(rec)
+        })
     if len(q) >= 3 and len(results) < limit:
         if not idx["over_text_cap"]:
             _query_trigram_text(idx, ql, results, seen, cap)
