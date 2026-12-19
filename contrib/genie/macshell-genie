@@ -29,14 +29,24 @@ def valid_address(value):
 
 
 def icon_rect(window):
+    mon_id = window.get("monitor")
+    if mon_id is None:
+        return []
     monitors = json.loads(ctl("-j", "monitors") or "[]")
     for monitor in monitors:
-        if monitor["id"] != window["monitor"]:
+        if not isinstance(monitor, dict) or monitor.get("id") != mon_id:
             continue
-        name = re.sub(r"[^a-zA-Z0-9_.-]", "_", monitor["name"])
+        raw_name = monitor.get("name")
+        if not isinstance(raw_name, str) or not raw_name:
+            continue
+        name = re.sub(r"[^a-zA-Z0-9_.-]", "_", raw_name)
         try:
             rects = json.loads((RUNTIME / f"macshell-dock-rects-{name}.json").read_text())
-            for app in (window.get("class", ""), window.get("initialClass", "")):
+            if not isinstance(rects, dict):
+                continue
+            for app in (window.get("class") or "", window.get("initialClass") or ""):
+                if not isinstance(app, str):
+                    continue
                 rect = rects.get(app.lower())
                 if isinstance(rect, list) and len(rect) == 4 and all(type(v) is int for v in rect):
                     return [str(v) for v in rect]
@@ -66,25 +76,37 @@ def place(addr, x, y):
 
 def minimize(stack):
     window = json.loads(ctl("-j", "activewindow") or "{}")
+    if not isinstance(window, dict):
+        return
     addr = window.get("address")
-    if not valid_address(addr) or addr in stack:
+    at = window.get("at")
+    if (
+        not valid_address(addr)
+        or addr in stack
+        or not (isinstance(at, list) and len(at) == 2 and all(type(v) is int for v in at))
+    ):
         return
     if ctl("hyprglass", "minimize", f"address:{addr}", *icon_rect(window), str(ANIM_MS)) != "ok":
         return
-    stack[addr] = window["at"]
+    stack[addr] = at
     save(stack)
     time.sleep(ANIM_MS / 1000 + 0.55)
     for client in json.loads(ctl("-j", "clients") or "[]"):
-        if client["address"] == addr and client.get("workspace", {}).get("name") == "special:minimized":
+        if not isinstance(client, dict):
+            continue
+        ws = client.get("workspace")
+        ws_name = ws.get("name") if isinstance(ws, dict) else None
+        if client.get("address") == addr and ws_name == "special:minimized":
             place(addr, PARK, PARK)
             break
 
 
 def restore(stack, addr):
-    if not addr:
+    if not addr or addr not in stack:
         return
-    place(addr, *stack[addr])
+    pos = stack[addr]
     if ctl("hyprglass", "restore", f"address:{addr}", str(ANIM_MS)) == "ok":
+        place(addr, *pos)
         del stack[addr]
         save(stack)
         focus(addr)
@@ -103,7 +125,11 @@ def main(args):
     RUNTIME.mkdir(parents=True, exist_ok=True)
     with STATE.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        live = {client["address"] for client in json.loads(ctl("-j", "clients") or "[]")}
+        live = {
+            client.get("address")
+            for client in json.loads(ctl("-j", "clients") or "[]")
+            if isinstance(client, dict) and valid_address(client.get("address"))
+        }
         stack = {addr: pos for addr, pos in load().items() if addr in live}
         save(stack)
         if args[0] == "min":

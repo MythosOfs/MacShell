@@ -16,9 +16,9 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) dry=1 ;;
         --uninstall) uninstall=1 ;;
-        --browser-dir) browser_dir="$2"; shift ;;
-        --prefix) prefix="$2"; shift ;;
-        --extension-id) ext_id="$2"; shift ;;
+        --browser-dir) [ $# -ge 2 ] || { echo "missing value for $1" >&2; exit 2; }; browser_dir="$2"; shift ;;
+        --prefix) [ $# -ge 2 ] || { echo "missing value for $1" >&2; exit 2; }; prefix="$2"; shift ;;
+        --extension-id) [ $# -ge 2 ] || { echo "missing value for $1" >&2; exit 2; }; ext_id="$2"; shift ;;
         -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -32,6 +32,7 @@ print("".join(chr(97 + int(c, 16)) for c in hashlib.sha256(base64.b64decode(k)).
 fi
 [[ "$ext_id" =~ ^[a-p]{32}$ ]] || { echo "invalid extension id: $ext_id" >&2; exit 2; }
 
+prefix=$(realpath -m -- "$prefix")
 manifest_dir="$browser_dir/NativeMessagingHosts"
 manifest="$manifest_dir/$HOST.json"
 bridge="$prefix/helium-audio-bridge.py"

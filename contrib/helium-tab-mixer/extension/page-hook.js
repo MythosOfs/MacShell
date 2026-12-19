@@ -20,6 +20,7 @@
     const Media = window.HTMLMediaElement;
     const vdesc = Media && Object.getOwnPropertyDescriptor(Media.prototype, "volume");
     const userVol = new WeakMap();      // element -> volume the page asked for
+    const routed = new WeakSet();       // elements routed into a realtime AudioContext (scaled via GainNode only)
     const tracked = new Set();          // WeakRefs of elements we scale
     function track(el) {
         if (userVol.has(el)) return;
@@ -27,7 +28,16 @@
         tracked.add(new WeakRef(el));
     }
     function applyTo(el) {
-        try { vdesc.set.call(el, Math.max(0, Math.min(1, userVol.get(el) * factor))); } catch (e) { /* element gone */ }
+        const u = userVol.get(el);
+        const eff = routed.has(el) ? u : u * factor;
+        try { vdesc.set.call(el, Math.max(0, Math.min(1, eff))); } catch (e) { /* element gone */ }
+    }
+    function markRouted(el) {
+        if (!vdesc || !Media || !(el instanceof Media)) return;
+        track(el);
+        routed.add(el);
+        applyTo(el);
+        need();
     }
     if (vdesc && vdesc.get && vdesc.set) {
         try {
@@ -42,7 +52,7 @@
                     if (!(n >= 0 && n <= 1)) { vdesc.set.call(this, v); return; }   // native TypeError / IndexSizeError
                     if (!userVol.has(this)) track(this);
                     userVol.set(this, n);
-                    vdesc.set.call(this, n * factor);
+                    vdesc.set.call(this, routed.has(this) ? n : n * factor);
                 },
             });
             const play = Media.prototype.play;
@@ -94,6 +104,29 @@
                 } catch (e) { /* fall through */ }
                 return disconnect.apply(this, arguments);
             };
+            // BUG-218: media elements routed through WebAudio are scaled by the context's master GainNode,
+            // so stop scaling HTMLMediaElement.volume to avoid applying the tab factor twice (e.g. 50% -> 25%).
+            if (typeof Ctx.prototype.createMediaElementSource === "function") {
+                const createMES = Ctx.prototype.createMediaElementSource;
+                Ctx.prototype.createMediaElementSource = function (el) {
+                    const node = createMES.apply(this, arguments);
+                    try { if (this instanceof Ctx) markRouted(el); } catch (e) { /* keep node */ }
+                    return node;
+                };
+            }
+            if (typeof window.MediaElementAudioSourceNode === "function") {
+                const OrigMESN = window.MediaElementAudioSourceNode;
+                window.MediaElementAudioSourceNode = new Proxy(OrigMESN, {
+                    construct(target, args, newTarget) {
+                        const node = Reflect.construct(target, args, newTarget);
+                        try {
+                            const ctx = args && args[0], opts = args && args[1];
+                            if (ctx instanceof Ctx && opts && opts.mediaElement) markRouted(opts.mediaElement);
+                        } catch (e) { /* keep node */ }
+                        return node;
+                    },
+                });
+            }
         } catch (e) { /* leave WebAudio alone */ }
     }
 

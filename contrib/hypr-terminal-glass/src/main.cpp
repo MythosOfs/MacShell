@@ -10,7 +10,8 @@
 #include <lua.hpp>
 #include <algorithm>
 #include <cmath>
-#include <regex>
+#include <vector>
+#include "termglass_logic.hpp"
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
@@ -39,11 +40,18 @@ struct SConfig {
 std::vector<GLuint> g_deadTex, g_deadFbo;
 
 struct SShared {
-  GLuint tex = 0, fbo = 0;
-  int    tw = 0, th = 0;      // texture size (px)
-  int    ox = 0, oy = 0;      // origin of the copied region in the framebuffer (px)
-  int    ds = 1;              // framebuffer px per texture px
-  bool   valid = false;
+  GLuint                tex = 0, fbo = 0;
+  int                   tw = 0, th = 0;       // texture size (px)
+  int                   ox = 0, oy = 0;       // origin of the copied region in the framebuffer (px)
+  int                   x1 = 0, y1 = 0;       // exclusive end of the copied region in the framebuffer (px)
+  int                   fbW = 0, fbH = 0;     // framebuffer dimensions when captured
+  int                   ds = 1;               // framebuffer px per texture px
+  PHLMONITORREF         mon;                  // monitor this snapshot belongs to
+  bool                  initialized = false;  // full backdrop captured for (mon, ox, oy, x1, y1, fbW, fbH, ds)
+  bool                  hasMips = false;      // mipmaps match current tex contents
+  bool                  mipFilter = false;    // GL_TEXTURE_MIN_FILTER is GL_LINEAR_MIPMAP_LINEAR
+  bool                  valid = false;
+  termglass::SMatchEntry matchCache;          // PERF-123: O(1) inline class regex match cache
   ~SShared() {
     if (tex) g_deadTex.push_back(tex);
     if (fbo) g_deadFbo.push_back(fbo);
@@ -53,6 +61,15 @@ struct SShared {
 void reapGL() {
   if (!g_deadTex.empty()) { glDeleteTextures((GLsizei)g_deadTex.size(), g_deadTex.data()); g_deadTex.clear(); }
   if (!g_deadFbo.empty()) { glDeleteFramebuffers((GLsizei)g_deadFbo.size(), g_deadFbo.data()); g_deadFbo.clear(); }
+}
+
+bool canReuseSnapshot(const SShared& sh, PHLMONITOR mon, const termglass::SnapBounds& b, int fbW, int fbH, const Render::CRenderContext& ctx) {
+  if (!sh.initialized || !sh.tex || !sh.fbo) return false;
+  if (ctx.m_gl.fakeFrame || ctx.m_renderingSnapshot || ctx.m_renderingCapture) return false;
+  if (sh.mon.lock() != mon) return false;
+  return sh.ox == b.x0 && sh.oy == b.y0 && sh.x1 == b.x1 && sh.y1 == b.y1 &&
+         sh.fbW == fbW && sh.fbH == fbH && sh.ds == b.ds &&
+         sh.tw == b.tw && sh.th == b.th;
 }
 
 GLuint g_prog = 0, g_vao = 0;
@@ -201,6 +218,14 @@ float blurPx(const SGeo& g) { return cfg.blur->value() * g.scale; }
 
 // Draws the glass quad over the window box into the current framebuffer, clipped to the frame's damage. mode 0 = frost, 1 = ring.
 void drawGlass(Render::CRenderContext& ctx, const SGeo& g, const SShared& sh, int mode, float a) {
+  CRegion clip(ctx.m_data.damage);
+  clip.intersect(g.box.x, g.box.y, g.box.w, g.box.h);
+  if (mode == 1) {
+    const auto b = termglass::computeSnapBounds(g.box.x, g.box.y, g.box.w, g.box.h, (int)g.fb.x, (int)g.fb.y, sh.ds);
+    const auto inner = termglass::ringInteriorRect(b, cfg.ring->value() * g.scale, cfg.radius->value() * g.scale);
+    if (!inner.empty()) clip.subtract(CRegion(inner.x0, inner.y0, inner.width(), inner.height()));
+  }
+  if (clip.empty()) return;
   if (!ensureProg()) return;
   GLint prog = 0, vao = 0, prevTex = 0, actTex = 0, bsf = 0, bdf = 0, bsfa = 0, bdfa = 0;
   glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
@@ -233,7 +258,7 @@ void drawGlass(Render::CRenderContext& ctx, const SGeo& g, const SShared& sh, in
   glUniform1f(U.blur, blurPx(g));
   glUniform1f(U.alpha, std::clamp(a, 0.f, 1.f));
   // the scissor has to be set per damage rectangle, otherwise the previous element's scissor applies
-  for (auto& r : ctx.m_data.damage.getRects()) {
+  for (auto& r : clip.getRects()) {
     Render::GL::g_pHyprOpenGL->scissor(ctx, &r);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   }
@@ -250,14 +275,31 @@ class CSnapElement : public IPassElement {
   PHLWINDOWREF w; PHLMONITORREF mon; SP<SShared> sh; Render::SWindowRenderPresentation pres; float a = 1.f;
   std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override {
     reapGL();
-    auto g = geoOf(w.lock(), mon.lock(), pres, ctx);
-    if (sh) sh->valid = false;   // an early return must not leave an old copy for the ring
-    if (!g.ok || !sh) return {};
+    auto m = mon.lock();
+    auto g = geoOf(w.lock(), m, pres, ctx);
+    if (!g.ok || !sh) {
+      if (sh) { sh->valid = false; sh->initialized = false; }
+      return {};
+    }
     const int ds = std::clamp((int)cfg.downscale->value(), 1, 4);
-    const int x0 = std::max(0, (int)std::floor(g.box.x)), y0 = std::max(0, (int)std::floor(g.box.y));
-    const int x1 = std::min((int)g.fb.x, (int)std::ceil(g.box.x + g.box.w)), y1 = std::min((int)g.fb.y, (int)std::ceil(g.box.y + g.box.h));
-    if (x1 <= x0 || y1 <= y0) return {};
-    const int tw = std::max(1, (x1 - x0) / ds), th = std::max(1, (y1 - y0) / ds);
+    const auto b = termglass::computeSnapBounds(g.box.x, g.box.y, g.box.w, g.box.h, (int)g.fb.x, (int)g.fb.y, ds);
+    if (b.empty()) {
+      sh->valid = false;
+      sh->initialized = false;
+      return {};
+    }
+    CRegion hit(ctx.m_data.damage);
+    hit.intersect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+    const bool reuse = canReuseSnapshot(*sh, m, b, (int)g.fb.x, (int)g.fb.y, ctx);
+    if (hit.empty()) {
+      // Nothing inside this window is damaged in this frame: keep persistent snapshot, skip blit/mipmap/frost.
+      sh->valid = reuse;
+      return {};
+    }
+    const bool isEphemeral = ctx.m_gl.fakeFrame || ctx.m_renderingSnapshot || ctx.m_renderingCapture;
+    const bool fullCapture = !reuse;
+    const bool wantBlur = blurPx(g) >= 0.5f;
+
     GLint prevRead = 0, prevDraw = 0, prevTex = 0, sc[4];
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
@@ -265,31 +307,62 @@ class CSnapElement : public IPassElement {
     glGetIntegerv(GL_SCISSOR_BOX, sc);
     const GLboolean scOn = glIsEnabled(GL_SCISSOR_TEST);
     if (!sh->tex) { glGenTextures(1, &sh->tex); glGenFramebuffers(1, &sh->fbo); }
-    if (tw != sh->tw || th != sh->th) {
+    const bool resized = (b.tw != sh->tw || b.th != sh->th);
+    if (resized) {
       glBindTexture(GL_TEXTURE_2D, sh->tex);
-      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, b.tw, b.th, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, wantBlur ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
       glBindFramebuffer(GL_DRAW_FRAMEBUFFER, sh->fbo);
       glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sh->tex, 0);
-      sh->tw = tw; sh->th = th;
+      sh->tw = b.tw; sh->th = b.th;
+      sh->hasMips = false;
+      sh->mipFilter = wantBlur;
     }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, prevDraw);   // read = the render target, draw = the snapshot
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, sh->fbo);
     glDisable(GL_SCISSOR_TEST);
     // Hyprland's framebuffer is top-down: GL y == screen y
-    glBlitFramebuffer(x0, y0, x1, y1, 0, 0, tw, th, GL_COLOR_BUFFER_BIT, ds > 1 ? GL_LINEAR : GL_NEAREST);
+    bool blitted = false;
+    const GLenum filter = ds > 1 ? GL_LINEAR : GL_NEAREST;
+    if (fullCapture || resized) {
+      glBlitFramebuffer(b.x0, b.y0, b.srcX1(), b.srcY1(), 0, 0, b.tw, b.th, GL_COLOR_BUFFER_BIT, filter);
+      blitted = true;
+    } else {
+      for (const auto& r : hit.getRects()) {
+        const auto op = termglass::damageRectToBlit({r.x1, r.y1, r.x2, r.y2}, b);
+        if (op.empty()) continue;
+        glBlitFramebuffer(op.sx0, op.sy0, op.sx1, op.sy1, op.dx0, op.dy0, op.dx1, op.dy1, GL_COLOR_BUFFER_BIT, filter);
+        blitted = true;
+      }
+    }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, prevRead);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDraw);
     if (scOn) glEnable(GL_SCISSOR_TEST);
     glScissor(sc[0], sc[1], sc[2], sc[3]);
-    glBindTexture(GL_TEXTURE_2D, sh->tex);
-    glGenerateMipmap(GL_TEXTURE_2D);   // the blur reads coarse levels instead of many taps
-    glBindTexture(GL_TEXTURE_2D, prevTex);
-    sh->ox = x0; sh->oy = y0; sh->ds = ds; sh->valid = true;
-    if (a > 0.f && blurPx(g) >= 0.5f) drawGlass(ctx, g, *sh, 0, a);   // frost under the translucent window
+    if (blitted) sh->hasMips = false;
+    if (sh->mipFilter != wantBlur || (wantBlur && !sh->hasMips)) {
+      glBindTexture(GL_TEXTURE_2D, sh->tex);
+      if (sh->mipFilter != wantBlur) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, wantBlur ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+        sh->mipFilter = wantBlur;
+      }
+      if (wantBlur && !sh->hasMips) {
+        glGenerateMipmap(GL_TEXTURE_2D);   // the blur reads coarse levels instead of many taps
+        sh->hasMips = true;
+      }
+      glBindTexture(GL_TEXTURE_2D, prevTex);
+    } else if (resized) {
+      glBindTexture(GL_TEXTURE_2D, prevTex);
+    }
+    sh->ox = b.x0; sh->oy = b.y0; sh->x1 = b.x1; sh->y1 = b.y1;
+    sh->fbW = (int)g.fb.x; sh->fbH = (int)g.fb.y; sh->ds = ds;
+    sh->mon = m;
+    sh->valid = true;
+    sh->initialized = !isEphemeral;
+    if (a > 0.f && wantBlur) drawGlass(ctx, g, *sh, 0, a);   // frost under the translucent window
     return {};
   }
   bool needsLiveBlur(Render::CRenderContext&) override { return false; }
@@ -317,19 +390,14 @@ class CRingElement : public IPassElement {
   bool disableSimplification(Render::CRenderContext&) override { return true; }
 };
 
-std::string g_classesSrc;
-std::regex  g_re;
-bool        g_reOk = false;
+termglass::CClassMatcher g_matcher;
 
 void refreshRegex() {
-  const std::string& s = cfg.classes->value();
-  if (s == g_classesSrc && (g_reOk || s.empty())) return;
-  g_classesSrc = s;
-  try { g_re = std::regex(s); g_reOk = !s.empty(); } catch (...) { g_reOk = false; }
+  g_matcher.setPattern(cfg.classes->value());
 }
-bool matches(PHLWINDOW w) {
+bool matches(PHLWINDOW w, SShared* sh = nullptr) {
   refreshRegex();
-  return w && g_reOk && std::regex_search(w->metadata().appID(), g_re);
+  return w && g_matcher.matches(w.get(), w->metadata().appID(), sh ? &sh->matchCache : nullptr);
 }
 
 class CGlassDeco : public IHyprWindowDecoration {
@@ -341,15 +409,43 @@ class CGlassDeco : public IHyprWindowDecoration {
   void onPositioningReply(const SDecorationPositioningReply&) override {}
   void draw(Render::CRenderContext& ctx, PHLMONITOR mon, float const& a, const Render::SWindowRenderPresentation& pres) override {
     auto win = m_win.lock();
-    if (!win || !matches(win)) return;
+    if (!win || !matches(win, m_sh.get())) return;
     if (!m_over) {
-      // The snapshot is only fresh where Hyprland redraws. Whenever this frame damages anything inside the
-      // window, redraw the whole window box, so the copy never holds stale pixels of the window or an old ring.
       auto g = geoOf(win, mon, pres, ctx);
-      if (!g.ok) return;
+      if (!g.ok) {
+        if (m_sh) { m_sh->valid = false; m_sh->initialized = false; }
+        return;
+      }
+      const int ds = std::clamp((int)cfg.downscale->value(), 1, 4);
+      const auto b = termglass::computeSnapBounds(g.box.x, g.box.y, g.box.w, g.box.h, (int)g.fb.x, (int)g.fb.y, ds);
+      if (b.empty()) {
+        if (m_sh) { m_sh->valid = false; m_sh->initialized = false; }
+        return;
+      }
       CRegion hit(ctx.m_data.damage);
       hit.intersect(g.box.x, g.box.y, g.box.w, g.box.h);
-      if (!hit.empty()) { ctx.m_data.damage.add(g.box); ctx.m_data.finalDamage.add(g.box); }
+      const bool reuse = m_sh && canReuseSnapshot(*m_sh, mon, b, (int)g.fb.x, (int)g.fb.y, ctx);
+      if (!reuse) {
+        if (!hit.empty() || !m_sh || !m_sh->initialized) {
+          ctx.m_data.damage.add(g.box);
+          ctx.m_data.finalDamage.add(g.box);
+        }
+      } else if (!hit.empty()) {
+        // PERF-105: keep the persistent backdrop snapshot and expand only the damaged cells
+        // by the blur + mip + ring padding, aligned to the snapshot downscale grid.
+        CRegion expanded;
+        const float bPx = blurPx(g);
+        const float rPx = cfg.ring->value() * g.scale;
+        const float disp = cfg.dispersion->value();
+        for (const auto& r : hit.getRects()) {
+          const auto er = termglass::expandAndAlignDamageRect({r.x1, r.y1, r.x2, r.y2}, b, bPx, rPx, disp);
+          if (!er.empty()) expanded.add(er.x0, er.y0, er.width(), er.height());
+        }
+        if (!expanded.empty()) {
+          ctx.m_data.damage.add(expanded);
+          ctx.m_data.finalDamage.add(expanded);
+        }
+      }
     }
     auto& pass = ctx.m_currentPass ? *ctx.m_currentPass : ctx.m_pass;
     if (m_over) {
@@ -360,7 +456,10 @@ class CGlassDeco : public IHyprWindowDecoration {
   }
   eDecorationType getDecorationType() override { return DECORATION_CUSTOM; }
   void updateWindow(PHLWINDOW) override {}
-  void damageEntire() override { if (auto w = m_win.lock()) g_pHyprRenderer->damageWindow(w, true); }
+  void damageEntire() override {
+    if (m_sh) m_sh->initialized = false;
+    if (auto w = m_win.lock()) g_pHyprRenderer->damageWindow(w, true);
+  }
   eDecorationLayer getDecorationLayer() override { return m_over ? DECORATION_LAYER_OVER : DECORATION_LAYER_UNDER; }
   uint64_t getDecorationFlags() override { return DECORATION_NON_SOLID; }
   std::string getDisplayName() override { return m_over ? "TermGlassRing" : "TermGlassSnap"; }
@@ -371,7 +470,22 @@ class CGlassDeco : public IHyprWindowDecoration {
 // Registering a Lua function creates the hl.plugin.termglass table, which macshell.lua tests to see that the plugin is loaded.
 int luaVersion(lua_State* L) { lua_pushinteger(L, 1); return 1; }
 
-CHyprSignalListener g_lOpen, g_lClass, g_lReload;
+CHyprSignalListener g_lOpen, g_lClass, g_lClose, g_lDestroy, g_lReload;
+
+void cleanupGL() {
+  if (Render::GL::g_pHyprOpenGL && Render::GL::g_pHyprOpenGL->m_eglContext) {
+    Render::GL::g_pHyprOpenGL->makeEGLCurrent();
+    reapGL();
+    if (g_vao) { glDeleteVertexArrays(1, &g_vao); g_vao = 0; }
+    if (g_prog) { glDeleteProgram(g_prog); g_prog = 0; }
+  } else {
+    g_deadTex.clear();
+    g_deadFbo.clear();
+    g_vao = 0;
+    g_prog = 0;
+  }
+  g_progFailed = false;
+}
 
 void attach(PHLWINDOW w) {
   if (!matches(w)) return;
@@ -423,14 +537,45 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
   if (!HyprlandAPI::addLuaFunction(handle, "termglass", "version", luaVersion)) throw std::runtime_error("termglass: failed to register the Lua namespace");
 
-  g_lOpen   = Event::bus()->m_events.window.openLate.listen([](PHLWINDOW w) { attach(w); });
-  g_lClass  = Event::bus()->m_events.window.class_.listen([](PHLWINDOW w) { attach(w); });
-  g_lReload = Event::bus()->m_events.config.reloaded.listen([]() { attachAll(); });
+  g_lOpen    = Event::bus()->m_events.window.openLate.listen([](PHLWINDOW w) { attach(w); });
+  g_lClass   = Event::bus()->m_events.window.class_.listen([](PHLWINDOW w) {
+    if (w) g_matcher.invalidate(w.get());
+    attach(w);
+  });
+  g_lClose   = Event::bus()->m_events.window.close.listen([](PHLWINDOW w) {
+    if (w) g_matcher.invalidate(w.get());
+  });
+  g_lDestroy = Event::bus()->m_events.window.destroy.listen([](PHLWINDOWREF w) {
+    if (auto p = w.lock()) g_matcher.invalidate(p.get());
+  });
+  g_lReload  = Event::bus()->m_events.config.reloaded.listen([]() {
+    refreshRegex();
+    attachAll();
+  });
   HyprlandAPI::reloadConfig();   // the values above exist now: apply the user's hl.config settings
+  refreshRegex();
   attachAll();
   return {"termglass", "MacShell terminal liquid glass edge without blur", "MacShell", "1.0"};
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {
-  g_lOpen.reset(); g_lClass.reset(); g_lReload.reset();
+  g_lOpen.reset();
+  g_lClass.reset();
+  g_lClose.reset();
+  g_lDestroy.reset();
+  g_lReload.reset();
+  g_matcher.clear();
+  if (Desktop::windowState()) {
+    std::vector<IHyprWindowDecoration*> toRemove;
+    for (auto& w : Desktop::windowState()->windows()) {
+      for (auto& d : w->presentation().decorations()) {
+        const auto name = d->getDisplayName();
+        if (name == "TermGlassSnap" || name == "TermGlassRing")
+          toRemove.push_back(d.get());
+      }
+    }
+    for (auto* d : toRemove)
+      HyprlandAPI::removeWindowDecoration(PHANDLE, d);
+  }
+  cleanupGL();
 }

@@ -9,6 +9,10 @@ const MSG_GET = "macshell-get-volume";
 const vols = new Map();     // tabId -> 0..99 (100 = default, not stored)
 const seen = new Set();     // tabs that were audible since the browser started
 const icons = new Map();    // origin -> data: URL ("" when there is none)
+const injectedTabs = new Set(); // tabs where script injection was already attempted for this document
+const injecting = new Map();    // tabId -> in-flight injection Promise
+const sending = new Map();      // tabId -> in-flight volume-delivery loop Promise
+const pendingVol = new Map();   // tabId -> latest queued volume waiting for in-flight delivery
 let listed = new Set();     // tab ids in the last snapshot
 let port = null, connectedAt = 0, backoff = 1000, retryTimer = null, pushTimer = null;
 
@@ -118,18 +122,55 @@ function retry() {
     backoff = Math.min(backoff * 2, 60000);
 }
 
-async function sendVolume(tabId, volume) {
-    const msg = { type: MSG_VOLUME, volume };
-    try {
-        await chrome.tabs.sendMessage(tabId, msg);
-    } catch (e) {
-        // no receiver: the tab was open before the extension was installed or reloaded; inject once, then resend
+function ensureInjected(tabId) {
+    if (injecting.has(tabId)) return injecting.get(tabId);
+    if (injectedTabs.has(tabId)) return Promise.resolve(false);
+    injectedTabs.add(tabId);
+    const p = (async () => {
         try {
             await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["page-hook.js"], world: "MAIN" });
             await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["content.js"] });
-            await chrome.tabs.sendMessage(tabId, msg);
-        } catch (e2) { /* chrome:// pages, the web store, closed tab */ }
-    }
+            return true;
+        } catch (e) {
+            /* chrome:// pages, the web store, closed tab */
+            return false;
+        } finally {
+            injecting.delete(tabId);
+        }
+    })();
+    injecting.set(tabId, p);
+    return p;
+}
+
+// BUG-219: serialize/coalesce per-tab volume delivery and inject at most once per tab document,
+// preventing concurrent executeScript races and out-of-order volume updates on rapid slider drags.
+function sendVolume(tabId, volume) {
+    pendingVol.set(tabId, volume);
+    if (sending.has(tabId)) return sending.get(tabId);
+    const p = (async () => {
+        try {
+            while (pendingVol.has(tabId)) {
+                const v = pendingVol.get(tabId);
+                pendingVol.delete(tabId);
+                const msg = { type: MSG_VOLUME, volume: v };
+                try {
+                    await chrome.tabs.sendMessage(tabId, msg);
+                } catch (e) {
+                    const ok = await ensureInjected(tabId);
+                    if (!ok) continue;
+                    // Use the latest volume if newer slider steps arrived while executeScript was running.
+                    const latest = pendingVol.has(tabId) ? pendingVol.get(tabId) : v;
+                    pendingVol.delete(tabId);
+                    try { await chrome.tabs.sendMessage(tabId, { type: MSG_VOLUME, volume: latest }); }
+                    catch (e2) { /* tab closed or navigated during injection */ }
+                }
+            }
+        } finally {
+            sending.delete(tabId);
+        }
+    })();
+    sending.set(tabId, p);
+    return p;
 }
 
 async function onHostMessage(msg) {
@@ -148,15 +189,22 @@ async function onHostMessage(msg) {
 }
 
 chrome.tabs.onUpdated.addListener((tabId, info) => {
+    if (info.status === "loading" || "url" in info) injectedTabs.delete(tabId);
     if ("audible" in info || "mutedInfo" in info) { if (info.audible) seen.add(tabId); schedulePush(); }
     else if (listed.has(tabId) && ("title" in info || "favIconUrl" in info || "url" in info)) schedulePush();
 });
 chrome.tabs.onRemoved.addListener(tabId => {
     seen.delete(tabId);
+    injectedTabs.delete(tabId);
+    injecting.delete(tabId);
+    pendingVol.delete(tabId);
     if (vols.delete(tabId)) saveVols();
     if (listed.has(tabId)) schedulePush();
 });
 chrome.tabs.onReplaced.addListener((added, removed) => {
+    injectedTabs.delete(removed);
+    injecting.delete(removed);
+    pendingVol.delete(removed);
     if (vols.has(removed)) { vols.set(added, vols.get(removed)); vols.delete(removed); saveVols(); }
     if (seen.delete(removed)) seen.add(added);
     schedulePush();
