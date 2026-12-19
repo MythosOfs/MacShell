@@ -3823,7 +3823,7 @@ Scope {
                                                 color: slMa.containsMouse ? root.accent : "transparent"
                                                 Image {
                                                     x: 8; anchors.verticalCenter: parent.verticalCenter; width: 16; height: 16
-                                                    source: slRow.modelData.isDir ? Quickshell.iconPath("folder", true) : Quickshell.iconPath("text-x-generic", true)
+                                                    source: slRow.modelData.isDir ? Quickshell.iconPath("folder", "application-x-executable") : Quickshell.iconPath("text-x-generic", "application-x-executable")
                                                     sourceSize: Qt.size(32, 32); fillMode: Image.PreserveAspectFit
                                                 }
                                                 Text {

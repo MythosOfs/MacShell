@@ -27,8 +27,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 68
-EXPECTED_ALLOWLIST_SHA256 = "c362aa21e30d24f45ed3e33624bf8eeeaf5bb3de5d0b901c7104104fcb5708c0"
+EXPECTED_ALLOWLIST_COUNT = 72
+EXPECTED_ALLOWLIST_SHA256 = "3e9c23f82b388b853ba4e49e3a6cee68bedb204a964be83ce4b4c6173c7feaa1"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -1056,13 +1056,6 @@ public:
         return !hasQmlAssetSuffix(lit);
     }
 
-    bool isRootUnshadowedProperty(ExpressionNode *e, const QString &prop) const {
-        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(e));
-        if (!fm || fm->name != prop) return false;
-        auto *baseId = cast<IdentifierExpression *>(unwrapExpr(fm->base));
-        return baseId && baseId->name == QLatin1String("root") && !isShadowedLocalVar(QStringLiteral("root"));
-    }
-
     bool isQuickshellHomePlusExactLiteral(ExpressionNode *e, const QString &expectedLit) const {
         auto *be = cast<BinaryExpression *>(unwrapExpr(e));
         if (!be || be->op != QSOperator::Add) return false;
@@ -1081,7 +1074,7 @@ public:
         }
         if (auto *fm = cast<FieldMemberExpression *>(e)) {
             auto *baseId = cast<IdentifierExpression *>(unwrapExpr(fm->base));
-            if (!baseId || baseId->name != QLatin1String("root") || isShadowedLocalVar(QStringLiteral("root")))
+            if (!baseId || baseId->name != QLatin1String("root") || isShadowedName(QStringLiteral("root")))
                 return false;
             const QString mn = fm->name.toString();
             return mn == QLatin1String("home")
@@ -1140,61 +1133,6 @@ public:
         return false;
     }
 
-    bool isExactGenieSanitizeReplace(ExpressionNode *e) const {
-        auto *ce = cast<CallExpression *>(unwrapExpr(e));
-        if (!ce) return false;
-        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
-        if (!fm || fm->name != QLatin1String("replace")) return false;
-        if (!isPureIdentifierMemberChain(fm->base)) return false;
-        auto *args = ce->arguments;
-        if (!args || !args->next || args->next->next) return false;
-        auto *re = cast<RegExpLiteral *>(unwrapExpr(args->expression));
-        if (!re) return false;
-        if (re->pattern.toString() != QStringLiteral("[^a-zA-Z0-9_.-]")) return false;
-        if (sliceSrc(src, re) != QStringLiteral("/[^a-zA-Z0-9_.-]/g")) return false;
-        QString repl;
-        if (!evalPureStringLiteral(args->next->expression, repl) || repl != QLatin1String("_")) return false;
-        return true;
-    }
-
-    bool isSafeGenieDockRectsPath(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
-        if (curType != QLatin1String("FileView") || lastProp != QLatin1String("path")) return false;
-        auto *tail = cast<BinaryExpression *>(unwrapExpr(rhs));
-        if (!tail || tail->op != QSOperator::Add) return false;
-        QString suffix;
-        if (!evalPureStringLiteral(tail->right, suffix) || suffix != QLatin1String(".json")) return false;
-        auto *mid = cast<BinaryExpression *>(unwrapExpr(tail->left));
-        if (!mid || mid->op != QSOperator::Add) return false;
-        if (!isExactGenieSanitizeReplace(mid->right)) return false;
-        auto *head = cast<BinaryExpression *>(unwrapExpr(mid->left));
-        if (!head || head->op != QSOperator::Add) return false;
-        QString prefix;
-        if (!evalPureStringLiteral(head->right, prefix) || prefix != QLatin1String("/macshell-dock-rects-")) return false;
-        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(head->left));
-        if (!fm || fm->name != QLatin1String("genieRuntime")) return false;
-        auto *baseId = cast<IdentifierExpression *>(unwrapExpr(fm->base));
-        return baseId && baseId->name == QLatin1String("root") && !isShadowedLocalVar(QStringLiteral("root"));
-    }
-
-    bool isSafeSysfsBacklightPath(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
-        if (curType != QLatin1String("FileView") || lastProp != QLatin1String("path")) return false;
-        auto *cond = cast<ConditionalExpression *>(unwrapExpr(rhs));
-        if (!cond) return false;
-        if (!isRootUnshadowedProperty(cond->expression, QStringLiteral("brightDev"))) return false;
-        QString ko;
-        if (!evalPureStringLiteral(cond->ko, ko) || !ko.isEmpty()) return false;
-        auto *outer = cast<BinaryExpression *>(unwrapExpr(cond->ok));
-        if (!outer || outer->op != QSOperator::Add) return false;
-        QString suffix;
-        if (!evalPureStringLiteral(outer->right, suffix)) return false;
-        if (suffix != QLatin1String("/brightness") && suffix != QLatin1String("/max_brightness")) return false;
-        auto *inner = cast<BinaryExpression *>(unwrapExpr(outer->left));
-        if (!inner || inner->op != QSOperator::Add) return false;
-        QString prefix;
-        if (!evalPureStringLiteral(inner->left, prefix) || prefix != QLatin1String("/sys/class/backlight/")) return false;
-        return isRootUnshadowedProperty(inner->right, QStringLiteral("brightDev"));
-    }
-
     bool isSafeFaceFromPathCall(ExpressionNode *e) const {
         auto *ce = cast<CallExpression *>(unwrapExpr(e));
         if (!ce || !ce->arguments || ce->arguments->next) return false;
@@ -1208,7 +1146,6 @@ public:
     bool isSafeLiteralHomeFaceSource(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
         if (curType != QLatin1String("Image") || lastProp != QLatin1String("source")) return false;
         ExpressionNode *u = unwrapExpr(rhs);
-        if (isSafeFaceFromPathCall(u)) return true;
         auto *be = cast<BinaryExpression *>(u);
         if (!be || be->op != QSOperator::Add) return false;
         auto *qbe = cast<BinaryExpression *>(unwrapExpr(be->left));
@@ -1260,7 +1197,7 @@ public:
             return true;
         }
         if (baseId->name == QLatin1String("Quickshell") && fm->name == QLatin1String("iconPath")) {
-            if (isShadowedLocalVar(QStringLiteral("Quickshell"))) return false;
+            if (isShadowedName(QStringLiteral("Quickshell"))) return false;
             if (!ce->arguments) return false;
             QString nameLit;
             if (!evalPureStringLiteral(ce->arguments->expression, nameLit) || !isSafeBareIconName(nameLit))
@@ -1828,10 +1765,6 @@ public:
         if (isSafeLiteralFontPath(curType, last, rhs))
             return true;
         if (isSafeRuntimeSocketPath(curType, last, rhs))
-            return true;
-        if (isSafeGenieDockRectsPath(curType, last, rhs))
-            return true;
-        if (isSafeSysfsBacklightPath(curType, last, rhs))
             return true;
         if (isSafeLiteralHomeFaceSource(curType, last, rhs))
             return true;
@@ -4330,9 +4263,18 @@ class RepoInvariantsTest(unittest.TestCase):
         """
         offenders: list[str] = []
         pattern = re.compile(r"read\s+(?:-[A-Za-z]+\s+)*-p\b")
+        top_dirs: list[str] = []
+        top_qml_files: list[str] = []
+        for entry in sorted(os.scandir(ROOT), key=lambda e: e.name):
+            if entry.name.startswith(".") or entry.name in (".git", ".cache", "__pycache__", "node_modules"):
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                top_dirs.append(entry.name)
+            elif entry.is_file(follow_symlinks=False) and entry.name.endswith(".qml"):
+                top_qml_files.append(entry.name)
         for rel in git_paths(
             "ls-files", "-z", "--cached", "--others", "--exclude-standard",
-            "--", "MacShell", "MacLock", "MacGreeter", "MacInstaller", "shared", "compat", "tests",
+            "--", *top_dirs, *top_qml_files,
         ):
             if not rel.endswith(".qml"):
                 continue
@@ -4666,6 +4608,8 @@ class RepoInvariantsTest(unittest.TestCase):
                 continue
             if entry.is_dir(follow_symlinks=False):
                 seen_top_dirs.add(entry.name)
+                if entry.name == "__pycache__":
+                    bad.append(f"bytecode dir: {entry.name}")
                 for root_s, dirs, files in os.walk(entry.path, followlinks=False):
                     for d in dirs:
                         if d == "__pycache__":
