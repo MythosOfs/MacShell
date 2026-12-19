@@ -455,46 +455,63 @@ class SummaryResidentClientTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--device") + 1], "none")
 
     def test_summarize_prefers_running_shell_ai_unix_socket(self):
+        """AI2-BUG-002: summary borrows Shell AI's shared GPU server via lease_shared_text + HTTP POST."""
         with tempfile.TemporaryDirectory() as d:
-            sock_path = os.path.join(d, "macshell-shell-ai.sock")
-            received = []
-            ready = threading.Event()
+            port_holder = {}
 
-            def serve_once():
-                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                srv.bind(sock_path)
-                srv.listen(1)
-                srv.settimeout(3.0)
-                ready.set()
-                try:
-                    conn, _ = srv.accept()
-                    with conn:
-                        data = conn.recv(65536).decode("utf-8")
-                        req = json.loads(data.strip())
-                        received.append(req)
-                        reply = {
-                            "ok": True,
-                            "text": "<think>internal</think>- Punkt A\n- Action: Tests laufen lassen",
-                        }
-                        conn.sendall((json.dumps(reply) + "\n").encode())
-                finally:
-                    srv.close()
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length", "0"))
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    port_holder["body"] = body
+                    port_holder["auth"] = self.headers.get("Authorization")
+                    out = json.dumps({
+                        "choices": [{"message": {"content": "\u003cthink\u003einternal\u003c/think\u003e- Punkt A\n- Action: Tests laufen lassen"}}]
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
 
-            th = threading.Thread(target=serve_once, daemon=True)
-            th.start()
-            ready.wait(timeout=2.0)
+                def log_message(self, *_args):
+                    pass
 
-            with (
-                mock.patch.dict(os.environ, {"MACSHELL_SHELL_AI_SOCKET": sock_path, "MACSHELL_SUMMARY_ENDPOINT": ""}),
-                mock.patch.object(lt._subprocess(), "run") as sub_run,
-            ):
-                out = lt.summarize_text("Das ist ein Testtranskript.")
-            th.join(timeout=2.0)
+            srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+            port = srv.server_address[1]
+            th_srv = threading.Thread(target=srv.serve_forever, daemon=True)
+            th_srv.start()
+            lease_calls = []
+            dropped = []
+
+            class FakeCore:
+                def lease_shared_text(self, model):
+                    lease_calls.append(model)
+                    return ("127.0.0.1", port, "lease-key")
+
+                def drop_shared_lease(self):
+                    dropped.append(True)
+
+            fake_model = os.path.join(d, "qwen-summary.gguf")
+            Path(fake_model).write_bytes(b"GGUF")
+            try:
+                with (
+                    mock.patch.dict(os.environ, {"MACSHELL_SUMMARY_ENDPOINT": ""}),
+                    mock.patch.object(lt, "_shared_core", return_value=FakeCore()),
+                    mock.patch.object(lt, "SUMMARY_MODEL", fake_model),
+                    mock.patch.object(lt._subprocess(), "run") as sub_run,
+                ):
+                    out = lt.summarize_text("Das ist ein Testtranskript.")
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
             self.assertEqual(out, "- Punkt A\n- Action: Tests laufen lassen")
-            self.assertEqual(len(received), 1)
-            self.assertEqual(received[0]["op"], "complete")
-            self.assertEqual(received[0]["feature"], "summary")
+            self.assertEqual(lease_calls, [fake_model])
+            self.assertEqual(port_holder["auth"], "Bearer lease-key")
+            self.assertEqual(port_holder["body"]["temperature"], 0.0)
+            self.assertEqual(port_holder["body"]["max_tokens"], 320)
+            self.assertEqual(dropped, [])
             sub_run.assert_not_called()
 
     def test_summarize_prefers_loopback_http_endpoint_and_rejects_remote(self):

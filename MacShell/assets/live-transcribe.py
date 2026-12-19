@@ -44,6 +44,15 @@ def _load(stem):
 
 
 AI_RUNTIME = _load("ai_runtime")
+_SHARED: list = []
+
+
+def _shared_core():
+    """shell_ai_core, loaded on first use only: the Shell AI daemon owns the shared GPU text server (AI-PERF-003)."""
+    if not _SHARED:
+        core = _load("shell_ai_core")
+        _SHARED.append(core)
+    return _SHARED[0]
 
 HOME = os.environ.get("HOME", os.path.expanduser("~"))
 # Never a shared /tmp directory: without XDG_RUNTIME_DIR another user could own it, and with it the socket and lock.
@@ -57,6 +66,7 @@ WORKER_SOCKET_PATH = os.environ.get(
     "MACSHELL_TRANSCRIBE_WORKER_SOCKET", os.path.join(RUNTIME_DIR, "live-transcribe-worker.sock")
 )
 WORKER_IDLE_TIMEOUT = float(os.environ.get("MACSHELL_TRANSCRIBE_WORKER_IDLE", "180") or "180")
+DAEMON_IDLE_TIMEOUT = float(os.environ.get("MACSHELL_TRANSCRIBE_IDLE", "600") or "600")
 SHELL_AI_SOCKET_PATH = os.environ.get("MACSHELL_SHELL_AI_SOCKET", "")
 SUMMARY_ENDPOINT = os.environ.get("MACSHELL_SUMMARY_ENDPOINT", "")
 
@@ -432,15 +442,28 @@ def _shell_ai_socket_path(override: str | None = None) -> str:
     return os.path.join(_load("ai_core").runtime_dir(), "macshell-shell-ai.sock")
 
 
+def _summary_shared_slots(core: Any) -> int:
+    """Slots exposed by the shared Shell AI server: Wave-2 multi-slot servers allow id_slot 2 for summaries."""
+    for name in ("TEXT_SLOTS", "SHARED_TEXT_SLOTS", "SERVER_SLOTS"):
+        val = getattr(core, name, None)
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+    raw = os.environ.get("MACSHELL_SHELL_AI_SLOTS", "")
+    try:
+        return int(raw) if raw else 1
+    except ValueError:
+        return 1
+
+
 def summarize_via_resident_server(
     prompt: str,
     timeout: float = 60.0,
     socket_path: str | None = None,
     endpoint: str | None = None,
 ) -> str | None:
-    """Prefer the already-running resident GPU text server (AI-PERF-003) without spawning a new daemon.
+    """Borrow Shell AI's already-loaded shared GPU text server via shell_ai_core.lease_shared_text (AI2-BUG-002).
 
-    Returns the parsed summary text when the resident server answers, or None so the caller falls back cleanly.
+    Returns the parsed summary text when the leased server answers, or None so the caller falls back cleanly.
     """
     ac = _load("ai_core")
     body = {
@@ -462,23 +485,50 @@ def summarize_via_resident_server(
                         return parse_summary_output(raw)
             except (OSError, ValueError, RuntimeError):
                 pass
+    core = None
+    shared = None
+    sock_override = socket_path is not None or bool(os.environ.get("MACSHELL_SHELL_AI_SOCKET", ""))
     sock = _shell_ai_socket_path(socket_path)
-    if sock and os.path.exists(sock):
-        req = {
-            "op": "complete",
-            "feature": "summary",
-            "slot": "summary",
-            "id_slot": 2,
-            **body,
-        }
+    try:
+        core = _shared_core()
+    except (OSError, ValueError, RuntimeError):
+        core = None
+    if core is not None:
         try:
-            resp = ac.request_unix(sock, req, min(timeout, 90.0))
-            if isinstance(resp, dict) and resp.get("ok"):
-                raw = _strip_think_tags(_extract_completion_text(resp))
-                if raw:
-                    return parse_summary_output(raw)
-        except (OSError, ValueError, RuntimeError):
-            pass
+            if sock_override:
+                if not sock or not os.path.exists(sock):
+                    return None
+                # Explicit socket override (tests / custom runtime): same lease contract as shell_ai_core.
+                r = ac.request_unix(sock, {"op": "lease", "model": SUMMARY_MODEL}, min(timeout, 90.0))
+                if isinstance(r, dict) and r.get("ok"):
+                    port, pid, key, served = r.get("port"), r.get("pid"), r.get("key"), r.get("model")
+                    if (type(port) is int and 0 < port < 65536 and type(pid) is int and pid > 0
+                            and isinstance(key, str) and key and isinstance(served, str)
+                            and os.path.realpath(served) == os.path.realpath(SUMMARY_MODEL)
+                            and core._core.port_owned_by_process_group(port, pid)):
+                        shared = ("127.0.0.1", port, key)
+            else:
+                shared = core.lease_shared_text(SUMMARY_MODEL)
+        except (OSError, ValueError, RuntimeError, AttributeError):
+            shared = None
+    if not shared:
+        return None
+    host, port, key = shared
+    req_body = {**body, "model": "macshell-shell-ai"}
+    if _summary_shared_slots(core) >= 3:
+        req_body["id_slot"] = 2
+    try:
+        status, data = ac.http_json(host, port, "POST", "/v1/chat/completions", req_body, key, min(timeout, 90.0))
+        if status == 200:
+            raw = _strip_think_tags(_extract_completion_text(data))
+            if raw:
+                return parse_summary_output(raw)
+    except Exception:  # noqa: BLE001 - shared server failed: drop lease and fall back to CPU
+        pass
+    try:
+        core.drop_shared_lease()
+    except (AttributeError, OSError, ValueError, RuntimeError):
+        pass
     return None
 
 
@@ -797,6 +847,221 @@ def merge_transcript_chunks(prev: str, nxt: str, had_overlap: bool = False) -> s
     return left + " " + right
 
 
+# ── Optional in-process transcribe.cpp C API (AI2-PERF-007) ─────────────────
+
+_NATIVE_LIBS: dict = {}
+
+
+def discover_transcribe_lib(bin_path: str = "") -> str:
+    """Find libtranscribe.so (env override, beside the CLI, ~/.local/lib, @transcribe-cpp package)."""
+    env = os.environ.get("MACSHELL_TRANSCRIBE_LIB", "")
+    if env:
+        return env if os.path.isfile(env) else ""
+    cands: list[str] = []
+    if bin_path:
+        bdir = os.path.dirname(os.path.abspath(bin_path))
+        cands.extend([
+            os.path.join(bdir, "libtranscribe.so"),
+            os.path.join(bdir, "..", "lib", "libtranscribe.so"),
+            os.path.join(bdir, "..", "src", "libtranscribe.so"),
+        ])
+    cands.append(os.path.join(HOME, ".local", "lib", "libtranscribe.so"))
+    try:
+        import glob
+        cands.extend(sorted(glob.glob(os.path.join(
+            HOME, ".local", "opt", "*", "resources", "node_modules",
+            "@transcribe-cpp", "*", "libtranscribe.so"))))
+    except OSError:
+        pass
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    return ""
+
+
+def _native_ctypes(lib_path: str):
+    """Load libtranscribe.so and define the 0.4.x struct layouts (size-aware params initialized by the library)."""
+    lib = _NATIVE_LIBS.get(lib_path)
+    if lib is not None:
+        return lib
+    import ctypes
+    c = ctypes
+
+    class ModelLoadParams(c.Structure):
+        _fields_ = [
+            ("struct_size", c.c_uint64),
+            ("backend", c.c_int),
+            ("device", c.c_void_p),
+            ("no_mmap", c.c_bool),
+            ("metadata_only", c.c_bool),
+        ]
+
+    class SessionParams(c.Structure):
+        _fields_ = [
+            ("struct_size", c.c_uint64),
+            ("n_threads", c.c_int),
+            ("kv_type", c.c_int),
+            ("n_ctx", c.c_int32),
+        ]
+
+    class RunParams(c.Structure):
+        _fields_ = [
+            ("struct_size", c.c_uint64),
+            ("task", c.c_int),
+            ("timestamps", c.c_int),
+            ("pnc", c.c_int),
+            ("itn", c.c_int),
+            ("diarize", c.c_int),
+            ("language", c.c_char_p),
+            ("target_language", c.c_char_p),
+            ("keep_special_tags", c.c_bool),
+            ("family", c.c_void_p),
+            ("spec_k_drafts", c.c_int32),
+            ("vocabulary", c.c_void_p),
+            ("n_vocabulary", c.c_int32),
+            ("prompt", c.c_char_p),
+            ("prefix", c.c_char_p),
+            ("transcript_style", c.c_int),
+        ]
+
+    loaded = c.CDLL(lib_path)
+    loaded.transcribe_model_load_file.restype = c.c_int
+    loaded.transcribe_model_load_file.argtypes = [c.c_char_p, c.POINTER(ModelLoadParams), c.POINTER(c.c_void_p)]
+    loaded.transcribe_model_load_params_init.restype = None
+    loaded.transcribe_model_load_params_init.argtypes = [c.POINTER(ModelLoadParams)]
+    loaded.transcribe_model_free.restype = None
+    loaded.transcribe_model_free.argtypes = [c.c_void_p]
+    loaded.transcribe_session_params_init.restype = None
+    loaded.transcribe_session_params_init.argtypes = [c.POINTER(SessionParams)]
+    loaded.transcribe_session_init.restype = c.c_int
+    loaded.transcribe_session_init.argtypes = [c.c_void_p, c.POINTER(SessionParams), c.POINTER(c.c_void_p)]
+    loaded.transcribe_session_free.restype = None
+    loaded.transcribe_session_free.argtypes = [c.c_void_p]
+    loaded.transcribe_run_params_init.restype = None
+    loaded.transcribe_run_params_init.argtypes = [c.POINTER(RunParams)]
+    loaded.transcribe_run.restype = c.c_int
+    loaded.transcribe_run.argtypes = [c.c_void_p, c.POINTER(c.c_float), c.c_int, c.POINTER(RunParams)]
+    loaded.transcribe_full_text.restype = c.c_char_p
+    loaded.transcribe_full_text.argtypes = [c.c_void_p]
+    loaded.transcribe_status_string.restype = c.c_char_p
+    loaded.transcribe_status_string.argtypes = [c.c_int]
+    loaded.transcribe_backend_available.restype = c.c_bool
+    loaded.transcribe_backend_available.argtypes = [c.c_int]
+    wrapped = {
+        "lib": loaded, "ctypes": c, "ModelLoadParams": ModelLoadParams,
+        "SessionParams": SessionParams, "RunParams": RunParams, "path": lib_path,
+    }
+    _NATIVE_LIBS[lib_path] = wrapped
+    return wrapped
+
+
+class _NativeTranscribeSession:
+    """Loaded transcribe.cpp model + session, reused in-process across chunks (no per-chunk process fork)."""
+
+    def __init__(self, wrapped: dict, model: Any, session: Any, threads: int) -> None:
+        self._w = wrapped
+        self._model = model
+        self._session = session
+        self.threads = threads
+
+    @staticmethod
+    def _error(wrapped: dict, status: int) -> str:
+        msg = wrapped["lib"].transcribe_status_string(int(status))
+        return msg.decode("utf-8", "replace") if msg else f"status {status}"
+
+    def transcribe(self, wav_path: str, language: str = "auto", timeout: float = 300.0,
+                   allow_empty: bool = False) -> dict[str, Any]:
+        c = self._w["ctypes"]
+        import wave
+        with wave.open(str(wav_path), "rb") as w:
+            if w.getsampwidth() != 2:
+                raise RuntimeError("in-process transcribe requires 16-bit PCM WAV")
+            rate = w.getframerate()
+            channels = w.getnchannels()
+            frames = w.readframes(w.getnframes())
+        if rate != SAMPLE_RATE or channels != 1:
+            raise RuntimeError("in-process transcribe requires 16 kHz mono WAV")
+        n = len(frames) // 2
+        if n <= 0:
+            if allow_empty:
+                return {"text": "", "realtime": None}
+            raise RuntimeError("transcribe.cpp returned no transcript")
+        array = _lazy("array")
+        ints = array.array("h")
+        ints.frombytes(frames[: n * 2])
+        if sys.byteorder != "little":
+            ints.byteswap()
+        floats = array.array("f", (x / 32768.0 for x in ints))
+        pcm = (c.c_float * n).from_buffer(floats)
+        rp = self._w["RunParams"]()
+        self._w["lib"].transcribe_run_params_init(c.byref(rp))
+        rp.task = 0            # TRANSCRIBE_TASK_TRANSCRIBE
+        rp.timestamps = 0      # TRANSCRIBE_TIMESTAMPS_NONE
+        lang = str(language or "auto")
+        lang_b = lang.encode("utf-8") if lang.lower() != "auto" else None
+        rp.language = lang_b
+        status = self._w["lib"].transcribe_run(self._session, pcm, n, c.byref(rp))
+        if status != 0:
+            raise RuntimeError(self._error(self._w, status))
+        raw = self._w["lib"].transcribe_full_text(self._session)
+        text = raw.decode("utf-8", "replace").strip() if raw else ""
+        if text.lower() in ("(empty)", "[empty]", "[blank_audio]"):
+            text = ""
+        if not text and not allow_empty:
+            raise RuntimeError("transcribe.cpp returned no transcript")
+        return {"text": text, "realtime": None}
+
+    def close(self) -> None:
+        lib = self._w["lib"]
+        sess, self._session = self._session, None
+        model, self._model = self._model, None
+        try:
+            if sess:
+                lib.transcribe_session_free(sess)
+        finally:
+            if model:
+                lib.transcribe_model_free(model)
+
+
+def open_native_transcribe_session(
+    weights: str,
+    bin_path: str = "",
+    threads: int | None = None,
+    nano: bool = False,
+) -> _NativeTranscribeSession:
+    """Load the GGUF once into libtranscribe.so on the CPU backend; raises when the library is unavailable."""
+    if os.environ.get("MACSHELL_TRANSCRIBE_NATIVE", "1") == "0":
+        raise OSError("native transcribe disabled")
+    lib_path = discover_transcribe_lib(bin_path)
+    if not lib_path:
+        raise OSError("libtranscribe.so not found")
+    if not weights or not os.path.isfile(weights):
+        raise OSError("Cohere Transcribe model not found")
+    wrapped = _native_ctypes(lib_path)
+    c = wrapped["ctypes"]
+    lib = wrapped["lib"]
+    model = c.c_void_p()
+    lp = wrapped["ModelLoadParams"]()
+    lib.transcribe_model_load_params_init(c.byref(lp))
+    lp.backend = 1         # TRANSCRIBE_BACKEND_CPU: never initialize Vulkan/GPU outside gpu-job
+    status = lib.transcribe_model_load_file(os.fsencode(weights), c.byref(lp), c.byref(model))
+    if status != 0 or not model:
+        raise RuntimeError("libtranscribe model load failed: " + _NativeTranscribeSession._error(wrapped, status))
+    try:
+        sp = wrapped["SessionParams"]()
+        lib.transcribe_session_params_init(c.byref(sp))
+        n_thr = int(threads) if threads else int(AI_RUNTIME.stt_threads(nano))
+        sp.n_threads = max(1, n_thr)
+        session = c.c_void_p()
+        status = lib.transcribe_session_init(model, c.byref(sp), c.byref(session))
+        if status != 0 or not session:
+            raise RuntimeError("libtranscribe session init failed: " + _NativeTranscribeSession._error(wrapped, status))
+        return _NativeTranscribeSession(wrapped, model, session, sp.n_threads)
+    except Exception:
+        lib.transcribe_model_free(model)
+        raise
+
+
 # ── Persistent warm STT worker (0600 Unix socket, idle unload, 1x model load) ─
 
 class SttModelSession:
@@ -811,6 +1076,7 @@ class SttModelSession:
         self.load_count = 0
         self.requests = 0
         self.backend = "custom" if loader or runner else "mmap-cli"
+        self._native: _NativeTranscribeSession | None = None
         self._mm: Any = None
         self._fd: int | None = None
 
@@ -840,6 +1106,12 @@ class SttModelSession:
             return
         handle, self.handle = self.handle, None
         self.loaded_key = None
+        if self._native is not None:
+            native, self._native = self._native, None
+            try:
+                native.close()
+            except (OSError, RuntimeError, ValueError):
+                pass
         if self._unloader is not None:
             try:
                 self._unloader(handle)
@@ -866,38 +1138,51 @@ class SttModelSession:
         if self._loader is not None:
             self.handle = self._loader(weights, binary, is_nano, threads)
         else:
-            if not binary or not os.path.exists(binary):
-                raise RuntimeError(
-                    "transcribe.cpp not found. Set MACSHELL_TRANSCRIBE_BIN or install transcribe-cli."
-                )
             if not weights or not os.path.exists(weights):
                 raise RuntimeError(
                     "Cohere Transcribe model not found. Set MACSHELL_TRANSCRIBE_MODEL to a GGUF file."
                 )
-            # Keep the GGUF memory-mapped & pre-faulted in the persistent worker so page-cache weights stay
-            # resident across chunks and consecutive recordings (released via MADV_DONTNEED on idle unload).
-            fd = os.open(weights, os.O_RDONLY)
-            try:
-                size = os.fstat(fd).st_size
-                if size > 0:
-                    mmap_mod = _lazy("mmap")
-                    mm = mmap_mod.mmap(fd, 0, access=mmap_mod.ACCESS_READ)
-                    willneed = getattr(mmap_mod, "MADV_WILLNEED", None)
-                    if willneed is not None:
-                        try:
-                            mm.madvise(willneed)
-                        except OSError:
-                            pass
-                    self._mm = mm
-                    self._fd = fd
-                else:
-                    os.close(fd)
-            except Exception:
+            native = None
+            if os.environ.get("MACSHELL_TRANSCRIBE_NATIVE", "1") != "0":
                 try:
-                    os.close(fd)
-                except OSError:
-                    pass
-                raise
+                    native = open_native_transcribe_session(weights, binary, threads=threads, nano=is_nano)
+                except (OSError, RuntimeError, ValueError):
+                    native = None
+            if native is not None:
+                self._native = native
+                self.handle = native
+                self.backend = "ctypes"
+            else:
+                if not binary or not os.path.exists(binary):
+                    raise RuntimeError(
+                        "transcribe.cpp not found. Set MACSHELL_TRANSCRIBE_BIN or install transcribe-cli."
+                    )
+                if self.backend != "custom":
+                    self.backend = "mmap-cli"
+                # Keep the GGUF memory-mapped & pre-faulted in the persistent worker so page-cache weights stay
+                # resident across chunks and consecutive recordings (released via MADV_DONTNEED on idle unload).
+                fd = os.open(weights, os.O_RDONLY)
+                try:
+                    size = os.fstat(fd).st_size
+                    if size > 0:
+                        mmap_mod = _lazy("mmap")
+                        mm = mmap_mod.mmap(fd, 0, access=mmap_mod.ACCESS_READ)
+                        willneed = getattr(mmap_mod, "MADV_WILLNEED", None)
+                        if willneed is not None:
+                            try:
+                                mm.madvise(willneed)
+                            except OSError:
+                                pass
+                        self._mm = mm
+                        self._fd = fd
+                    else:
+                        os.close(fd)
+                except Exception:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    raise
         self.loaded_key = key
         self.load_count += 1
         return False, (time.monotonic() - t0) * 1000.0
@@ -933,6 +1218,13 @@ class SttModelSession:
             )
             if isinstance(res, str):
                 res = {"text": res, "realtime": None}
+        elif self._native is not None:
+            res = self._native.transcribe(
+                wav_path,
+                language=language,
+                timeout=timeout,
+                allow_empty=allow_empty,
+            )
         else:
             res = _run_transcribe_cli(
                 wav_path,
@@ -963,17 +1255,18 @@ class SttWorker:
         self.lock = _threading().RLock()
 
     def status(self) -> dict[str, Any]:
-        with self.lock:
-            return {
-                "ok": True,
-                "pid": os.getpid(),
-                "loaded": self.session.loaded_key is not None,
-                "model": self.session.loaded_key[0] if self.session.loaded_key else "",
-                "backend": self.session.backend,
-                "loadCount": self.session.load_count,
-                "requests": self.session.requests,
-                "idleTimeout": self.idle_timeout,
-            }
+        # Lock-free: ping/status must answer immediately even while a chunk transcribes under self.lock (AI2-BUG-007).
+        key = self.session.loaded_key
+        return {
+            "ok": True,
+            "pid": os.getpid(),
+            "loaded": key is not None,
+            "model": key[0] if key else "",
+            "backend": self.session.backend,
+            "loadCount": self.session.load_count,
+            "requests": self.session.requests,
+            "idleTimeout": self.idle_timeout,
+        }
 
     def handle(self, req: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         """Handle one NDJSON worker request. Returns `(response, should_stop)`."""
@@ -1095,27 +1388,17 @@ def worker_serve(
     select = _lazy("select")
     struct = _lazy("struct")
     my_uid = os.getuid()
-    try:
-        while not stop_event.is_set():
-            remaining = (w.last_activity + w.idle_timeout) - time.monotonic()
-            if remaining <= 0:
-                break
-            try:
-                ready, _, _ = select.select([server], [], [], min(remaining, 0.5))
-            except (OSError, ValueError):
-                break
-            if not ready:
-                continue
-            try:
-                conn, _ = server.accept()
-            except OSError:
-                break
+    active = [0]
+    workers: list[Any] = []
+
+    def handle_conn(conn: Any) -> None:
+        try:
             with conn:
                 try:
                     conn.settimeout(5.0)
                     uid = struct.unpack("3i", conn.getsockopt(_socket().SOL_SOCKET, _socket().SO_PEERCRED, 12))[1]
                     if uid != my_uid:
-                        continue
+                        return
                     raw = _recv_line(conn)
                     req = _json().loads(raw) if raw else {}
                     if not isinstance(req, dict):
@@ -1129,8 +1412,40 @@ def worker_serve(
                         conn.sendall((_json().dumps({"ok": False, "error": str(err)}) + "\n").encode())
                     except OSError:
                         pass
+        finally:
+            active[0] -= 1
+
+    try:
+        while not stop_event.is_set():
+            if active[0] == 0:
+                remaining = (w.last_activity + w.idle_timeout) - time.monotonic()
+                if remaining <= 0:
+                    break
+                timeout = min(remaining, 0.5)
+            else:
+                timeout = 0.5
+            try:
+                ready, _, _ = select.select([server], [], [], timeout)
+            except (OSError, ValueError):
+                break
+            if not ready:
+                continue
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                break
+            active[0] += 1
+            th = _threading().Thread(target=handle_conn, args=(conn,), daemon=True)
+            workers.append(th)
+            workers[:] = [t for t in workers if t.is_alive()]
+            th.start()
     finally:
         cleanup()
+        for t in workers:
+            try:
+                t.join(timeout=1.0)
+            except RuntimeError:
+                pass
         try:
             atexit.unregister(cleanup)
         except (AttributeError, RuntimeError):
@@ -1301,6 +1616,8 @@ class StreamingTranscriber:
         self.transcript = ""
         self.last_error = ""
         self._chunk_idx = 0
+        self._chunk_retries = 0
+        self.failed_chunks = 0
 
     def start(self) -> None:
         self._thread = _threading().Thread(target=self._run, daemon=True)
@@ -1327,17 +1644,20 @@ class StreamingTranscriber:
                         return res
             except OSError:
                 pass
+        # AI2-BUG-011: forward allow_empty consistently; never swallow missing binary / crash / timeout errors.
+        kwargs = {
+            "model": self.model,
+            "bin_path": self.bin_path,
+            "language": self.language,
+            "allow_empty": allow_empty,
+        }
         try:
-            return self.transcribe_fn(
-                wav_path,
-                model=self.model,
-                bin_path=self.bin_path,
-                language=self.language,
-            )
-        except RuntimeError:
-            if allow_empty:
-                return {"text": ""}
-            raise
+            return self.transcribe_fn(wav_path, **kwargs)
+        except TypeError as err:
+            if "allow_empty" not in _text(err):
+                raise
+            kwargs.pop("allow_empty", None)
+            return self.transcribe_fn(wav_path, **kwargs)
 
     def _ensure_header(self) -> bool:
         if self._data_offset > 0:
@@ -1408,14 +1728,30 @@ class StreamingTranscriber:
                 break
             chunk_pcm = pcm[:cut_bytes]
             step = cut_bytes - (overlap_bytes if need_overlap and cut_bytes > overlap_bytes else 0)
-            self._cursor += max(2, (step // 2) * 2)
+            advance = max(2, (step // 2) * 2)
             had_ov = self._prev_overlap
+            if not pcm_has_speech(chunk_pcm, sample_rate=self._sample_rate):
+                # Silence-skipped chunk: advance past it without touching the transcript.
+                self._cursor += advance
+                self._prev_overlap = need_overlap
+                self._chunk_retries = 0
+                continue
+            try:
+                self._transcribe_pcm_chunk(chunk_pcm, had_overlap=had_ov, allow_empty=True)
+            except (OSError, RuntimeError, ValueError) as err:
+                # AI2-BUG-006: never advance the cursor before the chunk succeeded: audio stays in the tail.
+                self.last_error = _text(err)
+                self._chunk_retries += 1
+                if self._chunk_retries >= 2:
+                    # Repeated failure: remember it and let finalize() fall back to a full-WAV transcription.
+                    self.failed_chunks += 1
+                    self._cursor += advance
+                    self._prev_overlap = need_overlap
+                    self._chunk_retries = 0
+                break
+            self._chunk_retries = 0
+            self._cursor += advance
             self._prev_overlap = need_overlap
-            if pcm_has_speech(chunk_pcm, sample_rate=self._sample_rate):
-                try:
-                    self._transcribe_pcm_chunk(chunk_pcm, had_overlap=had_ov, allow_empty=True)
-                except (OSError, RuntimeError, ValueError) as err:
-                    self.last_error = _text(err)
 
     def _run(self) -> None:
         # Warm the persistent STT worker in parallel with the start of recording (hidden off Stop->Text).
@@ -1436,6 +1772,18 @@ class StreamingTranscriber:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=60.0)
         t0 = time.monotonic()
+        if self.failed_chunks > 0:
+            # AI2-BUG-006: a chunk failed repeatedly; transcribe the complete WAV once so no speech is lost.
+            res = self._call_stt(self.wav_path, allow_empty=False)
+            text = res.get("text", res if isinstance(res, str) else "") if isinstance(res, dict) else str(res or "")
+            return {
+                "text": str(text).strip(),
+                "chunks": max(1, self.chunks_processed),
+                "streamed": False,
+                "fullFallback": True,
+                "failedChunks": self.failed_chunks,
+                "stopToTextMs": round((time.monotonic() - t0) * 1000.0, 2),
+            }
         if self.chunks_processed > 0:
             tail = self._read_available_pcm()
             if tail and pcm_has_speech(tail, sample_rate=self._sample_rate):
@@ -1541,6 +1889,9 @@ class Daemon:
         self.stream_poll_interval = stream_poll_interval
         self.streamer: StreamingTranscriber | None = None
         self.lock = _threading().RLock()
+        self._event_cond = _threading().Condition()
+        self.event_seq = 0
+        self._wake: Any = None
         self.state = "idle"
         self.recorder: Recorder | None = None
         self.seconds = 0
@@ -1555,6 +1906,18 @@ class Daemon:
         self.auto_paste = False
         self.device = ""
         self.started_at = 0.0
+
+    def _notify_event(self) -> None:
+        cond = self._event_cond
+        with cond:
+            self.event_seq += 1
+            cond.notify_all()
+        cb = self._wake
+        if cb is not None:
+            try:
+                cb()
+            except OSError:
+                pass
 
     def status(self) -> dict[str, Any]:
         with self.lock:
@@ -1584,6 +1947,7 @@ class Daemon:
         with self.lock:
             if self.state == "recording":
                 self.transcript = text
+        self._notify_event()
 
     def start(self, source: str = "mic", mode: str = "note", language: str = "auto",
               device: str = "", auto_paste: bool = False, nano: bool = False) -> dict[str, Any]:
@@ -1607,6 +1971,7 @@ class Daemon:
                     f"{avail['bin'] or 'transcribe.cpp'} / {avail['model'] or 'Cohere model'}"
                 )
                 self.state = "idle"
+                self._notify_event()
                 return self.status()
             self.source = "system" if system else "mic"
             self.mode = "dictation" if mode == "dictation" else "note"
@@ -1625,6 +1990,7 @@ class Daemon:
                 rec.cleanup()
                 self.error = f"could not start recorder: {_text(err)}"
                 self.state = "idle"
+                self._notify_event()
                 return self.status()
             self.recorder = rec
             self.state = "recording"
@@ -1645,6 +2011,7 @@ class Daemon:
                 )
                 self.streamer = streamer
                 streamer.start()
+            self._notify_event()
             return self.status()
 
     def stop(self, background: bool = False) -> dict[str, Any]:
@@ -1663,6 +2030,7 @@ class Daemon:
             self.streamer = None
             self.state = "transcribing"
             self.error = "" if code == 0 else f"recorder exited with {code}"
+        self._notify_event()
         if background:
             _threading().Thread(target=self._transcribe, args=(rec, streamer), daemon=True).start()
         else:
@@ -1702,6 +2070,7 @@ class Daemon:
             rec.cleanup()
             with self.lock:
                 self.state = "idle"
+            self._notify_event()
 
     def toggle(self, background: bool = False, **kwargs: Any) -> dict[str, Any]:
         with self.lock:
@@ -1719,6 +2088,7 @@ class Daemon:
                 return self.status()
             self.state = "summarizing"
             self.error = ""
+        self._notify_event()
         if background:
             _threading().Thread(target=self._summarize, args=(body,), daemon=True).start()
         else:
@@ -1737,6 +2107,7 @@ class Daemon:
             with self.lock:
                 if self.state == "summarizing":     # a recording started meanwhile keeps its state
                     self.state = "idle"
+            self._notify_event()
 
     def list_transcripts(self, limit: int = 12) -> list[dict[str, Any]]:
         tdir = _Path(TRANSCRIPT_DIR)
@@ -1883,91 +2254,278 @@ def _handle(daemon: Daemon, req: dict[str, Any]) -> dict[str, Any]:
     return {"ok": False, "error": f"unknown command: {cmd}"}
 
 
+def _daemon_idle_timeout(override: float | None = None) -> float:
+    if override is not None:
+        return max(0.05, float(override))
+    raw = os.environ.get("MACSHELL_TRANSCRIBE_IDLE", "")
+    if raw:
+        try:
+            return max(0.05, float(raw))
+        except ValueError:
+            pass
+    return max(0.05, DAEMON_IDLE_TIMEOUT)
+
+
 def serve() -> int:
-    if os.path.dirname(SOCKET_PATH) == RUNTIME_DIR:
+    sock_path = SOCKET_PATH
+    lock_path = LOCK_PATH
+    if os.path.dirname(sock_path) == RUNTIME_DIR:
         _load("ai_core").ensure_runtime_dir(RUNTIME_DIR)  # 0700, ours, not a symlink
     else:
-        _Path(SOCKET_PATH).parent.mkdir(parents=True, exist_ok=True)      # MACSHELL_TRANSCRIBE_SOCKET override
+        _Path(sock_path).parent.mkdir(parents=True, exist_ok=True)      # MACSHELL_TRANSCRIBE_SOCKET override
     fcntl = _lazy("fcntl")
-    lock_file = os.fdopen(_load("ai_core").open_secure_file(LOCK_PATH, os.O_WRONLY | os.O_CREAT, 0o600), "w")
+    lock_file = os.fdopen(_load("ai_core").open_secure_file(lock_path, os.O_WRONLY | os.O_CREAT, 0o600), "w")
     try:
         fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         lock_file.close()
         return 0  # another daemon already owns the socket
     try:
-        if _Path(SOCKET_PATH).exists():
-            _Path(SOCKET_PATH).unlink()
+        if _Path(sock_path).exists():
+            _Path(sock_path).unlink()
     except OSError:
         pass
 
     daemon = Daemon()
+    idle_timeout = _daemon_idle_timeout()
     stop_event = _threading().Event()
     server = _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM)
-    server.settimeout(0.5)
+    select = _lazy("select")
+    struct = _lazy("struct")
+    json_mod = _json()
+    my_uid = os.getuid()
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
+    conns: set = set()
+    conns_lock = _threading().Lock()
+    active = [0]
+    workers: list[Any] = []
 
     def cleanup() -> None:
         daemon.cleanup()
+        with conns_lock:
+            open_conns = list(conns)
+        for c in open_conns:
+            try:
+                c.close()
+            except OSError:
+                pass
         try:
             server.close()
         except OSError:
             pass
         try:
-            _Path(SOCKET_PATH).unlink()
+            _Path(sock_path).unlink()
         except OSError:
             pass
+        for fd in (wake_r, wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     atexit = _lazy("atexit")
     atexit.register(cleanup)
 
+    def wake() -> None:
+        try:
+            os.write(wake_w, b"x")
+        except OSError:
+            pass
+
+    daemon._wake = wake
+
     def on_signal(_signum: int, _frame: Any) -> None:
         stop_event.set()
+        wake()
 
-    _signal().signal(_signal().SIGTERM, on_signal)
-    _signal().signal(_signal().SIGINT, on_signal)
+    if _threading().current_thread() is _threading().main_thread():
+        _signal().signal(_signal().SIGTERM, on_signal)
+        _signal().signal(_signal().SIGINT, on_signal)
 
     old_umask = os.umask(0o177)                           # the socket is 0600 from the moment it exists
     try:
-        server.bind(str(SOCKET_PATH))
+        server.bind(str(sock_path))
     finally:
         os.umask(old_umask)
-    server.listen(8)
-    try:
+    server.listen(16)
+
+    def send_line(conn: Any, obj: dict[str, Any]) -> None:
+        conn.sendall((json_mod.dumps(obj, ensure_ascii=False) + "\n").encode())
+
+    def push_events(conn: Any) -> None:
+        """Push status events over one long-lived connection (AI2-BUG-005/Wave-6 client mode)."""
+        last_seq = -1
         while not stop_event.is_set():
+            st = daemon.status()
+            with daemon._event_cond:
+                seq = daemon.event_seq
+            if seq != last_seq or st.get("state") == "recording":
+                send_line(conn, {"type": "event", **st})
+                last_seq = seq
+            with daemon._event_cond:
+                daemon._event_cond.wait(timeout=1.0)
             try:
-                conn, _ = server.accept()
-            except _socket().timeout:
-                continue
+                readable, _, _ = select.select([conn], [], [], 0)
+                if readable:
+                    peek = conn.recv(1, _socket().MSG_PEEK)
+                    if not peek:
+                        break
             except OSError:
                 break
-            with conn:
+
+    def handle_conn(conn: Any) -> None:
+        try:
+            try:
+                conn.settimeout(30.0)
+                uid = struct.unpack("3i", conn.getsockopt(_socket().SOL_SOCKET, _socket().SO_PEERCRED, 12))[1]
+                if uid != my_uid:
+                    return
+                raw = _recv_line(conn)
+                req = json_mod.loads(raw) if raw else {}
+                if not isinstance(req, dict):
+                    req = {}
+                cmd = str(req.get("cmd", ""))
+                if cmd == "subscribe":
+                    push_events(conn)
+                    return
+                resp = _handle(daemon, req)
+                send_line(conn, resp)
+                if cmd == "shutdown":
+                    stop_event.set()
+                    wake()
+            except (OSError, ValueError, json_mod.JSONDecodeError, struct.error) as err:
                 try:
-                    raw = _recv_line(conn)
-                    req = _json().loads(raw) if raw else {}
-                    if not isinstance(req, dict):
-                        req = {}
-                    resp = _handle(daemon, req)
-                    conn.sendall((_json().dumps(resp, ensure_ascii=False) + "\n").encode())
-                    if req.get("cmd") == "shutdown":
-                        stop_event.set()
-                except (OSError, ValueError, _json().JSONDecodeError) as err:
-                    try:
-                        conn.sendall((_json().dumps({"ok": False, "error": str(err)}) + "\n").encode())
-                    except OSError:
-                        pass
+                    send_line(conn, {"ok": False, "error": str(err)})
+                except OSError:
+                    pass
+        finally:
+            with conns_lock:
+                conns.discard(conn)
+            active[0] -= 1
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    last_activity = [time.monotonic()]
+    last_state = ["idle"]
+    try:
+        while not stop_event.is_set():
+            now = time.monotonic()
+            with daemon.lock:
+                state = daemon.state
+            if state == "idle" and last_state[0] != "idle":
+                last_activity[0] = now
+            last_state[0] = state
+            timeout: float | None = None
+            if state == "idle" and active[0] == 0:
+                remaining = (last_activity[0] + idle_timeout) - now
+                if remaining <= 0:
+                    break
+                timeout = remaining
+            try:
+                ready, _, _ = select.select([server, wake_r], [], [], timeout)
+            except InterruptedError:
+                continue
+            except (OSError, ValueError):
+                break
+            if wake_r in ready:
+                try:
+                    os.read(wake_r, 4096)
+                except OSError:
+                    pass
+            if server in ready:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    break
+                last_activity[0] = time.monotonic()
+                with conns_lock:
+                    conns.add(conn)
+                active[0] += 1
+                th = _threading().Thread(target=handle_conn, args=(conn,), daemon=True)
+                workers.append(th)
+                workers[:] = [t for t in workers if t.is_alive()]
+                th.start()
+            if stop_event.is_set():
+                break
     finally:
         daemon.cleanup()
+        for t in workers:
+            try:
+                t.join(timeout=1.0)
+            except RuntimeError:
+                pass
+        cleanup()
         try:
-            server.close()
-        except OSError:
+            atexit.unregister(cleanup)
+        except (AttributeError, RuntimeError):
             pass
         try:
-            _Path(SOCKET_PATH).unlink()
+            lock_file.close()
         except OSError:
             pass
-        lock_file.close()
     return 0
 
+
+# ── persistent NDJSON client (AI2-PERF-001 / Wave 6 MacBar.qml preparation) ──
+
+def _client_with_daemon(req: dict[str, Any], timeout: float) -> dict[str, Any]:
+    ac = _load("ai_core")
+    try:
+        out = ac.with_daemon(lambda: ac.request_unix(SOCKET_PATH, req, timeout), _spawn_daemon)
+        return out if isinstance(out, dict) else {"ok": False, "error": "bad-reply"}
+    except (OSError, ValueError, RuntimeError):
+        return {"ok": False, "error": "no-daemon"}
+
+
+def _client_request(req: dict[str, Any], client: Any) -> None:
+    req_id = req.get("id", req.get("reqId", 0))
+    cmd = str(req.get("cmd") or req.get("op") or "")
+    ac = _load("ai_core")
+    if cmd == "subscribe":
+        # One long-lived socket; daemon pushes `{"type":"event", ...}` status lines (partial transcripts, state).
+        timeout = 3660.0
+        client.open(
+            lambda: ac.with_daemon(lambda: ac.open_unix(SOCKET_PATH, {"cmd": "subscribe"}, timeout), _spawn_daemon),
+            req_id, "done", {"ok": False, "error": "no-daemon", "subscribe": True}, timeout,
+        )
+        return
+    if cmd == "status" and not os.path.exists(SOCKET_PATH):
+        idle = Daemon().status()
+        idle.update({"ok": True, "running": False})
+        client.write({"type": "done", "id": req_id, **idle})
+        return
+    payload = {
+        "cmd": cmd,
+        "source": req.get("source", "mic"),
+        "mode": req.get("mode", "note"),
+        "language": req.get("language", "auto"),
+        "device": req.get("device", ""),
+        "autoPaste": bool(req.get("autoPaste", False)),
+        "nano": bool(req.get("nano", False)),
+        "text": req.get("text", ""),
+    }
+    timeout = 8.0 if cmd in ("start", "toggle", "summary", "status", "list", "copy", "paste", "worker_status") else 15.0
+    if cmd in ("start", "toggle", "summary", "subscribe"):
+        client.open(
+            lambda: ac.with_daemon(lambda: ac.open_unix(SOCKET_PATH, payload, timeout + 20.0), _spawn_daemon),
+            req_id, "done", {"ok": False, "error": "no-daemon"}, timeout + 20.0,
+        )
+        return
+    try:
+        resp = ac.request_unix(SOCKET_PATH, payload, timeout) if os.path.exists(SOCKET_PATH) else None
+    except (OSError, ValueError, RuntimeError):
+        resp = None
+    if not isinstance(resp, dict):
+        resp = {"ok": False, "error": "no-daemon"}
+    client.write({"type": "done", "id": req_id, **resp})
+
+
+def client_loop() -> int:
+    """Persistent stdin/stdout NDJSON client for MacBar.qml: 0 idle forks, request/response + push events."""
+    return _load("ai_core").NdjsonClient().run(_client_request, idle=3660.0)
 
 def _print(payload: dict[str, Any]) -> None:
     print(_json().dumps(payload, ensure_ascii=False))
@@ -1976,7 +2534,7 @@ def _print(payload: dict[str, Any]) -> None:
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw:
-        sys.stderr.write("usage: live-transcribe.py <start|toggle|stop|status|list|summary|copy|paste|serve|shutdown>\n")
+        sys.stderr.write("usage: live-transcribe.py <start|toggle|stop|status|list|summary|copy|paste|serve|client|shutdown>\n")
         return 2
     class _Args:
         pass
@@ -2038,9 +2596,12 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd in ("copy", "paste"):
         if len(raw) >= 2:
             args.text_pos = raw[1]
-    elif args.cmd not in ("stop", "status", "list", "serve", "shutdown"):
+    elif args.cmd not in ("stop", "status", "list", "serve", "shutdown", "client"):
         sys.stderr.write(f"unknown command: {args.cmd}\n")
         return 2
+
+    if args.cmd == "client":
+        return client_loop()
 
     if args.cmd == "serve":
         return serve()
