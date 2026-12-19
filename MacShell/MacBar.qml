@@ -1402,6 +1402,8 @@ Scope {
     // Every node is bound only while something reads their properties: an open popover (pickers, mixer) or the audio hub's
     // Discord call detection outside Game Mode. Bound, each stream's volume/property updates wake the shell (PERF-017).
     PwObjectTracker { objects: root.popCount > 0 || (root.showAudioHub && !root.gaming) ? omValues(Pipewire.nodes) : [] }
+    // The outputs alone stay bound always: btSinkScan needs a new headset's properties also in Game Mode / without the hub.
+    PwObjectTracker { objects: MenuBar.deviceSinks(omValues(Pipewire.nodes)) }
     function audioDevices(wantOutput) {
         var ns = omValues(Pipewire.nodes), out = [];
         for (var i = 0; i < ns.length; i++) {

@@ -622,3 +622,10 @@ function lruPut(list, entry, max) {
     out.push(entry);
     return out.length > max ? out.slice(out.length - max) : out;
 }
+
+// The device outputs (sinks that are not streams). Their name and type are known before a node is bound, its properties
+// (api.bluez5.profile, device.bus) only after. The Bluetooth auto-switch reads those of every output, so the outputs stay
+// bound while the stream-heavy full node list is not (PERF-017 review: Game Mode left a new headset unbound).
+function deviceSinks(nodes) {
+    return (nodes || []).filter(function (n) { return n && n.isSink && !n.isStream; });
+}

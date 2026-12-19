@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 const mbSrc = readFileSync(new URL("../MacShell/MenuBar.js", import.meta.url), "utf8").replace(/^\s*\.pragma\s+library\s*/m, "");
 const MB = new Function(`${mbSrc}\nreturn { normalizeAddr, isFocusReturn, shouldDismissOnHyprEvent, spotHomeQuery, monitorRuleLua,
-    luaString, lruGet, lruPut, POINTER_REFOCUS_DISPATCH };`)();
+    luaString, lruGet, lruPut, deviceSinks, POINTER_REFOCUS_DISPATCH };`)();
 const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
 // a regex check on (large) QML text that reports the pattern, not the whole file
 const has = (text, re, msg) => assert.ok(re.test(text), msg || `missing: ${re}`);
@@ -166,6 +166,50 @@ assert.ok(!/function refreshActive\(\)[^\n]*awProc\.running = true/.test(bar), "
 has(body("function readActive("), /MenuBar\.ipcActiveWindow\(Hyprland\.toplevels\.values, root\.gameActiveAddr\)/);
 has(bar, /PwObjectTracker \{ objects: root\.popCount > 0 \|\| \(root\.showAudioHub && !root\.gaming\) \? omValues\(Pipewire\.nodes\) : \[\] \}/);
 has(bar, /running: root\.barEnabled && root\.showAudioHub && !root\.gaming\s*\n\s*&& \(root\.shouldPollDiscord\(/);
+
+// PERF-017 review: with the full node list unbound (Game Mode, or no audio hub, no popover) a Bluetooth headset that
+// connects must still get bound, or btSinkScan sees ready === false forever and retries every 1.5 s without switching.
+// Every PwObjectTracker's objects expression is evaluated against fake state; a node counts as bound when any tracker
+// lists it, then the real btSinkScan body runs on the result.
+{
+    const trackers = [...bar.matchAll(/PwObjectTracker \{ objects: ([^\n]+) \}/g)].map((m) => m[1]);
+    assert.ok(trackers.length >= 4, "PwObjectTracker declarations found");
+    const evalBound = (state, nodes) => {
+        const scope = { ...state, root: state, Pipewire: { nodes: { values: nodes }, linkGroups: { values: [] } }, MenuBar: MB,
+            omValues: (m) => (m ? m.values : []) };
+        const bound = new Set();
+        for (const expr of trackers) for (const o of new Function("s", `with (s) { return (${expr}); }`)(scope) || []) bound.add(o);
+        return bound;
+    };
+    const sb = bar.indexOf("{", bar.indexOf("function btSinkScan(")) + 1;
+    let se = sb;
+    for (let d = 1; d > 0; se++) d += bar[se] === "{" ? 1 : bar[se] === "}" ? -1 : 0;
+    const scan = new Function("root", "nodes", "now", "with (root) {" + bar.slice(sb, se - 1) + "}");
+    const props = { alsa: { "device.api": "alsa" }, buds: { "device.api": "bluez5", "api.bluez5.profile": "a2dp-sink" },
+        spk: { "device.bus": "bluetooth", "api.bluez5.address": "11:22:33:44:55:66" } };
+    // a PipeWire node: name and type from the registry, properties only once a tracker binds it
+    const node = (name, kind, p) => ({ name, isSink: kind !== "source", isStream: kind === "stream", ready: false, real: p || {}, properties: {} });
+    const bind = (nodes, bound) => nodes.forEach((n) => { n.ready = bound.has(n); n.properties = n.ready ? n.real : {}; });
+    for (const state of [{ popCount: 0, showAudioHub: true, gaming: true }, { popCount: 0, showAudioHub: false, gaming: false }]) {
+        const alsa = node("alsa_output.pci.analog-stereo", "sink", props.alsa);
+        const game = node("game", "stream", {});
+        const mic = node("alsa_input.pci.analog-stereo", "source", {});
+        const st = { btSinkSeen: {}, btSinkPrimed: false, btSinkProf: {} };
+        let nodes = [alsa, game, mic];
+        bind(nodes, evalBound(state, nodes));
+        assert.equal(game.ready, false, "streams stay unbound while nothing reads them (PERF-017)");
+        assert.equal(alsa.ready, true, "outputs are always bound");
+        assert.equal(scan(st, nodes, 0).node, null);
+        for (const [i, nw] of [node("bluez_output.AA_BB_CC_DD_EE_FF.1", "sink", props.buds), node("bt_speaker", "sink", props.spk)].entries()) {
+            nodes = [...nodes, nw];
+            bind(nodes, evalBound(state, nodes));
+            const r = scan(st, nodes, 20000 * (i + 1));
+            assert.equal(r.retry, false, `${nw.name}: no endless retry (${JSON.stringify(state)})`);
+            assert.equal(r.node, nw, `${nw.name}: auto-switch picks the new Bluetooth output (${JSON.stringify(state)})`);
+        }
+    }
+    assert.deepEqual(MB.deviceSinks([{ isSink: true, isStream: true }, null, { isSink: false, isStream: false }]), []);
+}
 
 // ═════════════ shell scripts, run for real against stubs ═════════════
 const tmp = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "wave3-"));
