@@ -63,7 +63,8 @@ HEALTH_POLL_SEC = 0.02
 SOCK_NAME = "macshell-notif-ai.sock"
 LOCK_NAME = "macshell-notif-ai.lock"
 KEY_NAME = "macshell-notif-ai.key"
-MAX_REQUEST_BYTES = 4 * 1024 * 1024
+MAX_REQUEST_BYTES = 256 * 1024     # one NDJSON request line; the clients send a few KiB, 300 KiB is abuse
+MAX_MODEL_RESPONSE_BYTES = 256 * 1024   # one chat reply from llama-server; past it the answer is unreadable
 
 DISABLED = {"ok": False, "error": "disabled"}
 _LAZY = {}
@@ -370,6 +371,8 @@ class NotifDaemon:
             p, self.proc = self.proc, None
             self.model = ""
             self._verified = False
+        # The keep-alive connection went to the server we are about to kill: drop it instead of reusing a dead socket.
+        self._drop_model_conn()
         _core.terminate_group(p)
 
     def ensure_llama(self, model: str) -> str:
@@ -377,7 +380,7 @@ class NotifDaemon:
             if self.proc and self.proc.poll() is None and self.model == model:
                 if getattr(self, "_verified", False):
                     return ""
-                if _core.port_owned_by_process_group(self.port, self.proc.pid):
+                if _core.port_owned_by_process_group(self.port, self.proc.pid, host="127.0.0.1"):
                     try:
                         status, _ = _core.http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                         if status == 200:
@@ -413,7 +416,7 @@ class NotifDaemon:
                     self.model = ""
                     return "llama-server exited (see ~/.cache/macshell/notif-ai-llama.log)"
                 if _port_accepts(self.port):
-                    if not _core.port_owned_by_process_group(self.port, self.proc.pid):
+                    if not _core.port_owned_by_process_group(self.port, self.proc.pid, host="127.0.0.1"):
                         self.stop_llama()
                         return "the local model port was taken by another process"
                     try:
@@ -449,6 +452,53 @@ class NotifDaemon:
             content = ""
         return str(content or "")
 
+    def _drop_model_conn(self) -> None:
+        """Close and forget the keep-alive connection (stop, target change, error, truncated or oversized body)."""
+        conn, self._keep_conn, self._keep_target = getattr(self, "_keep_conn", None), None, None
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _post_model(self, host: str, port: int, key: str, body: dict):
+        """POST /v1/chat/completions on a reused keep-alive connection to the current model target.
+
+        Five consecutive triage requests cost one TCP(+HTTP) handshake instead of five. The connection is dropped
+        whenever it cannot carry another request: the server asked to close, the body exceeded the read cap (unread
+        bytes would poison the next response), the target changed, or the request failed.
+        """
+        http = _lazy("http.client")
+        target = (host, int(port), key)
+        conn = getattr(self, "_keep_conn", None)
+        if conn is not None and getattr(self, "_keep_target", None) != target:
+            self._drop_model_conn()
+            conn = None
+        if conn is None:
+            conn = http.HTTPConnection(host, int(port), timeout=ASK_TIMEOUT)
+            self._keep_conn, self._keep_target = conn, target
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        try:
+            # `request()` connects lazily, so a reused connection carries the next request without a new handshake.
+            conn.request("POST", "/v1/chat/completions", _lazy("json").dumps(body, allow_nan=False), headers)
+            r = conn.getresponse()
+            data = r.read(MAX_MODEL_RESPONSE_BYTES + 1)
+        except (OSError, ValueError, http.HTTPException):
+            no_socket = conn.sock is None      # connect() failed before a single byte went out
+            self._drop_model_conn()
+            if no_socket:
+                # Nothing was sent: the one-shot helper reports exactly the same connect error.
+                return _core.http_json(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
+            raise
+        if r.will_close or len(data) > MAX_MODEL_RESPONSE_BYTES:
+            self._drop_model_conn()
+        try:
+            return r.status, _lazy("json").loads(data or b"{}")
+        except (ValueError, RecursionError):
+            return r.status, {}
+
     def _complete(self, model: str, body: dict):
         core = _shared_core()
         shared = _lease_shared(core, model)                  # AI-PERF-003: Shell AI's GPU server, same GGUF
@@ -462,8 +512,7 @@ class NotifDaemon:
                 host, port, key = shared[0], shared[1], shared[2]
             status, data, failure = None, {}, None
             try:
-                status, data = _core.http_json(host, port, "POST", "/v1/chat/completions", shared_body,
-                                               key, ASK_TIMEOUT)
+                status, data = self._post_model(host, port, key, shared_body)
             except Exception as e:                         # OSError / HTTPException: the shared server is gone
                 failure = e.__class__.__name__
             # AI2-BUG-014: gone / 5xx / 408 falls back once, transparently, to the local CPU server; the stale
@@ -474,8 +523,7 @@ class NotifDaemon:
                 if err:
                     return {"ok": False, "error": "server", "detail": err}
                 try:
-                    return _core.http_json("127.0.0.1", self.port, "POST", "/v1/chat/completions", body,
-                                           self.key, ASK_TIMEOUT)
+                    return self._post_model("127.0.0.1", self.port, self.key, body)
                 except Exception as e:
                     self.stop_llama()
                     return {"ok": False, "error": "request", "detail": e.__class__.__name__}
@@ -484,7 +532,7 @@ class NotifDaemon:
         if err:
             return {"ok": False, "error": "server", "detail": err}
         try:
-            return _core.http_json("127.0.0.1", self.port, "POST", "/v1/chat/completions", body, self.key, ASK_TIMEOUT)
+            return self._post_model("127.0.0.1", self.port, self.key, body)
         except Exception as e:
             self.stop_llama()
             return {"ok": False, "error": "request", "detail": e.__class__.__name__}
@@ -575,7 +623,6 @@ class NotifDaemon:
                 seqs.discard(seq)
             self._triage_pending.append(((app, summary, body), box, done, seq, fallback))
             cv.notify_all()
-            cv.notify()
         if not done.wait(getattr(self, "wait_timeout", WAIT_TIMEOUT)) or not box:
             with cv:
                 for entry in list(self._triage_pending):
@@ -607,8 +654,10 @@ class NotifDaemon:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             break
-                        ordered = sorted(self._triage_pending, key=self._triage_entry_key)
-                        if len(ordered) >= MAX_TRIAGE_BATCH:
+                        if len(self._triage_pending) >= MAX_TRIAGE_BATCH:
+                            # Sort only when a full batch could be dispatched: the 150 ms window usually holds 1–2
+                            # entries, and an O(n log n) sort per wakeup for them was pure overhead.
+                            ordered = sorted(self._triage_pending, key=self._triage_entry_key)
                             # FIFO barrier: never dispatch a later accept_seq while an older one is still in flight.
                             boundary_seq = self._triage_entry_key(ordered[MAX_TRIAGE_BATCH - 1])[0]
                             seqs = getattr(self, "_inflight_seqs", None) or ()
@@ -948,7 +997,7 @@ def _with_daemon(req: dict) -> dict:
 
 
 def _client_request(req: dict, client) -> None:
-    req_id = req.get("id", 0)
+    req_id = _core.safe_req_id(req.get("id", 0))
     if req.get("op") == "stop":
         try:
             _request({"op": "stop"}, 5)         # no daemon: nothing to stop, and none is started for it

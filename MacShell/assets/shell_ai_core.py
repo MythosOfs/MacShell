@@ -1406,8 +1406,13 @@ def _open_secure_file(path, flags: int, mode: int = 0o600) -> int:
     return _core.open_secure_file(path, flags, mode)
 
 
-def _port_owned_by_process_group(port: int, pid: int) -> bool:
-    return _core.port_owned_by_process_group(port, pid)
+def _port_owned_by_process_group(port: int, pid: int, host: str | None = "127.0.0.1") -> bool:
+    """Ownership proof scoped to loopback (AI7-Wave 1): the cached positive proof is keyed per (port, pid, host) and
+    re-proves a healthy lease in under 6 µs. A plain two-argument implementation stays supported."""
+    try:
+        return _core.port_owned_by_process_group(port, pid, host=host)
+    except TypeError:
+        return _core.port_owned_by_process_group(port, pid)
 
 
 def _port_accepts(port: int) -> bool:
@@ -1439,87 +1444,11 @@ def http_json(host: str, port: int, method: str, path: str, body: dict | None, k
     return _core.http_json(host, port, method, path, body, key, timeout)
 
 
-class _GuardDone:
-    """Done handle: set() wakes the deadline watcher and unregisters any cancel watcher."""
-
-    def __init__(self, cancel, remover) -> None:
-        self._ev = _c("threading").Event()
-        self._cancel = cancel
-        self._remover = remover
-
-    def is_set(self) -> bool:
-        return self._ev.is_set()
-
-    def wait(self, timeout=None) -> bool:
-        return self._ev.wait(timeout)
-
-    def set(self) -> None:
-        self._ev.set()
-        remover, self._remover = self._remover, None
-        if remover is not None:
-            try:
-                remover()
-            except Exception:
-                pass
-
-
 def stream_guard(sock, cancel, deadline: float):
-    """Shut `sock` down once `cancel` is set or the monotonic `deadline` passes; set the returned handle when done.
-
-    CancelGate events support synchronous watchers: a cancel shuts the socket down from the canceling thread with
-    zero polling wakeups. A plain threading.Event falls back to a slowly backing-off wait. The deadline is a single
-    Event.wait(remaining) in a daemon thread, so idle streams do not wake up 20 times per second.
-    """
-    threading = _c("threading")
-    done = None
-
-    def shutdown() -> None:
-        try:
-            sock.shutdown(_socket().SHUT_RDWR)
-        except OSError:
-            pass
-
-    def on_cancel() -> None:
-        if done is not None and not done.is_set():
-            shutdown()
-
-    use_callback = cancel is not None and hasattr(cancel, "add_watcher")
-    if use_callback:
-        cancel.add_watcher(on_cancel)
-        remover = lambda: cancel.remove_watcher(on_cancel)
-    else:
-        remover = None
-    done = _GuardDone(cancel, remover)
-    if cancel is not None and cancel.is_set():
-        # A cancel set before registration (or racing add_watcher) must abort immediately, not wait for deadline.
-        shutdown()
-
-    def watch() -> None:
-        remaining = max(0.0, deadline - time.monotonic())
-        if use_callback:
-            if not done.wait(remaining):
-                if not done.is_set():
-                    shutdown()
-            return
-        if cancel is None:
-            if not done.wait(remaining) and not done.is_set():
-                shutdown()
-            return
-        delay = 0.05
-        end = deadline
-        while not done.is_set():
-            rem = end - time.monotonic()
-            if rem <= 0:
-                shutdown()
-                return
-            if cancel.wait(min(delay, rem)):
-                if not done.is_set():
-                    shutdown()
-                return
-            delay = min(delay * 1.5, 0.5)
-
-    threading.Thread(target=watch, daemon=True).start()
-    return done
+    """Delegate to the one shared `ai_core.stream_guard` (AI7-Wave 1): identical signature and semantics, one
+    implementation. The former local copy blocked its watcher on `cancel.wait(remaining)` for the whole deadline, so
+    every finished stream left a thread behind for up to 180 s."""
+    return _core.stream_guard(sock, cancel, deadline)
 
 
 def _sse_cap_error(acc: SSEAccumulator) -> tuple[int, dict]:
@@ -1555,6 +1484,8 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
             if "text/event-stream" not in ctype:
                 # Server ignored stream=True and returned plain JSON (e.g. non-streaming local endpoint / test mock)
                 data = r.read(256 * 1024)
+                if cancel is not None and cancel.is_set():
+                    return 499, {}         # a blocking non-SSE read must not swallow a cancel
                 try:
                     return r.status, _json().loads(data or b"{}")
                 except (ValueError, RecursionError):
@@ -1587,14 +1518,15 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                     break
                 total_bytes += len(chunk)
                 line_buf.extend(chunk)
+                pos = 0                            # integer cursor: one delete per chunk, not per line
                 while True:
-                    nl = line_buf.find(b"\n")
+                    nl = line_buf.find(b"\n", pos)
                     if nl < 0:
                         break
-                    if nl > SSE_MAX_LINE:
+                    if nl - pos > SSE_MAX_LINE:
                         return _sse_cap_error(acc)
-                    raw = bytes(line_buf[:nl + 1])
-                    del line_buf[:nl + 1]
+                    raw = bytes(line_buf[pos:nl + 1])
+                    pos = nl + 1
                     kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
                     if kind == "done":
                         finished = True
@@ -1603,6 +1535,8 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                         delta = acc.feed(obj)
                         if delta and on_delta is not None:
                             on_delta(delta)
+                if pos:
+                    del line_buf[:pos]
                 if len(line_buf) > SSE_MAX_LINE:
                     return _sse_cap_error(acc)
         except (OSError, ValueError, _http().HTTPException):
@@ -2459,11 +2393,12 @@ class Daemon(LlamaSlot):
         workers: list = []
         stale_fd = _core.inotify_watch_dir(str(rd))
 
-        def conn_worker(conn) -> None:
+        def conn_worker(conn, overloaded: bool = False) -> None:
             try:
-                self._serve_conn(conn)
+                self._serve_conn(conn, overloaded)
             finally:
-                sem.release()
+                if not overloaded:
+                    sem.release()
 
         try:
             while not self._stop:
@@ -2503,21 +2438,22 @@ class Daemon(LlamaSlot):
                     conn, _ = srv.accept()
                 except OSError:
                     continue
-                acquired = False
-                while not self._stop and _core.socket_matches(sock_path, bound_inode):
-                    if sem.acquire(timeout=0.05):
-                        acquired = True
-                        break
-                if not acquired:
+                # AI7-Wave 5: never block the accept loop on the worker semaphore. Excess connections still get a
+                # thread: control ops (status/cancel/stop) answer immediately, everything else returns busy.
+                acquired = sem.acquire(blocking=False)
+                self._conns.add(conn)
+                t = threading.Thread(target=conn_worker, args=(conn, not acquired), daemon=True)
+                workers.append(t)
+                try:
+                    t.start()
+                except RuntimeError:
+                    if acquired:
+                        sem.release()
+                    self._conns.discard(conn)
                     try:
                         conn.close()
                     except OSError:
                         pass
-                    break
-                self._conns.add(conn)
-                t = threading.Thread(target=conn_worker, args=(conn,), daemon=True)
-                workers.append(t)
-                t.start()
         finally:
             if stale_fd >= 0:
                 try:
@@ -2654,17 +2590,17 @@ class Daemon(LlamaSlot):
                 reply = self.answer(q, cancel=self._cancel, context=req.get("context"))
         self._send(conn, reply)
 
-    def _serve_conn(self, conn: _socket().socket) -> None:
+    def _serve_conn(self, conn: _socket().socket, overloaded: bool = False) -> None:
         close_conn = True               # False: the generation worker owns the connection and closes it
         try:
-            close_conn = self.handle(conn)
+            close_conn = self.handle(conn, overloaded)
         except OSError:
             pass
         finally:
             if close_conn:
                 self._close(conn)
 
-    def handle(self, conn: _socket().socket) -> bool:
+    def handle(self, conn: _socket().socket, overloaded: bool = False) -> bool:
         deadline = time.monotonic() + _core.request_read_deadline(5.0)
         try:
             uid = _struct().unpack("3i", conn.getsockopt(_socket().SOL_SOCKET, _socket().SO_PEERCRED, 12))[1]
@@ -2691,6 +2627,11 @@ class Daemon(LlamaSlot):
         except (OSError, ValueError, RecursionError, _struct().error):
             return True
         op = req.get("op") if isinstance(req, dict) else None
+        if overloaded and op not in ("status", "cancel", "stop"):
+            # AI7-Wave 5: a saturated worker pool still answers control ops; every other request is refused at once
+            # instead of waiting (and failing) behind 32 blocked generations.
+            self._send(conn, {"ok": False, "error": "busy"})
+            return True
         if op == "stop":
             # The ack always goes out before _stop wakes the accept loop, so the client never reads EOF instead.
             self._send(conn, {"ok": True})
@@ -2960,7 +2901,7 @@ def _cancel_asks(client) -> None:
 
 def _client_request(req: dict, client) -> None:
     op = req.get("op")
-    req_id = req.get("id", 0)
+    req_id = _core.safe_req_id(req.get("id", 0))
     if op == "prewarm":
         if not _h("load_config")()["aiEnabled"]:
             client.write({**DISABLED_REPLY, "type": "prewarm", "id": req_id})

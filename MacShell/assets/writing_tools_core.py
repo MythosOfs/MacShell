@@ -259,14 +259,38 @@ def endpoint_ok(url: str):
     return _core.endpoint_ok(url)
 
 
+SELECTION_TIMEOUT_DEFAULT = 0.8
+SELECTION_TIMEOUT_MIN = 0.1
+SELECTION_TIMEOUT_MAX = 5.0
+
+
+def _selection_timeout() -> float:
+    """One shared deadline for both selection probes; clamped to [0.1, 5.0] s, default 0.8 s."""
+    try:
+        value = float(os.environ.get("MACSHELL_WRITING_SELECTION_TIMEOUT") or SELECTION_TIMEOUT_DEFAULT)
+    except (TypeError, ValueError):
+        value = SELECTION_TIMEOUT_DEFAULT
+    if value != value:                  # NaN: keep the default instead of an unusable deadline
+        value = SELECTION_TIMEOUT_DEFAULT
+    return min(SELECTION_TIMEOUT_MAX, max(SELECTION_TIMEOUT_MIN, value))
+
+
 def read_selection(run=None) -> dict:
-    """Wayland primary selection first, clipboard as fallback. Returns {ok, text, source}."""
+    """Wayland primary selection first, clipboard as fallback. Returns {ok, text, source}.
+
+    Both probes share one monotonic deadline (MACSHELL_WRITING_SELECTION_TIMEOUT, 0.8 s, clamped [0.1, 5.0]): a
+    hanging `wl-paste` can no longer add 1.5 s per probe to the popover that asks for the selection.
+    """
     if run is None:
         run = _subprocess().run
+    deadline = time.monotonic() + _selection_timeout()
     for argv, source in ((["wl-paste", "-p", "--no-newline"], "primary"),
                          (["wl-paste", "--no-newline"], "clipboard")):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            r = run(argv, capture_output=True, text=True, timeout=1.5)
+            r = run(argv, capture_output=True, text=True, timeout=remaining)
         except (OSError, _subprocess().SubprocessError):
             continue
         if getattr(r, "returncode", 1) == 0:
@@ -382,8 +406,13 @@ def free_port() -> int:
     return _core.free_port()
 
 
-def _port_owned_by_process_group(port: int, pid: int) -> bool:
-    return _core.port_owned_by_process_group(port, pid)
+def _port_owned_by_process_group(port: int, pid: int, host: str | None = "127.0.0.1") -> bool:
+    """Ownership proof scoped to loopback (AI7-Wave 1): the cached positive proof is keyed per (port, pid, host) and
+    re-proves a healthy lease in under 6 µs. A plain two-argument implementation stays supported."""
+    try:
+        return _core.port_owned_by_process_group(port, pid, host=host)
+    except TypeError:
+        return _core.port_owned_by_process_group(port, pid)
 
 
 def _port_accepts(port: int) -> bool:
@@ -429,30 +458,13 @@ def http_json(host: str, port: int, method: str, path: str, body: dict | None, k
 
 
 def stream_guard(sock, cancel, deadline: float):
-    """Shut `sock` down once `cancel` is set or the monotonic `deadline` passes; set the returned event when done.
+    """Delegate to the one shared `ai_core.stream_guard` (AI7-Wave 1).
 
-    The stream reads blocking: a short socket timeout marked the response unreadable after its first expiry, so every
-    rewrite whose prefill took longer than the slice failed and restarted the model (same guard as shell_ai_core).
-    AI6-Wave 4: the watcher blocks on events only (`Event.wait`), so a long prefill costs zero wakeups; the former
-    `done.wait(0.05)` loop woke the daemon 20×/s for the whole generation.
+    The local copy blocked the watcher thread on `cancel.wait(remaining)` with the full 180 s deadline and only left
+    when the cancel fired: twenty sequential rewrites therefore left twenty live threads. The shared guard wakes on
+    `done.set()`, unregisters its cancel watcher and returns promptly, with identical signature and semantics.
     """
-    done = _lazy("threading").Event()
-
-    def watch() -> None:
-        remaining = max(0.0, deadline - time.monotonic())
-        if cancel is not None:
-            cancel.wait(remaining)      # True: cancelled, False: the deadline elapsed
-        else:
-            done.wait(remaining)
-        if done.is_set():               # the caller finished first: nothing to shut down
-            return
-        try:
-            sock.shutdown(_lazy("socket").SHUT_RDWR)
-        except OSError:
-            pass
-
-    _lazy("threading").Thread(target=watch, daemon=True).start()
-    return done
+    return _core.stream_guard(sock, cancel, deadline)
 
 
 def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
@@ -480,6 +492,8 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
             ctype = (r.getheader("Content-Type") or "").lower()
             if "text/event-stream" not in ctype:
                 data = r.read(256 * 1024)
+                if cancel is not None and cancel.is_set():
+                    return 499, ""                # a blocking non-SSE read must not swallow a cancel
                 try:
                     obj = _json().loads(data or b"{}")
                 except (ValueError, RecursionError):
@@ -489,42 +503,63 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                     on_delta(text)
                 return r.status, text
             total = 0
-            buf = b""                     # AI6-Wave 4: one logical SSE line, accumulated across readline() calls
+            line_buf = bytearray()        # one logical SSE line, accumulated across read() chunks
+            read_chunk = getattr(r, "read1", None) or r.read
             while True:
                 if cancel is not None and cancel.is_set():
                     return 499, "".join(parts)
                 if time.monotonic() > deadline:
                     return 408, "".join(parts)
-                raw = r.readline(65536)
-                if not raw:
+                chunk = read_chunk(8192)
+                if not chunk:
                     if cancel is not None and cancel.is_set():  # the guard's shutdown can also read as a clean EOF
                         return 499, "".join(parts)
                     if time.monotonic() >= deadline:
                         return 408, "".join(parts)
-                    if not buf:             # a stream that just ends after its last newline
+                    if not line_buf:        # a stream that just ends after its last newline
                         break
+                    if len(line_buf) > SSE_LINE_MAX:
+                        return 413, "".join(parts)
                     # EOF cut a line short: parse what arrived instead of dropping it
-                else:
-                    total += len(raw)
-                    if total > SSE_TOTAL_MAX:
-                        return 413, "".join(parts)
-                    buf += raw
-                    if len(buf) > SSE_LINE_MAX:    # never split/drop silently: report the hard cap
-                        return 413, "".join(parts)
-                    if not buf.endswith(b"\n"):
-                        continue                   # a >64 KiB line is legal: keep accumulating
-                line = b""
-                if buf:
-                    line, _, buf = buf.partition(b"\n")
-                kind, obj = parse_sse_line(line.decode("utf-8", errors="replace"))
-                if kind == "done":
+                    raw, line_buf = bytes(line_buf), bytearray()
+                    kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
+                    if kind == "data" and obj is not None:
+                        delta = sse_content(obj)
+                        if delta:
+                            parts.append(delta)
+                            if on_delta is not None:
+                                on_delta(delta)
                     break
-                if kind == "data" and obj is not None:
-                    delta = sse_content(obj)
-                    if delta:
-                        parts.append(delta)
-                        if on_delta is not None:
-                            on_delta(delta)
+                total += len(chunk)
+                if total > SSE_TOTAL_MAX:
+                    return 413, "".join(parts)
+                line_buf.extend(chunk)
+                pos = 0                                   # integer cursor: one delete per chunk, not per line
+                finished = False
+                while True:
+                    nl = line_buf.find(b"\n", pos)
+                    if nl < 0:
+                        break
+                    if nl - pos > SSE_LINE_MAX:           # never split/drop silently: report the hard cap
+                        return 413, "".join(parts)
+                    raw = bytes(line_buf[pos:nl + 1])
+                    pos = nl + 1
+                    kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
+                    if kind == "done":
+                        finished = True
+                        break
+                    if kind == "data" and obj is not None:
+                        delta = sse_content(obj)
+                        if delta:
+                            parts.append(delta)
+                            if on_delta is not None:
+                                on_delta(delta)
+                if pos:
+                    del line_buf[:pos]
+                if finished:
+                    break
+                if len(line_buf) > SSE_LINE_MAX:
+                    return 413, "".join(parts)
         except (OSError, ValueError, _http().HTTPException):
             if cancel is not None and cancel.is_set():
                 return 499, "".join(parts)
@@ -799,11 +834,12 @@ class Daemon:
         workers: list = []
         stale_fd = _core.inotify_watch_dir(str(rd))
 
-        def conn_worker(conn) -> None:
+        def conn_worker(conn, overloaded: bool = False) -> None:
             try:
-                self._serve_conn(conn)
+                self._serve_conn(conn, overloaded)
             finally:
-                sem.release()
+                if not overloaded:
+                    sem.release()
 
         try:
             while not self._stop:
@@ -838,21 +874,22 @@ class Daemon:
                     conn, _ = srv.accept()
                 except OSError:
                     continue
-                acquired = False
-                while not self._stop and _core.socket_matches(sock_path, bound_inode):
-                    if sem.acquire(timeout=0.05):
-                        acquired = True
-                        break
-                if not acquired:
+                # AI7-Wave 5: never block the accept loop on the worker semaphore. Excess connections still get a
+                # thread: control ops (status/cancel/stop) answer immediately, everything else returns busy.
+                acquired = sem.acquire(blocking=False)
+                self._conns.add(conn)
+                t = threading.Thread(target=conn_worker, args=(conn, not acquired), daemon=True)
+                workers.append(t)
+                try:
+                    t.start()
+                except RuntimeError:
+                    if acquired:
+                        sem.release()
+                    self._conns.discard(conn)
                     try:
                         conn.close()
                     except OSError:
                         pass
-                    break
-                self._conns.add(conn)
-                t = threading.Thread(target=conn_worker, args=(conn,), daemon=True)
-                workers.append(t)
-                t.start()
         finally:
             if stale_fd >= 0:
                 try:
@@ -988,17 +1025,17 @@ class Daemon:
                 reply = self.rewrite(mode, text, instruction, cancel=self._cancel)
         self._send(conn, reply)
 
-    def _serve_conn(self, conn: _lazy("socket").socket) -> None:
+    def _serve_conn(self, conn: _lazy("socket").socket, overloaded: bool = False) -> None:
         close_conn = True               # False: the generation worker owns the connection and closes it
         try:
-            close_conn = self.handle(conn)
+            close_conn = self.handle(conn, overloaded)
         except OSError:
             pass
         finally:
             if close_conn:
                 self._close(conn)
 
-    def handle(self, conn: _lazy("socket").socket) -> bool:
+    def handle(self, conn: _lazy("socket").socket, overloaded: bool = False) -> bool:
         deadline = time.monotonic() + _core.request_read_deadline(5.0)
         try:
             uid = _lazy("struct").unpack("3i", conn.getsockopt(_lazy("socket").SOL_SOCKET, _lazy("socket").SO_PEERCRED, 12))[1]
@@ -1025,6 +1062,11 @@ class Daemon:
         except (OSError, ValueError, RecursionError, _lazy("struct").error):
             return True
         op = req.get("op") if isinstance(req, dict) else None
+        if overloaded and op not in ("status", "cancel", "stop"):
+            # AI7-Wave 5: a saturated worker pool still answers control ops; every other request is refused at once
+            # instead of waiting (and failing) behind 32 blocked generations.
+            self._send(conn, {"ok": False, "error": "busy"})
+            return True
         if op == "stop":
             # Reply before the stop flag wakes the accept loop so the client never observes EOF instead of the ack.
             self._send(conn, {"ok": True})
@@ -1081,7 +1123,7 @@ def rewrite(mode: str, text: str, instruction: str = "") -> dict:
 
 def _client_request(req: dict, client) -> None:
     op = req.get("op")
-    req_id = req.get("id", 0)
+    req_id = _core.safe_req_id(req.get("id", 0))
     if op == "selection":
         client.write({**read_selection(), "type": "selection", "id": req_id})
     elif op in ("cancel", "stop"):
