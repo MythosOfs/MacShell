@@ -25,6 +25,18 @@ unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
 export MACSHELL_GATE=1
 export PYTHONDONTWRITEBYTECODE=1
 cache_base="${MACSHELL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/macshell-check}"
+# R4-PERF-003: build/reuse LD_PRELOAD dependency shim libdeptrace.so (clean fallback without shim on failure/nocache).
+deptrace_lib=""
+if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ] && [ -x scripts/build-deptrace.sh ] && command -v gcc >/dev/null 2>&1; then
+    if deptrace_out=$(bash scripts/build-deptrace.sh 2>/dev/null) && [ -n "$deptrace_out" ] && [ -f "$deptrace_out" ]; then
+        deptrace_lib=$deptrace_out
+    fi
+fi
+if [ -n "$deptrace_lib" ]; then
+    export MACSHELL_DEPTRACE_LIB="$deptrace_lib"
+else
+    unset MACSHELL_DEPTRACE_LIB
+fi
 step() { printf '\n== %s\n' "$1"; }
 run() { "$@" || { echo "FAILED: $*"; fail=1; }; }
 # A missing tool is a visible local skip, but a hard failure under --strict.
@@ -92,7 +104,7 @@ mkdir "$work/jobs" "$work/args"
 # Each job runs in its own session (`setsid`) and its PID is recorded, so a signal can reap the whole job tree without
 # touching the caller's process group. Every test still runs exactly once: the summed "Ran N" is checked against one
 # discover below. A module that cannot be listed falls back to one whole-module job.
-split_mods="test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillclimb_wave11_ai_daemons test_hillclimb_wave13_install_greeter test_ai_wave6_stt test_ai3_wave1_zerofork_search test_live_transcribe test_item523_ai_daemons test_hillclimb_wave8_9_22_macbar test_ai_wave7_search_ocr test_hillclimb_wave15_widgets test_ai_wave345_gpu_server test_desktop_watch test_quickshell_capture_fix test_glass_keep test_iphone_hid_ctl test_hillclimb_wave21_contrib test_uxplay_ctl test_repo_invariants test_screenshot_search"
+split_mods="test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillclimb_wave11_ai_daemons test_hillclimb_wave13_install_greeter test_ai_wave6_stt test_ai3_wave1_zerofork_search test_live_transcribe test_item523_ai_daemons test_hillclimb_wave8_9_22_macbar test_ai_wave7_search_ocr test_hillclimb_wave15_widgets test_ai_wave345_gpu_server test_desktop_watch test_quickshell_capture_fix test_glass_keep test_iphone_hid_ctl test_hillclimb_wave21_contrib test_uxplay_ctl test_repo_invariants test_screenshot_search test_ai4_wave2_spotlight_scale"
 # Micro-latency-sensitive tests run strictly alone (1 job at a time) AFTER all static checks, the main pool, and STT
 # have finished, so CPU contention never causes timing flakes without relaxing any threshold.
 is_quiet_job() {
@@ -209,6 +221,13 @@ PINNED_CLASSES = {
     "test_live_transcribe": {
         "test_live_transcribe.RealTranscribeTests",
     },
+    "test_ai4_wave2_spotlight_scale": {
+        "test_ai4_wave2_spotlight_scale.BoundedBufferAndZeroHzIdleTests",
+        "test_ai4_wave2_spotlight_scale.CompactTrigramScaleTests",
+        "test_ai4_wave2_spotlight_scale.InotifyFallbackRateLimitTests",
+        "test_ai4_wave2_spotlight_scale.OverCapCleanupTests",
+        "test_ai4_wave2_spotlight_scale.ThinClientColdStartTests",
+    },
 }
 QUIET_CLASSES = {
     "test_ai3_wave1_zerofork_search": {
@@ -274,20 +293,31 @@ try:
 except BaseException:
     print("py-" + mod + ".py")' "$@" 2>/dev/null
 }
+# Single source of truth for cache policy exceptions (R4-PERF-004, R4-PERF-005).
+CACHE_NEVER_JOBS=(
+    "py-test_check_isolation.py"
+    "py-test_check_gate.py"
+)
+CACHE_TREE_JOBS=(
+    "py-test_repo_invariants.py"
+    "py-test_r2_wave10_allowlist_mutations.py"
+)
+CACHE_TREE_PREFIXES=(
+    "pym-test_repo_invariants."
+    "pyb-test_repo_invariants-"
+)
 job_cache_policy() {
-    case "$1" in
-        py-test_check_isolation.py|\
-        py-test_check_gate.py|\
-        py-test_r3_wave5_check_cache.py)
-            echo "never" ;;
-        pym-test_repo_invariants.*|\
-        pyb-test_repo_invariants-*|\
-        py-test_repo_invariants.py|\
-        py-test_r2_wave10_allowlist_mutations.py)
-            echo "tree" ;;
-        *)
-            echo "auto" ;;
-    esac
+    local name=$1 entry
+    for entry in "${CACHE_NEVER_JOBS[@]}"; do
+        [ "$name" = "$entry" ] && { echo "never"; return 0; }
+    done
+    for entry in "${CACHE_TREE_JOBS[@]}"; do
+        [ "$name" = "$entry" ] && { echo "tree"; return 0; }
+    done
+    for entry in "${CACHE_TREE_PREFIXES[@]}"; do
+        case "$name" in "$entry"*) echo "tree"; return 0 ;; esac
+    done
+    echo "auto"
 }
 run_one_job() {
     local name=$1 slot=$2 policy
@@ -352,8 +382,9 @@ run_one_job() {
 {
     if command -v node >/dev/null; then
         # Keep heavy/quiet/process.exit/node:test/globalThis/worker_threads files as solo LPT jobs;
-        # pack the remaining small *.mjs files into deterministic alphabetical batches for tests/run-all.mjs.
-        python3 -B -c 'import os, re, sys
+        # assign remaining small *.mjs files to stable hash(basename) mod 6 buckets (R4-PERF-004)
+        # so adding one new file invalidates at most one batch.
+        python3 -B -c 'import hashlib, os, re, sys
 args_dir = sys.argv[1]
 files = sorted(sys.argv[2:])
 FORCE_SOLO = {
@@ -382,13 +413,15 @@ for f in solo:
     print("node-" + os.path.basename(f))
 if small:
     nb = 6 if len(small) >= 12 else 1
-    size = (len(small) + nb - 1) // nb
-    idx = 0
-    for start in range(0, len(small), size):
-        chunk = small[start:start + size]
+    buckets = [[] for _ in range(nb)]
+    for f in small:
+        bn = os.path.basename(f)
+        h = int.from_bytes(hashlib.sha256(bn.encode("utf-8")).digest()[:4], "big")
+        buckets[h % nb].append(f)
+    for idx, chunk in enumerate(buckets, 1):
         if not chunk:
             continue
-        idx += 1
+        chunk.sort()
         name = f"nodeb-{idx}"
         with open(os.path.join(args_dir, name), "w", encoding="utf-8") as fh:
             fh.write("\n".join(chunk) + "\n")
@@ -412,11 +445,12 @@ if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ]; then
     cp "$work/joblist" "$work/cache_misses"
 else
     python3 -B -c 'import json, os, sys
-joblist_p, args_dir, out_p = sys.argv[1], sys.argv[2], sys.argv[3]
+joblist_p, args_dir, out_p, never_s, tree_s, tree_pref_s = sys.argv[1:7]
 cur_pyp = os.environ.get("PYTHONPATH", "")
 tests_pyp = f"tests:{cur_pyp}" if cur_pyp else "tests"
-NEVER = {"py-test_check_isolation.py", "py-test_check_gate.py", "py-test_r3_wave5_check_cache.py"}
-TREE = {"py-test_repo_invariants.py", "py-test_r2_wave10_allowlist_mutations.py"}
+NEVER = {x for x in never_s.split("\n") if x}
+TREE = {x for x in tree_s.split("\n") if x}
+TREE_PREFIXES = tuple(x for x in tree_pref_s.split("\n") if x)
 specs = []
 for line in open(joblist_p, encoding="utf-8"):
     name = line.strip()
@@ -424,7 +458,7 @@ for line in open(joblist_p, encoding="utf-8"):
         continue
     if name in NEVER:
         policy = "never"
-    elif name in TREE or name.startswith(("pym-test_repo_invariants.", "pyb-test_repo_invariants-")):
+    elif name in TREE or name.startswith(TREE_PREFIXES):
         policy = "tree"
     else:
         policy = "auto"
@@ -456,7 +490,10 @@ for line in open(joblist_p, encoding="utf-8"):
     specs.append(spec)
 with open(out_p, "w", encoding="utf-8") as fh:
     json.dump(specs, fh)
-' "$work/joblist" "$work/args" "$work/job_specs.json"
+' "$work/joblist" "$work/args" "$work/job_specs.json" \
+        "$(printf '%s\n' "${CACHE_NEVER_JOBS[@]}")" \
+        "$(printf '%s\n' "${CACHE_TREE_JOBS[@]}")" \
+        "$(printf '%s\n' "${CACHE_TREE_PREFIXES[@]}")"
     python3 -B scripts/check-cache.py preflight \
         --repo . --specs "$work/job_specs.json" --jobs-dir "$work/jobs" \
         --hits-out "$work/cache_hits" --misses-out "$work/cache_misses"
@@ -833,7 +870,7 @@ fi
 }
 
 # Shell scripts, split by shebang.
-sh_files="install.sh MacShell/macshell-update MacShell/assets/*.sh MacGreeter/*.sh MacGreeter/macshell-greeter* MacLock/*.sh hypr-macshell/scripts/*.sh scripts/check.sh scripts/sync-shared.sh contrib/quickshell-capture-fix/manage contrib/hypr-terminal-glass/macshell-glass-plugin contrib/helium-tab-mixer/install-native-host.sh tests/e2e/*.sh"
+sh_files="install.sh MacShell/macshell-update MacShell/assets/*.sh MacGreeter/*.sh MacGreeter/macshell-greeter* MacLock/*.sh hypr-macshell/scripts/*.sh scripts/build-deptrace.sh scripts/check.sh scripts/sync-shared.sh contrib/quickshell-capture-fix/manage contrib/hypr-terminal-glass/macshell-glass-plugin contrib/helium-tab-mixer/install-native-host.sh tests/e2e/*.sh"
 
 bg_start shellcheck
 bg_start qmllint
