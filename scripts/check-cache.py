@@ -51,10 +51,9 @@ SUBPROCESS_TREE_TOOLS = frozenset({
     "git", "g++", "gcc", "clang++", "clang", "cmake",
     "qml", "qml6", "qs", "quickshell", "sway",
 })
-SUBPROCESS_SCRIPT_RUNNERS = frozenset({
-    "python", "python3", "bash", "sh", "node",
-    "g++", "gcc", "clang++", "clang", "cmake",
-    "qml", "qml6", "qs", "quickshell",
+SHELL_RUNNERS = frozenset({"bash", "sh", "dash", "zsh", "ksh", "ash"})
+SCRIPT_RUNNER_BASES = SHELL_RUNNERS | frozenset({
+    "node", "perl", "awk", "gawk", "mawk", "nawk", "ruby",
 })
 QML_TOOLS = frozenset({"qml", "qml6", "qs", "quickshell"})
 QML_IMPORT_RE = re.compile(r'^\s*import\s+"([^"]+)"(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?', re.M)
@@ -66,7 +65,198 @@ GIT_WORKTREE_SUBCMDS = frozenset({
     "ls-files", "status", "diff", "grep", "check-ignore", "describe", "stash",
 })
 QML_TOP_DIRS = frozenset({"MacShell", "MacLock", "MacGreeter", "MacInstaller"})
+UNSAFE_SUBDIR_PARENTS = frozenset({"", ".", "tests", "scripts"}) | QML_TOP_DIRS
 EXTERNAL_VOLATILE_PREFIXES = ("/proc/", "/sys/", "/dev/", "/run/", "/tmp/")
+
+
+def _is_script_runner(cmd_base: str) -> bool:
+    return cmd_base in SCRIPT_RUNNER_BASES or cmd_base.startswith("python")
+
+
+def _unwrap_wrapper_cmd(cmd0: str, args: list[str]) -> tuple[str, list[str], bool]:
+    """Unwrap `env` / `timeout` wrappers to find the real inner command.
+
+    Returns (eff_cmd0, eff_args, force_tree_root_dot).
+    """
+    cur_cmd = cmd0
+    cur_args = list(args)
+    for _ in range(4):
+        base = os.path.basename(cur_cmd)
+        if base == "env":
+            i = 0
+            while i < len(cur_args):
+                a = cur_args[i]
+                if a == "--":
+                    i += 1
+                    break
+                if a in ("-u", "--unset", "-C", "--chdir"):
+                    i += 2
+                    continue
+                if a.startswith(("-S", "--split-string")):
+                    return cur_cmd, cur_args, True
+                if a.startswith("-"):
+                    i += 1
+                    continue
+                if "=" in a and not a.startswith("/"):
+                    i += 1
+                    continue
+                break
+            if i < len(cur_args):
+                cur_cmd = cur_args[i]
+                cur_args = cur_args[i + 1:]
+                continue
+            return cur_cmd, cur_args, True
+        if base == "timeout":
+            i = 0
+            while i < len(cur_args):
+                a = cur_args[i]
+                if a == "--":
+                    i += 1
+                    break
+                if a in ("-k", "--kill-after", "-s", "--signal"):
+                    i += 2
+                    continue
+                if a.startswith("-"):
+                    i += 1
+                    continue
+                # First non-flag is duration; next is the command
+                i += 1
+                break
+            if i < len(cur_args):
+                cur_cmd = cur_args[i]
+                cur_args = cur_args[i + 1:]
+                continue
+        break
+    return cur_cmd, cur_args, False
+
+
+def _is_safe_repo_script_subdir(rel_path: str) -> str | None:
+    """Return narrow repo subdir to hash if rel_path is inside an isolated subdir, else None (must hash '.')."""
+    parent = os.path.dirname(rel_path)
+    if not parent or parent in UNSAFE_SUBDIR_PARENTS or parent.startswith("tests/"):
+        return None
+    return parent
+
+
+def _classify_script_runner_call(
+    cmd_base: str,
+    args: list[str],
+    abs_cwd: str,
+    repo_real: str,
+) -> tuple[bool, str | None, str | None]:
+    """Conservatively classify a script-runner subprocess invocation.
+
+    Returns (must_hash_whole_repo, safe_subdir_to_hash, script_rel_path).
+    Any inline code (-c/-e/-m/awk program), stdin execution, external/TMPDIR script,
+    or script in repo root / tests / scripts / QML top-level dir forces whole-repo tree hash ('.').
+    """
+    if cmd_base in ("awk", "gawk", "mawk", "nawk"):
+        return True, None, None
+
+    script_arg: str | None = None
+    if cmd_base in SHELL_RUNNERS:
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                if i + 1 < len(args):
+                    script_arg = args[i + 1]
+                break
+            if a == "-":
+                return True, None, None
+            if a in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+                i += 2
+                continue
+            if a.startswith("--"):
+                i += 1
+                continue
+            if a.startswith("-") and len(a) > 1:
+                flags = a[1:]
+                if "c" in flags or "s" in flags:
+                    return True, None, None
+                i += 1
+                continue
+            if a.startswith("+") and len(a) > 1:
+                i += 1
+                continue
+            script_arg = a
+            break
+    elif cmd_base.startswith("python"):
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                if i + 1 < len(args):
+                    script_arg = args[i + 1]
+                break
+            if a == "-":
+                return True, None, None
+            if a in ("-W", "-X", "--check-hash-based-pycs"):
+                i += 2
+                continue
+            if a.startswith("--"):
+                i += 1
+                continue
+            if a.startswith("-") and len(a) > 1:
+                flags = a[1:]
+                if "c" in flags or "m" in flags:
+                    return True, None, None
+                i += 1
+                continue
+            script_arg = a
+            break
+    elif cmd_base == "node":
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                if i + 1 < len(args):
+                    script_arg = args[i + 1]
+                break
+            if a in ("-", "-e", "--eval", "-p", "--print", "-r", "--require", "--import"):
+                return True, None, None
+            if a.startswith(("--eval=", "--print=", "--require=", "--import=")):
+                return True, None, None
+            if a.startswith("-"):
+                i += 1
+                continue
+            script_arg = a
+            break
+    elif cmd_base in ("perl", "ruby"):
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                if i + 1 < len(args):
+                    script_arg = args[i + 1]
+                break
+            if a == "-":
+                return True, None, None
+            if a.startswith("-") and len(a) > 1:
+                flags = a[1:]
+                if any(ch in flags for ch in ("e", "E", "M")):
+                    return True, None, None
+                i += 1
+                continue
+            script_arg = a
+            break
+    else:
+        return True, None, None
+
+    if not script_arg:
+        return True, None, None
+
+    script_abs = script_arg if os.path.isabs(script_arg) else os.path.join(abs_cwd, script_arg)
+    if not os.path.isfile(script_abs):
+        return True, None, None
+    rel_script = _rel_in_repo(script_abs, repo_real)
+    if rel_script is None:
+        # External script (e.g. TMPDIR/harness.sh) can source/import arbitrary repo files!
+        return True, None, None
+    safe_dir = _is_safe_repo_script_subdir(rel_script)
+    if safe_dir is None:
+        return True, None, rel_script
+    return False, safe_dir, rel_script
 EXTERNAL_STDLIB_PREFIXES = ("/usr/lib/python", "/usr/lib64/python", "/usr/lib/node_modules")
 
 
@@ -502,6 +692,8 @@ def finalize_dependencies(
         rel = _rel_in_repo(abs_p, repo_real)
         if rel is not None:
             full = repo_real if rel == "." else os.path.join(repo_real, rel)
+            if (rel.endswith((".pyc", ".pyo")) or "/__pycache__/" in f"/{rel}") and not os.path.lexists(full):
+                return
             if os.path.isdir(full):
                 repo_dirs[rel] = listdir_sorted(full, dir_memo)
             elif os.path.isfile(full):
@@ -542,35 +734,61 @@ def finalize_dependencies(
             abs_cwd = repo_real
 
         cmd0 = cmd or (args[0] if args else "")
-        cmd_base = os.path.basename(cmd0)
+        eff_cmd0, eff_args, wrapper_force_dot = _unwrap_wrapper_cmd(cmd0, args)
+        if wrapper_force_dot:
+            tree_roots.add(".")
+        cmd_base = os.path.basename(eff_cmd0)
 
-        # Resolve executable
-        exe_resolved: str | None = None
-        if cmd0:
-            if "/" in cmd0:
-                exe_resolved = os.path.abspath(os.path.join(abs_cwd, cmd0))
+        # Resolve executable (both outer wrapper and effective inner executable)
+        for cand_cmd in (cmd0, eff_cmd0):
+            if not cand_cmd:
+                continue
+            if "/" in cand_cmd:
+                exe_resolved = os.path.abspath(os.path.join(abs_cwd, cand_cmd))
             else:
-                exe_resolved = shutil.which(cmd0, path=env_path)
-        if exe_resolved:
+                exe_resolved = shutil.which(cand_cmd, path=env_path)
+            if not exe_resolved:
+                continue
             rel_exe = _rel_in_repo(exe_resolved, repo_real)
             if rel_exe is not None:
                 record_any_path(exe_resolved, track_external_always=True)
-                parent = os.path.dirname(rel_exe)
-                if parent and parent != "tests":
-                    tree_roots.add(parent)
+                safe_dir = _is_safe_repo_script_subdir(rel_exe)
+                if safe_dir is None:
+                    tree_roots.add(".")
+                else:
+                    tree_roots.add(safe_dir)
             else:
-                record_any_path(exe_resolved, track_external_always=True)
+                real_exe = os.path.realpath(exe_resolved)
+                if any(real_exe == tp or real_exe.startswith(tp + "/") for tp in tmp_prefixes) or real_exe.startswith("/tmp/"):
+                    # Direct execution of a temporary harness/script can source/import arbitrary repo files.
+                    tree_roots.add(".")
+                else:
+                    record_any_path(exe_resolved, track_external_always=True)
+
+        # Conservative rule for script runners (bash/sh/dash/zsh/python*/node/perl/awk/ruby, including via env):
+        # require an explicit script strictly inside a safe isolated repo subdir with no inline code (-c/-e/-m)
+        # and no external/TMPDIR harness script; otherwise fall back to hashing the whole repo tree ('.').
+        if _is_script_runner(cmd_base):
+            force_dot, safe_dir, rel_script = _classify_script_runner_call(cmd_base, eff_args, abs_cwd, repo_real)
+            if rel_script is not None:
+                full_s = os.path.join(repo_real, rel_script)
+                if os.path.isfile(full_s):
+                    repo_files[rel_script] = sha256_file(full_s, file_memo)
+            if force_dot:
+                tree_roots.add(".")
+            elif safe_dir is not None:
+                tree_roots.add(safe_dir)
 
         # Inspect subprocess arguments
         git_target_dir: str | None = None
         git_subcmd: str = ""
         saw_repo_dir_arg = False
         cmake_has_explicit_dir = False
-        for i, a in enumerate(args):
+        for i, a in enumerate(eff_args):
             if cmd_base == "git":
-                if a == "-C" and i + 1 < len(args):
-                    git_target_dir = os.path.abspath(os.path.join(abs_cwd, args[i + 1]))
-                elif not git_subcmd and not a.startswith("-") and (i == 0 or args[i - 1] not in ("-C", "-c", "--git-dir", "--work-tree")):
+                if a == "-C" and i + 1 < len(eff_args):
+                    git_target_dir = os.path.abspath(os.path.join(abs_cwd, eff_args[i + 1]))
+                elif not git_subcmd and not a.startswith("-") and (i == 0 or eff_args[i - 1] not in ("-C", "-c", "--git-dir", "--work-tree")):
                     git_subcmd = a
             if cmd_base == "cmake" and a in ("-S", "-B", "--build"):
                 cmake_has_explicit_dir = True
@@ -594,8 +812,9 @@ def finalize_dependencies(
                             top = parent.split("/", 1)[0]
                             tree_roots.add(top if top in ("MacShell", "MacLock", "MacGreeter", "shared") else parent)
                             saw_repo_dir_arg = True
-                        elif cmd_base in SUBPROCESS_SCRIPT_RUNNERS and parent and parent not in ("tests", *QML_TOP_DIRS):
-                            tree_roots.add(parent)
+                        elif cmd_base in ("g++", "gcc", "clang++", "clang", "cmake"):
+                            safe_dir = _is_safe_repo_script_subdir(rel)
+                            tree_roots.add(safe_dir if safe_dir is not None else ".")
                             saw_repo_dir_arg = True
                 else:
                     record_any_path(joined, track_external_always=True)

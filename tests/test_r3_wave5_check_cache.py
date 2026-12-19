@@ -147,8 +147,112 @@ class CheckCachePythonMutationTests(unittest.TestCase):
             self.assertFalse(m5.exists())
             self.assertEqual(counter.read_text(), "4", "MACSHELL_CHECK_NOCACHE=1 must force fresh run")
 
-            # Ensure zero __pycache__ created inside fake repo
+            # Ensure zero __pycache__ created inside fake repo AND no unread .pyc entries in cache manifest
             self.assertEqual(list(repo.rglob("__pycache__")), [])
+            entries = list((cache_dir / "results-v1").glob("*.json"))
+            self.assertEqual(len(entries), 1)
+            manifest = json.loads(entries[0].read_text(encoding="utf-8"))
+            self.assertFalse(
+                any(k.endswith((".pyc", ".pyo")) or "__pycache__" in k for k in (manifest.get("repo_files") or {})),
+                f"unread .pyc paths must not be recorded in repo_files: {manifest.get('repo_files')}",
+            )
+
+    def test_tmpdir_bash_harness_sourcing_repo_file_invalidates_on_mutation(self):
+        """Regression for StartAndVerifyTest blocker: bash <TMPDIR/harness.sh> sourcing a repo script."""
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            cache_dir = base / "cache"
+            counter = base / "exec_count.txt"
+            (repo / "install.sh").write_text("greet() { echo expected-ok; }\n", encoding="utf-8")
+
+            # Parent Python never opens install.sh directly; it writes a TMPDIR harness that sources install.sh.
+            (repo / "tests" / "test_harness.py").write_text(
+                "import os, subprocess, tempfile, unittest\n"
+                "from pathlib import Path\n"
+                "ROOT = Path(__file__).resolve().parents[1]\n"
+                "class HarnessTests(unittest.TestCase):\n"
+                "    def test_sources_install_sh_via_tmpdir_harness(self):\n"
+                "        c = Path(os.environ['COUNTER_FILE'])\n"
+                "        c.write_text(str((int(c.read_text()) if c.exists() else 0) + 1))\n"
+                "        with tempfile.TemporaryDirectory() as hd:\n"
+                "            harness = Path(hd) / 'harness.sh'\n"
+                "            harness.write_text(f'source \"{ROOT / \"install.sh\"}\"\\ngreet\\n', encoding='utf-8')\n"
+                "            r = subprocess.run(['bash', str(harness)], capture_output=True, text=True, check=True)\n"
+                "            self.assertEqual(r.stdout.strip(), 'expected-ok')\n",
+                encoding="utf-8",
+            )
+
+            extra = {"COUNTER_FILE": str(counter)}
+            uargs = ["discover", "-s", "tests", "-p", "test_harness.py", "-v"]
+
+            # 1) Cold populate -> pass
+            r1 = self._run_py(repo, cache_dir, "py-test_harness.py", uargs, extra_env=extra)
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertEqual(counter.read_text(), "1")
+
+            # 2) Warm hit when nothing changed
+            m2 = base / "hit2"
+            r2 = self._run_py(repo, cache_dir, "py-test_harness.py", uargs, hit_marker=m2, extra_env=extra)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertTrue(m2.exists())
+            self.assertEqual(counter.read_text(), "1")
+
+            # 3) Mutate install.sh -> MUST be a cache miss and catch the new failure!
+            (repo / "install.sh").write_text("greet() { echo broken; }\n", encoding="utf-8")
+            m3 = base / "hit3"
+            r3 = self._run_py(repo, cache_dir, "py-test_harness.py", uargs, hit_marker=m3, extra_env=extra)
+            self.assertNotEqual(r3.returncode, 0, "mutated install.sh sourced by TMPDIR harness must fail!")
+            self.assertFalse(m3.exists(), "TMPDIR harness sourcing mutated repo file must never be a cache hit")
+            self.assertEqual(counter.read_text(), "2")
+
+    def test_inline_python_dash_c_embedded_repo_path_invalidates_on_mutation(self):
+        """Regression: python3 -c reading an embedded repo file path must invalidate on mutation."""
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            cache_dir = base / "cache"
+            counter = base / "exec_count.txt"
+            (repo / "data" / "embedded.txt").write_text("good-value\n", encoding="utf-8")
+
+            # Parent Python never opens data/embedded.txt; only child `python3 -c` reads it via embedded string.
+            (repo / "tests" / "test_inline_py.py").write_text(
+                "import os, subprocess, sys, unittest\n"
+                "from pathlib import Path\n"
+                "ROOT = Path(__file__).resolve().parents[1]\n"
+                "class InlinePyTests(unittest.TestCase):\n"
+                "    def test_python_c_reads_embedded_path(self):\n"
+                "        c = Path(os.environ['COUNTER_FILE'])\n"
+                "        c.write_text(str((int(c.read_text()) if c.exists() else 0) + 1))\n"
+                "        target = str(ROOT / 'data' / 'embedded.txt')\n"
+                "        code = f'print(open({target!r}, encoding=\"utf-8\").read().strip())'\n"
+                "        r = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, check=True)\n"
+                "        self.assertEqual(r.stdout.strip(), 'good-value')\n",
+                encoding="utf-8",
+            )
+
+            extra = {"COUNTER_FILE": str(counter)}
+            uargs = ["discover", "-s", "tests", "-p", "test_inline_py.py", "-v"]
+
+            # 1) Cold populate -> pass
+            r1 = self._run_py(repo, cache_dir, "py-test_inline_py.py", uargs, extra_env=extra)
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertEqual(counter.read_text(), "1")
+
+            # 2) Warm hit when unchanged
+            m2 = base / "hit2"
+            r2 = self._run_py(repo, cache_dir, "py-test_inline_py.py", uargs, hit_marker=m2, extra_env=extra)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertTrue(m2.exists())
+            self.assertEqual(counter.read_text(), "1")
+
+            # 3) Mutate data/embedded.txt -> MUST be a cache miss and catch the new failure!
+            (repo / "data" / "embedded.txt").write_text("bad-value\n", encoding="utf-8")
+            m3 = base / "hit3"
+            r3 = self._run_py(repo, cache_dir, "py-test_inline_py.py", uargs, hit_marker=m3, extra_env=extra)
+            self.assertNotEqual(r3.returncode, 0, "mutated file read by python3 -c must fail!")
+            self.assertFalse(m3.exists(), "python3 -c with embedded mutated repo path must never be a cache hit")
+            self.assertEqual(counter.read_text(), "2")
 
     def test_new_file_in_listed_or_globbed_directory_invalidates_cache(self):
         with tempfile.TemporaryDirectory() as td:

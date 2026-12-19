@@ -591,7 +591,7 @@ if command -v shellcheck >/dev/null; then
     [ "${#sc_miss[@]}" -lt "$k" ] && k=${#sc_miss[@]}
     if [ "$k" -le 1 ]; then
         if run shellcheck -S warning \
-            --exclude=SC2010,SC2034,SC2046,SC2088,SC2115,SC2164,SC2174,SC2336,SC2337 \
+            --exclude="$sc_excl" \
             -- "${sc_miss[@]}"; then
             if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
                 local f fh tmp_c
@@ -644,7 +644,7 @@ if command -v shellcheck >/dev/null; then
             : > "$work/bg/sc.$s.run"
             (
                 shellcheck -S warning \
-                    --exclude=SC2010,SC2034,SC2046,SC2088,SC2115,SC2164,SC2174,SC2336,SC2337 \
+                    --exclude="$sc_excl" \
                     -- "${chunk[@]}"
                 rc=$?
                 rm -f -- "$work/bg/sc.$s.run"
@@ -695,16 +695,27 @@ if [ -n "$qmllint" ]; then
                     fail=1
                 fi
             done
-            # Whole-tree cache for qmllint when 0 QML files changed (respects MACSHELL_CHECK_NOCACHE=1).
+            # Whole-tree cache for qmllint when 0 QML/JS/qmldir files and no flags/fail-rules changed (respects MACSHELL_CHECK_NOCACHE=1).
+            local ql_flags=(
+                -I /usr/lib/qt6/qml --unqualified disable --missing-property warning
+                --missing-type warning --import disable --unused-imports disable
+                --attached-property-reuse disable --unresolved-type warning
+                --block-scope-var-declaration disable --incompatible-type warning
+            )
+            local ql_err_re='^Error:|Failed to open file|Could not open|No such file or directory|Unknown option'
+            local ql_shadow_re='\[id-shadows-member\]'
+            local ql_report_re='\[(missing-property|missing-type|unresolved-type|incompatible-type)\]'
             local ql_cache_dir="$cache_base/qmllint" ql_key="" ql_hit=0
             if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
                 mkdir -p "$ql_cache_dir"
-                local ql_ver
+                local ql_ver ql_dep_files=()
                 ql_ver=$("$qmllint" --version 2>/dev/null | tr '\n' ' ')
+                mapfile -d '' -t ql_dep_files < <(git ls-files -z --cached --others --exclude-standard -- '*.qml' '*.js' 'qmldir' '*/qmldir' | LC_ALL=C sort -z)
+                [ "${#ql_dep_files[@]}" -gt 0 ] || ql_dep_files=("${qml_files[@]}")
                 ql_key=$(
                     {
-                        printf 'v1\n%s\n' "$ql_ver"
-                        sha256sum -- "${qml_files[@]}"
+                        printf 'v2\n%s\n%s\n%s\n%s\n%s\n' "$ql_ver" "${ql_flags[*]}" "$ql_err_re" "$ql_shadow_re" "$ql_report_re"
+                        sha256sum -- "${ql_dep_files[@]}"
                     } | sha256sum | awk '{print $1}'
                 )
                 if [ -f "$ql_cache_dir/${ql_key}.ok" ]; then
@@ -733,11 +744,7 @@ if [ -n "$qmllint" ]; then
                     done
                     : > "$work/bg/ql.$s.run"
                     (
-                        "$qmllint" -I /usr/lib/qt6/qml --unqualified disable --missing-property warning \
-                            --missing-type warning --import disable --unused-imports disable \
-                            --attached-property-reuse disable --unresolved-type warning \
-                            --block-scope-var-declaration disable --incompatible-type warning \
-                            -- "${chunk[@]}"
+                        "$qmllint" "${ql_flags[@]}" -- "${chunk[@]}"
                         rc=$?
                         rm -f -- "$work/bg/ql.$s.run"
                         exit "$rc"
@@ -757,18 +764,18 @@ if [ -n "$qmllint" ]; then
                     echo "FAILED: qmllint exited with $rc"
                     fail=1
                     ql_ok=0
-                elif printf '%s\n' "$out" | grep -qE '^Error:|Failed to open file|Could not open|No such file or directory|Unknown option'; then
-                    printf '%s\n' "$out" | grep -E -A3 '^Error:|Failed to open file|Could not open|No such file or directory|Unknown option'
+                elif printf '%s\n' "$out" | grep -qE "$ql_err_re"; then
+                    printf '%s\n' "$out" | grep -E -A3 "$ql_err_re"
                     fail=1
                     ql_ok=0
                 fi
                 # Plan 002 fixed the only id-shadows-member; keep it locked out.
-                if printf '%s\n' "$out" | grep -q '\[id-shadows-member\]'; then
-                    printf '%s\n' "$out" | grep -B2 -A3 '\[id-shadows-member\]'
+                if printf '%s\n' "$out" | grep -q "$ql_shadow_re"; then
+                    printf '%s\n' "$out" | grep -B2 -A3 "$ql_shadow_re"
                     fail=1
                     ql_ok=0
                 fi
-                types=$(printf '%s\n' "$out" | grep -oE '\[(missing-property|missing-type|unresolved-type|incompatible-type)\]' | sort | uniq -c | tr '\n' ' ')
+                types=$(printf '%s\n' "$out" | grep -oE "$ql_report_re" | sort | uniq -c | tr '\n' ' ')
                 if [ -n "$types" ]; then
                     echo "reported (non-fatal, file-level qmllint disable is the follow-up): $types"
                 fi
