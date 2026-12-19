@@ -153,6 +153,8 @@ SELECTION_SYSTEM_PROMPT = (
 # the CPU (-ngl 0, 0 MB VRAM); free questions are handed to the normal chat model.
 TINY_DEFAULT_MODEL = "models/shell-ai-tiny/phase2d_orpo-Q4_K_M.gguf"
 TINY_CTX = 1024
+TINY_THREADS = min(4, os.cpu_count() or 4)
+TINY_BATCH_THREADS = min(8, os.cpu_count() or 8)
 TINY_MAX_TOKENS = 96
 TINY_SYSTEM_PROMPT = (
     "You are a desktop action router. Answer with exactly one to three action lines, or the "
@@ -553,11 +555,12 @@ def tiny_grammar_path() -> str:
 
 def build_tiny_cmd(model: str, port: int, keyfile: Path, server: str | None = None,
                    grammar: str | None = None) -> list[str]:
-    """llama-server for the tiny router: CPU-only (-ngl 0, no GPU prefix => 0 MB VRAM)."""
-    override = server if server is not None else os.environ.get("MACSHELL_LLAMA_SERVER", "")
-    prefix = [override] if override else ["llama-server"]
+    """llama-server for the tiny router: CPU-only (-ngl 0 --device none, no gpu-job => 0 MB VRAM, no GPU lock).
+
+    Fixed threads keep its latency stable while other work loads the CPU (p95 2.8 s -> 0.13 s measured).
+    """
     cmd = [
-        *prefix,
+        *_core.cpu_llama_prefix(server),
         "-m", model,
         "--host", "127.0.0.1",
         "--port", str(port),
@@ -565,6 +568,9 @@ def build_tiny_cmd(model: str, port: int, keyfile: Path, server: str | None = No
         "-np", "1",
         "--no-warmup",
         "-ngl", "0",
+        "--device", "none",
+        "-t", str(TINY_THREADS),
+        "-tb", str(TINY_BATCH_THREADS),
         "-fa", "on",
         "--jinja",
         "--no-webui",
@@ -673,11 +679,9 @@ def resolve_vision_mmproj(configured: str = "") -> str:
 
 def build_vision_cmd(model: str, mmproj: str, port: int, keyfile: Path,
                      server: str | None = None) -> list[str]:
-    """llama-server for Qwen3VL: CPU-only (-ngl 0, 0 MB VRAM) with the mmproj projector."""
-    override = server if server is not None else os.environ.get("MACSHELL_LLAMA_SERVER", "")
-    prefix = [override] if override else ["llama-server"]
+    """llama-server for Qwen3VL: CPU-only (-ngl 0, 0 MB VRAM, no gpu-job) with the mmproj projector."""
     return [
-        *prefix,
+        *_core.cpu_llama_prefix(server),
         "-m", model,
         "--mmproj", mmproj,
         "--host", "127.0.0.1",
@@ -1232,15 +1236,18 @@ class Daemon(LlamaSlot):
             self.router.stop_llama()
             return None, (endpoint[0], endpoint[1], "")
         # Tiny CPU router first when enabled: it fills the action slots and hands `chat` to the chat model.
-        # A missing GGUF on another system is not an error: we fall back to the normal chat model.
+        # A missing GGUF on another system, or a router that does not start, is not an error: the chat model can
+        # call the same tools itself, so the question falls through to it.
         if cfg["aiTinyEnabled"] and not force_chat:
             tiny_model = resolve_tiny_model(cfg["aiTinyModel"])
             if tiny_model:
                 err = self.router.ensure_llama(tiny_model, tiny=True)
-                if err:
+                if err == "cancelled":
                     return {"ok": False, "error": "server", "answer": "Shell AI could not start: " + err}, None
-                self._routed = True
-                return None, ("127.0.0.1", self.router.port, self.router.key)
+                if not err:
+                    self._routed = True
+                    return None, ("127.0.0.1", self.router.port, self.router.key)
+                print(f"shell-ai: router failed ({err}), answering with the chat model", file=sys.stderr)
         if not force_chat:
             self.router.stop_llama()        # the router was switched off or its file is gone: give its memory back
         # aiModel "" = Auto (System Settings): MTP-paired model (e.g. Gemma 4 E2B + MTP) if present, else smallest

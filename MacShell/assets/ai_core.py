@@ -611,7 +611,27 @@ def listening_inodes(port: int) -> set[str]:
     return inodes
 
 
+def cpu_llama_prefix(server_override: str | None = None, system_llama: str = "/usr/bin/llama-server") -> list[str]:
+    """Executable prefix for a CPU-only llama-server (-ngl 0 --device none).
+
+    It runs the real binary directly: the `llama-server` on PATH can be the gpu-job wrapper, which would take the
+    exclusive GPU lock (blocking real GPU jobs) and wait out gpu-job's admission window for a server that needs no GPU.
+    """
+    override = server_override if server_override is not None else os.environ.get("MACSHELL_LLAMA_SERVER", "")
+    if override:
+        return [override]
+    if os.path.isfile(system_llama) and os.access(system_llama, os.X_OK):
+        return [system_llama]
+    return ["llama-server"]
+
+
 def port_owned_by_process_group(port: int, pid: int) -> bool:
+    """True when every listener on `port` belongs to the process tree we started as `pid`.
+
+    Ours means: in pid's process group, or a descendant of pid. Launchers such as gpu-job start the real server in a
+    new session (own pgid) as their child, so the process group alone rejects every server they run. A listener of
+    any other process fails the check.
+    """
     inodes = listening_inodes(port)
     if not inodes:
         return False
@@ -619,23 +639,39 @@ def port_owned_by_process_group(port: int, pid: int) -> bool:
         want_pgid = os.getpgid(pid)
     except OSError:
         return False
-    found: set[str] = set()
+    children: dict[int, list[int]] = {}
+    ours = {pid}
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
         try:
             with open(f"/proc/{entry}/stat", "r", encoding="ascii", errors="replace") as f:
                 stat_fields = f.read().rsplit(")", 1)[1].split()
-            if int(stat_fields[2]) != want_pgid:
-                continue
-            fd_dir = f"/proc/{entry}/fd"
-            for fd in os.listdir(fd_dir):
-                try:
-                    target = os.readlink(f"{fd_dir}/{fd}")
-                except OSError:
-                    continue
-                if target.startswith("socket:[") and target[8:-1] in inodes:
-                    found.add(target[8:-1])
+            ppid, pgid = int(stat_fields[1]), int(stat_fields[2])
         except (OSError, IndexError, ValueError):
             continue
+        children.setdefault(ppid, []).append(int(entry))
+        if pgid == want_pgid:
+            ours.add(int(entry))
+    tree, todo = {pid}, [pid]
+    while todo:
+        for child in children.get(todo.pop(), ()):
+            if child not in tree:
+                tree.add(child)
+                todo.append(child)
+    ours |= tree
+    found: set[str] = set()
+    for proc_pid in ours:
+        fd_dir = f"/proc/{proc_pid}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(f"{fd_dir}/{fd}")
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target[8:-1] in inodes:
+                found.add(target[8:-1])
     return bool(found) and found == inodes

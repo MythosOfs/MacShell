@@ -194,16 +194,9 @@ def replies_messages(app: str, summary: str, body: str, lang: str = "") -> list[
 
 # ── llama-server (CPU-only) ──────────────────────────────────────────────────
 
-def _llama_prefix() -> list[str]:
-    override = os.environ.get("MACSHELL_LLAMA_SERVER", "")
-    if override:
-        return [override]
-    return ["llama-server"]
-
-
 def build_cmd(model: str, port: int, keyfile) -> list[str]:
     return [
-        *_llama_prefix(), "-m", model, "--host", "127.0.0.1", "--port", str(port),
+        *_core.cpu_llama_prefix(), "-m", model, "--host", "127.0.0.1", "--port", str(port),
         "-np", "1", "--no-warmup", "-ngl", "0", *AI_RUNTIME.text_server_flags(cpu_only=True), "--jinja",
         "--no-webui", "--alias", "macshell-notif-ai", "--api-key-file", str(keyfile),
     ]

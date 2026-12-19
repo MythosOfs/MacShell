@@ -254,11 +254,9 @@ def read_selection(run=None) -> dict:
 
 def build_llama_cmd(model: str, port: int, keyfile: Path, server: str | None = None,
                     threads: int | None = None) -> list[str]:
-    """CPU-only llama-server for Writing Tools (-ngl 0, no GPU, 0 MB VRAM)."""
-    override = server if server is not None else os.environ.get("MACSHELL_LLAMA_SERVER", "")
-    prefix = [override] if override else ["llama-server"]
+    """CPU-only llama-server for Writing Tools (-ngl 0, no GPU, 0 MB VRAM, no gpu-job)."""
     return [
-        *prefix,
+        *_core.cpu_llama_prefix(server),
         "-m", model,
         "--host", "127.0.0.1",
         "--port", str(port),
