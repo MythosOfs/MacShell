@@ -1,0 +1,2473 @@
+#!/usr/bin/env python3
+"""Core implementation for MacShell Spotlight providers daemon and in-memory trigram content index.
+
+Loaded lazily by the thin CLI wrapper `spotlight-providers.py` (client mode emits {"type":"ready"} before
+importing this module or json).
+"""
+
+from __future__ import annotations
+
+from array import array
+from bisect import bisect_left
+import os
+import select
+import stat
+import sys
+import threading
+import time
+
+PROVIDER_BUDGET = 0.15          # seconds per provider (they run in parallel)
+CHILD_TIMEOUT = 0.13            # child processes must end before the budget so none outlives the script
+MAX_PER_KIND = 3
+MAX_TOTAL = 8
+CONTENT_EXTS = ("md", "markdown", "txt", "org", "rst", "tex")
+DEFAULT_CONTENT_DIRS = ("~/Documents", "~/Notes")
+CLIENT_MAX_LINE_BYTES = 1 * 1024 * 1024
+DAEMON_MAX_LINE_BYTES = 4 * 1024 * 1024
+HYPR_MAX_PENDING_BYTES = 512 * 1024
+
+_TRIGRAM_ITEM_BYTES = 4         # array('I') item size
+_TRIGRAM_KEY_OVERHEAD = 192     # dict entry + 3-char str + array('I') header
+_FILE_ENTRY_OVERHEAD = 160      # tuple + path_to_idx entry estimate
+
+_ENTRY_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spotlight-providers.py")
+
+_WORD_SEPS = frozenset(" \t\r\n/._-:|·—")
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+_INST_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
+
+_children: set[int] = set()
+_children_lock = threading.Lock()
+
+
+def _make_wake_pipe() -> tuple[int, int]:
+    if hasattr(os, "pipe2"):
+        return os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    r_fd, w_fd = os.pipe()
+    os.set_blocking(r_fd, False)
+    os.set_blocking(w_fd, False)
+    return r_fd, w_fd
+
+
+def _wake_ctl(ctl: dict) -> None:
+    with ctl["lock"]:
+        w_fd = ctl["wake_w"]
+        if w_fd >= 0:
+            try:
+                os.write(w_fd, b"\x01")
+            except OSError:
+                pass
+
+
+def _close_ctl(ctl: dict) -> None:
+    with ctl["lock"]:
+        for k in ("wake_r", "wake_w"):
+            fd = ctl[k]
+            if fd >= 0:
+                ctl[k] = -1
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+
+def _kill_pg(pid: int) -> None:
+    """Kill the whole process group (a shell wrapper may have spawned the real tool)."""
+    try:
+        os.killpg(pid, 9)
+    except OSError:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+
+
+_WHICH_CACHE: dict[tuple[str, str], str] = {}
+_WHICH_LOCK = threading.Lock()
+
+
+def which(name: str) -> str:
+    """Full path of a command on PATH, or '' (cached keyed by PATH)."""
+    path_env = os.environ.get("PATH") or os.defpath
+    key = (name, path_env)
+    with _WHICH_LOCK:
+        cached = _WHICH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    found = ""
+    for d in path_env.split(os.pathsep):
+        if not d:
+            continue
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            found = p
+            break
+    with _WHICH_LOCK:
+        if len(_WHICH_CACHE) >= 64:
+            _WHICH_CACHE.clear()
+        _WHICH_CACHE[key] = found
+    return found
+
+
+def _safe_req_id(val):
+    """Allow only int (excluding bool) or str (max 64 chars); otherwise None."""
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        return val[:64]
+    return None
+
+
+def _spawn_capture(argv: list[str]) -> tuple[int, int] | None:
+    r_fd, w_fd = os.pipe()
+    devnull = -1
+    try:
+        devnull = os.open(os.devnull, os.O_RDWR)
+        file_actions = [
+            (os.POSIX_SPAWN_DUP2, devnull, 0),
+            (os.POSIX_SPAWN_DUP2, w_fd, 1),
+            (os.POSIX_SPAWN_DUP2, devnull, 2),
+        ]
+        for fd in (r_fd, w_fd, devnull):
+            if fd > 2:
+                file_actions.append((os.POSIX_SPAWN_CLOSE, fd))
+        os.set_blocking(r_fd, False)
+        # Own session: killing the child group also stops anything it forked (`exec sleep 30`, wrappers).
+        pid = os.posix_spawn(argv[0], argv, os.environ, file_actions=file_actions, setsid=True)
+        os.close(w_fd)
+        os.close(devnull)
+        return pid, r_fd
+    except OSError:
+        for fd in (r_fd, w_fd, devnull):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        return None
+
+
+def _run_child_status(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> tuple[str, bool]:
+    """Run cmd, return (stdout, timed_out). Never raises."""
+    proc = _spawn_capture(cmd)
+    if proc is None:
+        return "", False
+    pid, r_fd = proc
+    with _children_lock:
+        _children.add(pid)
+    chunks: list[bytes] = []
+    timed_out = False
+    deadline = time.monotonic() + max(0.0, timeout)
+    try:
+        poller = select.poll()
+        poller.register(r_fd, select.POLLIN)
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                timed_out = True
+                _kill_pg(pid)
+                break
+            ev = poller.poll(int(rem * 1000) + 1)
+            if not ev:
+                timed_out = True
+                _kill_pg(pid)
+                break
+            try:
+                data = os.read(r_fd, 65536)
+            except BlockingIOError:
+                continue
+            except OSError:
+                break
+            if not data:
+                break
+            chunks.append(data)
+    finally:
+        try:
+            os.close(r_fd)
+        except OSError:
+            pass
+        with _children_lock:
+            _children.discard(pid)
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+    return b"".join(chunks).decode("utf-8", errors="replace"), timed_out
+
+
+def run_child(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> str:
+    """Run cmd, return stdout (partial output on timeout). Never raises."""
+    return _run_child_status(cmd, timeout)[0]
+
+
+def kill_children() -> None:
+    with _children_lock:
+        for pid in list(_children):
+            _kill_pg(pid)
+
+
+def _has_word_match(q: str, s: str) -> bool:
+    start = 0
+    while True:
+        idx = s.find(q, start)
+        if idx < 0:
+            return False
+        if idx == 0 or s[idx - 1] in _WORD_SEPS or s[idx - 1].isspace():
+            return True
+        start = idx + 1
+
+
+def match_score(query: str, *fields: str) -> int:
+    """0 = no match. Whole-field 100, prefix 90, word start 75, substring 55, all words somewhere 40."""
+    q = query.strip().lower()
+    if not q:
+        return 0
+    best = 0
+    for f in fields:
+        s = (f or "").lower()
+        if not s:
+            continue
+        if s == q:
+            return 100
+        if s.startswith(q):
+            best = max(best, 90)
+        elif _has_word_match(q, s):
+            best = max(best, 75)
+        elif q in s:
+            best = max(best, 55)
+    if best == 0:
+        words = q.split()
+        joined = " ".join((f or "").lower() for f in fields)
+        if len(words) > 1 and all(w in joined for w in words):
+            best = 40
+    return best
+
+
+def web_url(url: str) -> str:
+    """Only http(s) URLs are offered; javascript:, file:, chrome:// and friends are dropped."""
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    return url if parts.scheme in ("http", "https") and parts.netloc else ""
+
+
+# ── Daemon-side provider caches (AI2-PERF-001) ──────────────────────────────
+
+_CACHE_LOCK = threading.Lock()
+_BOOKMARKS_CACHE: dict[str, tuple[tuple[int, int, int], list[tuple[str, str, str]]]] = {}
+_HISTORY_LOCK = threading.Lock()
+_HISTORY_CACHE: dict[str, tuple[tuple[int, int, int], object]] = {}
+_HISTORY_QUERY_CACHE: dict[tuple[str, tuple[int, int, int], str], list[dict]] = {}
+_ATEXIT_REGISTERED = False
+_TTL_CACHE: dict[str, tuple[tuple, float, list]] = {}
+_DEFAULT_TTL_SEC = 0.5
+_MEDIA_DEFAULT_TTL_SEC = 2.0
+_CLOSING = False
+_CONTENT_DIRS_CACHE: tuple | None = None
+_HOME_REAL_CACHE: tuple[str, str] | None = None
+
+
+def _provider_ttl(default: float = _DEFAULT_TTL_SEC) -> float:
+    raw = os.environ.get("MACSHELL_SPOTLIGHT_TTL_MS")
+    if raw is not None:
+        try:
+            return max(0.0, min(60.0, float(raw) / 1000.0))
+        except ValueError:
+            pass
+    return default
+
+
+def _close_caches() -> None:
+    global _CLOSING, _CONTENT_DIRS_CACHE, _HOME_REAL_CACHE
+    _CLOSING = True
+    _stop_hypr_watcher()
+    with _HISTORY_LOCK:
+        for _key, con in list(_HISTORY_CACHE.values()):
+            try:
+                con.close()
+            except Exception:
+                pass
+        _HISTORY_CACHE.clear()
+        _HISTORY_QUERY_CACHE.clear()
+    with _CACHE_LOCK:
+        _BOOKMARKS_CACHE.clear()
+        _TTL_CACHE.clear()
+        _CONTENT_DIRS_CACHE = None
+        _HOME_REAL_CACHE = None
+    with _WHICH_LOCK:
+        _WHICH_CACHE.clear()
+    with _MEDIA_REFRESH_LOCK:
+        _MEDIA_REFRESH_STATE["running"] = False
+    with _CONTENT_IDX_LOCK:
+        old_state = _CONTENT_IDX["state"]
+        _CONTENT_IDX["state"] = None
+        _CONTENT_IDX["building_key"] = None
+        _CONTENT_IDX["building"] = False
+    if old_state is not None:
+        _close_content_inotify(old_state)
+
+
+def _reset_closing() -> None:
+    global _CLOSING
+    _CLOSING = False
+
+
+def _bin_stat_key(binary: str, env_sig: str) -> tuple:
+    try:
+        st = os.stat(binary)
+        return (binary, st.st_ino, st.st_size, st.st_mtime_ns, env_sig)
+    except OSError:
+        return (binary, 0, 0, 0, env_sig)
+
+
+# ── Helium (Chromium) ────────────────────────────────────────────────────────
+
+def config_home() -> str:
+    return os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+
+
+def helium_dir() -> str:
+    env = os.environ.get("MACSHELL_HELIUM_PROFILE")
+    if env:
+        return os.path.expanduser(env)
+    return os.path.join(config_home(), "net.imput.helium", "Default")
+
+
+def provide_bookmarks(query: str, deadline: float) -> list[dict]:
+    path = os.path.join(helium_dir(), "Bookmarks")
+    try:
+        st = os.stat(path)
+        if st.st_size > 32 * 1024 * 1024:
+            return []
+        stat_key = (st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        with _CACHE_LOCK:
+            _BOOKMARKS_CACHE.pop(path, None)
+        return []
+    with _CACHE_LOCK:
+        cached = _BOOKMARKS_CACHE.get(path)
+    entries: list[tuple[str, str, str]] | None = cached[1] if (cached and cached[0] == stat_key) else None
+    if entries is None:
+        try:
+            import json
+            with open(path, encoding="utf-8") as f:
+                data = json.loads(f.read())
+        except (OSError, ValueError):
+            return []
+        from urllib.parse import urlsplit
+        parsed: list[tuple[str, str, str]] = []
+        stack = [r for r in (data.get("roots") or {}).values() if isinstance(r, dict)]
+        completed = True
+        while stack:
+            if time.monotonic() >= deadline:
+                completed = False
+                break
+            node = stack.pop()
+            if node.get("type") == "folder":
+                stack.extend(c for c in node.get("children") or [] if isinstance(c, dict))
+                continue
+            url = web_url(str(node.get("url") or ""))
+            if not url:
+                continue
+            parsed.append((url, urlsplit(url).netloc, str(node.get("name") or "")))
+        entries = parsed
+        if completed:
+            with _CACHE_LOCK:
+                if len(_BOOKMARKS_CACHE) >= 4:
+                    _BOOKMARKS_CACHE.clear()
+                _BOOKMARKS_CACHE[path] = (stat_key, entries)
+    hits: list[dict] = []
+    for url, netloc, name in entries:
+        sc = match_score(query, name, netloc, url)
+        if sc:
+            hits.append({"kind": "bookmark", "title": name or url, "sub": netloc,
+                         "score": sc + 6, "action": {"type": "url", "url": url}})
+    return hits
+
+
+def history_db_uri(path: str) -> str:
+    from urllib.parse import quote
+    return "file:" + quote(str(path)) + "?mode=ro&immutable=1"
+
+
+def provide_history(query: str, deadline: float) -> list[dict]:
+    path = os.path.join(helium_dir(), "History")
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return []
+        stat_key = (st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        with _HISTORY_LOCK:
+            old = _HISTORY_CACHE.pop(path, None)
+            if old:
+                try:
+                    old[1].close()
+                except Exception:
+                    pass
+        return []
+    q = query.strip()
+    if len(q) < 2:
+        return []
+    import math
+    import sqlite3
+    from urllib.parse import urlsplit
+    like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    with _HISTORY_LOCK:
+        cached = _HISTORY_CACHE.get(path)
+        con = cached[1] if (cached and cached[0] == stat_key) else None
+        if con is not None:
+            q_key = (path, stat_key, q.lower())
+            q_hits = _HISTORY_QUERY_CACHE.get(q_key)
+            if q_hits is not None:
+                return q_hits
+        if con is None:
+            if cached:
+                try:
+                    cached[1].close()
+                except Exception:
+                    pass
+                _HISTORY_CACHE.pop(path, None)
+            _HISTORY_QUERY_CACHE.clear()
+            try:
+                con = sqlite3.connect(history_db_uri(path), uri=True, timeout=0, check_same_thread=False)
+            except sqlite3.Error:
+                return []
+            if len(_HISTORY_CACHE) >= 4:
+                for _k, old_con in list(_HISTORY_CACHE.values()):
+                    try:
+                        old_con.close()
+                    except Exception:
+                        pass
+                _HISTORY_CACHE.clear()
+            _HISTORY_CACHE[path] = (stat_key, con)
+            global _ATEXIT_REGISTERED
+            if not _ATEXIT_REGISTERED:
+                import atexit
+                atexit.register(_close_caches)
+                _ATEXIT_REGISTERED = True
+        try:
+            con.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 2000)
+            rows = con.execute(
+                "SELECT url, title, visit_count, last_visit_time FROM urls "
+                "WHERE hidden = 0 AND (title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\') "
+                "ORDER BY visit_count DESC, last_visit_time DESC LIMIT 40", (like, like)).fetchall()
+        except sqlite3.Error:
+            _HISTORY_CACHE.pop(path, None)
+            _HISTORY_QUERY_CACHE.clear()
+            try:
+                con.close()
+            except Exception:
+                pass
+            return []
+        finally:
+            try:
+                con.set_progress_handler(None, 0)
+            except sqlite3.Error:
+                pass
+    hits = []
+    for url, title, visits, _last in rows:
+        url = web_url(str(url or ""))
+        if not url:
+            continue
+        title = str(title or "")
+        sc = match_score(q, title, urlsplit(url).netloc, url)
+        if sc:
+            bonus = min(10, int(math.log2(1 + max(0, int(visits or 0)))))
+            hits.append({"kind": "history", "title": title or url, "sub": urlsplit(url).netloc,
+                         "score": sc + bonus, "action": {"type": "url", "url": url}})
+    with _HISTORY_LOCK:
+        if len(_HISTORY_QUERY_CACHE) >= 64:
+            _HISTORY_QUERY_CACHE.clear()
+        _HISTORY_QUERY_CACHE[(path, stat_key, q.lower())] = hits
+    return hits
+
+
+def _unix_peer_ok(sock) -> bool:
+    """Only talk to a same-uid peer (SO_PEERCRED), so a foreign socket cannot feed us fake tabs/actions."""
+    import socket
+    import struct
+    if not hasattr(socket, "SO_PEERCRED"):
+        return True
+    try:
+        _pid, uid, _gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    except (OSError, struct.error):
+        return False
+    return uid == os.getuid()
+
+
+def provide_tabs(query: str, deadline: float) -> list[dict]:
+    """Audible Helium tabs from the tab-mixer bridge (contrib/helium-tab-mixer), when it runs."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        return []
+    sock_path = os.path.join(runtime, "macshell-helium-audio.sock")
+    try:
+        info = os.lstat(sock_path)
+    except OSError:
+        return []
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        return []
+    import json
+    import socket
+    buf = b""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(max(0.01, deadline - time.monotonic()))
+            s.connect(sock_path)
+            if not _unix_peer_ok(s):
+                return []
+            while b"\n" not in buf and len(buf) < 1024 * 1024:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+        snap = json.loads(buf.split(b"\n", 1)[0])
+    except (OSError, ValueError):
+        return []
+    if not isinstance(snap, dict) or snap.get("type") != "tabs":
+        return []
+    hits = []
+    for t in snap.get("tabs") or []:
+        if not isinstance(t, dict):
+            continue
+        title, domain = str(t.get("title") or ""), str(t.get("domain") or "")
+        sc = match_score(query, title, domain)
+        if sc:
+            hits.append({"kind": "tab", "title": title or domain, "sub": domain,
+                         "score": sc + 4, "action": {"type": "focus_class", "class": "helium"}})
+    return hits
+
+
+# ── Hyprland windows (event-driven IPC sockets + 0-Hz idle wake pipe) ────────
+
+_HYPR_LOCK = threading.Lock()
+_HYPR_STATE: dict = {
+    "key": None,
+    "rows": None,
+    "ready": False,
+    "stop": None,
+    "ctl": None,
+    "thread": None,
+}
+_HYPR_EVENTS = frozenset((
+    "openwindow", "closewindow", "windowtitle", "windowtitlev2",
+    "movewindow", "movewindowv2", "workspace", "workspacev2",
+    "activewindow", "activewindowv2",
+))
+
+
+def _hypr_socket_paths() -> tuple[str, str] | None:
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or ""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if not sig or not runtime or "/" in sig or ".." in sig:
+        return None
+    base = os.path.join(runtime, "hypr", sig)
+    cmd_sock = os.path.join(base, ".socket.sock")
+    evt_sock = os.path.join(base, ".socket2.sock")
+    key = (cmd_sock, evt_sock)
+    with _HYPR_LOCK:
+        if _HYPR_STATE["key"] == key and _HYPR_STATE["ready"]:
+            th = _HYPR_STATE["thread"]
+            if th is not None and th.is_alive():
+                return key
+    try:
+        ci = os.lstat(cmd_sock)
+        ei = os.lstat(evt_sock)
+    except OSError:
+        return None
+    uid = os.getuid()
+    if not (stat.S_ISSOCK(ci.st_mode) and ci.st_uid == uid and
+            stat.S_ISSOCK(ei.st_mode) and ei.st_uid == uid):
+        return None
+    return key
+
+
+def _parse_hypr_clients(raw: str) -> list[tuple[str, str, str, int]]:
+    if not raw:
+        return []
+    import json
+    try:
+        clients = json.loads(raw)
+    except ValueError:
+        return []
+    parsed: list[tuple[str, str, str, int]] = []
+    for c in clients if isinstance(clients, list) else []:
+        if not isinstance(c, dict) or c.get("mapped") is False:
+            continue
+        title, cls = str(c.get("title") or ""), str(c.get("class") or "")
+        addr = str(c.get("address") or "")
+        if len(addr) <= 2 or addr[:2] != "0x" or not all(ch in _HEX_CHARS for ch in addr[2:]):
+            continue
+        ws = c.get("workspace") if isinstance(c.get("workspace"), dict) else {}
+        ws_id = ws.get("id") if isinstance(ws.get("id"), int) else 0
+        parsed.append((title, cls, addr, ws_id))
+    return parsed
+
+
+def _hypr_fetch_clients(cmd_sock: str, timeout: float = 0.25) -> list[tuple[str, str, str, int]] | None:
+    import socket
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(max(0.02, timeout))
+            s.connect(cmd_sock)
+            if not _unix_peer_ok(s):
+                return None
+            s.sendall(b"j/clients")
+            chunks: list[bytes] = []
+            total = 0
+            while total < 4 * 1024 * 1024:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+        return _parse_hypr_clients(b"".join(chunks).decode("utf-8", errors="replace"))
+    except OSError:
+        return None
+
+
+def _stop_hypr_watcher() -> None:
+    with _HYPR_LOCK:
+        stop_ev = _HYPR_STATE.get("stop")
+        ctl = _HYPR_STATE.get("ctl")
+        th = _HYPR_STATE.get("thread")
+        _HYPR_STATE["key"] = None
+        _HYPR_STATE["rows"] = None
+        _HYPR_STATE["ready"] = False
+        _HYPR_STATE["stop"] = None
+        _HYPR_STATE["ctl"] = None
+        _HYPR_STATE["thread"] = None
+    if stop_ev is not None:
+        stop_ev.set()
+    if ctl is not None:
+        _wake_ctl(ctl)
+    if th is not None and th is not threading.current_thread():
+        th.join(timeout=1.0)
+    if ctl is not None:
+        _close_ctl(ctl)
+
+
+def _hypr_watcher_loop(key: tuple[str, str], stop_ev: threading.Event, ctl: dict) -> None:
+    import socket
+    cmd_sock, evt_sock = key
+    backoff = 0.1
+    try:
+        while not stop_ev.is_set() and not _CLOSING:
+            rows = _hypr_fetch_clients(cmd_sock, 0.25)
+            if rows is not None:
+                with _HYPR_LOCK:
+                    if _HYPR_STATE["key"] == key and not stop_ev.is_set():
+                        _HYPR_STATE["rows"] = rows
+                        _HYPR_STATE["ready"] = True
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as es:
+                    es.settimeout(0.5)
+                    es.connect(evt_sock)
+                    if not _unix_peer_ok(es):
+                        break
+                    es.setblocking(False)
+                    backoff = 0.1
+                    # Fetch once more after connecting socket2 so no event between snapshot & connect is missed.
+                    snap = _hypr_fetch_clients(cmd_sock, 0.25)
+                    if snap is not None:
+                        with _HYPR_LOCK:
+                            if _HYPR_STATE["key"] == key and not stop_ev.is_set():
+                                _HYPR_STATE["rows"] = snap
+                                _HYPR_STATE["ready"] = True
+                    pending = b""
+                    dropping = False
+                    while not stop_ev.is_set() and not _CLOSING:
+                        with ctl["lock"]:
+                            wake_r = ctl["wake_r"]
+                        if wake_r < 0:
+                            break
+                        try:
+                            # AI4-PERF-006: block with no timeout until a Hyprland event or wake-pipe shutdown (0 Hz idle).
+                            readable, _, _ = select.select([es, wake_r], [], [])
+                        except (OSError, ValueError):
+                            break
+                        if wake_r in readable:
+                            try:
+                                while os.read(wake_r, 1024):
+                                    pass
+                            except (BlockingIOError, OSError):
+                                pass
+                            if stop_ev.is_set() or _CLOSING:
+                                break
+                            continue
+                        if es not in readable:
+                            continue
+                        try:
+                            data = es.recv(65536)
+                        except BlockingIOError:
+                            continue
+                        except OSError:
+                            break
+                        if not data:
+                            break
+                        # Drain any additional buffered events in one shot to coalesce bursts.
+                        buf = pending + data
+                        for _ in range(8):
+                            try:
+                                more = es.recv(65536)
+                            except BlockingIOError:
+                                break
+                            except OSError:
+                                break
+                            if not more:
+                                break
+                            buf += more
+                            if len(buf) > HYPR_MAX_PENDING_BYTES:
+                                break
+                        if b"\n" not in buf:
+                            if dropping or len(buf) > HYPR_MAX_PENDING_BYTES:
+                                pending = b""
+                                dropping = True
+                            else:
+                                pending = buf
+                            continue
+                        lines = buf.split(b"\n")
+                        pending = lines.pop()
+                        if dropping:
+                            lines.pop(0)
+                            dropping = False
+                        if len(pending) > HYPR_MAX_PENDING_BYTES:
+                            pending = b""
+                            dropping = True
+                        need_refresh = False
+                        for raw_line in lines:
+                            if b">>" in raw_line:
+                                ev = raw_line.split(b">>", 1)[0].decode("ascii", errors="ignore")
+                                if ev in _HYPR_EVENTS:
+                                    need_refresh = True
+                        if need_refresh and not stop_ev.is_set():
+                            updated = _hypr_fetch_clients(cmd_sock, 0.25)
+                            if updated is not None:
+                                with _HYPR_LOCK:
+                                    if _HYPR_STATE["key"] == key and not stop_ev.is_set():
+                                        _HYPR_STATE["rows"] = updated
+                                        _HYPR_STATE["ready"] = True
+            except OSError:
+                pass
+            if stop_ev.is_set() or _CLOSING:
+                break
+            if stop_ev.wait(backoff):
+                break
+            backoff = min(2.0, backoff * 2.0)
+    finally:
+        _close_ctl(ctl)
+
+
+def _ensure_hypr_watcher(key: tuple[str, str]) -> list[tuple[str, str, str, int]] | None:
+    if _CLOSING:
+        return None
+    old_stop = None
+    old_ctl = None
+    with _HYPR_LOCK:
+        if _HYPR_STATE["key"] == key:
+            th = _HYPR_STATE["thread"]
+            if th is not None and th.is_alive():
+                return _HYPR_STATE["rows"] if _HYPR_STATE["ready"] else None
+        else:
+            old_stop = _HYPR_STATE.get("stop")
+            old_ctl = _HYPR_STATE.get("ctl")
+        wake_r, wake_w = _make_wake_pipe()
+        stop_ev = threading.Event()
+        ctl = {"wake_r": wake_r, "wake_w": wake_w, "lock": threading.Lock()}
+        _HYPR_STATE["key"] = key
+        _HYPR_STATE["rows"] = None
+        _HYPR_STATE["ready"] = False
+        _HYPR_STATE["stop"] = stop_ev
+        _HYPR_STATE["ctl"] = ctl
+        th = threading.Thread(target=_hypr_watcher_loop, args=(key, stop_ev, ctl), name="hypr-socket2", daemon=True)
+        _HYPR_STATE["thread"] = th
+        th.start()
+    if old_stop is not None:
+        old_stop.set()
+    if old_ctl is not None:
+        _wake_ctl(old_ctl)
+    return None
+
+
+def _format_window_hits(query: str, rows: list[tuple[str, str, str, int]]) -> list[dict]:
+    hits = []
+    for title, cls, addr, ws_id in rows:
+        sc = match_score(query, title, cls)
+        if sc:
+            hits.append({"kind": "window", "title": title or cls, "sub": cls + (f" · Desktop {ws_id}" if ws_id > 0 else ""),
+                         "score": sc + 10, "action": {"type": "window", "address": addr, "workspace": ws_id, "class": cls}})
+    return hits
+
+
+def provide_windows(query: str, deadline: float) -> list[dict]:
+    sock_paths = _hypr_socket_paths()
+    if sock_paths is not None:
+        rows = _ensure_hypr_watcher(sock_paths)
+        if rows is None:
+            rows = _hypr_fetch_clients(sock_paths[0], max(0.02, deadline - time.monotonic() - 0.02))
+            if rows is not None:
+                with _HYPR_LOCK:
+                    if _HYPR_STATE["key"] == sock_paths:
+                        _HYPR_STATE["rows"] = rows
+                        _HYPR_STATE["ready"] = True
+        if rows is not None:
+            return _format_window_hits(query, rows)
+    hyprctl = which("hyprctl")
+    if not hyprctl:
+        return []
+    ttl = _provider_ttl()
+    bin_key = _bin_stat_key(hyprctl, os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
+    rows = None
+    now = time.monotonic()
+    if ttl > 0:
+        with _CACHE_LOCK:
+            cached = _TTL_CACHE.get("windows")
+            if cached and cached[0] == bin_key and now < cached[1]:
+                rows = cached[2]
+    if rows is None:
+        raw, timed_out = _run_child_status([hyprctl, "-j", "clients"],
+                                           max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
+        rows = _parse_hypr_clients(raw)
+        if not timed_out and ttl > 0:
+            with _CACHE_LOCK:
+                _TTL_CACHE["windows"] = (bin_key, time.monotonic() + ttl, rows)
+    return _format_window_hits(query, rows)
+
+
+# ── MPRIS (playerctl, stale-while-revalidate) ────────────────────────────────
+
+MEDIA_WORDS = ("media", "music", "musik", "playing", "now playing", "player", "pause", "play")
+_MEDIA_REFRESH_LOCK = threading.Lock()
+_MEDIA_REFRESH_STATE: dict = {"running": False}
+
+
+def _parse_media_output(out: str) -> list[tuple[str, str, str, str, str]]:
+    parsed: list[tuple[str, str, str, str, str]] = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 5:
+            continue
+        name, status, title, artist, inst = (p.strip() for p in parts[:5])
+        if not (1 <= len(inst) <= 96 and all(ch in _INST_CHARS for ch in inst)):
+            continue
+        parsed.append((name, status, title, artist, inst))
+    return parsed
+
+
+def _format_media_hits(query: str, rows: list[tuple[str, str, str, str, str]]) -> list[dict]:
+    q = query.strip().lower()
+    hits = []
+    for name, status, title, artist, inst in rows:
+        sc = match_score(q, title, artist, name)
+        if not sc and any(q == w or (len(q) >= 3 and w.startswith(q)) for w in MEDIA_WORDS):
+            sc = 70
+        if sc:
+            playing = status.lower() == "playing"
+            hits.append({"kind": "media", "title": title or name,
+                         "sub": " · ".join(x for x in (artist, name.capitalize(), "Playing" if playing else status) if x),
+                         "score": sc + 8 + (4 if playing else 0), "playing": playing,
+                         "action": {"type": "media", "player": inst, "op": "play-pause"}})
+    return hits
+
+
+def _trigger_media_refresh(playerctl: str, bin_key: tuple, ttl: float) -> None:
+    if _CLOSING:
+        return
+    with _MEDIA_REFRESH_LOCK:
+        if _MEDIA_REFRESH_STATE["running"]:
+            return
+        _MEDIA_REFRESH_STATE["running"] = True
+
+    def _run() -> None:
+        try:
+            if _CLOSING:
+                return
+            out, timed_out = _run_child_status(
+                [playerctl, "-a", "metadata", "--format",
+                 "{{playerName}}\t{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{playerInstance}}"],
+                CHILD_TIMEOUT)
+            if not timed_out and not _CLOSING:
+                parsed = _parse_media_output(out)
+                with _CACHE_LOCK:
+                    _TTL_CACHE["media"] = (bin_key, time.monotonic() + ttl, parsed)
+        finally:
+            with _MEDIA_REFRESH_LOCK:
+                _MEDIA_REFRESH_STATE["running"] = False
+
+    threading.Thread(target=_run, name="media-swr", daemon=True).start()
+
+
+def provide_media(query: str, deadline: float) -> list[dict]:
+    playerctl = which("playerctl")
+    if not playerctl:
+        return []
+    ttl = _provider_ttl(_MEDIA_DEFAULT_TTL_SEC)
+    bin_key = _bin_stat_key(playerctl, os.environ.get("DBUS_SESSION_BUS_ADDRESS", ""))
+    rows: list[tuple[str, str, str, str, str]] | None = None
+    now = time.monotonic()
+    if ttl > 0:
+        with _CACHE_LOCK:
+            cached = _TTL_CACHE.get("media")
+            if cached and cached[0] == bin_key:
+                rows = cached[2]
+                if now >= cached[1]:
+                    _trigger_media_refresh(playerctl, bin_key, ttl)
+    if rows is None:
+        out, timed_out = _run_child_status(
+            [playerctl, "-a", "metadata", "--format",
+             "{{playerName}}\t{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{playerInstance}}"],
+            max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
+        rows = _parse_media_output(out)
+        if not timed_out and ttl > 0:
+            with _CACHE_LOCK:
+                _TTL_CACHE["media"] = (bin_key, time.monotonic() + ttl, rows)
+    return _format_media_hits(query, rows)
+
+
+# ── note / document contents (compact array('I') trigram index + rg fallback) ─
+
+CONTENT_MAX_DEPTH = 6
+CONTENT_MAX_FILE_BYTES = 512 * 1024
+CONTENT_MAX_FILES = 4000
+CONTENT_MAX_RAM_BYTES = 64 * 1024 * 1024
+INOTIFY_FALLBACK_INTERVAL = 2.0
+INOTIFY_FALLBACK_MIN_FILES = 64
+_CONTENT_EXT_SET = frozenset("." + e for e in CONTENT_EXTS)
+_CONTENT_SKIP_DIRS = frozenset((".git", "node_modules", "__pycache__", ".cache", ".venv", "venv"))
+_CONTENT_IDX_LOCK = threading.Lock()
+_CONTENT_IDX: dict = {
+    "state": None,
+    "building_key": None,
+    "building": False,
+}
+
+
+def _total_ram_bytes(text_bytes: int, posting_count: int, num_trigrams: int) -> int:
+    return text_bytes + posting_count * _TRIGRAM_ITEM_BYTES + num_trigrams * _TRIGRAM_KEY_OVERHEAD
+
+
+def _fallback_interval() -> float:
+    raw = os.environ.get("MACSHELL_SPOTLIGHT_FALLBACK_INTERVAL")
+    if raw is not None:
+        try:
+            return max(0.0, min(60.0, float(raw)))
+        except ValueError:
+            pass
+    return INOTIFY_FALLBACK_INTERVAL
+
+
+def _posting_add(bucket: array, idx: int) -> bool:
+    """Insert idx into sorted array('I') without duplicates. Return True if newly inserted."""
+    if not bucket or idx > bucket[-1]:
+        bucket.append(idx)
+        return True
+    pos = bisect_left(bucket, idx)
+    if pos < len(bucket) and bucket[pos] == idx:
+        return False
+    bucket.insert(pos, idx)
+    return True
+
+
+def _posting_discard(bucket: array, idx: int) -> tuple[bool, bool]:
+    """Remove idx from sorted array('I'). Return (removed, now_empty)."""
+    pos = bisect_left(bucket, idx)
+    if pos < len(bucket) and bucket[pos] == idx:
+        del bucket[pos]
+        return True, len(bucket) == 0
+    return False, len(bucket) == 0
+
+
+def _intersect_sorted_arrays(lists: list) -> list[int] | array:
+    """Intersect sorted array('I') buckets using adaptive binary-search / two-pointer merge."""
+    if not lists:
+        return []
+    lists.sort(key=len)
+    first = lists[0]
+    if len(lists) == 1:
+        return first
+    cand = list(first)
+    bl = bisect_left
+    for bucket in lists[1:]:
+        blen = len(bucket)
+        clen = len(cand)
+        if clen == 0 or blen == 0:
+            return []
+        if clen * 8 < blen:
+            nxt: list[int] = []
+            append = nxt.append
+            lo = 0
+            for x in cand:
+                pos = bl(bucket, x, lo, blen)
+                if pos < blen:
+                    if bucket[pos] == x:
+                        append(x)
+                        lo = pos + 1
+                    else:
+                        lo = pos
+                else:
+                    break
+            cand = nxt
+        else:
+            nxt = []
+            append = nxt.append
+            i = 0
+            j = 0
+            a = cand
+            b = bucket
+            while i < clen and j < blen:
+                x = a[i]
+                y = b[j]
+                if x == y:
+                    append(x)
+                    i += 1
+                    j += 1
+                elif x < y:
+                    i += 1
+                else:
+                    j += 1
+            cand = nxt
+        if not cand:
+            return []
+    return cand
+
+
+def _home_real() -> str:
+    global _HOME_REAL_CACHE
+    raw = os.path.expanduser("~")
+    with _CACHE_LOCK:
+        cached = _HOME_REAL_CACHE
+    if cached is not None and cached[0] == raw:
+        return cached[1]
+    real = os.path.realpath(raw)
+    with _CACHE_LOCK:
+        _HOME_REAL_CACHE = (raw, real)
+    return real
+
+
+def configured_dirs() -> list[str]:
+    """contentDirs from ~/.config/macbar/spotlight-content.json (written by shell-ai.py config-set)."""
+    cfg_path = os.path.join(config_home(), "macbar", "spotlight-content.json")
+    try:
+        with open(cfg_path, encoding="utf-8") as f:
+            raw = f.read()
+        import json
+        dirs = json.loads(raw).get("contentDirs")
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [d for d in dirs if isinstance(d, str)] if isinstance(dirs, list) else []
+
+
+def content_dirs() -> list[str]:
+    global _CONTENT_DIRS_CACHE
+    raw_env = os.environ.get("MACSHELL_SPOTLIGHT_CONTENT_DIRS")
+    cfg_home = config_home()
+    home_raw = os.path.expanduser("~")
+    if raw_env:
+        cache_key: tuple = ("env", raw_env, home_raw)
+    else:
+        cfg_path = os.path.join(cfg_home, "macbar", "spotlight-content.json")
+        try:
+            st = os.stat(cfg_path)
+            cfg_stat: tuple = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            cfg_stat = (0, 0, 0)
+        cache_key = ("cfg", cfg_path, cfg_stat, home_raw)
+    with _CACHE_LOCK:
+        cached = _CONTENT_DIRS_CACHE
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+    dirs = raw_env.split(":") if raw_env else configured_dirs() or list(DEFAULT_CONTENT_DIRS)
+    home = _home_real()
+    out: list[str] = []
+    for d in dirs[:8]:
+        p = os.path.realpath(os.path.expanduser(d.strip())) if d.strip() else ""
+        if p and p not in ("/", home) and os.path.isdir(p):
+            out.append(p)
+    with _CACHE_LOCK:
+        _CONTENT_DIRS_CACHE = (cache_key, out)
+    return out
+
+
+# ── Linux inotify support for zero-overhead incremental index updates ────────
+
+_IN_MODIFY = 0x00000002
+_IN_CLOSE_WRITE = 0x00000008
+_IN_MOVED_FROM = 0x00000040
+_IN_MOVED_TO = 0x00000080
+_IN_CREATE = 0x00000100
+_IN_DELETE = 0x00000200
+_IN_DELETE_SELF = 0x00000400
+_IN_MOVE_SELF = 0x00000800
+_IN_UNMOUNT = 0x00002000
+_IN_Q_OVERFLOW = 0x00004000
+_IN_IGNORED = 0x00008000
+_IN_ISDIR = 0x40000000
+_IN_NONBLOCK = 0o0004000
+_IN_CLOEXEC = 0o2000000
+_IN_WATCH_MASK = (
+    _IN_CLOSE_WRITE | _IN_MODIFY | _IN_CREATE | _IN_DELETE |
+    _IN_MOVED_TO | _IN_MOVED_FROM | _IN_DELETE_SELF | _IN_MOVE_SELF
+)
+_IN_REBUILD_MASK = _IN_Q_OVERFLOW | _IN_DELETE_SELF | _IN_MOVE_SELF | _IN_UNMOUNT | _IN_IGNORED
+
+_INOTIFY_LIBC = None
+_INOTIFY_LOADED = False
+_INOTIFY_STRUCT = None
+
+
+def _get_inotify_libc():
+    global _INOTIFY_LIBC, _INOTIFY_LOADED, _INOTIFY_STRUCT
+    if _INOTIFY_LOADED:
+        return _INOTIFY_LIBC
+    _INOTIFY_LOADED = True
+    try:
+        import ctypes
+        import ctypes.util
+        import struct
+        lib_name = ctypes.util.find_library("c") or "libc.so.6"
+        libc = ctypes.CDLL(lib_name, use_errno=True)
+        libc.inotify_init1.argtypes = [ctypes.c_int]
+        libc.inotify_init1.restype = ctypes.c_int
+        libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        libc.inotify_add_watch.restype = ctypes.c_int
+        _INOTIFY_STRUCT = struct.Struct("=iIII")
+        _INOTIFY_LIBC = libc
+    except Exception:
+        _INOTIFY_LIBC = None
+    return _INOTIFY_LIBC
+
+
+def _inotify_init() -> int:
+    libc = _get_inotify_libc()
+    if libc is None:
+        return -1
+    try:
+        fd = int(libc.inotify_init1(_IN_NONBLOCK | _IN_CLOEXEC))
+    except Exception:
+        return -1
+    return fd if fd >= 0 else -1
+
+
+def _inotify_add_watch(fd: int, path: str) -> int:
+    if fd < 0:
+        return -1
+    libc = _get_inotify_libc()
+    if libc is None:
+        return -1
+    try:
+        return int(libc.inotify_add_watch(fd, os.fsencode(path), _IN_WATCH_MASK))
+    except Exception:
+        return -1
+
+
+def _close_content_inotify(state: dict) -> None:
+    fd = state.get("inotify_fd", -1)
+    if fd >= 0:
+        state["inotify_fd"] = -1
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _content_remove_idx(state: dict, idx: int) -> None:
+    files = state["files"]
+    entry = files[idx]
+    if entry is None:
+        return
+    path, _name, _shown, _raw_text, low, _mt, _sz, text_cost = entry
+    trigrams = state["trigrams"]
+    if len(low) >= 3:
+        for tg in {low[i:i + 3] for i in range(len(low) - 2)}:
+            bucket = trigrams.get(tg)
+            if bucket is not None:
+                removed, empty = _posting_discard(bucket, idx)
+                if removed:
+                    state["posting_count"] -= 1
+                if empty:
+                    del trigrams[tg]
+    state["text_bytes"] -= text_cost
+    state["ram_bytes"] = _total_ram_bytes(state["text_bytes"], state["posting_count"], len(trigrams))
+    files[idx] = None
+    state["path_to_idx"].pop(path, None)
+    state["free_slots"].append(idx)
+
+
+def _content_upsert_path(state: dict, path: str) -> bool:
+    """Incrementally update/remove one file in content index. Return False if a full rebuild is required."""
+    name = os.path.basename(path)
+    if not name or name[0] == ".":
+        return True
+    path_to_idx = state["path_to_idx"]
+    old_idx = path_to_idx.get(path)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        if old_idx is not None:
+            _content_remove_idx(state, old_idx)
+        return True
+    if stat.S_ISDIR(st.st_mode):
+        return name in _CONTENT_SKIP_DIRS
+    if not stat.S_ISREG(st.st_mode):
+        if old_idx is not None:
+            _content_remove_idx(state, old_idx)
+        return True
+    dot = name.rfind(".")
+    if dot < 0 or name[dot:].lower() not in _CONTENT_EXT_SET:
+        if old_idx is not None:
+            _content_remove_idx(state, old_idx)
+        return True
+    if st.st_size > CONTENT_MAX_FILE_BYTES:
+        if old_idx is not None:
+            _content_remove_idx(state, old_idx)
+        return True
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(CONTENT_MAX_FILE_BYTES + 1)
+    except OSError:
+        if old_idx is not None:
+            _content_remove_idx(state, old_idx)
+        return True
+    if len(raw) > CONTENT_MAX_FILE_BYTES or b"\x00" in raw:
+        if old_idx is not None:
+            _content_remove_idx(state, old_idx)
+        return True
+    if old_idx is not None:
+        _content_remove_idx(state, old_idx)
+    text = raw.decode("utf-8", errors="replace")
+    low = text.lower()
+    if low == text:
+        low = text
+    text_cost = sys.getsizeof(text) + (0 if low is text else sys.getsizeof(low)) + _FILE_ENTRY_OVERHEAD
+    trigrams = state["trigrams"]
+    seen_tg = {low[i:i + 3] for i in range(len(low) - 2)} if len(low) >= 3 else set()
+    new_keys = sum(1 for tg in seen_tg if tg not in trigrams) if seen_tg else 0
+    est_ram = _total_ram_bytes(
+        state["text_bytes"] + text_cost,
+        state["posting_count"] + len(seen_tg),
+        len(trigrams) + new_keys,
+    )
+    if est_ram > CONTENT_MAX_RAM_BYTES:
+        return False
+    if len(path_to_idx) >= CONTENT_MAX_FILES:
+        return False
+    home = state["home"]
+    shown = "~" + path[len(home):] if path.startswith(state["home_prefix"]) else path
+    files = state["files"]
+    free_slots = state["free_slots"]
+    if free_slots:
+        idx = free_slots.pop()
+        files[idx] = (path, name, shown, text, low, st.st_mtime_ns, st.st_size, text_cost)
+    else:
+        idx = len(files)
+        files.append((path, name, shown, text, low, st.st_mtime_ns, st.st_size, text_cost))
+    path_to_idx[path] = idx
+    state["text_bytes"] += text_cost
+    added_postings = 0
+    if seen_tg:
+        for tg in seen_tg:
+            bucket = trigrams.get(tg)
+            if bucket is None:
+                trigrams[tg] = array("I", (idx,))
+                added_postings += 1
+            elif _posting_add(bucket, idx):
+                added_postings += 1
+    state["posting_count"] += added_postings
+    state["ram_bytes"] = _total_ram_bytes(state["text_bytes"], state["posting_count"], len(trigrams))
+    return True
+
+
+def _build_content_index(dirs: tuple[str, ...]) -> dict:
+    home = os.path.expanduser("~")
+    home_prefix = home + "/"
+    dir_mtimes: dict[str, int] = {}
+    files: list[tuple[str, str, str, str, str, int, int, int] | None] = []
+    path_to_idx: dict[str, int] = {}
+    trigrams: dict[str, array] = {}
+    text_bytes = 0
+    posting_count = 0
+    ram_bytes = 0
+    over_cap = False
+    inotify_fd = _inotify_init()
+    wd_to_dir: dict[int, str] = {}
+    inotify_ok = inotify_fd >= 0
+    getsizeof = sys.getsizeof
+    stack: list[tuple[str, int]] = [(d, 0) for d in reversed(dirs)]
+    while stack:
+        dirpath, depth = stack.pop()
+        # Register watch BEFORE scanning so concurrent edits land in inotify queue.
+        if inotify_fd >= 0:
+            wd = _inotify_add_watch(inotify_fd, dirpath)
+            if wd >= 0:
+                wd_to_dir[wd] = dirpath
+            else:
+                inotify_ok = False
+        try:
+            dst = os.stat(dirpath)
+            dir_mtimes[dirpath] = dst.st_mtime_ns
+        except OSError:
+            continue
+        try:
+            with os.scandir(dirpath) as it:
+                for entry in it:
+                    name = entry.name
+                    if not name or name[0] == ".":
+                        continue
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if is_dir:
+                        if name in _CONTENT_SKIP_DIRS or depth >= CONTENT_MAX_DEPTH:
+                            continue
+                        stack.append((entry.path, depth + 1))
+                        continue
+                    dot = name.rfind(".")
+                    if dot < 0 or name[dot:].lower() not in _CONTENT_EXT_SET:
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(st.st_mode) or st.st_size > CONTENT_MAX_FILE_BYTES:
+                        continue
+                    if len(path_to_idx) >= CONTENT_MAX_FILES:
+                        over_cap = True
+                        stack.clear()
+                        break
+                    try:
+                        with open(entry.path, "rb") as fh:
+                            raw = fh.read(CONTENT_MAX_FILE_BYTES + 1)
+                    except OSError:
+                        continue
+                    if len(raw) > CONTENT_MAX_FILE_BYTES or b"\x00" in raw:
+                        continue
+                    text = raw.decode("utf-8", errors="replace")
+                    low = text.lower()
+                    if low == text:
+                        low = text
+                    text_cost = getsizeof(text) + (0 if low is text else getsizeof(low)) + _FILE_ENTRY_OVERHEAD
+                    seen_tg = {low[i:i + 3] for i in range(len(low) - 2)} if len(low) >= 3 else set()
+                    new_keys = sum(1 for tg in seen_tg if tg not in trigrams) if seen_tg else 0
+                    est_ram = _total_ram_bytes(
+                        text_bytes + text_cost,
+                        posting_count + len(seen_tg),
+                        len(trigrams) + new_keys,
+                    )
+                    if est_ram > CONTENT_MAX_RAM_BYTES:
+                        over_cap = True
+                        stack.clear()
+                        break
+                    text_bytes += text_cost
+                    path = entry.path
+                    shown = "~" + path[len(home):] if path.startswith(home_prefix) else path
+                    idx = len(files)
+                    files.append((path, name, shown, text, low, st.st_mtime_ns, st.st_size, text_cost))
+                    path_to_idx[path] = idx
+                    if seen_tg:
+                        for tg in seen_tg:
+                            bucket = trigrams.get(tg)
+                            if bucket is None:
+                                trigrams[tg] = array("I", (idx,))
+                            else:
+                                # idx strictly increases during initial build, keeping every bucket sorted.
+                                bucket.append(idx)
+                        posting_count += len(seen_tg)
+                    ram_bytes = est_ram
+        except OSError:
+            continue
+    # AI4-BUG-006: release unused index memory immediately when cap is exceeded.
+    if over_cap:
+        files = []
+        path_to_idx = {}
+        trigrams = {}
+        text_bytes = 0
+        posting_count = 0
+        ram_bytes = 0
+    if inotify_fd >= 0 and (over_cap or not wd_to_dir):
+        try:
+            os.close(inotify_fd)
+        except OSError:
+            pass
+        inotify_fd = -1
+        wd_to_dir = {}
+        inotify_ok = False
+    return {
+        "key": dirs,
+        "dir_mtimes": dir_mtimes,
+        "files": files,
+        "path_to_idx": path_to_idx,
+        "free_slots": [],
+        "trigrams": trigrams,
+        "text_bytes": text_bytes,
+        "posting_count": posting_count,
+        "ram_bytes": ram_bytes,
+        "over_cap": over_cap,
+        "home": home,
+        "home_prefix": home_prefix,
+        "inotify_fd": inotify_fd,
+        "wd_to_dir": wd_to_dir,
+        "inotify_ok": inotify_ok,
+        "last_check": time.monotonic(),
+    }
+
+
+def _content_mtimes_stale(state: dict) -> bool:
+    """Fallback staleness check when inotify is unavailable or incomplete: checks dir mtimes AND file (mtime_ns, size)."""
+    for d, old_mt in state["dir_mtimes"].items():
+        try:
+            if os.stat(d).st_mtime_ns != old_mt:
+                return True
+        except OSError:
+            return True
+    for entry in state["files"]:
+        if entry is None:
+            continue
+        path, _name, _shown, _raw_text, _low, old_mt, old_sz, _cost = entry
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return True
+        if st.st_mtime_ns != old_mt or st.st_size != old_sz:
+            return True
+    return False
+
+
+def _fallback_check_is_stale(state: dict) -> bool:
+    """AI4-BUG-007: rate-limit full lstat scans when inotify is unavailable on large corpora."""
+    interval = _fallback_interval()
+    if interval > 0 and len(state["path_to_idx"]) > INOTIFY_FALLBACK_MIN_FILES:
+        now = time.monotonic()
+        if now - state["last_check"] < interval:
+            return False
+        state["last_check"] = now
+    return _content_mtimes_stale(state)
+
+
+def _sync_content_inotify(state: dict) -> bool:
+    """Drain queued inotify events (~1 us on EAGAIN) and apply incremental updates. Return False if rebuild needed."""
+    fd = state["inotify_fd"]
+    if fd < 0:
+        return not _fallback_check_is_stale(state)
+    wd_to_dir = state["wd_to_dir"]
+    changed_paths: set[str] = set()
+    unpack = _INOTIFY_STRUCT.unpack_from
+    while True:
+        try:
+            buf = os.read(fd, 65536)
+        except BlockingIOError:
+            break
+        except InterruptedError:
+            continue
+        except OSError:
+            return False
+        if not buf:
+            break
+        off = 0
+        blen = len(buf)
+        while off + 16 <= blen:
+            wd, mask, _cookie, name_len = unpack(buf, off)
+            off += 16
+            raw_name = buf[off:off + name_len]
+            off += name_len
+            if mask & _IN_REBUILD_MASK:
+                return False
+            dirpath = wd_to_dir.get(wd)
+            if dirpath is None:
+                continue
+            name_bytes = raw_name.rstrip(b"\x00")
+            if not name_bytes:
+                return False
+            try:
+                name = os.fsdecode(name_bytes)
+            except Exception:
+                return False
+            if name.startswith("."):
+                continue
+            if mask & _IN_ISDIR:
+                if name not in _CONTENT_SKIP_DIRS:
+                    return False
+                continue
+            changed_paths.add(os.path.join(dirpath, name))
+    if not state["inotify_ok"] and _fallback_check_is_stale(state):
+        return False
+    for p in changed_paths:
+        if not _content_upsert_path(state, p):
+            return False
+    return True
+
+
+def _install_content_state(dirs: tuple[str, ...], new_state: dict) -> None:
+    old_state = None
+    with _CONTENT_IDX_LOCK:
+        old_state = _CONTENT_IDX["state"]
+        _CONTENT_IDX["state"] = new_state
+    if old_state is not None and old_state is not new_state:
+        _close_content_inotify(old_state)
+
+
+def _start_content_build(dirs: tuple[str, ...]) -> None:
+    if _CLOSING or not dirs:
+        return
+    with _CONTENT_IDX_LOCK:
+        if _CONTENT_IDX["building"] and _CONTENT_IDX["building_key"] == dirs:
+            return
+        _CONTENT_IDX["building"] = True
+        _CONTENT_IDX["building_key"] = dirs
+
+    def _run() -> None:
+        try:
+            state = _build_content_index(dirs)
+            if _CLOSING:
+                _close_content_inotify(state)
+                return
+            old_state = None
+            with _CONTENT_IDX_LOCK:
+                if _CONTENT_IDX["building_key"] == dirs:
+                    old_state = _CONTENT_IDX["state"]
+                    _CONTENT_IDX["state"] = state
+                else:
+                    old_state = state
+            if old_state is not None and old_state is not state:
+                _close_content_inotify(old_state)
+        finally:
+            with _CONTENT_IDX_LOCK:
+                if _CONTENT_IDX["building_key"] == dirs:
+                    _CONTENT_IDX["building"] = False
+
+    threading.Thread(target=_run, name="content-index", daemon=True).start()
+
+
+def _query_content_index(state: dict, query: str) -> list[dict]:
+    ql = query.lower()
+    trigrams = state["trigrams"]
+    lists = []
+    seen_tg: set[str] = set()
+    for i in range(len(ql) - 2):
+        tg = ql[i:i + 3]
+        if tg in seen_tg:
+            continue
+        seen_tg.add(tg)
+        bucket = trigrams.get(tg)
+        if not bucket:
+            return []
+        lists.append(bucket)
+    if not lists:
+        return []
+    cand = _intersect_sorted_arrays(lists)
+    if not cand:
+        return []
+    files = state["files"]
+    hits: list[dict] = []
+    for idx in cand:
+        entry = files[idx]
+        if entry is None:
+            continue
+        path, name, shown, raw_text, low, _mt, _sz, _cost = entry
+        pos = low.find(ql)
+        if pos < 0:
+            continue
+        ls = raw_text.rfind("\n", 0, pos) + 1
+        le = raw_text.find("\n", pos)
+        if le < 0:
+            le = len(raw_text)
+        line_text = raw_text[ls:le].strip()
+        if ql not in line_text.lower():
+            for ln in raw_text.splitlines():
+                if ql in ln.lower():
+                    line_text = ln.strip()
+                    break
+        sc = 50 + (10 if match_score(query, name) else 0)
+        hits.append({"kind": "content", "title": name, "sub": line_text[:120] + " · " + shown,
+                     "score": sc, "action": {"type": "path", "path": path}})
+        if len(hits) >= 40:
+            break
+    return hits
+
+
+def _try_indexed_content(query: str) -> list[dict] | None:
+    q = query.strip()
+    if len(q) < 3:
+        return []
+    dirs = content_dirs()
+    if not dirs:
+        return []
+    key = tuple(dirs)
+    need_sync_rebuild = False
+    with _CONTENT_IDX_LOCK:
+        state = _CONTENT_IDX["state"]
+        if state is None or state["key"] != key:
+            state = None
+        elif state["over_cap"]:
+            now = time.monotonic()
+            if now - state["last_check"] < 2.0:
+                return None
+            state["last_check"] = now
+            dir_changed = False
+            for d, old_mt in state["dir_mtimes"].items():
+                try:
+                    if os.stat(d).st_mtime_ns != old_mt:
+                        dir_changed = True
+                        break
+                except OSError:
+                    dir_changed = True
+                    break
+            if not dir_changed:
+                return None
+            need_sync_rebuild = True
+            active = len(state["path_to_idx"])
+        elif not _sync_content_inotify(state):
+            need_sync_rebuild = True
+            active = len(state["path_to_idx"])
+        else:
+            return _query_content_index(state, q)
+    if state is None:
+        _start_content_build(key)
+        return None
+    if need_sync_rebuild:
+        if active <= 1000:
+            new_state = _build_content_index(key)
+            _install_content_state(key, new_state)
+            if new_state["over_cap"]:
+                return None
+            with _CONTENT_IDX_LOCK:
+                return _query_content_index(new_state, q)
+        _start_content_build(key)
+    return None
+
+
+def _provide_content_rg(query: str, deadline: float) -> list[dict]:
+    q = query.strip()
+    if len(q) < 3:
+        return []
+    rg = which("rg")
+    if not rg:
+        return []
+    dirs = content_dirs()
+    if not dirs:
+        return []
+    cmd = [rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case", "--fixed-strings", "--null",
+           "--max-count", "1", "--max-filesize", "1M", "--max-depth", "6", "--max-columns", "300", "--max-columns-preview",
+           "--threads", "2", "--no-messages"]
+    for ext in CONTENT_EXTS:
+        cmd += ["-g", "*." + ext]
+    cmd += ["--", q] + dirs
+    timeout = max(0.01, deadline - time.monotonic() - 0.02)
+    home = os.path.expanduser("~")
+    hits = []
+    for line in run_child(cmd, timeout).split("\n")[:40]:
+        if not line:
+            continue
+        if "\0" in line:
+            path, rest = line.split("\0", 1)
+            lineno, sep, text = rest.partition(":")
+            if not sep or not lineno.isdigit():
+                continue
+        else:
+            parts = line.split(":", 2)
+            if len(parts) < 3 or not parts[1].isdigit():
+                continue
+            path, text = parts[0], parts[2].strip()
+        text = text.strip()
+        name = os.path.basename(path)
+        shown = "~" + path[len(home):] if path.startswith(home + "/") else path
+        sc = 50 + (10 if match_score(q, name) else 0)
+        hits.append({"kind": "content", "title": name, "sub": text[:120] + " · " + shown,
+                     "score": sc, "action": {"type": "path", "path": path}})
+    return hits
+
+
+def provide_content(query: str, deadline: float) -> list[dict]:
+    q = query.strip()
+    if len(q) < 3:
+        return []
+    indexed = _try_indexed_content(q)
+    if indexed is not None:
+        return indexed
+    return _provide_content_rg(q, deadline)
+
+
+PROVIDERS = {
+    "windows": provide_windows,
+    "media": provide_media,
+    "bookmarks": provide_bookmarks,
+    "history": provide_history,
+    "tabs": provide_tabs,
+    "content": provide_content,
+}
+
+
+def rank(hits: list[dict]) -> list[dict]:
+    hits.sort(key=lambda h: -int(h.get("score", 0)))
+    seen_urls: set[str] = set()
+    seen_pages: set[tuple[str, str]] = set()
+    per_kind: dict[str, int] = {}
+    out = []
+    for h in hits:
+        a = h.get("action") or {}
+        if a.get("type") == "url":
+            page = (h["title"], h["sub"])
+            if a["url"] in seen_urls or page in seen_pages:
+                continue
+            seen_urls.add(a["url"])
+            seen_pages.add(page)
+        k = h["kind"]
+        if per_kind.get(k, 0) >= MAX_PER_KIND:
+            continue
+        per_kind[k] = per_kind.get(k, 0) + 1
+        out.append(h)
+        if len(out) >= MAX_TOTAL:
+            break
+    return out
+
+
+_ALLOWED_PROVIDERS = frozenset(PROVIDERS)
+
+
+def _parse_search_opts(req: dict) -> tuple[list[str] | None, float]:
+    raw_p = req.get("providers")
+    providers: list[str] | None = None
+    if isinstance(raw_p, list):
+        providers = [p for p in raw_p if isinstance(p, str) and p in _ALLOWED_PROVIDERS]
+    raw_b = req.get("budget")
+    budget = PROVIDER_BUDGET
+    if isinstance(raw_b, (int, float)) and not isinstance(raw_b, bool):
+        fb = float(raw_b)
+        if fb == fb and fb not in (float("inf"), float("-inf")):
+            budget = max(0.05, min(5.0, fb))
+    return providers, budget
+
+
+def _try_inline_provider(name: str, query: str, deadline: float) -> list[dict] | None:
+    """Answer directly in-thread when cached or trivially empty, avoiding duplicate stat/which and thread spawn."""
+    now = time.monotonic()
+    if name == "windows":
+        sock_paths = _hypr_socket_paths()
+        if sock_paths is not None:
+            rows = _ensure_hypr_watcher(sock_paths)
+            if rows is not None:
+                return _format_window_hits(query, rows)
+            return None
+        hyprctl = which("hyprctl")
+        if not hyprctl:
+            return []
+        bin_key = _bin_stat_key(hyprctl, os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
+        with _CACHE_LOCK:
+            cached = _TTL_CACHE.get("windows")
+            rows = cached[2] if (cached and cached[0] == bin_key and now < cached[1]) else None
+        if rows is None:
+            return None
+        return _format_window_hits(query, rows)
+    if name == "media":
+        playerctl = which("playerctl")
+        if not playerctl:
+            return []
+        ttl = _provider_ttl(_MEDIA_DEFAULT_TTL_SEC)
+        if ttl <= 0:
+            return None
+        bin_key = _bin_stat_key(playerctl, os.environ.get("DBUS_SESSION_BUS_ADDRESS", ""))
+        with _CACHE_LOCK:
+            cached = _TTL_CACHE.get("media")
+            if cached and cached[0] == bin_key:
+                rows = cached[2]
+                expired = now >= cached[1]
+            else:
+                rows = None
+                expired = False
+        if rows is None:
+            return None
+        if expired:
+            _trigger_media_refresh(playerctl, bin_key, ttl)
+        return _format_media_hits(query, rows)
+    if name == "bookmarks":
+        path = os.path.join(helium_dir(), "Bookmarks")
+        try:
+            st = os.stat(path)
+            if st.st_size > 32 * 1024 * 1024:
+                return []
+            stat_key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            return []
+        with _CACHE_LOCK:
+            cached = _BOOKMARKS_CACHE.get(path)
+            entries = cached[1] if (cached and cached[0] == stat_key) else None
+        if entries is None:
+            return None
+        hits = []
+        for url, netloc, bname in entries:
+            sc = match_score(query, bname, netloc, url)
+            if sc:
+                hits.append({"kind": "bookmark", "title": bname or url, "sub": netloc,
+                             "score": sc + 6, "action": {"type": "url", "url": url}})
+        return hits
+    if name == "history":
+        q_clean = query.strip()
+        if len(q_clean) < 2:
+            return []
+        path = os.path.join(helium_dir(), "History")
+        try:
+            st = os.stat(path)
+            stat_key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            return []
+        with _HISTORY_LOCK:
+            q_hits = _HISTORY_QUERY_CACHE.get((path, stat_key, q_clean.lower()))
+            if q_hits is not None:
+                return q_hits
+            cached = _HISTORY_CACHE.get(path)
+            has_cached = bool(cached and cached[0] == stat_key)
+        return provide_history(query, deadline) if has_cached else None
+    if name == "tabs":
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        return [] if (not runtime or not os.path.exists(os.path.join(runtime, "macshell-helium-audio.sock"))) else None
+    if name == "content":
+        return _try_indexed_content(query)
+    return None
+
+
+def search(query: str, providers: list[str] | None = None, budget: float = PROVIDER_BUDGET) -> list[dict]:
+    if not query.strip():
+        return []
+    source = list(PROVIDERS) if providers is None else providers
+    names = [n for n in source if n in PROVIDERS]
+    if not names:
+        return []
+    deadline = time.monotonic() + budget
+    results: dict[str, list[dict]] = {}
+
+    def worker(name: str) -> None:
+        try:
+            fn = _provide_content_rg if name == "content" else PROVIDERS[name]
+            results[name] = fn(query, deadline)
+        except Exception:
+            results[name] = []
+
+    async_names: list[str] = []
+    for n in names:
+        try:
+            fast = _try_inline_provider(n, query, deadline)
+        except Exception:
+            fast = []
+        if fast is not None:
+            results[n] = fast
+        else:
+            async_names.append(n)
+
+    if async_names:
+        threads = [threading.Thread(target=worker, args=(n,), daemon=True) for n in async_names]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(max(0.0, deadline + 0.02 - time.monotonic()))
+    hits = [h for n in names for h in results.get(n, [])]
+    return rank(hits)
+
+
+# ── persistent query daemon (AI-PERF-008) ───────────────────────────────────
+
+def _daemon_socket_path() -> str:
+    for key in ("MACSHELL_SPOTLIGHT_DAEMON_SOCKET", "MACSHELL_SPOTLIGHT_PROVIDERS_SOCKET",
+                "MACSHELL_SPOTLIGHT_SOCKET", "MACSHELL_SEARCH_DAEMON_SOCKET"):
+        value = os.environ.get(key)
+        if value:
+            return os.path.abspath(value)
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    path = os.path.join(base, "macbar", "run", "spotlight-providers.sock")
+    if len(path.encode()) > 100:
+        import hashlib
+        path = os.path.join("/tmp", f"macshell-{os.getuid()}",
+                            f"{hashlib.sha1(path.encode()).hexdigest()[:10]}-sp.sock")
+    return path
+
+
+def _daemon_idle() -> float:
+    for key in ("MACSHELL_SPOTLIGHT_DAEMON_IDLE", "MACSHELL_SPOTLIGHT_IDLE", "MACSHELL_SEARCH_DAEMON_IDLE",
+                "MACSHELL_DAEMON_IDLE"):
+        raw = os.environ.get(key)
+        if raw:
+            try:
+                return max(0.05, min(86400.0, float(raw)))
+            except ValueError:
+                pass
+    return 60.0
+
+
+def _client_idle() -> float:
+    for key in ("MACSHELL_SPOTLIGHT_CLIENT_IDLE", "MACSHELL_CLIENT_IDLE"):
+        raw = os.environ.get(key)
+        if raw:
+            try:
+                return max(0.05, min(86400.0, float(raw)))
+            except ValueError:
+                pass
+    return 600.0
+
+
+def _daemon_connect(timeout: float = 30.0):
+    import socket
+    path = _daemon_socket_path()
+
+    def connect_once():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect(path)
+            return s
+        except BaseException:
+            try:
+                s.close()
+            except OSError:
+                pass
+            raise
+
+    try:
+        return connect_once()
+    except OSError:
+        pass
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    import fcntl
+    import subprocess
+    with open(path + ".lock", "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            return connect_once()
+        except OSError:
+            pass
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        subprocess.Popen([sys.executable, "-S", "-I", "-B", _ENTRY_SCRIPT, "serve"], env=env,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+        deadline = time.monotonic() + 5.0
+        last_error = None
+        while time.monotonic() < deadline:
+            try:
+                return connect_once()
+            except OSError as error:
+                last_error = error
+                time.sleep(0.01)
+        raise OSError(f"spotlight daemon did not start: {last_error}")
+
+
+def _sock_roundtrip(sock, req: dict, timeout: float = 30.0):
+    import json
+    sock.settimeout(timeout)
+    sock.sendall(json.dumps(req, separators=(",", ":")).encode("utf-8") + b"\n")
+    buf = b""
+    while b"\n" not in buf and len(buf) < DAEMON_MAX_LINE_BYTES:
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+    if not buf:
+        raise OSError("empty daemon response")
+    if b"\n" not in buf and len(buf) >= DAEMON_MAX_LINE_BYTES:
+        raise OSError("daemon response too large")
+    resp = json.loads(buf.split(b"\n", 1)[0].decode("utf-8", errors="replace"))
+    if not isinstance(resp, dict) or not resp.get("ok"):
+        raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
+    return resp.get("result")
+
+
+def _daemon_call(req: dict, timeout: float = 30.0):
+    last_err = None
+    for _attempt in range(2):
+        s = _daemon_connect(timeout=timeout)
+        try:
+            return _sock_roundtrip(s, req, timeout=timeout)
+        except (OSError, ValueError) as err:
+            last_err = err
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+    raise OSError(f"spotlight daemon call failed: {last_err}")
+
+
+def client_loop(*, already_ready: bool = False) -> int:
+    """Persistent stdin/stdout NDJSON client for SpotlightContent.qml (0 forks per keystroke)."""
+    if not already_ready:
+        try:
+            sys.stdout.write('{"type":"ready"}\n')
+            sys.stdout.flush()
+        except (BrokenPipeError, OSError):
+            return 0
+    import json
+    idle = _client_idle()
+    sock = None
+    pending = b""
+    dropping = False
+    quiet_since = time.monotonic()
+
+    def drop_sock() -> None:
+        nonlocal sock
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            sock = None
+
+    _json_dumps = json.dumps
+    _json_loads = json.loads
+
+    def call_daemon_raw(req: dict, timeout: float = 30.0) -> bytes | None:
+        nonlocal sock
+        payload = _json_dumps(req, separators=(",", ":")).encode("utf-8") + b"\n"
+        last_err = None
+        for _ in range(2):
+            if sock is None:
+                sock = _daemon_connect(timeout=timeout)
+            try:
+                sock.settimeout(timeout)
+                sock.sendall(payload)
+                buf = b""
+                while b"\n" not in buf and len(buf) < DAEMON_MAX_LINE_BYTES:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                if not buf:
+                    raise OSError("empty daemon response")
+                if b"\n" not in buf and len(buf) >= DAEMON_MAX_LINE_BYTES:
+                    raise OSError("daemon response too large")
+                line = buf.split(b"\n", 1)[0]
+                prefix = b'{"ok":true,"result":'
+                if line.startswith(prefix) and line.endswith(b"}"):
+                    raw = line[len(prefix):-1]
+                    if raw.startswith(b"[") and raw.endswith(b"]"):
+                        return raw
+                resp = _json_loads(line.decode("utf-8", errors="replace"))
+                if not isinstance(resp, dict) or not resp.get("ok"):
+                    raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
+                res = resp.get("result")
+                return _json_dumps(res if isinstance(res, list) else [], separators=(",", ":")).encode("utf-8")
+            except (OSError, ValueError) as err:
+                last_err = err
+                drop_sock()
+        raise OSError(f"daemon unavailable: {last_err}")
+
+    def emit(obj: dict) -> None:
+        sys.stdout.buffer.write(_json_dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n")
+        sys.stdout.buffer.flush()
+
+    def emit_search_raw(req_id, raw_result: bytes) -> None:
+        id_bytes = _json_dumps(req_id, separators=(",", ":")).encode("utf-8")
+        sys.stdout.buffer.write(b'{"id":' + id_bytes + b',"ok":true,"result":' + raw_result + b"}\n")
+        sys.stdout.buffer.flush()
+
+    try:
+        while True:
+            now = time.monotonic()
+            rem = (quiet_since + idle) - now
+            if rem <= 0:
+                return 0
+            ready, _, _ = select.select([0], [], [], rem)
+            if not ready:
+                return 0
+            data = os.read(0, 65536)
+            if not data:
+                return 0
+            quiet_since = time.monotonic()
+            buf = pending + data
+            if b"\n" not in buf:
+                if dropping or len(buf) > CLIENT_MAX_LINE_BYTES:
+                    if not dropping:
+                        emit({"ok": False, "error": "request too large"})
+                    pending = b""
+                    dropping = True
+                else:
+                    pending = buf
+                continue
+            *lines, pending = buf.split(b"\n")
+            if dropping:
+                lines.pop(0)
+                dropping = False
+            if len(pending) > CLIENT_MAX_LINE_BYTES:
+                emit({"ok": False, "error": "request too large"})
+                pending = b""
+                dropping = True
+            for line in lines:
+                if len(line) > CLIENT_MAX_LINE_BYTES:
+                    emit({"ok": False, "error": "request too large"})
+                    continue
+                if not line.strip():
+                    continue
+                try:
+                    req = _json_loads(line.decode("utf-8", errors="replace"))
+                except ValueError:
+                    emit({"ok": False, "error": "bad request"})
+                    continue
+                if not isinstance(req, dict):
+                    emit({"ok": False, "error": "bad request"})
+                    continue
+                req_id = _safe_req_id(req["id"]) if "id" in req else 0
+                op = req.get("op") or req.get("cmd")
+                if op == "ping":
+                    emit({"id": req_id, "ok": True, "result": {"pong": True}})
+                elif op == "stop":
+                    drop_sock()
+                    _daemon_stop()
+                    emit({"id": req_id, "ok": True, "result": {"stopped": True}})
+                elif op == "search":
+                    query = str(req.get("query") or "")[:200]
+                    providers, budget = _parse_search_opts(req)
+                    dreq: dict = {"op": "search", "query": query}
+                    if providers is not None:
+                        dreq["providers"] = providers
+                    if "budget" in req:
+                        dreq["budget"] = budget
+                    try:
+                        raw_out = call_daemon_raw(dreq)
+                    except Exception:
+                        try:
+                            out = search(query, providers=providers, budget=budget)
+                        except Exception as err:
+                            emit({"id": req_id, "ok": False, "error": str(err)})
+                            continue
+                        emit({"id": req_id, "ok": True, "result": out if isinstance(out, list) else []})
+                        continue
+                    if raw_out is None:
+                        emit({"id": req_id, "ok": True, "result": []})
+                    else:
+                        emit_search_raw(req_id, raw_out)
+                else:
+                    emit({"id": req_id, "ok": False, "error": "unsupported request"})
+    finally:
+        drop_sock()
+        kill_children()
+        _close_caches()
+
+
+def serve() -> int:
+    import fcntl
+    import json
+    import signal
+    import socket
+    path = _daemon_socket_path()
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    try:
+        dir_info = os.lstat(directory)
+        if not stat.S_ISDIR(dir_info.st_mode) or dir_info.st_uid != os.getuid():
+            return 1
+    except OSError:
+        return 1
+    bind_lock = open(path + ".bind.lock", "a+", encoding="utf-8")
+    srv = None
+    bound_inode = None
+    tmp_path = None
+    try:
+        fcntl.flock(bind_lock.fileno(), fcntl.LOCK_EX)
+        if os.path.lexists(path):
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                probe.settimeout(0.2)
+                probe.connect(path)
+                return 0
+            except OSError:
+                try:
+                    info = os.lstat(path)
+                    if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid():
+                        os.unlink(path)
+                except OSError:
+                    return 1
+            finally:
+                probe.close()
+        candidate_tmp = f"{path}.t{os.getpid()}"
+        use_atomic = len(candidate_tmp.encode("utf-8")) <= 100
+        bind_target = candidate_tmp if use_atomic else path
+        if use_atomic and os.path.lexists(candidate_tmp):
+            try:
+                os.unlink(candidate_tmp)
+            except OSError:
+                use_atomic = False
+                bind_target = path
+        old_umask = os.umask(0o177)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            srv.bind(bind_target)
+        except OSError:
+            srv.close()
+            srv = None
+            return 1
+        finally:
+            os.umask(old_umask)
+        if use_atomic:
+            tmp_path = candidate_tmp
+        try:
+            os.chmod(bind_target, 0o600)
+            srv.listen(64)
+            srv.setblocking(False)
+            if use_atomic:
+                os.replace(candidate_tmp, path)
+                tmp_path = None
+            bound_inode = os.lstat(path).st_ino
+        except OSError:
+            srv.close()
+            srv = None
+            return 1
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        try:
+            fcntl.flock(bind_lock.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        bind_lock.close()
+
+    _reset_closing()
+    _hypr_paths = _hypr_socket_paths()
+    if _hypr_paths is not None:
+        _ensure_hypr_watcher(_hypr_paths)
+    _cdirs = content_dirs()
+    if _cdirs:
+        _start_content_build(tuple(_cdirs))
+
+    idle = _daemon_idle()
+    stop = threading.Event()
+    wake_r, wake_w = _make_wake_pipe()
+
+    def wake() -> None:
+        try:
+            os.write(wake_w, b"\x01")
+        except OSError:
+            pass
+
+    in_flight = [0]
+    active_lock = threading.Lock()
+    conns: set = set()
+    threads: set[threading.Thread] = set()
+    last = [time.monotonic()]
+
+    def on_signal(_sig, _frame):
+        stop.set()
+        wake()
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+
+    def handle(conn) -> None:
+        cur_thread = threading.current_thread()
+        try:
+            conn.settimeout(max(1.0, idle + 5.0))
+            buf = b""
+            while not stop.is_set():
+                try:
+                    chunk = conn.recv(65536)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                if b"\n" not in buf and len(buf) > DAEMON_MAX_LINE_BYTES:
+                    try:
+                        conn.sendall(b'{"ok":false,"error":"request too large"}\n')
+                    except OSError:
+                        pass
+                    break
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if len(line) > DAEMON_MAX_LINE_BYTES:
+                        try:
+                            conn.sendall(b'{"ok":false,"error":"request too large"}\n')
+                        except OSError:
+                            return
+                        continue
+                    if not line.strip():
+                        continue
+                    want_stop = False
+                    with active_lock:
+                        in_flight[0] += 1
+                        last[0] = time.monotonic()
+                    try:
+                        try:
+                            req = json.loads(line.decode("utf-8", errors="replace"))
+                        except ValueError:
+                            resp = {"ok": False, "error": "bad request"}
+                        else:
+                            req = req if isinstance(req, dict) else {}
+                            op = req.get("op") or req.get("cmd")
+                            if op in ("stop", "shutdown"):
+                                resp = {"ok": True, "result": {"stopped": True}}
+                                want_stop = True
+                            elif op == "ping":
+                                resp = {"ok": True, "result": {"pong": True}}
+                            elif op == "search":
+                                try:
+                                    query = str(req.get("query") or "")[:200]
+                                    providers, budget = _parse_search_opts(req)
+                                    resp = {"ok": True, "result": search(query, providers=providers, budget=budget)}
+                                except Exception as error:
+                                    resp = {"ok": False, "error": str(error)}
+                            else:
+                                resp = {"ok": False, "error": "unsupported request"}
+                        try:
+                            conn.sendall(json.dumps(resp, separators=(",", ":")).encode("utf-8") + b"\n")
+                            if want_stop:
+                                try:
+                                    conn.shutdown(socket.SHUT_WR)
+                                except OSError:
+                                    pass
+                        except OSError:
+                            if want_stop:
+                                stop.set()
+                                wake()
+                            return
+                        if want_stop:
+                            stop.set()
+                            wake()
+                            return
+                    finally:
+                        with active_lock:
+                            in_flight[0] -= 1
+                            last[0] = time.monotonic()
+                            became_idle = in_flight[0] == 0
+                        if became_idle:
+                            wake()
+        finally:
+            with active_lock:
+                conns.discard(conn)
+                threads.discard(cur_thread)
+                last[0] = time.monotonic()
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    try:
+        while not stop.is_set():
+            with active_lock:
+                busy = in_flight[0] > 0
+                remaining = idle - (time.monotonic() - last[0])
+            if remaining <= 0 and not busy:
+                break
+            # AI4-PERF-006: 0 Hz idle wakeups — wait full remaining idle window, or indefinitely while busy until wake().
+            try:
+                if busy:
+                    ready, _, _ = select.select([srv, wake_r], [], [])
+                else:
+                    ready, _, _ = select.select([srv, wake_r], [], [], max(0.01, remaining))
+            except (OSError, ValueError):
+                break
+            if wake_r in ready:
+                try:
+                    while os.read(wake_r, 1024):
+                        pass
+                except (BlockingIOError, OSError):
+                    pass
+                if stop.is_set():
+                    break
+            if srv not in ready:
+                continue
+            try:
+                conn, _ = srv.accept()
+            except (BlockingIOError, InterruptedError):
+                continue
+            except OSError:
+                break
+            if not _unix_peer_ok(conn):
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                continue
+            t = threading.Thread(target=handle, args=(conn,), daemon=True)
+            with active_lock:
+                conns.add(conn)
+                threads.add(t)
+                last[0] = time.monotonic()
+            t.start()
+    finally:
+        stop.set()
+        try:
+            srv.close()
+        except OSError:
+            pass
+        with active_lock:
+            open_conns = list(conns)
+            live_threads = list(threads)
+        for c in open_conns:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        join_deadline = time.monotonic() + 1.0
+        for t in live_threads:
+            rem = join_deadline - time.monotonic()
+            if rem <= 0:
+                break
+            t.join(timeout=rem)
+        for fd in (wake_r, wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        kill_children()
+        _close_caches()
+        if bound_inode is not None:
+            try:
+                info = os.lstat(path)
+                if stat.S_ISSOCK(info.st_mode) and info.st_ino == bound_inode:
+                    os.unlink(path)
+            except OSError:
+                pass
+    return 0
+
+
+def _daemon_stop() -> None:
+    path = _daemon_socket_path()
+    try:
+        import socket
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(0.5)
+        try:
+            s.connect(path)
+            s.sendall(b'{"op":"stop"}\n')
+            try:
+                s.recv(4096)
+            except OSError:
+                pass
+        finally:
+            s.close()
+    except Exception:
+        pass
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) >= 2 and argv[1] == "serve":
+        return serve()
+    if len(argv) >= 2 and argv[1] == "client":
+        return client_loop()
+    if len(argv) >= 3 and argv[1] == "search":
+        query = argv[2][:200]
+        try:
+            out = _daemon_call({"op": "search", "query": query})
+        except Exception:
+            try:
+                out = search(query)
+            finally:
+                kill_children()
+        if out:
+            import json
+            sys.stdout.write(json.dumps(out, separators=(",", ":")))
+        else:
+            sys.stdout.write("[]")
+        sys.stdout.flush()
+        os._exit(0)
+    if len(argv) >= 2 and argv[1] == "stop":
+        _daemon_stop()
+        return 0
+    sys.stdout.write("[]")
+    return 0
