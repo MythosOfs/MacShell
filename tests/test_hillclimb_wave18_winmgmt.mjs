@@ -268,15 +268,22 @@ function extractBlockContaining(src, anchor) {
     runProcTest("geoProcLegacy", "geoLegacyGot", "geoLegacySeq");
 }
 
-// ── 3. BUG-041: merged Connections { target: Hyprland } in WindowMgmt.qml ──
+// ── 3. BUG-041 + R3-PERF-007: merged Hyprland handler routed via shell.qml hub with 1x standalone fallback ──
 {
-    const matches = wmQml.match(/Connections\s*\{\s*target:\s*Hyprland\b/g) || [];
-    assert.equal(matches.length, 1, `Expected 1 Hyprland Connections block in WindowMgmt.qml, got ${matches.length}`);
-    const block = extractBlockAfter(wmQml, "target: Hyprland");
-    assert.match(block, /closewindow/);
-    assert.match(block, /monitorremoved/);
-    assert.match(block, /openwindow/);
-    assert.match(block, /stageSyncSoon\.restart\(\)/);
+    assert.match(wmQml, /readonly property bool hasHyprHub:\s*!!\(hub && hub\.hyprRawEvent\)/);
+    const hubMatches = wmQml.match(/Connections\s*\{\s*target:\s*root\.hasHyprHub \? root\.hub : null\b/g) || [];
+    assert.equal(hubMatches.length, 1, `Expected 1 hub Connections block in WindowMgmt.qml, got ${hubMatches.length}`);
+    const fallbackMatches = wmQml.match(/Connections\s*\{\s*target:\s*root\.hasHyprHub \? null : Hyprland\b/g) || [];
+    assert.equal(fallbackMatches.length, 1, `Expected 1 Hyprland fallback Connections block in WindowMgmt.qml, got ${fallbackMatches.length}`);
+    const fallbackBlock = extractBlockAfter(wmQml, "target: root.hasHyprHub ? null : Hyprland");
+    assert.match(fallbackBlock, /screencast/);
+    assert.match(fallbackBlock, /screencastv2/);
+    assert.match(fallbackBlock, /root\.handleHyprEvent\(/);
+    const handler = extractFn(wmQml, "handleHyprEvent");
+    assert.match(handler.body, /closewindow/);
+    assert.match(handler.body, /monitorremoved/);
+    assert.match(handler.body, /openwindow/);
+    assert.match(handler.body, /stageSyncSoon\.restart\(\)/);
 }
 
 // ── 4. BUG-111: nextFreeWorkspaceId accounts for all monitors & MissionControl binds created space to its monitor ──

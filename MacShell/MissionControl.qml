@@ -11,6 +11,8 @@ import "shared/BatchSplit.js" as BatchSplit
 Scope {
     id: root
     property var hub: null
+    // R3-PERF-007: true when shell.qml's central pre-filtered Hyprland event hub is attached.
+    readonly property bool hasHyprHub: !!(hub && hub.hyprRawEvent)
     readonly property var dock: hub ? hub.dock : null
     readonly property var bar: hub ? hub.bar : null
     readonly property var wm: hub ? hub.wm : null
@@ -253,9 +255,20 @@ Scope {
     }
     Component.onCompleted: registerLayerRule(false)
     Timer { id: ruleReload; interval: 400; onTriggered: root.registerLayerRule(true) }
+    // R3-PERF-007: attach to shell.qml's pre-filtered hub so screencast* events never wake MissionControl in idle.
+    function handleConfigReloadEvent(en) {
+        if (en === "configreloaded") ruleReload.restart();
+    }
     Connections {
-        target: Hyprland
-        function onRawEvent(event) { if (event.name === "configreloaded") ruleReload.restart(); }
+        target: root.hasHyprHub ? root.hub : null
+        function onHyprRawEvent(name, data) { root.handleConfigReloadEvent(name); }
+    }
+    Connections {
+        target: root.hasHyprHub ? null : Hyprland
+        function onRawEvent(event) {
+            if (!event || event.name === "screencast" || event.name === "screencastv2") return;
+            root.handleConfigReloadEvent(event.name);
+        }
     }
 
     // Deferred Hyprland focus/workspace switch after closing the exclusive-focus overlay

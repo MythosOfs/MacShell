@@ -588,7 +588,7 @@ Item {
                                             id: waveTimer
                                             interval: 40
                                             repeat: true
-                                            running: hubPop.visible && !(barCtx && barCtx.reduceMotion)
+                                            running: hubPop.visible && !(barCtx && barCtx.reduceMotion) && !!(barCtx && barCtx.earbudsState && barCtx.earbudsState.connected)
                                             onTriggered: {
                                                 var now = Date.now();
                                                 var dt = budsStage.lastWaveMs > 0 ? Math.min(100, Math.max(0, now - budsStage.lastWaveMs)) : interval;

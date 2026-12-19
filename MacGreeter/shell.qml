@@ -85,6 +85,15 @@ ShellRoot {
     QtObject {
         id: gs
         property var now: new Date()
+        property int clockMinute: -1
+        // Match MacLock's suspend-safe wall-clock check: tick every second so resume/drift is caught
+        // within 1 s, but only reassign `now` when the minute changes (60 -> 1 rebinding/min).
+        function refreshClock() {
+            var minute = Math.floor(Date.now() / 60000);
+            if (minute === clockMinute) return;
+            clockMinute = minute;
+            now = new Date();
+        }
         property string userName: root.cu ? (root.cu.name || root.cu.user) : ""
         property string avatar: root.cu && root.cu.avatar ? root.cu.avatar : ""
         property string wallpaper: root.cu && root.cu.wallpaper ? root.cu.wallpaper : ""
@@ -155,7 +164,7 @@ ShellRoot {
         }
         function unlock() { authSeq++; unlocking = true; unlockTimer.start(); }
     }
-    Timer { interval: 1000; running: true; repeat: true; triggeredOnStart: true; onTriggered: gs.now = new Date() }
+    Timer { interval: 1000; running: true; repeat: true; triggeredOnStart: true; onTriggered: gs.refreshClock() }
     Timer { id: idleTimer; interval: 9000; onTriggered: if (gs.pass.length === 0 && !gs.busy) gs.engaged = false }
     Timer { id: msgTimer; interval: 3500; onTriggered: gs.message = "" }
     Timer { id: cooldownTimer; onTriggered: gs.cooldown = false }

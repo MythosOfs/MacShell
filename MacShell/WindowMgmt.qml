@@ -12,6 +12,8 @@ import "shared/Fonts.js" as Fonts
 Scope {
     id: root
     property var hub: null
+    // R3-PERF-007: true when shell.qml's central pre-filtered Hyprland event hub is attached.
+    readonly property bool hasHyprHub: !!(hub && hub.hyprRawEvent)
     readonly property var dock: hub ? hub.dock : null
     readonly property var bar: hub ? hub.bar : null
     readonly property bool darkMode: dock ? dock.darkMode : true
@@ -783,28 +785,37 @@ Scope {
         }
     }
 
-    // React to Hyprland events for Stage Manager + Desktop Reveal auto-restore + preTile cleanup + hot-unplug (BUG-041)
+    // React to Hyprland events for Stage Manager + Desktop Reveal auto-restore + preTile cleanup + hot-unplug (BUG-041).
+    // R3-PERF-007: attach to shell.qml's pre-filtered hub so screencast/screencastv2 events never wake WindowMgmt;
+    // keep a standalone fallback with the same front-door filter when hub is null.
+    function handleHyprEvent(en, data) {
+        if (en === "closewindow") {
+            var a = WM.normAddr(data);
+            if (a && root.preTileRects[a]) {
+                var next = {};
+                for (var k in root.preTileRects) if (k !== a) next[k] = root.preTileRects[k];
+                root.preTileRects = next;
+            }
+        }
+        if (en === "monitorremoved" || en === "monitorremovedv2") {
+            if (root.desktopRevealed) root.restoreDesktop();
+        }
+        if (root.desktopRevealed && Date.now() - root.revealedAt > 350) {
+            if (en === "openwindow") root.restoreDesktop();
+        }
+        if (root.stageManager && (en === "openwindow" || en === "closewindow" || en === "workspace" || en === "workspacev2" || en === "movewindow" || en === "movewindowv2")) {
+            stageSyncSoon.restart();
+        }
+    }
     Connections {
-        target: Hyprland
+        target: root.hasHyprHub ? root.hub : null
+        function onHyprRawEvent(name, data) { root.handleHyprEvent(name, data); }
+    }
+    Connections {
+        target: root.hasHyprHub ? null : Hyprland
         function onRawEvent(event) {
-            var next = {};
-            var en = event.name;
-            if (en === "closewindow") {
-                var a = WM.normAddr(event.data);
-                if (a && root.preTileRects[a]) {
-                    for (var k in root.preTileRects) if (k !== a) next[k] = root.preTileRects[k];
-                    root.preTileRects = next;
-                }
-            }
-            if (en === "monitorremoved" || en === "monitorremovedv2") {
-                if (root.desktopRevealed) root.restoreDesktop();
-            }
-            if (root.desktopRevealed && Date.now() - root.revealedAt > 350) {
-                if (en === "openwindow") root.restoreDesktop();
-            }
-            if (root.stageManager && (en === "openwindow" || en === "closewindow" || en === "workspace" || en === "workspacev2" || en === "movewindow" || en === "movewindowv2")) {
-                stageSyncSoon.restart();
-            }
+            if (!event || event.name === "screencast" || event.name === "screencastv2") return;
+            root.handleHyprEvent(event.name, event.data);
         }
     }
 
