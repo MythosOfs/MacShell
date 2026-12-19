@@ -1501,25 +1501,39 @@ Scope {
             && name !== "activewindow" && name !== "screencast" && name !== "screencastv2";
     }
     // B2 (Item 549 R2-Wave 11): compositor events that wake paced overlap captures into a short 60 fps live burst.
-    // Explicitly ignores screencast/screencastv2 (our own captures) and windowtitle/windowtitlev2 to avoid idle feedback loops.
+    // Explicitly ignores screencast/screencastv2 (our own captures), windowtitle/windowtitlev2, and raw activewindow
+    // (which Hyprland also emits on pure title updates); focus changes wake via activewindowv2 only on address change.
     property int glassBurstTick: 0
     property real lastGlassBurstMs: 0
-    function shouldBurstGlassForEvent(name) {
-        var n = String(name || "");
-        return n === "openwindow" || n === "closewindow" || n === "destroywindow"
+    property string lastBurstActiveAddr: ""
+    function shouldBurstGlassForEvent(name, data) {
+        const n = String(name || "");
+        if (n === "activewindowv2") {
+            const addr = String(data || "").replace(/^0x/i, "").trim().toLowerCase();
+            if (addr === lastBurstActiveAddr) return false;
+            lastBurstActiveAddr = addr;
+            return true;
+        }
+        if (n === "closewindow") {
+            const closed = String(data || "").replace(/^0x/i, "").trim().toLowerCase();
+            if (closed !== "" && closed === lastBurstActiveAddr) lastBurstActiveAddr = "";
+            return true;
+        }
+        if (n === "monitoradded" || n === "monitoraddedv2" || n === "monitorremoved" || n === "monitorremovedv2") {
+            lastBurstActiveAddr = "";
+            return true;
+        }
+        return n === "openwindow" || n === "destroywindow"
             || n === "movewindow" || n === "movewindowv2"
             || n === "workspace" || n === "workspacev2"
             || n === "focusedmon" || n === "focusedmonv2"
             || n === "activespecial" || n === "activespecialv2"
             || n === "moveworkspace" || n === "moveworkspacev2"
-            || n === "activewindow" || n === "activewindowv2"
             || n === "changefloatingmode" || n === "fullscreen" || n === "pin" || n === "minimize"
-            || n === "openlayer" || n === "closelayer"
-            || n === "monitoradded" || n === "monitoraddedv2"
-            || n === "monitorremoved" || n === "monitorremovedv2";
+            || n === "openlayer" || n === "closelayer";
     }
     function bumpGlassBurst() {
-        var now = Date.now();
+        const now = Date.now();
         if (now - lastGlassBurstMs < 150) return;
         lastGlassBurstMs = now;
         glassBurstTick++;
@@ -1527,7 +1541,7 @@ Scope {
     Connections {
         target: Hyprland
         function onRawEvent(event) {
-            if (root.shouldBurstGlassForEvent(event.name)) root.bumpGlassBurst();
+            if (root.shouldBurstGlassForEvent(event.name, event.data)) root.bumpGlassBurst();
             if (!root.shouldRefreshDockForEvent(event.name)) return;
             // a restore leaves special:minimized only after the shell dropped its record: re-read the tiles on the move
             if (!root.minimizeToAppIcon && event.name.indexOf("movewindow") === 0) root.minTilesStale = true;
@@ -2652,6 +2666,7 @@ Scope {
                                 }
                             }
                             for (var k in want) wm.append(want[k]);
+                            if (bd.lastCount >= 0) ui.pokeGlass();
                             bd.lastCount = wm.count;
                         }
                         Timer {
@@ -2672,8 +2687,8 @@ Scope {
                         property int lastCount: -1
                         Connections {
                             target: root
-                            function onGlassClientsChanged() { bd.sync(); bd.burst(); bd.snapNear(); ui.pokeGlass(); }
-                            function onMonDataChanged() { bd.sync(); bd.snapNear(); ui.pokeGlass(); }
+                            function onGlassClientsChanged() { bd.sync(); bd.burst(); bd.snapNear(); }
+                            function onMonDataChanged() { bd.sync(); bd.snapNear(); }
                         }
                         Component.onCompleted: sync()
                     }

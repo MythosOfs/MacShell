@@ -342,14 +342,29 @@ function extractBlock(src, header) {
     assert.match(scBlock2, /activityTick:\s*root\.glassBurstTick \+ ui\.glassBurstTick/);
 
     const burstEvtSrc = extractFn(dockQml, "shouldBurstGlassForEvent");
-    const shouldBurst = vm.runInContext(`(${burstEvtSrc})`, vm.createContext({}));
+    const evtCtx = vm.createContext({ lastBurstActiveAddr: "" });
+    vm.runInContext(burstEvtSrc, evtCtx);
+    const shouldBurst = evtCtx.shouldBurstGlassForEvent;
     for (const ev of ["openwindow", "closewindow", "movewindow", "movewindowv2", "workspace", "workspacev2",
-                      "focusedmon", "activewindow", "activewindowv2", "fullscreen", "changefloatingmode", "openlayer"]) {
-        assert.equal(shouldBurst(ev), true, `event '${ev}' must wake Dock overlap burst`);
+                      "focusedmon", "fullscreen", "changefloatingmode", "openlayer"]) {
+        assert.equal(shouldBurst(ev, ""), true, `event '${ev}' must wake Dock overlap burst`);
     }
-    for (const ev of ["screencast", "screencastv2", "windowtitle", "windowtitlev2", "bell", ""]) {
-        assert.equal(shouldBurst(ev), false, `event '${ev}' must NOT wake Dock overlap burst (no feedback loop)`);
+    for (const ev of ["screencast", "screencastv2", "windowtitle", "windowtitlev2", "activewindow", "bell", ""]) {
+        assert.equal(shouldBurst(ev, "kitty,spinner"), false, `event '${ev}' must NOT wake Dock overlap burst (no feedback/title loop)`);
     }
+    // Opus Follow-up (1): activewindowv2 wakes ONLY on real address change, never on title-change re-emissions
+    assert.equal(shouldBurst("activewindowv2", "55a1bc"), true, "focus change to new address wakes burst");
+    assert.equal(shouldBurst("activewindowv2", "55a1bc"), false, "same address (title update) must NOT re-trigger burst");
+    assert.equal(shouldBurst("activewindowv2", "0x55A1BC"), false, "normalized same address with 0x/upper must NOT re-trigger burst");
+    assert.equal(shouldBurst("activewindowv2", "77d2ef"), true, "switching focus to another address wakes burst");
+    assert.equal(shouldBurst("closewindow", "0x77D2EF"), true, "closing active window wakes burst and clears lastBurstActiveAddr");
+    assert.equal(evtCtx.lastBurstActiveAddr, "", "closing active window resets lastBurstActiveAddr");
+    assert.equal(shouldBurst("activewindowv2", "77d2ef"), true, "re-focusing cleared address wakes burst again");
+
+    // PERF-021 handler signatures preserved while bd.sync() wakes ui.pokeGlass()
+    assert.match(dockQml, /function onGlassClientsChanged\(\) \{ bd\.sync\(\); bd\.burst\(\); bd\.snapNear\(\); \}/);
+    assert.match(dockQml, /function onMonDataChanged\(\) \{ bd\.sync\(\); bd\.snapNear\(\); \}/);
+    assert.match(dockQml, /if \(bd\.lastCount >= 0\) ui\.pokeGlass\(\);/);
 
     // bumpGlassBurst / pokeGlass fire immediately at t=0 and coalesce rapid bursts within 150 ms
     let t = 1000;
