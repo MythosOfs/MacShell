@@ -1158,13 +1158,17 @@ def _inotify_init() -> int:
 
 
 def _inotify_add_watch(fd: int, path: str) -> int:
+    return _inotify_add_watch_mask(fd, path, _IN_WATCH_MASK)
+
+
+def _inotify_add_watch_mask(fd: int, path: str, mask: int) -> int:
     if fd < 0:
         return -1
     libc = _get_inotify_libc()
     if libc is None:
         return -1
     try:
-        return int(libc.inotify_add_watch(fd, os.fsencode(path), _IN_WATCH_MASK))
+        return int(libc.inotify_add_watch(fd, os.fsencode(path), mask))
     except Exception:
         return -1
 
@@ -2454,6 +2458,18 @@ def serve() -> int:
     wake_r, wake_w = _make_wake_pipe()
     wake_lock = threading.Lock()
     wake_w_box = [wake_w]
+    # AI5-PERF-006/AI4-PERF-006: watch the socket directory for unlink/replace instead of 10 Hz polling.
+    socket_dir = os.path.dirname(path) or "."
+    sock_inotify_fd = _inotify_init()
+    if sock_inotify_fd >= 0:
+        sock_dir_mask = _IN_DELETE | _IN_MOVED_FROM | _IN_MOVED_TO
+        sock_dir_wd = _inotify_add_watch_mask(sock_inotify_fd, socket_dir, sock_dir_mask)
+        if sock_dir_wd < 0:
+            try:
+                os.close(sock_inotify_fd)
+            except OSError:
+                pass
+            sock_inotify_fd = -1
 
     def wake() -> None:
         with wake_lock:
@@ -2606,12 +2622,16 @@ def serve() -> int:
                 remaining = idle - (time.monotonic() - last[0])
             if remaining <= 0 and not busy:
                 break
-            # AI4-PERF-006 + AI5-BUG-010: long idle wait, short 0.1 s slices for stale-socket detection.
+            # AI4-PERF-006 + AI5-BUG-010: 0 Hz idle wakeups; a directory inotify watch wakes on stale-socket events.
+            watch_fds = [srv, wake_r]
+            if sock_inotify_fd >= 0:
+                watch_fds.append(sock_inotify_fd)
+                sel_timeout = None if busy else max(0.01, remaining)
+            else:
+                # Fallback only when inotify is unavailable: bounded 2 s stale-socket recheck.
+                sel_timeout = 2.0 if busy else max(0.01, min(remaining, 2.0))
             try:
-                if busy:
-                    ready, _, _ = select.select([srv, wake_r], [], [], 0.1)
-                else:
-                    ready, _, _ = select.select([srv, wake_r], [], [], max(0.01, min(remaining, 0.1)))
+                ready, _, _ = select.select(watch_fds, [], [], sel_timeout)
             except (OSError, ValueError):
                 break
             if wake_r in ready:
@@ -2621,6 +2641,16 @@ def serve() -> int:
                 except (BlockingIOError, OSError):
                     pass
                 if stop.is_set():
+                    break
+            if sock_inotify_fd >= 0 and sock_inotify_fd in ready:
+                try:
+                    while os.read(sock_inotify_fd, 4096):
+                        pass
+                except (BlockingIOError, OSError):
+                    pass
+                if not socket_identity_ok():
+                    stop.set()
+                    wake()
                     break
             if srv not in ready:
                 continue
@@ -2688,6 +2718,12 @@ def serve() -> int:
                 except OSError:
                     pass
             wake_w_box[0] = -1
+        if sock_inotify_fd >= 0:
+            try:
+                os.close(sock_inotify_fd)
+            except OSError:
+                pass
+            sock_inotify_fd = -1
         kill_children()
         _close_caches()
         if bound_inode is not None:
