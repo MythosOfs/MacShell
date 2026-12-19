@@ -3283,8 +3283,8 @@ Scope {
     property bool txSubscribed: false
     property int txSubReqId: 0
     property int txClientReqSeq: 0
-    property int txInflightCmdId: 0
-    property string txInflightCmd: ""
+    // AI3-BUG-009: track all in-flight start/stop/summary commands by id ({ id: { cmd, ts } }) with 15 s stale sweep.
+    property var txInflightCmds: ({})
     property double txIgnoreRecordingUntilMs: 0
     property int txClientFailCount: 0
     property var txClientQueue: []
@@ -3339,10 +3339,19 @@ Scope {
         var req = payload;
         var id = ++txClientReqSeq;
         req.id = id;
+        var nextInflight = {};
         if (req.cmd === "start" || req.cmd === "stop" || req.cmd === "summary") {
-            txInflightCmdId = id;
-            txInflightCmd = req.cmd;
-            txIgnoreRecordingUntilMs = req.cmd === "stop" ? (Date.now() + 500) : 0;
+            var now = Date.now();
+            var curInflight = (root.txInflightCmds && typeof root.txInflightCmds === "object") ? root.txInflightCmds : {};
+            var inflightKeys = Object.keys(curInflight);
+            for (var ik = 0; ik < inflightKeys.length; ik++) {
+                var k = inflightKeys[ik], ent = curInflight[k];
+                if (ent && (now - Number(ent.ts || 0)) < 15000) nextInflight[k] = ent;
+            }
+            nextInflight[String(id)] = { cmd: req.cmd, ts: now };
+            root.txInflightCmds = nextInflight;
+            if (req.cmd === "stop") txIgnoreRecordingUntilMs = now + 500;
+            else if (req.cmd === "start") txIgnoreRecordingUntilMs = 0;
         }
         txClientIdleTimer.stop();
         txClientRestartTimer.stop();
@@ -3372,12 +3381,20 @@ Scope {
         txSubReqId = txClientSend({ cmd: "subscribe" });
     }
     function txClientStopIdle() {
+        var activeInflight = (root.txInflightCmds && typeof root.txInflightCmds === "object") ? root.txInflightCmds : {};
+        var now = Date.now();
+        var activeKeys = Object.keys(activeInflight);
+        for (var ai = 0; ai < activeKeys.length; ai++) {
+            var aEnt = activeInflight[activeKeys[ai]];
+            if (aEnt && (now - Number(aEnt.ts || 0)) < 15000) return;
+        }
         if (txPopOpen || txRecording || txBusy || txClientQueue.length > 0) return;
         if (txClientProc.running) {
             txClientStopping = true;
             txClientReady = false;
             txSubscribed = false;
             txSubReqId = 0;
+            root.txInflightCmds = ({});
             txClientProc.running = false;
         }
     }
@@ -3404,6 +3421,29 @@ Scope {
         var msg = null;
         try { msg = JSON.parse(s); } catch (e) { return; }
         if (!msg || typeof msg !== "object") return;
+        function sweepInflight(now) {
+            var next = {};
+            var cur = (root.txInflightCmds && typeof root.txInflightCmds === "object") ? root.txInflightCmds : {};
+            var keys = Object.keys(cur);
+            var changed = false;
+            for (var si = 0; si < keys.length; si++) {
+                var sk = keys[si], se = cur[sk];
+                if (se && (now - Number(se.ts || 0)) < 15000) next[sk] = se;
+                else changed = true;
+            }
+            if (changed || !root.txInflightCmds || typeof root.txInflightCmds !== "object") root.txInflightCmds = next;
+            return next;
+        }
+        function hasInflightCmd(cmd) {
+            var active = sweepInflight(Date.now());
+            var keys = Object.keys(active);
+            for (var hi = 0; hi < keys.length; hi++) {
+                if (active[keys[hi]] && active[keys[hi]].cmd === cmd) return true;
+            }
+            return false;
+        }
+        var remaining = {};
+        var partial = {};
         if (msg.type === "ready") {
             txClientReady = true;
             txClientFailCount = 0;
@@ -3416,8 +3456,15 @@ Scope {
         }
         if (msg.type === "event") {
             txDaemonRunning = true;
-            if (txInflightCmdId !== 0) return;
-            if (txState === "transcribing" && String(msg.state || "") === "recording" && Date.now() < txIgnoreRecordingUntilMs) return;
+            var evState = String(msg.state || "");
+            var now = Date.now();
+            // AI3-BUG-009: only suppress stale `recording` state events while a `stop` command is in flight
+            // (or during the post-stop grace window) — never during `start`/`summary`, and never live partials.
+            if (evState === "recording" && (hasInflightCmd("stop") || (txState === "transcribing" && now < txIgnoreRecordingUntilMs))) {
+                if (typeof msg.transcript === "string" && msg.transcript !== "" && msg.transcript.length >= txTranscript.length)
+                    txTranscript = msg.transcript;
+                return;
+            }
             txApplyStatus(msg);
             if (!txPopOpen && !txRecording && !txBusy && txClientQueue.length === 0) txClientIdleTimer.restart();
             return;
@@ -3436,12 +3483,40 @@ Scope {
                 }
                 return;
             }
-            if (txInflightCmdId !== 0 && mid !== txInflightCmdId) return;
+            var inflight = sweepInflight(Date.now());
+            var midKey = String(mid);
+            var matched = (mid !== 0 && inflight[midKey]) ? inflight[midKey] : null;
             var finishedCmd = "";
-            if (txInflightCmdId !== 0 && mid === txInflightCmdId) {
-                finishedCmd = txInflightCmd;
-                txInflightCmdId = 0;
-                txInflightCmd = "";
+            var inflightKeys = Object.keys(inflight);
+            var hasAnyOtherInflight = false;
+            var hasNewerInflight = false;
+            for (var rk = 0; rk < inflightKeys.length; rk++) {
+                var rKey = inflightKeys[rk];
+                if (matched && rKey === midKey) continue;
+                remaining[rKey] = inflight[rKey];
+                hasAnyOtherInflight = true;
+                if (Number(rKey) > mid) hasNewerInflight = true;
+            }
+            if (matched) {
+                finishedCmd = String(matched.cmd || "");
+                root.txInflightCmds = remaining;
+            } else if (hasAnyOtherInflight) {
+                return;
+            }
+            if (matched && hasNewerInflight) {
+                var msgKeys = Object.keys(msg);
+                for (var mk = 0; mk < msgKeys.length; mk++) {
+                    var mKey = msgKeys[mk];
+                    if (mKey !== "state") partial[mKey] = msg[mKey];
+                }
+                if (msg.ok === false) {
+                    var pErr = String(msg.error || "");
+                    if (pErr !== "" && txError === "") txError = pErr;
+                } else {
+                    if (msg.ok === true && msg.running !== false) txDaemonRunning = true;
+                    txApplyStatus(partial);
+                }
+                return;
             }
             if (msg.ok === false) {
                 var errStr = String(msg.error || "");
@@ -3476,8 +3551,7 @@ Scope {
         txClientStopping = false;
         txSubscribed = false;
         txSubReqId = 0;
-        txInflightCmdId = 0;
-        txInflightCmd = "";
+        root.txInflightCmds = ({});
         if (stopping) { txClientQueue = []; return; }
         if (!wasReady && !gotLine && exitCode === 2) {
             txClientFallback = true;
