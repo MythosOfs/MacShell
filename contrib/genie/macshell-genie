@@ -5,15 +5,17 @@ macshell-genie min
 macshell-genie restore
 macshell-genie dock WIN [WIN ...]
 """
+from contextlib import contextmanager
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 
-RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache")
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("XDG_STATE_HOME") or Path.home() / ".cache")
 STATE = RUNTIME / "macshell-genie.json"
 ANIM_MS = 600
 PARK = -20000
@@ -65,9 +67,24 @@ def load():
 
 
 def save(stack):
-    temp = STATE.with_suffix(".tmp")
-    temp.write_text(json.dumps(stack))
-    temp.replace(STATE)
+    STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=STATE.parent, prefix=f".{STATE.name}.", suffix=".tmp", delete=False) as fh:
+        fh.write(json.dumps(stack))
+        fh.flush()
+        os.fsync(fh.fileno())
+        temp = Path(fh.name)
+    try:
+        temp.replace(STATE)
+    except OSError:
+        temp.unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def state_lock():
+    with STATE.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def place(addr, x, y):
@@ -77,7 +94,7 @@ def place(addr, x, y):
 def minimize(stack):
     window = json.loads(ctl("-j", "activewindow") or "{}")
     if not isinstance(window, dict):
-        return
+        return None
     addr = window.get("address")
     at = window.get("at")
     if (
@@ -85,20 +102,30 @@ def minimize(stack):
         or addr in stack
         or not (isinstance(at, list) and len(at) == 2 and all(type(v) is int for v in at))
     ):
-        return
+        return None
     if ctl("hyprglass", "minimize", f"address:{addr}", *icon_rect(window), str(ANIM_MS)) != "ok":
-        return
+        return None
     stack[addr] = at
     save(stack)
-    time.sleep(ANIM_MS / 1000 + 0.55)
-    for client in json.loads(ctl("-j", "clients") or "[]"):
-        if not isinstance(client, dict):
-            continue
-        ws = client.get("workspace")
-        ws_name = ws.get("name") if isinstance(ws, dict) else None
-        if client.get("address") == addr and ws_name == "special:minimized":
-            place(addr, PARK, PARK)
-            break
+    return addr
+
+
+def park_minimized(addr):
+    if not valid_address(addr):
+        return
+    # The animation sleep happens outside the state lock; re-check under a short lock that the window was not restored
+    # meanwhile and is still on the special workspace before parking it.
+    with state_lock():
+        if addr not in load():
+            return
+        for client in json.loads(ctl("-j", "clients") or "[]"):
+            if not isinstance(client, dict):
+                continue
+            ws = client.get("workspace")
+            ws_name = ws.get("name") if isinstance(ws, dict) else None
+            if client.get("address") == addr and ws_name == "special:minimized":
+                place(addr, PARK, PARK)
+                break
 
 
 def restore(stack, addr):
@@ -122,9 +149,9 @@ def main(args):
     ):
         raise SystemExit(__doc__)
 
-    RUNTIME.mkdir(parents=True, exist_ok=True)
-    with STATE.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    RUNTIME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    minimized = None
+    with state_lock():
         live = {
             client.get("address")
             for client in json.loads(ctl("-j", "clients") or "[]")
@@ -133,7 +160,7 @@ def main(args):
         stack = {addr: pos for addr, pos in load().items() if addr in live}
         save(stack)
         if args[0] == "min":
-            minimize(stack)
+            minimized = minimize(stack)
         elif args[0] == "restore":
             restore(stack, next(reversed(stack), None))
         else:
@@ -142,6 +169,9 @@ def main(args):
                 restore(stack, addr)
             else:
                 focus(args[1])
+    if minimized:
+        time.sleep(ANIM_MS / 1000 + 0.55)
+        park_minimized(minimized)
 
 
 if __name__ == "__main__":

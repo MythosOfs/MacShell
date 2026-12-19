@@ -147,10 +147,40 @@ void main() {
   float u = clamp(t / bz, 0.0, 1.0);
   float pw = bz / (bz + uThick), om = 1.0 - u;
   vec2 disp = -g * bz * (pow(u, pw) - u);
-  vec3 col;
-  col.r = blurred(fp + disp * (1.0 + uDisp), uBlur).r;
-  col.g = blurred(fp + disp, uBlur).g;
-  col.b = blurred(fp + disp * (1.0 - uDisp), uBlur).b;
+  vec3 col = vec3(0.0);
+  bool noDisp = abs(uDisp) < 1e-4;
+  if (uBlur < 0.5) {
+    if (noDisp) {
+      col = tap(fp + disp, 0.0);
+    } else {
+      col.r = tap(fp + disp * (1.0 + uDisp), 0.0).r;
+      col.g = tap(fp + disp, 0.0).g;
+      col.b = tap(fp + disp * (1.0 - uDisp), 0.0).b;
+    }
+  } else {
+    // One shared golden-angle disk for R, G and B: the trig/rotation/offsets are identical for all three channels.
+    // With zero dispersion this is exactly one 16-tap blur instead of three.
+    const int TAPS = 16;
+    float lod = log2(max(uBlur * 0.443 * uRegion.z, 1.0)) + 0.35;
+    float rot = ign(gl_FragCoord.xy) * 6.2831853;
+    vec3 acc = vec3(0.0);
+    float ws = 0.0;
+    for (int i = 0; i < TAPS; ++i) {
+      float fi = float(i) + 0.5, r = sqrt(fi / float(TAPS));
+      float a = fi * 2.39996323 + rot, w = exp(-2.2 * r * r);
+      vec2 o = vec2(cos(a), sin(a)) * r * uBlur;
+      vec2 p = fp + disp + o;
+      if (noDisp) {
+        acc += tap(p, lod) * w;
+      } else {
+        acc.r += tap(p + disp * uDisp, lod).r * w;
+        acc.g += tap(p, lod).g * w;
+        acc.b += tap(p - disp * uDisp, lod).b * w;
+      }
+      ws += w;
+    }
+    col = acc / ws;
+  }
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   float lw = smoothstep(0.30, 0.80, l);
   float adapt = mix(0.78, 1.28, mix(1.0 - lw, lw, uDark));
@@ -184,7 +214,12 @@ bool ensureProg() {
   if (g_prog) return true;
   if (g_progFailed) return false;
   GLuint v = compile(GL_VERTEX_SHADER, VS), f = compile(GL_FRAGMENT_SHADER, FS);
-  if (!v || !f) { g_progFailed = true; return false; }
+  if (!v || !f) {
+    if (v) glDeleteShader(v);
+    if (f) glDeleteShader(f);
+    g_progFailed = true;
+    return false;
+  }
   GLuint p = glCreateProgram();
   glAttachShader(p, v); glAttachShader(p, f); glLinkProgram(p);
   glDeleteShader(v); glDeleteShader(f);
@@ -300,9 +335,11 @@ class CSnapElement : public IPassElement {
     const bool fullCapture = !reuse;
     const bool wantBlur = blurPx(g) >= 0.5f;
 
-    GLint prevRead = 0, prevDraw = 0, prevTex = 0, sc[4];
+    GLint prevRead = 0, prevDraw = 0, prevTex = 0, actTex = 0, sc[4];
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &actTex);
+    glActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
     glGetIntegerv(GL_SCISSOR_BOX, sc);
     const GLboolean scOn = glIsEnabled(GL_SCISSOR_TEST);
@@ -357,6 +394,7 @@ class CSnapElement : public IPassElement {
     } else if (resized) {
       glBindTexture(GL_TEXTURE_2D, prevTex);
     }
+    glActiveTexture(actTex);
     sh->ox = b.x0; sh->oy = b.y0; sh->x1 = b.x1; sh->y1 = b.y1;
     sh->fbW = (int)g.fb.x; sh->fbH = (int)g.fb.y; sh->ds = ds;
     sh->mon = m;
@@ -501,6 +539,24 @@ void attachAll() {
     if (w->mapped()) attach(w);
 }
 
+// Config reload can remove windows from plugin:termglass:classes. Their shared snapshot texture/FBO is owned by the
+// decorations, so detach those decorations; freeing them releases the VRAM instead of leaking it for the session.
+void reconcileAll() {
+  if (!Desktop::windowState()) return;
+  refreshRegex();
+  std::vector<IHyprWindowDecoration*> toRemove;
+  for (auto& w : Desktop::windowState()->windows()) {
+    if (matches(w)) continue;
+    for (auto& d : w->presentation().decorations()) {
+      const auto name = d->getDisplayName();
+      if (name == "TermGlassSnap" || name == "TermGlassRing")
+        toRemove.push_back(d.get());
+    }
+  }
+  for (auto* d : toRemove)
+    HyprlandAPI::removeWindowDecoration(PHANDLE, d);
+}
+
 } // namespace
 
 // A plugin built for another Hyprland build can crash the whole session, so refuse to load at all:
@@ -550,10 +606,12 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
   });
   g_lReload  = Event::bus()->m_events.config.reloaded.listen([]() {
     refreshRegex();
+    reconcileAll();
     attachAll();
   });
   HyprlandAPI::reloadConfig();   // the values above exist now: apply the user's hl.config settings
   refreshRegex();
+  reconcileAll();
   attachAll();
   return {"termglass", "MacShell terminal liquid glass edge without blur", "MacShell", "1.0"};
 }
