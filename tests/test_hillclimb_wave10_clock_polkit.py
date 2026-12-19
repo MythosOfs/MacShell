@@ -107,21 +107,67 @@ class RingLoopSandboxTest(unittest.TestCase):
         self.assertFalse(r["parent"])
 
 
+# Explicit top-level entries (folders + files) scanned instead of spawning `git ls-files` (which forced tree root "." in
+# the input-hash cache). A new root entry fails the coverage assertion below until it is added here.
+SCAN_TOP_LEVEL = (
+    ".gitignore",
+    "AGENTS.md",
+    "BELEGE.md",
+    "LICENSE",
+    "PREREG.md",
+    "README.md",
+    "REPORT.md",
+    "ROADMAP.md",
+    "compat",
+    "contrib",
+    "docs",
+    "hypr-macshell",
+    "install.sh",
+    "MacGreeter",
+    "MacInstaller",
+    "MacLock",
+    "MacShell",
+    "scripts",
+    "shared",
+    "tests",
+    "tools",
+)
+
+
+def _iter_scanned_files():
+    for name in SCAN_TOP_LEVEL:
+        p = ROOT / name
+        if p.is_file():
+            yield p
+        elif p.is_dir():
+            for dirpath, dirnames, filenames in os.walk(p):
+                dirnames[:] = sorted(d for d in dirnames if d not in (".git", "__pycache__"))
+                for fn in sorted(filenames):
+                    if fn.endswith((".pyc", ".pyo")):
+                        continue
+                    yield Path(dirpath) / fn
+
+
 class KillZeroGateTest(unittest.TestCase):
     def test_no_tracked_file_signals_process_group_zero(self):
-        files = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout.split(b"\0")
+        actual_top = set(os.listdir(ROOT)) - {".git"}
+        self.assertEqual(
+            actual_top,
+            set(SCAN_TOP_LEVEL),
+            "new root entry: add it to SCAN_TOP_LEVEL so the kill-0 gate scans it",
+        )
         hits = []
-        for rel in filter(None, files):
-            p = ROOT / rel.decode()
+        for p in _iter_scanned_files():
             if not p.is_file() or p.stat().st_size > 2_000_000:
                 continue
             try:
                 text = p.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 continue
+            rel = p.relative_to(ROOT)
             for n, line in enumerate(text.splitlines(), 1):
                 if KILL_GROUP.search(line):
-                    hits.append(f"{rel.decode()}:{n}: {line.strip()[:120]}")
+                    hits.append(f"{rel}:{n}: {line.strip()[:120]}")
         self.assertEqual(hits, [], "pid 0 signals the caller's whole process group (under greetd: Hyprland too)")
 
     def test_gate_pattern_catches_group_kills_and_spares_kill_dash_zero(self):

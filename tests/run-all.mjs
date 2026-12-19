@@ -106,6 +106,33 @@ function installDepHooks(depOutPath) {
         };
     }
 
+    // Node 22+ fs.glob* family: track the glob pattern's directory prefix and cwd so new matches invalidate cache.
+    function recordGlob(pattern, options) {
+        const base = options && typeof options === "object" && options.cwd
+            ? toAbsPath(options.cwd) || process.cwd()
+            : process.cwd();
+        const patterns = Array.isArray(pattern) ? pattern : [pattern];
+        for (const pat of patterns) {
+            if (typeof pat !== "string" || !pat) continue;
+            const firstMagic = pat.search(/[*?[\]{}]/);
+            const staticPart = firstMagic >= 0 ? pat.slice(0, firstMagic) : pat;
+            const sep = Math.max(staticPart.lastIndexOf("/"), staticPart.lastIndexOf("\\"));
+            let dirPart = sep >= 0 ? staticPart.slice(0, sep) : ".";
+            if (!dirPart) dirPart = "/";
+            const abs = path.isAbsolute(dirPart) ? path.resolve(dirPart) : path.resolve(base, dirPart);
+            recordDir(abs);
+        }
+        recordDir(base);
+    }
+    for (const fnName of ["globSync", "glob"]) {
+        const orig = fs[fnName];
+        if (typeof orig !== "function") continue;
+        fs[fnName] = function wrappedFsGlob(pattern, options, ...rest) {
+            recordGlob(pattern, options);
+            return orig.call(this, pattern, options, ...rest);
+        };
+    }
+
     if (fs.promises) {
         for (const fnName of ["readFile", "open", "stat", "lstat", "access", "realpath"]) {
             const orig = fs.promises[fnName];
@@ -121,6 +148,14 @@ function installDepHooks(depOutPath) {
             fs.promises[fnName] = function wrappedFsPromisesDir(p, ...rest) {
                 recordDir(p);
                 return orig.call(this, p, ...rest);
+            };
+        }
+        for (const fnName of ["glob"]) {
+            const orig = fs.promises[fnName];
+            if (typeof orig !== "function") continue;
+            fs.promises[fnName] = function wrappedFsPromisesGlob(pattern, options, ...rest) {
+                recordGlob(pattern, options);
+                return orig.call(this, pattern, options, ...rest);
             };
         }
     }

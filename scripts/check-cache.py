@@ -1322,6 +1322,102 @@ def compute_tree_digest(
     return out
 
 
+_GIT_GLOBAL_VALUE_OPTS = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
+})
+_GIT_PATHSPEC_FORCE_FLAGS = {
+    "--glob-pathspecs": "git_glob_pathspecs",
+    "--icase-pathspecs": "git_icase_pathspecs",
+    "--noglob-pathspecs": "git_noglob_pathspecs",
+    "--literal-pathspecs": "git_literal_pathspecs",
+    "--pathspec-file-nul": "git_pathspec_file_nul",
+}
+_GIT_PATHSPEC_ENVS = ("GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS")
+
+
+def _git_env_truthy(name: str) -> bool:
+    val = os.environ.get(name)
+    return bool(val) and val.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _git_ignorecase_value(val: str) -> bool:
+    if "=" not in val:
+        return False
+    key, _setting = val.split("=", 1)
+    return key.strip().lower() == "core.ignorecase"
+
+
+def _parse_git_prefix(args: list[str], abs_cwd: str) -> dict:
+    """Parse git global options before the subcommand (no subprocess needed).
+
+    Returns subcmd, subcmd_idx, target (after any -C), and conservative force-dot
+    reasons for pathspec-affecting flags/env/ignorecase settings.
+    """
+    subcmd = ""
+    subcmd_idx = -1
+    target = abs_cwd
+    force_reasons: list[str] = []
+    i = 0
+    n = len(args)
+    while i < n:
+        a = args[i]
+        if a == "--":
+            i += 1
+            if i < n:
+                subcmd = args[i]
+                subcmd_idx = i
+            break
+        if a in _GIT_GLOBAL_VALUE_OPTS:
+            if i + 1 < n:
+                val = args[i + 1]
+                if a == "-C":
+                    target = os.path.abspath(os.path.join(target, val))
+                elif a == "-c" and _git_ignorecase_value(val):
+                    force_reasons.append("git_ignorecase_config")
+                if a == "--git-dir" or a == "--work-tree":
+                    pass
+            i += 2
+            continue
+        if a.startswith("-C") and len(a) > 2:
+            target = os.path.abspath(os.path.join(target, a[2:]))
+            i += 1
+            continue
+        if a.startswith("-c") and len(a) > 2:
+            if _git_ignorecase_value(a[2:]):
+                force_reasons.append("git_ignorecase_config")
+            i += 1
+            continue
+        if a in ("--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env") and i + 1 < n:
+            i += 2
+            continue
+        if a.startswith(("--git-dir=", "--work-tree=", "--namespace=", "--super-prefix=", "--config-env=", "--exec-path=")):
+            i += 1
+            continue
+        if a == "--exec-path":
+            i += 1
+            continue
+        if a in _GIT_PATHSPEC_FORCE_FLAGS:
+            force_reasons.append(_GIT_PATHSPEC_FORCE_FLAGS[a])
+            i += 1
+            continue
+        if a.startswith("-"):
+            # Unknown global option: skip it; a following non-option is treated as the subcommand.
+            i += 1
+            continue
+        subcmd = a
+        subcmd_idx = i
+        break
+    for env_name in _GIT_PATHSPEC_ENVS:
+        if _git_env_truthy(env_name):
+            force_reasons.append(f"git_env_{env_name.lower()}")
+    return {
+        "subcmd": subcmd,
+        "subcmd_idx": subcmd_idx,
+        "target": target,
+        "force_reasons": sorted(set(force_reasons)),
+    }
+
+
 def _git_ls_files_tree_roots(
     eff_args: list[str],
     subcmd_idx: int,
@@ -1347,6 +1443,8 @@ def _git_ls_files_tree_roots(
         return None
     for f in flags:
         if f == "--pathspec-from-file" or f.startswith("--pathspec-from-file="):
+            return None
+        if f in _GIT_PATHSPEC_FORCE_FLAGS:
             return None
     roots: list[str] = []
     for ps in pathspecs:
@@ -1395,6 +1493,7 @@ def _trace_qml_file(
     tree_roots: set[str],
     file_memo: dict[str, str | None],
     visited: set[str],
+    dot_reasons: set[str] | None = None,
 ) -> None:
     """Conservatively trace static QML/JS repo dependencies from a QML file.
 
@@ -1431,7 +1530,7 @@ def _trace_qml_file(
                 sub_text = Path(full).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 sub_text = ""
-            _trace_qml_file(full, sub_text, repo_real, repo_files, tree_roots, file_memo, visited)
+            _trace_qml_file(full, sub_text, repo_real, repo_files, tree_roots, file_memo, visited, dot_reasons)
         elif os.path.isdir(full):
             qmldir_rel = "qmldir" if rel == "." else f"{rel}/qmldir"
             qmldir_full = os.path.join(full, "qmldir")
@@ -1457,7 +1556,7 @@ def _trace_qml_file(
                                 sub_text = Path(cand_full).read_text(encoding="utf-8", errors="replace")
                             except OSError:
                                 sub_text = ""
-                            _trace_qml_file(cand_full, sub_text, repo_real, repo_files, tree_roots, file_memo, visited)
+                            _trace_qml_file(cand_full, sub_text, repo_real, repo_files, tree_roots, file_memo, visited, dot_reasons)
                     if not found_any:
                         tree_roots.add(rel)
             else:
@@ -1475,7 +1574,7 @@ def _trace_qml_file(
                                 sub_text = Path(cand_full).read_text(encoding="utf-8", errors="replace")
                             except OSError:
                                 sub_text = ""
-                            _trace_qml_file(cand_full, sub_text, repo_real, repo_files, tree_roots, file_memo, visited)
+                            _trace_qml_file(cand_full, sub_text, repo_real, repo_files, tree_roots, file_memo, visited, dot_reasons)
                 if not matched:
                     tree_roots.add(rel)
 
@@ -1485,6 +1584,8 @@ def _trace_qml_file(
         parent_full = repo_real if not parent_rel else os.path.join(repo_real, parent_rel)
         if has_dynamic:
             tree_roots.add(parent_rel or ".")
+            if dot_reasons is not None and (parent_rel or ".") == ".":
+                dot_reasons.add("qml_dynamic_import")
             return
         for ident in sorted(set(QML_UPPER_IDENT_RE.findall(qml_text))):
             for ext in (".qml", ".js"):
@@ -1494,7 +1595,7 @@ def _trace_qml_file(
                         sub_text = Path(sib_full).read_text(encoding="utf-8", errors="replace")
                     except OSError:
                         sub_text = ""
-                    _trace_qml_file(sib_full, sub_text, repo_real, repo_files, tree_roots, file_memo, visited)
+                    _trace_qml_file(sib_full, sub_text, repo_real, repo_files, tree_roots, file_memo, visited, dot_reasons)
         for qrel in sorted(set(QML_QUOTED_PATH_RE.findall(qml_text))):
             cand_full = os.path.abspath(os.path.join(parent_full, qrel))
             cand_rel = _rel_in_repo(cand_full, repo_real)
@@ -1505,7 +1606,7 @@ def _trace_qml_file(
                         sub_text = Path(cand_full).read_text(encoding="utf-8", errors="replace")
                     except OSError:
                         sub_text = ""
-                    _trace_qml_file(cand_full, sub_text, repo_real, repo_files, tree_roots, file_memo, visited)
+                    _trace_qml_file(cand_full, sub_text, repo_real, repo_files, tree_roots, file_memo, visited, dot_reasons)
 
 
 def _is_ignored_stat_path(
@@ -1609,15 +1710,22 @@ def finalize_dependencies(
     external_dirs: dict[str, list[str] | None] = {}
     external_stat_deps: dict[str, dict] = {}
     tree_roots: set[str] = set(explicit_tree_roots or [])
+    dot_root_reasons: set[str] = set()
     if cache_policy == "tree" and not tree_roots:
         tree_roots.add(".")
+        dot_root_reasons.add("cache_policy_tree")
+
+    def _force_dot(reason: str) -> None:
+        tree_roots.add(".")
+        if reason:
+            dot_root_reasons.add(reason)
 
     deptrace_used = deptrace_trace is not None
     deptrace_force_dot_reasons: list[str] = []
     deptrace_active_clean = False
     if deptrace_trace is not None:
         if deptrace_trace.get("force_dot"):
-            tree_roots.add(".")
+            _force_dot("deptrace_force_dot")
             deptrace_force_dot_reasons.extend(deptrace_trace.get("errors") or ["deptrace-force-dot"])
         else:
             deptrace_active_clean = True
@@ -1779,7 +1887,7 @@ def finalize_dependencies(
         cmd0 = cmd or (args[0] if args else "")
         eff_cmd0, eff_args, wrapper_force_dot = _unwrap_wrapper_cmd(cmd0, args)
         if wrapper_force_dot and not deptrace_active_clean:
-            tree_roots.add(".")
+            _force_dot("wrapper_force_dot")
         cmd_base = os.path.basename(eff_cmd0)
 
         # Resolve executable (both outer wrapper and effective inner executable)
@@ -1798,7 +1906,7 @@ def finalize_dependencies(
                 if not deptrace_active_clean:
                     safe_dir = _is_safe_repo_script_subdir(rel_exe)
                     if safe_dir is None:
-                        tree_roots.add(".")
+                        _force_dot("unsafe_repo_executable")
                     else:
                         tree_roots.add(safe_dir)
             else:
@@ -1806,7 +1914,7 @@ def finalize_dependencies(
                 if any(real_exe == tp or real_exe.startswith(tp + "/") for tp in tmp_prefixes) or real_exe.startswith("/tmp/"):
                     # Direct execution of a temporary harness/script can source/import arbitrary repo files.
                     if not deptrace_active_clean:
-                        tree_roots.add(".")
+                        _force_dot("temp_harness_executable")
                 else:
                     record_any_path(exe_resolved, track_external_always=True)
 
@@ -1821,23 +1929,15 @@ def finalize_dependencies(
                     repo_files[rel_script] = sha256_file(full_s, file_memo)
             if not deptrace_active_clean:
                 if force_dot:
-                    tree_roots.add(".")
+                    _force_dot("static_script_runner")
                 elif safe_dir is not None:
                     tree_roots.add(safe_dir)
 
         # Inspect subprocess arguments
-        git_target_dir: str | None = None
-        git_subcmd: str = ""
-        git_subcmd_idx: int = -1
+        git_info = _parse_git_prefix(eff_args, abs_cwd) if cmd_base == "git" else None
         saw_repo_dir_arg = False
         cmake_has_explicit_dir = False
         for i, a in enumerate(eff_args):
-            if cmd_base == "git":
-                if a == "-C" and i + 1 < len(eff_args):
-                    git_target_dir = os.path.abspath(os.path.join(abs_cwd, eff_args[i + 1]))
-                elif not git_subcmd and not a.startswith("-") and (i == 0 or eff_args[i - 1] not in ("-C", "-c", "--git-dir", "--work-tree")):
-                    git_subcmd = a
-                    git_subcmd_idx = i
             if cmd_base == "cmake" and a in ("-S", "-B", "--build"):
                 cmake_has_explicit_dir = True
             for cand in _extract_path_candidates(a):
@@ -1852,7 +1952,10 @@ def finalize_dependencies(
                     full = repo_real if rel == "." else os.path.join(repo_real, rel)
                     if os.path.isdir(full):
                         if not deptrace_active_clean:
-                            tree_roots.add(rel)
+                            if rel == ".":
+                                _force_dot("static_repo_root_arg")
+                            else:
+                                tree_roots.add(rel)
                         else:
                             repo_dirs.setdefault(rel, listdir_sorted(full, dir_memo))
                         saw_repo_dir_arg = True
@@ -1866,7 +1969,10 @@ def finalize_dependencies(
                                 saw_repo_dir_arg = True
                             elif cmd_base in ("g++", "gcc", "clang++", "clang", "cmake"):
                                 safe_dir = _is_safe_repo_script_subdir(rel)
-                                tree_roots.add(safe_dir if safe_dir is not None else ".")
+                                if safe_dir is not None:
+                                    tree_roots.add(safe_dir)
+                                else:
+                                    _force_dot("unsafe_compiler_subdir")
                                 saw_repo_dir_arg = True
                 else:
                     record_any_path(joined, track_external_always=True)
@@ -1874,7 +1980,7 @@ def finalize_dependencies(
         qml_entry = sp.get("qml_entry")
         if qml_entry and cmd_base in QML_TOOLS and not deptrace_active_clean:
             qpath, qtext, proj_links = qml_entry
-            _trace_qml_file(qpath, qtext, repo_real, repo_files, tree_roots, file_memo, set())
+            _trace_qml_file(qpath, qtext, repo_real, repo_files, tree_roots, file_memo, set(), dot_root_reasons)
             for target_p in proj_links:
                 rel_t = _rel_in_repo(target_p, repo_real)
                 if rel_t is None:
@@ -1889,34 +1995,43 @@ def finalize_dependencies(
                             stext = Path(full_t).read_text(encoding="utf-8", errors="replace")
                         except OSError:
                             stext = ""
-                        _trace_qml_file(full_t, stext, repo_real, repo_files, tree_roots, file_memo, set())
+                        _trace_qml_file(full_t, stext, repo_real, repo_files, tree_roots, file_memo, set(), dot_root_reasons)
             saw_repo_dir_arg = True
 
         if cmd_base == "git":
-            target = git_target_dir or abs_cwd
+            assert git_info is not None
+            target = git_info["target"]
+            git_subcmd = git_info["subcmd"]
+            git_subcmd_idx = git_info["subcmd_idx"]
+            git_force = git_info["force_reasons"]
             if _rel_in_repo(target, repo_real) is not None:
                 # Always track git HEAD (SHA + symref) in a worktree-safe way (R4-BUG-003).
                 # Worktree-scanning subcommands (ls-files/status/diff/etc.) may only touch
                 # .git/index without reading untracked files, so force '.' (or explicit
                 # repo-relative ls-files pathspecs after '--') even under clean deptrace.
                 track_git_head = True
+                for r in git_force:
+                    _force_dot(r)
                 if not git_subcmd or git_subcmd in GIT_WORKTREE_SUBCMDS:
                     ls_roots = (
                         _git_ls_files_tree_roots(eff_args, git_subcmd_idx, target, repo_real)
-                        if git_subcmd == "ls-files"
+                        if git_subcmd == "ls-files" and not git_force
                         else None
                     )
                     if ls_roots:
                         tree_roots.update(ls_roots)
                     else:
-                        tree_roots.add(".")
+                        _force_dot("git_worktree_subcommand")
         elif not deptrace_active_clean and cmd_base in ("qs", "quickshell"):
             if not saw_repo_dir_arg and _rel_in_repo(abs_cwd, repo_real) is not None:
-                tree_roots.add(".")
+                _force_dot("qml_static_scanner")
         elif not deptrace_active_clean and cmd_base == "cmake" and not saw_repo_dir_arg and not cmake_has_explicit_dir:
             cwd_rel = _rel_in_repo(abs_cwd, repo_real)
             if cwd_rel is not None:
-                tree_roots.add(cwd_rel)
+                if cwd_rel == ".":
+                    _force_dot("cmake_implicit_cwd")
+                else:
+                    tree_roots.add(cwd_rel)
 
     norm_roots = normalize_tree_roots(tree_roots)
     tree_hashed = bool(norm_roots)
@@ -1936,6 +2051,8 @@ def finalize_dependencies(
     }
     if deptrace_force_dot_reasons:
         out["deptrace_force_dot_reasons"] = sorted(set(deptrace_force_dot_reasons))
+    if dot_root_reasons:
+        out["dot_root_reasons"] = sorted(dot_root_reasons)
     if track_git_head:
         out["git_head"] = git_head_state(repo_real)
     return out
@@ -2171,8 +2288,11 @@ def parse_ran_count(kind: str, output: str) -> int | None:
             last = int(m.group(1))
         return last
     if kind == "node-batch":
-        m = re.search(r"^NODE_BATCH_RAN (\d+) files$", output, re.M)
-        return int(m.group(1)) if m else None
+        # Match even when a missing newline or stderr/stdout interleaving spliced the marker onto a prefix.
+        last = None
+        for m in re.finditer(r"NODE_BATCH_RAN (\d+) files[ \t]*$", output, re.M):
+            last = int(m.group(1))
+        return last
     if kind == "node":
         return 1
     return None
@@ -2229,6 +2349,13 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                 (jobs_dir / f"{job_id}.rc").write_text("0\n", encoding="utf-8")
                 (jobs_dir / f"{job_id}.cached").write_text("1\n", encoding="utf-8")
                 hits.append(job_id)
+                if getattr(args, "explain_dot_roots", False) and (entry.get("tree_roots") or []) == ["."]:
+                    reasons = list(entry.get("dot_root_reasons") or [])
+                    if not reasons and entry.get("deptrace_force_dot_reasons"):
+                        reasons = ["deptrace_force_dot"]
+                    if not reasons:
+                        reasons = ["unknown"]
+                    print(f"dot-root {job_id}: {', '.join(sorted(reasons))}")
             else:
                 misses.append(job_id)
     finally:
@@ -2885,6 +3012,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pre.add_argument("--jobs-dir", required=True)
     p_pre.add_argument("--hits-out", required=True)
     p_pre.add_argument("--misses-out", required=True)
+    p_pre.add_argument("--explain-dot-roots", action="store_true")
 
     p_py = sub.add_parser("run-py")
     p_py.add_argument("--repo", default=".")

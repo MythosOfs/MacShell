@@ -5,6 +5,7 @@ prevent (a missing tool reported as green, an untested .frag, no JS syntax gate,
 skipped without a trace) only ever reappear by editing scripts/check.sh.
 """
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
@@ -318,6 +319,116 @@ wait "$bg_cleaner" || true
                     contents,
                     f"test_ai6_wave8_qml_clients.mjs must not be placed in parallel bucket {p.name}",
                 )
+
+
+    def test_qmllint_missing_rc_file_fails_closed_without_cache_entry(self):
+        fn = _extract_bash_function(CHECK, "bg_qmllint")
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-qmllint-") as td:
+            root = Path(td)
+            repo = root / "repo"
+            (repo / "MacShell").mkdir(parents=True)
+            (repo / "MacShell" / "App.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=10)
+            subprocess.run(["git", "add", "MacShell/App.qml"], cwd=repo, check=True, timeout=10)
+
+            fake_qmllint = root / "fake-qmllint"
+            fake_qmllint.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"--version\" ]; then echo \"qmllint 9.9\"; exit 0; fi\n"
+                "kill -9 \"$PPID\"\n",
+                encoding="utf-8",
+            )
+            fake_qmllint.chmod(0o755)
+            fn = fn.replace("qmllint=/usr/lib/qt6/bin/qmllint", f"qmllint={str(fake_qmllint)!r}", 1)
+
+            work = root / "work"
+            (work / "bg").mkdir(parents=True)
+            cache_dir = root / "cache"
+            cache_dir.mkdir()
+            list_file = root / "list"
+            harness = (
+                f"work={str(work)!r}\n"
+                f"cache_base={str(cache_dir)!r}\n"
+                f"list_file={str(list_file)!r}\n"
+                "njobs=1\n"
+                "fail=0\n"
+                f"{fn}\n"
+                "bg_qmllint >/dev/null 2>&1\n"
+                "exit \"$fail\"\n"
+            )
+            env = dict(os.environ)
+            env.pop("MACSHELL_CHECK_NOCACHE", None)
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            r = subprocess.run(
+                ["bash", "-c", harness], cwd=repo, env=env,
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(r.returncode, 0, f"missing .rc must fail the gate: {r.stdout}{r.stderr}")
+            ok_entries = list((cache_dir / "qmllint").glob("mod-*.ok")) if (cache_dir / "qmllint").is_dir() else []
+            self.assertEqual(ok_entries, [], "missing .rc shards must not write a qmllint cache entry")
+
+    def test_cache_keys_are_versioned_and_include_flags_or_embedded_check_source(self):
+        sc_fn = _extract_bash_function(CHECK, "bg_shellcheck")
+        self.assertIn("printf 'v2\\n%s\\n-S warning --exclude=%s\\n'", sc_fn)
+        self.assertIn("js_check_src=$(cat <<'JS_CHECK_EOF'", CHECK)
+        self.assertIn("printf 'v2\\n%s\\n' \"$node_ver\"", CHECK)
+        self.assertIn("printf '%s\\n' \"$js_check_src\"", CHECK)
+        self.assertIn("printf 'v2\\n--qt6\\n%s\\n%s\\n' \"$qsb_ver\" \"$qsb_stat\"", CHECK)
+        self.assertIn('tmp = f"{tf}.{os.getpid()}.tmp"', CHECK)
+        self.assertIn("os.replace(tmp, tf)", CHECK)
+        self.assertIn("os.unlink(tmp)", CHECK)
+
+    def test_smoke_cache_key_invalidates_on_macshell_assets_change(self):
+        nul_fn = _extract_bash_function(CHECK, "nul_sha256")
+        files_fn = _extract_bash_function(CHECK, "smoke_cache_files")
+        key_fn = _extract_bash_function(CHECK, "smoke_cache_key")
+        self.assertIn("'MacShell/assets'", files_fn)
+        self.assertIn("':(glob)MacShell/**/*.qml'", files_fn)
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-smoke-") as td:
+            root = Path(td)
+            repo = root / "repo"
+            (repo / "MacShell" / "assets").mkdir(parents=True)
+            (repo / "MacShell" / "App.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            (repo / "MacShell" / "assets" / "tone.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            (repo / "shared").mkdir()
+            (repo / "shared" / "Theme.qml").write_text("import QtQuick\nQtObject {}\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=10)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, timeout=10)
+            script = (
+                f"{nul_fn}\n{files_fn}\n{key_fn}\n"
+                "smoke_cache_key 'qml 6.9' '/usr/bin/qml6'\n"
+            )
+
+            def sm_key() -> str:
+                r = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True, text=True, check=True, timeout=10)
+                return r.stdout.strip()
+
+            k1 = sm_key()
+            self.assertRegex(k1, r"^[0-9a-f]{64}$")
+            self.assertEqual(sm_key(), k1)
+            asset = repo / "MacShell" / "assets" / "icon.svg"
+            asset.write_text("<svg/>\n", encoding="utf-8")
+            k2 = sm_key()
+            self.assertNotEqual(k2, k1, "new file under MacShell/assets/ must invalidate sm_key")
+            asset.write_text("<svg><rect/></svg>\n", encoding="utf-8")
+            self.assertNotEqual(sm_key(), k2, "edit under MacShell/assets/ must invalidate sm_key")
+
+    def test_nul_safe_hash_handles_backslash_filename(self):
+        nul_fn = _extract_bash_function(CHECK, "nul_sha256")
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-nulhash-") as td:
+            root = Path(td)
+            f = root / "back\\slash.sh"
+            f.write_bytes(b"#!/bin/sh\necho ok\n")
+            r = subprocess.run(
+                ["bash", "-c", f'{nul_fn}\nnul_sha256 "$1"', "_", str(f)],
+                capture_output=True, timeout=10, check=True,
+            )
+            records = [rec for rec in r.stdout.split(b"\0") if rec]
+            self.assertEqual(len(records), 1, r.stdout)
+            rec = records[0]
+            self.assertRegex(rec[:64].decode("ascii"), r"^[0-9a-f]{64}$")
+            self.assertEqual(rec[64:66], b"  ")
+            self.assertEqual(rec[66:].decode("utf-8"), str(f))
 
 
 if __name__ == "__main__":

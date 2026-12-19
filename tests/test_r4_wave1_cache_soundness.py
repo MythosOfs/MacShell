@@ -13,7 +13,9 @@ Covers:
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -1052,6 +1054,108 @@ class DeptraceParserHookTests(unittest.TestCase):
                     deptrace_trace=clean_trace,
                 )
                 self.assertEqual(deps_git["tree_roots"], expected_roots, f"args={args}")
+
+    def test_git_global_flags_env_and_explain_dot_roots(self):
+        cc = _load_cache_module()
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            (repo / "MacShell").mkdir()
+            (repo / "MacShell" / "App.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            clean_trace = {"reads": set(), "listings": set(), "stats": set(), "execs": set(), "errors": [], "force_dot": False}
+
+            def roots_for(args, env_extra=None):
+                env = dict(os.environ)
+                env.pop("GIT_ICASE_PATHSPECS", None)
+                env.pop("GIT_GLOB_PATHSPECS", None)
+                if env_extra:
+                    env.update(env_extra)
+                with mock.patch.dict(os.environ, env, clear=True):
+                    deps = cc.finalize_dependencies(
+                        repo, set(), set(),
+                        [{"cmd": "git", "args": args, "cwd": str(repo)}],
+                        deptrace_trace=clean_trace,
+                    )
+                return deps
+
+            clean_cases = [
+                ["--namespace", "ns", "ls-files", "-z", "--", "MacShell"],
+                ["--namespace=ns", "ls-files", "-z", "--", "MacShell"],
+                ["--super-prefix", "pre/", "ls-files", "-z", "--", "MacShell"],
+                ["--super-prefix=pre/", "ls-files", "-z", "--", "MacShell"],
+                ["--exec-path=/usr/lib/git-core", "ls-files", "-z", "--", "MacShell"],
+                ["--exec-path", "ls-files", "-z", "--", "MacShell"],
+                ["--config-env", "foo=BAR", "ls-files", "-z", "--", "MacShell"],
+                ["--config-env=foo=BAR", "ls-files", "-z", "--", "MacShell"],
+                ["-C", str(repo), "ls-files", "-z", "--", "MacShell"],
+                ["-C" + str(repo), "ls-files", "-z", "--", "MacShell"],
+                ["-c", "core.pager=cat", "ls-files", "-z", "--", "MacShell"],
+                ["-ccore.pager=cat", "ls-files", "-z", "--", "MacShell"],
+            ]
+            for args in clean_cases:
+                deps = roots_for(args)
+                self.assertEqual(deps["tree_roots"], ["MacShell"], f"args={args}")
+
+            force_cases = [
+                ["--glob-pathspecs", "ls-files", "-z", "--", "MacShell"],
+                ["--icase-pathspecs", "ls-files", "-z", "--", "MacShell"],
+                ["--noglob-pathspecs", "ls-files", "-z", "--", "MacShell"],
+                ["--literal-pathspecs", "ls-files", "-z", "--", "MacShell"],
+                ["--pathspec-file-nul", "ls-files", "-z", "--", "MacShell"],
+                ["-c", "core.ignorecase=true", "ls-files", "-z", "--", "MacShell"],
+                ["-ccore.ignorecase=true", "ls-files", "-z", "--", "MacShell"],
+                ["ls-files", "-z", "--pathspec-file-nul", "--", "MacShell"],
+            ]
+            for args in force_cases:
+                deps = roots_for(args)
+                self.assertEqual(deps["tree_roots"], ["."], f"args={args}")
+                self.assertTrue(deps.get("dot_root_reasons"), f"args={args}")
+
+            for env_key in ("GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS"):
+                deps = roots_for(["ls-files", "-z", "--", "MacShell"], {env_key: "1"})
+                self.assertEqual(deps["tree_roots"], ["."], env_key)
+                self.assertTrue(deps.get("dot_root_reasons"), env_key)
+
+            # --explain-dot-roots reports every cached job whose tree_roots collapsed to "." plus its reason.
+            cache_dir = base / "cache"
+            dirty_trace = {"reads": set(), "listings": set(), "stats": set(), "execs": set(), "errors": ["preload-lost"], "force_dot": True}
+            with mock.patch.dict(os.environ, {"MACSHELL_CACHE_DIR": str(cache_dir), "MACSHELL_CHECK_NOCACHE": "0"}):
+                deps = cc.finalize_dependencies(repo, set(), set(), [], deptrace_trace=dirty_trace)
+                self.assertEqual(deps["tree_roots"], ["."])
+                self.assertIn("deptrace_force_dot", deps.get("dot_root_reasons", []))
+                job_id = "py-test_demo.py"
+                cmd = ["unittest", "discover", "-s", "tests", "-p", "test_demo.py", "-v"]
+                entry = {
+                    "version": cc.CACHE_VERSION,
+                    "job_id": job_id,
+                    "kind": "python",
+                    "cmd": cmd,
+                    "tool_fingerprint": cc.tool_fingerprint("python", repo),
+                    "env_fingerprint": cc.env_fingerprint("python"),
+                    "stdout_stderr": "Ran 1 test in 0.0s\n",
+                    "ran_count": 1,
+                    "exit_code": 0,
+                    **deps,
+                }
+                cpath = cc.results_cache_dir() / f"{cc.job_cache_key(job_id, 'python', cmd)}.json"
+                cc.write_result_entry(cpath, entry)
+                specs = base / "specs.json"
+                specs.write_text(json.dumps([{"job_id": job_id, "kind": "python", "cmd": cmd, "cache_policy": "auto"}]),
+                                 encoding="utf-8")
+                hits = base / "hits"
+                misses = base / "misses"
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = cc.main([
+                        "preflight", "--repo", str(repo), "--specs", str(specs),
+                        "--jobs-dir", str(base / "jobs"), "--hits-out", str(hits), "--misses-out", str(misses),
+                        "--explain-dot-roots",
+                    ])
+                self.assertEqual(rc, 0)
+                self.assertEqual(hits.read_text(encoding="utf-8").strip(), job_id)
+                out = buf.getvalue()
+                self.assertIn(f"dot-root {job_id}:", out)
+                self.assertIn("deptrace_force_dot", out)
 
             # MACSHELL_DEPTRACE_MIRROR_DIR and MACSHELL_DEPTRACE_MIRROR_NESTED must not churn env_fingerprint.
             fp = cc.env_fingerprint("python", {

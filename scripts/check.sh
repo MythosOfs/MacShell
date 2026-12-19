@@ -39,6 +39,8 @@ else
 fi
 step() { printf '\n== %s\n' "$1"; }
 run() { "$@" || { echo "FAILED: $*"; fail=1; }; }
+# NUL-safe per-file SHA-256 emitter: sha256sum -z keeps backslash/newline paths verbatim (no escaped path prefix).
+nul_sha256() { sha256sum -z -- "$@"; }
 # A missing tool is a visible local skip, but a hard failure under --strict.
 require_tool() {
     if [ "$strict" = 1 ]; then
@@ -234,6 +236,8 @@ PINNED_CLASSES = {
     "test_hillclimb_wave8_9_22_macbar": {
         "test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenTest",
         "test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenSecondHalfTest",
+        "test_hillclimb_wave8_9_22_macbar.ToneProbeHiDpiTest",
+        "test_hillclimb_wave8_9_22_macbar.TxStatusSocketTest",
     },
     "test_live_transcribe": {
         "test_live_transcribe.RealTranscribeTests",
@@ -658,24 +662,24 @@ if command -v shellcheck >/dev/null; then
     local sc_excl="SC2010,SC2034,SC2046,SC2088,SC2115,SC2164,SC2174,SC2336,SC2337"
     local sc_ver sc_key_base sc_hits=0
     sc_ver=$(shellcheck --version 2>/dev/null | tr '\n' ' ')
-    sc_key_base=$(printf '%s\n-S warning --exclude=%s\n' "$sc_ver" "$sc_excl" | sha256sum | awk '{print $1}')
+    sc_key_base=$(printf 'v2\n%s\n-S warning --exclude=%s\n' "$sc_ver" "$sc_excl" | sha256sum | awk '{print $1}')
     declare -A sc_hash_by_file=()
     local sc_miss=()
     if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ]; then
         sc_miss=("${sc_all[@]}")
     else
         mkdir -p "$sc_cache_dir"
-        local fh fp
-        while IFS= read -r line; do
-            fh=${line%% *}
-            fp=${line#*  }
+        local line fh fp
+        while IFS= read -r -d '' line; do
+            fh=${line:0:64}
+            fp=${line:66}
             sc_hash_by_file["$fp"]=$fh
             if [ -f "$sc_cache_dir/${sc_key_base}-${fh}.ok" ]; then
                 sc_hits=$((sc_hits + 1))
             else
                 sc_miss+=("$fp")
             fi
-        done < <(sha256sum -- "${sc_all[@]}")
+        done < <(nul_sha256 "${sc_all[@]}")
     fi
     if [ "${#sc_miss[@]}" -eq 0 ]; then
         rm -f -- "$work/bg/shellcheck.run"
@@ -860,7 +864,7 @@ with open(out_tsv, "w", encoding="utf-8") as out:
 
             local ql_cached_n=0 ql_ran_n=0 ql_reports="$ql_dir/all_reports.txt"
             : > "$ql_reports"
-            local miss_mods=() miss_keys=() miss_counts=() miss_lists=()
+            local miss_mods=() miss_keys=() miss_counts=() miss_lists=() expected_rc=()
             local m_name m_key m_hit m_cnt m_list
             while IFS=$'\t' read -r m_name m_key m_hit m_cnt m_list; do
                 [ -n "$m_name" ] || continue
@@ -872,6 +876,7 @@ with open(out_tsv, "w", encoding="utf-8") as out:
                     miss_keys+=("$m_key")
                     miss_counts+=("$m_cnt")
                     miss_lists+=("$m_list")
+                    expected_rc+=(0)
                     ql_ran_n=$((ql_ran_n + m_cnt))
                 fi
             done < "$ql_plan"
@@ -897,13 +902,17 @@ with open(out_tsv, "w", encoding="utf-8") as out:
                 if [ "${#small_idxs[@]}" -gt 0 ]; then
                     local s_run="$work/bg/ql.$shard_id.run"
                     : > "$s_run"
+                    for si in "${small_idxs[@]}"; do
+                        expected_rc[$si]=$(( ${expected_rc[$si]:-0} + 1 ))
+                    done
                     (
-                        local si rc_s=0 mod_files=()
+                        local si rc_s=0 rc_sm mod_files=()
                         for si in "${small_idxs[@]}"; do
                             mapfile -t mod_files < "${miss_lists[si]}"
                             "$qmllint" "${ql_flags[@]}" -- "${mod_files[@]}" > "$ql_dir/m${si}.s0.out" 2>&1
-                            echo "$?" > "$ql_dir/m${si}.s0.rc"
-                            [ "$(cat "$ql_dir/m${si}.s0.rc")" -eq 0 ] || rc_s=1
+                            rc_sm=$?
+                            echo "$rc_sm" > "$ql_dir/m${si}.s0.rc"
+                            [ "$rc_sm" -eq 0 ] || rc_s=1
                         done
                         rm -f -- "$s_run"
                         exit "$rc_s"
@@ -949,6 +958,7 @@ with open(out_tsv, "w", encoding="utf-8") as out:
                                 exit "$rc_b"
                             ) &
                             shard_pids+=("$!")
+                            expected_rc[$bi]=$(( ${expected_rc[$bi]:-0} + 1 ))
                             shard_id=$((shard_id + 1))
                         done
                     done
@@ -959,14 +969,30 @@ with open(out_tsv, "w", encoding="utf-8") as out:
                     wait "$sp" || true
                 done
                 for ((idx = 0; idx < ${#miss_mods[@]}; idx++)); do
-                    local m_rc=0 rf rval m_out="" m_ok=1
+                    local m_rc=0 rf rval m_out="" m_ok=1 m_seen=0 m_badrc=0
                     for rf in "$ql_dir/m${idx}".s*.rc; do
                         [ -e "$rf" ] || continue
-                        IFS= read -r rval < "$rf"
+                        m_seen=$((m_seen + 1))
+                        rval=""
+                        IFS= read -r rval < "$rf" || true
+                        if ! [[ "$rval" =~ ^[0-9]+$ ]]; then
+                            echo "FAILED: qmllint (${miss_mods[idx]}) invalid or empty .rc: $(printf %q "$rval")"
+                            fail=1
+                            m_ok=0
+                            m_badrc=1
+                            continue
+                        fi
                         [ "$rval" = "0" ] || m_rc=$rval
                     done
+                    if [ "$m_seen" -ne "${expected_rc[idx]:-0}" ]; then
+                        echo "FAILED: qmllint (${miss_mods[idx]}) missing .rc shards (${m_seen}/${expected_rc[idx]:-0})"
+                        fail=1
+                        m_ok=0
+                    fi
                     m_out=$(cat -- "$ql_dir/m${idx}".s*.out 2>/dev/null)
-                    if [ "$m_rc" -ne 0 ]; then
+                    if [ "$m_badrc" -eq 1 ]; then
+                        :
+                    elif [ "$m_rc" -ne 0 ]; then
                         printf '%s\n' "$m_out"
                         echo "FAILED: qmllint (${miss_mods[idx]}) exited with $m_rc"
                         fail=1
@@ -1009,6 +1035,25 @@ else
 fi
 
 }
+# Files whose changes can affect tests/qml_runtime_smoke.py (MacShell recursive + assets, shared, smoke fixtures).
+smoke_cache_files() {
+    git ls-files -z --cached --others --exclude-standard -- \
+        tests/qml_runtime_smoke.py \
+        tests/fixtures/qml_runtime \
+        'MacShell/*.qml' 'MacShell/*.js' 'MacShell/*.qsb' 'MacShell/qmldir' \
+        ':(glob)MacShell/**/*.qml' ':(glob)MacShell/**/*.js' ':(glob)MacShell/**/*.qsb' ':(glob)MacShell/**/qmldir' \
+        'MacShell/assets' \
+        shared
+}
+smoke_cache_key() {
+    local sm_ver=$1 sm_real=$2 sm_files=()
+    mapfile -d '' -t sm_files < <(smoke_cache_files | LC_ALL=C sort -zu)
+    [ "${#sm_files[@]}" -gt 0 ] || return 1
+    {
+        printf 'v2\n%s\n%s\n' "$sm_ver" "$sm_real"
+        nul_sha256 "${sm_files[@]}"
+    } | sha256sum | awk '{print $1}'
+}
 bg_smoke() {
 qml_rt=""
 if command -v qml6 >/dev/null 2>&1; then
@@ -1022,30 +1067,15 @@ if [ -n "$qml_rt" ]; then
     local sm_cache_dir="$cache_base/qml-smoke" sm_key=""
     if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
         mkdir -p "$sm_cache_dir"
-        local sm_ver sm_real sm_files=()
+        local sm_ver sm_real
         sm_ver=$(QT_QPA_PLATFORM=offscreen "$qml_rt" --version 2>/dev/null | tr '\n' ' ')
         sm_real=$(realpath "$qml_rt" 2>/dev/null || printf '%s' "$qml_rt")
-        mapfile -d '' -t sm_files < <(
-            git ls-files -z --cached --others --exclude-standard -- \
-                tests/qml_runtime_smoke.py \
-                tests/fixtures/qml_runtime \
-                'MacShell/*.qml' 'MacShell/*.js' 'MacShell/*.qsb' 'MacShell/qmldir' \
-                'MacShell/*/*.qml' 'MacShell/*/*.js' 'MacShell/*/*.qsb' 'MacShell/*/qmldir' \
-                shared | LC_ALL=C sort -zu
-        )
-        if [ "${#sm_files[@]}" -gt 0 ]; then
-            sm_key=$(
-                {
-                    printf 'v1\n%s\n%s\n' "$sm_ver" "$sm_real"
-                    sha256sum -- "${sm_files[@]}"
-                } | sha256sum | awk '{print $1}'
-            )
-            if [ -f "$sm_cache_dir/${sm_key}.ok" ]; then
-                rm -f -- "$work/bg/smoke.run"
-                cat -- "$sm_cache_dir/${sm_key}.ok"
-                echo "qml runtime smoke: cached"
-                return 0
-            fi
+        sm_key=$(smoke_cache_key "$sm_ver" "$sm_real") || sm_key=""
+        if [ -n "$sm_key" ] && [ -f "$sm_cache_dir/${sm_key}.ok" ]; then
+            rm -f -- "$work/bg/smoke.run"
+            cat -- "$sm_cache_dir/${sm_key}.ok"
+            echo "qml runtime smoke: cached"
+            return 0
         fi
     fi
     local sm_out="$work/bg/smoke.log"
@@ -1073,36 +1103,9 @@ if command -v node >/dev/null; then
         local js_all=() js_miss=() js_hits=0 js_cache_dir="$cache_base/js-syntax"
         mapfile -d '' -t js_all < "$list_file"
         if [ "${#js_all[@]}" -gt 0 ]; then
-            local node_ver js_key_base
+            local node_ver js_key_base js_check_src
             node_ver=$(node --version 2>/dev/null | tr '\n' ' ')
-            js_key_base=$(printf 'v1\n%s\n' "$node_ver" | sha256sum | awk '{print $1}')
-            declare -A js_hash_by_file=()
-            if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ]; then
-                js_miss=("${js_all[@]}")
-            else
-                mkdir -p "$js_cache_dir"
-                local line fh fp
-                while IFS= read -r line; do
-                    fh=${line%% *}
-                    fp=${line#*  }
-                    js_hash_by_file["$fp"]=$fh
-                    if [ -f "$js_cache_dir/${js_key_base}-${fh}.ok" ]; then
-                        js_hits=$((js_hits + 1))
-                    else
-                        js_miss+=("$fp")
-                    fi
-                done < <(sha256sum -- "${js_all[@]}")
-            fi
-            if [ "${#js_miss[@]}" -eq 0 ]; then
-                rm -f -- "$work/bg/js.run"
-                echo "js syntax: 0 ran, $js_hits cached"
-                return 0
-            fi
-            # Single-process JS syntax check (QML JS modules use `.pragma library|singleton` and `.import "x" as Y`,
-            # neither is valid to node; strip both). Falls back to `node --check` on vm.Script errors (e.g. ESM / syntax errors).
-            local js_pass_list="$js_tmp/passed.list"
-            : > "$js_pass_list"
-            if ! node -e '
+            js_check_src=$(cat <<'JS_CHECK_EOF'
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -1132,7 +1135,41 @@ for (let i = 0; i < files.length; i++) {
 }
 fs.writeFileSync(passOut, passed.join("\n") + (passed.length ? "\n" : ""), "utf8");
 process.exit(bad);
-' "$js_tmp" "$js_pass_list" "${js_miss[@]}"; then
+JS_CHECK_EOF
+)
+            js_key_base=$(
+                {
+                    printf 'v2\n%s\n' "$node_ver"
+                    printf '%s\n' "$js_check_src"
+                } | sha256sum | awk '{print $1}'
+            )
+            declare -A js_hash_by_file=()
+            if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ]; then
+                js_miss=("${js_all[@]}")
+            else
+                mkdir -p "$js_cache_dir"
+                local line fh fp
+                while IFS= read -r -d '' line; do
+                    fh=${line:0:64}
+                    fp=${line:66}
+                    js_hash_by_file["$fp"]=$fh
+                    if [ -f "$js_cache_dir/${js_key_base}-${fh}.ok" ]; then
+                        js_hits=$((js_hits + 1))
+                    else
+                        js_miss+=("$fp")
+                    fi
+                done < <(nul_sha256 "${js_all[@]}")
+            fi
+            if [ "${#js_miss[@]}" -eq 0 ]; then
+                rm -f -- "$work/bg/js.run"
+                echo "js syntax: 0 ran, $js_hits cached"
+                return 0
+            fi
+            # Single-process JS syntax check (QML JS modules use `.pragma library|singleton` and `.import "x" as Y`,
+            # neither is valid to node; strip both). Falls back to `node --check` on vm.Script errors (e.g. ESM / syntax errors).
+            local js_pass_list="$js_tmp/passed.list"
+            : > "$js_pass_list"
+            if ! node -e "$js_check_src" "$js_tmp" "$js_pass_list" "${js_miss[@]}"; then
                 fail=1
             fi
             if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
@@ -1297,7 +1334,7 @@ if [ -n "$qsb" ]; then
     if git ls-files -z --cached --others --exclude-standard -- '*.frag' '*.vert' > "$list_file"; then
         qsb_ver=$("$qsb" --version 2>/dev/null | tr '\n' ' ')
         qsb_stat=$(stat -c '%s:%Y' "$qsb" 2>/dev/null || true)
-        qsb_ver_key=$(printf 'v1\n%s\n%s\n' "$qsb_ver" "$qsb_stat" | sha256sum | awk '{print $1}')
+        qsb_ver_key=$(printf 'v2\n--qt6\n%s\n%s\n' "$qsb_ver" "$qsb_stat" | sha256sum | awk '{print $1}')
         qsb_present=()
         qsb_hash_inputs=()
         while IFS= read -r -d '' f; do
@@ -1318,11 +1355,11 @@ if [ -n "$qsb" ]; then
                 qsb_miss=("${qsb_present[@]}")
             else
                 mkdir -p "$qsb_cache_dir"
-                while IFS= read -r line; do
-                    fh=${line%% *}
-                    fp=${line#*  }
+                while IFS= read -r -d '' line; do
+                    fh=${line:0:64}
+                    fp=${line:66}
                     qsb_file_hash["$fp"]=$fh
-                done < <(sha256sum -- "${qsb_hash_inputs[@]}")
+                done < <(nul_sha256 "${qsb_hash_inputs[@]}")
                 for f in "${qsb_present[@]}"; do
                     ck=$(printf '%s\n%s\n%s\n' "$qsb_ver_key" "${qsb_file_hash["$f"]:-}" "${qsb_file_hash["$f.qsb"]:-}" | sha256sum | awk '{print $1}')
                     qsb_cache_key["$f"]=$ck
@@ -1453,11 +1490,18 @@ for p in glob.glob(os.path.join(jobs_dir, "*.time")):
     parts = open(p, encoding="utf-8", errors="replace").read().strip().split()
     if len(parts) >= 3:
         prev[parts[2]] = f"{(int(parts[1]) - int(parts[0])) / 1e6:.1f}"
-tmp = tf + ".tmp"
-with open(tmp, "w", encoding="utf-8") as fh:
-    for k in sorted(prev):
-        fh.write(f"{prev[k]} {k}\n")
-os.replace(tmp, tf)' "$times_file" "$work/jobs"
+tmp = f"{tf}.{os.getpid()}.tmp"
+try:
+    with open(tmp, "w", encoding="utf-8") as fh:
+        for k in sorted(prev):
+            fh.write(f"{prev[k]} {k}\n")
+    os.replace(tmp, tf)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise' "$times_file" "$work/jobs"
 fi
 
 # Parse NODE_BATCH_RAN even if a missing trailing newline or stderr/stdout interleaving spliced it onto a prefix.

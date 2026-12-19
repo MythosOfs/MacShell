@@ -11,6 +11,7 @@ PERF-103  TxStatusClient (extracted) against a fake transcribe daemon socket: st
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -98,6 +99,117 @@ def _function(src: str, name: str) -> str:
 
 GOLDEN_WALLS_A = [0, 1, 2, 3, 4, 5, 6, 7, 11, 12]
 GOLDEN_WALLS_B = [8, 9, 10, 13, 14, 15, 16, 17, 18, 19]
+TOL_V, TOL_SD = 0.02, 0.005
+JITTER = [(dv, ds) for dv in (-TOL_V, 0, TOL_V) for ds in (-TOL_SD, 0, TOL_SD)]
+
+
+def _tone_golden_key(magick: str) -> str:
+    ver = subprocess.run([magick, "--version"], capture_output=True, text=True, timeout=30).stdout
+    h = hashlib.sha256()
+    for chunk in (
+        json.dumps(WALLS, sort_keys=True, separators=(",", ":")).encode(),
+        json.dumps(AREAS, sort_keys=True, separators=(",", ":")).encode(),
+        GRIM_STUB.encode(),
+        TONE_SH.read_bytes(),
+        ver.encode(),
+    ):
+        h.update(chunk)
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _tone_golden_valid(d: pathlib.Path) -> bool:
+    try:
+        data = json.loads((d / "refs.json").read_text(encoding="utf-8"))
+        if len(data.get("refs") or []) != len(WALLS) * len(AREAS):
+            return False
+    except (OSError, ValueError, AttributeError):
+        return False
+    for i in range(len(WALLS)):
+        base = d / f"w{i + 1:02d}"
+        if not pathlib.Path(f"{base}.ppm").is_file():
+            return False
+        for (x, y, w, h), _inner in AREAS:
+            if not pathlib.Path(f"{base}.s0.1.{x}_{y}_{w}x{h}.ppm").is_file():
+                return False
+    return True
+
+
+def _build_tone_golden(dest: pathlib.Path, magick: str) -> None:
+    (dest / "bin").mkdir(parents=True, exist_ok=True)
+    grim = dest / "bin" / "grim"
+    grim.write_text(GRIM_STUB, encoding="utf-8")
+    grim.chmod(0o755)
+    walls = [dest / f"w{i + 1:02d}.ppm" for i in range(len(WALLS))]
+
+    def gen(i: int) -> None:
+        cmd = [magick, *WALLS[i], "-depth", "8"]
+        base = str(walls[i])[:-4]
+        for (x, y, w, h), _inner in AREAS:
+            gw = max(1, int(w * 0.1 + 0.5))
+            gh = max(1, int(h * 0.1 + 0.5))
+            pre = f"{base}.s0.1.{x}_{y}_{w}x{h}.ppm"
+            cmd.extend([
+                "(", "+clone", "-crop", f"{w}x{h}+{x}+{y}", "+repage",
+                "-scale", f"{gw}x{gh}!", "-depth", "8", "-write", f"ppm:{pre}", "+delete", ")",
+            ])
+        cmd.append(f"ppm:{walls[i]}")
+        subprocess.run(cmd, check=True, timeout=120, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
+        list(ex.map(gen, range(len(walls))))
+
+    def tone(case: tuple[int, int]) -> list[float]:
+        wi, ai = case
+        (x, y, w, h), inner = AREAS[ai]
+        args = ["0.1", x, y, w, h] + (list(inner) if inner else [])
+        env = dict(os.environ, TONE_FIXTURE=str(walls[wi]), PATH=f"{dest / 'bin'}:{os.environ.get('PATH', '/usr/bin')}",
+                   XDG_RUNTIME_DIR=str(dest))
+        out = subprocess.run(["sh", str(TONE_SH), *map(str, args)], env=env, capture_output=True, text=True,
+                             timeout=60).stdout.split()
+        return [float(out[0]), float(out[1])]
+
+    cases = [(wi, ai) for wi in range(len(WALLS)) for ai in range(len(AREAS))]
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
+        refs = list(ex.map(tone, cases))
+    (dest / "refs.json").write_text(json.dumps({"refs": refs}), encoding="utf-8")
+
+
+def _load_tone_golden(d: pathlib.Path) -> tuple[list[pathlib.Path], dict[tuple[int, int], tuple[float, float]]]:
+    walls = [d / f"w{i + 1:02d}.ppm" for i in range(len(WALLS))]
+    refs_list = json.loads((d / "refs.json").read_text(encoding="utf-8"))["refs"]
+    cases = [(wi, ai) for wi in range(len(WALLS)) for ai in range(len(AREAS))]
+    refs = {c: (float(r[0]), float(r[1])) for c, r in zip(cases, refs_list)}
+    return walls, refs
+
+
+def _ensure_tone_golden(td: pathlib.Path, magick: str) -> tuple[list[pathlib.Path], dict[tuple[int, int], tuple[float, float]]]:
+    if os.environ.get("MACSHELL_CHECK_NOCACHE") == "1":
+        dest = td / "tone-golden-nocache"
+        _build_tone_golden(dest, magick)
+        return _load_tone_golden(dest)
+    cache_root = pathlib.Path(os.environ.get("XDG_CACHE_HOME") or (pathlib.Path.home() / ".cache")) / "macshell-check" / "tone-golden-v1"
+    final = cache_root / _tone_golden_key(magick)
+    if _tone_golden_valid(final):
+        return _load_tone_golden(final)
+    cache_root.mkdir(parents=True, exist_ok=True)
+    tmp = cache_root / f".tmp-{os.getpid()}"
+    try:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+        _build_tone_golden(tmp, magick)
+        try:
+            os.replace(tmp, final)
+        except OSError:
+            if not _tone_golden_valid(final):
+                raise
+            shutil.rmtree(tmp, ignore_errors=True)
+        if not _tone_golden_valid(final):
+            raise RuntimeError(f"tone golden cache incomplete: {final}")
+        return _load_tone_golden(final)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
 
 
 class ToneProbeGoldenTest(unittest.TestCase):
@@ -122,43 +234,16 @@ def _run_tone_probe_golden(self, wall_indices):
     bar = BAR.read_text(encoding="utf-8")
     td = pathlib.Path(tempfile.mkdtemp(prefix="msh-w8tone-"))
     self.addCleanup(shutil.rmtree, td, True)
-    (td / "bin").mkdir()
-    (td / "bin" / "grim").write_text(GRIM_STUB)
-    (td / "bin" / "grim").chmod(0o755)
-    walls = [td / f"w{i + 1:02d}.ppm" for i in wall_indices]
+
+    walls_all, refs_all = _ensure_tone_golden(td, magick)
+    walls = [walls_all[i] for i in wall_indices]
     self.assertEqual(len(walls), len(wall_indices))
-
-    def gen(i: int) -> None:
-        cmd = [magick, *WALLS[wall_indices[i]], "-depth", "8"]
-        base = str(walls[i])[:-4]
-        for (x, y, w, h), _inner in AREAS:
-            gw = max(1, int(w * 0.1 + 0.5))
-            gh = max(1, int(h * 0.1 + 0.5))
-            pre = f"{base}.s0.1.{x}_{y}_{w}x{h}.ppm"
-            cmd.extend([
-                "(", "+clone", "-crop", f"{w}x{h}+{x}+{y}", "+repage",
-                "-scale", f"{gw}x{gh}!", "-depth", "8", "-write", f"ppm:{pre}", "+delete", ")",
-            ])
-        cmd.append(f"ppm:{walls[i]}")
-        subprocess.run(cmd, check=True, timeout=120, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
-        list(ex.map(gen, range(len(walls))))
-
-    def tone(case: tuple[int, int]) -> tuple[float, float]:
-        wi, ai = case
-        (x, y, w, h), inner = AREAS[ai]
-        args = ["0.1", x, y, w, h] + (list(inner) if inner else [])
-        env = dict(os.environ, TONE_FIXTURE=str(walls[wi]), PATH=f"{td / 'bin'}:{os.environ.get('PATH', '/usr/bin')}",
-                   XDG_RUNTIME_DIR=str(td))
-        out = subprocess.run(["sh", str(TONE_SH), *map(str, args)], env=env, capture_output=True, text=True,
-                             timeout=60).stdout.split()
-        return float(out[0]), float(out[1])
-
     cases = [(wi, ai) for wi in range(len(walls)) for ai in range(len(AREAS))]
+    ref = {c: refs_all[(wall_indices[c[0]], c[1])] for c in cases}
+    sh_pairs = [list(ref[c]) for c in cases]
 
     # the driver: MacBar's ToneProbe on a flattened texture laid out like Backdrop.qml's (an opacity-0 root holding
-    # a half-size ShaderEffectSource of the wallpaper), and MacBar's pickTone for the decisions
+    # a half-size ShaderEffectSource of the wallpaper), MacBar's pickTone for probe/tone.sh/jitter decisions
     (td / "ToneProbe.qml").write_text("import QtQuick\nItem " + _block(bar, "component ToneProbe: Item"), encoding="utf-8")
     areas = json.dumps([{"r": list(r), "i": list(i) if i else None} for r, i in AREAS])
     (td / "main.qml").write_text(f"""import QtQuick
@@ -168,6 +253,9 @@ width: 1920; height: 1080; visible: true
 property bool darkMode: false
 property var walls: {json.dumps([str(p) for p in walls])}
 property var areas: {areas}
+property var shPairs: {json.dumps(sh_pairs)}
+property var jitter: {json.dumps(JITTER)}
+property var probePairs: []
 property int wi: 0
 property int ai: 0
 {_function(bar, "pickTone")}
@@ -182,15 +270,40 @@ Item {{ id: bd; opacity: 0; width: 1920; height: 1080
 ToneProbe {{ id: probe; tex: flat; screen: ({{ x: 0, y: 0, width: 1920, height: 1080 }}) }}
 Timer {{ id: kick; interval: 1; onTriggered: w.next() }}
 function rect(a) {{ return a ? Qt.rect(a[0], a[1], a[2], a[3]) : null; }}
+function decidePairs(pairs) {{
+    var out = [], d;
+    for (var i = 0; i < pairs.length; i++) {{
+        var v = pairs[i][0], sd = pairs[i][1];
+        d = [];
+        darkMode = false; d.push(pickTone(0, v, sd, true));
+        darkMode = true; d.push(pickTone(0, v, sd, true));
+        d.push(pickTone(1, v, sd, false)); d.push(pickTone(-1, v, sd, false));
+        out.push(d);
+    }}
+    return out;
+}}
+function finishAll() {{
+    var jit = [];
+    for (var i = 0; i < probePairs.length; i++) {{
+        for (var j = 0; j < jitter.length; j++) {{
+            jit.push([shPairs[i][0] + jitter[j][0], Math.max(0, shPairs[i][1] + jitter[j][1])]);
+        }}
+    }}
+    var all = decidePairs(probePairs).concat(decidePairs(shPairs), decidePairs(jit));
+    console.log("DEC " + JSON.stringify(all));
+    console.log("DONE " + probe.runs);
+    Qt.quit();
+}}
 function next() {{
     if (ai >= areas.length) {{
         ai = 0; wi++;
-        if (wi >= walls.length) {{ console.log("DONE " + probe.runs); Qt.quit(); return; }}
+        if (wi >= walls.length) {{ finishAll(); return; }}
         img.source = "file://" + walls[wi]; return;
     }}
     var t0 = Date.now();
     if (!probe.measure(rect(areas[ai].r), rect(areas[ai].i), function (res) {{
         console.log("RES " + JSON.stringify({{ w: wi, a: ai, v: res ? res.v : null, sd: res ? res.sd : null, ms: Date.now() - t0 }}));
+        probePairs.push(res ? [res.v, res.sd] : null);
         ai++; kick.restart();
     }})) {{ console.log("NOTREADY"); Qt.quit(); }}
 }}
@@ -198,20 +311,8 @@ Component.onCompleted: img.source = "file://" + walls[0]
 Timer {{ interval: 90000; running: true; onTriggered: {{ console.log("TIMEOUT"); Qt.quit(); }} }}
 }}
 """, encoding="utf-8")
-    # Overlap QML ToneProbe measurement with the tone.sh reference pool (both read the generated wallpapers read-only).
-    qml_proc = subprocess.Popen(
-        [qml, str(td / "main.qml")],
-        cwd=td, env=_headless_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )
-    try:
-        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
-            ref = dict(zip(cases, ex.map(tone, cases)))
-        qml_out, qml_err = qml_proc.communicate(timeout=180)
-    except BaseException:
-        qml_proc.kill()
-        qml_proc.wait()
-        raise
-    log = qml_out + qml_err
+    qml_r = subprocess.run([qml, str(td / "main.qml")], cwd=td, env=_headless_env(), capture_output=True, text=True, timeout=180)
+    log = qml_r.stdout + qml_r.stderr
     self.assertIn(f"DONE {len(cases)}", log, log[-3000:])
     got = {}
     for m in re.finditer(r"RES (\{.*\})", log):
@@ -220,37 +321,9 @@ Timer {{ interval: 90000; running: true; onTriggered: {{ console.log("TIMEOUT");
         got[(o["w"], o["a"])] = (o["v"], o["sd"])
     self.assertEqual(set(got), set(cases))
 
-    # decisions with MacBar's pickTone, evaluated in one batched qml run over probe, tone.sh, and jitter pairs
-    def decide_all(pairs: list[tuple[float, float]]) -> list[list[int]]:
-        (td / "pick.qml").write_text(f"""import QtQuick
-QtObject {{
-property bool darkMode: false
-{_function(bar, "pickTone")}
-Component.onCompleted: {{
-    var pairs = {json.dumps(pairs)}, out = [];
-    for (var i = 0; i < pairs.length; i++) {{
-        var v = pairs[i][0], sd = pairs[i][1], d = [];
-        darkMode = false; d.push(pickTone(0, v, sd, true));
-        darkMode = true; d.push(pickTone(0, v, sd, true));
-        d.push(pickTone(1, v, sd, false)); d.push(pickTone(-1, v, sd, false));
-        out.push(d);
-    }}
-    console.log("PICK " + JSON.stringify(out));
-    Qt.quit();
-}}
-}}
-""", encoding="utf-8")
-        pr = subprocess.run([qml, str(td / "pick.qml")], cwd=td, env=_headless_env(), capture_output=True, text=True, timeout=60)
-        return json.loads(re.search(r"PICK (\[.*\])", pr.stdout + pr.stderr).group(1))
-
-    # a decision (fresh in light / dark mode, the two hysteresis directions) is compared wherever tone.sh's own
-    # decision does not flip within +-0.02 brightness / +-0.005 spread; the rest sits on pickTone's tie band
-    tol_v, tol_sd = 0.02, 0.005
-    jitter = [(dv, ds) for dv in (-tol_v, 0, tol_v) for ds in (-tol_sd, 0, tol_sd)]
-    probe_pairs = [got[c] for c in cases]
-    sh_pairs = [ref[c] for c in cases]
-    jit_pairs = [(ref[c][0] + dv, max(0.0, ref[c][1] + ds)) for c in cases for dv, ds in jitter]
-    all_dec = decide_all(probe_pairs + sh_pairs + jit_pairs)
+    dec_m = re.search(r"DEC (\[.*\])", log)
+    self.assertIsNotNone(dec_m, log[-3000:])
+    all_dec = json.loads(dec_m.group(1))
     n_cases = len(cases)
     probe_dec = all_dec[:n_cases]
     sh_dec = all_dec[n_cases:2 * n_cases]
@@ -260,8 +333,8 @@ Component.onCompleted: {{
     for n, c in enumerate(cases):
         (sv, ssd), (pv, psd) = ref[c], got[c]
         worst_v, worst_sd = max(worst_v, abs(sv - pv)), max(worst_sd, abs(ssd - psd))
-        self.assertLessEqual(abs(sv - pv), tol_v, f"w{wall_indices[c[0]] + 1:02d} a{c[1]}: tone.sh {sv:.4f} vs probe {pv:.4f}")
-        jit = sh_jit[n * len(jitter):(n + 1) * len(jitter)]
+        self.assertLessEqual(abs(sv - pv), TOL_V, f"w{wall_indices[c[0]] + 1:02d} a{c[1]}: tone.sh {sv:.4f} vs probe {pv:.4f}")
+        jit = sh_jit[n * len(JITTER):(n + 1) * len(JITTER)]
         for k in range(4):
             if all(d[k] == sh_dec[n][k] for d in jit):
                 checked += 1
@@ -333,11 +406,28 @@ Window {
             time.sleep(0.05)
         self.assertTrue(sock, (td / "sway.log").read_text(errors="replace")[-2000:])
         want = [(0.25, 0.433), (1 / 9, 0.314)]
-        for scale in ("1", "1.5", "2"):
-            env = _headless_env({"QT_QPA_PLATFORM": "wayland", "WAYLAND_DISPLAY": sock, "XDG_RUNTIME_DIR": str(td),
-                                 "LIBGL_ALWAYS_SOFTWARE": "1", "QT_SCALE_FACTOR": scale})
-            r = subprocess.run([qml, str(td / "main.qml")], cwd=td, env=env, capture_output=True, text=True, timeout=60)
-            log = r.stdout + r.stderr
+        scales = ("1", "1.5", "2")
+        procs = []
+        logs: dict[str, str] = {}
+        try:
+            # All three scale clients run in parallel against the one headless sway instance.
+            for scale in scales:
+                env = _headless_env({"QT_QPA_PLATFORM": "wayland", "WAYLAND_DISPLAY": sock, "XDG_RUNTIME_DIR": str(td),
+                                     "LIBGL_ALWAYS_SOFTWARE": "1", "QT_SCALE_FACTOR": scale})
+                procs.append((scale, subprocess.Popen(
+                    [qml, str(td / "main.qml")], cwd=td, env=env,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )))
+            for scale, proc in procs:
+                out, err = proc.communicate(timeout=60)
+                logs[scale] = out + err
+        finally:
+            for _scale, proc in procs:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+        for scale in scales:
+            log = logs[scale]
             self.assertIn(f"DONE {scale}", log, log[-3000:])
             res = [json.loads(m.group(1)) for m in re.finditer(r"RES (\{.*\})", log)]
             self.assertEqual(len(res), 2, log[-3000:])
@@ -414,7 +504,7 @@ Item {{
 class TxStatusSocketTest(unittest.TestCase):
     """PERF-103: the transcribe status comes from the daemon socket, one JSON line per poll, no process."""
 
-    def _run(self, sock_path: str, polls: int) -> dict:
+    def _run_cases(self, cases: list[tuple[str, int]]) -> list[dict]:
         qs = shutil.which("qs") or shutil.which("quickshell")
         if not qs:
             self.skipTest("quickshell missing")
@@ -426,34 +516,54 @@ class TxStatusSocketTest(unittest.TestCase):
         (td / "TxStatusClient.qml").write_text(
             "import QtQuick\nimport Quickshell\nimport Quickshell.Io\nSocket " + _block(bar, "component TxStatusClient: Socket"),
             encoding="utf-8")
+        case_json = json.dumps([{"path": p, "polls": n} for p, n in cases])
         (td / "shell.qml").write_text(f"""import QtQuick
 import Quickshell
 Scope {{
     id: s
-    property int left: {polls}
+    property var cases: {case_json}
+    property int ci: 0
+    property int left: 0
     property var got: []
     property int fails: 0
     property int refused: 0
+    property var results: []
+    property string curPath: ""
     TxStatusClient {{
         id: c
-        path: {json.dumps(sock_path)}
+        path: s.curPath
         onStatus: o => {{ s.got.push(o); Qt.callLater(s.next); }}
         onFailed: {{ s.fails++; Qt.callLater(s.next); }}
     }}
     function next() {{
-        if (left-- <= 0) {{ console.log("TX " + JSON.stringify({{ got: got, fails: fails, refused: refused }})); Qt.quit(); return; }}
+        if (left-- <= 0) {{
+            results.push({{ got: got, fails: fails, refused: refused }});
+            ci++;
+            startCase();
+            return;
+        }}
         if (!c.poll()) refused++, Qt.callLater(s.next);
     }}
-    Component.onCompleted: next()
+    function startCase() {{
+        if (ci >= cases.length) {{ console.log("TX " + JSON.stringify(results)); Qt.quit(); return; }}
+        curPath = cases[ci].path;
+        left = cases[ci].polls;
+        got = []; fails = 0; refused = 0;
+        Qt.callLater(s.next);
+    }}
+    Component.onCompleted: startCase()
     Timer {{ interval: 15000; running: true; onTriggered: {{ console.log("TIMEOUT"); Qt.quit(); }} }}
 }}
 """, encoding="utf-8")
         env = _headless_env({"XDG_RUNTIME_DIR": str(run), "HOME": str(td), "XDG_CACHE_HOME": str(td / "c"),
                              "XDG_STATE_HOME": str(td / "s"), "XDG_CONFIG_HOME": str(td / "cfg")})
         r = subprocess.run([qs, "-p", str(td / "shell.qml")], cwd=td, env=env, capture_output=True, text=True, timeout=60)
-        m = re.search(r"TX (\{.*\})", r.stdout + r.stderr)
+        m = re.search(r"TX (\[.*\])", r.stdout + r.stderr)
         self.assertIsNotNone(m, (r.stdout + r.stderr)[-2000:])
         return json.loads(m.group(1))
+
+    def _run(self, sock_path: str, polls: int) -> dict:
+        return self._run_cases([(sock_path, polls)])[0]
 
     def test_status_from_daemon_socket(self):
         td = pathlib.Path(tempfile.mkdtemp(prefix="msh-w8d-", dir="/tmp"))
@@ -492,10 +602,11 @@ Scope {{
         self.assertEqual(o["fails"], 0, o)
 
     def test_no_daemon_fails_over(self):
-        o = self._run("/tmp/msh-w8-no-such-dir/live-transcribe.sock", 2)
+        results = self._run_cases([("/tmp/msh-w8-no-such-dir/live-transcribe.sock", 2), ("", 1)])
+        self.assertEqual(len(results), 2, results)
+        o, empty = results
         self.assertEqual((o["got"], o["fails"]), ([], 2), o)
-        o = self._run("", 1)
-        self.assertEqual((o["fails"], o["refused"]), (0, 1), "no socket path: poll() refuses, the caller runs the helper")
+        self.assertEqual((empty["fails"], empty["refused"]), (0, 1), "no socket path: poll() refuses, the caller runs the helper")
 
 
 if __name__ == "__main__":

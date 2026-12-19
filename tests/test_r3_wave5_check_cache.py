@@ -11,6 +11,7 @@ Verifies zero false-positives / 100% coverage guarantee:
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -35,6 +36,22 @@ def _make_fake_repo(base: Path) -> Path:
 
 
 class CheckCachePythonMutationTests(unittest.TestCase):
+    def test_parse_ran_count_handles_spliced_node_batch_marker(self):
+        spec = importlib.util.spec_from_file_location("macshell_check_cache_r3", CACHE_SCRIPT)
+        self.assertIsNotNone(spec)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(
+            mod.parse_ran_count("node-batch", "warn: some outputNODE_BATCH_RAN 7 files\n"),
+            7,
+        )
+        self.assertEqual(
+            mod.parse_ran_count("node-batch", "NODE_BATCH_RAN 2 files\nerrNODE_BATCH_RAN 9 files  \n"),
+            9,
+        )
+        self.assertEqual(mod.parse_ran_count("node-batch", "aborted mid-batch\n"), None)
+
     def _run_py(
         self,
         repo: Path,
