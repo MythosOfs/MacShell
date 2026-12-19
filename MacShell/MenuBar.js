@@ -164,6 +164,30 @@ function shouldAutoHideBar(mode, isFullscreen) {
     return false;
 }
 
+// Click-away geometry for the macbar layer (namespace "macbar").
+// `modalOpen`: a menu or popover that must close on any click on its monitor (Apple/app menus, Control Center, Sound, Wi-Fi,
+// Bluetooth, battery, calendar/clock, tray/overflow, notifications, hub, ...). While one is open the layer temporarily grows
+// to the full monitor height, so its click-away MouseArea and input mask cover every y down to screen.height (also below a
+// short popup). As soon as all menus are closed it shrinks back to the bar strip: no permanent fullscreen surface/framebuffer.
+// Notification toast banners are deliberately not modal: they stay in the narrow popup band and never block clicks below them.
+function dismissSurfaceHeight(screenH, barH, popRoom, modalOpen, toastsOpen, lowerH) {
+    var bh = Math.max(1, Math.round(Number(barH) || 0));
+    var sh = Math.max(0, Math.round(Number(screenH) || 0));
+    var full = sh > bh ? sh : Math.max(bh, bh + Math.max(0, Math.round(Number(popRoom) || 0)));
+    if (modalOpen) return full;
+    if (toastsOpen) return Math.min(full, bh + Math.max(0, Math.round(Number(popRoom) || 0)));
+    return Math.max(bh, Math.round(Number(lowerH) || bh));
+}
+
+// Height of the interactive mask item: full surface while a menu/popover is open, otherwise exactly the visible bar strip
+// (or the thin auto-hide reveal edge / nothing). The toast mask is a separate narrow region, so banners never widen this.
+function dismissMaskHeight(modalOpen, surfaceH, barH, barShown, autoHidden) {
+    var bh = Math.max(0, Math.round(Number(barH) || 0));
+    if (modalOpen) return Math.max(bh, Math.round(Number(surfaceH) || 0));
+    if (barShown) return bh;
+    return autoHidden ? 3 : 0;
+}
+
 // split an `nmcli -t` line on unescaped colons (and unescape \: and \\)
 function splitNm(line) {
     var out = [], cur = "";

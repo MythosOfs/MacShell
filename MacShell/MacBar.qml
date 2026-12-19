@@ -6457,16 +6457,14 @@ Scope {
                 onTriggered: if (!barRevealEdge.hovered && !barHover.hovered && ui.pop === "") win.barEdgeHover = false
             }
 
-            readonly property bool popOpen: (ui.pop !== "" && ui.pop !== "spot") || ui.anyVisible || ui.toastsShown
-            property bool popExpanded: popOpen
-            onPopOpenChanged: {
-                if (popOpen) { popCollapseT.stop(); popExpanded = true; }
-                else popCollapseT.restart();
-            }
-            Timer { id: popCollapseT; interval: 400; onTriggered: if (!win.popOpen) win.popExpanded = false }
+            readonly property int screenH: Math.max(root.barH, Math.round(win.modelData && win.modelData.height > 0 ? win.modelData.height : (root.barH + root.popRoom)))
 
             anchors { left: true; right: true; top: true }
-            readonly property int wantH: popExpanded ? (root.barH + root.popRoom) : (ui.tipShown ? (root.barH + 40) : (barFeather.visible ? (root.barH + 14) : root.barH))
+            // While a menu/popover is open the layer spans the whole monitor so a click below the popup (down to the bottom
+            // edge) reaches the click-away MouseArea and input mask. Closed it is exactly the bar strip again (no permanent
+            // fullscreen surface/buffer). MenuBar.dismissSurfaceHeight keeps that geometry in one testable place.
+            readonly property int wantH: MenuBar.dismissSurfaceHeight(screenH, root.barH, root.popRoom, ui.modalOpen, ui.toastsShown,
+                ui.tipShown ? (root.barH + 40) : (barFeather.visible ? (root.barH + 14) : root.barH))
             color: "transparent"
             // Hyprland sizes a layer to a new set_size with the very commit that carries it, and that commit still holds the old
             // buffer, which it stretches over the new box for a frame (the grey bar on the first toast). A commit without layer
@@ -6884,7 +6882,10 @@ Scope {
                     return any ? Qt.rect(x0 - 64, y0 - 64, x1 - x0 + 128, y1 - y0 + 128) : Qt.rect(0, 0, 0, 0);
                 }
                 readonly property bool isMenu: root.isMenuPopId(pop)
-                readonly property bool anyVisible: menuPop.visible || !!loaderProp(ccL, "visible") || cal.visible || !!loaderProp(wifiPopL, "visible") || !!loaderProp(btPopL, "visible") || trayPop.visible || overflowPop.visible || !!loaderProp(notifPopL, "visible") || toastArea.visible || !!loaderProp(volPopL, "visible") || !!loaderProp(batPopL, "visible") || !!loaderProp(wxPopL, "visible") || kbPop.visible || !!loaderProp(hubPopL, "visible") || sysPop.visible
+                // Every real menu/popover (not the auto-appearing toast banners) that must close on an outside click.
+                readonly property bool modalVisible: menuPop.visible || !!loaderProp(ccL, "visible") || cal.visible || !!loaderProp(wifiPopL, "visible") || !!loaderProp(btPopL, "visible") || trayPop.visible || overflowPop.visible || !!loaderProp(notifPopL, "visible") || !!loaderProp(volPopL, "visible") || !!loaderProp(batPopL, "visible") || !!loaderProp(wxPopL, "visible") || kbPop.visible || !!loaderProp(hubPopL, "visible") || sysPop.visible || txPop.visible
+                readonly property bool anyVisible: modalVisible || toastArea.visible
+                readonly property bool modalOpen: (pop !== "" && pop !== "spot") || modalVisible
                 onAnyVisibleChanged: root.popCount = Math.max(0, root.popCount + (anyVisible ? 1 : -1))
                 Component.onDestruction: { if (anyVisible) root.popCount = Math.max(0, root.popCount - 1); if (hubVisible) root.hubOpenCount = Math.max(0, root.hubOpenCount - 1); }
                 // only the audio hub needs the 3-s Discord/earbuds live poll; other popovers keep the 15-s background poll
@@ -7209,7 +7210,7 @@ Scope {
                     id: maskItem
                     x: 0; y: 0
                     width: ui.width
-                    height: (ui.pop !== "" && ui.pop !== "spot") ? ui.height : (win.barShown ? root.barH : (win.barAutoHidden ? 3 : 0))
+                    height: MenuBar.dismissMaskHeight(ui.modalOpen, win.screenH, root.barH, win.barShown, win.barAutoHidden)
                 }
                 // Thin top-edge reveal strip when Menu Bar is auto-hidden
                 Item {
@@ -7271,13 +7272,26 @@ Scope {
                     }
                 }
 
-                // click-away layer (under the popovers and the bar)
+                // click-away layer (under the popovers and the bar): covers the whole temporary full-height surface, so a
+                // click anywhere on the monitor below an open menu/popover closes it; inactive while everything is closed.
                 MouseArea {
+                    id: clickAway
                     anchors.fill: parent
                     z: 5
-                    visible: ui.pop !== "" && ui.pop !== "spot"
+                    visible: ui.modalOpen
+                    enabled: ui.modalOpen
                     acceptedButtons: Qt.AllButtons
                     onPressed: ui.pop = ""
+                }
+                // Clicking/focusing a window or switching monitors/workspaces dismisses an open menu there as well (the
+                // full-height mask only exists on the monitor that owns the menu). Raw events keep this free of polling.
+                Connections {
+                    target: Hyprland
+                    function onRawEvent(event) {
+                        if (!ui.modalOpen) return;
+                        var n = event ? event.name : "";
+                        if (n === "activewindowv2" || n === "focusedmonv2" || n === "workspacev2") ui.pop = "";
+                    }
                 }
 
                 // ═════════ the bar itself ═════════
