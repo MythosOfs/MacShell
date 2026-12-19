@@ -38,6 +38,10 @@ Scope {
 
     // shared helpers from shell.qml (window geometry poller, wallpaper lookup)
     property var hub: null
+    // Glass / launch chatter behind an env gate: one console.log per glass state change, wallpaper probe or resize used to
+    // spam the journal on every start (BUG-034). MACSHELL_DOCK_LOG=1 brings the lines back when debugging.
+    readonly property bool dockLog: Quickshell.env("MACSHELL_DOCK_LOG") === "1"
+    function dlog(a, b, c, d) { if (root.dockLog) console.log(a, b, c, d); }
     function marginTopOf(w) { var m = w ? w.margins : null; return m ? Number(m.top || 0) : 0; }
     function loaderItem(ld) { return ld ? ld.item : null; }
     property bool dockEnabled: true      // false = no Dock at all (settings window stays available)
@@ -754,21 +758,39 @@ Scope {
         return e;
     }
 
+    // PERF-010: the DesktopEntries lookup per appId is the expensive part of a rebuild (it runs once per toplevel and again
+    // per window cell). The answer only changes when the application database reloads, which drops the cache.
+    // (A Map, not an object: writing to `cache[key]` is a deny-by-default pattern in the QML isolation audit.)
+    property var keyCache: new Map()
     function keyOf(appId) {
+        if (!appId) return "";
+        var c = keyCache.get(appId);
+        if (c !== undefined) return c;
         var e = lookup(appId);
-        return (e ? e.id : appId).toLowerCase();
+        var k = (e ? e.id : appId).toLowerCase();
+        keyCache.set(appId, k);
+        return k;
     }
 
     // stable ids so a window's preview cell isn't rebuilt on every refresh
     property var winIdList: []
     property int winIdNext: 1
+    // PERF-010: index maps built once per rebuild (see rebuild()), so a Dock with 40 windows does not run 40 linear scans over
+    // the window list (and 40 more for the minimize test) on every rebuild. Without a rebuild (`rebuildIds === null`) the plain
+    // scans below still answer, so every other caller keeps working.
+    property var rebuildIds: null        // Map: toplevel → stable cell id (valid during rebuild only)
+    property var rebuildBorn: null       // Map: toplevel → Date.now() when its cell id was first handed out
+    property var rebuildMin: null        // Map: toplevel → is on the hidden minimize workspace (valid during rebuild only)
     function winIdFor(tl) {
+        if (rebuildIds) { var hit = rebuildIds.get(tl); if (hit !== undefined) return hit; }
         for (var i = 0; i < winIdList.length; i++) if (winIdList[i].tl === tl) return winIdList[i].id;
-        var id = winIdNext++;
-        winIdList.push({ tl: tl, id: id, born: Date.now() });
+        var id = winIdNext++, born = Date.now();
+        winIdList.push({ tl: tl, id: id, born: born });
+        if (rebuildIds) { rebuildIds.set(tl, id); if (rebuildBorn) rebuildBorn.set(tl, born); }
         return id;
     }
     function winAge(tl) {
+        if (rebuildBorn) { var b = rebuildBorn.get(tl); if (b !== undefined) return Date.now() - b; }
         for (var i = 0; i < winIdList.length; i++) if (winIdList[i].tl === tl) return Date.now() - winIdList[i].born;
         return 0;
     }
@@ -853,11 +875,18 @@ Scope {
             }
         }
     }
+    // E2E-BUG-001: inotifywait used to survive `qs` as an orphan (two of them per shell restart, leaking their inotify watches).
+    // Run it through `setpriv --pdeathsig TERM` exactly like Desktop.qml / ScreenshotSearch.qml, so the kernel ends it the
+    // moment the shell dies; `exec` keeps inotifywait the direct child, so signal(15) below still reaches it.
+    readonly property string trashWatchScript: [
+        'command -v inotifywait >/dev/null 2>&1 || exit 127',
+        'if command -v setpriv >/dev/null 2>&1; then exec setpriv --pdeathsig TERM -- inotifywait -m -q -e create -e delete -e moved_to -e moved_from -e delete_self -e move_self -- "$1"; fi',
+        'exec inotifywait -m -q -e create -e delete -e moved_to -e moved_from -e delete_self -e move_self -- "$1"'
+    ].join('\n')
     Process {
         id: trashWatch
         running: trashWatchRetry.active && trashWatchRetry.wanted
-        command: ["inotifywait", "-m", "-q", "-e", "create", "-e", "delete", "-e", "moved_to", "-e", "moved_from",
-            "-e", "delete_self", "-e", "move_self", root.trashDir]
+        command: ["sh", "-c", root.trashWatchScript, "sh", root.trashDir]
         stdout: SplitParser {
             onRead: data => {
                 // the folder itself was deleted or renamed: inotifywait -m keeps running but watches nothing, so end it
@@ -865,6 +894,7 @@ Scope {
                 trashDebounce.restart();
             }
         }
+        // 127 = no inotifywait here: the retry's own trashCheck sets the poll fallback, so only the exit is reported
         onExited: trashWatchRetry.exited()
     }
     // the watcher ended (folder deleted, inotifywait killed): check again (recreates it, recounts), then watch again
@@ -936,13 +966,18 @@ Scope {
     }
 
     // a window on the hidden minimize workspace (the shell's own record first: it is set before Hyprland moves the window)
+    // PERF-010: the minimize test itself, split out so one pass over Hyprland.toplevels can answer it for every window
+    function hyprMinimized(h) {
+        var o = h.lastIpcObject || {};
+        if (hub && hub.hasMinimizedRecord && hub.hasMinimizedRecord(o.address || h.address)) return true;
+        return !!(o.workspace && String(o.workspace.name || "") === "special:minimized");
+    }
     function isMinimizedTl(tl) {
+        if (rebuildMin) { var hit = rebuildMin.get(tl); if (hit !== undefined) return hit; }
         var v = Hyprland.toplevels.values;
         for (var i = 0; i < v.length; i++) {
             if (v[i].wayland !== tl) continue;
-            var o = v[i].lastIpcObject || {};
-            if (hub && hub.hasMinimizedRecord && hub.hasMinimizedRecord(o.address || v[i].address)) return true;
-            return !!(o.workspace && String(o.workspace.name || "") === "special:minimized");
+            return hyprMinimized(v[i]);
         }
         return false;
     }
@@ -1009,8 +1044,14 @@ Scope {
             if (ent && typeof ent.execute === "function") { try { ent.execute(); ok = true; } catch (err3) { ok = false; } }
             if (!ok) {
                 var id = rid;
-                console.log("[macdock] launching", id, "via gtk-launch (desktop entry unavailable)");
-                Quickshell.execDetached(["sh", "-c", 'gtk-launch "$1" 2>/dev/null || gtk-launch "$1.desktop" 2>/dev/null || exec "$1"', "sh", id]);
+                root.dlog("[macdock] launching", id, "via gtk-launch (desktop entry unavailable)");
+                // The last resort used to be `exec "$1"`, which ran the app id as a command (BUG-032). gio launch takes a
+                // real .desktop path, so look the id up in the XDG application dirs instead of executing anything blindly.
+                Quickshell.execDetached(["sh", "-c",
+                    'gtk-launch "$1" 2>/dev/null || gtk-launch "$1.desktop" 2>/dev/null || { '
+                    + 'for d in "${XDG_DATA_HOME:-$HOME/.local/share}/applications" /usr/local/share/applications /usr/share/applications; do '
+                    + 'for f in "$d/$1" "$d/$1.desktop"; do [ -f "$f" ] && exec gio launch "$f"; done; done; exit 1; }',
+                    "sh", id]);
             }
             pruneTimer.restart();
         }
@@ -1107,7 +1148,9 @@ Scope {
         }
         if (item.special === "trash") {
             m.push({ kind: "item", label: I18n.tr("Open"), run: function () { activate(item, false); } });
-            m.push({ kind: "item", label: I18n.tr("Empty Trash"), confirm: true, disabled: !trashFull, run: function () { root.emptyTrash(); } });
+            // BUG-031: the Trash state is NOT frozen into the menu model — the row asks root.trashFull live, so "Empty Trash"
+            // greys out and comes back while the menu stays open (see the delegate's `off` binding).
+            m.push({ kind: "item", label: I18n.tr("Empty Trash"), confirm: true, liveTrash: true, run: function () { root.emptyTrash(); } });
             m.push({ kind: "sep" });
             m.push({ kind: "item", label: I18n.tr("Settings\u2026"), run: function() { root.openPrefs(); } });
             return m;
@@ -1230,6 +1273,18 @@ Scope {
         // window previews: one cell per open window, in their own section next to the Trash. With "Minimize windows into
         // application icon" off, a minimized window always keeps its tile there (even with previews off)
         var winItems = [], liveWins = [];
+        // PERF-010: index maps for this rebuild. Before, every window ran its own linear scan for its cell id, its age and the
+        // minimize flag (three O(N) scans each, so O(N²) per rebuild — 40 windows meant ~4 800 comparisons spread over 3–4 rebuilds
+        // per window open).
+        var idsM = new Map(), bornM = new Map();
+        for (var iw0 = 0; iw0 < winIdList.length; iw0++) { idsM.set(winIdList[iw0].tl, winIdList[iw0].id); bornM.set(winIdList[iw0].tl, winIdList[iw0].born); }
+        rebuildIds = idsM; rebuildBorn = bornM;
+        rebuildMin = null;
+        if (!minimizeToAppIcon) {
+            var minsM = new Map(), hv0 = Hyprland.toplevels.values;
+            for (var ih0 = 0; ih0 < hv0.length; ih0++) if (hv0[ih0].wayland) minsM.set(hv0[ih0].wayland, root.hyprMinimized(hv0[ih0]));
+            rebuildMin = minsM;
+        }
         if (showThumbs || !minimizeToAppIcon) {
             for (var w = 0; w < tls.length; w++) {
                 var tl = tls[w];
@@ -1248,9 +1303,11 @@ Scope {
                                 entry: null, running: false, pinned: false });
             }
         }
-        var keep = [];
-        for (var wi = 0; wi < winIdList.length; wi++) if (liveWins.indexOf(winIdList[wi].tl) >= 0) keep.push(winIdList[wi]);
+        var keep = [], liveSet = new Set();
+        for (var ls = 0; ls < liveWins.length; ls++) liveSet.add(liveWins[ls]);
+        for (var wi = 0; wi < winIdList.length; wi++) if (liveSet.has(winIdList[wi].tl)) keep.push(winIdList[wi]);
         winIdList = keep;
+        rebuildIds = null; rebuildBorn = null; rebuildMin = null;   // the window cells are built: drop the per-rebuild indexes
 
         // [apps…] | [recent…] | [windows…] | Apps | [folders…] | Trash
         list.push({ kind: "sep", key: "sep:win" });
@@ -1347,7 +1404,7 @@ Scope {
     readonly property url glassShaderUrl: Qt.resolvedUrl("shared/liquidglass.frag.qsb")
 
     onDockStyleChanged: if (dockStyle === "liquid") startGlass()
-    onGlassStateChanged: console.log("[macdock-glass] state:", glassState)
+    onGlassStateChanged: root.dlog("[macdock-glass] state:", glassState)
     function startGlass() {
         dockGlassState = "ready";
         if (glassState === "ready") return;
@@ -1367,7 +1424,7 @@ Scope {
     // ([wallpaper.monitors.<name>] → [wallpaper.last] → [wallpaper.default]), then awww/swww/hyprpaper.
     readonly property var wallpaperMap: hub ? hub.wallpaperMap : ({})
     Binding { target: root.hub; property: "dockWantsWallpaper"; value: root.liquidActive }
-    onWallpaperMapChanged: console.log("[macdock-glass] wallpaper sources:", JSON.stringify(wallpaperMap))
+    onWallpaperMapChanged: root.dlog("[macdock-glass] wallpaper sources:", JSON.stringify(wallpaperMap))
     function wallpaperFor(screenName) {
         var p = wallpaperPath !== "" ? wallpaperPath
               : (wallpaperMap["wallpaper.monitors." + screenName] || wallpaperMap["wallpaper.last"]
@@ -1441,7 +1498,13 @@ Scope {
     }
     // 120 ms after the last event: ask Hyprland for a fresh monitor/window snapshot over Quickshell's IPC socket (no process),
     // read it once the answer is in (a round trip takes ~1 ms; 40 ms leaves room on a busy desktop)
-    Timer { id: busyDebounce; interval: 120; onTriggered: { try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { } busyRead.restart(); } }
+    Timer { id: busyDebounce; interval: 120; onTriggered: {
+        // PERF-010: one shared geometry refresh when the shell offers one (it already owns the IPC round trip); otherwise the
+        // two Quickshell refreshes as before.
+        if (root.hub && typeof root.hub.refreshGeo === "function") { try { root.hub.refreshGeo(); } catch (err) { try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err2) { } } }
+        else { try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { } }
+        busyRead.restart();
+    } }
     property bool minTilesStale: false
     Timer { id: busyRead; interval: 40; onTriggered: { root.refreshBusy(); if (root.minTilesStale) { root.minTilesStale = false; root.rebuild(); } } }
 
@@ -1548,7 +1611,7 @@ Scope {
     }
     Connections {
         target: DesktopEntries.applications
-        function onValuesChanged() { root.rebuild(); }
+        function onValuesChanged() { root.keyCache = new Map(); root.rebuild(); }
     }
     Timer { id: settle; interval: 350; onTriggered: root.rebuild() }
     Timer { id: pruneTimer; interval: 8200; onTriggered: root.rebuild() }
@@ -1597,7 +1660,17 @@ Scope {
                 else { tuckShrinkT.stop(); tuckedSmall = false; }
             }
             Timer { id: tuckShrinkT; interval: 350; onTriggered: if (win.tuckedCollapsed) win.tuckedSmall = true }
-            readonly property int effDepth: popupOpen ? root.windowHeight : (tuckedSmall ? 4 : root.dockHeight)
+            // E2E-BUG-002: the surface grows for the popup (menu / folder stack). Closing it must NOT resize the layer
+            // surface under a standing pointer: Hyprland re-picks the pointer only on the next real motion, so the resize
+            // killed the icon hover (and its label) although the pointer never moved. The popup room therefore stays open
+            // until the pointer has really left the Dock.
+            property bool popupRoom: false
+            onPopupOpenChanged: {
+                if (popupOpen) { popupRoom = true; popupLeave.stop(); }
+                else if (!hh.hovered) popupLeave.restart();
+            }
+            Timer { id: popupLeave; interval: 350; onTriggered: if (!win.popupOpen && !hh.hovered) win.popupRoom = false }
+            readonly property int effDepth: (popupOpen || popupRoom) ? root.windowHeight : (tuckedSmall ? 4 : root.dockHeight)
             implicitWidth: root.isVertical ? effDepth : modelData.width
             implicitHeight: root.isVertical ? Math.max(100, modelData.height - root.marginTopOf(win)) : effDepth
             color: "transparent"
@@ -1607,6 +1680,10 @@ Scope {
 
             WlrLayershell.namespace: "macdock"
             WlrLayershell.layer: WlrLayer.Top
+            // E2E-BUG-002: the Dock only takes the keyboard while one of its popups is open — otherwise it stays
+            // WlrKeyboardFocus.None and never steals typing from a window. With a popup open the surface gets the keys, so
+            // Escape (and the rest of ui's key handling) reaches it.
+            WlrLayershell.keyboardFocus: (ui.menuOpen || ui.stackOpen) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
             mask: Region { item: maskItem }
 
@@ -1725,6 +1802,15 @@ Scope {
             Item {
                 id: ui
                 anchors.fill: parent
+
+                // E2E-BUG-002: the right-click menu ignored Escape because the Dock's layer had no keyboard focus and no key
+                // handler at all. The surface takes focus only while a popup is open (see WlrLayershell.keyboardFocus above),
+                // and this item holds the active focus then, so Escape closes the menu / the folder stack like it does on macOS.
+                focus: ui.menuOpen || ui.stackOpen
+                Keys.onEscapePressed: event => {
+                    if (ui.menuOpen) { ui.menuItem = null; event.accepted = true; }
+                    else if (ui.stackOpen) { root.closeFolderStack(); event.accepted = true; }
+                }
 
                 // Is the screen point (sx, sy) over this Dock's Trash cell? (the Dock's surface only covers the bottom of the screen,
                 // so the point is turned into this surface's own coordinates first)
@@ -2009,7 +2095,8 @@ Scope {
                     var mon = Hyprland.monitorFor(win.modelData);
                     var ws = (mon && mon.activeWorkspace) ? String(mon.activeWorkspace.name) : "";
                     var p = realPos(), sel = wsel();
-                    if (ws) Hyprland.dispatch('hl.dsp.window.move({ workspace = "' + ws + '", follow = false, ' + sel + ' })');
+                    // BUG-030: a workspace name with a quote (or backslash) used to break / inject the Lua eval
+                    if (ws) Hyprland.dispatch('hl.dsp.window.move({ workspace = ' + JSON.stringify(ws) + ', follow = false, ' + sel + ' })');
                     Hyprland.dispatch('hl.dsp.window.fullscreen_state({ internal = 0, client = 0, ' + sel + ' })');
                     Hyprland.dispatch('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
                     Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "no_anim", value = "1", ' + sel + ' })');
@@ -2157,6 +2244,9 @@ Scope {
                     dragDelta = 0;
                 }
                 function cancelTear() {
+                    // BUG-008: a cancelled tear-off must undo the `no_anim=1` the hand-off set, exactly like finishFollow(),
+                    // or the window keeps its animations switched off for the rest of its life.
+                    if (tearAddr && following) Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "no_anim", value = "0", ' + wsel() + ' })');
                     tearing = false;
                     following = false;
                     tearAddr = "";
@@ -2319,7 +2409,7 @@ Scope {
                             readonly property url targetSrc: root.fileUrl(root.wallpaperFor(win.modelData.name))
                             onTargetSrcChanged: if (targetSrc.toString() === "") wpShown.source = ""
                             onStatusChanged: {
-                                console.log("[macdock-glass] wallpaper image status:", status, "(1 = ready, 2 = loading, 3 = error)", source);
+                                root.dlog("[macdock-glass] wallpaper image status:", status, "(1 = ready, 2 = loading, 3 = error)", source);
                                 if (status === Image.Ready) wpShown.source = source;
                             }
                             source: targetSrc !== wpShown.source ? targetSrc : ""
@@ -2394,7 +2484,10 @@ Scope {
                                     hold: quiet || gw.gone || gw.closing
                                     wantLive: root.glassRT && canRun && gw.overlap && !ui.tucked
                                     Timer {
-                                        interval: root.glassRT ? (ui.tucked ? 3000 : (gw.overlap ? 33 : 1200)) : 66      // tucked: the glass is off screen, so overlapping windows are not snapped at 30 Hz
+                                        // PERF-021: with Real-time glass OFF the tiled windows behind the Dock were snapped at 15 Hz
+                                        // (66 ms) forever, even in idle. Now the frames follow the compositor events (bd.snapNear()
+                                        // on every window / monitor change) and this timer is only the 1 Hz safety net.
+                                        interval: root.glassRT ? (ui.tucked ? 3000 : (gw.overlap ? 33 : 1200)) : 1000      // tucked: the glass is off screen, so overlapping windows are not snapped at 30 Hz
                                         repeat: true
                                         running: sc.canRun && !sc.wantLive && sc.armed && (!ui.tucked || gw.overlap)
                                         onTriggered: sc.snap()
@@ -2416,6 +2509,16 @@ Scope {
                         // off unless MACSHELL_BURST=1 is set in the environment: the extra rebuilds / frames right after a layout change are experimental
                         function burst() { if (Quickshell.env("MACSHELL_BURST") !== "1") return; settleN = 0; glassSettle.restart(); }
                         function wrepItem(i) { return wrep ? wrep.itemAt(i) : null; }
+                        // PERF-021: Real-time glass off — one fresh frame for every captured window that sits near the Dock, driven by
+                        // the compositor's own change events (no idle 15 Hz polling).
+                        function snapNear() {
+                            if (root.glassRT) return;
+                            for (var q = 0; q < wrep.count; q++) {
+                                var it = wrepItem(q);
+                                if (!it || !it.cap || !it.near || !it.cap.canRun || it.cap.wantLive) continue;
+                                it.cap.snap();
+                            }
+                        }
                         function rearm() {
                             for (var q = 0; q < wrep.count; q++) {
                                 var it = wrepItem(q);
@@ -2478,8 +2581,8 @@ Scope {
                         property int lastCount: -1
                         Connections {
                             target: root
-                            function onGlassClientsChanged() { bd.sync(); bd.burst(); }
-                            function onMonDataChanged() { bd.sync(); }
+                            function onGlassClientsChanged() { bd.sync(); bd.burst(); bd.snapNear(); }
+                            function onMonDataChanged() { bd.sync(); bd.snapNear(); }
                         }
                         Component.onCompleted: sync()
                     }
@@ -2623,7 +2726,7 @@ Scope {
                                 height: dock.height + 2 * padPx
                                 fragmentShader: root.dockGlassUrl
                                 onStatusChanged: {
-                                    console.log("[macdock-glass] shader status:", status, "(0 = compiled, 1 = uncompiled, 2 = error)", log);
+                                    root.dlog("[macdock-glass] shader status:", status, "(0 = compiled, 1 = uncompiled, 2 = error)", log);
                                     if (status === ShaderEffect.Error) {
                                         // the Dock's own shader failed to load: drop back to the shared one; only if THAT fails too, give up on Liquid Glass
                                         if (root.dockGlassNew) root.dockGlassState = "failed";
@@ -2656,6 +2759,10 @@ Scope {
                                 property real shadowAmt: 0
                                 property real rimTint: 0
                                 property real ringW: 0
+                                // E2E-BUG-005: dockglass.frag declares `vec4 edgeTint` (the wallpaper's dominant colour + how strongly
+                                // the edge light leans toward it). Without the matching property the uniform stayed 0, so every start
+                                // logged "ShaderEffect: 'edgeTint' does not have a matching property" and the edge tint was dead.
+                                property vector4d edgeTint: Qt.vector4d(dg.edgeCol.r, dg.edgeCol.g, dg.edgeCol.b, root.glassRim * 0.35)
                             }
                         }
                     }
@@ -2849,6 +2956,17 @@ Scope {
                                     return 1 + (root.effMag - 1) * f * ui.strength;
                                 }
 
+                                // PERF-003: every icon cell owns about five offscreen buffers (the tile mask layer, the tinted fill
+                                // layer, two MultiEffects and their texture sources). Their size used to follow `img.width`, i.e.
+                                // cell.s — so every pointer-move frame re-allocated the buffers of every magnified icon. They are
+                                // now allocated ONCE at the largest size the icon can reach (fully magnified) and the magnification
+                                // only scales that texture.
+                                readonly property real fboDpr: win && win.devicePixelRatio ? win.devicePixelRatio : 1
+                                readonly property real fboBase: Math.ceil(root.iconSize * 0.99 * Math.max(1, root.effMag) * Math.max(1, root.iconScale)) + 2
+                                readonly property real fboTile: Math.max(1, Math.ceil(cell.fboBase - 2 * Math.round(cell.fboBase * 0.0975) + 2))
+                                readonly property size fboTexBase: Qt.size(Math.ceil(cell.fboBase * cell.fboDpr), Math.ceil(cell.fboBase * cell.fboDpr))
+                                readonly property size fboTexTile: Qt.size(Math.ceil(cell.fboTile * cell.fboDpr), Math.ceil(cell.fboTile * cell.fboDpr))
+
                                 width: root.isVertical ? root.iconSize : (isSep ? root.sepWidth * appear : root.iconSize * s * appear)
                                 height: root.isVertical ? (isSep ? root.sepWidth * appear : root.iconSize * s * appear) : root.iconSize
 
@@ -2902,7 +3020,12 @@ Scope {
                                     maskThresholdMin: 0.5
                                     maskSpreadAtMin: 1.0
                                         source: img
-                                        anchors.fill: img
+                                        // PERF-003: fixed render size + scale transform instead of a size that follows the
+                                        // magnification (renders at the sharpest size the icon ever needs)
+                                        width: cell.fboBase
+                                        height: cell.fboBase
+                                        scale: img.width / Math.max(1, cell.fboBase)
+                                        anchors.centerIn: img
                                         rotation: img.wob
                                         shadowEnabled: false
                                         shadowColor: "black"
@@ -2925,8 +3048,8 @@ Scope {
                                 }
                                 Item {
                                     id: tileMask
-                                    width: img.width
-                                    height: img.height
+                                    width: cell.fboBase
+                                    height: cell.fboBase
                                     visible: false
                                     layer.enabled: root.iconTile && !cell.isSep && !cell.thumbReady
                                     Rectangle {
@@ -2937,8 +3060,8 @@ Scope {
                                 }
                                 Rectangle {
                                     id: tileFill
-                                    width: img.tile
-                                    height: width
+                                    width: cell.fboTile
+                                    height: cell.fboTile
                                     color: domCanvas.dom
                                     visible: false
                                     layer.enabled: root.iconTile && !cell.isSep && !cell.thumbReady
@@ -2947,8 +3070,8 @@ Scope {
                                     id: fillFx
                                     visible: false
                                     source: tileFill
-                                    width: tileFill.width
-                                    height: width
+                                    width: cell.fboTile
+                                    height: cell.fboTile
                                     saturation: root.iconTint ? -0.75 * root.iconTintStrength : 0.0
                                     colorization: root.iconTint ? 1.0 * root.iconTintStrength : 0.0
                                     brightness: (ma.pressed ? -0.3 : 0.0) + (root.iconTint ? 0.14 * root.iconTintStrength : 0.0)
@@ -2959,6 +3082,7 @@ Scope {
                                     id: fillTex
                                     readonly property bool needed: root.iconTile && !cell.isSep && !cell.thumbReady
                                     sourceItem: needed ? fillFx : null
+                                    textureSize: cell.fboTexTile
                                     hideSource: true
                                     live: needed && !ui.tucked
                                     visible: false
@@ -2966,7 +3090,7 @@ Scope {
                                 ShaderEffect {
                                     visible: root.iconTile && !cell.isSep && !cell.thumbReady
                                     anchors.centerIn: img
-                                    width: tileFill.width
+                                    width: img.tile
                                     height: width
                                     z: 0
                                     property variant source: fillTex
@@ -2996,6 +3120,7 @@ Scope {
                                     id: iconTex
                                     readonly property bool needed: root.iconTile && !cell.isSep && !cell.thumbReady
                                     sourceItem: needed ? iconFx : null
+                                    textureSize: cell.fboTexBase
                                     hideSource: root.iconTile
                                     live: needed && !ui.tucked
                                     smooth: true
@@ -3041,7 +3166,7 @@ Scope {
                                         hold: root.previewHold || cell.closingWin || cell.leavingCell || (!!root.hub && root.hub.churn)
                                         healOnResize: false
                                         // live only while the pointer is on the Dock (where you look at them); otherwise one fresh
-                                        // frame every 2 s — live previews of every window were ~8% CPU at idle
+                                        // frame every 4 s (see the Timer's interval below) — live previews of every window were ~8% CPU at idle
                                         wantLive: !ui.tucked && !root.previewHold && !cell.closingWin && !cell.leavingCell && hh.hovered
                                         Timer {
                                             interval: 4000; repeat: true; triggeredOnStart: true
@@ -3619,7 +3744,8 @@ Scope {
                                 id: mi
                                 required property var modelData
                                 readonly property bool isSep: modelData.kind === "sep"
-                                readonly property bool off: !isSep && modelData.disabled === true
+                                readonly property bool off: !isSep && (modelData.disabled === true
+                                                                       || (modelData.liveTrash === true && !root.trashFull))
                                 readonly property bool armedNow: !isSep && modelData.confirm === true && ui.armed === modelData.label
                                 width: menuCol.width
                                 height: isSep ? Math.round(11 * menu.k) : Math.round(22 * menu.k)

@@ -200,7 +200,8 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     // Dead properties removed (while inputSig stays alive for onInputSigChanged)
     assert.match(barQml, /readonly property string inputSig:/, "inputSig is live via onInputSigChanged");
     assert.doesNotMatch(barQml, /\b(dynwallScript|mergeDy|chh)\b/);
-    assert.doesNotMatch(dockQml, /\bedgeTint\b/);
+    assert.equal((dockQml.match(/property \w+ edgeTint\b/g) || []).length, 1, "edgeTint is no longer a dead leftover: one property, as the shader binding (E2E-BUG-005)");
+    assert.match(dockQml, /property vector4d edgeTint: Qt\.vector4d\(dg\.edgeCol/, "and it feeds dockglass.frag's uniform");
     assert.doesNotMatch(settingsQml, /\bwindowBorder\b/);
 }
 console.log("ok");
