@@ -53,6 +53,20 @@ DATA_HOME = os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share"
 TRANSCRIPT_DIR = os.environ.get("MACSHELL_TRANSCRIBE_DIR", os.path.join(DATA_HOME, "macshell", "transcripts"))
 SOCKET_PATH = os.environ.get("MACSHELL_TRANSCRIBE_SOCKET", os.path.join(RUNTIME_DIR, "live-transcribe.sock"))
 LOCK_PATH = os.path.splitext(SOCKET_PATH)[0] + ".lock"
+WORKER_SOCKET_PATH = os.environ.get(
+    "MACSHELL_TRANSCRIBE_WORKER_SOCKET", os.path.join(RUNTIME_DIR, "live-transcribe-worker.sock")
+)
+WORKER_IDLE_TIMEOUT = float(os.environ.get("MACSHELL_TRANSCRIBE_WORKER_IDLE", "180") or "180")
+SHELL_AI_SOCKET_PATH = os.environ.get("MACSHELL_SHELL_AI_SOCKET", "")
+SUMMARY_ENDPOINT = os.environ.get("MACSHELL_SUMMARY_ENDPOINT", "")
+
+STREAM_MIN_CHUNK_S = 2.5
+STREAM_MAX_CHUNK_S = 7.0
+STREAM_OVERLAP_S = 0.45
+STREAM_VAD_FRAME_MS = 30
+STREAM_VAD_SILENCE_MS = 240
+STREAM_VAD_RMS_THRESHOLD = 350.0
+STREAM_POLL_INTERVAL_S = 0.25
 _L = {}
 
 
@@ -168,6 +182,10 @@ def _text(err: BaseException | str) -> str:
     return str(err).strip()
 
 
+def _is_system_source(source: str) -> bool:
+    return str(source or "").lower() in ("system", "monitor", "call")
+
+
 def resolve_default_monitor(pactl_sources: str, default_sink: str = "") -> str:
     """Find the monitor source for the default sink in `pactl list short sources` output."""
     monitors: list[str] = []
@@ -249,11 +267,15 @@ def audio_command(
     return cmd
 
 
-def parse_transcribe_output(stdout: str) -> dict[str, Any]:
+def parse_transcribe_output(stdout: str, allow_empty: bool = False) -> dict[str, Any]:
     """Parse transcribe-cli stdout. The CLI prints one `text:` line for the result."""
     text = ""
+    saw_text = False
     for match in _re().finditer(r"^text:\s*(.*)$", str(stdout or ""), _re().MULTILINE):
+        saw_text = True
         text = match.group(1).strip()
+    if text.lower() in ("(empty)", "[empty]", "[blank_audio]"):
+        text = ""
     realtime = None
     m = _re().search(r"realtime:\s*([\d.]+)x", str(stdout or ""))
     if m:
@@ -261,23 +283,12 @@ def parse_transcribe_output(stdout: str) -> dict[str, Any]:
             realtime = float(m.group(1))
         except ValueError:
             realtime = None
-    if not text:
+    if not text and not (allow_empty and saw_text):
         raise RuntimeError("transcribe.cpp returned no transcript")
     return {"text": text, "realtime": realtime}
 
 
-def build_transcribe_cmd(binary: str, weights: str, wav_path: str, language: str = "auto",
-                         nano: bool = False, threads: int | None = None) -> list[str]:
-    """transcribe-cli command with the Stage-3 CPU backend and thread count."""
-    cmd = [binary, "-m", weights, "-q", "--timestamps", "none"]
-    if language and str(language).lower() != "auto":
-        cmd.extend(["-l", str(language)])
-    cmd.extend(AI_RUNTIME.stt_flags(nano=nano, threads=threads))
-    cmd.append(str(wav_path))
-    return cmd
-
-
-def transcribe_audio(
+def _run_transcribe_cli(
     wav_path: str,
     model: str = "",
     bin_path: str = "",
@@ -285,8 +296,9 @@ def transcribe_audio(
     timeout: float = 300.0,
     threads: int | None = None,
     nano: bool | None = None,
+    allow_empty: bool = False,
 ) -> dict[str, Any]:
-    """Run transcribe.cpp on a WAV file and return its parsed result."""
+    """Invoke transcribe-cli directly (CPU-only, never through gpu-job)."""
     binary = bin_path or TRANSCRIBE_BIN
     weights = model or TRANSCRIBE_MODEL
     if not binary or not os.path.exists(binary):
@@ -308,7 +320,62 @@ def transcribe_audio(
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip().splitlines()
         raise RuntimeError(detail[-1] if detail else f"transcribe.cpp exited with {proc.returncode}")
-    return parse_transcribe_output(proc.stdout)
+    return parse_transcribe_output(proc.stdout, allow_empty=allow_empty)
+
+
+def build_transcribe_cmd(binary: str, weights: str, wav_path: str, language: str = "auto",
+                         nano: bool = False, threads: int | None = None) -> list[str]:
+    """transcribe-cli command with the Stage-3 CPU backend and thread count."""
+    cmd = [binary, "-m", weights, "-q", "--timestamps", "none"]
+    if language and str(language).lower() != "auto":
+        cmd.extend(["-l", str(language)])
+    cmd.extend(AI_RUNTIME.stt_flags(nano=nano, threads=threads))
+    cmd.append(str(wav_path))
+    return cmd
+
+
+def transcribe_audio(
+    wav_path: str,
+    model: str = "",
+    bin_path: str = "",
+    language: str = "auto",
+    timeout: float = 300.0,
+    threads: int | None = None,
+    nano: bool | None = None,
+    use_worker: bool = True,
+    worker_socket: str | None = None,
+    allow_empty: bool = False,
+) -> dict[str, Any]:
+    """Transcribe a WAV file, reusing a running persistent STT worker when available."""
+    if use_worker and os.environ.get("MACSHELL_TRANSCRIBE_USE_WORKER", "1") != "0":
+        sock = _resolve_worker_socket(worker_socket)
+        if sock and os.path.exists(sock):
+            try:
+                client = SttWorkerClient(socket_path=sock)
+                res = client.transcribe(
+                    wav_path,
+                    model=model or TRANSCRIBE_MODEL,
+                    bin_path=bin_path or TRANSCRIBE_BIN,
+                    language=language,
+                    nano=(str(model or TRANSCRIBE_MODEL) == str(TRANSCRIBE_NANO_MODEL)) if nano is None else bool(nano),
+                    threads=threads,
+                    timeout=timeout,
+                    allow_empty=allow_empty,
+                )
+                if res is not None:
+                    return res
+            except OSError:
+                pass
+    return _run_transcribe_cli(
+        wav_path,
+        model=model,
+        bin_path=bin_path,
+        language=language,
+        timeout=timeout,
+        threads=threads,
+        nano=nano,
+        allow_empty=allow_empty,
+    )
 
 
 def summary_prompt(transcript: str, template: str = DEFAULT_SUMMARY_PROMPT) -> str:
@@ -330,12 +397,99 @@ def parse_summary_output(stdout: str) -> str:
     return result
 
 
+def _strip_think_tags(text: str) -> str:
+    s = str(text or "")
+    s = _re().sub(r"<think>.*?</think>", "", s, flags=_re().S)
+    s = _re().sub(r"<think>.*$", "", s, flags=_re().S)
+    return s.strip()
+
+
+def _extract_completion_text(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    for key in ("text", "content", "summary", "answer"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+    choices = payload.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        msg = choices[0].get("message")
+        if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+            return msg["content"]
+        if isinstance(choices[0].get("text"), str):
+            return choices[0]["text"]
+    return ""
+
+
+def _shell_ai_socket_path(override: str | None = None) -> str:
+    if override is not None:
+        return override
+    env_sock = os.environ.get("MACSHELL_SHELL_AI_SOCKET", "")
+    if env_sock:
+        return env_sock
+    if SHELL_AI_SOCKET_PATH:
+        return SHELL_AI_SOCKET_PATH
+    return os.path.join(_load("ai_core").runtime_dir(), "macshell-shell-ai.sock")
+
+
+def summarize_via_resident_server(
+    prompt: str,
+    timeout: float = 60.0,
+    socket_path: str | None = None,
+    endpoint: str | None = None,
+) -> str | None:
+    """Prefer the already-running resident GPU text server (AI-PERF-003) without spawning a new daemon.
+
+    Returns the parsed summary text when the resident server answers, or None so the caller falls back cleanly.
+    """
+    ac = _load("ai_core")
+    body = {
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 320,
+        "temperature": 0.0,
+        "cache_prompt": True,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    ep_raw = endpoint if endpoint is not None else (os.environ.get("MACSHELL_SUMMARY_ENDPOINT", "") or SUMMARY_ENDPOINT)
+    if ep_raw:
+        ep = ac.endpoint_ok(ep_raw)
+        if ep:
+            try:
+                status, data = ac.http_json(ep[0], ep[1], "POST", "/v1/chat/completions", body, "", min(timeout, 90.0))
+                if status == 200:
+                    raw = _strip_think_tags(_extract_completion_text(data))
+                    if raw:
+                        return parse_summary_output(raw)
+            except (OSError, ValueError, RuntimeError):
+                pass
+    sock = _shell_ai_socket_path(socket_path)
+    if sock and os.path.exists(sock):
+        req = {
+            "op": "complete",
+            "feature": "summary",
+            "slot": "summary",
+            "id_slot": 2,
+            **body,
+        }
+        try:
+            resp = ac.request_unix(sock, req, min(timeout, 90.0))
+            if isinstance(resp, dict) and resp.get("ok"):
+                raw = _strip_think_tags(_extract_completion_text(resp))
+                if raw:
+                    return parse_summary_output(raw)
+        except (OSError, ValueError, RuntimeError):
+            pass
+    return None
+
+
 def build_summary_cmd(binary: str, model: str, prompt: str, threads: int | None = None,
                       batch: int | None = None, ctx: int | None = None) -> list[str]:
-    """llama-completion command with the Stage-3 text flags (-nr, -t/-tb, -c 4096)."""
+    """llama-completion command with Stage-3 CPU-only text flags (-ngl 0 --device none, -nr, -t/-tb, -c 4096)."""
     return [
         binary,
         "-m", model,
+        "-ngl", "0",
+        "--device", "none",
         "-p", prompt,
         "-n", "320",
         "--temp", "0",
@@ -346,8 +500,15 @@ def build_summary_cmd(binary: str, model: str, prompt: str, threads: int | None 
 
 
 def summarize_text(text: str, timeout: float = 240.0, threads: int | None = None,
-                   batch: int | None = None) -> str:
-    """Summarize a transcript with the local llama.cpp model (CPU-only)."""
+                   batch: int | None = None, prefer_resident: bool = True) -> str:
+    """Summarize a transcript: prefers the resident shell_ai_core text server, falls back to CPU llama-completion."""
+    if not str(text or "").strip():
+        raise RuntimeError("nothing to summarize")
+    prompt = summary_prompt(text)
+    if prefer_resident and os.environ.get("MACSHELL_SUMMARY_RESIDENT", "1") != "0":
+        resident = summarize_via_resident_server(prompt, timeout=min(timeout, 90.0))
+        if resident:
+            return resident
     if not SUMMARY_BIN or not os.path.exists(SUMMARY_BIN):
         raise RuntimeError(
             "Summary model runner not found. Set MACSHELL_SUMMARY_BIN to llama-completion."
@@ -356,9 +517,7 @@ def summarize_text(text: str, timeout: float = 240.0, threads: int | None = None
         raise RuntimeError(
             "Summary model not found. Set MACSHELL_SUMMARY_MODEL to a GGUF file."
         )
-    if not str(text or "").strip():
-        raise RuntimeError("nothing to summarize")
-    cmd = build_summary_cmd(SUMMARY_BIN, SUMMARY_MODEL, summary_prompt(text), threads=threads, batch=batch)
+    cmd = build_summary_cmd(SUMMARY_BIN, SUMMARY_MODEL, prompt, threads=threads, batch=batch)
     try:
         proc = _subprocess().run(cmd, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError as err:
@@ -421,17 +580,882 @@ def paste_text(text: str) -> bool:
 
 
 def availability() -> dict[str, Any]:
+    ep = os.environ.get("MACSHELL_SUMMARY_ENDPOINT", "") or SUMMARY_ENDPOINT
     return {
         "available": bool(TRANSCRIBE_BIN and os.path.exists(TRANSCRIBE_BIN)
                           and TRANSCRIBE_MODEL and os.path.exists(TRANSCRIBE_MODEL)),
         "bin": TRANSCRIBE_BIN,
         "model": TRANSCRIBE_MODEL,
         "nanoModel": TRANSCRIBE_NANO_MODEL,
-        "summaryAvailable": bool(SUMMARY_BIN and os.path.exists(SUMMARY_BIN)
-                                 and SUMMARY_MODEL and os.path.exists(SUMMARY_MODEL)),
+        "summaryAvailable": bool(
+            (SUMMARY_BIN and os.path.exists(SUMMARY_BIN)
+             and SUMMARY_MODEL and os.path.exists(SUMMARY_MODEL))
+            or bool(ep)
+        ),
         "summaryBin": SUMMARY_BIN,
         "summaryModel": SUMMARY_MODEL,
     }
+
+
+def _resolve_worker_socket(override: str | None = None) -> str:
+    if override is not None:
+        return override
+    env_sock = os.environ.get("MACSHELL_TRANSCRIBE_WORKER_SOCKET", "")
+    return env_sock if env_sock else WORKER_SOCKET_PATH
+
+
+def _resolve_worker_idle(override: float | None = None) -> float:
+    if override is not None:
+        return max(0.05, float(override))
+    raw = os.environ.get("MACSHELL_TRANSCRIBE_WORKER_IDLE", "")
+    if raw:
+        try:
+            return max(0.05, float(raw))
+        except ValueError:
+            pass
+    return max(0.05, float(WORKER_IDLE_TIMEOUT))
+
+
+# ── WAV / PCM incremental VAD chunking & transcript merge (AI-PERF-007) ─────
+
+def find_wav_data_offset(path: str) -> tuple[int, int, int]:
+    """Locate the PCM data offset, sample rate, and channels of a WAV file (works on live growing WAVs)."""
+    struct = _lazy("struct")
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096)
+    except OSError:
+        return 0, SAMPLE_RATE, 1
+    if len(head) < 12 or head[0:4] != b"RIFF" or head[8:12] != b"WAVE":
+        return 0, SAMPLE_RATE, 1
+    rate = SAMPLE_RATE
+    channels = 1
+    pos = 12
+    while pos + 8 <= len(head):
+        cid = head[pos:pos + 4]
+        size = struct.unpack_from("<I", head, pos + 4)[0]
+        pos += 8
+        if cid == b"fmt " and pos + 16 <= len(head):
+            _fmt, ch, sr = struct.unpack_from("<HHI", head, pos)
+            if ch > 0:
+                channels = int(ch)
+            if sr > 0:
+                rate = int(sr)
+        elif cid == b"data":
+            return pos, rate, channels
+        # Odd-sized chunks are padded to even byte boundaries in RIFF.
+        step = size + (size & 1)
+        if step <= 0 or pos + step > len(head):
+            break
+        pos += step
+    return 0, rate, channels
+
+
+def write_pcm_wav(path: str, pcm_bytes: bytes, sample_rate: int = SAMPLE_RATE, channels: int = 1) -> None:
+    """Write a 16-bit signed little-endian PCM buffer as a standard WAV file."""
+    struct = _lazy("struct")
+    n = len(pcm_bytes)
+    byte_rate = sample_rate * channels * 2
+    block_align = channels * 2
+    hdr = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", 36 + n, b"WAVE",
+        b"fmt ", 16, 1, channels, sample_rate, byte_rate, block_align, 16,
+        b"data", n,
+    )
+    with open(path, "wb") as f:
+        f.write(hdr)
+        f.write(pcm_bytes)
+
+
+def pcm_frame_rms(pcm_bytes: bytes, frame_samples: int = 480) -> list[float]:
+    """Compute per-frame RMS energy (int16 scale) over 16-bit mono PCM bytes."""
+    n_bytes = (len(pcm_bytes) // 2) * 2
+    if n_bytes < frame_samples * 2 or frame_samples <= 0:
+        return []
+    array = _lazy("array")
+    math = _lazy("math")
+    samples = array.array("h")
+    samples.frombytes(pcm_bytes[:n_bytes])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    out: list[float] = []
+    limit = len(samples) - frame_samples + 1
+    inv = 1.0 / frame_samples
+    for i in range(0, limit, frame_samples):
+        seg = samples[i:i + frame_samples]
+        s2 = 0
+        for x in seg:
+            s2 += x * x
+        out.append(math.sqrt(s2 * inv))
+    return out
+
+
+def _adaptive_vad_threshold(rms_list: list[float], base: float = STREAM_VAD_RMS_THRESHOLD) -> float:
+    if not rms_list:
+        return base
+    ordered = sorted(rms_list)
+    p20 = ordered[int(len(ordered) * 0.20)]
+    p85 = ordered[int(len(ordered) * 0.85)]
+    if p85 <= 120.0:
+        return base
+    return max(180.0, min(base * 2.5, p20 + 0.18 * (p85 - p20)))
+
+
+def pcm_has_speech(
+    pcm_bytes: bytes,
+    sample_rate: int = SAMPLE_RATE,
+    threshold: float = STREAM_VAD_RMS_THRESHOLD,
+    min_speech_frames: int = 4,
+) -> bool:
+    """True when PCM audio contains enough voiced energy frames (prevents silence hallucinations)."""
+    frame_samples = max(1, int(sample_rate * STREAM_VAD_FRAME_MS / 1000))
+    rms = pcm_frame_rms(pcm_bytes, frame_samples)
+    if len(rms) < min_speech_frames:
+        return False
+    thr = min(threshold, max(160.0, _adaptive_vad_threshold(rms, threshold)))
+    voiced = 0
+    for r in rms:
+        if r >= thr:
+            voiced += 1
+            if voiced >= min_speech_frames:
+                return True
+    return False
+
+
+def find_vad_cut_point(
+    pcm_bytes: bytes,
+    sample_rate: int = SAMPLE_RATE,
+    min_chunk_s: float = STREAM_MIN_CHUNK_S,
+    max_chunk_s: float = STREAM_MAX_CHUNK_S,
+    silence_ms: int = STREAM_VAD_SILENCE_MS,
+    base_threshold: float = STREAM_VAD_RMS_THRESHOLD,
+) -> tuple[int, bool] | None:
+    """Return `(cut_byte_offset, need_overlap)` when ready to emit an incremental chunk, else None."""
+    frame_s = STREAM_VAD_FRAME_MS / 1000.0
+    frame_samples = max(1, int(sample_rate * frame_s))
+    frame_bytes = frame_samples * 2
+    rms = pcm_frame_rms(pcm_bytes, frame_samples)
+    min_f = max(1, int(min_chunk_s / frame_s))
+    max_f = min(len(rms), max(min_f + 1, int(max_chunk_s / frame_s)))
+    if len(rms) <= min_f:
+        return None
+    min_sil_frames = max(2, int(silence_ms / STREAM_VAD_FRAME_MS))
+    thr = _adaptive_vad_threshold(rms[:max_f], base_threshold)
+    run = 0
+    best_mid = None
+    best_len = 0
+    for idx in range(min_f, max_f):
+        if rms[idx] < thr:
+            run += 1
+        else:
+            if run >= min_sil_frames and run > best_len:
+                best_len = run
+                best_mid = idx - run // 2
+            run = 0
+    if run >= min_sil_frames and run > best_len:
+        best_len = run
+        best_mid = max_f - run // 2
+    if best_mid is not None:
+        return best_mid * frame_bytes, False
+    total_s = len(pcm_bytes) / float(sample_rate * 2)
+    if total_s >= max_chunk_s:
+        lo = max(min_f, max_f - max(1, int(1.5 / frame_s)))
+        best = min(range(lo, max_f), key=lambda k: rms[k])
+        return best * frame_bytes, True
+    return None
+
+
+def _norm_word(word: str) -> str:
+    return _re().sub(r"^[^\w]+|[^\w]+$", "", word, flags=_re().UNICODE).lower()
+
+
+def merge_transcript_chunks(prev: str, nxt: str, had_overlap: bool = False) -> str:
+    """Join incremental transcript chunks cleanly, deduplicating overlapping boundary words."""
+    left = str(prev or "").strip()
+    right = str(nxt or "").strip()
+    if right.lower() in ("(empty)", "[empty]", "[blank_audio]"):
+        right = ""
+    if not left:
+        return right
+    if not right:
+        return left
+    pw = left.split()
+    nw = right.split()
+    pn = [_norm_word(w) for w in pw]
+    nn = [_norm_word(w) for w in nw]
+    max_k = min(len(pw), len(nw), 12)
+    best_k = 0
+    for k in range(max_k, 0, -1):
+        if pn[-k:] == nn[:k] and all(pn[-k:]):
+            if k >= 2 or had_overlap:
+                best_k = k
+                break
+    if best_k > 0:
+        rest = nw[best_k:]
+        return left if not rest else left + " " + " ".join(rest)
+    return left + " " + right
+
+
+# ── Persistent warm STT worker (0600 Unix socket, idle unload, 1x model load) ─
+
+class SttModelSession:
+    """Keeps one STT model warm in RAM across chunks/recordings and unloads cleanly on idle."""
+
+    def __init__(self, loader=None, runner=None, unloader=None) -> None:
+        self._loader = loader
+        self._runner = runner
+        self._unloader = unloader
+        self.loaded_key: tuple[str, str, bool, int | None] | None = None
+        self.handle: Any = None
+        self.load_count = 0
+        self.requests = 0
+        self.backend = "custom" if loader or runner else "mmap-cli"
+        self._mm: Any = None
+        self._fd: int | None = None
+
+    def _release_mmap(self) -> None:
+        mm, self._mm = self._mm, None
+        fd, self._fd = self._fd, None
+        if mm is not None:
+            try:
+                mmap_mod = _lazy("mmap")
+                dontneed = getattr(mmap_mod, "MADV_DONTNEED", None)
+                if dontneed is not None:
+                    mm.madvise(dontneed)
+            except (OSError, ValueError):
+                pass
+            try:
+                mm.close()
+            except (OSError, ValueError):
+                pass
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def unload(self) -> None:
+        if self.loaded_key is None:
+            return
+        handle, self.handle = self.handle, None
+        self.loaded_key = None
+        if self._unloader is not None:
+            try:
+                self._unloader(handle)
+            except (OSError, RuntimeError, ValueError):
+                pass
+        self._release_mmap()
+
+    def ensure_loaded(
+        self,
+        model: str = "",
+        bin_path: str = "",
+        nano: bool | None = None,
+        threads: int | None = None,
+    ) -> tuple[bool, float]:
+        """Ensure the model is warm/loaded. Returns `(reused, load_ms)`."""
+        weights = model or TRANSCRIBE_MODEL
+        binary = bin_path or TRANSCRIBE_BIN
+        is_nano = (str(weights) == str(TRANSCRIBE_NANO_MODEL)) if nano is None else bool(nano)
+        key = (str(weights), str(binary), is_nano, threads)
+        if self.loaded_key == key:
+            return True, 0.0
+        self.unload()
+        t0 = time.monotonic()
+        if self._loader is not None:
+            self.handle = self._loader(weights, binary, is_nano, threads)
+        else:
+            if not binary or not os.path.exists(binary):
+                raise RuntimeError(
+                    "transcribe.cpp not found. Set MACSHELL_TRANSCRIBE_BIN or install transcribe-cli."
+                )
+            if not weights or not os.path.exists(weights):
+                raise RuntimeError(
+                    "Cohere Transcribe model not found. Set MACSHELL_TRANSCRIBE_MODEL to a GGUF file."
+                )
+            # Keep the GGUF memory-mapped & pre-faulted in the persistent worker so page-cache weights stay
+            # resident across chunks and consecutive recordings (released via MADV_DONTNEED on idle unload).
+            fd = os.open(weights, os.O_RDONLY)
+            try:
+                size = os.fstat(fd).st_size
+                if size > 0:
+                    mmap_mod = _lazy("mmap")
+                    mm = mmap_mod.mmap(fd, 0, access=mmap_mod.ACCESS_READ)
+                    willneed = getattr(mmap_mod, "MADV_WILLNEED", None)
+                    if willneed is not None:
+                        try:
+                            mm.madvise(willneed)
+                        except OSError:
+                            pass
+                    self._mm = mm
+                    self._fd = fd
+                else:
+                    os.close(fd)
+            except Exception:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+        self.loaded_key = key
+        self.load_count += 1
+        return False, (time.monotonic() - t0) * 1000.0
+
+    def transcribe(
+        self,
+        wav_path: str,
+        model: str = "",
+        bin_path: str = "",
+        language: str = "auto",
+        nano: bool | None = None,
+        threads: int | None = None,
+        timeout: float = 300.0,
+        allow_empty: bool = False,
+    ) -> dict[str, Any]:
+        reused, load_ms = self.ensure_loaded(model=model, bin_path=bin_path, nano=nano, threads=threads)
+        t0 = time.monotonic()
+        loaded = self.loaded_key
+        if loaded is None:
+            raise RuntimeError("STT model failed to load")
+        weights, binary, is_nano, thr = loaded
+        if self._runner is not None:
+            res = self._runner(
+                self.handle,
+                wav_path,
+                model=weights,
+                bin_path=binary,
+                language=language,
+                nano=is_nano,
+                threads=thr,
+                timeout=timeout,
+                allow_empty=allow_empty,
+            )
+            if isinstance(res, str):
+                res = {"text": res, "realtime": None}
+        else:
+            res = _run_transcribe_cli(
+                wav_path,
+                model=weights,
+                bin_path=binary,
+                language=language,
+                timeout=timeout,
+                threads=thr,
+                nano=is_nano,
+                allow_empty=allow_empty,
+            )
+        self.requests += 1
+        out = dict(res)
+        out["reused"] = reused
+        out["loadCount"] = self.load_count
+        out["loadMs"] = round(load_ms, 2)
+        out["elapsedMs"] = round((time.monotonic() - t0) * 1000.0, 2)
+        return out
+
+
+class SttWorker:
+    """Stateful request dispatcher for the persistent STT worker socket server."""
+
+    def __init__(self, session: SttModelSession | None = None, idle_timeout: float | None = None) -> None:
+        self.session = session or SttModelSession()
+        self.idle_timeout = _resolve_worker_idle(idle_timeout)
+        self.last_activity = time.monotonic()
+        self.lock = _threading().RLock()
+
+    def status(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "ok": True,
+                "pid": os.getpid(),
+                "loaded": self.session.loaded_key is not None,
+                "model": self.session.loaded_key[0] if self.session.loaded_key else "",
+                "backend": self.session.backend,
+                "loadCount": self.session.load_count,
+                "requests": self.session.requests,
+                "idleTimeout": self.idle_timeout,
+            }
+
+    def handle(self, req: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        """Handle one NDJSON worker request. Returns `(response, should_stop)`."""
+        cmd = str(req.get("cmd", ""))
+        self.last_activity = time.monotonic()
+        if cmd in ("ping", "status"):
+            return self.status(), False
+        if cmd == "warmup":
+            try:
+                with self.lock:
+                    reused, load_ms = self.session.ensure_loaded(
+                        model=str(req.get("model", "")),
+                        bin_path=str(req.get("binPath", "")),
+                        nano=req.get("nano"),
+                        threads=req.get("threads"),
+                    )
+                    resp = self.status()
+                    resp["reused"] = reused
+                    resp["loadMs"] = round(load_ms, 2)
+                self.last_activity = time.monotonic()
+                return resp, False
+            except (OSError, RuntimeError, ValueError) as err:
+                return {"ok": False, "error": _text(err), "loadCount": self.session.load_count}, False
+        if cmd == "transcribe":
+            wav_path = str(req.get("wavPath", ""))
+            if not wav_path:
+                return {"ok": False, "error": "missing wavPath"}, False
+            try:
+                with self.lock:
+                    res = self.session.transcribe(
+                        wav_path,
+                        model=str(req.get("model", "")),
+                        bin_path=str(req.get("binPath", "")),
+                        language=str(req.get("language", "auto")),
+                        nano=req.get("nano"),
+                        threads=req.get("threads"),
+                        timeout=float(req.get("timeout", 300.0)),
+                        allow_empty=bool(req.get("allowEmpty", False)),
+                    )
+                self.last_activity = time.monotonic()
+                return {"ok": True, **res}, False
+            except (OSError, RuntimeError, ValueError) as err:
+                self.last_activity = time.monotonic()
+                return {"ok": False, "error": _text(err), "loadCount": self.session.load_count}, False
+        if cmd == "unload":
+            with self.lock:
+                self.session.unload()
+                return self.status(), False
+        if cmd == "shutdown":
+            with self.lock:
+                self.session.unload()
+            return {"ok": True, "state": "shutdown", "loadCount": self.session.load_count}, True
+        return {"ok": False, "error": f"unknown worker command: {cmd}"}, False
+
+    def cleanup(self) -> None:
+        with self.lock:
+            self.session.unload()
+
+
+def worker_serve(
+    socket_path: str | None = None,
+    idle_timeout: float | None = None,
+    worker: SttWorker | None = None,
+) -> int:
+    """Run the persistent warm STT worker on a 0600 Unix socket with automatic idle unload & exit."""
+    sock_path = _resolve_worker_socket(socket_path)
+    lock_path = os.path.splitext(sock_path)[0] + ".lock"
+    if os.path.dirname(sock_path) == RUNTIME_DIR:
+        _load("ai_core").ensure_runtime_dir(RUNTIME_DIR)
+    else:
+        _Path(sock_path).parent.mkdir(parents=True, exist_ok=True)
+    fcntl = _lazy("fcntl")
+    lock_file = os.fdopen(_load("ai_core").open_secure_file(lock_path, os.O_WRONLY | os.O_CREAT, 0o600), "w")
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock_file.close()
+        return 0  # another worker already owns this socket
+    try:
+        if _Path(sock_path).exists():
+            _Path(sock_path).unlink()
+    except OSError:
+        pass
+
+    w = worker or SttWorker(idle_timeout=idle_timeout)
+    if idle_timeout is not None:
+        w.idle_timeout = _resolve_worker_idle(idle_timeout)
+    stop_event = _threading().Event()
+    server = _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM)
+
+    def cleanup() -> None:
+        w.cleanup()
+        try:
+            server.close()
+        except OSError:
+            pass
+        try:
+            _Path(sock_path).unlink()
+        except OSError:
+            pass
+
+    atexit = _lazy("atexit")
+    atexit.register(cleanup)
+
+    def on_signal(_signum: int, _frame: Any) -> None:
+        stop_event.set()
+
+    if _threading().current_thread() is _threading().main_thread():
+        _signal().signal(_signal().SIGTERM, on_signal)
+        _signal().signal(_signal().SIGINT, on_signal)
+
+    old_umask = os.umask(0o177)  # socket is 0600 from creation
+    try:
+        server.bind(str(sock_path))
+    finally:
+        os.umask(old_umask)
+    server.listen(8)
+
+    select = _lazy("select")
+    struct = _lazy("struct")
+    my_uid = os.getuid()
+    try:
+        while not stop_event.is_set():
+            remaining = (w.last_activity + w.idle_timeout) - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                ready, _, _ = select.select([server], [], [], min(remaining, 0.5))
+            except (OSError, ValueError):
+                break
+            if not ready:
+                continue
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                break
+            with conn:
+                try:
+                    conn.settimeout(5.0)
+                    uid = struct.unpack("3i", conn.getsockopt(_socket().SOL_SOCKET, _socket().SO_PEERCRED, 12))[1]
+                    if uid != my_uid:
+                        continue
+                    raw = _recv_line(conn)
+                    req = _json().loads(raw) if raw else {}
+                    if not isinstance(req, dict):
+                        req = {}
+                    resp, should_stop = w.handle(req)
+                    conn.sendall((_json().dumps(resp, ensure_ascii=False) + "\n").encode())
+                    if should_stop:
+                        stop_event.set()
+                except (OSError, ValueError, struct.error) as err:
+                    try:
+                        conn.sendall((_json().dumps({"ok": False, "error": str(err)}) + "\n").encode())
+                    except OSError:
+                        pass
+    finally:
+        cleanup()
+        try:
+            atexit.unregister(cleanup)
+        except (AttributeError, RuntimeError):
+            pass
+        try:
+            lock_file.close()
+        except OSError:
+            pass
+    return 0
+
+
+class SttWorkerClient:
+    """Unix-socket client for the persistent warm STT worker."""
+
+    def __init__(self, socket_path: str | None = None, idle_timeout: float | None = None) -> None:
+        self.socket_path = _resolve_worker_socket(socket_path)
+        self.idle_timeout = _resolve_worker_idle(idle_timeout)
+        self.spawned = False
+        self._proc: Any = None
+
+    def request(self, payload: dict[str, Any], timeout: float = 5.0) -> dict[str, Any] | None:
+        if not self.socket_path or not os.path.exists(self.socket_path):
+            return None
+        try:
+            with _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM) as sock:
+                sock.settimeout(timeout)
+                sock.connect(str(self.socket_path))
+                sock.sendall((_json().dumps(payload, ensure_ascii=False) + "\n").encode())
+                raw = _recv_line(sock)
+            if not raw:
+                return None
+            data = _json().loads(raw)
+            return data if isinstance(data, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def ping(self, timeout: float = 0.4) -> dict[str, Any] | None:
+        return self.request({"cmd": "ping"}, timeout=timeout)
+
+    def ensure_running(self, wait: float = 4.0) -> bool:
+        if self.ping(timeout=0.3) is not None:
+            return True
+        if self._proc is not None and self._proc.poll() is not None:
+            self._proc = None
+        try:
+            self._proc = _subprocess().Popen(
+                [
+                    sys.executable, "-S", "-I", "-B",
+                    str(_Path(__file__).resolve()),
+                    "worker-serve",
+                    "--socket", str(self.socket_path),
+                    "--idle-timeout", str(self.idle_timeout),
+                ],
+                stdout=_subprocess().DEVNULL,
+                stderr=_subprocess().DEVNULL,
+                stdin=_subprocess().DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except OSError:
+            return False
+        self.spawned = True
+        deadline = time.monotonic() + wait
+        delay = 0.01
+        while time.monotonic() < deadline:
+            if self.ping(timeout=0.3) is not None:
+                return True
+            time.sleep(delay)
+            if delay < 0.05:
+                delay = min(0.05, delay * 2)
+        return False
+
+    def warmup(self, model: str = "", bin_path: str = "", nano: bool | None = None,
+               threads: int | None = None, timeout: float = 30.0) -> dict[str, Any] | None:
+        return self.request(
+            {"cmd": "warmup", "model": model, "binPath": bin_path, "nano": nano, "threads": threads},
+            timeout=timeout,
+        )
+
+    def transcribe(
+        self,
+        wav_path: str,
+        model: str = "",
+        bin_path: str = "",
+        language: str = "auto",
+        nano: bool | None = None,
+        threads: int | None = None,
+        timeout: float = 300.0,
+        allow_empty: bool = False,
+    ) -> dict[str, Any] | None:
+        resp = self.request(
+            {
+                "cmd": "transcribe",
+                "wavPath": str(wav_path),
+                "model": str(model),
+                "binPath": str(bin_path),
+                "language": str(language),
+                "nano": nano,
+                "threads": threads,
+                "timeout": float(timeout),
+                "allowEmpty": bool(allow_empty),
+            },
+            timeout=timeout + 5.0,
+        )
+        if resp is None:
+            return None
+        if not resp.get("ok"):
+            raise RuntimeError(str(resp.get("error") or "stt worker transcription failed"))
+        return resp
+
+    def shutdown(self, timeout: float = 3.0) -> dict[str, Any] | None:
+        resp = self.request({"cmd": "shutdown"}, timeout=timeout)
+        if self._proc is not None:
+            try:
+                self._proc.wait(timeout=timeout)
+            except _subprocess().TimeoutExpired:
+                try:
+                    self._proc.kill()
+                    self._proc.wait(timeout=2.0)
+                except OSError:
+                    pass
+            self._proc = None
+        return resp
+
+
+class StreamingTranscriber:
+    """Incrementally transcribes VAD-segmented chunks during recording so Stop only processes the final tail."""
+
+    def __init__(
+        self,
+        wav_path: str,
+        tmpdir: str,
+        transcribe_fn,
+        *,
+        model: str = "",
+        bin_path: str = "",
+        language: str = "auto",
+        nano: bool = False,
+        worker_client: SttWorkerClient | None = None,
+        on_partial=None,
+        min_chunk_s: float = STREAM_MIN_CHUNK_S,
+        max_chunk_s: float = STREAM_MAX_CHUNK_S,
+        overlap_s: float = STREAM_OVERLAP_S,
+        poll_interval: float = STREAM_POLL_INTERVAL_S,
+    ) -> None:
+        self.wav_path = wav_path
+        self.tmpdir = tmpdir
+        self.transcribe_fn = transcribe_fn
+        self.model = model
+        self.bin_path = bin_path
+        self.language = language
+        self.nano = nano
+        self.worker_client = worker_client
+        self.on_partial = on_partial
+        self.min_chunk_s = min_chunk_s
+        self.max_chunk_s = max_chunk_s
+        self.overlap_s = overlap_s
+        self.poll_interval = poll_interval
+
+        self._stop_event = _threading().Event()
+        self._thread: Any = None
+        self._data_offset = 0
+        self._sample_rate = SAMPLE_RATE
+        self._channels = 1
+        self._cursor = 0
+        self._prev_overlap = False
+        self.chunks_processed = 0
+        self.transcript = ""
+        self.last_error = ""
+        self._chunk_idx = 0
+
+    def start(self) -> None:
+        self._thread = _threading().Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def abort(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=5.0)
+
+    def _call_stt(self, wav_path: str, allow_empty: bool = False) -> dict[str, Any]:
+        if self.worker_client is not None:
+            try:
+                if self.worker_client.ensure_running():
+                    res = self.worker_client.transcribe(
+                        wav_path,
+                        model=self.model,
+                        bin_path=self.bin_path,
+                        language=self.language,
+                        nano=self.nano,
+                        allow_empty=allow_empty,
+                    )
+                    if res is not None:
+                        return res
+            except OSError:
+                pass
+        try:
+            return self.transcribe_fn(
+                wav_path,
+                model=self.model,
+                bin_path=self.bin_path,
+                language=self.language,
+            )
+        except RuntimeError:
+            if allow_empty:
+                return {"text": ""}
+            raise
+
+    def _ensure_header(self) -> bool:
+        if self._data_offset > 0:
+            return True
+        offset, rate, ch = find_wav_data_offset(self.wav_path)
+        if offset <= 0 or ch != 1:
+            return False
+        self._data_offset = offset
+        self._sample_rate = rate
+        self._channels = ch
+        return True
+
+    def _read_available_pcm(self) -> bytes:
+        if not self._ensure_header():
+            return b""
+        try:
+            size = os.path.getsize(self.wav_path)
+        except OSError:
+            return b""
+        start = self._data_offset + self._cursor
+        if size <= start:
+            return b""
+        avail = ((size - start) // 2) * 2
+        if avail <= 0:
+            return b""
+        try:
+            with open(self.wav_path, "rb") as f:
+                f.seek(start)
+                return f.read(avail)
+        except OSError:
+            return b""
+
+    def _transcribe_pcm_chunk(self, pcm_bytes: bytes, had_overlap: bool, allow_empty: bool = True) -> None:
+        self._chunk_idx += 1
+        chunk_wav = os.path.join(self.tmpdir, f"stream-chunk-{self._chunk_idx}.wav")
+        try:
+            write_pcm_wav(chunk_wav, pcm_bytes, sample_rate=self._sample_rate, channels=self._channels)
+            res = self._call_stt(chunk_wav, allow_empty=allow_empty)
+            piece = res.get("text", res if isinstance(res, str) else "") if isinstance(res, dict) else str(res or "")
+            self.chunks_processed += 1
+            merged = merge_transcript_chunks(self.transcript, str(piece), had_overlap=had_overlap)
+            if merged != self.transcript:
+                self.transcript = merged
+                if self.on_partial is not None:
+                    self.on_partial(self.transcript)
+        finally:
+            try:
+                os.unlink(chunk_wav)
+            except OSError:
+                pass
+
+    def _drain_ready_chunks(self) -> None:
+        overlap_bytes = int(self.overlap_s * self._sample_rate) * 2
+        while not self._stop_event.is_set():
+            pcm = self._read_available_pcm()
+            if not pcm:
+                break
+            cut = find_vad_cut_point(
+                pcm,
+                sample_rate=self._sample_rate,
+                min_chunk_s=self.min_chunk_s,
+                max_chunk_s=self.max_chunk_s,
+            )
+            if cut is None:
+                break
+            cut_bytes, need_overlap = cut
+            if cut_bytes <= 0:
+                break
+            chunk_pcm = pcm[:cut_bytes]
+            step = cut_bytes - (overlap_bytes if need_overlap and cut_bytes > overlap_bytes else 0)
+            self._cursor += max(2, (step // 2) * 2)
+            had_ov = self._prev_overlap
+            self._prev_overlap = need_overlap
+            if pcm_has_speech(chunk_pcm, sample_rate=self._sample_rate):
+                try:
+                    self._transcribe_pcm_chunk(chunk_pcm, had_overlap=had_ov, allow_empty=True)
+                except (OSError, RuntimeError, ValueError) as err:
+                    self.last_error = _text(err)
+
+    def _run(self) -> None:
+        # Warm the persistent STT worker in parallel with the start of recording (hidden off Stop->Text).
+        if self.worker_client is not None and not self._stop_event.is_set():
+            try:
+                if self.worker_client.ensure_running():
+                    self.worker_client.warmup(model=self.model, bin_path=self.bin_path, nano=self.nano)
+            except (OSError, RuntimeError, ValueError):
+                pass
+        while not self._stop_event.is_set():
+            self._drain_ready_chunks()
+            if self._stop_event.wait(self.poll_interval):
+                break
+
+    def finalize(self) -> dict[str, Any]:
+        """Stop background polling, transcribe only the remaining tail chunk, and return the merged result."""
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=60.0)
+        t0 = time.monotonic()
+        if self.chunks_processed > 0:
+            tail = self._read_available_pcm()
+            if tail and pcm_has_speech(tail, sample_rate=self._sample_rate):
+                self._transcribe_pcm_chunk(tail, had_overlap=self._prev_overlap, allow_empty=True)
+            if self.transcript.strip():
+                return {
+                    "text": self.transcript.strip(),
+                    "chunks": self.chunks_processed,
+                    "streamed": True,
+                    "stopToTextMs": round((time.monotonic() - t0) * 1000.0, 2),
+                }
+        # Short recording (< min_chunk_s), non-PCM fixture, or silence-skipped stream: transcribe whole file once.
+        res = self._call_stt(self.wav_path, allow_empty=False)
+        text = res.get("text", res if isinstance(res, str) else "") if isinstance(res, dict) else str(res or "")
+        return {
+            "text": str(text).strip(),
+            "chunks": max(1, self.chunks_processed),
+            "streamed": False,
+            "stopToTextMs": round((time.monotonic() - t0) * 1000.0, 2),
+        }
 
 
 class Recorder:
@@ -441,8 +1465,11 @@ class Recorder:
                  monitor: str | None = None) -> None:
         self.tmpdir = _tempfile().mkdtemp(prefix="macshell-transcribe-")
         self.path = str(_Path(self.tmpdir) / "recording.wav")
-        # None = resolve here. A resolved "" (no monitor found) is kept: resolving again ran pactl twice more.
-        self.monitor = (system_monitor() if source == "system" else "") if monitor is None else monitor
+        # AI-BUG-012: only resolve system_monitor() when caller did not resolve it and no explicit device was given.
+        if monitor is None:
+            self.monitor = system_monitor() if (_is_system_source(source) and not device) else ""
+        else:
+            self.monitor = monitor
         self.cmd = audio_command(source, self.path, device, recorder, self.monitor)
         self.proc: _subprocess().Popen[bytes] | None = None
         self.started_at = 0.0
@@ -489,9 +1516,30 @@ class Recorder:
 class Daemon:
     """Socket daemon state, separated from the socket loop so it is testable."""
 
-    def __init__(self, transcribe=transcribe_audio, summarize=summarize_text) -> None:
+    def __init__(
+        self,
+        transcribe=transcribe_audio,
+        summarize=summarize_text,
+        *,
+        use_worker: bool | None = None,
+        worker_socket: str | None = None,
+        worker_idle_timeout: float | None = None,
+        streaming: bool | None = None,
+        stream_poll_interval: float = STREAM_POLL_INTERVAL_S,
+    ) -> None:
         self.transcribe = transcribe
         self.summarize = summarize
+        default_worker = (transcribe is transcribe_audio) and (os.environ.get("MACSHELL_TRANSCRIBE_USE_WORKER", "1") != "0")
+        self.use_worker = default_worker if use_worker is None else bool(use_worker)
+        self.worker_client = (
+            SttWorkerClient(socket_path=worker_socket, idle_timeout=worker_idle_timeout)
+            if self.use_worker
+            else None
+        )
+        default_stream = os.environ.get("MACSHELL_TRANSCRIBE_STREAMING", "1") != "0"
+        self.streaming_enabled = default_stream if streaming is None else bool(streaming)
+        self.stream_poll_interval = stream_poll_interval
+        self.streamer: StreamingTranscriber | None = None
         self.lock = _threading().RLock()
         self.state = "idle"
         self.recorder: Recorder | None = None
@@ -532,15 +1580,27 @@ class Daemon:
             out.update(availability())
             return out
 
+    def _on_partial_transcript(self, text: str) -> None:
+        with self.lock:
+            if self.state == "recording":
+                self.transcript = text
+
     def start(self, source: str = "mic", mode: str = "note", language: str = "auto",
               device: str = "", auto_paste: bool = False, nano: bool = False) -> dict[str, Any]:
-        system = source in ("system", "monitor", "call")
-        # Two pactl calls (up to 5 s each) run before the lock, so a status query never waits for the sound server.
-        monitor = system_monitor() if system and self.state not in ("recording", "transcribing") else ""
+        system = _is_system_source(source)
+        avail = availability()
+        # AI-BUG-012: resolve system_monitor() at most once before the lock, and never when device is explicit
+        # or the backend is unavailable / already busy.
+        need_monitor = (
+            system
+            and not device
+            and avail["available"]
+            and self.state not in ("recording", "transcribing")
+        )
+        monitor = system_monitor() if need_monitor else ""
         with self.lock:
             if self.state in ("recording", "transcribing"):
                 return self.status()
-            avail = availability()
             if not avail["available"]:
                 self.error = (
                     "Transcription backend missing: "
@@ -569,6 +1629,22 @@ class Daemon:
             self.recorder = rec
             self.state = "recording"
             self.started_at = time.monotonic()
+            if self.streaming_enabled:
+                model = TRANSCRIBE_NANO_MODEL if self.nano else TRANSCRIBE_MODEL
+                streamer = StreamingTranscriber(
+                    rec.path,
+                    rec.tmpdir,
+                    self.transcribe,
+                    model=model,
+                    bin_path=TRANSCRIBE_BIN,
+                    language=self.language,
+                    nano=self.nano,
+                    worker_client=self.worker_client,
+                    on_partial=self._on_partial_transcript,
+                    poll_interval=self.stream_poll_interval,
+                )
+                self.streamer = streamer
+                streamer.start()
             return self.status()
 
     def stop(self, background: bool = False) -> dict[str, Any]:
@@ -580,23 +1656,32 @@ class Daemon:
                     self.error = "not recording"
                 return self.status()
             rec = self.recorder
+            streamer = self.streamer
             self.seconds = rec.seconds()
             code = rec.stop()
             self.recorder = None
+            self.streamer = None
             self.state = "transcribing"
             self.error = "" if code == 0 else f"recorder exited with {code}"
         if background:
-            _threading().Thread(target=self._transcribe, args=(rec,), daemon=True).start()
+            _threading().Thread(target=self._transcribe, args=(rec, streamer), daemon=True).start()
         else:
-            self._transcribe(rec)
+            self._transcribe(rec, streamer)
         return self.status()
 
-    def _transcribe(self, rec: Recorder) -> None:
+    def _transcribe(self, rec: Recorder, streamer: StreamingTranscriber | None = None) -> None:
         model = TRANSCRIBE_NANO_MODEL if self.nano else TRANSCRIBE_MODEL
         try:
-            result = self.transcribe(rec.path, model=model, bin_path=TRANSCRIBE_BIN,
-                                     language=self.language)
-            text = result.get("text", result if isinstance(result, str) else "")
+            if streamer is not None:
+                result = streamer.finalize()
+            elif self.worker_client is not None and self.worker_client.ensure_running():
+                result = self.worker_client.transcribe(
+                    rec.path, model=model, bin_path=TRANSCRIBE_BIN, language=self.language, nano=self.nano
+                ) or {}
+            else:
+                result = self.transcribe(rec.path, model=model, bin_path=TRANSCRIBE_BIN,
+                                         language=self.language)
+            text = result.get("text", result if isinstance(result, str) else "") if isinstance(result, dict) else str(result or "")
             if not str(text).strip():
                 raise RuntimeError("empty transcript")
             with self.lock:
@@ -612,6 +1697,8 @@ class Daemon:
             with self.lock:
                 self.error = _text(err)
         finally:
+            if streamer is not None:
+                streamer.abort()
             rec.cleanup()
             with self.lock:
                 self.state = "idle"
@@ -666,11 +1753,20 @@ class Daemon:
         return out
 
     def cleanup(self) -> None:
+        streamer = None
+        worker_client = None
         with self.lock:
+            streamer, self.streamer = self.streamer, None
             if self.recorder:
                 self.recorder.cleanup()
                 self.recorder = None
+            worker_client = self.worker_client
             self.state = "idle"
+        if streamer is not None:
+            streamer.abort()
+        if worker_client is not None and worker_client.spawned:
+            worker_client.shutdown()
+            worker_client.spawned = False
 
 
 def _recv_line(sock: _socket().socket, limit: int = 1 << 20) -> str:
@@ -708,8 +1804,11 @@ def request(payload: dict[str, Any], timeout: float = 5.0) -> dict[str, Any] | N
 def _await_idle(resp: dict[str, Any] | None, timeout: float = 300.0) -> dict[str, Any] | None:
     """The daemon answers stop/summary at once and works in the background; the CLI still prints the result."""
     end = time.monotonic() + timeout
+    delay = 0.02
     while resp and resp.get("state") in ("transcribing", "summarizing") and time.monotonic() < end:
-        time.sleep(0.25)
+        time.sleep(delay)
+        if delay < 0.15:
+            delay = min(0.15, delay * 1.5)
         nxt = request({"cmd": "status"})
         if nxt is None:                 # the daemon went away: report its last answer
             break
@@ -776,6 +1875,9 @@ def _handle(daemon: Daemon, req: dict[str, Any]) -> dict[str, Any]:
         return {"ok": copy_to_clipboard(str(req.get("text", "")))}
     if cmd == "paste":
         return {"ok": paste_text(str(req.get("text", "")))}
+    if cmd == "worker_status":
+        wc = daemon.worker_client or SttWorkerClient()
+        return wc.ping(timeout=0.5) or {"ok": True, "running": False}
     if cmd == "shutdown":
         return {"ok": True, "state": "shutdown"}
     return {"ok": False, "error": f"unknown command: {cmd}"}
@@ -815,7 +1917,8 @@ def serve() -> int:
         except OSError:
             pass
 
-    _lazy("atexit").register(cleanup)
+    atexit = _lazy("atexit")
+    atexit.register(cleanup)
 
     def on_signal(_signum: int, _frame: Any) -> None:
         stop_event.set()
@@ -886,6 +1989,8 @@ def main(argv: list[str] | None = None) -> int:
     args.auto_paste = False
     args.nano = False
     args.text = ""
+    args.worker_socket = None
+    args.idle_timeout = None
     if args.cmd in ("start", "toggle"):
         i = 1
         while i < len(raw):
@@ -909,6 +2014,24 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stderr.write(f"unknown option: {tok}\n")
                 return 2
             i += 1
+    elif args.cmd in ("worker-serve", "worker-status", "worker-shutdown"):
+        i = 1
+        while i < len(raw):
+            tok = raw[i]
+            if tok == "--socket" and i + 1 < len(raw):
+                args.worker_socket = raw[i + 1]
+                i += 2
+                continue
+            if tok == "--idle-timeout" and i + 1 < len(raw):
+                try:
+                    args.idle_timeout = float(raw[i + 1])
+                except ValueError:
+                    sys.stderr.write("invalid --idle-timeout\n")
+                    return 2
+                i += 2
+                continue
+            sys.stderr.write(f"unknown option: {tok}\n")
+            return 2
     elif args.cmd == "summary":
         if len(raw) >= 3 and raw[1] == "--text":
             args.text = raw[2]
@@ -921,6 +2044,20 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "serve":
         return serve()
+
+    if args.cmd == "worker-serve":
+        return worker_serve(socket_path=args.worker_socket, idle_timeout=args.idle_timeout)
+
+    if args.cmd == "worker-status":
+        wc = SttWorkerClient(socket_path=args.worker_socket)
+        resp = wc.ping(timeout=0.5)
+        _print(resp if resp is not None else {"ok": True, "running": False})
+        return 0
+
+    if args.cmd == "worker-shutdown":
+        wc = SttWorkerClient(socket_path=args.worker_socket)
+        _print(wc.shutdown(timeout=3.0) or {"ok": True, "state": "not running"})
+        return 0
 
     if args.cmd == "status":
         resp = request({"cmd": "status"})
