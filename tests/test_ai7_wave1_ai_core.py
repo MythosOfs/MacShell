@@ -128,6 +128,14 @@ class CrossBindAndReusePortCacheTests(unittest.TestCase):
             "time.sleep(60)\n"))
         return self.procs.start([sys.executable, "-I", "-B", str(script), str(port)])
 
+    def test_host_filter_includes_ipv4_mapped_tcp6_loopback(self):
+        allow = ai_core._host_conflict_filter("127.0.0.1")
+        self.assertTrue(allow(socket.AF_INET, "127.0.0.1"))
+        self.assertTrue(allow(socket.AF_INET, "0.0.0.0"))
+        self.assertTrue(allow(socket.AF_INET6, "::"))
+        self.assertTrue(allow(socket.AF_INET6, "::ffff:127.0.0.1"))
+        self.assertFalse(allow(socket.AF_INET6, "::1"))
+
     def test_host_scoped_cache_rejects_later_foreign_v6_loopback_listener(self):
         port = ai_core.free_port()
         ours = self._ours_listener(port)
@@ -274,6 +282,117 @@ class PidReuseAndPgidHardeningTests(unittest.TestCase):
             self.assertNotIn(key, ai_core._PROC_OWNED_CACHE)
         finally:
             trigger.write_text("go") if not trigger.exists() else None
+
+
+class ProcStatFdConcurrencyTests(unittest.TestCase):
+    def test_concurrent_stat_reads_and_eviction_never_double_close_or_close_foreign_fd(self):
+        real_open, real_pre, real_close = os.open, os.pread, os.close
+        pid = os.getpid()
+        # Start from a clean fd table owned exclusively by this test.
+        for fd in list(ai_core._PROC_STAT_FDS.values()):
+            try:
+                real_close(fd)
+            except OSError:
+                pass
+        ai_core._PROC_STAT_FDS.clear()
+        start = ai_core._proc_start_time(pid)
+        self.assertIsNotNone(start)
+        s1, s2 = socket.socketpair()
+        inode = str(os.fstat(s1.fileno()).st_ino)
+        holder = (pid, start, f"/proc/{pid}/fd/{s1.fileno()}", inode, False, 0)
+
+        trail_lock = threading.Lock()
+        owned: dict[int, int] = {}
+        errors: list = []
+        stats = {"opens": 0, "closes": 0, "preads": 0, "synthetic": 0}
+        fail_counter = [0]
+
+        def fake_open(path, flags, *args, **kwargs):
+            # Synthetic PIDs all open the real self stat file; the returned FDs are genuine OS descriptors.
+            target = "/proc/self/stat" if str(path).startswith("/proc/9") else path
+            fd = real_open(target, flags, *args, **kwargs)
+            with trail_lock:
+                if owned.get(fd, 0):
+                    errors.append(("double_alloc", fd))
+                owned[fd] = 1
+                stats["opens"] += 1
+                if str(path).startswith("/proc/9"):
+                    stats["synthetic"] += 1
+            return fd
+
+        def fake_close(fd):
+            with trail_lock:
+                if owned.get(fd, 0) != 1:
+                    errors.append(("bad_close", fd, owned.get(fd, 0)))
+                else:
+                    owned[fd] = 0
+                stats["closes"] += 1
+            real_close(fd)
+
+        def fake_pread(fd, n, offset):
+            with trail_lock:
+                fail_counter[0] += 1
+                stats["preads"] += 1
+                fail = (fail_counter[0] % 7 == 0)
+            if fail:
+                raise OSError("forced pread failure")
+            return real_pre(fd, n, offset)
+
+        # Drop the fd cached by the warmup _proc_start_time call so the patched tracker owns every fd used below.
+        for fd in list(ai_core._PROC_STAT_FDS.values()):
+            try:
+                real_close(fd)
+            except OSError:
+                pass
+        ai_core._PROC_STAT_FDS.clear()
+        old_max = ai_core._PROC_STAT_FD_MAX
+        ai_core._PROC_STAT_FD_MAX = 256
+        failures = []
+
+        def worker(worker_id):
+            try:
+                for i in range(500):
+                    if i % 4 == 0:
+                        ok = ai_core._holders_still_own((holder,), 0, 0)
+                        if not isinstance(ok, bool):
+                            failures.append("bad holder result")
+                    # >300 synthetic PIDs per thread pool forces continuous eviction under contention.
+                    fake_pid = 900000 + ((worker_id * 97 + i) % 380)
+                    value = ai_core._proc_start_time(pid if i % 5 == 0 else fake_pid)
+                    if value is not None and not isinstance(value, int):
+                        failures.append("bad starttime")
+            except Exception as exc:  # pragma: no cover
+                failures.append(repr(exc))
+
+        try:
+            with unittest.mock.patch.object(ai_core.os, "open", side_effect=fake_open), \
+                    unittest.mock.patch.object(ai_core.os, "close", side_effect=fake_close), \
+                    unittest.mock.patch.object(ai_core.os, "pread", side_effect=fake_pread):
+                threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(20)
+                    self.assertFalse(t.is_alive(), "worker thread hung during proc-stat stress")
+                with ai_core._proc_lock():
+                    for cached_pid, fd in list(ai_core._PROC_STAT_FDS.items()):
+                        ai_core._PROC_STAT_FDS.pop(cached_pid, None)
+                        try:
+                            ai_core.os.close(fd)
+                        except OSError:
+                            pass
+        finally:
+            ai_core._PROC_STAT_FD_MAX = old_max
+            ai_core._PROC_STAT_FDS.clear()
+            s1.close()
+            s2.close()
+
+        self.assertEqual(failures, [])
+        self.assertEqual(errors, [], f"fd ownership violations: {errors[:5]}")
+        self.assertEqual(stats["opens"], stats["closes"])
+        self.assertGreater(stats["synthetic"], 300)
+        self.assertGreater(stats["opens"], 300)
+        self.assertEqual([fd for fd, count in owned.items() if count], [])
 
 
 class StreamGuardAndSafeReqIdTests(unittest.TestCase):

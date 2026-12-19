@@ -712,7 +712,8 @@ def _host_conflict_filter(host: str | None):
         return None
     sock = lazy("socket")
     if host == "127.0.0.1":
-        allowed = {(sock.AF_INET, "127.0.0.1"), (sock.AF_INET, "0.0.0.0"), (sock.AF_INET6, "::")}
+        allowed = {(sock.AF_INET, "127.0.0.1"), (sock.AF_INET, "0.0.0.0"),
+                   (sock.AF_INET6, "::"), (sock.AF_INET6, "::ffff:127.0.0.1")}
     elif host == "::1":
         allowed = {(sock.AF_INET6, "::1"), (sock.AF_INET6, "::")}
     else:
@@ -779,7 +780,8 @@ def _proc_lock():
     return _PROC_OWNED_LOCK
 
 
-def _proc_stat_fd(pid: int) -> int | None:
+def _proc_stat_fd_locked(pid: int) -> int | None:
+    """Return the cached stat fd or open/evict one; caller MUST hold _proc_lock."""
     fd = _PROC_STAT_FDS.get(pid)
     if fd is not None:
         return fd
@@ -787,49 +789,57 @@ def _proc_stat_fd(pid: int) -> int | None:
         fd = os.open(f"/proc/{pid}/stat", os.O_RDONLY)
     except OSError:
         return None
-    lock = _proc_lock()
-    with lock:
-        existing = _PROC_STAT_FDS.get(pid)
-        if existing is not None:
-            os.close(fd)
-            return existing
-        _PROC_STAT_FDS[pid] = fd
-        while len(_PROC_STAT_FDS) > _PROC_STAT_FD_MAX:
-            old_pid, old_fd = next(iter(_PROC_STAT_FDS.items()))
-            if old_pid == pid:
-                break
+    _PROC_STAT_FDS[pid] = fd
+    while len(_PROC_STAT_FDS) > _PROC_STAT_FD_MAX:
+        old_pid, old_fd = next(iter(_PROC_STAT_FDS.items()))
+        if old_pid == pid:
+            break
+        if _PROC_STAT_FDS.get(old_pid) == old_fd:
             _PROC_STAT_FDS.pop(old_pid, None)
             try:
-                os.close(old_fd)
+                os.close(old_fd)        # only the fd that still belongs to this removed slot
             except OSError:
                 pass
     return fd
 
 
+def _proc_stat_fd(pid: int) -> int | None:
+    with _proc_lock():
+        return _proc_stat_fd_locked(pid)
+
+
 def _drop_proc_stat_fd(pid: int, fd: int) -> None:
-    if _PROC_STAT_FDS.get(pid) == fd:
-        _PROC_STAT_FDS.pop(pid, None)
-    try:
-        os.close(fd)
-    except OSError:
-        pass
+    with _proc_lock():
+        if _PROC_STAT_FDS.get(pid) == fd:
+            _PROC_STAT_FDS.pop(pid, None)
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _proc_start_time(pid: int) -> int | None:
     """Fresh starttime tick from /proc/{pid}/stat (field 22), never masked by a directory-stat cache.
 
     A PID can be reused; a cache keyed only on /proc/{pid}'s st_ino/st_ctime_ns can then keep returning a stale
-    starttime. A persistent stat fd + pread(0) re-renders the current task's stat (or fails ESRCH when gone) in
-    ~3 us, so PID reuse and holder validation stay sound without blowing the cached-lease budget.
+    starttime. Lookup/open, the non-blocking pread(0), error removal and eviction all happen under one lock: a
+    concurrent thread can never close an fd another thread is preading or double-close a reused fd number.
     """
-    fd = _proc_stat_fd(pid)
-    if fd is None:
-        return None
-    try:
-        data = os.pread(fd, 4096, 0)
-    except OSError:
-        _drop_proc_stat_fd(pid, fd)
-        return None
+    lock = _proc_lock()
+    with lock:
+        fd = _proc_stat_fd_locked(pid)
+        if fd is None:
+            return None
+        try:
+            data = os.pread(fd, 512, 0)
+        except OSError:
+            if _PROC_STAT_FDS.get(pid) == fd:
+                _PROC_STAT_FDS.pop(pid, None)
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            return None
     if not data:
         return None
     try:
