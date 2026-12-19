@@ -30,6 +30,7 @@ Item {
                         }
                         // first open: uiCtx's onPopChanged ran before this tree existed, so the focus kick happens here
                         Component.onCompleted: if (uiCtx.pop === "spot") spFocusTimer.restart()
+                        Component.onDestruction: if (barCtx && barCtx.spotContent && typeof barCtx.spotContent.onPanelClosed === "function") barCtx.spotContent.onPanelClosed()
 
                         // a clipboard entry being dragged out of Spotlight
                         Item {
@@ -116,11 +117,15 @@ Item {
                             height: Math.max(0, resPanel.height - y - 10)
                             readonly property var item: resPanel.selectedItem
                             readonly property bool isCard: !!(item && item.card)
+                            readonly property bool isLiveAi: !!(isCard && item.card.kind === "ai" && item.card.live === true && barCtx && barCtx.spotContent)
+                            readonly property string cardBody: isLiveAi
+                                ? (barCtx.spotContent.streamBodyText.length > 0 ? barCtx.spotContent.streamBodyText : String(item.card.body || ""))
+                                : (isCard ? String(item.card.body || "") : "")
                             readonly property bool isImage: !!(item && (item.preview || item.fileKind === "image"))
 
                             Rectangle { x: -6; y: 4; width: 1; height: parent.height - 8; color: panelPalCtx.sep }
 
-                            // Knowledge Card preview (Currency / Dictionary / Weather / Stock)
+                            // Knowledge Card preview (Currency / Dictionary / Weather / Stock / live Shell AI)
                             Column {
                                 visible: spPreviewPane.isCard
                                 anchors.fill: parent; anchors.margins: 8
@@ -140,7 +145,7 @@ Item {
                                 Rectangle { width: parent.width; height: 1; color: panelPalCtx.sep }
                                 Text {
                                     width: parent.width; wrapMode: Text.WordWrap
-                                    text: spPreviewPane.isCard ? String(spPreviewPane.item.card.body || "") : ""
+                                    text: spPreviewPane.cardBody
                                     color: panelPalCtx.fg2
                                     font.family: Fonts.forWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
                                 }
@@ -376,8 +381,12 @@ Item {
                             Behavior on y { enabled: spot.vis > 0.99; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                             // opens with a springy pop; dismiss: quick fade + shrink
                             property real vis: 0
-                            // fully closed (fade finished, not reopening): reset to the home layout
-                            onVisChanged: if (vis <= 0.001 && uiCtx.pop !== "spot") uiCtx.spResetClosed()
+                            // fully closed (fade finished, not reopening): reset to the home layout and stop search clients
+                            onVisChanged: if (vis <= 0.001 && uiCtx.pop !== "spot") {
+                                uiCtx.spResetClosed();
+                                if (barCtx && barCtx.spotContent && typeof barCtx.spotContent.onPanelClosed === "function")
+                                    barCtx.spotContent.onPanelClosed();
+                            }
                             opacity: vis
                             visible: vis > 0.001
                             // Settings → Menu Bar → UI scale, bounded by the viewport so at TV scale the pill/results
@@ -770,6 +779,7 @@ Item {
                                             readonly property bool twoLine: rowTwoLine
                                             readonly property bool sel: index === Math.min(uiCtx.spSel, resPanel.items.length - 1)
                                             readonly property bool armedNow: rowConfirm && uiCtx.armed === rowTitle
+                                            readonly property bool isLiveAiRow: !!(modelData && modelData.card && modelData.card.kind === "ai" && modelData.card.live === true && barCtx && barCtx.spotContent)
                                             width: parent.width
                                             height: 46
                                             // Entrance: fade + rise 4 px, 16 ms stagger. Plays only while the results panel itself is still
@@ -816,7 +826,8 @@ Item {
                                                        : parent.width - 50 - 16 - Math.min(rowSub.implicitWidth, parent.width * 0.4) - 12
                                                 elide: Text.ElideRight
                                                 textFormat: Text.PlainText
-                                                text: rr.armedNow ? I18n.tr("Press Return again to confirm") : rr.rowTitle
+                                                text: rr.armedNow ? I18n.tr("Press Return again to confirm")
+                                                    : (rr.isLiveAiRow && barCtx.spotContent.streamFirstLine.length > 0 ? barCtx.spotContent.streamFirstLine : rr.rowTitle)
                                                 color: rr.sel ? "white" : panelPalCtx.fg
                                                 font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 14
                                             }

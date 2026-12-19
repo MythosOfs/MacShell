@@ -12,15 +12,19 @@ Scope {
 
     property var bar: null
 
-    // ── app content: assets/spotlight-providers.py (each provider has a 150 ms budget) ──
+    // ── app content: assets/spotlight-providers.py (AI2-PERF-001: persistent NDJSON client, 0 forks/keystroke) ──
     readonly property string providerScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-providers.py")).replace(/^file:\/\//, ""))
     property string query: ""         // latest query asked for
-    property string runFor: ""        // query of the running process
+    property string runFor: ""        // query of the running / last sent request
     property string resultsFor: ""    // query the hits belong to
     property var hits: []
-    property var rows: []             // hits formatted once when the result stream finishes, not per items() binding evaluation
+    property var rows: []             // hits formatted once when the result arrives, not per items() binding evaluation
     property bool providerFailed: false
     property string failedFor: ""     // last query whose provider run crashed (avoids binding-driven crash loops)
+    property bool providerClientReady: false
+    property int providerReqSeq: 0
+    property int providerActiveReqId: 0
+    property string providerPendingQuery: ""
 
     function request(q, fromBinding) {
         q = String(q || "").trim();
@@ -31,41 +35,103 @@ Scope {
         if (q.length < 2) { hits = []; rows = []; resultsFor = q; debounce.stop(); return; }
         debounce.restart();
     }
+    function applyProviderHits(a, forQ) {
+        sc.hits = Array.isArray(a) ? a : [];
+        var rows = [];
+        for (var i = 0; i < sc.hits.length; i++) {
+            var h = sc.hits[i];
+            if (!h || typeof h.title !== "string" || !sc.kindLabel[h.kind]) continue;
+            rows.push({
+                title: h.title,
+                sub: I18n.tr(sc.kindLabel[h.kind]) + (h.sub ? " · " + h.sub : ""),
+                glyph: sc.kindGlyph[h.kind],
+                filePath: h.kind === "content" && h.action ? String(h.action.path || "") : undefined,
+                kind: h.kind,
+                run: sc.actionRun(h.action)
+            });
+        }
+        sc.rows = rows;
+        sc.resultsFor = forQ;
+        sc.failedFor = "";
+    }
+    function sendProviderQuery(q) {
+        if (!q || q.length < 2) return;
+        sc.runFor = q;
+        sc.providerActiveReqId = ++sc.providerReqSeq;
+        clientIdleTimer.restart();
+        try {
+            providerProc.write(JSON.stringify({ id: sc.providerActiveReqId, op: "search", query: q }) + "\n");
+        } catch (e) {
+            sc.providerFailed = true;
+            sc.providerClientReady = false;
+            if (providerProc.running) providerProc.running = false;
+        }
+    }
+    function dispatchProviderQuery() {
+        if (sc.query.length < 2) return;
+        sc.runFor = sc.query;
+        sc.providerFailed = false;
+        clientIdleTimer.restart();
+        if (!providerProc.running) {
+            sc.providerClientReady = false;
+            sc.providerPendingQuery = sc.runFor;
+            providerProc.running = true;
+            return;
+        }
+        if (!sc.providerClientReady) {
+            sc.providerPendingQuery = sc.runFor;
+            return;
+        }
+        sc.sendProviderQuery(sc.runFor);
+    }
+    function handleProviderLine(line) {
+        var s = String(line || "").trim();
+        if (!s) return;
+        var msg = null;
+        try { msg = JSON.parse(s); } catch (e) { sc.providerFailed = true; return; }
+        if (Array.isArray(msg)) {
+            sc.providerFailed = false;
+            sc.applyProviderHits(msg, sc.runFor);
+            return;
+        }
+        if (!msg || typeof msg !== "object") { sc.providerFailed = true; return; }
+        if (msg.type === "ready") {
+            sc.providerClientReady = true;
+            var pq = sc.providerPendingQuery || sc.query;
+            sc.providerPendingQuery = "";
+            if (pq.length >= 2) sc.sendProviderQuery(pq);
+            return;
+        }
+        if (msg.id !== undefined && Number(msg.id) !== sc.providerActiveReqId) return;
+        if (msg.ok === true && Array.isArray(msg.result)) {
+            sc.providerFailed = false;
+            sc.applyProviderHits(msg.result, sc.runFor);
+            if (sc.query.length >= 2 && sc.runFor !== sc.query) sc.sendProviderQuery(sc.query);
+        } else {
+            sc.providerFailed = true;
+            if (sc.runFor === sc.query) sc.failedFor = sc.runFor;
+        }
+    }
     Timer {
         id: debounce
-        interval: 60
-        onTriggered: if (sc.query.length >= 2 && !providerProc.running) { sc.runFor = sc.query; providerProc.running = true; }
+        interval: 25
+        onTriggered: sc.dispatchProviderQuery()
     }
     Process {
         id: providerProc
-        command: ["python3", "-S", "-I", sc.providerScript, "search", sc.runFor]
-        stdout: StdioCollector { onStreamFinished: {
-            var a = [];
-            try { a = JSON.parse(text); sc.providerFailed = false; } catch (e) { a = []; sc.providerFailed = true; }
-            sc.hits = Array.isArray(a) ? a : [];
-            var rows = [];
-            for (var i = 0; i < sc.hits.length; i++) {
-                var h = sc.hits[i];
-                if (!h || typeof h.title !== "string" || !sc.kindLabel[h.kind]) continue;
-                rows.push({
-                    title: h.title,
-                    sub: I18n.tr(sc.kindLabel[h.kind]) + (h.sub ? " · " + h.sub : ""),
-                    glyph: sc.kindGlyph[h.kind],
-                    filePath: h.kind === "content" && h.action ? String(h.action.path || "") : undefined,
-                    kind: h.kind,
-                    run: sc.actionRun(h.action)
-                });
-            }
-            sc.rows = rows;
-            sc.resultsFor = sc.runFor;
-        } }
+        command: ["python3", "-S", "-I", sc.providerScript, "client"]
+        stdinEnabled: true
+        stdout: SplitParser { onRead: line => sc.handleProviderLine(line) }
         onExited: (exitCode, exitStatus) => {
+            var wasReady = sc.providerClientReady;
+            sc.providerClientReady = false;
+            sc.providerPendingQuery = "";
             var crashed = exitCode !== 0 || exitStatus !== 0 || sc.providerFailed;
             sc.providerFailed = false;
             if (sc.query.length >= 2 && sc.runFor !== sc.query) { debounce.restart(); return; }      // the user typed on: latest query wins
             // BUG-148: record crash without clearing query so binding re-evaluations never spin-loop on 60 ms retries.
             if (crashed && sc.runFor === sc.query) sc.failedFor = sc.runFor;
-            else if (sc.runFor === sc.query) sc.failedFor = "";
+            else if (sc.runFor === sc.query && !wasReady) sc.failedFor = "";
         }
     }
 
@@ -111,7 +177,7 @@ Scope {
         // BUG-147: kick off semantic search in parallel before the stale-provider early return
         if (typeof sc.semanticWanted === "function" && typeof sc.semanticQueryOf === "function"
                 && typeof sc.requestSemantic === "function" && sc.semanticWanted(s))
-            Qt.callLater(sc.requestSemantic, sc.semanticQueryOf(s));
+            Qt.callLater(sc.requestSemantic, sc.semanticQueryOf(s), true);
         if (resultsFor !== s) {
             var sl = s.toLowerCase(), rl = resultsFor.toLowerCase();
             if (rl === "" || (sl.indexOf(rl) !== 0 && rl.indexOf(sl) !== 0)) return [];
@@ -129,55 +195,182 @@ Scope {
         return out;
     }
 
-    // ── semantic search: assets/semantic-search.py (xerj + EmbeddingGemma, local fallback when the node is down) ──
+    // ── semantic search: assets/semantic-search.py (AI2-PERF-001: persistent NDJSON client with CLI fallback; AI2-BUG-018 crash guard) ──
     readonly property string semanticScript: decodeURIComponent(String(Qt.resolvedUrl("assets/semantic-search.py")).replace(/^file:\/\//, ""))
     property string semQuery: ""
     property string semFor: ""
     property string semResultsFor: ""
     property var semHits: []
     property var semRows: []
+    property bool semFailed: false
+    property string semFailedFor: ""
+    property bool semUseClient: true
+    property bool semClientReady: false
+    property int semReqSeq: 0
+    property int semActiveReqId: 0
+    property string semPendingQuery: ""
+    property bool semGotLine: false
+
     function semanticWanted(s) {
         s = String(s || "").trim();
         if (s.indexOf("~ ") === 0) return s.length > 2;
         return s.split(/\s+/).length >= 3 && !sc.isAsk(s);
     }
     function semanticQueryOf(s) { return String(s || "").trim().replace(/^~\s+/, ""); }
-    function requestSemantic(q) {
+    function requestSemantic(q, fromBinding) {
         q = String(q || "").trim();
-        if (q === semQuery) return;
+        if (q === semQuery && !(fromBinding !== true && semFailedFor === q && q.length >= 2)) return;
         semQuery = q;
+        semFailed = false;
+        semFailedFor = "";
         if (q.length < 2) { semHits = []; semRows = []; semResultsFor = q; semDebounce.stop(); return; }
         semDebounce.restart();
     }
+    function applySemanticHits(a, forQ) {
+        var rows = [];
+        for (var i = 0; i < (Array.isArray(a) ? a.length : 0); i++) {
+            var h = a[i];
+            if (!h || typeof h.title !== "string" || !h.title) continue;
+            rows.push({
+                title: h.title,
+                sub: I18n.tr("Semantic") + (h.kind ? " · " + h.kind : "") + (h.sub ? " · " + h.sub : ""),
+                glyph: h.kind === "screenshot" ? "image" : (h.kind === "clipboard" ? "clipboard" : "doc"),
+                filePath: h.path && String(h.path).charAt(0) === "/" ? String(h.path) : undefined,
+                kind: "semantic",
+                run: sc.semanticRun(h)
+            });
+        }
+        sc.semHits = Array.isArray(a) ? a : [];
+        sc.semRows = rows;
+        sc.semResultsFor = forQ;
+        sc.semFailedFor = "";
+    }
+    function sendSemanticQuery(q) {
+        if (!q || q.length < 2) return;
+        sc.semFor = q;
+        sc.semActiveReqId = ++sc.semReqSeq;
+        clientIdleTimer.restart();
+        try {
+            semProc.write(JSON.stringify({ id: sc.semActiveReqId, op: "search", query: q, limit: 12 }) + "\n");
+        } catch (e) {
+            sc.semFailed = true;
+            sc.semClientReady = false;
+            if (semProc.running) semProc.running = false;
+        }
+    }
+    function dispatchSemanticQuery() {
+        if (sc.semQuery.length < 2) return;
+        sc.semFailed = false;
+        clientIdleTimer.restart();
+        if (!sc.semUseClient) {
+            if (!semProc.running) { sc.semFor = sc.semQuery; sc.semGotLine = false; semProc.running = true; }
+            return;
+        }
+        sc.semFor = sc.semQuery;
+        if (!semProc.running) {
+            sc.semClientReady = false;
+            sc.semGotLine = false;
+            sc.semPendingQuery = sc.semFor;
+            semProc.running = true;
+            return;
+        }
+        if (!sc.semClientReady) {
+            sc.semPendingQuery = sc.semFor;
+            return;
+        }
+        sc.sendSemanticQuery(sc.semFor);
+    }
+    function handleSemanticLine(line) {
+        var s = String(line || "").trim();
+        if (!s) return;
+        sc.semGotLine = true;
+        var msg = null;
+        try { msg = JSON.parse(s); } catch (e) { sc.semFailed = true; return; }
+        if (Array.isArray(msg)) {
+            sc.semFailed = false;
+            sc.applySemanticHits(msg, sc.semFor);
+            return;
+        }
+        if (!msg || typeof msg !== "object") { sc.semFailed = true; return; }
+        if (msg.type === "ready") {
+            sc.semClientReady = true;
+            var pq = sc.semPendingQuery || sc.semQuery;
+            sc.semPendingQuery = "";
+            if (pq.length >= 2) sc.sendSemanticQuery(pq);
+            return;
+        }
+        if (msg.id !== undefined && Number(msg.id) !== sc.semActiveReqId) return;
+        if (msg.ok === true && Array.isArray(msg.result)) {
+            sc.semFailed = false;
+            sc.applySemanticHits(msg.result, sc.semFor);
+            if (sc.semQuery.length >= 2 && sc.semFor !== sc.semQuery) sc.sendSemanticQuery(sc.semQuery);
+        } else {
+            sc.semFailed = true;
+            if (sc.semFor === sc.semQuery) sc.semFailedFor = sc.semFor;
+        }
+    }
+    function onPanelClosed() {
+        debounce.stop();
+        semDebounce.stop();
+        clientIdleTimer.stop();
+        if (providerProc.running && sc.providerClientReady) {
+            sc.providerClientReady = false;
+            sc.providerPendingQuery = "";
+            providerProc.running = false;
+        }
+        if (semProc.running && sc.semClientReady) {
+            sc.semClientReady = false;
+            sc.semPendingQuery = "";
+            semProc.running = false;
+        }
+    }
+    Timer {
+        id: clientIdleTimer
+        interval: 30000
+        repeat: false
+        onTriggered: {
+            if (providerProc.running && sc.providerClientReady) {
+                sc.providerClientReady = false;
+                sc.providerPendingQuery = "";
+                providerProc.running = false;
+            }
+            if (semProc.running && sc.semClientReady) {
+                sc.semClientReady = false;
+                sc.semPendingQuery = "";
+                semProc.running = false;
+            }
+        }
+    }
     Timer {
         id: semDebounce
-        interval: 120
-        onTriggered: if (sc.semQuery.length >= 2 && !semProc.running) { sc.semFor = sc.semQuery; semProc.running = true; }
+        interval: 30
+        onTriggered: sc.dispatchSemanticQuery()
     }
     Process {
         id: semProc
-        command: ["python3", "-S", "-I", sc.semanticScript, "search", sc.semFor, "--limit", "12"]
-        stdout: StdioCollector { onStreamFinished: {
-            var a = [];
-            try { a = JSON.parse(text); } catch (e) { a = []; }
-            var rows = [];
-            for (var i = 0; i < (Array.isArray(a) ? a.length : 0); i++) {
-                var h = a[i];
-                if (!h || typeof h.title !== "string" || !h.title) continue;
-                rows.push({
-                    title: h.title,
-                    sub: I18n.tr("Semantic") + (h.kind ? " · " + h.kind : "") + (h.sub ? " · " + h.sub : ""),
-                    glyph: h.kind === "screenshot" ? "image" : (h.kind === "clipboard" ? "clipboard" : "doc"),
-                    filePath: h.path && String(h.path).charAt(0) === "/" ? String(h.path) : undefined,
-                    kind: "semantic",
-                    run: sc.semanticRun(h)
-                });
+        command: sc.semUseClient ? ["python3", "-S", "-I", sc.semanticScript, "client"]
+                                 : ["python3", "-S", "-I", sc.semanticScript, "search", sc.semFor, "--limit", "12"]
+        stdinEnabled: true
+        stdout: SplitParser { onRead: line => sc.handleSemanticLine(line) }
+        onExited: (exitCode, exitStatus) => {
+            var wasReady = sc.semClientReady;
+            var gotLine = sc.semGotLine;
+            sc.semClientReady = false;
+            sc.semPendingQuery = "";
+            sc.semGotLine = false;
+            // Clean fallback when semantic-search.py does not yet expose `client` (exits 2 with usage).
+            if (sc.semUseClient && !wasReady && !gotLine && exitCode === 2) {
+                sc.semUseClient = false;
+                sc.semFailed = false;
+                if (sc.semQuery.length >= 2) semDebounce.restart();
+                return;
             }
-            sc.semHits = Array.isArray(a) ? a : [];
-            sc.semRows = rows;
-            sc.semResultsFor = sc.semFor;
-        } }
-        onExited: if (sc.semQuery.length >= 2 && sc.semFor !== sc.semQuery) semDebounce.restart()
+            var crashed = exitCode !== 0 || exitStatus !== 0 || sc.semFailed;
+            sc.semFailed = false;
+            if (sc.semQuery.length >= 2 && sc.semFor !== sc.semQuery) { semDebounce.restart(); return; }
+            if (crashed && sc.semFor === sc.semQuery) sc.semFailedFor = sc.semFor;
+            else if (sc.semFor === sc.semQuery && !wasReady) sc.semFailedFor = "";
+        }
     }
     function semanticRun(h) {
         if (h && h.path && String(h.path).charAt(0) === "/") return function () { if (sc.bar) sc.bar.openPath(String(h.path)); };
@@ -187,7 +380,7 @@ Scope {
         var s = String(q || "").trim();
         if (!semanticWanted(s)) return [];
         var sq = semanticQueryOf(s);
-        Qt.callLater(sc.requestSemantic, sq);
+        Qt.callLater(sc.requestSemantic, sq, true);
         if (semResultsFor !== sq) return [];
         var seen = {};
         for (var i = 0; taken && i < taken.length; i++) seen[String(taken[i].title)] = true;
@@ -214,8 +407,11 @@ Scope {
     property string askContext: ""    // "" | "screen" | "sel"
     property string askFor: ""        // question the answer belongs to
     property bool asking: false
-    property var streamChunks: []     // incremental tokens while asking, joined only when rendered (no O(n²) string concat)
-    property int streamTick: 0        // bumps on every chunk so the ask card binding re-evaluates
+    property var streamChunks: []     // incremental tokens while asking, joined only on 33 ms coalesced flush (AI2-PERF-003)
+    property string streamBodyText: ""// directly bound by SpotlightPanel preview pane (0/s spResults rebuilds!)
+    property string streamFirstLine: ""// directly bound by SpotlightPanel live AI row title
+    property bool streamActive: false // flips 0->1 once on first token so askItems() transitions without per-token rebuilds
+    property bool streamDirty: false
     property var reply: null
     property string feedback: ""
     property int reqSeq: 0
@@ -234,14 +430,47 @@ Scope {
         var m = /^@(screen|sel)\b/i.exec(String(q || "").trim());
         return m ? m[1].toLowerCase() : "";
     }
-    function isPrewarmTrigger(q) { return sc.aiEnabled && /^(?:\?\s+|ask\s+|@screen\b|@sel\b)/i.test(String(q || "").replace(/^\s+/, "")); }
+    // AI2-BUG-020: match "?warum" without a space after "?" just like isAsk().
+    function isPrewarmTrigger(q) { return sc.aiEnabled && /^(?:\?\s*\S|\?\s+|ask\s+|@screen\b|@sel\b)/i.test(String(q || "").replace(/^\s+/, "")); }
     function maybePrewarm(q) { if (isPrewarmTrigger(q)) prewarm(); }
     function question(q) {
         return String(q || "").trim().replace(/^(\?\s*|ask\s+|@screen\b[\s:,+-]*|@sel\b[\s:,+-]*)/i, "").replace(/^["“„](.*)["”“]$/, "$1").trim();
     }
+    Timer {
+        id: streamFlushTimer
+        interval: 33
+        repeat: false
+        onTriggered: sc.flushStream()
+    }
     function streamBody() { return streamChunks.join(""); }
-    function appendStream(d) { streamChunks.push(d); streamTick++; }
-    function clearStream() { streamChunks = []; streamTick++; }
+    function flushStream() {
+        streamFlushTimer.stop();
+        if (!streamDirty) return;
+        streamDirty = false;
+        var joined = streamChunks.join("");
+        streamBodyText = joined;
+        var nl = joined.indexOf("\n");
+        streamFirstLine = nl >= 0 ? joined.slice(0, nl) : joined;
+    }
+    function appendStream(d) {
+        if (!d) return;
+        streamChunks.push(d);
+        streamDirty = true;
+        if (!streamActive) {
+            streamActive = true;
+            flushStream();
+            return;
+        }
+        if (!streamFlushTimer.running) streamFlushTimer.start();
+    }
+    function clearStream() {
+        streamFlushTimer.stop();
+        streamChunks = [];
+        streamDirty = false;
+        streamActive = false;
+        streamBodyText = "";
+        streamFirstLine = "";
+    }
     // Escape in Spotlight: drop the running answer instead of waiting out the 160 s deadline.
     function cancelAsk() {
         if (!asking) return;
@@ -317,6 +546,7 @@ Scope {
         } else if (msg.type === "done") {
             if (asking && Number(msg.id) === activeReqId) {
                 askTimeout.stop();
+                flushStream();
                 feedback = msgRunActions(msg);
                 reply = msg;
                 askFor = askQ;
@@ -337,10 +567,11 @@ Scope {
     }
 
     function askItems(q) {
-        var qq = question(q), mode = contextMode(q), tick = streamTick;   // read streamTick so token updates re-evaluate
+        var qq = question(q), mode = contextMode(q);
+        // AI2-PERF-003: do NOT read streamBodyText/streamChunks here; SpotlightPanel binds live tokens directly
+        // to sc.streamBodyText / sc.streamFirstLine so spResults rebuilds 0/s during 175 tok/s streaming.
         var answered = reply !== null && askFor === qq && askContext === mode && !asking;
-        var streaming = asking && askQ === qq && askContext === mode && streamChunks.length > 0;
-        var streamVal = streaming ? streamBody() : "";
+        var streaming = asking && askQ === qq && askContext === mode && streamActive;
         if (aiEnabled && !asking && !answered && (Date.now() - lastPrewarmMs >= 15000)) {
             Qt.callLater(sc.prewarm);
         }
@@ -350,9 +581,9 @@ Scope {
             sub = I18n.tr("Turn it on in System Settings → Spotlight");
             body = sub;
         } else if (streaming) {
-            title = streamVal.split("\n")[0];
+            title = I18n.tr("Shell AI");
             sub = I18n.tr("Shell AI");
-            body = streamVal;
+            body = "";
         } else if (asking && askQ === qq) {
             title = (mode === "screen" ? I18n.tr("Screen") : mode === "sel" ? I18n.tr("Selection") : qq);
             sub = I18n.tr("Shell AI · " + (mode === "screen" ? "Analysing the active window…" : mode === "sel" ? "Reading the selection…" : "Thinking…"));
@@ -376,7 +607,7 @@ Scope {
         }
         return [{
             title: title, sub: sub, glyph: mode === "screen" ? "image" : (mode === "sel" ? "clipboard" : "bolt"), keepOpen: true,
-            card: { kind: "ai", title: (answered || streaming) ? I18n.tr("Shell AI") : qq, subtitle: (answered || streaming) ? qq : sub, body: body },
+            card: { kind: "ai", live: streaming, title: (answered || streaming) ? I18n.tr("Shell AI") : qq, subtitle: (answered || streaming) ? qq : sub, body: body },
             run: function () {
                 if (sc.aiEnabled) sc.ask(qq, mode);
                 else if (sc.bar && sc.bar.openSettings) sc.bar.openSettings("spotlight");
@@ -402,7 +633,8 @@ Scope {
         activeReqId = ++reqSeq;
         askTimeout.interval = mode === "screen" ? 220000 : 160000;
         askTimeout.restart();
-        sendClient({ op: "ask", id: activeReqId, q: qq, stream: mode !== "screen", context: mode ? { mode: mode } : undefined });
+        // AI2-PERF-009: stream: true also for @screen vision responses.
+        sendClient({ op: "ask", id: activeReqId, q: qq, stream: true, context: mode ? { mode: mode } : undefined });
     }
     Timer {
         id: askTimeout

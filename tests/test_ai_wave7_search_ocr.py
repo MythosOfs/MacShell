@@ -186,7 +186,7 @@ class SpotlightDaemonTest(Base):
 
         # Idle timeout exits on its own and removes the socket.
         idle_sock = self.track(self.t / "idle-spot.sock")
-        extra_idle = {"MACSHELL_SPOTLIGHT_DAEMON_SOCKET": idle_sock, "MACSHELL_SPOTLIGHT_DAEMON_IDLE": "0.25"}
+        extra_idle = {"MACSHELL_SPOTLIGHT_DAEMON_SOCKET": idle_sock, "MACSHELL_SPOTLIGHT_DAEMON_IDLE": "0.6"}
         self.cli(SPOT, ["search", "orchid"], extra_idle)
         idle_pid = peer_pid(idle_sock)
         self.assertTrue(self.wait_gone(idle_sock, idle_pid, timeout=5))
@@ -241,7 +241,7 @@ class SemanticDaemonTest(Base):
 
         idle_sock = self.track(self.t / "idle-sem.sock")
         extra_idle = {"MACSHELL_XERJ_URL": self.xerj, "MACSHELL_SEMANTIC_DAEMON_SOCKET": idle_sock,
-                      "MACSHELL_SEMANTIC_DAEMON_IDLE": "0.25"}
+                      "MACSHELL_SEMANTIC_DAEMON_IDLE": "0.6"}
         self.cli(SEM, ["search", "vulkan"], extra_idle)
         idle_pid = peer_pid(idle_sock)
         self.assertTrue(self.wait_gone(idle_sock, idle_pid, timeout=5))
@@ -307,7 +307,7 @@ class EmbeddingFallbackTest(Base):
         # Same path through the persistent CLI daemon.
         idle_sock = self.track(self.cache / "macbar" / "run" / "semantic-search.sock")
         out = json.loads(self.cli(SEM, ["search", "Hund", "--limit", "5"],
-                                  {**env, "MACSHELL_SEMANTIC_DAEMON_IDLE": "0.3"}))
+                                  {**env, "MACSHELL_SEMANTIC_DAEMON_IDLE": "0.6"}))
         self.assertEqual(out[0]["title"], "haustier.md")
         idle_pid = peer_pid(idle_sock)
         self.assertTrue(self.wait_gone(idle_sock, idle_pid, timeout=5))
@@ -429,7 +429,7 @@ class ScreenshotDaemonTest(Base):
 
         idle_sock = self.track(self.t / "idle-shot.sock")
         extra_idle = {**extra, "MACSHELL_SCREENSHOT_DAEMON_SOCKET": idle_sock,
-                      "MACSHELL_SCREENSHOT_DAEMON_IDLE": "0.25"}
+                      "MACSHELL_SCREENSHOT_DAEMON_IDLE": "0.6"}
         self.cli(SHOT, ["search", "--", "quartz 7425"], extra_idle)
         idle_pid = peer_pid(idle_sock)
         self.assertTrue(self.wait_gone(idle_sock, idle_pid, timeout=5))
@@ -599,7 +599,7 @@ class LongSocketPathFallbackTest(Base):
     def test_long_cache_path_uses_private_tmp_dir_instead_of_bare_tmp_socket(self):
         long_cache = self.t / ("x" * 60) / ("y" * 60) / "cache"
         env = {**self.env, "XDG_CACHE_HOME": str(long_cache),
-               "MACSHELL_SEMANTIC_DAEMON_IDLE": "0.25", "MACSHELL_XERJ_URL": closed_url()}
+               "MACSHELL_SEMANTIC_DAEMON_IDLE": "0.6", "MACSHELL_XERJ_URL": closed_url()}
         notes = self.home / "Notes"
         notes.mkdir()
         (notes / "long.md").write_text("long socket path token\n", encoding="utf-8")

@@ -7,26 +7,116 @@ Image descriptions come from a local OpenAI-compatible vision server; the client
 """
 
 
-import errno
-import fcntl
-import json
-from urllib.parse import quote
 import os
-from pathlib import Path
-import re
-import shutil
-import sqlite3
 import stat
-import subprocess
 import sys
 import time
-from contextlib import closing
+
+# AI2-PERF-011: defer heavy stdlib imports (re, json, shutil, sqlite3, subprocess, pathlib, urllib.parse,
+# fcntl, errno, contextlib) until first use so `client` and CLI `search` start in a few milliseconds.
+_LAZY_MODS = {
+    "errno": "errno",
+    "fcntl": "fcntl",
+    "json": "json",
+    "re": "re",
+    "shutil": "shutil",
+    "sqlite3": "sqlite3",
+    "subprocess": "subprocess",
+    "threading": "threading",
+}
+_REGEX_SPECS = {
+    "TOKEN": (r"#?[^\W_]+", "UNICODE"),
+    "CAPTURE_NAME": (r"Screenshot-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.png", "ASCII"),
+    "BROWSER_TITLE_SUFFIX": (
+        r"(?:\s*[—–\-|·]\s*(?:"
+        r"Mozilla Firefox|Firefox Developer Edition|Firefox Nightly|Firefox|"
+        r"Google Chrome|Chromium|Brave Browser|Brave|Helium Browser|Helium|"
+        r"Zen Browser|Zen|Vivaldi|LibreWolf|Floorp|Waterfox|Opera|"
+        r"Microsoft Edge|Edge|Thorium|GNOME Web|Epiphany|Falkon|qutebrowser"
+        r")(?:\s*\([^)]*\))?"
+        r"|\s*[—–\-]\s*(?:Private Browsing|Private|Incognito|InPrivate|Privater Modus|Privates Fenster))+$",
+        "IGNORECASE",
+    ),
+    "TITLE_BADGE_PREFIX": (r"^(?:\(\d+\+?\)|\[\d+\+?\]|[•●▪◆])\s+", ""),
+    "DOMAIN_PATTERN": (
+        r"(?<![a-z0-9._-])(?:https?://)?([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,24})(?:[:/?#\s]|$)",
+        "IGNORECASE",
+    ),
+    "GEOM_PATTERN": (r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)\s*$", ""),
+}
+
+
+def _mod(name: str):
+    existing = globals().get(name)
+    if existing is not None:
+        return existing
+    mod = __import__(_LAZY_MODS[name])
+    globals()[name] = mod
+    return mod
+
+
+def _Path(p):
+    cls = globals().get("Path")
+    if cls is None:
+        from pathlib import Path as _P
+        globals()["Path"] = _P
+        cls = _P
+    return cls(p)
+
+
+def _quote(s: str, safe: str = "/") -> str:
+    fn = globals().get("quote")
+    if fn is None:
+        from urllib.parse import quote as _q
+        globals()["quote"] = _q
+        fn = _q
+    return fn(s, safe=safe)
+
+
+def _closing(thing):
+    fn = globals().get("closing")
+    if fn is None:
+        from contextlib import closing as _c
+        globals()["closing"] = _c
+        fn = _c
+    return fn(thing)
+
+
+def _rx(name: str):
+    pat = globals().get(name)
+    if pat is not None:
+        return pat
+    re_mod = _mod("re")
+    expr, flag_name = _REGEX_SPECS[name]
+    pat = re_mod.compile(expr, getattr(re_mod, flag_name) if flag_name else 0)
+    globals()[name] = pat
+    return pat
+
+
+def __getattr__(name: str):
+    if name in _LAZY_MODS:
+        return _mod(name)
+    if name in _REGEX_SPECS:
+        return _rx(name)
+    if name == "Path":
+        from pathlib import Path as _P
+        globals()["Path"] = _P
+        return _P
+    if name == "quote":
+        from urllib.parse import quote as _q
+        globals()["quote"] = _q
+        return _q
+    if name == "closing":
+        from contextlib import closing as _c
+        globals()["closing"] = _c
+        return _c
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
-TOKEN = re.compile(r"#?[^\W_]+", re.UNICODE)
 VISION_MAX_SIDE = 1440
-CAPTURE_NAME = re.compile(r"Screenshot-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.png", re.ASCII)
+VISION_TIMEOUT_MAX = 180.0
 XATTR_WINDOW_CLASS = "user.macshell.window_class"
 XATTR_WINDOW_TITLE = "user.macshell.window_title"
 BROWSER_NAMES = {
@@ -311,22 +401,6 @@ GENERIC_PAGE_SEGMENTS = frozenset({
     "untitled", "index", "docs", "documentation", "help", "support", "profile", "account",
 })
 GENERIC_SUBDOMAINS = frozenset({"www", "m", "en", "de", "docs", "app", "mail", "auth", "login", "status", "web", "old", "new"})
-BROWSER_TITLE_SUFFIX = re.compile(
-    r"(?:\s*[—–\-|·]\s*(?:"
-    r"Mozilla Firefox|Firefox Developer Edition|Firefox Nightly|Firefox|"
-    r"Google Chrome|Chromium|Brave Browser|Brave|Helium Browser|Helium|"
-    r"Zen Browser|Zen|Vivaldi|LibreWolf|Floorp|Waterfox|Opera|"
-    r"Microsoft Edge|Edge|Thorium|GNOME Web|Epiphany|Falkon|qutebrowser"
-    r")(?:\s*\([^)]*\))?"
-    r"|\s*[—–\-]\s*(?:Private Browsing|Private|Incognito|InPrivate|Privater Modus|Privates Fenster))+$",
-    re.IGNORECASE,
-)
-TITLE_BADGE_PREFIX = re.compile(r"^(?:\(\d+\+?\)|\[\d+\+?\]|[•●▪◆])\s+")
-DOMAIN_PATTERN = re.compile(
-    r"(?<![a-z0-9._-])(?:https?://)?([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,24})(?:[:/?#\s]|$)",
-    re.IGNORECASE,
-)
-GEOM_PATTERN = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)\s*$")
 SEARCH_ALIASES = (("diagramm", "graph", "grafik", "chart"),) + tuple(
     (english, *(german + ending for ending in ("", "e", "er", "es", "en", "em")))
     for english, german in (("blue", "blau"), ("green", "grün"), ("red", "rot"),
@@ -362,18 +436,23 @@ PROMPT_WITH_WINDOW_APP = (
 
 
 def storage():
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return cache / "macbar" / "screenshot-search"
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return _Path(os.path.join(cache, "macbar", "screenshot-search"))
+
+
+def _storage_str() -> str:
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(cache, "macbar", "screenshot-search")
 
 
 def desktop_folder():
-    if shutil.which("xdg-user-dir"):
-        result = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True,
-                                text=True, timeout=5, check=False)
+    if _mod("shutil").which("xdg-user-dir"):
+        result = _mod("subprocess").run(["xdg-user-dir", "DESKTOP"], capture_output=True,
+                                        text=True, timeout=5, check=False)
         path = result.stdout.strip()
-        if result.returncode == 0 and path and Path(path) != Path.home():
-            return Path(path)
-    return Path.home() / "Desktop"
+        if result.returncode == 0 and path and _Path(path) != _Path(os.path.expanduser("~")):
+            return _Path(path)
+    return _Path(os.path.join(os.path.expanduser("~"), "Desktop"))
 
 
 def file_stamp(info):
@@ -384,8 +463,9 @@ def file_stamp(info):
 
 def screenshot_files(folder):
     desktop = desktop_folder().resolve()
-    path = Path(folder).expanduser() if folder else Path.home() / "Pictures" / "Screenshots"
-    chosen = (Path.home() / path).resolve()
+    home = _Path(os.path.expanduser("~"))
+    path = _Path(folder).expanduser() if folder else home / "Pictures" / "Screenshots"
+    chosen = (home / path).resolve()
     for source in dict.fromkeys((desktop, chosen)):
         try:
             entries = list(source.iterdir())
@@ -394,7 +474,7 @@ def screenshot_files(folder):
         for image in entries:
             if image.suffix.lower() not in IMAGE_TYPES:
                 continue
-            if source in (desktop, Path.home().resolve()) and not image.name.lower().startswith("screenshot-"):
+            if source in (desktop, home.resolve()) and not image.name.lower().startswith("screenshot-"):
                 continue
             try:
                 info = image.lstat()
@@ -484,11 +564,11 @@ def read_image(path, stamp):
 def tessdata_dirs():
     prefix = os.environ.get("TESSDATA_PREFIX")
     if prefix:
-        p = Path(prefix)
+        p = _Path(prefix)
         yield p / "tessdata" if (p / "tessdata").is_dir() else p
-    yield Path.home() / ".local/share/tessdata"
-    yield Path("/usr/share/tessdata")
-    yield Path("/usr/local/share/tessdata")
+    yield _Path(os.path.join(os.path.expanduser("~"), ".local/share/tessdata"))
+    yield _Path("/usr/share/tessdata")
+    yield _Path("/usr/local/share/tessdata")
 
 
 def ocr_languages():
@@ -503,19 +583,20 @@ def ocr_languages():
             installed = langs
             break
     if installed is None:
+        sub = _mod("subprocess")
         try:
-            output = subprocess.check_output(["tesseract", "--list-langs"], text=True, timeout=5)
+            output = sub.check_output(["tesseract", "--list-langs"], text=True, timeout=5)
             installed = output.splitlines()[1:]
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, sub.SubprocessError):
             installed = []
     preferred = [lang for lang in ("eng", "deu") if lang in installed]
     return "+".join(preferred or [lang for lang in installed if lang != "osd"][:1])
 
 
 def recognize(data, languages):
-    result = subprocess.run(["tesseract", "stdin", "stdout", "-l", languages], input=data,
-                            capture_output=True, timeout=35, check=True,
-                            env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+    result = _mod("subprocess").run(["tesseract", "stdin", "stdout", "-l", languages], input=data,
+                                    capture_output=True, timeout=35, check=True,
+                                    env={**os.environ, "OMP_THREAD_LIMIT": "1"})
     return result.stdout.decode("utf-8", errors="replace")[:24000]
 
 
@@ -559,7 +640,7 @@ def browser_display_name(window_class):
         return ""
     if cls in BROWSER_NAMES:
         return BROWSER_NAMES[cls]
-    tokens = [tok for tok in re.split(r"[^a-z0-9]+", cls) if tok]
+    tokens = [tok for tok in _mod("re").split(r"[^a-z0-9]+", cls) if tok]
     for keyword, name in BROWSER_KEYWORDS:
         if "-" in keyword or "_" in keyword:
             if keyword in cls:
@@ -570,6 +651,7 @@ def browser_display_name(window_class):
 
 
 def readable_class_name(window_class, window_title=""):
+    re_mod = _mod("re")
     raw = clean_text(window_class, 120)
     if not raw:
         return ""
@@ -578,14 +660,14 @@ def readable_class_name(window_class, window_title=""):
         return APP_CLASS_NAMES[low]
     if low in BROWSER_NAMES:
         return BROWSER_NAMES[low]
-    if re.fullmatch(r"steam_app_\d+", low):
-        title = re.sub(r"\s*\(C\).*$", "", clean_text(window_title, 120), flags=re.IGNORECASE)
-        title = re.sub(r"[™®©]", "", title).strip()
+    if re_mod.fullmatch(r"steam_app_\d+", low):
+        title = re_mod.sub(r"\s*\(C\).*$", "", clean_text(window_title, 120), flags=re_mod.IGNORECASE)
+        title = re_mod.sub(r"[™®©]", "", title).strip()
         if title:
             return clean_text(" ".join(title.split()[:4]), 40)
         return "Steam"
 
-    name = re.sub(r"\.(?:desktop|exe)$", "", raw, flags=re.IGNORECASE)
+    name = re_mod.sub(r"\.(?:desktop|exe)$", "", raw, flags=re_mod.IGNORECASE)
     parts = [part for part in name.split(".") if part]
     if len(parts) >= 3 and parts[0].casefold() in RDNS_PREFIXES:
         while len(parts) > 2 and parts[-1].casefold() in RDNS_GENERIC_TAILS:
@@ -596,10 +678,10 @@ def readable_class_name(window_class, window_title=""):
             candidate = parts[-2]
         name = candidate
 
-    name = re.sub(r"-\d+(?:\.\d+)+$", "", name)
-    name = re.sub(r"-(?:bin|qt|gtk|wayland|browser|emu)$", "", name, flags=re.IGNORECASE)
-    name = re.sub(r"[_\s]+", " ", name).strip(" -.")
-    if not re.search(r"[^\W_]", name, re.UNICODE):
+    name = re_mod.sub(r"-\d+(?:\.\d+)+$", "", name)
+    name = re_mod.sub(r"-(?:bin|qt|gtk|wayland|browser|emu)$", "", name, flags=re_mod.IGNORECASE)
+    name = re_mod.sub(r"[_\s]+", " ", name).strip(" -.")
+    if not re_mod.search(r"[^\W_]", name, re_mod.UNICODE):
         return ""
     return clean_text(name, 40)
 
@@ -625,22 +707,23 @@ def site_from_domain(host):
 
 
 def match_known_website(segment):
+    re_mod = _mod("re")
     cleaned = clean_text(segment, 120).strip(" -|·•:()[]\"'")
     if not cleaned:
         return ""
     low = cleaned.casefold()
     if low in KNOWN_WEBSITES:
         return KNOWN_WEBSITES[low]
-    if re.match(r"^[ru]/[a-z0-9_+-]+", low):
+    if re_mod.match(r"^[ru]/[a-z0-9_+-]+", low):
         return "Reddit"
     if ":" in cleaned:
         head = cleaned.split(":", 1)[0].strip().casefold()
         if head in KNOWN_WEBSITES:
             return KNOWN_WEBSITES[head]
-    no_tld = re.sub(r"\.[a-z]{2,6}$", "", low)
+    no_tld = re_mod.sub(r"\.[a-z]{2,6}$", "", low)
     if no_tld in KNOWN_WEBSITES:
         return KNOWN_WEBSITES[no_tld]
-    domain_match = DOMAIN_PATTERN.search(cleaned)
+    domain_match = _rx("DOMAIN_PATTERN").search(cleaned)
     if domain_match:
         host = domain_match.group(1).casefold()
         for i in range(len(host.split(".")) - 1):
@@ -651,20 +734,21 @@ def match_known_website(segment):
 
 
 def website_from_title(window_title):
+    re_mod = _mod("re")
     title = clean_text(window_title, 240)
     if not title:
         return ""
-    title = TITLE_BADGE_PREFIX.sub("", title).strip()
-    title = BROWSER_TITLE_SUFFIX.sub("", title).strip()
+    title = _rx("TITLE_BADGE_PREFIX").sub("", title).strip()
+    title = _rx("BROWSER_TITLE_SUFFIX").sub("", title).strip()
     if not title or title.casefold() in BROWSER_INTERNAL_TITLES:
         return ""
 
-    if re.search(r"(?:^|\s)(?:/|on)\s*(?:X|Twitter)(?:\s*:|$)", title, re.IGNORECASE):
+    if re_mod.search(r"(?:^|\s)(?:/|on)\s*(?:X|Twitter)(?:\s*:|$)", title, re_mod.IGNORECASE):
         return "Twitter"
     if title.casefold() in ("x", "twitter"):
         return "Twitter"
 
-    segments = [seg.strip() for seg in re.split(r"\s+(?:[—–\-|·•]|::)\s+", title) if seg.strip()]
+    segments = [seg.strip() for seg in re_mod.split(r"\s+(?:[—–\-|·•]|::)\s+", title) if seg.strip()]
     if not segments:
         return ""
 
@@ -681,7 +765,7 @@ def website_from_title(window_title):
             return site
 
     for seg in order:
-        domain_match = DOMAIN_PATTERN.search(seg)
+        domain_match = _rx("DOMAIN_PATTERN").search(seg)
         if domain_match:
             site = site_from_domain(domain_match.group(1))
             if site:
@@ -690,7 +774,7 @@ def website_from_title(window_title):
     if len(segments) >= 2:
         tail = segments[-1].strip(" -|·•:()[]\"'")
         if (2 <= len(tail) <= 24 and 1 <= len(tail.split()) <= 2
-                and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .+\-]*", tail)
+                and re_mod.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .+\-]*", tail)
                 and not tail.isdecimal() and tail.casefold() not in GENERIC_PAGE_SEGMENTS):
             return tail
     return ""
@@ -708,7 +792,8 @@ def prepend_app(app, title):
         return title
     if not title:
         return clean_text(app, 120)
-    if re.match(rf"^{re.escape(app)}(?:[^\w]|$)", title, re.IGNORECASE):
+    re_mod = _mod("re")
+    if re_mod.match(rf"^{re_mod.escape(app)}(?:[^\w]|$)", title, re_mod.IGNORECASE):
         return title
     return clean_text(f"{app} {title}", 120)
 
@@ -795,14 +880,15 @@ def pick_window_at(cx, cy, monitors, clients, monitor_name="", active_ws_id=None
 
 
 def hyprctl_json(command):
+    sub = _mod("subprocess")
     try:
-        result = subprocess.run(["hyprctl", "-j", command], capture_output=True, text=True, timeout=2, check=False)
-    except (OSError, subprocess.SubprocessError):
+        result = sub.run(["hyprctl", "-j", command], capture_output=True, text=True, timeout=2, check=False)
+    except (OSError, sub.SubprocessError):
         return None
     if result.returncode != 0 or not result.stdout.strip():
         return None
     try:
-        return json.loads(result.stdout)
+        return _mod("json").loads(result.stdout)
     except ValueError:
         return None
 
@@ -832,7 +918,7 @@ def resolve_hyprland_window(mode, arg1="", arg2="", arg3=""):
             return "", ""
         return pick_window_at(lx, ly, monitors, clients, monitor_name=arg1)
     if mode == "geom":
-        match = GEOM_PATTERN.match(arg1 or "")
+        match = _rx("GEOM_PATTERN").match(arg1 or "")
         if not match:
             return "", ""
         x, y, w, h = map(float, match.groups())
@@ -848,8 +934,8 @@ def resolve_hyprland_window(mode, arg1="", arg2="", arg3=""):
 
 
 def rename_capture(path, stamp, title, since_ms):
-    source = Path(path)
-    if not since_ms or not title or not CAPTURE_NAME.fullmatch(source.name):
+    source = _Path(path)
+    if not since_ms or not title or not _rx("CAPTURE_NAME").fullmatch(source.name):
         return path, stamp
 
     info = source.lstat()
@@ -858,45 +944,63 @@ def rename_capture(path, stamp, title, since_ms):
 
     # Use only letters and numbers from the model's title, and keep the original timestamp.
     import unicodedata
-    words = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", title).casefold())
+    words = _mod("re").findall(r"[^\W_]+", unicodedata.normalize("NFKC", title).casefold())
     slug = "-".join(word for word in words if not word.isdecimal())[:48].rstrip("-")
     if not slug:
         return path, stamp
 
     import ctypes
+    err_mod = _mod("errno")
     # Linux renameat2 guarantees that a concurrently created destination is never overwritten.
     rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     if rename is None:
-        raise OSError(errno.ENOSYS, "atomic no-replace rename unavailable")
+        raise OSError(err_mod.ENOSYS, "atomic no-replace rename unavailable")
     for attempt in range(1, 100):
         suffix = f"-{attempt}" if attempt > 1 else ""
         target = source.with_name(f"{source.stem} -- {slug}{suffix}{source.suffix}")
         if rename(-100, os.fsencode(source), -100, os.fsencode(target), 1) == 0:
             return str(target), file_stamp(target.lstat())
         error = ctypes.get_errno()
-        if error != errno.EEXIST:
+        if error != err_mod.EEXIST:
             raise OSError(error, os.strerror(error))
-    raise OSError(errno.EEXIST, "no unused screenshot name")
+    raise OSError(err_mod.EEXIST, "no unused screenshot name")
+
+
+def vision_timeout(prompt_text: str = "", max_tokens: int = 512) -> float:
+    """AI2-BUG-013: dynamic HTTP timeout for screenshot vision indexing (CPU-safe, configurable via env)."""
+    raw = os.environ.get("MACSHELL_SCREENSHOT_VISION_TIMEOUT")
+    if raw:
+        try:
+            return max(5.0, min(600.0, float(raw)))
+        except ValueError:
+            pass
+    try:
+        image_tokens = max(64, min(4096, int(os.environ.get("MACSHELL_IMAGE_MAX_TOKENS") or 256)))
+    except ValueError:
+        image_tokens = 256
+    prompt_tokens = image_tokens + len(prompt_text) // 3 + 64
+    return min(VISION_TIMEOUT_MAX, max(60.0, 10.0 + prompt_tokens / 20.0 + max_tokens / 4.0))
 
 
 def describe(data, mime_type, port, window_app=""):
     import http.client
     import base64
+    json_mod = _mod("json")
     # Direct loopback connection: no proxy or redirected uploads, and only to a listener that belongs to
     # this user (a foreign process that grabbed the port must never receive the screenshot). Asked first:
     # while the model server is down every index pass ends here, before it resizes an image for nobody.
     if not _port_owned_by_current_uid(port):
         raise OSError("vision port is not owned by the current user")
-    magick = shutil.which("magick")
+    magick = _mod("shutil").which("magick")
     if magick:
         codec = mime_type.split("/", 1)[1]
         # Limit visual tokens without touching the original or lowering OCR resolution.
-        resized = subprocess.run([magick, "-limit", "thread", "2", "-limit", "width", "16384",
-                                  "-limit", "height", "16384", "-limit", "memory", "384MiB",
-                                  "-limit", "map", "768MiB", "-limit", "disk", "0",
-                                  f"{codec}:-[0]", "-resize", f"{VISION_MAX_SIDE}x{VISION_MAX_SIDE}>",
-                                  "-background", "white", "-alpha", "remove", "-strip", "-quality", "88", "jpeg:-"],
-                                 input=data, capture_output=True, timeout=20, check=True)
+        resized = _mod("subprocess").run([magick, "-limit", "thread", "2", "-limit", "width", "16384",
+                                          "-limit", "height", "16384", "-limit", "memory", "384MiB",
+                                          "-limit", "map", "768MiB", "-limit", "disk", "0",
+                                          f"{codec}:-[0]", "-resize", f"{VISION_MAX_SIDE}x{VISION_MAX_SIDE}>",
+                                          "-background", "white", "-alpha", "remove", "-strip", "-quality", "88", "jpeg:-"],
+                                         input=data, capture_output=True, timeout=20, check=True)
         data, mime_type = resized.stdout, "image/jpeg"
     encoded = base64.b64encode(data).decode("ascii")
     prompt = PROMPT_WITH_WINDOW_APP if window_app else PROMPT
@@ -913,17 +1017,17 @@ def describe(data, mime_type, port, window_app=""):
     if token:
         headers["Authorization"] = "Bearer " + token
     try:
-        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=60)) as conn:
-            conn.request("POST", "/v1/chat/completions", json.dumps(request), headers)
+        with _closing(http.client.HTTPConnection("127.0.0.1", port, timeout=vision_timeout(prompt, 512))) as conn:
+            conn.request("POST", "/v1/chat/completions", json_mod.dumps(request), headers)
             response = conn.getresponse()
             if response.status in (400, 413, 422):
                 raise ImageRejected
             if response.status != 200:
                 raise OSError(f"vision server HTTP {response.status}")
-            text = json.loads(response.read(128 * 1024))["choices"][0]["message"]["content"]
+            text = json_mod.loads(response.read(128 * 1024))["choices"][0]["message"]["content"]
     except http.client.HTTPException as error:
         raise OSError(str(error)) from error
-    result = json.loads(text)
+    result = json_mod.loads(text)
     title = clean_text(result["title"], 120)
     # Window metadata wins over model guesses; fall back to the model's app field only when absent.
     app = clean_text(window_app, 40) if window_app else clean_text(result.get("app"), 40)
@@ -947,15 +1051,17 @@ def _ocr_workers() -> int:
 
 def _ocr_pending(pending, languages):
     """OCR up to 24 screenshots with a bounded worker pool; same text per image as the serial path."""
+    sub = _mod("subprocess")
+
     def one(row):
         rowid, path, stamp = row
         try:
             return rowid, recognize(read_image(path, stamp), languages)
         except (OSError, ImageChanged):
             return rowid, None
-        except subprocess.TimeoutExpired:
+        except sub.TimeoutExpired:
             return rowid, None
-        except (subprocess.SubprocessError, ValueError):
+        except (sub.SubprocessError, ValueError):
             return rowid, None
         except Exception:
             return rowid, None
@@ -968,6 +1074,7 @@ def _ocr_pending(pending, languages):
 
 
 def index(db, folder, port, rename_since_ms):
+    sub = _mod("subprocess")
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS shots USING fts5(
         name, title, description, tags, ocr, path UNINDEXED, stamp UNINDEXED,
@@ -982,10 +1089,10 @@ def index(db, folder, port, rename_since_ms):
             else:
                 del files[path]
         db.executemany("INSERT INTO shots(name, path, stamp, modified) VALUES (?, ?, ?, ?)",
-                       [(Path(path).name, path, stamp, mtime) for path, (stamp, mtime) in files.items()])
+                       [(os.path.basename(path), path, stamp, mtime) for path, (stamp, mtime) in files.items()])
 
     # tesseract --list-langs starts a process on every pass; with an empty index there is nothing to OCR or re-OCR.
-    languages = ocr_languages() if shutil.which("tesseract") and db.execute("SELECT 1 FROM shots LIMIT 1").fetchone() else ""
+    languages = ocr_languages() if _mod("shutil").which("tesseract") and db.execute("SELECT 1 FROM shots LIMIT 1").fetchone() else ""
     if languages:
         pending = db.execute("""SELECT rowid, path, stamp FROM shots
             WHERE ocr_lang IS NULL OR ocr_lang <> ? ORDER BY modified DESC LIMIT 24""",
@@ -1012,12 +1119,13 @@ def index(db, folder, port, rename_since_ms):
             window_class, window_title = read_window_xattrs(path)
             window_app = app_prefix_from_window(window_class, window_title)
             try:
-                metadata = describe(data, IMAGE_TYPES[Path(path).suffix.lower()], port, window_app=window_app)
+                ext = os.path.splitext(path)[1].lower()
+                metadata = describe(data, IMAGE_TYPES[ext], port, window_app=window_app)
             except ImageRejected:
                 with db:
                     db.execute("UPDATE shots SET vision_done=-1 WHERE rowid=?", (rowid,))
                 continue  # A permanently rejected image must not block the queue. OCR remains searchable.
-            except (KeyError, IndexError, TypeError, ValueError, subprocess.SubprocessError):
+            except (KeyError, IndexError, TypeError, ValueError, sub.SubprocessError):
                 continue  # Bad/incomplete vision result: leave vision_done NULL so it is retried next pass.
             except TimeoutError:
                 break  # Give the local model time to finish before requesting the next image; retry next pass.
@@ -1031,7 +1139,7 @@ def index(db, folder, port, rename_since_ms):
             with db:
                 db.execute("""UPDATE shots SET title=?, description=?, tags=?, vision_done=1,
                     path=?, name=?, stamp=? WHERE rowid=?""",
-                           (*metadata, path, Path(path).name, stamp, rowid))
+                           (*metadata, path, os.path.basename(path), stamp, rowid))
     pending = False
     if languages and db.execute("SELECT 1 FROM shots WHERE ocr_lang IS NULL OR ocr_lang <> ? LIMIT 1",
                                 (languages,)).fetchone():
@@ -1041,13 +1149,95 @@ def index(db, folder, port, rename_since_ms):
     return {"ocr": bool(languages), "vision": vision, "pending": pending}
 
 
-def search(query):
-    path = storage() / "index.sqlite3"
-    if not path.is_file():
+# ── AI2-PERF-011: cached read-only SQLite connection keyed by (ino, mtime, wal_mtime) ──
+
+_DB_CACHE: dict[str, tuple[tuple[int, int, int, int, int, int], object]] = {}
+_DB_LOCK = None
+_DB_ATEXIT = False
+
+
+def _register_db_atexit() -> None:
+    global _DB_ATEXIT
+    if not _DB_ATEXIT:
+        import atexit
+        atexit.register(_close_db_cache)
+        _DB_ATEXIT = True
+
+
+def _db_lock():
+    global _DB_LOCK
+    if _DB_LOCK is None:
+        _DB_LOCK = _mod("threading").Lock()
+    return _DB_LOCK
+
+
+def _db_stat_key(db_path: str) -> tuple[int, int, int, int, int, int] | None:
+    try:
+        st = os.stat(db_path)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+    except OSError:
+        return None
+    try:
+        wst = os.stat(db_path + "-wal")
+        wal_sig = (wst.st_ino, wst.st_mtime_ns, wst.st_size)
+    except OSError:
+        wal_sig = (0, 0, 0)
+    return (st.st_ino, st.st_mtime_ns, st.st_size, wal_sig[0], wal_sig[1], wal_sig[2])
+
+
+def _close_db_cache() -> None:
+    if not _DB_CACHE:
+        return
+    with _db_lock():
+        for _key, con in list(_DB_CACHE.values()):
+            try:
+                con.close()
+            except Exception:
+                pass
+        _DB_CACHE.clear()
+
+
+def _is_regular_non_symlink(path: str) -> bool:
+    try:
+        st = os.lstat(path)
+        return stat.S_ISREG(st.st_mode)
+    except OSError:
+        return False
+
+
+def _open_search_db(db_path: str):
+    sqlite = _mod("sqlite3")
+    # Path.as_uri() imports urllib.request -> http.client -> ssl/email (~30-100 ms) on every search.
+    # Build the file: URI ourselves (same percent-encoding) so a search never pays for the HTTP stack.
+    uri = "file://" + _quote(db_path, safe="/")
+    try:
+        # Normal read-only connection: sees committed WAL rows from a concurrent index pass.
+        return sqlite.connect(uri + "?mode=ro", uri=True, timeout=2, check_same_thread=False), False
+    except sqlite.OperationalError:
+        # Read-only FS or a WAL left over from before a reboot: fall back to an immutable snapshot that
+        # SQLite can open without recovering/rewriting the database.
+        return sqlite.connect(uri + "?mode=ro&immutable=1", uri=True, timeout=2, check_same_thread=False), True
+
+
+def search(query, limit: int = 60):
+    db_path = os.path.join(_storage_str(), "index.sqlite3")
+    stat_key = _db_stat_key(db_path)
+    if stat_key is None:
+        if db_path in _DB_CACHE:
+            with _db_lock():
+                old = _DB_CACHE.pop(db_path, None)
+                if old:
+                    try:
+                        old[1].close()
+                    except Exception:
+                        pass
         return []
-    terms = TOKEN.findall(query[:400])[:12]
+    terms = _rx("TOKEN").findall(query[:400])[:12]
     if query and not terms:
         return []
+    limit = max(1, min(60, int(limit)))
+
     # Quote individual words; don't interpret user input as raw FTS5 syntax.
     def match_term(term):
         if term.startswith("#"):
@@ -1063,24 +1253,65 @@ def search(query):
         args = (match,)
     else:
         sql += "ORDER BY modified DESC"
-    # Path.as_uri() imports urllib.request -> http.client -> ssl/email (~30-100 ms) on every search.
-    # Build the file: URI ourselves (same percent-encoding) so a search never pays for the HTTP stack.
-    uri = "file://" + quote(str(path), safe="/")
+    sqlite = _mod("sqlite3")
+    with _db_lock():
+        cached = _DB_CACHE.get(db_path)
+        db = cached[1] if (cached and cached[0] == stat_key) else None
+        if db is None:
+            if cached:
+                try:
+                    cached[1].close()
+                except Exception:
+                    pass
+                _DB_CACHE.pop(db_path, None)
+            db, _imm = _open_search_db(db_path)
+            if len(_DB_CACHE) >= 4:
+                for _k, old_con in list(_DB_CACHE.values()):
+                    try:
+                        old_con.close()
+                    except Exception:
+                        pass
+                _DB_CACHE.clear()
+            _DB_CACHE[db_path] = (stat_key, db)
+            _register_db_atexit()
+        try:
+            rows = db.execute(sql + " LIMIT 60", args).fetchall()
+        except sqlite.OperationalError:
+            # Connection may have hit a read-only FS or WAL recovery error: reopen via fallback once.
+            _DB_CACHE.pop(db_path, None)
+            try:
+                db.close()
+            except Exception:
+                pass
+            uri = "file://" + _quote(db_path, safe="/")
+            db = sqlite.connect(uri + "?mode=ro&immutable=1", uri=True, timeout=2, check_same_thread=False)
+            _DB_CACHE[db_path] = (stat_key, db)
+            _register_db_atexit()
+            rows = db.execute(sql + " LIMIT 60", args).fetchall()
+    out = []
+    for path, title, desc, tags in rows:
+        if _is_regular_non_symlink(path):
+            out.append({"path": path, "title": title or "", "description": desc or "",
+                        "tags": tags.splitlines() if tags else []})
+            if len(out) >= limit:
+                break
+    return out
+
+
+# ── persistent query daemon & NDJSON client (AI-PERF-008 / AI2-PERF-001 / AI2-BUG-003) ──
+
+def _unix_peer_ok(sock) -> bool:
+    """Only accept same-uid peers via SO_PEERCRED."""
+    import socket
+    import struct
+    if not hasattr(socket, "SO_PEERCRED"):
+        return True
     try:
-        # Normal read-only connection: sees committed WAL rows from a concurrent index pass.
-        with closing(sqlite3.connect(uri + "?mode=ro", uri=True, timeout=2)) as db:
-            rows = db.execute(sql + " LIMIT 60", args).fetchall()
-    except sqlite3.OperationalError:
-        # Read-only FS or a WAL left over from before a reboot: fall back to an immutable snapshot that
-        # SQLite can open without recovering/rewriting the database.
-        with closing(sqlite3.connect(uri + "?mode=ro&immutable=1", uri=True, timeout=2)) as db:
-            rows = db.execute(sql + " LIMIT 60", args).fetchall()
-    return [{"path": path, "title": title or "", "description": desc or "",
-             "tags": tags.splitlines() if tags else []}
-            for path, title, desc, tags in rows if Path(path).is_file() and not Path(path).is_symlink()]
+        _pid, uid, _gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    except (OSError, struct.error):
+        return False
+    return uid == os.getuid()
 
-
-# ── persistent query daemon (AI-PERF-008) ───────────────────────────────────
 
 def _daemon_socket_path() -> str:
     for key in ("MACSHELL_SCREENSHOT_DAEMON_SOCKET", "MACSHELL_SCREENSHOT_SEARCH_SOCKET",
@@ -1109,67 +1340,196 @@ def _daemon_idle() -> float:
     return 60.0
 
 
-def _daemon_call(req: dict, timeout: float = 30.0):
+def _client_idle() -> float:
+    for key in ("MACSHELL_SCREENSHOT_CLIENT_IDLE", "MACSHELL_CLIENT_IDLE"):
+        raw = os.environ.get(key)
+        if raw:
+            try:
+                return max(0.05, min(86400.0, float(raw)))
+            except ValueError:
+                pass
+    return 600.0
+
+
+def _daemon_connect(timeout: float = 30.0):
     import socket
     path = _daemon_socket_path()
 
-    def attempt():
+    def connect_once():
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(timeout)
         try:
             s.connect(path)
-            s.sendall(json.dumps(req, separators=(",", ":")).encode("utf-8") + b"\n")
-            buf = b""
-            while b"\n" not in buf and len(buf) < 4 * 1024 * 1024:
-                chunk = s.recv(65536)
-                if not chunk:
-                    break
-                buf += chunk
-            if not buf:
-                raise OSError("empty daemon response")
-            resp = json.loads(buf.split(b"\n", 1)[0].decode("utf-8", errors="replace"))
-            if not isinstance(resp, dict) or not resp.get("ok"):
-                raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
-            return resp.get("result")
+            return s
+        except BaseException:
+            try:
+                s.close()
+            except OSError:
+                pass
+            raise
+
+    try:
+        return connect_once()
+    except OSError:
+        pass
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fcntl_mod = _mod("fcntl")
+    sub = _mod("subprocess")
+    with open(path + ".lock", "a+", encoding="utf-8") as lock:
+        fcntl_mod.flock(lock.fileno(), fcntl_mod.LOCK_EX)
+        try:
+            return connect_once()
+        except OSError:
+            pass
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        sub.Popen([sys.executable, "-B", os.path.abspath(__file__), "serve"], env=env,
+                  stdin=sub.DEVNULL, stdout=sub.DEVNULL, stderr=sub.DEVNULL,
+                  start_new_session=True, close_fds=True)
+        deadline = time.monotonic() + 5.0
+        last_error = None
+        while time.monotonic() < deadline:
+            try:
+                return connect_once()
+            except OSError as error:
+                last_error = error
+                time.sleep(0.01)
+        raise OSError(f"screenshot daemon did not start: {last_error}")
+
+
+def _sock_roundtrip(sock, req: dict, timeout: float = 30.0):
+    json_mod = _mod("json")
+    sock.settimeout(timeout)
+    sock.sendall(json_mod.dumps(req, separators=(",", ":")).encode("utf-8") + b"\n")
+    buf = b""
+    while b"\n" not in buf and len(buf) < 4 * 1024 * 1024:
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+    if not buf:
+        raise OSError("empty daemon response")
+    resp = json_mod.loads(buf.split(b"\n", 1)[0].decode("utf-8", errors="replace"))
+    if not isinstance(resp, dict) or not resp.get("ok"):
+        raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
+    return resp.get("result")
+
+
+def _daemon_call(req: dict, timeout: float = 30.0):
+    last_err = None
+    for _attempt in range(2):
+        s = _daemon_connect(timeout=timeout)
+        try:
+            return _sock_roundtrip(s, req, timeout=timeout)
+        except (OSError, ValueError) as err:
+            last_err = err
         finally:
             try:
                 s.close()
             except OSError:
                 pass
+    raise OSError(f"screenshot daemon call failed: {last_err}")
+
+
+def client_loop() -> int:
+    """Persistent stdin/stdout NDJSON client for ScreenshotSearch.qml (AI2-PERF-001: 0 forks per keystroke)."""
+    import select
+    json_mod = _mod("json")
+    sys.stdout.write('{"type":"ready"}\n')
+    sys.stdout.flush()
+    idle = _client_idle()
+    sock = None
+    pending = b""
+    quiet_since = time.monotonic()
+
+    def drop_sock() -> None:
+        nonlocal sock
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            sock = None
+
+    def call_daemon(req: dict, timeout: float = 30.0):
+        nonlocal sock
+        last_err = None
+        for _ in range(2):
+            if sock is None:
+                sock = _daemon_connect(timeout=timeout)
+            try:
+                return _sock_roundtrip(sock, req, timeout=timeout)
+            except (OSError, ValueError) as err:
+                last_err = err
+                drop_sock()
+        raise OSError(f"daemon unavailable: {last_err}")
+
+    def emit(obj: dict) -> None:
+        sys.stdout.write(json_mod.dumps(obj, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
 
     try:
-        return attempt()
-    except (OSError, ValueError):
-        pass
-    directory = os.path.dirname(path) or "."
-    os.makedirs(directory, mode=0o700, exist_ok=True)
-    import fcntl
-    with open(path + ".lock", "a+", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        try:
-            return attempt()
-        except (OSError, ValueError):
-            pass
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-        subprocess.Popen([sys.executable, "-B", os.path.abspath(__file__), "serve"], env=env,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True, close_fds=True)
-        deadline = time.monotonic() + 5.0
-        last_error = None
-        while time.monotonic() < deadline:
-            try:
-                return attempt()
-            except (OSError, ValueError) as error:
-                last_error = error
-                time.sleep(0.01)
-        raise OSError(f"screenshot daemon did not start: {last_error}")
+        while True:
+            now = time.monotonic()
+            rem = (quiet_since + idle) - now
+            if rem <= 0:
+                return 0
+            ready, _, _ = select.select([0], [], [], rem)
+            if not ready:
+                return 0
+            data = os.read(0, 65536)
+            if not data:
+                return 0
+            quiet_since = time.monotonic()
+            *lines, pending = (pending + data).split(b"\n")
+            for line in lines:
+                if not line.strip():
+                    continue
+                try:
+                    req = json_mod.loads(line.decode("utf-8", errors="replace"))
+                except ValueError:
+                    emit({"ok": False, "error": "bad request"})
+                    continue
+                if not isinstance(req, dict):
+                    emit({"ok": False, "error": "bad request"})
+                    continue
+                req_id = req.get("id", 0)
+                op = req.get("op") or req.get("cmd")
+                if op == "ping":
+                    emit({"id": req_id, "ok": True, "result": {"pong": True}})
+                elif op == "stop":
+                    drop_sock()
+                    _daemon_stop()
+                    emit({"id": req_id, "ok": True, "result": {"stopped": True}})
+                elif op == "search":
+                    query = str(req.get("query") or "")[:400]
+                    try:
+                        limit = max(1, min(60, int(req.get("limit", 60))))
+                    except (TypeError, ValueError):
+                        limit = 60
+                    try:
+                        out = call_daemon({"op": "search", "query": query, "limit": limit})
+                    except Exception:
+                        try:
+                            out = search(query, limit=limit)
+                        except Exception as err:
+                            emit({"id": req_id, "ok": False, "error": str(err)})
+                            continue
+                    emit({"id": req_id, "ok": True, "result": out if isinstance(out, list) else []})
+                else:
+                    emit({"id": req_id, "ok": False, "error": "unsupported request"})
+    finally:
+        drop_sock()
+        _close_db_cache()
 
 
 def serve() -> int:
     import select
     import signal
     import socket
-    import threading
+    fcntl_mod = _mod("fcntl")
+    json_mod = _mod("json")
+    threading_mod = _mod("threading")
     path = _daemon_socket_path()
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, mode=0o700, exist_ok=True)
@@ -1179,52 +1539,100 @@ def serve() -> int:
             return 1
     except OSError:
         return 1
-    if os.path.lexists(path):
-        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            probe.settimeout(0.2)
-            probe.connect(path)
-            return 0
-        except OSError:
+    # AI2-BUG-003: serialize bind/probe on .bind.lock and publish socket atomically after chmod(0600) + listen(64).
+    bind_lock = open(path + ".bind.lock", "a+", encoding="utf-8")
+    srv = None
+    bound_inode = None
+    tmp_path = None
+    try:
+        fcntl_mod.flock(bind_lock.fileno(), fcntl_mod.LOCK_EX)
+        if os.path.lexists(path):
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
-                info = os.lstat(path)
-                if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid():
-                    os.unlink(path)
+                probe.settimeout(0.2)
+                probe.connect(path)
+                return 0
             except OSError:
-                return 1
+                try:
+                    info = os.lstat(path)
+                    if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid():
+                        os.unlink(path)
+                except OSError:
+                    return 1
+            finally:
+                probe.close()
+        candidate_tmp = f"{path}.t{os.getpid()}"
+        use_atomic = len(candidate_tmp.encode("utf-8")) <= 100
+        bind_target = candidate_tmp if use_atomic else path
+        if use_atomic and os.path.lexists(candidate_tmp):
+            try:
+                os.unlink(candidate_tmp)
+            except OSError:
+                use_atomic = False
+                bind_target = path
+        old_umask = os.umask(0o177)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            srv.bind(bind_target)
+        except OSError:
+            srv.close()
+            srv = None
+            return 1
         finally:
-            probe.close()
-    old_umask = os.umask(0o177)
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        srv.bind(path)
-    except OSError:
-        os.umask(old_umask)
-        srv.close()
-        return 1
+            os.umask(old_umask)
+        if use_atomic:
+            tmp_path = candidate_tmp
+        try:
+            os.chmod(bind_target, 0o600)
+            srv.listen(64)
+            srv.setblocking(False)
+            if use_atomic:
+                os.replace(candidate_tmp, path)
+                tmp_path = None
+            bound_inode = os.lstat(path).st_ino
+        except OSError:
+            srv.close()
+            srv = None
+            return 1
     finally:
-        os.umask(old_umask)
-    try:
-        os.chmod(path, 0o600)
-        bound_inode = os.lstat(path).st_ino
-        srv.listen(64)
-        srv.setblocking(False)
-    except OSError:
-        srv.close()
-        return 1
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        try:
+            fcntl_mod.flock(bind_lock.fileno(), fcntl_mod.LOCK_UN)
+        except OSError:
+            pass
+        bind_lock.close()
+
     idle = _daemon_idle()
-    stop = threading.Event()
-    active = [0]
-    active_lock = threading.Lock()
+    stop = threading_mod.Event()
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
+    os.set_blocking(wake_w, False)
+
+    def wake() -> None:
+        try:
+            os.write(wake_w, b"\x01")
+        except OSError:
+            pass
+
+    in_flight = [0]
+    active_lock = threading_mod.Lock()
+    conns: set = set()
+    threads: set = set()
     last = [time.monotonic()]
 
     def on_signal(_sig, _frame):
         stop.set()
+        wake()
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
     def handle(conn) -> None:
+        cur_thread = threading_mod.current_thread()
         try:
             conn.settimeout(max(1.0, min(30.0, idle + 5.0)))
             buf = b""
@@ -1244,72 +1652,139 @@ def serve() -> int:
                     line, buf = buf.split(b"\n", 1)
                     if not line.strip():
                         continue
+                    want_stop = False
+                    with active_lock:
+                        in_flight[0] += 1
+                        last[0] = time.monotonic()
                     try:
-                        req = json.loads(line.decode("utf-8", errors="replace"))
-                    except ValueError:
-                        resp = {"ok": False, "error": "bad request"}
-                    else:
-                        req = req if isinstance(req, dict) else {}
-                        op = req.get("op") or req.get("cmd")
-                        if op in ("stop", "shutdown"):
-                            resp = {"ok": True, "result": {"stopped": True}}
-                            stop.set()
-                        elif op == "search":
-                            try:
-                                resp = {"ok": True, "result": search(str(req.get("query") or "")[:400])}
-                            except Exception as error:
-                                resp = {"ok": False, "error": str(error)}
+                        try:
+                            req = json_mod.loads(line.decode("utf-8", errors="replace"))
+                        except ValueError:
+                            resp = {"ok": False, "error": "bad request"}
                         else:
-                            resp = {"ok": False, "error": "unsupported request"}
-                    try:
-                        conn.sendall(json.dumps(resp, separators=(",", ":")).encode("utf-8") + b"\n")
-                    except OSError:
-                        return
-                    last[0] = time.monotonic()
+                            req = req if isinstance(req, dict) else {}
+                            op = req.get("op") or req.get("cmd")
+                            if op in ("stop", "shutdown"):
+                                resp = {"ok": True, "result": {"stopped": True}}
+                                want_stop = True
+                            elif op == "ping":
+                                resp = {"ok": True, "result": {"pong": True}}
+                            elif op == "search":
+                                try:
+                                    limit = max(1, min(60, int(req.get("limit", 60))))
+                                except (TypeError, ValueError):
+                                    limit = 60
+                                try:
+                                    resp = {"ok": True, "result": search(str(req.get("query") or "")[:400], limit=limit)}
+                                except Exception as error:
+                                    resp = {"ok": False, "error": str(error)}
+                            else:
+                                resp = {"ok": False, "error": "unsupported request"}
+                        # AI2-BUG-003: send reply before stop.set() so stop callers never hit EOF / JSONDecodeError.
+                        try:
+                            conn.sendall(json_mod.dumps(resp, separators=(",", ":")).encode("utf-8") + b"\n")
+                            if want_stop:
+                                try:
+                                    conn.shutdown(socket.SHUT_WR)
+                                except OSError:
+                                    pass
+                        except OSError:
+                            if want_stop:
+                                stop.set()
+                                wake()
+                            return
+                        if want_stop:
+                            stop.set()
+                            wake()
+                            return
+                    finally:
+                        with active_lock:
+                            in_flight[0] -= 1
+                            last[0] = time.monotonic()
         finally:
+            with active_lock:
+                conns.discard(conn)
+                threads.discard(cur_thread)
+                last[0] = time.monotonic()
             try:
                 conn.close()
             except OSError:
                 pass
-            with active_lock:
-                active[0] -= 1
-                last[0] = time.monotonic()
 
-    while not stop.is_set():
-        with active_lock:
-            busy = active[0] > 0
-            remaining = idle - (time.monotonic() - last[0])
-        if remaining <= 0 and not busy:
-            break
-        timeout = 0.5 if busy else max(0.01, min(0.5, remaining))
-        try:
-            ready, _, _ = select.select([srv], [], [], timeout)
-        except (OSError, ValueError):
-            break
-        if not ready:
-            if not os.path.exists(path):
+    try:
+        while not stop.is_set():
+            with active_lock:
+                busy = in_flight[0] > 0
+                remaining = idle - (time.monotonic() - last[0])
+            if remaining <= 0 and not busy:
                 break
-            continue
+            timeout = 0.5 if busy else max(0.01, min(1.0, remaining))
+            try:
+                ready, _, _ = select.select([srv, wake_r], [], [], timeout)
+            except (OSError, ValueError):
+                break
+            if wake_r in ready:
+                try:
+                    os.read(wake_r, 1024)
+                except OSError:
+                    pass
+                if stop.is_set():
+                    break
+            if srv not in ready:
+                if not os.path.exists(path):
+                    break
+                continue
+            try:
+                conn, _ = srv.accept()
+            except (BlockingIOError, InterruptedError):
+                continue
+            except OSError:
+                break
+            if not _unix_peer_ok(conn):
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                continue
+            t = threading_mod.Thread(target=handle, args=(conn,), daemon=True)
+            with active_lock:
+                conns.add(conn)
+                threads.add(t)
+                last[0] = time.monotonic()
+            t.start()
+    finally:
+        stop.set()
         try:
-            conn, _ = srv.accept()
-        except (BlockingIOError, InterruptedError):
-            continue
+            srv.close()
         except OSError:
-            break
+            pass
         with active_lock:
-            active[0] += 1
-            last[0] = time.monotonic()
-        threading.Thread(target=handle, args=(conn,), daemon=True).start()
-    try:
-        srv.close()
-    except OSError:
-        pass
-    try:
-        info = os.lstat(path)
-        if stat.S_ISSOCK(info.st_mode) and info.st_ino == bound_inode:
-            os.unlink(path)
-    except OSError:
-        pass
+            open_conns = list(conns)
+            live_threads = list(threads)
+        for c in open_conns:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        join_deadline = time.monotonic() + 1.0
+        for t in live_threads:
+            rem = join_deadline - time.monotonic()
+            if rem <= 0:
+                break
+            t.join(timeout=rem)
+        for fd in (wake_r, wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        _close_db_cache()
+        if bound_inode is not None:
+            try:
+                info = os.lstat(path)
+                if stat.S_ISSOCK(info.st_mode) and info.st_ino == bound_inode:
+                    os.unlink(path)
+            except OSError:
+                pass
     return 0
 
 
@@ -1335,9 +1810,26 @@ def _daemon_stop() -> None:
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "serve":
         return serve()
+    if len(sys.argv) >= 2 and sys.argv[1] == "client":
+        return client_loop()
     if len(sys.argv) >= 2 and sys.argv[1] == "stop":
         _daemon_stop()
         return 0
+    if len(sys.argv) >= 3 and sys.argv[1] == "search":
+        rest = sys.argv[2:]
+        if rest and rest[0] == "--":
+            rest = rest[1:]
+        if len(rest) == 1 and (sys.argv[2] == "--" or not rest[0].startswith("-")):
+            try:
+                try:
+                    out = _daemon_call({"op": "search", "query": rest[0]})
+                except Exception:
+                    out = search(rest[0])
+                print(_mod("json").dumps(out))
+                return 0
+            except (OSError, ValueError, _mod("sqlite3").Error) as error:
+                print(f"Screenshot search: {error}", file=sys.stderr)
+                return 1
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -1354,13 +1846,16 @@ def main():
     tag.add_argument("arg2", nargs="?", default="")
     tag.add_argument("arg3", nargs="?", default="")
     args = parser.parse_args()
+    sqlite = _mod("sqlite3")
+    sub_mod = _mod("subprocess")
+    json_mod = _mod("json")
     try:
         if args.action == "search":
             try:
                 out = _daemon_call({"op": "search", "query": args.query})
             except Exception:
                 out = search(args.query)
-            print(json.dumps(out))
+            print(json_mod.dumps(out))
         elif args.action == "tag":
             window_class, window_title = resolve_hyprland_window(args.mode, args.arg1, args.arg2, args.arg3)
             if window_class or window_title:
@@ -1373,12 +1868,13 @@ def main():
             os.umask(0o077)
             directory = storage()
             directory.mkdir(parents=True, exist_ok=True)
+            fcntl_mod = _mod("fcntl")
             with (directory / "index.lock").open("a") as lock:
                 try:
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl_mod.flock(lock.fileno(), fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
                 except BlockingIOError:
                     return 0  # Another shell instance is already updating the same index.
-                with closing(sqlite3.connect(directory / "index.sqlite3", timeout=2)) as db:
+                with _closing(sqlite.connect(directory / "index.sqlite3", timeout=2)) as db:
                     result = index(db, args.folder, port, args.rename_since_ms)
                     # Only work this configuration will actually do counts as pending. With the vision server off,
                     # vision_done stays NULL forever, and treating that as pending kept the cheap gate from ever
@@ -1388,10 +1884,10 @@ def main():
                 if signature:  # set by assets/screenshot-index-check.py: remember the state for the next cheap check
                     stamp = directory / "scan.stamp"
                     temp = stamp.with_name("scan.stamp.tmp")
-                    temp.write_text(signature + "\n" + ("pending" if pending else "clean") + "\n" + json.dumps(result) + "\n")
+                    temp.write_text(signature + "\n" + ("pending" if pending else "clean") + "\n" + json_mod.dumps(result) + "\n")
                     temp.replace(stamp)
-                print(json.dumps(result))
-    except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+                print(json_mod.dumps(result))
+    except (OSError, ValueError, sqlite.Error, sub_mod.SubprocessError) as error:
         print(f"Screenshot search: {error}", file=sys.stderr)
         return 1
     return 0

@@ -46,6 +46,8 @@ Scope {
     property string sourceText: ""
     property string resultText: ""
     property string streamText: ""
+    property var streamChunks: []
+    property bool streamDirty: false
     property string instruction: ""
     property string errorText: ""
     property string statusText: ""
@@ -71,10 +73,54 @@ Scope {
     }
     function focusInstruction() { instrFocusRequest++; }
 
+    Timer {
+        id: streamFlushTimer
+        interval: 33
+        repeat: false
+        onTriggered: root.flushStream()
+    }
+    // AI2-BUG-010: guard against a hung daemon / backend so the spinner can never stick indefinitely.
+    Timer {
+        id: rewriteTimeout
+        interval: 190000
+        repeat: false
+        onTriggered: {
+            if (!root.busy) return;
+            root.activeId = 0;
+            root.flushStream();
+            root.busy = false;
+            root.errorText = I18n.tr("Writing Tools haben nicht rechtzeitig geantwortet.");
+            if (client.running) client.running = false;
+        }
+    }
+
+    function flushStream() {
+        streamFlushTimer.stop();
+        if (!streamDirty) return;
+        streamDirty = false;
+        streamText = streamChunks.join("");
+    }
+    function appendStream(delta) {
+        var s = String(delta || "");
+        if (s.length === 0) return;
+        var first = streamChunks.length === 0;
+        streamChunks.push(s);
+        streamDirty = true;
+        if (first) { flushStream(); return; }
+        if (!streamFlushTimer.running) streamFlushTimer.start();
+    }
+    function clearStream() {
+        streamFlushTimer.stop();
+        streamChunks = [];
+        streamDirty = false;
+        streamText = "";
+    }
+
     function reset() {
+        rewriteTimeout.stop();
         sourceText = "";
         resultText = "";
-        streamText = "";
+        clearStream();
         instruction = "";
         errorText = "";
         statusText = "";
@@ -96,6 +142,8 @@ Scope {
     function closePanel() {
         if (!open) return;
         open = false;
+        rewriteTimeout.stop();
+        streamFlushTimer.stop();
         busy = false;
         activeId = 0;
         if (client.running) sendClient({ op: "cancel", id: ++reqSeq });     // a client that already left has nothing to cancel
@@ -128,7 +176,7 @@ Scope {
             queueMsg(obj);
             return;
         }
-        try { client.write(JSON.stringify(obj) + "\n"); } catch (e) { errorText = I18n.tr("Writing Tools sind nicht erreichbar."); busy = false; }
+        try { client.write(JSON.stringify(obj) + "\n"); } catch (e) { rewriteTimeout.stop(); errorText = I18n.tr("Writing Tools sind nicht erreichbar."); busy = false; }
     }
 
     function queueMsg(obj) {
@@ -167,8 +215,10 @@ Scope {
             return;
         }
         if (msg.id !== undefined && Number(msg.id) !== activeId) return;
-        if (msg.type === "delta") { streamText += String(msg.delta || ""); return; }
+        if (msg.type === "delta") { appendStream(msg.delta); return; }
         if (msg.type === "done") {
+            rewriteTimeout.stop();
+            flushStream();
             busy = false;
             if (msg.ok === true) {
                 resultText = String(msg.text || streamText || "");
@@ -184,7 +234,12 @@ Scope {
         mode = id;
         errorText = "";
         if (id === "custom" && instruction.trim().length === 0) {
+            var hadActive = busy || activeId !== 0;
+            rewriteTimeout.stop();
             busy = false;
+            activeId = 0;
+            clearStream();
+            if (hadActive && client.running) sendClient({ op: "cancel", id: ++reqSeq });
             statusText = I18n.tr("Anweisung eingeben und Enter drücken.");
             focusInstruction();
             return;
@@ -200,11 +255,12 @@ Scope {
             return;
         }
         activeId = ++reqSeq;
-        streamText = "";
+        clearStream();
         resultText = "";
         errorText = "";
         statusText = "";
         busy = true;
+        rewriteTimeout.restart();
         sendClient({ op: "rewrite", id: activeId, mode: mode, text: sourceText, instruction: instruction, stream: true });
     }
 
@@ -234,9 +290,11 @@ Scope {
         stdinEnabled: true
         stdout: SplitParser { onRead: line => root.handleLine(line) }
         onExited: {
+            rewriteTimeout.stop();
             root.clientReady = false;
             root.pendingMsgs = [];
             if (root.busy) {
+                root.flushStream();
                 root.busy = false;
                 root.errorText = I18n.tr("Writing Tools wurden beendet.");
             }

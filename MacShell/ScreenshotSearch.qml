@@ -13,7 +13,12 @@ Scope {
     property var hits: []
     property bool pending: false
     property bool failed: false
+    property string failedFor: ""
     property bool indexFailed: false
+    property bool clientReady: false
+    property int reqSeq: 0
+    property int activeReqId: 0
+    property string pendingRequest: ""
     readonly property bool indexing: indexer.running
     readonly property string script: decodeURIComponent(String(Qt.resolvedUrl("assets/screenshot-search.py")).replace(/^file:\/\//, ""))
     // tiny gate in front of the indexer: exits before the 1100-line script is even compiled when nothing changed
@@ -25,8 +30,16 @@ Scope {
 
     onRequestChanged: {
         hits = [];
-        pending = enabled && request !== "";
         failed = false;
+        failedFor = "";
+        if (request === "") {
+            pending = false;
+            debounce.stop();
+            if (lookup.running) clientIdleTimer.restart();
+            return;
+        }
+        clientIdleTimer.stop();
+        pending = enabled;
         refresh();
     }
     onEnabledChanged: {
@@ -36,10 +49,15 @@ Scope {
             watchWanted = false;
             watchRetry.stop();
             debounce.stop();
+            clientIdleTimer.stop();
             indexer.running = false;
+            lookup.running = false;
+            clientReady = false;
+            pendingRequest = "";
             hits = [];
             pending = false;
             failed = false;
+            failedFor = "";
             indexFailed = false;
         }
     }
@@ -119,35 +137,112 @@ Scope {
         }
     }
 
+    function sendQuery(req) {
+        if (!root.enabled || !req) return;
+        var q = String(req).slice(4).trim();
+        lookup.forRequest = req;
+        root.activeReqId = ++root.reqSeq;
+        root.pending = true;
+        clientIdleTimer.stop();
+        try {
+            lookup.write(JSON.stringify({ id: root.activeReqId, op: "search", query: q }) + "\n");
+        } catch (e) {
+            root.clientReady = false;
+            root.pending = false;
+            root.hits = [];
+            root.failed = true;
+            root.failedFor = req;
+            if (lookup.running) lookup.running = false;
+        }
+    }
+    function dispatchLookup() {
+        if (!root.enabled || root.request === "") return;
+        clientIdleTimer.stop();
+        root.pending = true;
+        if (!lookup.running) {
+            root.clientReady = false;
+            root.pendingRequest = root.request;
+            lookup.forRequest = root.request;
+            lookup.running = true;
+            return;
+        }
+        if (!root.clientReady) {
+            root.pendingRequest = root.request;
+            lookup.forRequest = root.request;
+            return;
+        }
+        root.sendQuery(root.request);
+    }
+    function handleClientLine(line) {
+        var s = String(line || "").trim();
+        if (!s || !root.enabled) return;
+        var msg = null;
+        try { msg = JSON.parse(s); } catch (e) {
+            root.pending = false;
+            root.hits = [];
+            root.failed = true;
+            root.failedFor = root.request;
+            return;
+        }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "ready") {
+            root.clientReady = true;
+            var pr = root.pendingRequest || root.request;
+            root.pendingRequest = "";
+            if (pr !== "") root.sendQuery(pr);
+            return;
+        }
+        if (msg.id !== undefined && Number(msg.id) !== root.activeReqId) return;
+        // AI2-BUG-018: latest-query-wins immediately over persistent stdin (no 180 ms double-debounce).
+        if (lookup.forRequest !== root.request) {
+            if (root.request !== "") root.sendQuery(root.request);
+            return;
+        }
+        root.pending = false;
+        if (msg.ok === true && Array.isArray(msg.result)) {
+            root.hits = msg.result;
+            root.failed = false;
+            root.failedFor = "";
+        } else {
+            root.hits = [];
+            root.failed = true;
+            root.failedFor = root.request;
+        }
+    }
+    Timer {
+        id: clientIdleTimer
+        interval: 15000
+        repeat: false
+        onTriggered: if (root.request === "" && lookup.running) {
+            root.clientReady = false;
+            root.pendingRequest = "";
+            lookup.running = false;
+        }
+    }
     Timer {
         id: debounce
-        interval: 180
-        onTriggered: {
-            if (!root.enabled || root.request === "" || lookup.running) return;
-            lookup.forRequest = root.request;
-            root.pending = true;
-            lookup.running = true;
-        }
+        interval: 25
+        onTriggered: root.dispatchLookup()
     }
     Process {
         id: lookup
         property string forRequest: ""
-        command: ["python3", "-S", "-B", root.script, "search", "--", forRequest.slice(4).trim()]
-        stdout: StdioCollector { id: result }
+        command: ["python3", "-S", "-B", root.script, "client"]
+        stdinEnabled: true
+        stdout: SplitParser { onRead: line => root.handleClientLine(line) }
         onExited: (code, status) => {
+            root.clientReady = false;
+            root.pendingRequest = "";
             if (!root.enabled) return;
-            if (forRequest !== root.request) {
+            if (root.request !== "" && forRequest !== root.request) {
                 root.refresh();
                 return;
             }
-            root.pending = false;
-            try {
-                if (code !== 0) throw new Error("search failed");
-                root.hits = JSON.parse(result.text);
-                root.failed = false;
-            } catch (error) {
+            if (root.pending && root.request !== "") {
+                root.pending = false;
                 root.hits = [];
                 root.failed = true;
+                root.failedFor = root.request;
             }
         }
     }

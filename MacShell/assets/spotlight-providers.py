@@ -85,15 +85,16 @@ def _spawn_capture(argv: list[str]) -> tuple[int, int] | None:
         return None
 
 
-def run_child(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> str:
-    """Run cmd, return stdout (partial output on timeout). Never raises."""
+def _run_child_status(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> tuple[str, bool]:
+    """Run cmd, return (stdout, timed_out). Never raises."""
     proc = _spawn_capture(cmd)
     if proc is None:
-        return ""
+        return "", False
     pid, r_fd = proc
     with _children_lock:
         _children.add(pid)
     chunks: list[bytes] = []
+    timed_out = False
     deadline = time.monotonic() + max(0.0, timeout)
     try:
         poller = select.poll()
@@ -101,10 +102,12 @@ def run_child(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> str:
         while True:
             rem = deadline - time.monotonic()
             if rem <= 0:
+                timed_out = True
                 _kill_pg(pid)
                 break
             ev = poller.poll(int(rem * 1000) + 1)
             if not ev:
+                timed_out = True
                 _kill_pg(pid)
                 break
             try:
@@ -127,7 +130,12 @@ def run_child(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> str:
             os.waitpid(pid, 0)
         except ChildProcessError:
             pass
-    return b"".join(chunks).decode("utf-8", errors="replace")
+    return b"".join(chunks).decode("utf-8", errors="replace"), timed_out
+
+
+def run_child(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> str:
+    """Run cmd, return stdout (partial output on timeout). Never raises."""
+    return _run_child_status(cmd, timeout)[0]
 
 
 def kill_children() -> None:
@@ -183,6 +191,48 @@ def web_url(url: str) -> str:
     return url if parts.scheme in ("http", "https") and parts.netloc else ""
 
 
+# ── Daemon-side provider caches (AI2-PERF-001) ──────────────────────────────
+
+_CACHE_LOCK = threading.Lock()
+_BOOKMARKS_CACHE: dict[str, tuple[tuple[int, int, int], list[tuple[str, str, str]]]] = {}
+_HISTORY_LOCK = threading.Lock()
+_HISTORY_CACHE: dict[str, tuple[tuple[int, int, int], object]] = {}
+_ATEXIT_REGISTERED = False
+_TTL_CACHE: dict[str, tuple[tuple, float, list]] = {}
+_DEFAULT_TTL_SEC = 0.5
+
+
+def _provider_ttl() -> float:
+    raw = os.environ.get("MACSHELL_SPOTLIGHT_TTL_MS")
+    if raw is not None:
+        try:
+            return max(0.0, min(60.0, float(raw) / 1000.0))
+        except ValueError:
+            pass
+    return _DEFAULT_TTL_SEC
+
+
+def _close_caches() -> None:
+    with _HISTORY_LOCK:
+        for _key, con in list(_HISTORY_CACHE.values()):
+            try:
+                con.close()
+            except Exception:
+                pass
+        _HISTORY_CACHE.clear()
+    with _CACHE_LOCK:
+        _BOOKMARKS_CACHE.clear()
+        _TTL_CACHE.clear()
+
+
+def _bin_stat_key(binary: str, env_sig: str) -> tuple:
+    try:
+        st = os.stat(binary)
+        return (binary, st.st_ino, st.st_size, st.st_mtime_ns, env_sig)
+    except OSError:
+        return (binary, 0, 0, 0, env_sig)
+
+
 # ── Helium (Chromium) ────────────────────────────────────────────────────────
 
 def config_home() -> str:
@@ -199,28 +249,51 @@ def helium_dir() -> str:
 def provide_bookmarks(query: str, deadline: float) -> list[dict]:
     path = os.path.join(helium_dir(), "Bookmarks")
     try:
-        if os.stat(path).st_size > 32 * 1024 * 1024:
+        st = os.stat(path)
+        if st.st_size > 32 * 1024 * 1024:
             return []
-        import json
-        with open(path, encoding="utf-8") as f:
-            data = json.loads(f.read())
-    except (OSError, ValueError):
+        stat_key = (st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        with _CACHE_LOCK:
+            _BOOKMARKS_CACHE.pop(path, None)
         return []
-    from urllib.parse import urlsplit
+    with _CACHE_LOCK:
+        cached = _BOOKMARKS_CACHE.get(path)
+    entries: list[tuple[str, str, str]] | None = cached[1] if (cached and cached[0] == stat_key) else None
+    if entries is None:
+        try:
+            import json
+            with open(path, encoding="utf-8") as f:
+                data = json.loads(f.read())
+        except (OSError, ValueError):
+            return []
+        from urllib.parse import urlsplit
+        parsed: list[tuple[str, str, str]] = []
+        stack = [r for r in (data.get("roots") or {}).values() if isinstance(r, dict)]
+        completed = True
+        while stack:
+            if time.monotonic() >= deadline:
+                completed = False
+                break
+            node = stack.pop()
+            if node.get("type") == "folder":
+                stack.extend(c for c in node.get("children") or [] if isinstance(c, dict))
+                continue
+            url = web_url(str(node.get("url") or ""))
+            if not url:
+                continue
+            parsed.append((url, urlsplit(url).netloc, str(node.get("name") or "")))
+        entries = parsed
+        if completed:
+            with _CACHE_LOCK:
+                if len(_BOOKMARKS_CACHE) >= 4:
+                    _BOOKMARKS_CACHE.clear()
+                _BOOKMARKS_CACHE[path] = (stat_key, entries)
     hits: list[dict] = []
-    stack = [r for r in (data.get("roots") or {}).values() if isinstance(r, dict)]
-    while stack and time.monotonic() < deadline:
-        node = stack.pop()
-        if node.get("type") == "folder":
-            stack.extend(c for c in node.get("children") or [] if isinstance(c, dict))
-            continue
-        url = web_url(str(node.get("url") or ""))
-        name = str(node.get("name") or "")
-        if not url:
-            continue
-        sc = match_score(query, name, urlsplit(url).netloc, url)
+    for url, netloc, name in entries:
+        sc = match_score(query, name, netloc, url)
         if sc:
-            hits.append({"kind": "bookmark", "title": name or url, "sub": urlsplit(url).netloc,
+            hits.append({"kind": "bookmark", "title": name or url, "sub": netloc,
                          "score": sc + 6, "action": {"type": "url", "url": url}})
     return hits
 
@@ -234,7 +307,19 @@ def history_db_uri(path: str) -> str:
 
 def provide_history(query: str, deadline: float) -> list[dict]:
     path = os.path.join(helium_dir(), "History")
-    if not os.path.isfile(path):
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return []
+        stat_key = (st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        with _HISTORY_LOCK:
+            old = _HISTORY_CACHE.pop(path, None)
+            if old:
+                try:
+                    old[1].close()
+                except Exception:
+                    pass
         return []
     q = query.strip()
     if len(q) < 2:
@@ -243,20 +328,51 @@ def provide_history(query: str, deadline: float) -> list[dict]:
     import sqlite3
     from urllib.parse import urlsplit
     like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    try:
-        con = sqlite3.connect(history_db_uri(path), uri=True, timeout=0, check_same_thread=False)
-    except sqlite3.Error:
-        return []
-    try:
-        con.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 2000)
-        rows = con.execute(
-            "SELECT url, title, visit_count, last_visit_time FROM urls "
-            "WHERE hidden = 0 AND (title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\') "
-            "ORDER BY visit_count DESC, last_visit_time DESC LIMIT 40", (like, like)).fetchall()
-    except sqlite3.Error:
-        return []
-    finally:
-        con.close()
+    with _HISTORY_LOCK:
+        cached = _HISTORY_CACHE.get(path)
+        con = cached[1] if (cached and cached[0] == stat_key) else None
+        if con is None:
+            if cached:
+                try:
+                    cached[1].close()
+                except Exception:
+                    pass
+                _HISTORY_CACHE.pop(path, None)
+            try:
+                con = sqlite3.connect(history_db_uri(path), uri=True, timeout=0, check_same_thread=False)
+            except sqlite3.Error:
+                return []
+            if len(_HISTORY_CACHE) >= 4:
+                for _k, old_con in list(_HISTORY_CACHE.values()):
+                    try:
+                        old_con.close()
+                    except Exception:
+                        pass
+                _HISTORY_CACHE.clear()
+            _HISTORY_CACHE[path] = (stat_key, con)
+            global _ATEXIT_REGISTERED
+            if not _ATEXIT_REGISTERED:
+                import atexit
+                atexit.register(_close_caches)
+                _ATEXIT_REGISTERED = True
+        try:
+            con.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 2000)
+            rows = con.execute(
+                "SELECT url, title, visit_count, last_visit_time FROM urls "
+                "WHERE hidden = 0 AND (title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\') "
+                "ORDER BY visit_count DESC, last_visit_time DESC LIMIT 40", (like, like)).fetchall()
+        except sqlite3.Error:
+            _HISTORY_CACHE.pop(path, None)
+            try:
+                con.close()
+            except Exception:
+                pass
+            return []
+        finally:
+            try:
+                con.set_progress_handler(None, 0)
+            except sqlite3.Error:
+                pass
     hits = []
     for url, title, visits, _last in rows:
         url = web_url(str(url or ""))
@@ -333,24 +449,41 @@ def provide_windows(query: str, deadline: float) -> list[dict]:
     hyprctl = which("hyprctl")
     if not hyprctl:
         return []
-    raw = run_child([hyprctl, "-j", "clients"], max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
-    if not raw:
-        return []
-    import json
-    try:
-        clients = json.loads(raw)
-    except ValueError:
-        return []
+    ttl = _provider_ttl()
+    bin_key = _bin_stat_key(hyprctl, os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
+    rows: list[tuple[str, str, str, int]] | None = None
+    now = time.monotonic()
+    if ttl > 0:
+        with _CACHE_LOCK:
+            cached = _TTL_CACHE.get("windows")
+            if cached and cached[0] == bin_key and now < cached[1]:
+                rows = cached[2]
+    if rows is None:
+        raw, timed_out = _run_child_status([hyprctl, "-j", "clients"],
+                                           max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
+        parsed: list[tuple[str, str, str, int]] = []
+        if raw:
+            import json
+            try:
+                clients = json.loads(raw)
+            except ValueError:
+                clients = []
+            for c in clients if isinstance(clients, list) else []:
+                if not isinstance(c, dict) or c.get("mapped") is False:
+                    continue
+                title, cls = str(c.get("title") or ""), str(c.get("class") or "")
+                addr = str(c.get("address") or "")
+                if len(addr) <= 2 or addr[:2] != "0x" or not all(ch in _HEX_CHARS for ch in addr[2:]):
+                    continue
+                ws = c.get("workspace") if isinstance(c.get("workspace"), dict) else {}
+                ws_id = ws.get("id") if isinstance(ws.get("id"), int) else 0
+                parsed.append((title, cls, addr, ws_id))
+        rows = parsed
+        if not timed_out and ttl > 0:
+            with _CACHE_LOCK:
+                _TTL_CACHE["windows"] = (bin_key, time.monotonic() + ttl, rows)
     hits = []
-    for c in clients if isinstance(clients, list) else []:
-        if not isinstance(c, dict) or c.get("mapped") is False:
-            continue
-        title, cls = str(c.get("title") or ""), str(c.get("class") or "")
-        addr = str(c.get("address") or "")
-        if len(addr) <= 2 or addr[:2] != "0x" or not all(ch in _HEX_CHARS for ch in addr[2:]):
-            continue
-        ws = c.get("workspace") if isinstance(c.get("workspace"), dict) else {}
-        ws_id = ws.get("id") if isinstance(ws.get("id"), int) else 0
+    for title, cls, addr, ws_id in rows:
         sc = match_score(query, title, cls)
         if sc:
             hits.append({"kind": "window", "title": title or cls, "sub": cls + (f" · Desktop {ws_id}" if ws_id > 0 else ""),
@@ -367,20 +500,36 @@ def provide_media(query: str, deadline: float) -> list[dict]:
     playerctl = which("playerctl")
     if not playerctl:
         return []
-    out = run_child([playerctl, "-a", "metadata", "--format",
-                     "{{playerName}}\t{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{playerInstance}}"],
-                    max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
-    if not out:
-        return []
+    ttl = _provider_ttl()
+    bin_key = _bin_stat_key(playerctl, os.environ.get("DBUS_SESSION_BUS_ADDRESS", ""))
+    rows: list[tuple[str, str, str, str, str]] | None = None
+    now = time.monotonic()
+    if ttl > 0:
+        with _CACHE_LOCK:
+            cached = _TTL_CACHE.get("media")
+            if cached and cached[0] == bin_key and now < cached[1]:
+                rows = cached[2]
+    if rows is None:
+        out, timed_out = _run_child_status(
+            [playerctl, "-a", "metadata", "--format",
+             "{{playerName}}\t{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{playerInstance}}"],
+            max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
+        parsed: list[tuple[str, str, str, str, str]] = []
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 5:
+                continue
+            name, status, title, artist, inst = (p.strip() for p in parts[:5])
+            if not (1 <= len(inst) <= 96 and all(ch in _INST_CHARS for ch in inst)):
+                continue
+            parsed.append((name, status, title, artist, inst))
+        rows = parsed
+        if not timed_out and ttl > 0:
+            with _CACHE_LOCK:
+                _TTL_CACHE["media"] = (bin_key, time.monotonic() + ttl, rows)
     q = query.strip().lower()
     hits = []
-    for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 5:
-            continue
-        name, status, title, artist, inst = (p.strip() for p in parts[:5])
-        if not (1 <= len(inst) <= 96 and all(ch in _INST_CHARS for ch in inst)):
-            continue
+    for name, status, title, artist, inst in rows:
         sc = match_score(q, title, artist, name)
         if not sc and any(q == w or (len(q) >= 3 and w.startswith(q)) for w in MEDIA_WORDS):
             sc = 70
@@ -500,6 +649,91 @@ def rank(hits: list[dict]) -> list[dict]:
     return out
 
 
+def _try_inline_provider(name: str, query: str, deadline: float) -> list[dict] | None:
+    """Answer directly in-thread when cached or trivially empty, avoiding duplicate stat/which and thread spawn."""
+    now = time.monotonic()
+    if name == "windows":
+        hyprctl = which("hyprctl")
+        if not hyprctl:
+            return []
+        bin_key = _bin_stat_key(hyprctl, os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
+        with _CACHE_LOCK:
+            cached = _TTL_CACHE.get("windows")
+            rows = cached[2] if (cached and cached[0] == bin_key and now < cached[1]) else None
+        if rows is None:
+            return None
+        hits = []
+        for title, cls, addr, ws_id in rows:
+            sc = match_score(query, title, cls)
+            if sc:
+                hits.append({"kind": "window", "title": title or cls, "sub": cls + (f" · Desktop {ws_id}" if ws_id > 0 else ""),
+                             "score": sc + 10, "action": {"type": "window", "address": addr, "workspace": ws_id, "class": cls}})
+        return hits
+    if name == "media":
+        playerctl = which("playerctl")
+        if not playerctl:
+            return []
+        bin_key = _bin_stat_key(playerctl, os.environ.get("DBUS_SESSION_BUS_ADDRESS", ""))
+        with _CACHE_LOCK:
+            cached = _TTL_CACHE.get("media")
+            rows = cached[2] if (cached and cached[0] == bin_key and now < cached[1]) else None
+        if rows is None:
+            return None
+        q = query.strip().lower()
+        hits = []
+        for pname, status, title, artist, inst in rows:
+            sc = match_score(q, title, artist, pname)
+            if not sc and any(q == w or (len(q) >= 3 and w.startswith(q)) for w in MEDIA_WORDS):
+                sc = 70
+            if sc:
+                playing = status.lower() == "playing"
+                hits.append({"kind": "media", "title": title or pname,
+                             "sub": " · ".join(x for x in (artist, pname.capitalize(), "Playing" if playing else status) if x),
+                             "score": sc + 8 + (4 if playing else 0), "playing": playing,
+                             "action": {"type": "media", "player": inst, "op": "play-pause"}})
+        return hits
+    if name == "bookmarks":
+        path = os.path.join(helium_dir(), "Bookmarks")
+        try:
+            st = os.stat(path)
+            if st.st_size > 32 * 1024 * 1024:
+                return []
+            stat_key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            return []
+        with _CACHE_LOCK:
+            cached = _BOOKMARKS_CACHE.get(path)
+            entries = cached[1] if (cached and cached[0] == stat_key) else None
+        if entries is None:
+            return None
+        hits = []
+        for url, netloc, bname in entries:
+            sc = match_score(query, bname, netloc, url)
+            if sc:
+                hits.append({"kind": "bookmark", "title": bname or url, "sub": netloc,
+                             "score": sc + 6, "action": {"type": "url", "url": url}})
+        return hits
+    if name == "history":
+        if len(query.strip()) < 2:
+            return []
+        path = os.path.join(helium_dir(), "History")
+        try:
+            st = os.stat(path)
+            stat_key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            return []
+        with _HISTORY_LOCK:
+            cached = _HISTORY_CACHE.get(path)
+            has_cached = bool(cached and cached[0] == stat_key)
+        return provide_history(query, deadline) if has_cached else None
+    if name == "tabs":
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        return [] if (not runtime or not os.path.exists(os.path.join(runtime, "macshell-helium-audio.sock"))) else None
+    if name == "content":
+        return [] if (len(query.strip()) < 3 or not content_dirs()) else None
+    return None
+
+
 def search(query: str, providers: list[str] | None = None, budget: float = PROVIDER_BUDGET) -> list[dict]:
     if not query.strip():
         return []
@@ -513,11 +747,23 @@ def search(query: str, providers: list[str] | None = None, budget: float = PROVI
         except Exception:               # a broken provider must not break the search
             results[name] = []
 
-    threads = [threading.Thread(target=worker, args=(n,), daemon=True) for n in names]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(max(0.0, deadline + 0.02 - time.monotonic()))
+    async_names: list[str] = []
+    for n in names:
+        try:
+            fast = _try_inline_provider(n, query, deadline)
+        except Exception:
+            fast = []
+        if fast is not None:
+            results[n] = fast
+        else:
+            async_names.append(n)
+
+    if async_names:
+        threads = [threading.Thread(target=worker, args=(n,), daemon=True) for n in async_names]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(max(0.0, deadline + 0.02 - time.monotonic()))
     hits = [h for n in names for h in results.get(n, [])]
     return rank(hits)
 
@@ -551,38 +797,37 @@ def _daemon_idle() -> float:
     return 60.0
 
 
-def _daemon_call(req: dict, timeout: float = 30.0):
-    import json
+def _client_idle() -> float:
+    for key in ("MACSHELL_SPOTLIGHT_CLIENT_IDLE", "MACSHELL_CLIENT_IDLE"):
+        raw = os.environ.get(key)
+        if raw:
+            try:
+                return max(0.05, min(86400.0, float(raw)))
+            except ValueError:
+                pass
+    return 600.0
+
+
+def _daemon_connect(timeout: float = 30.0):
     import socket
     path = _daemon_socket_path()
 
-    def attempt():
+    def connect_once():
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(timeout)
         try:
             s.connect(path)
-            s.sendall(json.dumps(req, separators=(",", ":")).encode("utf-8") + b"\n")
-            buf = b""
-            while b"\n" not in buf and len(buf) < 4 * 1024 * 1024:
-                chunk = s.recv(65536)
-                if not chunk:
-                    break
-                buf += chunk
-            if not buf:
-                raise OSError("empty daemon response")
-            resp = json.loads(buf.split(b"\n", 1)[0].decode("utf-8", errors="replace"))
-            if not isinstance(resp, dict) or not resp.get("ok"):
-                raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
-            return resp.get("result")
-        finally:
+            return s
+        except BaseException:
             try:
                 s.close()
             except OSError:
                 pass
+            raise
 
     try:
-        return attempt()
-    except (OSError, ValueError):
+        return connect_once()
+    except OSError:
         pass
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, mode=0o700, exist_ok=True)
@@ -591,8 +836,8 @@ def _daemon_call(req: dict, timeout: float = 30.0):
     with open(path + ".lock", "a+", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
-            return attempt()
-        except (OSError, ValueError):
+            return connect_once()
+        except OSError:
             pass
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         subprocess.Popen([sys.executable, "-B", os.path.abspath(__file__), "serve"], env=env,
@@ -602,16 +847,138 @@ def _daemon_call(req: dict, timeout: float = 30.0):
         last_error = None
         while time.monotonic() < deadline:
             try:
-                return attempt()
-            except (OSError, ValueError) as error:
+                return connect_once()
+            except OSError as error:
                 last_error = error
                 time.sleep(0.01)
         raise OSError(f"spotlight daemon did not start: {last_error}")
 
 
-def serve() -> int:
+def _sock_roundtrip(sock, req: dict, timeout: float = 30.0):
     import json
-    import select
+    sock.settimeout(timeout)
+    sock.sendall(json.dumps(req, separators=(",", ":")).encode("utf-8") + b"\n")
+    buf = b""
+    while b"\n" not in buf and len(buf) < 4 * 1024 * 1024:
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+    if not buf:
+        raise OSError("empty daemon response")
+    resp = json.loads(buf.split(b"\n", 1)[0].decode("utf-8", errors="replace"))
+    if not isinstance(resp, dict) or not resp.get("ok"):
+        raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
+    return resp.get("result")
+
+
+def _daemon_call(req: dict, timeout: float = 30.0):
+    last_err = None
+    for _attempt in range(2):
+        s = _daemon_connect(timeout=timeout)
+        try:
+            return _sock_roundtrip(s, req, timeout=timeout)
+        except (OSError, ValueError) as err:
+            last_err = err
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+    raise OSError(f"spotlight daemon call failed: {last_err}")
+
+
+def client_loop() -> int:
+    """Persistent stdin/stdout NDJSON client for SpotlightContent.qml (AI2-PERF-001: 0 forks per keystroke)."""
+    import json
+    sys.stdout.write('{"type":"ready"}\n')
+    sys.stdout.flush()
+    idle = _client_idle()
+    sock = None
+    pending = b""
+    quiet_since = time.monotonic()
+
+    def drop_sock() -> None:
+        nonlocal sock
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            sock = None
+
+    def call_daemon(req: dict, timeout: float = 30.0):
+        nonlocal sock
+        last_err = None
+        for _ in range(2):
+            if sock is None:
+                sock = _daemon_connect(timeout=timeout)
+            try:
+                return _sock_roundtrip(sock, req, timeout=timeout)
+            except (OSError, ValueError) as err:
+                last_err = err
+                drop_sock()
+        raise OSError(f"daemon unavailable: {last_err}")
+
+    def emit(obj: dict) -> None:
+        sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+
+    try:
+        while True:
+            now = time.monotonic()
+            rem = (quiet_since + idle) - now
+            if rem <= 0:
+                return 0
+            ready, _, _ = select.select([0], [], [], rem)
+            if not ready:
+                return 0
+            data = os.read(0, 65536)
+            if not data:
+                return 0
+            quiet_since = time.monotonic()
+            *lines, pending = (pending + data).split(b"\n")
+            for line in lines:
+                if not line.strip():
+                    continue
+                try:
+                    req = json.loads(line.decode("utf-8", errors="replace"))
+                except ValueError:
+                    emit({"ok": False, "error": "bad request"})
+                    continue
+                if not isinstance(req, dict):
+                    emit({"ok": False, "error": "bad request"})
+                    continue
+                req_id = req.get("id", 0)
+                op = req.get("op") or req.get("cmd")
+                if op == "ping":
+                    emit({"id": req_id, "ok": True, "result": {"pong": True}})
+                elif op == "stop":
+                    drop_sock()
+                    _daemon_stop()
+                    emit({"id": req_id, "ok": True, "result": {"stopped": True}})
+                elif op == "search":
+                    query = str(req.get("query") or "")[:200]
+                    try:
+                        out = call_daemon({"op": "search", "query": query})
+                    except Exception:
+                        try:
+                            out = search(query)
+                        except Exception as err:
+                            emit({"id": req_id, "ok": False, "error": str(err)})
+                            continue
+                    emit({"id": req_id, "ok": True, "result": out if isinstance(out, list) else []})
+                else:
+                    emit({"id": req_id, "ok": False, "error": "unsupported request"})
+    finally:
+        drop_sock()
+        kill_children()
+        _close_caches()
+
+
+def serve() -> int:
+    import fcntl
+    import json
     import signal
     import socket
     path = _daemon_socket_path()
@@ -623,52 +990,101 @@ def serve() -> int:
             return 1
     except OSError:
         return 1
-    if os.path.lexists(path):
-        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            probe.settimeout(0.2)
-            probe.connect(path)
-            return 0                    # another daemon already serves this socket
-        except OSError:
+    # AI2-BUG-003: serialize bind/probe on a separate bind-lock (never the client's .lock) and publish the socket
+    # only after chmod(0600) + listen(64) via atomic os.replace when sun_path permits.
+    bind_lock = open(path + ".bind.lock", "a+", encoding="utf-8")
+    srv = None
+    bound_inode = None
+    tmp_path = None
+    try:
+        fcntl.flock(bind_lock.fileno(), fcntl.LOCK_EX)
+        if os.path.lexists(path):
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
-                info = os.lstat(path)
-                if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid():
-                    os.unlink(path)
+                probe.settimeout(0.2)
+                probe.connect(path)
+                return 0                    # another daemon already serves this socket
             except OSError:
-                return 1
+                try:
+                    info = os.lstat(path)
+                    if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid():
+                        os.unlink(path)
+                except OSError:
+                    return 1
+            finally:
+                probe.close()
+        candidate_tmp = f"{path}.t{os.getpid()}"
+        use_atomic = len(candidate_tmp.encode("utf-8")) <= 100
+        bind_target = candidate_tmp if use_atomic else path
+        if use_atomic and os.path.lexists(candidate_tmp):
+            try:
+                os.unlink(candidate_tmp)
+            except OSError:
+                use_atomic = False
+                bind_target = path
+        old_umask = os.umask(0o177)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            srv.bind(bind_target)           # 0600 from creation, never world-connectable in between
+        except OSError:
+            srv.close()
+            srv = None
+            return 1
         finally:
-            probe.close()
-    old_umask = os.umask(0o177)
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        srv.bind(path)                  # 0600 from creation, never world-connectable in between
-    except OSError:
-        os.umask(old_umask)
-        srv.close()
-        return 1
+            os.umask(old_umask)
+        if use_atomic:
+            tmp_path = candidate_tmp
+        try:
+            os.chmod(bind_target, 0o600)
+            srv.listen(64)
+            srv.setblocking(False)
+            if use_atomic:
+                os.replace(candidate_tmp, path)
+                tmp_path = None
+            bound_inode = os.lstat(path).st_ino
+        except OSError:
+            srv.close()
+            srv = None
+            return 1
     finally:
-        os.umask(old_umask)
-    try:
-        os.chmod(path, 0o600)
-        bound_inode = os.lstat(path).st_ino
-        srv.listen(64)
-        srv.setblocking(False)
-    except OSError:
-        srv.close()
-        return 1
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        try:
+            fcntl.flock(bind_lock.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        bind_lock.close()
+
     idle = _daemon_idle()
     stop = threading.Event()
-    active = [0]
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
+    os.set_blocking(wake_w, False)
+
+    def wake() -> None:
+        try:
+            os.write(wake_w, b"\x01")
+        except OSError:
+            pass
+
+    in_flight = [0]
     active_lock = threading.Lock()
+    conns: set = set()
+    threads: set[threading.Thread] = set()
     last = [time.monotonic()]
 
     def on_signal(_sig, _frame):
         stop.set()
+        wake()
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
     def handle(conn) -> None:
+        cur_thread = threading.current_thread()
         try:
             conn.settimeout(max(1.0, min(30.0, idle + 5.0)))
             buf = b""
@@ -688,73 +1104,137 @@ def serve() -> int:
                     line, buf = buf.split(b"\n", 1)
                     if not line.strip():
                         continue
+                    want_stop = False
+                    with active_lock:
+                        in_flight[0] += 1
+                        last[0] = time.monotonic()
                     try:
-                        req = json.loads(line.decode("utf-8", errors="replace"))
-                    except ValueError:
-                        resp = {"ok": False, "error": "bad request"}
-                    else:
-                        req = req if isinstance(req, dict) else {}
-                        op = req.get("op") or req.get("cmd")
-                        if op in ("stop", "shutdown"):
-                            resp = {"ok": True, "result": {"stopped": True}}
-                            stop.set()
-                        elif op == "search":
-                            try:
-                                resp = {"ok": True, "result": search(str(req.get("query") or "")[:200])}
-                            except Exception as error:
-                                resp = {"ok": False, "error": str(error)}
+                        try:
+                            req = json.loads(line.decode("utf-8", errors="replace"))
+                        except ValueError:
+                            resp = {"ok": False, "error": "bad request"}
                         else:
-                            resp = {"ok": False, "error": "unsupported request"}
-                    try:
-                        conn.sendall(json.dumps(resp, separators=(",", ":")).encode("utf-8") + b"\n")
-                    except OSError:
-                        return
-                    last[0] = time.monotonic()
+                            req = req if isinstance(req, dict) else {}
+                            op = req.get("op") or req.get("cmd")
+                            if op in ("stop", "shutdown"):
+                                resp = {"ok": True, "result": {"stopped": True}}
+                                want_stop = True
+                            elif op == "ping":
+                                resp = {"ok": True, "result": {"pong": True}}
+                            elif op == "search":
+                                try:
+                                    resp = {"ok": True, "result": search(str(req.get("query") or "")[:200])}
+                                except Exception as error:
+                                    resp = {"ok": False, "error": str(error)}
+                            else:
+                                resp = {"ok": False, "error": "unsupported request"}
+                        # AI2-BUG-003: flush reply BEFORE stop.set() so stop callers never hit EOF / JSONDecodeError.
+                        try:
+                            conn.sendall(json.dumps(resp, separators=(",", ":")).encode("utf-8") + b"\n")
+                            if want_stop:
+                                try:
+                                    conn.shutdown(socket.SHUT_WR)
+                                except OSError:
+                                    pass
+                        except OSError:
+                            if want_stop:
+                                stop.set()
+                                wake()
+                            return
+                        if want_stop:
+                            stop.set()
+                            wake()
+                            return
+                    finally:
+                        with active_lock:
+                            in_flight[0] -= 1
+                            last[0] = time.monotonic()
         finally:
+            with active_lock:
+                conns.discard(conn)
+                threads.discard(cur_thread)
+                last[0] = time.monotonic()
             try:
                 conn.close()
             except OSError:
                 pass
-            with active_lock:
-                active[0] -= 1
-                last[0] = time.monotonic()
 
-    while not stop.is_set():
-        with active_lock:
-            busy = active[0] > 0
-            remaining = idle - (time.monotonic() - last[0])
-        if remaining <= 0 and not busy:
-            break
-        timeout = 0.5 if busy else max(0.01, min(0.5, remaining))
-        try:
-            ready, _, _ = select.select([srv], [], [], timeout)
-        except (OSError, ValueError):
-            break
-        if not ready:
-            if not os.path.exists(path):
+    try:
+        while not stop.is_set():
+            with active_lock:
+                busy = in_flight[0] > 0
+                remaining = idle - (time.monotonic() - last[0])
+            if remaining <= 0 and not busy:
                 break
-            continue
+            timeout = 0.5 if busy else max(0.01, min(1.0, remaining))
+            try:
+                ready, _, _ = select.select([srv, wake_r], [], [], timeout)
+            except (OSError, ValueError):
+                break
+            if wake_r in ready:
+                try:
+                    os.read(wake_r, 1024)
+                except OSError:
+                    pass
+                if stop.is_set():
+                    break
+            if srv not in ready:
+                if not os.path.exists(path):
+                    break
+                continue
+            try:
+                conn, _ = srv.accept()
+            except (BlockingIOError, InterruptedError):
+                continue
+            except OSError:
+                break
+            if not _unix_peer_ok(conn):
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                continue
+            t = threading.Thread(target=handle, args=(conn,), daemon=True)
+            with active_lock:
+                conns.add(conn)
+                threads.add(t)
+                last[0] = time.monotonic()
+            t.start()
+    finally:
+        stop.set()
         try:
-            conn, _ = srv.accept()
-        except (BlockingIOError, InterruptedError):
-            continue
+            srv.close()
         except OSError:
-            break
+            pass
+        # Wake idle persistent clients and wait briefly for active handlers to finish sending responses.
         with active_lock:
-            active[0] += 1
-            last[0] = time.monotonic()
-        threading.Thread(target=handle, args=(conn,), daemon=True).start()
-    kill_children()
-    try:
-        srv.close()
-    except OSError:
-        pass
-    try:
-        info = os.lstat(path)
-        if stat.S_ISSOCK(info.st_mode) and info.st_ino == bound_inode:
-            os.unlink(path)
-    except OSError:
-        pass
+            open_conns = list(conns)
+            live_threads = list(threads)
+        for c in open_conns:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        join_deadline = time.monotonic() + 1.0
+        for t in live_threads:
+            rem = join_deadline - time.monotonic()
+            if rem <= 0:
+                break
+            t.join(timeout=rem)
+        for fd in (wake_r, wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        kill_children()
+        _close_caches()
+        if bound_inode is not None:
+            try:
+                info = os.lstat(path)
+                if stat.S_ISSOCK(info.st_mode) and info.st_ino == bound_inode:
+                    os.unlink(path)
+            except OSError:
+                pass
     return 0
 
 
@@ -780,6 +1260,8 @@ def _daemon_stop() -> None:
 def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[1] == "serve":
         return serve()
+    if len(argv) >= 2 and argv[1] == "client":
+        return client_loop()
     if len(argv) >= 3 and argv[1] == "search":
         query = argv[2][:200]
         try:
