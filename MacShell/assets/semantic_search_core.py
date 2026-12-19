@@ -100,6 +100,7 @@ SKIP_DIRS = {".git", ".cache", ".local", ".npm", ".cargo", ".rustup", "node_modu
              ".venv", "venv", "target", "build", "dist", ".ssh", ".gnupg", ".password-store"}
 DEFAULT_DIRS = ("Documents", "Desktop", "Downloads", "Notes", "Projects")
 _TOKEN_RE_CACHE = [None]
+_BI_TOKEN_RE_CACHE = [None]
 _CLEAN_RE_CACHE = [None]
 
 
@@ -109,6 +110,26 @@ def _token_re():
         pat = _re().compile(r"[\wÄÖÜäöüß-]{2,}", _re().UNICODE)
         _TOKEN_RE_CACHE[0] = pat
     return pat
+
+
+def _bi_token_re():
+    pat = _BI_TOKEN_RE_CACHE[0]
+    if pat is None:
+        pat = _re().compile(r"[\w-]{2,}", _re().UNICODE)
+        _BI_TOKEN_RE_CACHE[0] = pat
+    return pat
+
+
+def _bigram_tokens(hay: str) -> str:
+    """Space-separated unique adjacent bigrams of every token-like run: exact 2-char substring index."""
+    if len(hay) < 2:
+        return ""
+    add = _lazy("operator").add
+    grams: set[str] = set()
+    for run in _bi_token_re().findall(hay):
+        if len(run) >= 2:
+            grams.update(map(add, run, run[1:]))
+    return " ".join(grams)
 
 
 def _xdg(name: str, fallback: Path) -> Path:
@@ -671,8 +692,9 @@ def _search_db_stamp():
 def _search_doc_values(d: dict):
     title = str(d.get("title") or "")
     text = str(d.get("text") or "")
+    hay = (title + "\n" + text).lower()
     return (d.get("id"), d.get("kind", "file"), title, text, d.get("path", ""),
-            (title + "\n" + text).lower())
+            hay, _bigram_tokens(hay))
 
 
 def _write_search_db(docs: list, force: bool = False) -> None:
@@ -690,7 +712,7 @@ def _write_search_db(docs: list, force: bool = False) -> None:
     desired: dict[str, tuple] = {}
     for pos, (ident, d) in enumerate(by_id.items()):
         vals = _search_doc_values(d)
-        desired[str(ident)] = (pos, vals[0], vals[1], vals[2], vals[3], vals[4], vals[5])
+        desired[str(ident)] = (pos, vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6])
 
     def _full_rebuild() -> None:
         fd, tmp = _tempfile().mkstemp(prefix=target.name + ".", suffix=".tmp", dir=str(target.parent))
@@ -701,15 +723,18 @@ def _write_search_db(docs: list, force: bool = False) -> None:
                 db.execute("PRAGMA journal_mode=OFF")
                 db.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
                 db.execute("CREATE TABLE docs(pos INTEGER PRIMARY KEY, id TEXT, kind TEXT, title TEXT, text TEXT,"
-                           " path TEXT, hay TEXT)")
+                           " path TEXT, hay TEXT, bi TEXT)")
                 db.execute("CREATE VIRTUAL TABLE fts USING fts5(hay, content='docs', content_rowid='pos',"
                            " tokenize='trigram case_sensitive 1')")
                 db.execute("CREATE VIRTUAL TABLE fts_tok USING fts5(hay, content='docs', content_rowid='pos',"
                            " tokenize=\"unicode61 tokenchars '_-'\")")
-                db.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?,?)",
+                db.execute("CREATE VIRTUAL TABLE fts_bi USING fts5(bi, content='docs', content_rowid='pos',"
+                           " tokenize=\"unicode61 tokenchars '_-'\")")
+                db.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?,?,?)",
                                (desired[k] for k in by_id))
                 db.execute("INSERT INTO fts(fts) VALUES('rebuild')")
                 db.execute("INSERT INTO fts_tok(fts_tok) VALUES('rebuild')")
+                db.execute("INSERT INTO fts_bi(fts_bi) VALUES('rebuild')")
                 db.execute("INSERT INTO meta VALUES('snapshot', ?)", (stamp,))
                 db.commit()
             os.replace(tmp, target)
@@ -724,9 +749,9 @@ def _write_search_db(docs: list, force: bool = False) -> None:
         try:
             db = sqlite3.connect(str(target), timeout=5)
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if {"meta", "docs", "fts", "fts_tok"} <= tables:
+            if {"meta", "docs", "fts", "fts_tok", "fts_bi"} <= tables:
                 existing = {}
-                for row in db.execute("SELECT pos,id,kind,title,text,path,hay FROM docs ORDER BY pos"):
+                for row in db.execute("SELECT pos,id,kind,title,text,path,hay,bi FROM docs ORDER BY pos"):
                     existing[str(row[1])] = row
                 desired_order = list(desired.keys())
                 common_order = [ident for ident in existing if ident in desired]
@@ -744,7 +769,7 @@ def _write_search_db(docs: list, force: bool = False) -> None:
                     if old is None:
                         inserts.append((next_pos, *want[1:]))
                         next_pos += 1
-                    elif (str(old[1]), old[2], old[3], old[4], old[5], old[6]) != want[1:]:
+                    elif (str(old[1]), old[2], old[3], old[4], old[5], old[6], old[7]) != want[1:]:
                         updates.append((int(old[0]), ident, want))
                 meta_row = None
                 try:
@@ -762,23 +787,27 @@ def _write_search_db(docs: list, force: bool = False) -> None:
                 with db:
                     for ident in deletes:
                         old = existing[ident]
-                        pos, old_hay = int(old[0]), old[6]
+                        pos, old_hay, old_bi = int(old[0]), old[6], old[7]
                         db.execute("INSERT INTO fts(fts, rowid, hay) VALUES('delete', ?, ?)", (pos, old_hay))
                         db.execute("INSERT INTO fts_tok(fts_tok, rowid, hay) VALUES('delete', ?, ?)", (pos, old_hay))
+                        db.execute("INSERT INTO fts_bi(fts_bi, rowid, bi) VALUES('delete', ?, ?)", (pos, old_bi))
                         db.execute("DELETE FROM docs WHERE pos=?", (pos,))
                     for pos, ident, want in updates:
-                        old_hay = existing[ident][6]
+                        old_hay, old_bi = existing[ident][6], existing[ident][7]
                         db.execute("INSERT INTO fts(fts, rowid, hay) VALUES('delete', ?, ?)", (pos, old_hay))
                         db.execute("INSERT INTO fts_tok(fts_tok, rowid, hay) VALUES('delete', ?, ?)", (pos, old_hay))
-                        db.execute("UPDATE docs SET kind=?, title=?, text=?, path=?, hay=? WHERE pos=?",
-                                   (want[2], want[3], want[4], want[5], want[6], pos))
+                        db.execute("INSERT INTO fts_bi(fts_bi, rowid, bi) VALUES('delete', ?, ?)", (pos, old_bi))
+                        db.execute("UPDATE docs SET kind=?, title=?, text=?, path=?, hay=?, bi=? WHERE pos=?",
+                                   (want[2], want[3], want[4], want[5], want[6], want[7], pos))
                         db.execute("INSERT INTO fts(rowid, hay) VALUES(?, ?)", (pos, want[6]))
                         db.execute("INSERT INTO fts_tok(rowid, hay) VALUES(?, ?)", (pos, want[6]))
-                    for pos, ident, kind, title, text, path, hay in inserts:
-                        db.execute("INSERT INTO docs VALUES (?,?,?,?,?,?,?)",
-                                   (pos, ident, kind, title, text, path, hay))
+                        db.execute("INSERT INTO fts_bi(rowid, bi) VALUES(?, ?)", (pos, want[7]))
+                    for pos, ident, kind, title, text, path, hay, bi in inserts:
+                        db.execute("INSERT INTO docs VALUES (?,?,?,?,?,?,?,?)",
+                                   (pos, ident, kind, title, text, path, hay, bi))
                         db.execute("INSERT INTO fts(rowid, hay) VALUES(?, ?)", (pos, hay))
                         db.execute("INSERT INTO fts_tok(rowid, hay) VALUES(?, ?)", (pos, hay))
+                        db.execute("INSERT INTO fts_bi(rowid, bi) VALUES(?, ?)", (pos, bi))
                     db.execute("DELETE FROM meta WHERE k='snapshot'")
                     db.execute("INSERT INTO meta VALUES('snapshot', ?)", (stamp,))
                 db.close()
@@ -792,7 +821,8 @@ def _write_search_db(docs: list, force: bool = False) -> None:
                     pass
     _full_rebuild()
 
-_DB_CACHE = {"key": None, "conn": None, "stamp": None, "has_fts_tok": False, "lock": threading.Lock()}
+_DB_CACHE = {"key": None, "conn": None, "stamp": None, "has_fts_tok": False, "has_fts_bi": False,
+             "lock": threading.Lock()}
 
 
 def _db_connection(db_path):
@@ -827,7 +857,14 @@ def _db_connection(db_path):
         ).fetchone() is not None
     except sqlite3.Error:
         has_tok = False
-    cache["conn"], cache["key"], cache["stamp"], cache["has_fts_tok"] = conn, key, meta_stamp, has_tok
+    try:
+        has_bi = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fts_bi' LIMIT 1"
+        ).fetchone() is not None
+    except sqlite3.Error:
+        has_bi = False
+    cache["conn"], cache["key"], cache["stamp"], cache["has_fts_tok"], cache["has_fts_bi"] = (
+        conn, key, meta_stamp, has_tok, has_bi)
     return conn, key
 
 
@@ -847,16 +884,26 @@ def _db_search(q: str, terms: list[str], limit: int):
                 # Python's `term in hay` per term (duplicates count, as before) and the phrase bonus, in SQL.
                 cols = " + ".join("(instr(d.hay, ?) > 0)" for _ in terms)
                 sel = f"SELECT d.pos, instr(d.hay, ?) > 0, {cols} FROM docs d"
-                if all(len(t) >= 3 for t in terms):
+                def _quoted(items):
+                    return " OR ".join('"' + t.replace('"', '""') + '"' for t in items)
+
+                long_terms = [t for t in terms if len(t) >= 3]
+                short_terms = [t for t in terms if 2 <= len(t) < 3]
+                if len(long_terms) == len(terms):
                     # trigram: a quoted string matches exactly the documents that contain it as a substring
-                    match = " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
                     rows = db.execute(sel + " JOIN fts ON fts.rowid = d.pos WHERE fts MATCH ? ORDER BY d.pos",
-                                      (q, *terms, match)).fetchall()
-                elif cache["has_fts_tok"]:
-                    # AI6-Wave 2: 2-char terms use the unicode61 fts_tok BM25 table instead of a full table scan.
-                    match = " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
-                    rows = db.execute(sel + " JOIN fts_tok ON fts_tok.rowid = d.pos WHERE fts_tok MATCH ? "
-                                           "ORDER BY d.pos", (q, *terms, match)).fetchall()
+                                      (q, *terms, _quoted(terms))).fetchall()
+                elif short_terms and len(short_terms) == len(terms) - len(long_terms) and cache["has_fts_bi"]:
+                    # AI6-Wave 2 B2: exact substring semantics for 2-char terms via the bigram FTS index;
+                    # longer terms use the trigram index. Candidate union keeps recall identical to Python.
+                    sub_parts, sub_params = [], []
+                    if long_terms:
+                        sub_parts.append("SELECT rowid FROM fts WHERE fts MATCH ?")
+                        sub_params.append(_quoted(long_terms))
+                    sub_parts.append("SELECT rowid FROM fts_bi WHERE fts_bi MATCH ?")
+                    sub_params.append(_quoted(short_terms))
+                    rows = db.execute(sel + " WHERE d.pos IN (" + " UNION ".join(sub_parts) +
+                                      ") ORDER BY d.pos", (q, *terms, *sub_params)).fetchall()
                 else:
                     rows = db.execute(sel + " ORDER BY d.pos", (q, *terms)).fetchall()
                 scored = []
@@ -878,6 +925,7 @@ def _db_search(q: str, terms: list[str], limit: int):
                 except Exception:
                     pass
                 cache["conn"], cache["key"] = None, None
+                cache["has_fts_bi"] = False
                 raise
     except (OSError, UnicodeError, sqlite3.Error):
         return None
@@ -929,7 +977,8 @@ def _fts5_bm25_ids(query: str, limit: int = 32) -> list[str]:
                     db.close()
                 except Exception:
                     pass
-                cache["conn"], cache["key"], cache["stamp"], cache["has_fts_tok"] = None, None, None, False
+                cache["conn"], cache["key"], cache["stamp"] = None, None, None
+                cache["has_fts_tok"], cache["has_fts_bi"] = False, False
                 raise
     except (OSError, UnicodeError, sqlite3.Error):
         return []
@@ -1394,6 +1443,42 @@ def _embedding_runtime():
     return _RUNTIME_CACHE[0] or None
 
 
+_EMBED_OWNER = {"thread": None, "queue": None, "lock": threading.Lock()}
+
+
+def _embed_owner_worker(q) -> None:
+    """Long-lived thread that calls Popen: PR_SET_PDEATHSIG is tied to the spawning OS thread, not the process."""
+    while True:
+        fn, box, done = q.get()
+        try:
+            box["value"] = fn()
+        except BaseException as error:       # handed back to the waiting caller
+            box["error"] = error
+        finally:
+            done.set()
+
+
+def _spawn_embed_child(fn):
+    """Run the actual Popen on a daemon-lifetime thread so pdeathsig survives short-lived workers."""
+    with _EMBED_OWNER["lock"]:
+        thread = _EMBED_OWNER["thread"]
+        if thread is None or not thread.is_alive():
+            q = _lazy("queue").Queue()
+            thread = threading.Thread(target=_embed_owner_worker, args=(q,),
+                                      name="semantic-embed-owner", daemon=True)
+            _EMBED_OWNER["queue"] = q
+            _EMBED_OWNER["thread"] = thread
+            thread.start()
+        q = _EMBED_OWNER["queue"]
+    box: dict = {}
+    done = threading.Event()
+    q.put((fn, box, done))
+    done.wait()
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
 def _start_local_embedding_locked() -> str:
     if _EMBED.get("proc") is not None and _EMBED["proc"].poll() is None:
         return _EMBED["url"]
@@ -1441,10 +1526,13 @@ def _start_local_embedding_locked() -> str:
     argv = _h("_embed_server_argv")(prefix, model, flags, port, key_file)
     ai = _ai_core()
     preexec = ai.set_pdeathsig if ai is not None and hasattr(ai, "set_pdeathsig") else None
-    try:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    def _popen():
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, env=env, start_new_session=True, close_fds=True,
                                 preexec_fn=preexec)
+
+    try:
+        proc = _spawn_embed_child(_popen)
     except OSError:
         return ""
     url = f"http://127.0.0.1:{port}/v1/embeddings"
@@ -1960,16 +2048,27 @@ def _dot_f32_batch_python(rows, qvec):
     return out
 
 
+def _synchronized(method):
+    """Serialize matrix mutations and C/Python readers (ctypes releases the GIL: the buffer must stay alive)."""
+    def wrapped(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    wrapped.__name__ = getattr(method, "__name__", "wrapped")
+    wrapped.__doc__ = getattr(method, "__doc__", None)
+    return wrapped
+
+
 class _PackedVectors:
     """AI5-PERF-001: compact Int8 cosine matrix + float32 row scales (-91.6 % RAM) with incremental upsert,
     fused C99 AVX2 Top-K, Top-32 FP32 rerank and lazy Python fallback (only allocated if no .so is loaded)."""
 
     __slots__ = ("ids", "row_of", "n", "dim", "i8_buf", "scales", "_i8_cap",
                  "_f32_buf", "_rows", "_ctypes_i8", "_i8_ptr",
-                 "_ctypes_scales", "_scales_ptr", "_ctypes_mat", "_mat_ptr")
+                 "_ctypes_scales", "_scales_ptr", "_ctypes_mat", "_mat_ptr", "_lock")
 
     def __init__(self, entries=None, *, keep_f32: bool = False):
         array = _lazy("array")
+        self._lock = threading.RLock()
         self.ids: list[str] = []
         self.row_of: dict[str, int] = {}
         self.n = 0
@@ -2051,6 +2150,7 @@ class _PackedVectors:
         self._ctypes_mat = None
         self._mat_ptr = None
 
+    @_synchronized
     def upsert_f32_rows(self, rows) -> None:
         """Incremental O(1)-amortized append/update of float32 rows into the Int8 matrix (no O(N^2) rebuild)."""
         if not rows:
@@ -2120,6 +2220,7 @@ class _PackedVectors:
             self._rows = None
             self._invalidate_ptrs()
 
+    @_synchronized
     def remove_ids(self, ids) -> None:
         """Remove deleted documents from the packed Int8 matrix (used by the delete/digest purge)."""
         drop = {str(ident) for ident in ids}
@@ -2153,6 +2254,7 @@ class _PackedVectors:
         self._invalidate_ptrs()
 
     @property
+    @_synchronized
     def buf(self) -> bytearray:
         """Lazy float32 matrix view; only materialized when legacy FP32 dot_f32_batch / tests access it."""
         if self._f32_buf is not None:
@@ -2176,6 +2278,7 @@ class _PackedVectors:
         return out
 
     @property
+    @_synchronized
     def rows(self) -> list:
         """Lazy Python array('f') row list; never allocated while C99 SIMD is active."""
         if self._rows is not None:
@@ -2217,6 +2320,7 @@ class _PackedVectors:
             self._mat_ptr = ctypes.c_void_p(ctypes.addressof(self._ctypes_mat))
         return self._mat_ptr
 
+    @_synchronized
     def ram_bytes(self) -> int:
         """Measured payload footprint of the packed matrix buffers in bytes."""
         total = self.n * self.dim + self.n * self.scales.itemsize
@@ -2226,6 +2330,7 @@ class _PackedVectors:
             total += len(self._rows) * self.dim * 4
         return total
 
+    @_synchronized
     def dot_i8_topk(self, qvec, k: int = 32) -> list[tuple[int, float]]:
         """Fused C99 AVX2 Int8 scaled dot-product + tie-stable Top-K (pure-Python fallback if no .so)."""
         if not self.n or not self.dim or len(qvec) != self.dim or k <= 0:
@@ -2270,6 +2375,7 @@ class _PackedVectors:
         top = heapq.nsmallest(eff_k, scored)
         return [(idx, val) for _neg, idx, val in top]
 
+    @_synchronized
     def rerank_top_f32(self, qvec, candidates: list[tuple[int, float]],
                        raw_by_id: dict[str, bytes] | None = None,
                        limit: int | None = None) -> list[tuple[int, float]]:
@@ -2307,6 +2413,7 @@ class _PackedVectors:
         out = [(idx, val) for _neg, idx, val in reranked]
         return out[:limit] if limit is not None else out
 
+    @_synchronized
     def dot_simd(self, qvec):
         """C99-SIMD batch scores via dot_f32_batch (or scaled dot_i8_batch); None when .so is not loaded."""
         if len(qvec) != self.dim:
@@ -2353,6 +2460,7 @@ class _PackedVectors:
             return out
         return None
 
+    @_synchronized
     def dot_python(self, qvec):
         """Lazy array('f') + stdlib math.sumprod fallback scores with non-finite clamp."""
         if len(qvec) != self.dim:
@@ -2747,27 +2855,28 @@ def _hybrid_search_packed(query: str, limit: int, qvec, packed: _PackedVectors,
     isfinite = _lazy("math").isfinite
     cand_k = max(int(limit) * 4, 32)
     sem_ranked: list[tuple[str, float]] = []
-    if packed.n and packed.dim == len(qvec):
-        q_arr = _f32_query_array(qvec)
-        cands = packed.dot_i8_topk(q_arr, k=cand_k)
-        if cands:
-            top_slice = cands[:32]
-            raw_map = rerank_raw
-            if raw_map is None and key and packed._f32_buf is None:
-                raw_map = _read_vectors_subset(key, [packed.ids[idx] for idx, _ in top_slice])
-            if raw_map or packed._f32_buf is not None:
-                reranked = packed.rerank_top_f32(q_arr, top_slice, raw_by_id=raw_map)
-                if len(cands) > 32:
-                    seen_idx = {idx for idx, _ in reranked}
-                    for idx, sc in cands[32:]:
-                        if idx not in seen_idx and isfinite(sc):
-                            reranked.append((idx, sc))
-            else:
-                reranked = cands
-            for idx, sc in reranked:
-                ident = packed.ids[idx]
-                if ident in snapshot and isfinite(sc):
-                    sem_ranked.append((ident, float(sc)))
+    with packed._lock:
+        if packed.n and packed.dim == len(qvec):
+            q_arr = _f32_query_array(qvec)
+            cands = packed.dot_i8_topk(q_arr, k=cand_k)
+            if cands:
+                top_slice = cands[:32]
+                raw_map = rerank_raw
+                if raw_map is None and key and packed._f32_buf is None:
+                    raw_map = _read_vectors_subset(key, [packed.ids[idx] for idx, _ in top_slice])
+                if raw_map or packed._f32_buf is not None:
+                    reranked = packed.rerank_top_f32(q_arr, top_slice, raw_by_id=raw_map)
+                    if len(cands) > 32:
+                        seen_idx = {idx for idx, _ in reranked}
+                        for idx, sc in cands[32:]:
+                            if idx not in seen_idx and isfinite(sc):
+                                reranked.append((idx, sc))
+                else:
+                    reranked = cands
+                for idx, sc in reranked:
+                    ident = packed.ids[idx]
+                    if ident in snapshot and isfinite(sc):
+                        sem_ranked.append((ident, float(sc)))
 
     if fts_ids is None:
         fts_ids = _fts5_bm25_ids(query, limit=cand_k)

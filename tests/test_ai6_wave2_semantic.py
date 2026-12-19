@@ -5,6 +5,7 @@ background embed O(N) fix + delete/digest purge, AVX2 quantize, HTTP keep-alive,
 """
 import array
 import ctypes
+import signal
 import importlib.util
 import json
 import math
@@ -231,8 +232,37 @@ class FtsTokTwoCharAndIncrementalDb(unittest.TestCase):
                 print(f"\n[ai6w2] 2-char fts_tok @10k: median={med:.3f} ms budget={budget:.2f}")
                 self.assertLess(med, budget)
                 src = CORE.read_text(encoding="utf-8")
-                self.assertIn('elif cache["has_fts_tok"]:', src)
-                self.assertIn("JOIN fts_tok ON fts_tok.rowid = d.pos WHERE fts_tok MATCH ?", src)
+                self.assertIn("SELECT rowid FROM fts_bi WHERE fts_bi MATCH ?", src)
+                self.assertIn("FROM fts_tok", src)
+
+    def test_two_char_golden_matches_python_substring_reference(self):
+        """B2 regression: DB path must have identical substring recall/scores to fallback_search(snapshot=...)."""
+        with tempfile.TemporaryDirectory(prefix="ai6w2-gold-") as td:
+            env = _base_env(pathlib.Path(td))
+            with mock.patch.dict(os.environ, env, clear=False):
+                sem = _load_sem("semantic_ai6w2_gold")
+                core = sem._get_core()
+                docs = [
+                    {"id": "d1", "kind": "file", "title": "Build UI notes",
+                     "text": "build ui for python für desktop", "path": "/d1", "mtime": 0.0},
+                    {"id": "d2", "kind": "file", "title": "go api",
+                     "text": "go api endpoint database db error", "path": "/d2", "mtime": 0.0},
+                    {"id": "d3", "kind": "file", "title": "python",
+                     "text": "python py build ab-cd helper", "path": "/d3", "mtime": 0.0},
+                    {"id": "d4", "kind": "file", "title": "Füße",
+                     "text": "fü für stuff", "path": "/d4", "mtime": 0.0},
+                    {"id": "d5", "kind": "file", "title": "misc",
+                     "text": "xy yz ab-cd ui tail", "path": "/d5", "mtime": 0.0},
+                ]
+                core._atomic_write(core.snapshot_path(), json.dumps({"version": 1, "docs": docs},
+                                                                    separators=(",", ":")))
+                core._write_search_db(docs)
+                snap = sem.load_snapshot()
+                for query in ("py", "ui", "fü", "für", "go api", "db error", "ab-cd ui", "py ui",
+                              "build", "python", "desktop", "xy zz", "zz", "a-", "ab-cd"):
+                    self.assertEqual(sem.fallback_search(query, 20),
+                                     sem.fallback_search(query, 20, snapshot=snap),
+                                     f"db/path mismatch for query={query!r}")
 
     def test_incremental_materialize_and_write_search_db_diff_upsert_delete(self):
         with tempfile.TemporaryDirectory(prefix="ai6w2-inc-") as td:
@@ -399,6 +429,170 @@ class HttpKeepAliveAndSumprod(unittest.TestCase):
         src = CORE.read_text(encoding="utf-8")
         self.assertIn("_lazy(\"math\").sumprod(floats, floats)", src)
         self.assertIn("_EMBED_HTTP", src)
+
+
+class PdeathsigThreadLifetime(unittest.TestCase):
+    def test_llama_server_survives_spawning_thread_exit(self):
+        """B1 regression: PR_SET_PDEATHSIG is tied to the spawning thread, so spawn on a daemon-lifetime owner."""
+        with tempfile.TemporaryDirectory(prefix="ai6w2-b1-") as td:
+            t = pathlib.Path(td)
+            env = _base_env(t, MACSHELL_EMBED_URL="")
+            fake_bin = t / "fake-llama-server"
+            fake_bin.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+            os.chmod(fake_bin, 0o755)
+            model = t / "embedding.gguf"
+            model.write_bytes(b"fake")
+            with mock.patch.dict(os.environ, env, clear=False):
+                sem = _load_sem("semantic_ai6w2_b1")
+                core = sem._get_core()
+                real_ai = core._ai_core()
+
+                def terminate_group(proc):
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    except OSError:
+                        try:
+                            proc.terminate()
+                        except OSError:
+                            pass
+                    try:
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
+
+                fake_ai = mock.Mock()
+                fake_ai.set_pdeathsig = real_ai.set_pdeathsig
+                fake_ai.port_owned_by_process_group = lambda port, pid: True
+                fake_ai.terminate_group = terminate_group
+                fake_runtime = mock.Mock()
+                fake_runtime.default_model_path = lambda role: str(model)
+                spawned = []
+                try:
+                    with mock.patch.object(core, "_ai_core", return_value=fake_ai), \
+                            mock.patch.object(core, "_embedding_runtime",
+                                              return_value=(fake_runtime, [])), \
+                            mock.patch.object(core, "_cpu_server_prefix", return_value=[str(fake_bin)]), \
+                            mock.patch.object(sem, "_embed_server_argv",
+                                              side_effect=lambda p, m, f, port, k: [str(fake_bin)]), \
+                            mock.patch.object(core, "_embed_health", return_value=True):
+                        box = []
+
+                        def launch():
+                            url = core._start_local_embedding()
+                            box.append(url)
+                            spawned.append(core._EMBED.get("proc"))
+
+                        thread = threading.Thread(target=launch, name="short-spawner")
+                        thread.start()
+                        thread.join(timeout=10.0)
+                        self.assertFalse(thread.is_alive())
+                        self.assertTrue(box and box[0], "local embedding server did not start")
+                        proc = core._EMBED.get("proc")
+                        self.assertIsNotNone(proc)
+                        time.sleep(0.5)
+                        self.assertIsNone(proc.poll(), f"server died after spawn thread exit: rc={proc.poll()}")
+                        self.assertTrue(core.embedding_url(start_local=False)[0],
+                                        "embedding_url lost the running local server")
+                        self.assertFalse(isinstance(real_ai, mock.Mock))
+                finally:
+                    core._stop_local_embedding()
+
+
+class PackedVectorConcurrency(unittest.TestCase):
+    def test_reader_and_remove_are_serialized_by_packed_lock(self):
+        """B3 regression: dot_i8_topk holds the packed lock across the C call; purge/remove must wait."""
+        with tempfile.TemporaryDirectory(prefix="ai6w2-b3-") as td:
+            env = _base_env(pathlib.Path(td))
+            with mock.patch.dict(os.environ, env, clear=False):
+                sem = _load_sem("semantic_ai6w2_b3")
+                core = sem._get_core()
+                n, dim = 8, 4
+                ids = [f"doc:{i}" for i in range(n)]
+                packed = sem._PackedVectors.from_i8(
+                    ids, bytearray(n * dim), array.array("f", [1.0]) * n, dim)
+                started = threading.Event()
+                release = threading.Event()
+
+                def fake_topk(i8_ptr, sc_ptr, q_ptr, q_scale, count_n, d, k,
+                              idx_ptr, scr_ptr):
+                    started.set()
+                    release.wait(2.0)
+                    ctypes.cast(idx_ptr, ctypes.POINTER(ctypes.c_int))[0] = int(count_n - 1)
+                    ctypes.cast(scr_ptr, ctypes.POINTER(ctypes.c_float))[0] = 1.0
+                    return 1
+
+                fake_accel = {"dot_i8_scaled_topk": fake_topk, "quantize_f32_to_i8_batch": None}
+                out = []
+                with mock.patch.object(core, "_vec_accel", return_value=fake_accel):
+                    reader = threading.Thread(
+                        target=lambda: out.append(packed.dot_i8_topk([1.0, 0.0, 0.0, 0.0], k=1)))
+                    reader.start()
+                    self.assertTrue(started.wait(2.0))
+                    writer = threading.Thread(target=lambda: packed.remove_ids(["doc:1"]))
+                    writer.start()
+                    time.sleep(0.15)
+                    self.assertTrue(writer.is_alive(),
+                                    "remove_ids mutated the buffer while dot_i8_topk was reading in C")
+                    release.set()
+                    reader.join(timeout=5.0)
+                    writer.join(timeout=5.0)
+                self.assertFalse(reader.is_alive())
+                self.assertFalse(writer.is_alive())
+                self.assertEqual(out, [[(n - 1, 1.0)]])
+                self.assertEqual(packed.n, n - 1)
+                self.assertEqual(len(packed.row_of), n - 1)
+                self.assertEqual(len(packed.ids), n - 1)
+
+    def test_concurrent_real_avx2_reads_and_mutations_no_crash_and_consistent(self):
+        """B3 stress with real libvec_accel: append/remove/update writers vs dot_i8_topk readers."""
+        with tempfile.TemporaryDirectory(prefix="ai6w2-b3-avx-") as td:
+            t = pathlib.Path(td)
+            cc = shutil.which("gcc") or shutil.which("cc") or shutil.which("clang")
+            so = t / "libvec_accel.so"
+            res = subprocess.run(
+                [cc, "-std=c99", "-O3", "-mavx2", "-mfma", "-Wall", "-Wextra", "-Werror",
+                 "-shared", "-fPIC", "-fno-math-errno", "-fno-trapping-math", "-o", str(so), str(VEC_SRC)],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            env = _base_env(t, MACSHELL_VEC_ACCEL_LIB=str(so))
+            with mock.patch.dict(os.environ, env, clear=False):
+                sem = _load_sem("semantic_ai6w2_b3_avx")
+                sem._vec_accel_reset()
+                dim = 64
+                row = array.array("f", [1.0] + [0.0] * (dim - 1)).tobytes()
+                packed = sem._PackedVectors([(f"id{i}", row) for i in range(2000)])
+                errors = []
+
+                def reader():
+                    try:
+                        for _ in range(80):
+                            packed.dot_i8_topk([1.0] + [0.0] * (dim - 1), k=4)
+                    except Exception as exc:
+                        errors.append(exc)
+
+                def writer():
+                    try:
+                        for i in range(20):
+                            packed.remove_ids([f"id{1 + (i % 50) * 2}"])
+                            packed.upsert_f32_rows([(f"new{i}", row), (f"id0", row)])
+                    except Exception as exc:
+                        errors.append(exc)
+
+                readers = [threading.Thread(target=reader) for _ in range(2)]
+                writer_thread = threading.Thread(target=writer)
+                for th in readers:
+                    th.start()
+                writer_thread.start()
+                writer_thread.join(timeout=20.0)
+                for th in readers:
+                    th.join(timeout=20.0)
+                self.assertFalse(writer_thread.is_alive())
+                self.assertTrue(all(not th.is_alive() for th in readers))
+                self.assertEqual(errors, [])
+                self.assertEqual(packed.n, len(packed.ids))
+                self.assertEqual(len(packed.row_of), packed.n)
+                top = packed.dot_i8_topk([1.0] + [0.0] * (dim - 1), k=4)
+                self.assertTrue(top)
 
 
 class DaemonHardeningAi6(unittest.TestCase):
