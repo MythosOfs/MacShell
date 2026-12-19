@@ -42,14 +42,37 @@ function qmlFunction(src, name) {
         "semantic request must fire immediately in parallel before early return");
 }
 
-// ── BUG-148: provider crash / JSON error resets query so retyping retries ──
+// ── BUG-148: provider exitStatus uses 0 (not Process.NormalExit) and never loops on crash ──
 {
+    assert.ok(!content.includes("Process.NormalExit"), "Process.NormalExit is undefined in Quickshell and causes an infinite spawn loop");
+    assert.match(content, /exitStatus !== 0/, "providerProc must compare exitStatus against numeric 0");
     assert.match(content, /sc\.providerFailed = true/, "JSON parse error must flag providerFailed");
-    assert.match(content, /onExited:\s*\(exitCode,\s*exitStatus\)\s*=>/, "providerProc must inspect exitCode/exitStatus");
-    assert.match(content, /if\s*\(crashed && sc\.runFor === sc\.query\)\s*sc\.query = "";/,
-        "crashed provider must clear query so retyping retries");
+    assert.match(content, /if\s*\(crashed && sc\.runFor === sc\.query\)\s*sc\.failedFor = sc\.runFor;/,
+        "crashed provider must record failedFor without clearing query");
     assert.match(content, /if\s*\(sc\.query\.length >= 2 && sc\.runFor !== sc\.query\)\s*\{\s*debounce\.restart\(\);\s*return;\s*\}/,
         "newer typed query must still restart even after previous crash");
+
+    const reqSrc = qmlFunction(content, "request");
+    function makeReqCtx() {
+        const s = { query: "", providerFailed: false, failedFor: "", hits: [], rows: [], resultsFor: "", restarts: 0, stops: 0 };
+        const debounce = { restart() { s.restarts++; }, stop() { s.stops++; } };
+        const fn = new Function("s", "debounce",
+            `return (${reqSrc.replace(/\b(query|providerFailed|failedFor|hits|rows|resultsFor)\b/g, "s.$1")});`)(s, debounce);
+        return { s, fn };
+    }
+    const ctx = makeReqCtx();
+    ctx.fn("hello", true);
+    assert.equal(ctx.s.restarts, 1, "first query starts provider");
+    ctx.s.failedFor = "hello";
+    ctx.fn("hello", true);
+    assert.equal(ctx.s.restarts, 1, "binding re-eval must NOT auto-retry a crashed query");
+    ctx.fn("hello", false);
+    assert.equal(ctx.s.restarts, 2, "explicit non-binding retry must re-run a crashed query");
+    assert.equal(ctx.s.failedFor, "", "retry clears failedFor");
+    ctx.s.failedFor = "hello";
+    ctx.fn("hell", true);
+    ctx.fn("hello", true);
+    assert.equal(ctx.s.restarts, 4, "retyping a different prefix and back retries cleanly");
 }
 
 // ── BUG-149: set_dnd off does not cancel a non-DND focus mode ──
@@ -86,12 +109,12 @@ function qmlFunction(src, name) {
     assert.deepEqual(turnOn.calls, [["dnd", false]], "set_dnd on still activates DND");
 }
 
-// ── BUG-150: contentDirs splits on newline only (commas and colons preserved) ──
+// ── BUG-150: contentDirs splits on commas and newlines (NOT ':'), preserving colon paths and SettingsWindow input ──
 {
     const parseContentDirs = new Function(`return (${qmlFunction(content, "parseContentDirs")});`)();
-    assert.deepEqual(parseContentDirs("~/a:b"), ["~/a:b"]);
-    assert.deepEqual(parseContentDirs("~/a,b"), ["~/a,b"]);
-    assert.deepEqual(parseContentDirs("~/a, b\n~/c:d\r\n  \n~/Notes"), ["~/a, b", "~/c:d", "~/Notes"]);
+    assert.deepEqual(parseContentDirs("~/Documents, ~/Notes, ~/Work"), ["~/Documents", "~/Notes", "~/Work"]);
+    assert.deepEqual(parseContentDirs("~/2026:Notes"), ["~/2026:Notes"]);
+    assert.deepEqual(parseContentDirs("~/2026:Notes, ~/Work:A\n~/Docs\r\n  \n~/Journal"), ["~/2026:Notes", "~/Work:A", "~/Docs", "~/Journal"]);
     assert.deepEqual(parseContentDirs([" ~/x:1 ", "", "~/y,2"]), ["~/x:1", "~/y,2"]);
     assert.ok(!content.includes("split(/[,:\\n]/)"), "legacy [,:\\n] split must be gone");
 }

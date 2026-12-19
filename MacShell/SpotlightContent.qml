@@ -20,12 +20,14 @@ Scope {
     property var hits: []
     property var rows: []             // hits formatted once when the result stream finishes, not per items() binding evaluation
     property bool providerFailed: false
+    property string failedFor: ""     // last query whose provider run crashed (avoids binding-driven crash loops)
 
-    function request(q) {
+    function request(q, fromBinding) {
         q = String(q || "").trim();
-        if (q === query) return;
+        if (q === query && !(fromBinding !== true && failedFor === q && q.length >= 2)) return;
         query = q;
         providerFailed = false;
+        failedFor = "";
         if (q.length < 2) { hits = []; rows = []; resultsFor = q; debounce.stop(); return; }
         debounce.restart();
     }
@@ -58,10 +60,12 @@ Scope {
             sc.resultsFor = sc.runFor;
         } }
         onExited: (exitCode, exitStatus) => {
-            var crashed = exitCode !== 0 || exitStatus !== Process.NormalExit || sc.providerFailed;
+            var crashed = exitCode !== 0 || exitStatus !== 0 || sc.providerFailed;
             sc.providerFailed = false;
             if (sc.query.length >= 2 && sc.runFor !== sc.query) { debounce.restart(); return; }      // the user typed on: latest query wins
-            if (crashed && sc.runFor === sc.query) sc.query = "";      // BUG-148: allow retyping/re-requesting to retry after a crash
+            // BUG-148: record crash without clearing query so binding re-evaluations never spin-loop on 60 ms retries.
+            if (crashed && sc.runFor === sc.query) sc.failedFor = sc.runFor;
+            else if (sc.runFor === sc.query) sc.failedFor = "";
         }
     }
 
@@ -101,7 +105,7 @@ Scope {
     // Rows for the query; stale-while-revalidate keeps prior prefix hits visible while the new query runs.
     // `taken` holds rows already shown, so an open window the shell lists itself does not appear twice.
     function items(q, taken) {
-        Qt.callLater(sc.request, String(q || ""));      // not inside the caller's binding: it would loop on `query`
+        Qt.callLater(sc.request, String(q || ""), true); // fromBinding=true: never auto-retry a crashed query on binding re-eval
         var s = String(q || "").trim();
         if (s.length < 2) return [];
         // BUG-147: kick off semantic search in parallel before the stale-provider early return
@@ -535,11 +539,12 @@ Scope {
             sc.models = Array.isArray(c.models) ? c.models : [];
         } }
     }
-    // BUG-150: split on newlines only so folders containing ',' or ':' stay intact.
+    // BUG-150: split on commas and newlines (NOT ':'), so paths containing ':' stay intact
+    // while single-line comma-separated input from SettingsWindow.qml keeps working.
     function parseContentDirs(value) {
         if (Array.isArray(value))
             return value.map(function (d) { return String(d).trim(); }).filter(function (d) { return d !== ""; });
-        return String(value == null ? "" : value).split(/\r?\n/).map(function (d) { return d.trim(); }).filter(function (d) { return d !== ""; });
+        return String(value == null ? "" : value).split(/[,\r\n]+/).map(function (d) { return d.trim(); }).filter(function (d) { return d !== ""; });
     }
     property var cfgQueue: []
     function setConfig(key, value) {

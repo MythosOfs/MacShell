@@ -16,6 +16,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,11 @@ IMAGE_DIMS_PY = ASSETS / "image-dims.py"
 OPEN_PATH_SH = ASSETS / "open-path.sh"
 SP_CHIP_ROW = ROOT / "MacShell" / "SpChipRow.qml"
 SPOT_PANEL = ROOT / "MacShell" / "SpotlightPanel.qml"
+SPOT_CONTENT = ROOT / "MacShell" / "SpotlightContent.qml"
+
+
+def _find_qs() -> str | None:
+    return shutil.which("qs") or shutil.which("quickshell")
 
 
 def _load(name: str, path: pathlib.Path):
@@ -369,6 +375,206 @@ class QmlOffscreenProbeTest(unittest.TestCase):
             self.assertEqual(res["afterStream"]["c"], res["afterCard"]["c"], f"AI stream ticks must create 0 delegates: {res}")
             self.assertEqual(res["afterStream"]["d"], res["afterCard"]["d"], f"AI stream ticks must destroy 0 delegates: {res}")
             self.assertEqual(res["afterStream"]["t0"], "Hello world streaming!")
+
+
+class HeadlessQsProviderProcTest(unittest.TestCase):
+    """Real Quickshell headless-sway regression for BUG-148 (Process.NormalExit loop & crash loop)."""
+
+    def _run_qs(self, provider_body: str, shell_body: str, wait_marker: str = "DONE:", timeout_s: float = 15.0) -> tuple[str, int]:
+        qs = _find_qs()
+        self.assertIsNotNone(qs, "qs not installed")
+        self.assertIsNotNone(shutil.which("sway"), "sway not installed")
+
+        # Short /tmp path so Wayland socket stays well below sun_path limits even under long TMPDIR.
+        td = pathlib.Path(tempfile.mkdtemp(prefix="msh-w14-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, td, True)
+        home = td / "h"
+        cfg = td / "c"
+        run_dir = td / "r"
+        assets = td / "assets"
+        for d in (home / ".cache", home / ".local/state", cfg, assets):
+            d.mkdir(parents=True)
+        run_dir.mkdir(mode=0o700)
+
+        shutil.copy2(SPOT_CONTENT, td / "SpotlightContent.qml")
+        shutil.copy2(ROOT / "MacShell" / "ShellAiFastPath.js", td / "ShellAiFastPath.js")
+        shutil.copytree(ROOT / "MacShell" / "shared", td / "shared")
+        # Minimal fake provider counting every invocation into td/calls.log
+        calls_log = td / "calls.log"
+        prov = assets / "spotlight-providers.py"
+        prov.write_text(
+            "import pathlib, sys\n"
+            f"p = pathlib.Path({str(calls_log)!r})\n"
+            "with p.open('a', encoding='utf-8') as f:\n"
+            "    f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+            + provider_body,
+            encoding="utf-8",
+        )
+        (td / "shell.qml").write_text(shell_body, encoding="utf-8")
+        sway_cfg = td / "sway.conf"
+        sway_cfg.write_text("output HEADLESS-1 mode 640x480\n", encoding="utf-8")
+
+        base_env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(cfg),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_STATE_HOME": str(home / ".local/state"),
+            "XDG_RUNTIME_DIR": str(run_dir),
+            "LANG": "C.UTF-8",
+        }
+        sway_env = dict(base_env)
+        sway_env.update({
+            "WLR_BACKENDS": "headless",
+            "WLR_RENDERER": "pixman",
+            "WLR_LIBINPUT_NO_DEVICES": "1",
+            "SWAYSOCK": str(run_dir / "sway.sock"),
+        })
+        sway = subprocess.Popen(
+            ["sway", "-c", str(sway_cfg)],
+            env=sway_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+
+        def _stop(p: subprocess.Popen) -> None:
+            if p.poll() is None:
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    return
+                try:
+                    p.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    p.wait(timeout=3)
+
+        self.addCleanup(_stop, sway)
+
+        deadline = time.monotonic() + 8.0
+        way = None
+        while time.monotonic() < deadline:
+            cands = sorted(run_dir.glob("wayland-*"))
+            cands = [c for c in cands if not c.name.endswith(".lock")]
+            if cands:
+                way = cands[0].name
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(way, "headless sway did not create a wayland socket")
+
+        qs_env = dict(base_env)
+        qs_env["WAYLAND_DISPLAY"] = way
+        proc = subprocess.Popen(
+            [qs, "-p", str(td)],
+            env=qs_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+        )
+        self.addCleanup(_stop, proc)
+
+        out_lines: list[str] = []
+        end = time.monotonic() + timeout_s
+        while time.monotonic() < end:
+            line = proc.stdout.readline()
+            if not line:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.02)
+                continue
+            out_lines.append(line)
+            if wait_marker in line:
+                break
+        _stop(proc)
+        if proc.stdout is not None:
+            proc.stdout.close()
+        count = len(calls_log.read_text(encoding="utf-8").splitlines()) if calls_log.exists() else 0
+        return "".join(out_lines), count
+
+    def test_normal_search_spawns_provider_exactly_once(self):
+        provider_body = (
+            "sys.stdout.write('[{\"kind\":\"bookmark\",\"title\":\"Hello Doc\",\"sub\":\"example.com\","
+            "\"score\":100,\"action\":{\"type\":\"url\",\"url\":\"https://example.com\"}}]')\n"
+        )
+        shell_body = (
+            "import QtQuick\nimport Quickshell\n"
+            "ShellRoot {\n"
+            "  property string q: 'hello'\n"
+            "  SpotlightContent { id: sc }\n"
+            "  readonly property var res: sc.items(q, [])\n"
+            "  Timer {\n"
+            "    interval: 750; running: true; repeat: false\n"
+            "    onTriggered: {\n"
+            "      console.log('DONE:' + JSON.stringify({rf: sc.resultsFor, ff: sc.failedFor, n: res.length}));\n"
+            "      Qt.quit();\n"
+            "    }\n"
+            "  }\n"
+            "}\n"
+        )
+        out, count = self._run_qs(provider_body, shell_body)
+        m = re.search(r"DONE:(\{.*\})", out)
+        self.assertIsNotNone(m, out)
+        data = json.loads(m.group(1))
+        self.assertEqual(data["rf"], "hello", out)
+        self.assertEqual(data["ff"], "", out)
+        self.assertEqual(data["n"], 1, out)
+        self.assertEqual(count, 1, f"expected 1 provider spawn for normal search, got {count}:\n{out}")
+
+    def test_crashing_provider_does_not_loop_and_explicit_retry_runs_once(self):
+        provider_body = "sys.exit(1)\n"
+        shell_body = (
+            "import QtQuick\nimport Quickshell\n"
+            "ShellRoot {\n"
+            "  property string q: 'hello'\n"
+            "  property var firstSnap: null\n"
+            "  SpotlightContent { id: sc }\n"
+            "  readonly property var res: sc.items(q, [])\n"
+            "  Timer {\n"
+            "    interval: 700; running: true; repeat: false\n"
+            "    onTriggered: {\n"
+            "      firstSnap = {q: sc.query, ff: sc.failedFor, n: res.length};\n"
+            "      sc.request('hello');\n"
+            "      retryWait.start();\n"
+            "    }\n"
+            "  }\n"
+            "  Timer {\n"
+            "    id: retryWait; interval: 450; running: false; repeat: false\n"
+            "    onTriggered: {\n"
+            "      console.log('DONE:' + JSON.stringify({first: firstSnap, secondFf: sc.failedFor}));\n"
+            "      Qt.quit();\n"
+            "    }\n"
+            "  }\n"
+            "}\n"
+        )
+        out, count = self._run_qs(provider_body, shell_body)
+        m = re.search(r"DONE:(\{.*\})", out)
+        self.assertIsNotNone(m, out)
+        data = json.loads(m.group(1))
+        self.assertEqual(data["first"]["ff"], "hello", out)
+        self.assertEqual(data["secondFf"], "hello", out)
+        self.assertEqual(count, 2, f"expected 1 initial + 1 explicit retry spawn, got {count}:\n{out}")
+
+    def test_bad_json_provider_does_not_loop(self):
+        provider_body = "sys.stdout.write('not-valid-json')\n"
+        shell_body = (
+            "import QtQuick\nimport Quickshell\n"
+            "ShellRoot {\n"
+            "  property string q: 'hello'\n"
+            "  SpotlightContent { id: sc }\n"
+            "  readonly property var res: sc.items(q, [])\n"
+            "  Timer {\n"
+            "    interval: 700; running: true; repeat: false\n"
+            "    onTriggered: {\n"
+            "      console.log('DONE:' + JSON.stringify({ff: sc.failedFor, rf: sc.resultsFor}));\n"
+            "      Qt.quit();\n"
+            "    }\n"
+            "  }\n"
+            "}\n"
+        )
+        out, count = self._run_qs(provider_body, shell_body)
+        m = re.search(r"DONE:(\{.*\})", out)
+        self.assertIsNotNone(m, out)
+        data = json.loads(m.group(1))
+        self.assertEqual(data["ff"], "hello", out)
+        self.assertEqual(count, 1, f"expected 1 spawn on bad JSON, got {count}:\n{out}")
 
 
 if __name__ == "__main__":
