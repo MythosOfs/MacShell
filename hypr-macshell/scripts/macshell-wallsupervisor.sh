@@ -4,9 +4,20 @@
 #   macshell-wallsupervisor.sh <src> <play> <state> <mpv-opts> <supfile> <run-dir> <log> [output...]
 # Started detached (setsid) by macshell-setwall.sh in its own process group; stop_video kills that group.
 src="$1"; play="$2"; state="$3"; opts="$4"; supfile="$5"; run="$6"; log="$7"; shift 7
+# fork-free: `read` is a builtin, `$(cat ...)` forked a subshell and a cat on every call (R3-PERF-008)
+state_ok() { cur=""; IFS= read -r cur 2>/dev/null < "$state"; [ "$cur" = "$src" ]; }
+
+# Register as THE supervisor under the same lock macshell-setwall.sh holds for check -> stop_video -> start_video, and
+# only if this wallpaper is still the chosen one: a late supervisor of an older pick must never overwrite the pidfile
+# of the newer one (R3-BUG-005). The lock fd is closed before any player is spawned, so players never inherit it.
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$run/macshell-setwall.lock" && flock 9
+fi
+state_ok || exit 0
 printf '%s\n' "$$" > "$supfile"
 # a fresh supervisor (start_video already stopped the old group) must not trust stale per-output pidfiles
 rm -f "$run"/macshell-mpv-*.sup.pid
+exec 9>&-
 
 # Send one JSON line to mpv's IPC socket. `nc -U -N` needs openbsd-netcat, which is not a dependency, so the video
 # wallpaper never paused on setups that only have busybox/traditional netcat (BUG-215). socat first, then python3
@@ -25,9 +36,6 @@ s.shutdown(socket.SHUT_WR)' "$1" >/dev/null 2>&1
         printf '%s\n' "$2" | timeout 1 nc -U -N "$1" >/dev/null 2>&1
     fi
 }
-
-# fork-free: `read` is a builtin, `$(cat ...)` forked a subshell and a cat on every call (R3-PERF-008)
-state_ok() { cur=""; IFS= read -r cur 2>/dev/null < "$state"; [ "$cur" = "$src" ]; }
 
 spawn_out() {
     out="$1"

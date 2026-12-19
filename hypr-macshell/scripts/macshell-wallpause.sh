@@ -23,7 +23,7 @@ fi
 supfile="$HOME/.cache/macshell/wallsup.pid"
 own_players() {
     _g=$(cat "$supfile" 2>/dev/null)
-    case "$_g" in ''|*[!0-9]*) return 0 ;; esac
+    case "$_g" in ''|*[!0-9]*|0*) return 0 ;; esac
     if grep -aq 'macshell-wallsupervisor\.sh' "/proc/$_g/cmdline" 2>/dev/null || pgrep -g "$_g" -x mpvpaper >/dev/null 2>&1; then
         pgrep -g "$_g" -x mpvpaper 2>/dev/null
     fi
@@ -57,6 +57,7 @@ s.shutdown(socket.SHUT_WR)' "$1" >/dev/null 2>&1
 # the marker is written even when the socket does not exist yet, so a supervisor that is about to (re)spawn that
 # output starts paused (R3-BUG-004)
 mark() { printf '%s\n' "$v" > "$run/macshell-mpv-$1.paused"; }
+seen=""
 if [ "$1" = all ]; then
     for s in "$run"/macshell-mpv-*.sock "$run"/macshell-mpv-*.paused; do
         [ -e "$s" ] || continue

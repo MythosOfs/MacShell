@@ -327,6 +327,50 @@ class SupervisorTests(Env):
         self.sup_state.write_text("/v/other.mp4\n")
         self.assertTrue(wait_for(lambda: p.poll() is not None, 10))
 
+    def test_late_supervisor_of_older_pick_never_overwrites_pidfile(self):
+        # R3-BUG-005: A's supervisor starts after B was picked; wallsup.pid must keep pointing at B's supervisor
+        b = self.start_player(own=True)  # stands in for B's supervisor group; wallsup.pid == b.pid
+        (self.run_dir / "macshell-mpv-DP-1.sup.pid").write_text("12345\n")
+        state = self.home / "wallpaper-video"
+        state.write_text("/v/b.mp4\n")
+        r = subprocess.run(["sh", str(SUPERVISOR), "/v/a.mp4", "/v/play.mp4", str(state), "opts",
+                            str(self.cache / "wallsup.pid"), str(self.run_dir), str(self.logs / "sup.log"), "DP-1"],
+                           env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.cache / "wallsup.pid").read_text().strip(), str(b.pid))
+        self.assertEqual((self.run_dir / "macshell-mpv-DP-1.sup.pid").read_text().strip(), "12345")
+        self.assertNotIn("DP-1", self.log("mpvpaper.log"), "A's late supervisor must not spawn a player")
+
+    def test_supervisor_registration_waits_for_lock_then_rechecks_state(self):
+        b = self.start_player(own=True)
+        state = self.home / "wallpaper-video"
+        state.write_text("/v/a.mp4\n")
+        holder = subprocess.Popen(["flock", str(self.run_dir / "macshell-setwall.lock"), "/bin/sleep", "30"],
+                                  env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  start_new_session=True)
+        self.procs.append(holder)
+        time.sleep(0.5)
+        p = subprocess.Popen(["sh", str(SUPERVISOR), "/v/a.mp4", "/v/play.mp4", str(state), "opts",
+                              str(self.cache / "wallsup.pid"), str(self.run_dir), str(self.logs / "sup.log"), "DP-1"],
+                             env=self.env, start_new_session=True, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        self.procs.append(p)
+        time.sleep(0.7)
+        self.assertIsNone(p.poll(), "supervisor must wait for the setwall lock")
+        self.assertEqual((self.cache / "wallsup.pid").read_text().strip(), str(b.pid))
+        state.write_text("/v/b.mp4\n")  # B was picked while A's supervisor waited
+        os.killpg(holder.pid, signal.SIGKILL)  # flock's sleep child holds the lock too
+        self.assertTrue(wait_for(lambda: p.poll() is not None, 10))
+        self.assertEqual((self.cache / "wallsup.pid").read_text().strip(), str(b.pid))
+        self.assertNotIn("DP-1", self.log("mpvpaper.log"))
+
+    def test_supervisor_players_do_not_inherit_the_lock(self):
+        self.run_supervisor()
+        self.assertTrue(wait_for(lambda: len(self.player_pids()) >= 1))
+        self.assertEqual((self.cache / "wallsup.pid").read_text().strip(), str(self.procs[-1].pid))
+        r = subprocess.run(["flock", "-n", str(self.run_dir / "macshell-setwall.lock"), "true"])
+        self.assertEqual(r.returncode, 0, "lock must be free while supervisor and player run")
+
     def test_state_ok_is_fork_free(self):
         src = SUPERVISOR.read_text()
         self.assertNotIn('$(cat "$state"', src)

@@ -20,7 +20,7 @@ state="$state_dir/macshell-gaming.state"
 supfile="$HOME/.cache/macshell/wallsup.pid"
 own_players() {
     _g=$(cat "$supfile" 2>/dev/null)
-    case "$_g" in ''|*[!0-9]*) return 0 ;; esac
+    case "$_g" in ''|*[!0-9]*|0*) return 0 ;; esac
     if grep -aq 'macshell-wallsupervisor\.sh' "/proc/$_g/cmdline" 2>/dev/null || pgrep -g "$_g" -x mpvpaper >/dev/null 2>&1; then
         pgrep -g "$_g" -x mpvpaper 2>/dev/null
     fi

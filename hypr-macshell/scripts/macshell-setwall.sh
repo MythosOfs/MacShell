@@ -110,7 +110,7 @@ stop_video() {
     if [ -f "$supfile" ]; then
         g=$(cat "$supfile" 2>/dev/null)
         case "$g" in
-            ''|*[!0-9]*) g="" ;;
+            ''|*[!0-9]*|0*) g="" ;;
             *)
                 if { cat "/proc/$g/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'macshell-wallsupervisor\.sh'; } \
                     || pgrep -g "$g" -x mpvpaper >/dev/null 2>&1; then
