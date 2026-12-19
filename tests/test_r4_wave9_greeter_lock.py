@@ -136,7 +136,7 @@ class CanvasFetcherHttpExceptionTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as td:
                 env = {**os.environ, "XDG_CACHE_HOME": td, "PYTHONDONTWRITEBYTECODE": "1"}
                 r = subprocess.run(
-                    [sys.executable, "-I", "-c", wrapper],
+                    [sys.executable, "-I", "-B", "-c", wrapper],
                     env=env,
                     capture_output=True,
                     text=True,
