@@ -534,8 +534,8 @@ def _daemon_socket_path() -> str:
     path = os.path.join(base, "macbar", "run", "spotlight-providers.sock")
     if len(path.encode()) > 100:
         import hashlib
-        path = os.path.join("/tmp", "macshell-%d-%s-sp.sock" %
-                            (os.getuid(), hashlib.sha1(path.encode()).hexdigest()[:10]))
+        path = os.path.join("/tmp", f"macshell-{os.getuid()}",
+                            f"{hashlib.sha1(path.encode()).hexdigest()[:10]}-sp.sock")
     return path
 
 
@@ -758,6 +758,25 @@ def serve() -> int:
     return 0
 
 
+def _daemon_stop() -> None:
+    path = _daemon_socket_path()
+    try:
+        import socket
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(0.5)
+        try:
+            s.connect(path)
+            s.sendall(b'{"op":"stop"}\n')
+            try:
+                s.recv(4096)
+            except OSError:
+                pass
+        finally:
+            s.close()
+    except Exception:
+        pass
+
+
 def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[1] == "serve":
         return serve()
@@ -778,10 +797,7 @@ def main(argv: list[str]) -> int:
         sys.stdout.flush()
         os._exit(0)                     # do not wait for a provider thread that missed its deadline
     if len(argv) >= 2 and argv[1] == "stop":
-        try:
-            _daemon_call({"op": "stop"})
-        except Exception:
-            pass
+        _daemon_stop()
         return 0
     sys.stdout.write("[]")
     return 0

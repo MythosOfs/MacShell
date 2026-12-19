@@ -1092,8 +1092,8 @@ def _daemon_socket_path() -> str:
     path = os.path.join(cache, "macbar", "run", "screenshot-search.sock")
     if len(path.encode()) > 100:
         import hashlib
-        path = os.path.join("/tmp", "macshell-%d-%s-shot.sock" %
-                            (os.getuid(), hashlib.sha1(path.encode()).hexdigest()[:10]))
+        path = os.path.join("/tmp", f"macshell-{os.getuid()}",
+                            f"{hashlib.sha1(path.encode()).hexdigest()[:10]}-shot.sock")
     return path
 
 
@@ -1313,14 +1313,30 @@ def serve() -> int:
     return 0
 
 
+def _daemon_stop() -> None:
+    path = _daemon_socket_path()
+    try:
+        import socket
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(0.5)
+        try:
+            s.connect(path)
+            s.sendall(b'{"op":"stop"}\n')
+            try:
+                s.recv(4096)
+            except OSError:
+                pass
+        finally:
+            s.close()
+    except Exception:
+        pass
+
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "serve":
         return serve()
     if len(sys.argv) >= 2 and sys.argv[1] == "stop":
-        try:
-            _daemon_call({"op": "stop"})
-        except Exception:
-            pass
+        _daemon_stop()
         return 0
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)

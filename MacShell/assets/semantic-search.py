@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 
 _L = {}
@@ -401,7 +402,7 @@ def _write_search_db(docs: list) -> None:
             pass
 
 
-_DB_CACHE = {"key": None, "conn": None, "lock": None}
+_DB_CACHE = {"key": None, "conn": None, "lock": threading.Lock()}
 
 
 def _db_connection(db_path):
@@ -432,8 +433,6 @@ def _db_search(q: str, terms: list[str], limit: int):
         stamp = _snapshot_stamp()
         db_path = search_db_path()
         cache = _DB_CACHE
-        if cache["lock"] is None:
-            cache["lock"] = _lazy("threading").Lock()
         with cache["lock"]:
             db, key = _db_connection(db_path)
             try:
@@ -607,31 +606,63 @@ def fallback_search(query: str, limit: int = 8, snapshot: dict | None = None) ->
 
 # ── local embedding fallback (AI-BUG-011) ───────────────────────────────────
 
-_EMBED = {"proc": None, "url": "", "key": "", "lock": None}
+_EMBED = {"proc": None, "url": "", "key": "", "lock": threading.Lock()}
+_DISABLE_VALUES = frozenset(("0", "off", "none", "false", "disable", "disabled"))
 
 
-def _embed_endpoint_from_env() -> str:
+def _loopback_endpoint(raw: str) -> str:
+    """Only a same-machine plain-HTTP OpenAI-compatible embeddings endpoint is reachable; nothing remote."""
+    from urllib.parse import urlsplit
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "http://" + raw
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except (ValueError, AttributeError):
+        return ""
+    if parts.scheme.lower() != "http" or parts.username or parts.password or parts.query or parts.fragment:
+        return ""
+    host = (parts.hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return ""
+    if port is None:
+        port = 80
+    if not 1 <= port <= 65535:
+        return ""
+    path = parts.path.rstrip("/")
+    if path in ("", "/v1"):
+        path = "/v1/embeddings"
+    elif path != "/v1/embeddings":
+        return ""
+    host_fmt = f"[{host}]" if ":" in host else host
+    return f"http://{host_fmt}:{port}{path}"
+
+
+def _embed_env_state() -> tuple[str, bool]:
+    """(endpoint, explicitly_disabled). Disabled or unsafe settings never fall through to the local auto-start."""
     for name in ("MACSHELL_EMBED_URL", "MACSHELL_SEMANTIC_EMBED_URL", "MACSHELL_EMBEDDING_URL"):
         raw = (os.environ.get(name) or "").strip()
         if not raw:
             continue
-        if raw.lower() in ("0", "off", "none", "false", "disable", "disabled"):
-            return ""
-        if "://" not in raw:
-            raw = "http://" + raw
-        raw = raw.rstrip("/")
-        if raw.endswith("/v1/embeddings"):
-            return raw
-        if raw.endswith("/v1"):
-            return raw + "/embeddings"
-        return raw + "/v1/embeddings"
+        if raw.lower() in _DISABLE_VALUES:
+            return "", True
+        endpoint = _loopback_endpoint(raw)
+        return (endpoint, False) if endpoint else ("", True)
     port = (os.environ.get("MACSHELL_EMBED_PORT") or "").strip()
-    if port.isdigit():
-        return f"http://127.0.0.1:{int(port)}/v1/embeddings"
-    return ""
+    if port:
+        if port.isdigit() and 1 <= int(port) <= 65535:
+            return f"http://127.0.0.1:{int(port)}/v1/embeddings", False
+        return "", True
+    return "", False
 
 
-def _stop_local_embedding() -> None:
+def _embed_endpoint_from_env() -> str:
+    return _embed_env_state()[0]
+
+
+def _stop_local_embedding_locked() -> None:
     proc = _EMBED.get("proc")
     _EMBED.update(proc=None, url="", key="")
     if proc is not None and proc.poll() is None:
@@ -644,6 +675,11 @@ def _stop_local_embedding() -> None:
                 proc.wait(timeout=3)
             except Exception:
                 pass
+
+
+def _stop_local_embedding() -> None:
+    with _EMBED["lock"]:
+        _stop_local_embedding_locked()
 
 
 _RUNTIME_CACHE = [None]
@@ -663,8 +699,10 @@ def _embedding_runtime():
     return _RUNTIME_CACHE[0] or None
 
 
-def _start_local_embedding() -> str:
-    """Start the local jina embedding server (llama-server, CPU-only) only when its model file exists."""
+def _start_local_embedding_locked() -> str:
+    if _EMBED.get("proc") is not None and _EMBED["proc"].poll() is None:
+        return _EMBED["url"]
+    _stop_local_embedding_locked()
     loaded = _embedding_runtime()
     if not loaded:
         return ""
@@ -679,67 +717,95 @@ def _start_local_embedding() -> str:
     binary = (os.environ.get("MACSHELL_LLAMA_SERVER") or "").strip() or _shutil().which("llama-server")
     if not binary or not os.path.isfile(binary) or not os.access(binary, os.X_OK):
         return ""
+    try:
+        st = os.stat(model)
+        key = f"local-jina:{model}:{st.st_size}:{st.st_mtime_ns}"
+    except OSError:
+        return ""
     sock = _lazy("socket").socket()
     try:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
+    except OSError:
+        return ""
     finally:
         sock.close()
     import subprocess
     env = dict(os.environ)
-    proc = subprocess.Popen([binary, "-m", model, *flags, "--host", "127.0.0.1", "--port", str(port), "--no-webui"],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            env=env, start_new_session=True, close_fds=True)
+    try:
+        proc = subprocess.Popen([binary, "-m", model, *flags, "--host", "127.0.0.1", "--port", str(port), "--no-webui"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env=env, start_new_session=True, close_fds=True)
+    except OSError:
+        return ""
     url = f"http://127.0.0.1:{port}/v1/embeddings"
     try:
         timeout = float(os.environ.get("MACSHELL_EMBED_START_TIMEOUT") or 30.0)
     except ValueError:
         timeout = 30.0
     deadline = time.monotonic() + max(1.0, timeout)
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            return ""
-        try:
-            with _lazy("socket").create_connection(("127.0.0.1", port), 0.2, timeout=max(0.05, deadline - time.monotonic())) as s:
-                s.sendall(b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
-                data = s.recv(256)
-            if b" 200 " in data:
-                _EMBED.update(proc=proc, url=url, key="local-jina")
-                return url
-        except OSError:
-            pass
-        time.sleep(0.05)
+    registered = False
     try:
-        proc.terminate()
-        proc.wait(timeout=2)
-    except Exception:
-        try:
-            proc.kill()
-        except Exception:
-            pass
-    return ""
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                return ""
+            try:
+                with _lazy("socket").create_connection(
+                        ("127.0.0.1", port), timeout=min(0.2, max(0.05, deadline - time.monotonic()))) as s:
+                    s.sendall(b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+                    data = s.recv(256)
+                if b" 200 " in data:
+                    _EMBED.update(proc=proc, url=url, key=key)
+                    registered = True
+                    return url
+            except OSError:
+                pass
+            time.sleep(0.05)
+        return ""
+    finally:
+        if not registered:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
+
+
+def _start_local_embedding() -> str:
+    """Start the local jina embedding server (llama-server, CPU-only) only when its model file exists."""
+    with _EMBED["lock"]:
+        return _start_local_embedding_locked()
 
 
 def embedding_url() -> tuple[str, str]:
     """(endpoint, cache key). Empty endpoint disables the embedding fallback."""
-    env_url = _embed_endpoint_from_env()
-    if env_url:
-        return env_url, env_url
-    if _EMBED.get("proc") is not None and _EMBED["proc"].poll() is None:
-        return _EMBED["url"], _EMBED["key"]
-    url = _start_local_embedding()
-    return (url, "local-jina") if url else ("", "")
-
+    with _EMBED["lock"]:
+        endpoint, disabled = _embed_env_state()
+        if disabled:
+            return "", ""
+        if endpoint:
+            return endpoint, endpoint
+        if _EMBED.get("proc") is not None and _EMBED["proc"].poll() is None:
+            return _EMBED["url"], _EMBED["key"]
+        url = _start_local_embedding_locked()
+        return (url, _EMBED["key"]) if url else ("", "")
 
 def _embed_post(url: str, texts: list[str], timeout: float = 30.0) -> list[list[float]] | None:
-    rest = url.split("://", 1)[-1]
+    safe_url = _loopback_endpoint(url)
+    if not safe_url:
+        return None
+    rest = safe_url.split("://", 1)[-1]
     hostport, _, path = rest.partition("/")
     path = "/" + path
     body = _json().dumps({"input": texts}).encode("utf-8")
     try:
         http = _lazy("http.client")
-        conn_cls = http.HTTPSConnection if url.startswith("https://") else http.HTTPConnection
-        with _lazy("contextlib").closing(conn_cls(hostport, timeout=timeout)) as conn:
+        with _lazy("contextlib").closing(http.HTTPConnection(hostport, timeout=timeout)) as conn:
             conn.request("POST", path, body, {"Content-Type": "application/json"})
             response = conn.getresponse()
             raw = response.read(32 * 1024 * 1024)
@@ -875,12 +941,13 @@ def search(query: str, limit: int = 8, url: str | None = None, force_fallback: b
                 return hits
         except Exception:
             pass
-    endpoint, key = embedding_url()
-    if endpoint:
+    if not force_fallback:
         try:
-            hits = _embed_search(str(query), limit, endpoint, key)
-            if hits:
-                return hits
+            endpoint, key = embedding_url()
+            if endpoint:
+                hits = _embed_search(str(query), limit, endpoint, key)
+                if hits:
+                    return hits
         except Exception:
             pass
     return fallback_search(query, limit)
@@ -935,8 +1002,8 @@ def _daemon_socket_path() -> str:
     path = os.path.join(cache, "macbar", "run", "semantic-search.sock")
     if len(path.encode()) > 100:
         import hashlib
-        path = os.path.join("/tmp", "macshell-%d-%s-sem.sock" %
-                            (os.getuid(), hashlib.sha1(path.encode()).hexdigest()[:10]))
+        fallback_dir = os.path.join("/tmp", f"macshell-{os.getuid()}")
+        path = os.path.join(fallback_dir, f"{hashlib.sha1(path.encode()).hexdigest()[:10]}-sem.sock")
     return path
 
 
@@ -1173,15 +1240,30 @@ def serve() -> int:
     return 0
 
 
+def _daemon_stop() -> None:
+    path = _daemon_socket_path()
+    try:
+        s = _lazy("socket").socket(_lazy("socket").AF_UNIX, _lazy("socket").SOCK_STREAM)
+        s.settimeout(0.5)
+        try:
+            s.connect(path)
+            s.sendall(_json().dumps({"op": "stop"}, separators=(",", ":")).encode("utf-8") + b"\n")
+            try:
+                s.recv(4096)
+            except OSError:
+                pass
+        finally:
+            s.close()
+    except Exception:
+        pass
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "serve":
         return serve()
     if cmd == "stop":
-        try:
-            _daemon_call({"op": "stop"})
-        except Exception:
-            pass
+        _daemon_stop()
         return 0
     if cmd == "search" and len(argv) >= 3:
         limit = 8

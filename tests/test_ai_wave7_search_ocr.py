@@ -435,6 +435,191 @@ class ScreenshotDaemonTest(Base):
         self.assertTrue(self.wait_gone(idle_sock, idle_pid, timeout=5))
 
 
+
+FAKE_EMBED_LLAMA = r'''
+import http.server, json, os, sys
+log = os.environ["FAKE_EMBED_LOG"]
+port = int(sys.argv[sys.argv.index("--port") + 1])
+with open(log, "a", encoding="utf-8") as f:
+    f.write(f"{os.getpid()} {port}\n")
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def do_GET(self):
+        b = b'{"status":"ok"}'
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(n) or b"{}")
+        ins = body.get("input", [])
+        ins = ins if isinstance(ins, list) else [ins]
+        data = [{"index": i, "embedding": [1.0, 0.0, 0.0]} for i in range(len(ins))]
+        b = json.dumps({"data": data}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+'''
+
+
+class EmbeddingStartAndSafetyTest(Base):
+    def setUp(self):
+        super().setUp()
+        notes = self.home / "Notes"
+        notes.mkdir()
+        self.notes = notes
+        (notes / "alpha.md").write_text("alpha orbit engine\n", encoding="utf-8")
+        (self.cfg / "macbar" / "spotlight-content.json").write_text(
+            json.dumps({"contentDirs": [str(notes)]}), encoding="utf-8")
+        self.model = self.t / "embed.gguf"
+        self.model.write_bytes(b"GGUF" * 8)
+        self.fake_llama = self.t / "llama-server"
+        self.fake_llama.write_text("#!" + sys.executable + "\n" + FAKE_EMBED_LLAMA, encoding="utf-8")
+        self.fake_llama.chmod(0o755)
+        self.log = self.t / "llama.log"
+        self.addCleanup(self._reap_llama)
+
+    def _reap_llama(self):
+        if self.log.exists():
+            for line in self.log.read_text(encoding="utf-8").splitlines():
+                try:
+                    pid = int(line.split()[0])
+                except (ValueError, IndexError):
+                    continue
+                if pid_alive(pid):
+                    try:
+                        os.kill(pid, 9)
+                    except OSError:
+                        pass
+
+    def env_for_start(self, **extra):
+        return {**self.env, "MACSHELL_XERJ_URL": closed_url(), "MACSHELL_EMBED_MODEL": str(self.model),
+                "MACSHELL_LLAMA_SERVER": str(self.fake_llama), "FAKE_EMBED_LOG": str(self.log),
+                "MACSHELL_EMBED_START_TIMEOUT": "5", **extra}
+
+    def test_real_local_start_no_typeerror_single_spawn_and_stop(self):
+        from concurrent.futures import ThreadPoolExecutor
+        env = self.env_for_start()
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            mod = load("sem_w7_start", SEM)
+            self.assertNotIn("MACSHELL_EMBED_URL", os.environ)
+            url = mod._start_local_embedding()
+            self.assertTrue(url.startswith("http://127.0.0.1:"), url)
+            self.assertTrue(url.endswith("/v1/embeddings"))
+            proc = mod._EMBED["proc"]
+            self.assertIsNotNone(proc)
+            self.assertIsNone(proc.poll())
+            self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 1)
+            self.assertEqual(mod._start_local_embedding(), url)
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(lambda _: mod.embedding_url(), range(8)))
+            self.assertEqual({u for u, _k in results}, {url})
+            self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 1)
+            self.assertEqual(mod.embedding_url(), (url, mod._EMBED["key"]))
+            pid = proc.pid
+            mod._stop_local_embedding()
+            self.assertIsNone(mod._EMBED["proc"])
+            end = time.monotonic() + 5
+            while pid_alive(pid) and time.monotonic() < end:
+                time.sleep(0.02)
+            self.assertFalse(pid_alive(pid))
+
+    def test_start_failure_terminates_spawned_process(self):
+        bad = self.t / "bad-llama"
+        bad.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+        bad.chmod(0o755)
+        env = self.env_for_start(MACSHELL_LLAMA_SERVER=str(bad), MACSHELL_EMBED_START_TIMEOUT="0.4")
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            mod = load("sem_w7_badstart", SEM)
+            self.assertEqual(mod._start_local_embedding(), "")
+            self.assertIsNone(mod._EMBED["proc"])
+        # no lingering child from the timed-out start
+        time.sleep(0.2)
+        out = subprocess.run(["pgrep", "-f", str(bad)], capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), "")
+
+    def test_search_survives_embedding_start_exception_with_token_fallback(self):
+        env = self.env_for_start()
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            mod = load("sem_w7_boom", SEM)
+            mod.materialize(mod.collect_documents())
+            with unittest.mock.patch.object(mod, "embedding_url", side_effect=TypeError("boom")):
+                hits = mod.search("alpha orbit", 5)
+            self.assertTrue(hits)
+            self.assertEqual(hits[0]["title"], "alpha.md")
+
+    def test_explicit_off_and_unsafe_remote_urls_never_start_or_send(self):
+        for value in ("off", "0", "none", "false", "disable", "disabled",
+                      "http://192.168.1.5:9000", "http://example.com/v1",
+                      "https://127.0.0.1:8443", "http://127.0.0.1.evil.example",
+                      "http://user@127.0.0.1:9000", "http://127.0.0.1:9000/other"):
+            with self.subTest(value=value):
+                if self.log.exists():
+                    self.log.unlink()
+                env = self.env_for_start(MACSHELL_EMBED_URL=value)
+                with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                        unittest.mock.patch("http.client.HTTPConnection",
+                                            side_effect=AssertionError("must not connect")):
+                    mod = load("sem_w7_off", SEM)
+                    self.assertEqual(mod.embedding_url(), ("", ""))
+                    self.assertEqual(mod._embed_endpoint_from_env(), "")
+                    self.assertIsNone(mod._embed_post(value, ["text"]))
+                    self.assertFalse(self.log.exists(), "local llama-server must not start")
+                    self.assertIsNone(mod._EMBED["proc"])
+                    mod.materialize(mod.collect_documents())
+                    hits = mod.search("alpha", 5)
+                    self.assertEqual(hits[0]["title"], "alpha.md")
+
+    def test_loopback_endpoints_accepted_and_normalized(self):
+        cases = {
+            "http://127.0.0.1:1234": "http://127.0.0.1:1234/v1/embeddings",
+            "localhost:1234/v1": "http://localhost:1234/v1/embeddings",
+            "http://[::1]:1234/v1/embeddings": "http://[::1]:1234/v1/embeddings",
+            "http://127.0.0.1:1234/": "http://127.0.0.1:1234/v1/embeddings",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                env = self.env_for_start(MACSHELL_EMBED_URL=raw)
+                with unittest.mock.patch.dict(os.environ, env, clear=True):
+                    mod = load("sem_w7_okurl", SEM)
+                    self.assertEqual(mod._embed_endpoint_from_env(), expected)
+                    self.assertEqual(mod.embedding_url(), (expected, expected))
+        # Explicit off with no xerj returns token results and starts nothing.
+        with unittest.mock.patch.dict(os.environ, self.env_for_start(MACSHELL_EMBED_URL="off"), clear=True):
+            mod = load("sem_w7_off2", SEM)
+            self.assertFalse(self.log.exists())
+
+
+class LongSocketPathFallbackTest(Base):
+    def test_long_cache_path_uses_private_tmp_dir_instead_of_bare_tmp_socket(self):
+        long_cache = self.t / ("x" * 60) / ("y" * 60) / "cache"
+        env = {**self.env, "XDG_CACHE_HOME": str(long_cache),
+               "MACSHELL_SEMANTIC_DAEMON_IDLE": "0.25", "MACSHELL_XERJ_URL": closed_url()}
+        notes = self.home / "Notes"
+        notes.mkdir()
+        (notes / "long.md").write_text("long socket path token\n", encoding="utf-8")
+        (self.cfg / "macbar" / "spotlight-content.json").write_text(
+            json.dumps({"contentDirs": [str(notes)]}), encoding="utf-8")
+        self.cli(SEM, ["index"], env)
+        t0 = time.monotonic()
+        out = json.loads(self.cli(SEM, ["search", "long"], env))
+        self.assertLess(time.monotonic() - t0, 4.0)
+        self.assertEqual(out[0]["title"], "long.md")
+        expected_dir = pathlib.Path("/tmp") / f"macshell-{os.getuid()}"
+        self.addCleanup(shutil.rmtree, expected_dir, True)
+        self.assertTrue(expected_dir.is_dir())
+        self.assertEqual(os.stat(expected_dir).st_mode & 0o777, 0o700)
+        sock = next(iter(expected_dir.glob("*-sem.sock")), None)
+        self.assertIsNotNone(sock)
+        self.assertEqual(os.stat(sock).st_mode & 0o777, 0o600)
+        pid = peer_pid(sock)
+        self.assertTrue(self.wait_gone(sock, pid, timeout=5))
+
 import shutil
 shutil_which = shutil.which
 
