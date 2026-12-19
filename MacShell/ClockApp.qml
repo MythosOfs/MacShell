@@ -797,8 +797,8 @@ Scope {
                                     labels: root.range(parent.modelData.n, false)
                                     start: parent.modelData.v
                                     align: Text.AlignRight
-                                    onValueChanged: tp.parts[parent.index] = value
-                                    Component.onCompleted: tp.parts[parent.index] = start
+                                    onValueChanged: tp.parts = tp.parts.map((x, j) => j === parent.index ? value : x)
+                                    Component.onCompleted: tp.parts = tp.parts.map((x, j) => j === parent.index ? start : x)
                                 }
                                 Text { anchors.verticalCenter: parent.verticalCenter; width: 46; text: parent.modelData.u; color: pal.text; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 15; font.weight: Font.DemiBold }
                             }

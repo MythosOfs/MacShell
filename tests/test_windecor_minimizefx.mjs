@@ -164,7 +164,7 @@ assert.match(barQml, /hub\.minimizeWindow/);
         monData: [monObj],
         minimizedInfo: {},
         minimizedOrder: [],
-        pendingMinimize: {},
+        pendingMinimize: new Map(),
         dock: {
             iconRectFor: (scr, app) => (scr === "DP-1" && app === "kitty" ? { x: 900, y: 1010, width: 52, height: 52 } : null),
         },
@@ -223,15 +223,15 @@ assert.match(barQml, /hub\.minimizeWindow/);
     // S7 regression: minimize -> duplicate minimize -> restore before capture ignores duplicate and cancels cleanly
     autoRun = false;
     minimizeWindow("0xaaa", findToplevel, normAddr, Hyprland, isMinimizedClient, monitorByIdOrName, dockTargetRect, hub.minimizeFx, env);
-    const firstPending = hub.pendingMinimize["0xaaa"];
+    const firstPending = hub.pendingMinimize.get("0xaaa");
     assert.ok(firstPending, "pending forward minimize must be tracked before capture");
     minimizeWindow("0xaaa", findToplevel, normAddr, Hyprland, isMinimizedClient, monitorByIdOrName, dockTargetRect, hub.minimizeFx, env);
-    assert.equal(hub.pendingMinimize["0xaaa"], firstPending, "duplicate minimize before capture must be ignored");
+    assert.equal(hub.pendingMinimize.get("0xaaa"), firstPending, "duplicate minimize before capture must be ignored");
     assert.equal(dispatched.length, 0);
     const canceledRestore = restoreWindow("0xaaa", normAddr, findToplevel, isMinimizedClient, monitorByIdOrName, dockTargetRect, Hyprland, hub.minimizeFx, env);
     assert.equal(canceledRestore, true);
     assert.equal(activeJob, null);
-    assert.equal(hub.pendingMinimize["0xaaa"], undefined);
+    assert.equal(hub.pendingMinimize.get("0xaaa"), undefined);
     assert.equal(hub.minimizedInfo["0xaaa"], undefined);
     assert.deepEqual(hub.minimizedOrder, []);
     assert.equal(dispatched.length, 1);
@@ -262,7 +262,7 @@ assert.match(barQml, /hub\.minimizeWindow/);
     const rawState = {
         churn: false,
         closingWins: {},
-        pendingMinimize: {},
+        pendingMinimize: new Map(),
         minimizedInfo: {},
         minimizedOrder: [],
         decorWantsGeo: true,

@@ -32,8 +32,8 @@ function noteFail() {
     _fails.push(n);
     if (_fails.length > 64) _fails.shift();
     if (recentFails(STORM_WINDOW_MS) >= STORM_FAILS) _stormUntil = Math.max(_stormUntil, n + STORM_HOLD_MS);
-    for (var i = 0; i < _listeners.length; i++) {
-        try { _listeners[i](); } catch (err) { }
+    for (const fn of _listeners.slice()) {
+        try { fn(); } catch (err) { }
     }
 }
 

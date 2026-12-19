@@ -1,4 +1,6 @@
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import functools
 import hashlib
 import json
 import os
@@ -9,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from urllib.parse import unquote, urlparse
 
@@ -24,8 +27,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 116
-EXPECTED_ALLOWLIST_SHA256 = "be5cdf33cf8490dfc55df26df141675b1bfc49e655d8eecc09d40f7a0f4f5f7c"
+EXPECTED_ALLOWLIST_COUNT = 95
+EXPECTED_ALLOWLIST_SHA256 = "023b823047dc12419f4b2f84fb7eafc28123a23e5c9993b939c63547c1cdb1fe"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -370,6 +373,11 @@ static bool evalPureStringLiteral(ExpressionNode *e, QString &outLit) {
         }
     }
     return false;
+}
+
+static bool isSafeNonUrlPathProperty(const QString &typeName, const QString &propLast) {
+    // PathSvg.path is an SVG path-data string (QString), never a file or URL sink.
+    return typeName == QLatin1String("PathSvg") && propLast == QLatin1String("path");
 }
 
 static bool isSafeNonUrlPathLiteral(const QString &typeName, const QString &propLast, const QString &lit) {
@@ -1557,6 +1565,8 @@ public:
             return true;
         if (isSafeLiteralConfigPath(curType, last, rhs))
             return true;
+        if (isSafeNonUrlPathProperty(curType, last))
+            return true;
         QStringList safeLitUrls;
         std::vector<Node *> safeQtIds;
         if (isSafeLiteralResolvedUrlOrIconPath(rhs, safeLitUrls, safeQtIds)) {
@@ -2630,47 +2640,44 @@ def _qt6_private_include_flags() -> list[str]:
     return flags
 
 
-def _compile_qml_audit(td: Path) -> Path:
-    hdr = td / "stub_wlr.h"
-    moc_cpp = td / "moc_stub_wlr.cpp"
-    cpp = td / "qml_audit.cpp"
-    bin_path = td / "qml_audit"
-    hdr.write_text(
-        "#pragma once\n"
-        "#include <QObject>\n"
-        "#include <QString>\n"
-        "#include <QtQml/qqml.h>\n"
-        "class StubWlrLayershellAttached : public QObject {\n"
-        "    Q_OBJECT\n"
-        "    Q_PROPERTY(int layer READ layer WRITE setLayer)\n"
-        "    Q_PROPERTY(int keyboardFocus READ keyboardFocus WRITE setKeyboardFocus)\n"
-        "    Q_PROPERTY(QString namespace READ ns WRITE setNs)\n"
-        "public:\n"
-        "    explicit StubWlrLayershellAttached(QObject *parent = nullptr) : QObject(parent) {}\n"
-        "    int layer() const { return m_layer; }\n"
-        "    void setLayer(int v) { m_layer = v; }\n"
-        "    int keyboardFocus() const { return m_kb; }\n"
-        "    void setKeyboardFocus(int v) { m_kb = v; }\n"
-        "    QString ns() const { return m_ns; }\n"
-        "    void setNs(const QString &v) { m_ns = v; }\n"
-        "private:\n"
-        "    int m_layer = 2;\n"
-        "    int m_kb = 0;\n"
-        "    QString m_ns;\n"
-        "};\n"
-        "class StubWlrLayershell : public QObject {\n"
-        "    Q_OBJECT\n"
-        "public:\n"
-        "    static StubWlrLayershellAttached *qmlAttachedProperties(QObject *obj) {\n"
-        "        return new StubWlrLayershellAttached(obj);\n"
-        "    }\n"
-        "};\n"
-        "QML_DECLARE_TYPEINFO(StubWlrLayershell, QML_HAS_ATTACHED_PROPERTIES)\n",
-        encoding="utf-8",
-    )
-    subprocess.run(["/usr/lib/qt6/moc", str(hdr), "-o", str(moc_cpp)], check=True, capture_output=True, text=True, timeout=20)
-    cpp.write_text(QML_AUDIT_CPP, encoding="utf-8")
+_STUB_WLR_H = (
+    "#pragma once\n"
+    "#include <QObject>\n"
+    "#include <QString>\n"
+    "#include <QtQml/qqml.h>\n"
+    "class StubWlrLayershellAttached : public QObject {\n"
+    "    Q_OBJECT\n"
+    "    Q_PROPERTY(int layer READ layer WRITE setLayer)\n"
+    "    Q_PROPERTY(int keyboardFocus READ keyboardFocus WRITE setKeyboardFocus)\n"
+    "    Q_PROPERTY(QString namespace READ ns WRITE setNs)\n"
+    "public:\n"
+    "    explicit StubWlrLayershellAttached(QObject *parent = nullptr) : QObject(parent) {}\n"
+    "    int layer() const { return m_layer; }\n"
+    "    void setLayer(int v) { m_layer = v; }\n"
+    "    int keyboardFocus() const { return m_kb; }\n"
+    "    void setKeyboardFocus(int v) { m_kb = v; }\n"
+    "    QString ns() const { return m_ns; }\n"
+    "    void setNs(const QString &v) { m_ns = v; }\n"
+    "private:\n"
+    "    int m_layer = 2;\n"
+    "    int m_kb = 0;\n"
+    "    QString m_ns;\n"
+    "};\n"
+    "class StubWlrLayershell : public QObject {\n"
+    "    Q_OBJECT\n"
+    "public:\n"
+    "    static StubWlrLayershellAttached *qmlAttachedProperties(QObject *obj) {\n"
+    "        return new StubWlrLayershellAttached(obj);\n"
+    "    }\n"
+    "};\n"
+    "QML_DECLARE_TYPEINFO(StubWlrLayershell, QML_HAS_ATTACHED_PROPERTIES)\n"
+)
 
+_QML_AUDIT_BASE_FLAGS = ("-std=c++17", "-fPIC", "-O1")
+
+
+@functools.lru_cache(maxsize=1)
+def _qml_audit_toolchain_meta() -> tuple[tuple[str, ...], str, str, str]:
     pkg = subprocess.run(
         ["pkg-config", "--cflags", "--libs", "Qt6Quick", "Qt6Qml"],
         capture_output=True,
@@ -2678,16 +2685,110 @@ def _compile_qml_audit(td: Path) -> Path:
         check=True,
         timeout=20,
     )
-    flags = shlex.split(pkg.stdout) + _qt6_private_include_flags()
-    comp = subprocess.run(
-        ["g++", "-std=c++17", "-fPIC", "-O1", f"-I{td}", str(cpp), str(moc_cpp), "-o", str(bin_path), *flags],
+    qt_ver_proc = subprocess.run(
+        ["pkg-config", "--modversion", "Qt6Quick", "Qt6Qml"],
         capture_output=True,
         text=True,
-        timeout=60,
+        check=True,
+        timeout=20,
     )
-    if comp.returncode != 0:
-        raise AssertionError(f"failed to compile qml_audit.cpp:\n{comp.stderr[:1200]}")
-    return bin_path
+    gxx_ver_proc = subprocess.run(
+        ["g++", "-dumpfullversion", "-dumpversion"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    moc_ver_proc = subprocess.run(
+        ["/usr/lib/qt6/moc", "-v"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    flags = tuple(shlex.split(pkg.stdout) + _qt6_private_include_flags())
+    return (
+        flags,
+        gxx_ver_proc.stdout.strip(),
+        qt_ver_proc.stdout.strip(),
+        (moc_ver_proc.stdout + moc_ver_proc.stderr).strip(),
+    )
+
+
+def _qml_audit_cache_dir() -> Path:
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(xdg) if xdg else (Path.home() / ".cache")
+    return base / "macshell-check"
+
+
+def _qml_audit_cache_key(cpp_src: str = QML_AUDIT_CPP, stub_hdr: str = _STUB_WLR_H) -> str:
+    flags, gxx_ver, qt_ver, moc_ver = _qml_audit_toolchain_meta()
+    h = hashlib.sha256()
+    for part in (
+        "qml_audit_v1",
+        cpp_src,
+        stub_hdr,
+        "\0".join(_QML_AUDIT_BASE_FLAGS),
+        "\0".join(flags),
+        gxx_ver,
+        qt_ver,
+        moc_ver,
+    ):
+        h.update(part.encode("utf-8"))
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _compile_qml_audit(
+    td: Path,
+    *,
+    cache_dir: Path | None = None,
+    cpp_src: str | None = None,
+) -> Path:
+    src = QML_AUDIT_CPP if cpp_src is None else cpp_src
+    flags, _, _, _ = _qml_audit_toolchain_meta()
+    digest = _qml_audit_cache_key(cpp_src=src, stub_hdr=_STUB_WLR_H)
+
+    cache_root = _qml_audit_cache_dir() if cache_dir is None else Path(cache_dir)
+    cached_bin: Path | None = None
+    try:
+        cache_root.mkdir(parents=True, exist_ok=True)
+        candidate = cache_root / f"qml_audit-{digest}.bin"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+        cached_bin = candidate
+    except OSError:
+        cached_bin = None
+
+    hdr = td / "stub_wlr.h"
+    moc_cpp = td / "moc_stub_wlr.cpp"
+    cpp = td / "qml_audit.cpp"
+    hdr.write_text(_STUB_WLR_H, encoding="utf-8")
+    subprocess.run(["/usr/lib/qt6/moc", str(hdr), "-o", str(moc_cpp)], check=True, capture_output=True, text=True, timeout=20)
+    cpp.write_text(src, encoding="utf-8")
+
+    out_path = (
+        cache_root / f".qml_audit-{digest}.{os.getpid()}.{threading.get_ident()}.tmp"
+        if cached_bin is not None
+        else td / "qml_audit"
+    )
+    try:
+        comp = subprocess.run(
+            ["g++", *_QML_AUDIT_BASE_FLAGS, f"-I{td}", str(cpp), str(moc_cpp), "-o", str(out_path), *flags],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if comp.returncode != 0:
+            raise AssertionError(f"failed to compile qml_audit.cpp:\n{comp.stderr[:1200]}")
+        if cached_bin is not None:
+            os.replace(out_path, cached_bin)
+            return cached_bin
+        return out_path
+    except BaseException:
+        if cached_bin is not None:
+            out_path.unlink(missing_ok=True)
+        raise
 
 
 def _write_sinks_tsv(td: Path, inv: dict) -> Path:
@@ -2767,7 +2868,13 @@ def run_qt_two_stage_audit(
     sinks_inv = derive_qml_sinks_inventory()
     with tempfile.TemporaryDirectory(prefix="qml-audit-") as td_str:
         td = Path(td_str)
-        bin_path = _compile_qml_audit(td)
+        cached_bin = _compile_qml_audit(td)
+        bin_path = td / "qml_audit"
+        if cached_bin.resolve() != bin_path.resolve():
+            try:
+                os.link(cached_bin, bin_path)
+            except OSError:
+                shutil.copy2(cached_bin, bin_path)
         sinks_tsv = _write_sinks_tsv(td, sinks_inv)
         allow_tsv = td / "allowlist.tsv"
         allow_tsv.write_text("\n".join(allow_lines) + ("\n" if allow_lines else ""), encoding="utf-8")
@@ -2789,67 +2896,91 @@ def run_qt_two_stage_audit(
         ast_violations: list[str] = []
         hit_counts: Counter[str] = Counter()
 
-        for cfg_dir, other_name, qml_files, code_files in configs:
-            cfg_resolved = cfg_dir.resolve()
+        def _run_runtime(idx: int, cfg_resolved: Path, qml_files: list[Path]) -> tuple[dict[str, tuple[int, int, str]], list[tuple[Path, Path, int, str]]]:
+            rt_dir = td / f"rt-{idx}"
+            rt_dir.mkdir(parents=True, exist_ok=True)
+            rt_env = dict(env, HOME=str(rt_dir), XDG_RUNTIME_DIR=str(rt_dir))
+            r = subprocess.run(
+                [str(bin_path), "--runtime", "-I", str(stubs), *[str(p.resolve()) for p in qml_files]],
+                env=rt_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if r.returncode != 0:
+                raise AssertionError(f"qml_audit --runtime failed (rc={r.returncode}): {r.stderr[:400]}")
+            statuses: dict[str, tuple[int, int, str]] = {}
+            violations: list[tuple[Path, Path, int, str]] = []
+            for line in r.stdout.splitlines():
+                if line.startswith("STATUS\t"):
+                    parts = line.split("\t", 4)
+                    if len(parts) == 5:
+                        _, src_s, st_s, cr_s, err_s = parts
+                        rel = Path(src_s).resolve().relative_to(root_resolved).as_posix()
+                        statuses[rel] = (int(st_s), int(cr_s), err_s)
+                elif line.startswith("URL\t"):
+                    parts = line.split("\t", 3)
+                    if len(parts) != 4:
+                        continue
+                    _, src_s, dtype_s, url_s = parts
+                    dtype = int(dtype_s)
+                    parsed = urlparse(url_s)
+                    if parsed.scheme.lower() != "file":
+                        continue
+                    target = Path(unquote(parsed.path)).resolve()
+                    if any(
+                        is_within(target, allowed)
+                        for allowed in (cfg_resolved, (cfg_resolved.parent / "shared").resolve(), td_resolved, Path("/usr"), Path("/lib"), Path("/lib64"))
+                    ):
+                        continue
+                    violations.append((Path(src_s), target, dtype, url_s))
+            return statuses, violations
 
-            if qml_files:
-                r = subprocess.run(
-                    [str(bin_path), "--runtime", "-I", str(stubs), *[str(p.resolve()) for p in qml_files]],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
-                if r.returncode != 0:
-                    raise AssertionError(f"qml_audit --runtime failed (rc={r.returncode}): {r.stderr[:400]}")
-                for line in r.stdout.splitlines():
-                    if line.startswith("STATUS\t"):
-                        parts = line.split("\t", 4)
-                        if len(parts) == 5:
-                            _, src_s, st_s, cr_s, err_s = parts
-                            rel = Path(src_s).resolve().relative_to(root_resolved).as_posix()
-                            runtime_statuses[rel] = (int(st_s), int(cr_s), err_s)
-                    elif line.startswith("URL\t"):
-                        parts = line.split("\t", 3)
-                        if len(parts) != 4:
-                            continue
-                        _, src_s, dtype_s, url_s = parts
-                        dtype = int(dtype_s)
-                        parsed = urlparse(url_s)
-                        if parsed.scheme.lower() != "file":
-                            continue
-                        target = Path(unquote(parsed.path)).resolve()
-                        if any(
-                            is_within(target, allowed)
-                            for allowed in (cfg_resolved, (cfg_resolved.parent / "shared").resolve(), td_resolved, Path("/usr"), Path("/lib"), Path("/lib64"))
-                        ):
-                            continue
-                        runtime_violations.append((Path(src_s), target, dtype, url_s))
+        def _run_ast(cfg_resolved: Path, other_name: str, code_files: list[Path]) -> tuple[list[str], Counter[str]]:
+            ra = subprocess.run(
+                [
+                    str(bin_path),
+                    "--ast",
+                    str(cfg_resolved),
+                    other_name,
+                    str(root_resolved),
+                    str(sinks_tsv),
+                    str(allow_tsv),
+                    *[str(p.resolve()) for p in code_files],
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if ra.returncode not in (0, 1):
+                raise AssertionError(f"qml_audit --ast crashed (rc={ra.returncode}): {ra.stderr[:400]}")
+            violations: list[str] = []
+            counts: Counter[str] = Counter()
+            for line in ra.stdout.splitlines():
+                if line.startswith("VIOLATION\t"):
+                    violations.append(line.split("\t", 1)[1])
+                elif line.startswith("ALLOW_HIT\t"):
+                    counts[line.split("\t", 1)[1]] += 1
+            return violations, counts
 
-            if code_files:
-                ra = subprocess.run(
-                    [
-                        str(bin_path),
-                        "--ast",
-                        str(cfg_resolved),
-                        other_name,
-                        str(root_resolved),
-                        str(sinks_tsv),
-                        str(allow_tsv),
-                        *[str(p.resolve()) for p in code_files],
-                    ],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
-                if ra.returncode not in (0, 1):
-                    raise AssertionError(f"qml_audit --ast crashed (rc={ra.returncode}): {ra.stderr[:400]}")
-                for line in ra.stdout.splitlines():
-                    if line.startswith("VIOLATION\t"):
-                        ast_violations.append(line.split("\t", 1)[1])
-                    elif line.startswith("ALLOW_HIT\t"):
-                        hit_counts[line.split("\t", 1)[1]] += 1
+        rt_futs = []
+        ast_futs = []
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for idx, (cfg_dir, other_name, qml_files, code_files) in enumerate(configs):
+                cfg_resolved = cfg_dir.resolve()
+                if qml_files:
+                    rt_futs.append(pool.submit(_run_runtime, idx, cfg_resolved, qml_files))
+                if code_files:
+                    ast_futs.append(pool.submit(_run_ast, cfg_resolved, other_name, code_files))
+            for fut in rt_futs:
+                st_map, rt_v = fut.result()
+                runtime_statuses.update(st_map)
+                runtime_violations.extend(rt_v)
+            for fut in ast_futs:
+                ast_v, cnts = fut.result()
+                ast_violations.extend(ast_v)
+                hit_counts.update(cnts)
 
         count_mismatches: list[str] = []
         for k, exp in sorted(expected_counts.items()):

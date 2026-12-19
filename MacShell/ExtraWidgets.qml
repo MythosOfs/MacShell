@@ -31,13 +31,21 @@ Item {
         typing = false;
         cancelTypingRequested();
     }
+    readonly property bool hasHyprHub: !!(hub && hub.hyprRawEvent)
+    function handleTypingHyprEvent(name) {
+        if (name === "workspacev2" || name === "activewindowv2" || name === "activespecialv2") {
+            if (root.typing) root.cancelTyping();
+        }
+    }
     Connections {
-        target: Hyprland
+        target: root.hasHyprHub ? root.hub : null
+        function onHyprRawEvent(name, data) { root.handleTypingHyprEvent(name); }
+    }
+    Connections {
+        target: root.hasHyprHub ? null : Hyprland
         function onRawEvent(event) {
-            var n = event.name;
-            if (n === "workspacev2" || n === "activewindowv2" || n === "activespecialv2") {
-                if (root.typing) root.cancelTyping();
-            }
+            if (!event || event.name === "screencast" || event.name === "screencastv2") return;
+            root.handleTypingHyprEvent(event.name);
         }
     }
     readonly property bool asleep: false
@@ -150,7 +158,7 @@ Item {
         if (lineNo < 0 || lineNo >= l.length) return;
         var t = String(text || "").trim();
         if (t === "") { deleteReminder(lineNo); return; }
-        l[lineNo] = l[lineNo].replace(/^(\s*[-*]\s*\[( |x|X)\]\s*).*$/, "$1" + t.replace(/\$/g, "$$$$"));
+        l.splice(lineNo, 1, l[lineNo].replace(/^(\s*[-*]\s*\[( |x|X)\]\s*).*$/, "$1" + t.replace(/\$/g, "$$$$")));
         remFile.setText(l.join("\n"));
         remFile.reload();
         root.syncReminders();

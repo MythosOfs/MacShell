@@ -42,7 +42,7 @@ Item {
         x: -gg.pad; y: -gg.pad
         width: gg.width + 2 * gg.pad
         height: gg.height + 2 * gg.pad
-        fragmentShader: gg.shaderUrl
+        fragmentShader: Qt.resolvedUrl("shared/liquidglass.frag.qsb")
         onStatusChanged: if (status === ShaderEffect.Error) console.log("[maclock] glass shader:", log)
         property variant src: gg.src
         property vector2d itemSize: Qt.vector2d(width, height)

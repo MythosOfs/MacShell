@@ -890,18 +890,18 @@ Scope {
     }
     // `extra`: spare empty rows below the last control (edit mode), so a control can be dragged into free space
     function ccLayout(ids, extra, posList) {
-        var cols = 4, occ = [], out = [], seen = {}, rows = 0, posOf = {};
+        var cols = 4, occ = {}, out = [], seen = {}, rows = 0, posOf = {};
         var pl = posList || ccPos;
         for (var pi = 0; pi < pl.length; pi++) {
             var pp = String(pl[pi]).split(":");
             if (pp.length === 3) posOf[pp[0]] = { col: parseInt(pp[1]), row: parseInt(pp[2]) };
         }
         function isFree(r, c, w, h) {
-            for (var y = r; y < r + h; y++) for (var x = c; x < c + w; x++) if (occ[y] && occ[y][x]) return false;
+            for (var y = r; y < r + h; y++) for (var x = c; x < c + w; x++) if (occ[y * 4096 + x]) return false;
             return true;
         }
         function mark(r, c, w, h) {
-            for (var y = r; y < r + h; y++) { if (!occ[y]) occ[y] = []; for (var x = c; x < c + w; x++) occ[y][x] = true; }
+            for (var y = r; y < r + h; y++) for (var x = c; x < c + w; x++) occ[y * 4096 + x] = true;
         }
         function put(d, r, c) {
             mark(r, c, d.w, d.h);
@@ -1620,12 +1620,12 @@ Scope {
     }
     // ── UI sounds (synthesized macOS-style set in ~/.local/share/sounds/macshell, see macshell-make-sounds.py) ──
     readonly property string soundDir: Quickshell.env("HOME") + "/.local/share/sounds/macshell"
-    property var soundLast: ({})
+    readonly property var soundLast: new Map()
     function playSound(name, vol) {
         if (!uiSounds || gaming) return;
-        var now = Date.now(), last = soundLast[name] || 0;
+        var now = Date.now(), last = soundLast.get(name) || 0;
         if (now - last < 90) return;                 // a burst of volume steps → one pop per step, not a buzz
-        soundLast[name] = now;
+        soundLast.set(name, now);
         Quickshell.execDetached(["pw-play", "--volume=" + (vol === undefined ? 0.8 : vol), soundDir + "/" + name + ".wav"]);
     }
     onChargingChanged: if (charging && osdReady) playSound("charge")
@@ -1885,29 +1885,31 @@ Scope {
     // starts are only recorded. One back within 10 s with another api.bluez5.profile is an A2DP<->HFP switch (sink
     // re-created), not a new connect; with the same profile it is a reconnect.
     // shortcut: a reconnect inside 10 s that also changes the profile does not switch; hook bluez5 devices in WirePlumber if that matters.
-    property var btSinkSeen: ({})
-    property var btSinkProf: ({})             // address -> api.bluez5.profile last seen
+    property var btSinkSeen: new Map()
+    property var btSinkProf: new Map()        // address -> api.bluez5.profile last seen
     property bool btSinkPrimed: false
     function btSinkScan(nodes, now) {         // -> { node: newly connected Bluetooth output or null, retry: a new one is still binding }
-        var seen = btSinkSeen, here = {}, res = { node: null, retry: false };
+        if (!(btSinkSeen instanceof Map)) btSinkSeen = new Map();
+        if (!(btSinkProf instanceof Map)) btSinkProf = new Map();
+        var seen = btSinkSeen, profs = btSinkProf, here = new Map(), res = { node: null, retry: false };
         for (var i = 0; i < nodes.length; i++) {
             var n = nodes[i];
             if (!n || n.isStream || !n.isSink) continue;
             var p = n.properties || {}, m = /^bluez_output\.([^.]+)/.exec(n.name || "");   // the name is known before the node is bound
             var key = m ? m[1] : ((p["device.api"] === "bluez5" || p["device.bus"] === "bluetooth") ? String(p["api.bluez5.address"] || p["device.name"] || n.name) : "");
             if (!key) continue;
-            here[key] = true;
+            here.set(key, true);
             var prof = p["api.bluez5.profile"] || "";
-            if (seen[key] === -1) { if (n.ready) btSinkProf[key] = prof; else res.retry = true; continue; }   // a sink swapped without a gap
+            if (seen.get(key) === -1) { if (n.ready) profs.set(key, prof); else res.retry = true; continue; }   // a sink swapped without a gap
             if (!n.ready) { res.retry = true; if (btSinkPrimed) continue; }   // at start only recorded, its profile follows once bound
-            var profSwitch = key in seen && now - seen[key] < 10000 && prof !== btSinkProf[key];
-            seen[key] = -1; btSinkProf[key] = prof;
+            var profSwitch = seen.has(key) && now - seen.get(key) < 10000 && prof !== profs.get(key);
+            seen.set(key, -1); profs.set(key, prof);
             if (btSinkPrimed && !profSwitch) res.node = n;
         }
-        for (var k in seen) {
-            if (seen[k] === -1 && !here[k]) seen[k] = now;
-            else if (seen[k] !== -1 && now - seen[k] > 120000) { delete seen[k]; delete btSinkProf[k]; }   // evict long-gone outputs
-        }
+        seen.forEach(function (ts, k) {
+            if (ts === -1 && !here.has(k)) seen.set(k, now);
+            else if (ts !== -1 && now - ts > 120000) { seen.delete(k); profs.delete(k); }   // evict long-gone outputs
+        });
         if (nodes.length > 0) btSinkPrimed = true;   // an empty first poll must not swallow the next real connect
         return res;
     }
@@ -5944,7 +5946,7 @@ Scope {
         }
     }
     onLiveWallGlassChanged: glassProxyEnsure()
-    onWallpaperVideoChanged: glassProxyEnsure()
+    onWallpaperVideoChanged: { glassProxyEnsure(); wallPaused = ({}); if (videoWall) coverDelay.restart(); }
     Timer { interval: 2500; running: true; onTriggered: root.glassProxyEnsure() }      // the saved settings are in by now
 
     // ═════════════ GAME MODE ═════════════
@@ -6764,7 +6766,9 @@ Scope {
             }
             if (app.length > 0) {
                 if (root.notifIconCacheSize >= 64) { root.notifIconCache = ({}); root.notifIconCacheSize = 0; }
-                root.notifIconCache[key] = app;
+                var nextCache = Object.assign({}, root.notifIconCache);
+                nextCache[key] = app;
+                root.notifIconCache = nextCache;
                 root.notifIconCacheSize++;
             }
         }
@@ -6832,7 +6836,9 @@ Scope {
         if (stack !== "") for (var si = 0; si < notifHist.count; si++) if (notifHist.get(si).stack === stack) { prev = si; break; }
         var id = prev >= 0 ? notifHist.get(prev).nid : ++root.notifSeq;
         var oldN = prev >= 0 ? root.notifRefs[id] : null;
-        root.notifRefs[id] = n;
+        var nextRefs = Object.assign({}, root.notifRefs);
+        nextRefs[id] = n;
+        root.notifRefs = nextRefs;
         // the replaced notification is closed as expired (not "dismissed by the user"); its closed handler sees it is
         // no longer notifRefs[id] and leaves the card alone
         if (oldN && oldN !== n) { try { oldN.expire(); } catch (e) {} }
@@ -8859,7 +8865,14 @@ Scope {
                             var spec = MenuBar.hideableBarItem(sid);
                             if (!spec) return;
                             if (spec.kind === "barWidget") root.setBarWidget(spec.id, false);
-                            else if (spec.kind === "prop") root[spec.prop] = false;
+                            else if (spec.kind === "prop") {
+                                switch (spec.prop) {
+                                case "showTray": root.showTray = false; break;
+                                case "liveActivities": root.liveActivities = false; break;
+                                case "showBattery": root.showBattery = false; break;
+                                case "showSearch": root.showSearch = false; break;
+                                }
+                            }
                             else if (spec.kind === "pinned" && dragSub !== "") root.setBarMode(dragSub, "never");
                         }
 

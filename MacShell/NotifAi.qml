@@ -296,8 +296,7 @@ Item {
         for (var k in pending) p[k] = pending[k];
         p[id] = { cb: cb };
         pending = p;
-        var obj = { op: kind, id: id };
-        for (var pk in payload) obj[pk] = payload[pk];
+        var obj = Object.assign({}, { op: kind, id: id }, payload);
         send(obj);
         return id;
     }

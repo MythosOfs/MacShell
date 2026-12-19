@@ -1,19 +1,5 @@
 [
   {
-    "file": "MacLock/Glass.qml",
-    "object_type": "ShaderEffect",
-    "enclosing_scope": "bind:fragmentShader",
-    "scope_sha256": "bf9ef912a8f5f23caed450ca9d4597fdd046d465fc1ef72bcef5cc27842a3382",
-    "target_type": "ShaderEffect",
-    "kind": "BIND",
-    "property": "fragmentShader",
-    "expr_sha256": "a67c67f9c1a256190b4f47977931d240d5d028e5bdc5851d9c6ccb6b069d3260",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "gg.shaderUrl",
-    "reason": "UI/data ShaderEffect.fragmentShader binding in Glass.qml (bind:fragmentShader)"
-  },
-  {
     "file": "MacLock/LockScreen.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
@@ -196,20 +182,6 @@
     "reason": "UI/data Item.source binding in Backdrop.qml (bind:source)"
   },
   {
-    "file": "MacShell/CaptureGate.js",
-    "object_type": "JS",
-    "enclosing_scope": "fn:noteFail()",
-    "scope_sha256": "4c8dbf7d6142eeb2b485338af2022a033a3d0f4ee78c8900af09afa01062324e",
-    "target_type": "js",
-    "kind": "COMP_CALL",
-    "property": "_listeners[i]",
-    "expr_sha256": "a61193a8261cb8bde2eed896798f3062520a814ddaaf7172e722b19f60b1124c",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "_listeners[i]()",
-    "reason": "callback queue array call _listeners[i] in JS (fn:noteFail())"
-  },
-  {
     "file": "MacShell/CaptureSuite.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
@@ -236,34 +208,6 @@
     "expected_count": 1,
     "expr_preview": "mkImg.staged ? FileUrl.fromPath(root.markupPath) : \"\"",
     "reason": "UI/data Image.source binding in CaptureSuite.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/ClockApp.qml",
-    "object_type": "ListView",
-    "enclosing_scope": "bind:Component.onCompleted",
-    "scope_sha256": "4fd6dc08012cec77a8eef49f679b94a19ccbf8b12a8d20a743518fa07dfb2bd5",
-    "target_type": "Item",
-    "kind": "COMP_ASSIGN",
-    "property": "tp.parts[parent.index]",
-    "expr_sha256": "cced28c6dc3f99c2396a5eaad732bf6b28142335892b1cd0e6af6cdb53f5ccfa",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "start",
-    "reason": "non-plain-map computed write tp.parts[parent.index] (Item) in ListView (bind:Component.onCompleted)"
-  },
-  {
-    "file": "MacShell/ClockApp.qml",
-    "object_type": "ListView",
-    "enclosing_scope": "bind:onValueChanged",
-    "scope_sha256": "15b28e6de0c52a8cb05a30f8fec9a6f610aabcec9b471f625c237c840b7a3005",
-    "target_type": "Item",
-    "kind": "COMP_ASSIGN",
-    "property": "tp.parts[parent.index]",
-    "expr_sha256": "cd42404d52ad55ccfa9aca4adc828aa5800ad9d385a0671fbcbf724118320619",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "value",
-    "reason": "non-plain-map computed write tp.parts[parent.index] (Item) in ListView (bind:onValueChanged)"
   },
   {
     "file": "MacShell/ControlCenterPanel.qml",
@@ -392,20 +336,6 @@
     "reason": "UI/data Image.source binding in DesktopIcon.qml (bind:source)"
   },
   {
-    "file": "MacShell/DockGlassPanel.qml",
-    "object_type": "PathSvg",
-    "enclosing_scope": "bind:path",
-    "scope_sha256": "7ba7c0d54e3fe66207197176191a25a92658adcd1b47452608ed0020a523efeb",
-    "target_type": "PathSvg",
-    "kind": "BIND",
-    "property": "path",
-    "expr_sha256": "82838fca2f0a4eb0c00141f6eb01946ddcc715c58470b8c8a1f3b5ad6d0b6a25",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "GS.svg(gp.m, gp.m, gp.width, gp.bodyH, gp.radius, gp.tailX, gp.tailW, gp.tailH, gp.tailTipR)",
-    "reason": "UI/data PathSvg.path binding in DockGlassPanel.qml (bind:path)"
-  },
-  {
     "file": "MacShell/EcosystemApps.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
@@ -432,20 +362,6 @@
     "expected_count": 1,
     "expr_preview": "root.host ? root.host.fileUrl(root.photo) : \"\"",
     "reason": "UI/data Image.source binding in ExtraWidgets.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/ExtraWidgets.qml",
-    "object_type": "Item",
-    "enclosing_scope": "fn:setReminderText(lineNo,text)",
-    "scope_sha256": "4a2aa381c4366ea62605ffddaa3e8f81aa0c2c5f4610366766fdcf374f20da2f",
-    "target_type": "FileView",
-    "kind": "COMP_ASSIGN",
-    "property": "l[lineNo]",
-    "expr_sha256": "f7755f6ed8951f1f06df35cd3792bc8ae9e8941f494f2ebf1628d19a8bb46624",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "l[lineNo].replace(/^(\\s*[-*]\\s*\\[( |x|X)\\]\\s*).*$/, \"$1\" + t.replace(/\\$/g, \"$$$$\"))",
-    "reason": "non-plain-map computed write l[lineNo] (FileView) in Item (fn:setReminderText(lineNo,text))"
   },
   {
     "file": "MacShell/GGlass.qml",
@@ -645,20 +561,6 @@
   },
   {
     "file": "MacShell/MacBar.qml",
-    "object_type": "Item",
-    "enclosing_scope": "fn:hideSlot(sid)",
-    "scope_sha256": "4d5c7a34c08cc9d938a7593efe5b44df72370f6f18c7ab55785db9674eb9d980",
-    "target_type": "Scope",
-    "kind": "COMP_ASSIGN",
-    "property": "root[spec.prop]",
-    "expr_sha256": "fcbcf165908dd18a9e49f7ff27810176db8e9f63b4352213741664245224f8aa",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "false",
-    "reason": "non-plain-map computed write root[spec.prop] (Scope) in Item (fn:hideSlot(sid))"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
     "object_type": "Scope",
     "enclosing_scope": "fn:applySettings(o,keysToApply)",
     "scope_sha256": "905edbc1be715e258fb4ba6de0acd5b5c5d0a58ad7834dbe8df49d7c86e4a423",
@@ -670,90 +572,6 @@
     "expected_count": 1,
     "expr_preview": "o[k]",
     "reason": "non-plain-map computed write root[k] (Scope) in Scope (fn:applySettings(o,keysToApply))"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:btSinkScan(nodes,now)",
-    "scope_sha256": "327d92a28628b98c2504ddd1994d11598807df4f755e76a88fa62ab4dafac6d0",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "btSinkProf[key]",
-    "expr_sha256": "51d1e6a398acbda7e15b687de747e7dfe95fa13154dcb40aa8ab37f1e2b393a0",
-    "rhs_deps_sha256": "f03846757fdbef41e5bb257dbe72c59206469dd89d3001f97871dbe54d813c01",
-    "expected_count": 2,
-    "expr_preview": "prof",
-    "reason": "non-plain-map computed write btSinkProf[key] (js) in Scope (fn:btSinkScan(nodes,now))"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:btSinkScan(nodes,now)",
-    "scope_sha256": "327d92a28628b98c2504ddd1994d11598807df4f755e76a88fa62ab4dafac6d0",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "seen[k]",
-    "expr_sha256": "ed5eb9a37e2d8231af3388319b941995f6dc8755c56043d0cc52b5fe405a87de",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "now",
-    "reason": "non-plain-map computed write seen[k] (js) in Scope (fn:btSinkScan(nodes,now))"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:btSinkScan(nodes,now)",
-    "scope_sha256": "327d92a28628b98c2504ddd1994d11598807df4f755e76a88fa62ab4dafac6d0",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "seen[key]",
-    "expr_sha256": "1bad6b8cf97131fceab8543e81f7757195fbb1d36b376ee994ad1cf17699c464",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "-1",
-    "reason": "non-plain-map computed write seen[key] (js) in Scope (fn:btSinkScan(nodes,now))"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:mark(r,c,w,h)",
-    "scope_sha256": "aa20a9857b1172c05be253ace72d44aed5cd1f6e23a866a6626e5e7c488d6b77",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "occ[y][x]",
-    "expr_sha256": "b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "true",
-    "reason": "non-plain-map computed write in MacBar.qml (fn:mark(r,c,w,h))"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:notifIconChoices(n)",
-    "scope_sha256": "791f9bef516b29c4397bf4655b3c67d5fdb363af0d3e39d398bf4eb609053650",
-    "target_type": "Scope",
-    "kind": "COMP_ASSIGN",
-    "property": "root.notifIconCache[key]",
-    "expr_sha256": "a172cedcae47474b615c54d510a5d84a8dea3032e958587430b413538be3f333",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "app",
-    "reason": "non-plain-map computed write in MacBar.qml (fn:notifIconChoices(n))"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:playSound(name,vol)",
-    "scope_sha256": "ca6e698342b91befaa808d0ff6e7f31c6b1b8e4313e8cf4772649bbb5ebadaed",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "soundLast[name]",
-    "expr_sha256": "ed5eb9a37e2d8231af3388319b941995f6dc8755c56043d0cc52b5fe405a87de",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "now",
-    "reason": "non-plain-map computed write soundLast[name] (js) in Scope (fn:playSound(name,vol))"
   },
   {
     "file": "MacShell/MacBar.qml",
@@ -1076,34 +894,6 @@
     "expected_count": 1,
     "expr_preview": "art.wd.artSrc",
     "reason": "UI/data Image.source binding in PlayerArt.qml (bind:source)"
-  },
-  {
-    "file": "MacShell/PlayerArt.qml",
-    "object_type": "PathSvg",
-    "enclosing_scope": "bind:path",
-    "scope_sha256": "6d7d86556022c194c040280e4c32143c845c2818d7d37e2a6656170aae91835f",
-    "target_type": "PathSvg",
-    "kind": "BIND",
-    "property": "path",
-    "expr_sha256": "5e266bde37eb0a61b67fd4ee9d4f0335bc38aa75883284bb3e2f8bcba59cf952",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "art.notePath",
-    "reason": "UI/data PathSvg.path binding in PlayerArt.qml (bind:path)"
-  },
-  {
-    "file": "MacShell/PlayerArt.qml",
-    "object_type": "PathSvg",
-    "enclosing_scope": "bind:path",
-    "scope_sha256": "c527e34c07b3a1eb690102a4ce5d4e5e4f82bd13aebfd46cc07168fb1cc87dba",
-    "target_type": "PathSvg",
-    "kind": "BIND",
-    "property": "path",
-    "expr_sha256": "60d78a7efe20c65f209606b3dc341416239c55acea83aae1ac538035f8febe2c",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "\"M -600 -600 L 1100 -600 L 1100 1100 L -600 1100 Z \" + art.notePath",
-    "reason": "UI/data PathSvg.path binding in PlayerArt.qml (bind:path)"
   },
   {
     "file": "MacShell/QuickLook.qml",
@@ -1526,62 +1316,6 @@
     "reason": "UI/data FileView.path binding in shell.qml (bind:path): watch Noctalia wallpaper settings.toml"
   },
   {
-    "file": "MacShell/shell.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:minimizeWindow(addr)",
-    "scope_sha256": "e79ab3299df80f61316035c9967cfd353758165d77d6c9c7b5232005ecc1fa0f",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "pendingMinimize[norm]",
-    "expr_sha256": "f6d740e90ea69066eddf5d3f928d03024946093ed569d532e6ac44ef5807763b",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "minJob",
-    "reason": "non-plain-map computed write pendingMinimize[norm] (js) in Scope (fn:minimizeWindow(addr))"
-  },
-  {
-    "file": "MacShell/shell.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:tlFor(addr)",
-    "scope_sha256": "3ecc482c06b0a0532eeeb5e4d0c80aabbcb79b06a5034f64e98d32608f0b8bf1",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "st.ready[a]",
-    "expr_sha256": "68f722414c9b9d7a13c7175c3d0f370c21178b7b4294660f4cfcaa03d1d2bb29",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "Math.max(now + 220, st.last + 90)",
-    "reason": "non-plain-map computed write st.ready[a] (js) in Scope (fn:tlSeed())"
-  },
-  {
-    "file": "MacShell/shell.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:tlSeed()",
-    "scope_sha256": "b1079a19174cd091721ae5630df89eafafc8bcc38b117174e0f8781203bd4257",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "st.ready[a]",
-    "expr_sha256": "68f722414c9b9d7a13c7175c3d0f370c21178b7b4294660f4cfcaa03d1d2bb29",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "Math.max(now + 220, st.last + 90)",
-    "reason": "non-plain-map computed write st.ready[a] (js) in Scope (fn:tlSeed())"
-  },
-  {
-    "file": "MacShell/shell.qml",
-    "object_type": "Timer",
-    "enclosing_scope": "bind:onTriggered",
-    "scope_sha256": "133ed799009eca60741d59df5da93f794b0ff53851c7e37daf17c368a4f8faff",
-    "target_type": "Scope",
-    "kind": "COMP_CALL",
-    "property": "q[i]",
-    "expr_sha256": "218d0b6a25484fc95d2faa8cd01b0d0c74d21ec73dce4fadaece00e3680a0277",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "q[i]()",
-    "reason": "callback queue array call q[i] in Timer (bind:onTriggered)"
-  },
-  {
     "file": "shared/GlassSlab.qml",
     "object_type": "ShaderEffect",
     "enclosing_scope": "bind:fragmentShader",
@@ -1594,33 +1328,5 @@
     "expected_count": 1,
     "expr_preview": "gs.shaderUrl",
     "reason": "UI/data ShaderEffect.fragmentShader binding in GlassSlab.qml (bind:fragmentShader)"
-  },
-  {
-    "file": "MacShell/MacBar.qml",
-    "object_type": "Scope",
-    "enclosing_scope": "fn:notifReceive(n)",
-    "scope_sha256": "9dfd7e44460625217264fc71120e2697da0ee0928621f6ebde79aef54a75bbe8",
-    "target_type": "Scope",
-    "kind": "COMP_ASSIGN",
-    "property": "root.notifRefs[id]",
-    "expr_sha256": "1b16b1df538ba12dc3f97edbb85caa7050d46c148134290feba80f8236c83db9",
-    "rhs_deps_sha256": "19a59779f0925681dabc779840499d6383b6cb6a44e293970c9eaf352b80d6c6",
-    "expected_count": 1,
-    "expr_preview": "n",
-    "reason": "non-plain-map computed write root.notifRefs[id] in the notification receive path"
-  },
-  {
-    "file": "MacShell/NotifAi.qml",
-    "object_type": "Item",
-    "enclosing_scope": "fn:request(kind,payload,cb)",
-    "scope_sha256": "59aadaa943919f0befe045a93a9eea80b55c3b3fce3069b4a04a085719a96f70",
-    "target_type": "js",
-    "kind": "COMP_ASSIGN",
-    "property": "obj[pk]",
-    "expr_sha256": "b31e40e3a23d7782f9bf56e9791e7dd2634615c2d4251fd744cd7bd2e8ab7037",
-    "rhs_deps_sha256": "none",
-    "expected_count": 1,
-    "expr_preview": "payload[pk]",
-    "reason": "copy the caller's payload fields into the NDJSON request object"
   }
 ]

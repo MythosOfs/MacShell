@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 
+sys.dont_write_bytecode = True
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
@@ -452,6 +453,49 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
         self._assert_allowed(
             "comp_assign_block_local_callback_closure",
             "import QtQuick\nItem { function f(c, xs) { if (c) { var m = {}; xs.forEach(function (x) { m[x] = true; }); return m; } return null; } }\n",
+        )
+
+    # ── R3-Wave 2: type-aware PathSvg.path rule (SVG data string, never URL/file sink) ──
+    def test_r3_wave2_pathsvg_path_mutations_stay_red(self) -> None:
+        cases = [
+            (
+                "fileview_dynamic_path_stays_red",
+                'import QtQuick\nimport Quickshell.Io\nItem { property string p: "/etc/passwd"; FileView { path: p } }\n',
+                "non-literal URL-sink binding rejected",
+            ),
+            (
+                "socket_dynamic_path_stays_red",
+                'import QtQuick\nimport Quickshell.Io\nItem { property string s: "/tmp/x.sock"; Socket { path: s } }\n',
+                "non-literal URL-sink binding rejected",
+            ),
+            (
+                "loader_dynamic_source_stays_red",
+                'import QtQuick\nItem { property string u: "../MacLock/Evil.qml"; Loader { source: u } }\n',
+                "non-literal URL-sink binding rejected",
+            ),
+            (
+                "pathsvg_qml_asset_literal_stays_red",
+                'import QtQuick\nimport QtQuick.Shapes\nShape { ShapePath { PathSvg { path: "../MacLock/Evil.qml" } } }\n',
+                "asset literal:",
+            ),
+            (
+                "pathsvg_resolved_url_escape_stays_red",
+                'import QtQuick\nimport QtQuick.Shapes\nShape { ShapePath { PathSvg { path: Qt.resolvedUrl("../MacLock/Evil.qml") } } }\n',
+                "Qt.resolvedUrl():",
+            ),
+            (
+                "pathsvg_imperative_assign_stays_red",
+                'import QtQuick\nimport QtQuick.Shapes\nItem { property string d: "M 0 0"; Shape { ShapePath { PathSvg { id: ps } } } Component.onCompleted: ps.path = d }\n',
+                "non-literal assignment rejected",
+            ),
+        ]
+        for label, src, msg in cases:
+            self._assert_rejected(label, src, msg)
+
+    def test_r3_wave2_pathsvg_path_positive_controls(self) -> None:
+        self._assert_allowed(
+            "pathsvg_dynamic_svg_data_binding",
+            'import QtQuick\nimport QtQuick.Shapes\nItem { property string notePath: "M 0 0 L 10 10"; Shape { ShapePath { PathSvg { path: "M 0 0 " + notePath } } } }\n',
         )
 
 

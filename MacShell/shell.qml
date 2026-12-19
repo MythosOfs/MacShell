@@ -81,7 +81,7 @@ ShellRoot {
         // ── built-in MinimizeFx (Genie / Fade / Instant) state and helpers ──
         property var minimizedInfo: ({})
         property var minimizedOrder: []
-        property var pendingMinimize: ({})
+        property var pendingMinimize: new Map()
         function normAddr(addr) {
             var s = String(addr || "").replace(/^0x/i, "").trim().toLowerCase();
             return s ? ("0x" + s) : "";
@@ -137,7 +137,7 @@ ShellRoot {
                 return;
             }
             var o = hit.ipc;
-            if (isMinimizedClient(o) || pendingMinimize[norm]) return;
+            if (isMinimizedClient(o) || (pendingMinimize instanceof Map ? pendingMinimize.has(norm) : pendingMinimize[norm])) return;
             var m = monitorByIdOrName(o.monitor);
             var monName = m ? m.name : "";
             var winRect = { x: o.at[0], y: o.at[1], width: o.size[0], height: o.size[1] };
@@ -154,12 +154,12 @@ ShellRoot {
                 var minJob = {
                     screen: monName, tl: hit.tl.wayland, win: winRect, target: target, reverse: false,
                     before: function () {
-                        if (pendingMinimize[norm] === minJob) delete pendingMinimize[norm];
+                        if (pendingMinimize.get(norm) === minJob) pendingMinimize.delete(norm);
                         Hyprland.dispatch(moveCmd);
                     },
                     after: null
                 };
-                pendingMinimize[norm] = minJob;
+                pendingMinimize.set(norm, minJob);
                 minimizeFx.play(minJob);
             } else {
                 Hyprland.dispatch(moveCmd);
@@ -168,9 +168,10 @@ ShellRoot {
         function restoreWindow(addr) {
             var norm = normAddr(addr);
             if (!norm) return false;
-            var pend = pendingMinimize[norm];
+            var pend = pendingMinimize instanceof Map ? pendingMinimize.get(norm) : pendingMinimize[norm];
             if (pend) {
-                delete pendingMinimize[norm];
+                if (pendingMinimize instanceof Map) pendingMinimize.delete(norm);
+                else delete pendingMinimize[norm];
                 if (minimizeFx && minimizeFx.cancel && minimizeFx.cancel(pend)) {
                     var cinfo = {};
                     for (var pk in minimizedInfo) if (pk !== norm) cinfo[pk] = minimizedInfo[pk];
@@ -310,7 +311,7 @@ ShellRoot {
             onTriggered: {
                 var q = sharedHub.preCloseQueue;
                 sharedHub.preCloseQueue = [];
-                for (var i = 0; i < q.length; i++) { try { q[i](); } catch (err) { console.log("[macshell] close:", err); } }
+                for (const fn of q) { try { fn(); } catch (err) { console.log("[macshell] close:", err); } }
                 // stay quiet through the close itself, then let go
                 preCloseDone.restart();
             }
@@ -571,9 +572,12 @@ ShellRoot {
                     closingForget.restart();
                     var na = sharedHub.normAddr(a);
                     if (na) {
-                        if (sharedHub.pendingMinimize[na]) {
-                            if (sharedHub.minimizeFx && sharedHub.minimizeFx.cancel) sharedHub.minimizeFx.cancel(sharedHub.pendingMinimize[na]);
-                            delete sharedHub.pendingMinimize[na];
+                        var pm = sharedHub.pendingMinimize;
+                        var pmJob = pm instanceof Map ? pm.get(na) : (pm ? pm[na] : null);
+                        if (pmJob) {
+                            if (sharedHub.minimizeFx && sharedHub.minimizeFx.cancel) sharedHub.minimizeFx.cancel(pmJob);
+                            if (pm instanceof Map) pm.delete(na);
+                            else delete pm[na];
                         }
                         if (sharedHub.minimizedInfo[na]) {
                             var mi = {};
@@ -648,11 +652,13 @@ ShellRoot {
         // workspace whose windows are already open captures them AT ONCE instead of after the 0.2 s "young window" delay.
         function tlSeed() {
             var ts = Hyprland.toplevels.values, st = tlState, now = Date.now();
+            var next = Object.assign({}, st.ready), dirty = false;
             for (var i = 0; i < ts.length; i++) {
                 var a = String(ts[i].address || "").replace(/^0x/i, "").trim().toLowerCase();
                 if (!a || closingWins[a] === true) continue;
-                if (st.ready[a] === undefined) { st.ready[a] = Math.max(now + 220, st.last + 90); st.last = st.ready[a]; }
+                if (next[a] === undefined) { next[a] = Math.max(now + 220, st.last + 90); st.last = next[a]; dirty = true; }
             }
+            if (dirty) st.ready = next;
         }
         // normalized address (no 0x, lower case) -> toplevel, built once per tlTick / toplevel-list change. tlFor used to copy the whole
         // toplevel list into JS and re-normalize every address on EVERY call: each backdrop / preview asks for each window, so a tick
@@ -677,12 +683,16 @@ ShellRoot {
             var t = tlIndex()["0x" + a];
             if (!t) return null;
             var st = tlState, now = Date.now();
-            if (st.ready[a] === undefined) {
-                st.ready[a] = Math.max(now + 220, st.last + 90);
-                st.last = st.ready[a];
+            var readyAt = st.ready[a];
+            if (readyAt === undefined) {
+                readyAt = Math.max(now + 220, st.last + 90);
+                var nextReady = Object.assign({}, st.ready);
+                nextReady[a] = readyAt;
+                st.ready = nextReady;
+                st.last = readyAt;
             }
-            if (st.ready[a] > now) {
-                if (st.next === 0 || st.ready[a] < st.next) { st.next = st.ready[a]; Qt.callLater(tlArm); }
+            if (readyAt > now) {
+                if (st.next === 0 || readyAt < st.next) { st.next = readyAt; Qt.callLater(tlArm); }
                 return null;
             }
             return t.wayland;
