@@ -1528,7 +1528,8 @@ def _apply_inotify_events(db, state, events) -> bool:
 
 
 def _compute_languages(db) -> str:
-    if _mod("shutil").which("tesseract") and db.execute("SELECT 1 FROM shots_meta LIMIT 1").fetchone():
+    # AI5-Wave4 follow-up: compute languages even on an empty index so incremental inserts still get OCR.
+    if _mod("shutil").which("tesseract"):
         return _h("ocr_languages")()
     return ""
 
@@ -1653,7 +1654,12 @@ def index(db, folder, port, rename_since_ms):
                     return result
         _inotify_destroy_state(key)
     state = _make_inotify_state(key, folder)
-    result, languages = _full_index(db, folder, port, rename_since_ms)
+    try:
+        result, languages = _full_index(db, folder, port, rename_since_ms)
+    except BaseException:
+        if state is not None:
+            _inotify_destroy_state(key)
+        raise
     if state is not None:
         state["languages"] = languages
         state["languages_known"] = True
@@ -1950,6 +1956,23 @@ def _daemon_connect(timeout: float = 30.0):
         raise OSError(f"screenshot daemon did not start: {last_error}")
 
 
+def _daemon_socket_alive() -> bool:
+    import socket
+    path = _h("_daemon_socket_path")()
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(0.2)
+        s.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
 def _sock_roundtrip(sock, req: dict, timeout: float = 30.0):
     json_mod = _mod("json")
     sock.settimeout(timeout)
@@ -2144,6 +2167,37 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
         _h("_close_db_cache")()
 
 
+def _daemon_index_request(req: dict) -> dict:
+    try:
+        raw_port = req.get("port", os.environ.get("MACSHELL_SCREENSHOT_VISION_PORT", "0"))
+        if isinstance(raw_port, bool):
+            raise ValueError("invalid port")
+        port = int(raw_port)
+        if not 0 <= port <= 65535:
+            raise ValueError("MACSHELL_SCREENSHOT_VISION_PORT must be a local TCP port")
+        folder = str(req.get("folder") or "")
+        raw_rename = req.get("rename_since_ms", 0)
+        if isinstance(raw_rename, bool):
+            raise ValueError("invalid rename_since_ms")
+        rename_since_ms = int(raw_rename)
+    except (TypeError, ValueError, OverflowError) as error:
+        return {"ok": False, "error": str(error)}
+    try:
+        directory = _h("storage")()
+        directory.mkdir(parents=True, exist_ok=True)
+        fcntl_mod = _mod("fcntl")
+        with (directory / "index.lock").open("a") as lock:
+            try:
+                fcntl_mod.flock(lock.fileno(), fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
+            except BlockingIOError:
+                return {"ok": True, "result": {"ocr": False, "vision": "off", "pending": False, "busy": True}}
+            with _closing(_h("open_index_db")(directory / "index.sqlite3", timeout=2)) as db:
+                result = _h("index")(db, folder, port, rename_since_ms)
+        return {"ok": True, "result": result}
+    except Exception as error:
+        return {"ok": False, "error": str(error)}
+
+
 def _make_wake_pipe() -> tuple[int, int]:
     if hasattr(os, "pipe2"):
         return os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
@@ -2322,6 +2376,8 @@ def serve() -> int:
                                     resp = {"ok": True, "result": _h("search")(str(req.get("query") or "")[:400], limit=limit)}
                                 except Exception as error:
                                     resp = {"ok": False, "error": str(error)}
+                            elif op == "index":
+                                resp = _h("_daemon_index_request")(req)
                             else:
                                 resp = {"ok": False, "error": "unsupported request"}
                         # AI2-BUG-003: send reply before stop.set() so stop callers never hit EOF / JSONDecodeError.
@@ -2412,6 +2468,7 @@ def serve() -> int:
                 continue
             if not sem.acquire(False):
                 try:
+                    conn.settimeout(0.2)
                     conn.sendall(b'{"ok":false,"error":"busy"}\n')
                 except OSError:
                     pass
@@ -2463,6 +2520,7 @@ def serve() -> int:
                     os.close(fd)
                 except OSError:
                     pass
+        _h("_close_all_inotify_states")()
         _h("_close_db_cache")()
         if bound_inode is not None:
             try:
@@ -2543,28 +2601,40 @@ def main_cli(argv=None, description=None) -> int:
             port = int(os.environ.get("MACSHELL_SCREENSHOT_VISION_PORT", "0"))
             if not 0 <= port <= 65535:
                 raise ValueError("MACSHELL_SCREENSHOT_VISION_PORT must be a local TCP port")
-            os.umask(0o077)
-            directory = _h("storage")()
-            directory.mkdir(parents=True, exist_ok=True)
-            fcntl_mod = _mod("fcntl")
-            with (directory / "index.lock").open("a") as lock:
+            result = None
+            if _h("_daemon_socket_alive")():
                 try:
-                    fcntl_mod.flock(lock.fileno(), fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
-                except BlockingIOError:
-                    return 0  # Another shell instance is already updating the same index.
-                with _closing(_h("open_index_db")(directory / "index.sqlite3", timeout=2)) as db:
-                    result = _h("index")(db, args.folder, port, args.rename_since_ms)
-                    # Only work this configuration will actually do counts as pending. With the vision server off,
-                    # vision_done stays NULL forever, and treating that as pending kept the cheap gate from ever
-                    # serving its "clean" fast path (so every tick of the gate ran the full index again).
-                    pending = bool(result.get("pending"))
-                signature = os.environ.get("MACSHELL_INDEX_SIG")
-                if signature:  # set by assets/screenshot-index-check.py: remember the state for the next cheap check
-                    stamp = directory / "scan.stamp"
-                    temp = stamp.with_name("scan.stamp.tmp")
-                    temp.write_text(signature + "\n" + ("pending" if pending else "clean") + "\n" + json_mod.dumps(result, allow_nan=False) + "\n")
-                    temp.replace(stamp)
-                print(json_mod.dumps(result, allow_nan=False))
+                    result = _h("_daemon_call")({
+                        "op": "index", "folder": args.folder, "port": port,
+                        "rename_since_ms": args.rename_since_ms,
+                    })
+                except Exception:
+                    result = None
+            if not isinstance(result, dict):
+                os.umask(0o077)
+                directory = _h("storage")()
+                directory.mkdir(parents=True, exist_ok=True)
+                fcntl_mod = _mod("fcntl")
+                with (directory / "index.lock").open("a") as lock:
+                    try:
+                        fcntl_mod.flock(lock.fileno(), fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
+                    except BlockingIOError:
+                        return 0  # Another shell instance is already updating the same index.
+                    with _closing(_h("open_index_db")(directory / "index.sqlite3", timeout=2)) as db:
+                        # One-shot CLI: no daemon owns the state, so never pay for a throwaway inotify watcher.
+                        result, _languages = _h("_full_index")(db, args.folder, port, args.rename_since_ms)
+            directory = _h("storage")()
+            # Only work this configuration will actually do counts as pending. With the vision server off,
+            # vision_done stays NULL forever, and treating that as pending kept the cheap gate from ever
+            # serving its "clean" fast path (so every tick of the gate ran the full index again).
+            pending = bool(result.get("pending"))
+            signature = os.environ.get("MACSHELL_INDEX_SIG")
+            if signature:  # set by assets/screenshot-index-check.py: remember the state for the next cheap check
+                stamp = directory / "scan.stamp"
+                temp = stamp.with_name("scan.stamp.tmp")
+                temp.write_text(signature + "\n" + ("pending" if pending else "clean") + "\n" + json_mod.dumps(result, allow_nan=False) + "\n")
+                temp.replace(stamp)
+            print(json_mod.dumps(result, allow_nan=False))
     except (OSError, ValueError, sqlite.Error, sub_mod.SubprocessError) as error:
         print(f"Screenshot search: {error}", file=sys.stderr)
         return 1

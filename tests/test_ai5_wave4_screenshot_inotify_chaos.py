@@ -8,8 +8,9 @@ BrokenPipeError -> exit 0).
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -232,6 +233,87 @@ class InotifyIncrementalIndexerTest(IsolatedBase):
             mod.index(db, str(self.folder), 0, 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM shots_meta").fetchone()[0], 2)
 
+    def test_empty_full_scan_initializes_languages_for_delta_ocr(self):
+        mod = self._mod("shot_ai5_empty_lang")
+        db_path = self.cache / "macbar" / "screenshot-search" / "index.sqlite3"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        calls = []
+
+        def fake_ocr(pending, languages):
+            calls.append((len(pending), languages))
+            return [(rowid, "delta ocr text") for rowid, _path, _stamp in pending]
+
+        with closing(mod.open_index_db(db_path)) as db, \
+                unittest.mock.patch.object(mod, "desktop_folder", return_value=self.desktop), \
+                unittest.mock.patch.object(mod.shutil, "which", return_value="/usr/bin/tesseract"), \
+                unittest.mock.patch.dict(mod.__dict__, {
+                    "ocr_languages": lambda: "eng",
+                    "_ocr_pending": fake_ocr,
+                }):
+            result = mod.index(db, str(self.folder), 0, 0)
+            self.assertTrue(result["ocr"])
+            core = mod._core()
+            state = next(iter(core._INOTIFY_STATES.values()))
+            self.assertEqual(state["languages"], "eng")
+            self.assertTrue(state["languages_known"])
+
+            shot = self.folder / "Screenshot-new.png"
+            with unittest.mock.patch.object(mod, "screenshot_files", side_effect=AssertionError("full scan used")):
+                shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+                mod.index(db, str(self.folder), 0, 0)
+            row = db.execute("SELECT ocr, ocr_lang FROM shots_meta WHERE path = ?", (str(shot),)).fetchone()
+            self.assertEqual(row, ("delta ocr text", "eng"))
+            self.assertTrue(any(langs == "eng" for _n, langs in calls))
+
+    def test_full_index_failure_discards_partial_inotify_state(self):
+        mod = self._mod("shot_ai5_rollback")
+        db_path = self.cache / "macbar" / "screenshot-search" / "index.sqlite3"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        shot = self.folder / "rollback.png"
+        shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+        core = mod._core()
+
+        with closing(mod.open_index_db(db_path)) as db, \
+                unittest.mock.patch.object(mod, "desktop_folder", return_value=self.desktop), \
+                unittest.mock.patch.object(mod.shutil, "which", return_value=None):
+            with unittest.mock.patch.object(core, "_full_index", side_effect=RuntimeError("boom")):
+                with self.assertRaises(RuntimeError):
+                    mod.index(db, str(self.folder), 0, 0)
+            self.assertEqual(core._INOTIFY_STATES, {})
+            result = mod.index(db, str(self.folder), 0, 0)
+            self.assertIsInstance(result, dict)
+            self.assertIsNotNone(
+                db.execute("SELECT 1 FROM shots_meta WHERE path = ?", (str(shot),)).fetchone())
+
+    def test_cli_index_delegates_to_daemon_and_fallback_skips_inotify(self):
+        mod = self._mod("shot_ai5_cli_delegate")
+        delegated = {"ocr": False, "vision": "off", "pending": False, "delegated": True}
+        with unittest.mock.patch.dict(os.environ, {
+            "HOME": str(self.home),
+            "XDG_CACHE_HOME": str(self.cache),
+            "MACSHELL_SCREENSHOT_VISION_PORT": "0",
+        }):
+            out = io.StringIO()
+            with unittest.mock.patch.object(mod, "_daemon_socket_alive", return_value=True), \
+                    unittest.mock.patch.object(mod, "_daemon_call", return_value=delegated) as call, \
+                    redirect_stdout(out):
+                rc = mod.main_cli(["index"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out.getvalue()), delegated)
+            self.assertEqual(call.call_args.args[0]["op"], "index")
+
+            out2 = io.StringIO()
+            core = mod._core()
+            with unittest.mock.patch.object(mod, "_daemon_socket_alive", return_value=False), \
+                    unittest.mock.patch.object(mod, "desktop_folder", return_value=self.desktop), \
+                    unittest.mock.patch.object(mod.shutil, "which", return_value=None), \
+                    unittest.mock.patch.object(core, "_make_inotify_state", side_effect=AssertionError("inotify init")), \
+                    redirect_stdout(out2):
+                rc2 = mod.main_cli(["index"])
+            self.assertEqual(rc2, 0)
+            self.assertIn("ocr", json.loads(out2.getvalue()))
+            self.assertEqual(core._INOTIFY_STATES, {})
+
 
 class MalformedLimitTest(IsolatedBase):
     """AI5-BUG-012: Infinity/NaN limits yield clean JSON and zero tracebacks."""
@@ -377,6 +459,82 @@ class DaemonChaosHardeningTest(IsolatedBase):
         self.assertTrue(replacement.exists())
         self.assertEqual(replacement.read_text(encoding="utf-8"), "new-owner")
         self._socks.clear()  # cleanup must not touch the intentionally replaced path
+
+    def test_daemon_op_index_uses_persistent_inotify_state_and_delta(self):
+        sock = self.track_sock(self.t / "index-daemon.sock")
+        proc = self.start_daemon(sock, idle="15")
+        try:
+            first = self.folder / "Screenshot-daemon-1.png"
+            first.write_bytes(b"\x89PNG\r\n\x1a\n")
+            req = {"op": "index", "folder": str(self.folder), "port": 0, "rename_since_ms": 0}
+            resp = _sock_call(sock, req)
+            self.assertTrue(resp["ok"])
+            db_path = self.cache / "macbar" / "screenshot-search" / "index.sqlite3"
+            with closing(sqlite3.connect(db_path)) as db:
+                self.assertEqual(
+                    [r[0] for r in db.execute("SELECT path FROM shots_meta").fetchall()],
+                    [str(first)])
+
+            second = self.folder / "Screenshot-daemon-2.png"
+            second.write_bytes(b"\x89PNG\r\n\x1a\n")
+            self.assertTrue(_sock_call(sock, req)["ok"])
+            with closing(sqlite3.connect(db_path)) as db:
+                paths = {r[0] for r in db.execute("SELECT path FROM shots_meta").fetchall()}
+            self.assertEqual(paths, {str(first), str(second)})
+
+            second.unlink()
+            self.assertTrue(_sock_call(sock, req)["ok"])
+            with closing(sqlite3.connect(db_path)) as db:
+                paths = {r[0] for r in db.execute("SELECT path FROM shots_meta").fetchall()}
+            self.assertEqual(paths, {str(first)})
+        finally:
+            try:
+                _sock_call(sock, {"op": "stop"}, timeout=1.0)
+            except Exception:
+                pass
+            proc.wait(timeout=3)
+
+    def test_33rd_connection_gets_busy_without_blocking_accept(self):
+        sock = self.track_sock(self.t / "sem.sock")
+        proc = self.start_daemon(sock, idle="15")
+        idle_conns = []
+        try:
+            for _ in range(32):
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.settimeout(2.0)
+                s.connect(sock)
+                idle_conns.append(s)
+            time.sleep(0.25)
+            extra = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            extra.settimeout(1.0)
+            extra.connect(sock)
+            try:
+                line = extra.recv(4096)
+            finally:
+                extra.close()
+            self.assertEqual(json.loads(line.decode("utf-8")), {"ok": False, "error": "busy"})
+        finally:
+            for s in idle_conns:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+        # After the idle clients close, the daemon remains healthy.
+        deadline = time.monotonic() + 3.0
+        healthy = False
+        while time.monotonic() < deadline:
+            try:
+                if _sock_call(sock, {"op": "ping"}, timeout=0.5)["ok"]:
+                    healthy = True
+                    break
+            except Exception:
+                time.sleep(0.05)
+        self.assertTrue(healthy)
+        try:
+            _sock_call(sock, {"op": "stop"}, timeout=1.0)
+        except Exception:
+            pass
+        self.assertEqual(proc.wait(timeout=3), 0)
 
     def test_broken_pipe_client_exits_zero(self):
         # Closed stdout before startup: ready write raises BrokenPipeError -> exit 0, no traceback.
