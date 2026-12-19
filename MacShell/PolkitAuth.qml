@@ -1,4 +1,4 @@
-// PolkitAuth — Native macOS Liquid Glass Authentication Prompt (sudo -k -S -v + argv exec, no sh -c).
+// PolkitAuth — Native macOS Liquid Glass Authentication Prompt (one sudo -k -S -- argv call, password on stdin, no sh -c).
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -38,7 +38,8 @@ Scope {
     // command line, only one of these IDs, so a same-process client cannot turn a prompt into root.
     readonly property var allowedActions: ({
         "restart-greetd": { message: "Restart the login manager?", argv: ["systemctl", "restart", "greetd"] },
-        "restart-shell": { message: "Restart the desktop shell service?", argv: ["systemctl", "--user", "restart", "quickshell"] },
+        // Not privileged: root's `systemctl --user` reaches root's manager, never this shell. The shell reloads itself.
+        "restart-shell": { message: "Restart the desktop shell?", reload: true },
         "update-packages": { message: "Install available system updates?", argv: ["pacman", "-Syu", "--noconfirm"] }
     })
     // Binaries a privileged prompt may execute. Sudo uses its secure_path, so only the basename matters.
@@ -165,7 +166,6 @@ Scope {
         authProc.failedSeq = -1;
         authProc.hasCommand = false;
         if (authProc.running) authProc.running = false;
-        if (execProc.running) execProc.running = false;
     }
 
     function prompt(msg, cmd, action) {
@@ -222,17 +222,38 @@ Scope {
         pendingArgv = [];
     }
 
+    // Password check and command run in one sudo call, so the 30 s limit may only end the password phase. Once sudo
+    // has a child or has exec'd the command, the password was accepted: a long command (pacman -Syu) keeps running.
     Timer {
         id: authTimeout
         interval: 30000
         onTriggered: {
             if (!authProc.running || authProc.runSeq !== root.authSeq) return;
+            var pid = String(authProc.processId);
+            phaseProbe.runSeq = authProc.runSeq;
+            phaseProbe.command = ["ps", "-o", "comm=", "-p", pid, "--ppid", pid];
+            phaseProbe.running = true;
+        }
+    }
+    Process {
+        id: phaseProbe
+        property int runSeq: -1
+        stdout: StdioCollector { id: probeOut }
+        onExited: (code, status) => {
+            if (!authProc.running || authProc.runSeq !== runSeq || runSeq !== root.authSeq) return;
+            var procs = probeOut.text.trim().split("\n");
+            if (procs.length !== 1 || procs[0] !== "sudo") return;   // the command runs (or ps failed): never kill it
             authProc.runSeq = -1;              // a late onExited must not be mistaken for a new attempt
             authProc.pw = "";
             authProc.running = false;
             root.busy = false;
             root.errorText = I18n.tr("Authentication timed out.");
         }
+    }
+    // sudo's own refusal lines: the password or the account failed, as opposed to the command exiting non-zero.
+    function authRejected(stderrText) {
+        return /sorry, try again|incorrect password attempt|no password was provided|not in the sudoers|not allowed to execute|account is locked|account has expired|authentication token is locked|authentication token expired/i
+            .test(String(stderrText || ""));
     }
     Process {
         id: authProc
@@ -241,14 +262,15 @@ Scope {
         property int failedSeq: -1
         property int failedCode: 0
         property bool hasCommand: false
+        property bool failedExec: false        // the last failure came from the command, not from sudo's password check
         stdinEnabled: true
         // Absolute path: sudo must never be resolved through PATH.
-        command: ["/usr/bin/sudo", "-k", "-S", "-v"]
+        command: []
         stderr: StdioCollector {
             id: authErr
             onStreamFinished: {
                 if (authProc.failedSeq === root.authSeq) {
-                    root.errorText = root.classifySudoError(text, authProc.failedCode, authProc.hasCommand);
+                    root.errorText = root.classifySudoError(text, authProc.failedCode, authProc.failedExec);
                 }
             }
         }
@@ -257,6 +279,7 @@ Scope {
             pw = "";
             try {
                 write(p + "\n");
+                stdinEnabled = false;          // EOF after one line: a wrong password fails at once instead of waiting
             } catch (e) {
                 authTimeout.stop();
                 if (runSeq === root.authSeq) {
@@ -270,43 +293,22 @@ Scope {
             authTimeout.stop();
             pw = "";
             if (runSeq !== root.authSeq) return;
-            if (code === 0) {
-                // Auth succeeded. The execution phase is separate so the 30 s auth timeout can never
-                // abort a long but legitimate privileged command.
-                root.resetAttempts();
-                if (root.pendingArgv.length > 0) root.runExec();
-                else { root.busy = false; root.close(); }
-            } else {
-                root.busy = false;
-                failedSeq = runSeq;
-                failedCode = code;
-                root.errorText = root.classifySudoError(authErr.text, code, hasCommand);
-                root.noteAuthFailure();
-            }
-        }
-    }
-    // Execution phase: sudo timestamp was just refreshed by authProc, so -n never blocks on a password
-    // and never inherits the auth timeout. A wrong/expired timestamp fails closed instead of hanging.
-    Process {
-        id: execProc
-        property int runSeq: 0
-        command: []
-        stderr: StdioCollector { id: execErr }
-        onExited: (code, status) => {
-            if (runSeq !== root.authSeq) return;
             root.busy = false;
-            if (code === 0) { root.resetAttempts(); root.close(); }
-            else root.errorText = root.classifySudoError(execErr.text, code, true);
+            if (code === 0) {
+                root.resetAttempts();
+                root.close();
+                return;
+            }
+            failedSeq = runSeq;
+            failedCode = code;
+            // A command that ran and failed is not a wrong password: it must not trip the brute-force brake.
+            failedExec = hasCommand && !root.authRejected(authErr.text);
+            root.errorText = root.classifySudoError(authErr.text, code, failedExec);
+            if (!failedExec) root.noteAuthFailure();
         }
-    }
-    function runExec() {
-        var argv = root.pendingArgv.slice();
-        execProc.runSeq = root.authSeq;
-        execProc.command = ["/usr/bin/sudo", "-n", "--"].concat(argv);
-        execProc.running = true;
     }
     function submitPassword(pw) {
-        if (!pw || busy || backoff || commandBlocked || authProc.running || execProc.running) return;
+        if (!pw || busy || backoff || commandBlocked || authProc.running) return;
         noteActivity();
         // Only allowlisted binaries may be executed as root; a parse-valid but unknown argv0 is blocked.
         if (pendingArgv.length > 0 && !commandAllowed(pendingArgv)) {
@@ -319,7 +321,12 @@ Scope {
         authProc.runSeq = root.authSeq;
         authProc.failedSeq = -1;
         authProc.hasCommand = pendingArgv.length > 0;
-        authProc.command = ["/usr/bin/sudo", "-k", "-S", "-v"];
+        // One call: -k ignores any cached ticket, -S reads the password from stdin (never argv), and the command
+        // runs inside the same sudo. A separate `sudo -k -S -v` caches no ticket, so a later `sudo -n` always failed.
+        authProc.command = authProc.hasCommand
+            ? ["/usr/bin/sudo", "-k", "-S", "--"].concat(pendingArgv)
+            : ["/usr/bin/sudo", "-k", "-S", "-v"];
+        authProc.stdinEnabled = true;
         authProc.pw = pw;
         authProc.running = true;
         authTimeout.restart();
@@ -327,6 +334,11 @@ Scope {
     // IPC entry point: only fixed action IDs, never a caller-supplied command line.
     function promptAction(action, msg) {
         var act = allowedActions[String(action || "")];
+        if (act && act.reload) {
+            close();
+            Quickshell.reload(true);
+            return;
+        }
         if (!act) {
             authSeq++;
             abortAuth();

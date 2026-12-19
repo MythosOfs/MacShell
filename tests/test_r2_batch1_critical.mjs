@@ -1,6 +1,6 @@
 // Regression tests for R2-Batch 1 (Item 416):
 // - MacLock & MacGreeter PAM/Greetd watchdogs
-// - PolkitAuth prompt-race, sudo -k -S -v, argv safety (no sh -c), error classification, no false fingerprint promise
+// - PolkitAuth prompt-race, one sudo -k -S call, argv safety (no sh -c), error classification, no false fingerprint promise
 // - MacDock settingsSig parity with saveSettings / applySettings
 // - SettingsWindow SysUpdate error reporting (no false "up to date" on package-manager error)
 import assert from "node:assert/strict";
@@ -49,14 +49,17 @@ function extractQmlFunction(src, fnName) {
 {
     const pk = read("MacShell/PolkitAuth.qml");
     assert.ok(pk.includes('["/usr/bin/sudo", "-k", "-S", "-v"]'), "PolkitAuth must use the absolute sudo path for auth");
-    assert.ok(pk.includes('["/usr/bin/sudo", "-n", "--"].concat(argv)'), "PolkitAuth must execute argv directly with sudo -n --");
+    // BUG-104: `sudo -k -S -v` caches no ticket, so a separate `sudo -n -- argv` always failed after a correct
+    // password. The command must run inside the same sudo call that reads the password.
+    assert.ok(pk.includes('["/usr/bin/sudo", "-k", "-S", "--"].concat(pendingArgv)'), "PolkitAuth must execute argv in the authenticating sudo call");
+    assert.ok(!pk.includes('"/usr/bin/sudo", "-n"'), "PolkitAuth must not rely on a cached sudo ticket (sudo -n)");
     assert.ok(!pk.includes('command: ["sudo"'), "PolkitAuth must never resolve sudo through PATH");
     assert.ok(!pk.includes('"sh", "-c"'), "PolkitAuth must never invoke sh -c under sudo");
     assert.ok(!pk.includes("fprintd-list") && !pk.includes("Fingerprint available"),
         "PolkitAuth must not promise fingerprint auth without a real verify path");
     assert.ok(pk.includes("authSeq++") && pk.includes("runSeq !== root.authSeq"),
         "PolkitAuth must guard against prompt-race via authSeq/runSeq");
-    assert.ok(/if \(!pw \|\| busy \|\| (?:backoff \|\| )?commandBlocked \|\| authProc\.running \|\| execProc\.running\) return;/.test(pk),
+    assert.ok(/if \(!pw \|\| busy \|\| (?:backoff \|\| )?commandBlocked \|\| authProc\.running\) return;/.test(pk),
         "PolkitAuth submitPassword must reject concurrent or blocked runs");
 
     // Behavioral tests on extracted parseCommandArgv

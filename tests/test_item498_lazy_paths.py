@@ -118,8 +118,10 @@ class PolkitBruteForceTest(unittest.TestCase):
         self.assertIn("function noteAuthFailure()", src)
         self.assertIn("id: backoffT", src)
         self.assertIn("id: idleTimeout", src)
-        # the auth timeout must stay separate from the privileged execution phase
-        self.assertIn('["/usr/bin/sudo", "-n", "--"].concat(argv)', src)
+        # the auth timeout may only end the password phase (phaseProbe), never the privileged command it authorised
+        self.assertIn("id: phaseProbe", src)
+        self.assertIn('["/usr/bin/sudo", "-k", "-S", "--"].concat(pendingArgv)', src)
+        self.assertNotIn('"/usr/bin/sudo", "-n"', src)  # BUG-104: no ticket-dependent second call
         # a re-prompt during cooldown must not wipe the failure counter / backoff
         self.assertIn("maybeDecay()", src)
         self.assertIn("backoffUntilMs", src)

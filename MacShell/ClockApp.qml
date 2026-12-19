@@ -41,7 +41,8 @@ Scope {
     property var sw: ({ running: false, startAt: 0, acc: 0, laps: [] })
     property var recents: []       // recent timer durations (ms), newest first
     property var snoozes: []       // { at, label }
-    property var ringing: null     // { kind: "alarm" | "timer", label, time } while it rings
+    property var ringing: null     // { key, kind: "alarm" | "timer", label, time }: the ring the banner shows (head of ringQueue)
+    property var ringQueue: []     // every ring not yet stopped, oldest first, one per source key (timer, alarm id)
     property bool loaded: false
 
     property real nowMs: Date.now()
@@ -92,6 +93,7 @@ Scope {
         id: store
         path: root.home + "/.config/macshell/clock.json"
         printErrors: false
+        atomicWrites: true             // setText writes a unique temp file and renames it: overlapping saves never interleave
         onLoaded: {
             try {
                 var o = JSON.parse(text());
@@ -115,8 +117,7 @@ Scope {
     Timer { id: saveLater; interval: 150; onTriggered: root.saveNow() }
     function save() { if (loaded) saveLater.restart(); }
     function saveNow() {
-        Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macshell\" && printf '%s\\n' \"$1\" > \"$HOME/.config/macshell/clock.json.tmp\" && mv -f \"$HOME/.config/macshell/clock.json.tmp\" \"$HOME/.config/macshell/clock.json\"",
-            "sh", JSON.stringify({ alarms: alarms, cities: cities, timer: timer, sw: sw, recents: recents, snoozes: snoozes, ringing: ringing }, null, 1)]);
+        store.setText(JSON.stringify({ alarms: alarms, cities: cities, timer: timer, sw: sw, recents: recents, snoozes: snoozes, ringing: ringing }, null, 1) + "\n");
     }
 
     // ── alarms ──
@@ -232,14 +233,13 @@ Scope {
         if (!loaded) return;
         var d = new Date(nowMs);
         if (timer.state === "running" && nowMs >= timer.endAt) {
-            var t = Object.assign({}, timer); t.state = "idle"; t.left = t.total; timer = t;
-            ring({ kind: "timer", label: t.label || "Timer", time: fmtDur(t.total) });
-            save();
+            cancelTimer();
+            ring({ key: "timer", kind: "timer", label: timer.label || "Timer", time: fmtDur(timer.total) });
         }
         if (snoozes.length > 0) {
             var keep = [];
             for (var s = 0; s < snoozes.length; s++) {
-                if (snoozes[s].at <= nowMs) ring({ kind: "alarm", label: snoozes[s].label, time: fmtHM(d.getHours(), d.getMinutes()) });
+                if (snoozes[s].at <= nowMs) ring({ key: snoozes[s].key || ("snooze:" + snoozes[s].at), kind: "alarm", label: snoozes[s].label, time: fmtHM(d.getHours(), d.getMinutes()) });
                 else keep.push(snoozes[s]);
             }
             if (keep.length !== snoozes.length) { snoozes = keep; save(); }
@@ -247,31 +247,49 @@ Scope {
         var key = d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate() + " " + d.getHours() + ":" + d.getMinutes();
         if (key === lastMinute) return;
         lastMinute = key;
-        var changed = false, a = alarms.slice();
-        for (var i = 0; i < a.length; i++) {
-            var al = a[i];
+        var once = [];
+        for (var i = 0; i < alarms.length; i++) {
+            var al = alarms[i];
             if (!al.on || al.h !== d.getHours() || al.m !== d.getMinutes()) continue;
             if (al.days.length > 0 && al.days.indexOf(d.getDay()) < 0) continue;
-            ring({ kind: "alarm", label: al.label || "Alarm", time: fmtHM(al.h, al.m) + (ampm(al.h) ? " " + ampm(al.h) : "") });
-            if (al.days.length === 0) { var c = Object.assign({}, al); c.on = false; a[i] = c; changed = true; }
+            ring({ key: "alarm:" + al.id, kind: "alarm", label: al.label || "Alarm", time: fmtHM(al.h, al.m) + (ampm(al.h) ? " " + ampm(al.h) : "") });
+            if (al.days.length === 0) once.push(al.id);
         }
-        if (changed) { alarms = a; save(); }
+        for (var j = 0; j < once.length; j++) setAlarmOn(once[j], false);   // a one-shot alarm turns itself off
     }
+    // A second ring (timer + alarm, or a snooze) queues behind the one on the banner instead of replacing it, so each
+    // one is stopped on its own. The same source ringing again replaces its own entry.
     function ring(r) {
-        ringing = r;
-        ringProc.command = ["sh", "-c", "trap 'kill 0' TERM INT; while :; do pw-play --volume=0.9 \"$1\" & wait $!; sleep 0.25; done",
-                            "sh", soundDir + "/" + (r.kind === "timer" ? "timer" : "alarm") + ".wav"];
-        ringProc.running = false; ringProc.running = true;
-        ringLimit.restart();
+        var q = ringQueue.filter(function (x) { return x.key !== r.key; });
+        q.push(r);
+        setRings(q);
+    }
+    function setRings(q) {
+        var prev = ringing;
+        ringQueue = q;
+        ringing = q.length > 0 ? q[0] : null;
+        if (!ringing) {
+            ringProc.running = false; ringLimit.stop();
+        } else if (ringing !== prev) {
+            ringLimit.restart();                 // every ring on the banner gets its own 5 minutes
+            var wav = soundDir + "/" + (ringing.kind === "timer" ? "timer" : "alarm") + ".wav";
+            if (!ringProc.running || ringProc.command[ringProc.command.length - 1] !== wav) {
+                // SIGTERM (running = false) must reach only this loop and its pw-play: the loop shares qs's process
+                // group, which on a greetd login also holds Hyprland, so the trap kills $! and never the group.
+                ringProc.command = ["sh", "-c", "trap 'kill $! 2>/dev/null; exit 0' TERM INT; while :; do pw-play --volume=0.9 \"$1\" & wait $!; sleep 0.25 & wait $!; done",
+                                    "sh", wav];
+                ringProc.running = false; ringProc.running = true;   // restarts once the old loop has exited
+            }
+        }
         save();
     }
     function stopRing() {
         if (!ringing) return;
-        ringing = null; ringProc.running = false; ringLimit.stop(); save();
+        setRings(ringQueue.slice(1));
     }
     function snooze() {
         if (!ringing) return;
-        var s = snoozes.slice(); s.push({ at: Date.now() + 9 * 60000, label: ringing.label }); snoozes = s;
+        var s = snoozes.slice(); s.push({ at: Date.now() + 9 * 60000, label: ringing.label, key: ringing.key }); snoozes = s;
         stopRing();
     }
     function repeatTimer() { var ms = timer.total; stopRing(); startTimer(ms, timer.label); }
@@ -324,7 +342,7 @@ Scope {
                 x: 66; anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - 66 - btns.width - 16
                 spacing: 1
-                Text { text: root.ringing ? (root.ringing.kind === "timer" ? I18n.tr("Timer") : I18n.tr("Alarm")) : ""; color: bannerCard.fg; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 14; font.weight: Font.DemiBold }
+                Text { text: root.ringing ? (root.ringing.kind === "timer" ? I18n.tr("Timer") : I18n.tr("Alarm")) + (root.ringQueue.length > 1 ? "  +" + (root.ringQueue.length - 1) : "") : ""; color: bannerCard.fg; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 14; font.weight: Font.DemiBold }
                 Text { width: parent.width; elide: Text.ElideRight; text: root.ringing ? (root.ringing.kind === "timer" ? (root.ringing.label === "Timer" ? I18n.tr("Done") : root.ringing.label) : root.ringing.time + (root.ringing.label && root.ringing.label !== "Alarm" ? " · " + root.ringing.label : "")) : ""; color: bannerCard.fg2; font.family: root.fam; font.pixelSize: 13 }
             }
             Column {
@@ -828,7 +846,7 @@ Scope {
                         y: 22
                         width: Math.min(300, parent.height - 140); height: width
                         Ring { anchors.fill: parent; frac: 1; ink: Qt.rgba(0.5, 0.5, 0.5, 0.22); lineW: 9 }
-                        Ring { anchors.fill: parent; frac: ringWrap.frac; ink: root.orange; lineW: 9; smoothFrac: root.timer.state === "running" }
+                        Ring { anchors.fill: parent; frac: ringWrap.frac; ink: root.orange; lineW: 9 }
                         Column {
                             anchors.centerIn: parent
                             spacing: 4
@@ -1042,10 +1060,9 @@ Scope {
         property real frac: 1
         property color ink: "orange"
         property real lineW: 8
-        property bool smoothFrac: false
-        property real shown: frac
-        Behavior on shown { enabled: rg.smoothFrac; NumberAnimation { duration: 1000; easing.type: Easing.Linear } }
-        onShownChanged: requestPaint()
+        // Painted once per value change (the 1 s tick), not tweened: a 1000 ms Behavior repainted the 300 px Canvas
+        // at vsync for as long as a timer ran.
+        onFracChanged: requestPaint()
         onInkChanged: requestPaint()
         onWidthChanged: requestPaint()
         onPaint: {
@@ -1053,7 +1070,7 @@ Scope {
             var r = width / 2 - lineW / 2;
             c.lineWidth = lineW; c.lineCap = "round"; c.strokeStyle = ink;
             c.beginPath();
-            c.arc(width / 2, height / 2, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.0001, shown), false);
+            c.arc(width / 2, height / 2, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.0001, frac), false);
             c.stroke();
         }
     }

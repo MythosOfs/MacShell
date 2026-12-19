@@ -41,7 +41,8 @@ class PolkitAllowlistTest(unittest.TestCase):
         self.assertIn("function promptAction(action, msg)", src)
         # no shell/interpreter execution path may survive
         self.assertNotIn('command: ["sudo"', src)
-        self.assertIn('["/usr/bin/sudo", "-n", "--"].concat(argv)', src)
+        self.assertIn('["/usr/bin/sudo", "-k", "-S", "--"].concat(pendingArgv)', src)
+        self.assertNotIn('"/usr/bin/sudo", "-n"', src)  # BUG-104: no ticket-dependent second call
         for wrapper in ("env: 1", "xargs: 1", "find: 1", "python3: 1"):
             self.assertIn(wrapper, src, f"wrapper {wrapper} must be denied")
 
@@ -260,10 +261,16 @@ class PolkitBackoffDurabilityTest(unittest.TestCase):
         self.assertIn("resetAttempts()", body)
 
     def test_success_resets_attempts(self):
-        # Both the auth phase and the exec phase clear the brake only on exit code 0.
+        # One sudo call authenticates and runs the command (BUG-104): its exit clears the brake only on code 0.
+        # The other onExited is the timeout's phase probe, which must never clear it.
         sig = "onExited: (code, status) =>"
         self.assertEqual(sum(1 for i in range(len(self.src)) if self.src.startswith(sig, i)), 2)
-        self.assertGreaterEqual(self.src.count("root.resetAttempts()"), 2)
+        auth = _strip_line_comments(_function_body(self.src[self.src.index("id: authProc"):], sig))
+        success = _function_body(auth, "if (code === 0)")
+        self.assertIn("root.resetAttempts()", success)
+        self.assertEqual(auth.count("resetAttempts"), 1)
+        probe = _function_body(self.src[self.src.index("id: phaseProbe"):], sig)
+        self.assertNotIn("resetAttempts", probe)
 
     def test_failure_sets_durable_expiry(self):
         body = _function_body(self.src, "function noteAuthFailure()")
