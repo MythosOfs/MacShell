@@ -55,6 +55,9 @@ def _headless_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     for k in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"):
         env.pop(k, None)
     env["QT_QPA_PLATFORM"] = "offscreen"
+    # Qt 6.12 only writes console.log to stderr when stderr looks like a console; under check.sh/subprocess pipes
+    # it goes to journald and the PROBE lines would vanish. Force stderr logging for the offscreen probes.
+    env["QT_FORCE_STDERR_LOGGING"] = "1"
     if extra:
         env.update(extra)
     return env
