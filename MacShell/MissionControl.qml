@@ -26,6 +26,7 @@ Scope {
     property bool showAllSpaces: false         // Mission Control: current space vs all spaces
     property var pickedWs: ({})                // screen name -> workspace picked in Mission Control; unpicked screens show their own active one
     property var extraSpaces: []               // user-created empty workspace IDs while Mission Control is open
+    property var extraSpaceMon: ({})           // workspace ID -> monitor name that created it (BUG-111)
     property int selectedIdx: 0
     property int snapshotTick: 0               // forces refresh when windows move between spaces
 
@@ -166,6 +167,10 @@ Scope {
     property string geoText: ""
     property bool geoAgain: false
     property bool geoBatchBroken: false
+    property bool geoProcGot: false
+    property bool geoLegacyGot: false
+    property int geoProcSeq: -1
+    property int geoLegacySeq: -1
     function geoRunning() { return geoProc.running || geoProcLegacy.running; }
     function geoFinish() { if (!geoRunning() && geoAgain) { geoAgain = false; geoRead(); } }
     Process {
@@ -173,7 +178,9 @@ Scope {
         command: ["hyprctl", "--batch", "j/monitors; j/clients"]
         stdout: StdioCollector {
             onStreamFinished: {
+                root.geoProcGot = true;
                 var s = root.geoQ.shift();
+                if (s === undefined && root.geoProcSeq >= 0) { s = root.geoProcSeq; root.geoProcSeq = -1; }
                 if (root.geo && text === root.geoText) {
                     if (s !== undefined) root.geoSeq = s;     // unchanged text is fresh all the same
                     return;     // unchanged: keep the cards (a new array rebuilds every card and its capture)
@@ -190,7 +197,16 @@ Scope {
                 root.geo = { mons: pair[0], clients: pair[1] };
             }
         }
-        onRunningChanged: if (!running) root.geoFinish()
+        onRunningChanged: {
+            if (running) {
+                root.geoProcGot = false;
+                root.geoProcSeq = root.geoQ.length > 0 ? root.geoQ[0] : root.evSeq;
+            } else {
+                // BUG-040: failed start or exit without onStreamFinished must still drain geoQ so geoSeq stays aligned.
+                if (!root.geoProcGot && root.geoQ.length > 0) root.geoQ.shift();
+                root.geoFinish();
+            }
+        }
     }
     // Older hyprctl builds / unexpected output: one shell with two queries still yields valid JSON, so geometry never goes stale.
     Process {
@@ -198,7 +214,9 @@ Scope {
         command: ["sh", "-c", "printf '{\"m\":'; hyprctl -j monitors; printf ',\"c\":'; hyprctl -j clients; printf '}'"]
         stdout: StdioCollector {
             onStreamFinished: {
+                root.geoLegacyGot = true;
                 var s = root.geoQ.shift();
+                if (s === undefined && root.geoLegacySeq >= 0) { s = root.geoLegacySeq; root.geoLegacySeq = -1; }
                 if (root.geo && text === root.geoText) {
                     if (s !== undefined) root.geoSeq = s;
                     return;
@@ -213,7 +231,15 @@ Scope {
                 } catch (err) { }
             }
         }
-        onRunningChanged: if (!running) root.geoFinish()
+        onRunningChanged: {
+            if (running) {
+                root.geoLegacyGot = false;
+                root.geoLegacySeq = root.geoQ.length > 0 ? root.geoQ[0] : root.evSeq;
+            } else {
+                if (!root.geoLegacyGot && root.geoQ.length > 0) root.geoQ.shift();
+                root.geoFinish();
+            }
+        }
     }
     function geoRead() {
         geoQ.push(evSeq);
@@ -246,7 +272,9 @@ Scope {
                 return;
             }
             var lua = "";
+            if (a.ws > 0 && a.mon) lua += 'hl.dispatch(hl.dsp.focus({ monitor = ' + JSON.stringify(String(a.mon)) + ' })); ';
             if (a.ws > 0) lua += 'hl.dispatch(hl.dsp.focus({ workspace = "' + a.ws + '" })); ';
+            if (a.ws > 0 && a.mon) lua += 'hl.dispatch(hl.dsp.workspace.move({ workspace = "' + a.ws + '", monitor = ' + JSON.stringify(String(a.mon)) + ' })); ';
             if (a.addr && a.addr !== "") {
                 lua += 'hl.dispatch(hl.dsp.focus({ window = "address:' + a.addr + '" })); ';
                 lua += 'hl.dispatch(hl.dsp.window.bring_to_top())';
@@ -256,7 +284,9 @@ Scope {
     }
 
     function refreshNow() {
-        try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
+        // PERF-008: bundle monitor+toplevel refreshes through hub.refreshGeo() when available.
+        if (hub && hub.refreshGeo) hub.refreshGeo(true);
+        else try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
         if (geoRunning()) geoAgain = true;
         else geoRead();
         snapshotTick++;
@@ -300,7 +330,7 @@ Scope {
     function openMission(screenName) {
         if (openWithDrainGrace(function () { openMission(screenName); })) return;
         if (mode === "mission" && tryWarmReopen()) {     // quick reopen: keep the loaded overlay, only reset what an open resets
-            showAllSpaces = false; extraSpaces = []; selectedIdx = 0; pickedWs = ({});
+            showAllSpaces = false; extraSpaces = []; extraSpaceMon = ({}); selectedIdx = 0; pickedWs = ({});
             var monw = resolveMonitor(screenName);
             targetScreen = monw ? monw.name : String(screenName || "");
             return;
@@ -318,6 +348,7 @@ Scope {
         exposeAppLabel = "";
         showAllSpaces = false;
         extraSpaces = [];
+        extraSpaceMon = ({});
         selectedIdx = 0;
         pickedWs = ({});
         var mon = resolveMonitor(screenName);
@@ -437,18 +468,22 @@ Scope {
         pendingT.restart();
     }
 
-    function switchWorkspaceAndClose(wsId) {
+    function switchWorkspaceAndClose(wsId, screenName) {
         if (!wsId || wsId <= 0) { close(); return; }
-        pendingAction = { addr: "", ws: wsId, restore: false };
+        var targetMon = screenName || extraSpaceMon[wsId] || "";
+        pendingAction = { addr: "", ws: wsId, mon: targetMon, restore: false };
         closeTarget = { addr: "", ws: wsId };
         close();
         pendingT.restart();
     }
 
-    function moveWindowToWorkspace(addr, wsId) {
+    function moveWindowToWorkspace(addr, wsId, targetMon) {
         var norm = WM.normAddr(addr);
         if (!norm || !wsId || wsId <= 0) return;
         Hyprland.dispatch('hl.dsp.window.move({ workspace = "' + wsId + '", follow = false, window = "address:' + norm + '" })');
+        if (targetMon) {
+            Hyprland.dispatch('hl.dsp.workspace.move({ workspace = "' + wsId + '", monitor = ' + JSON.stringify(String(targetMon)) + ' })');
+        }
         refreshDelayed.restart();
     }
 
@@ -466,9 +501,38 @@ Scope {
         else go();
     }
 
-    function createWorkspace(spaces) {
-        var nextId = WM.nextFreeWorkspaceId(spaces);
+    // BUG-111: collect workspace IDs across all monitors so "+" never steals another monitor's workspace.
+    function allWorkspaceIds() {
+        var ids = extraSpaces.slice();
+        var cs = allClients();
+        for (var i = 0; i < cs.length; i++) {
+            var wid = cs[i] && cs[i].workspace ? Number(cs[i].workspace.id) : 0;
+            if (wid > 0) ids.push(wid);
+        }
+        try {
+            var hws = (Hyprland.workspaces && Hyprland.workspaces.values) ? Hyprland.workspaces.values : [];
+            for (var j = 0; j < hws.length; j++) {
+                var hwid = hws[j] ? Number(hws[j].id) : 0;
+                if (hwid > 0) ids.push(hwid);
+            }
+        } catch (err) { }
+        var ms = geo ? geo.mons : [];
+        for (var k = 0; k < ms.length; k++) {
+            var mwid = ms[k] && ms[k].activeWorkspace ? Number(ms[k].activeWorkspace.id) : 0;
+            if (mwid > 0) ids.push(mwid);
+        }
+        return ids;
+    }
+
+    function createWorkspace(spaces, screenName) {
+        var m = {};
+        var nextId = WM.nextFreeWorkspaceId(spaces, allWorkspaceIds());
         if (extraSpaces.indexOf(nextId) < 0) extraSpaces = extraSpaces.concat([nextId]);
+        if (screenName) {
+            for (var ek in extraSpaceMon) m[ek] = extraSpaceMon[ek];
+            m[nextId] = screenName;
+            extraSpaceMon = m;
+        }
         return nextId;
     }
 
@@ -541,8 +605,9 @@ Scope {
                 readonly property string wpUrl: root.wallpaperUrlFor(modelData.name)
 
                 readonly property var spaces: {
-                    var _t = root.snapshotTick, _e = root.extraSpaces, _c = root.hub ? root.hub.glassClients : null;
-                    return WM.buildSpaces(root.allClients(), mcWin.mon, mcWin.activeWsId, root.extraSpaces);
+                    var _t = root.snapshotTick, _e = root.extraSpaces, _em = root.extraSpaceMon, _c = root.hub ? root.hub.glassClients : null;
+                    var myExtra = _e.filter(function (id) { return !_em[id] || _em[id] === modelData.name; });
+                    return WM.buildSpaces(root.allClients(), mcWin.mon, mcWin.activeWsId, myExtra);
                 }
 
                 // Windows to spread in the main overview area
@@ -758,9 +823,16 @@ Scope {
                             event.accepted = true;
                         } else if (root.mode === "mission" && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
                             var num = event.key - Qt.Key_0;
-                            root.pickWs(mcWin.modelData.name, num);
-                            root.showAllSpaces = false;
-                            root.selectedIdx = 0;
+                            // BUG-155: only jump to a workspace ID that exists on this monitor.
+                            var hasSpace = false;
+                            for (var si = 0; si < mcWin.spaces.length; si++) {
+                                if (mcWin.spaces[si].id === num) { hasSpace = true; break; }
+                            }
+                            if (hasSpace) {
+                                root.pickWs(mcWin.modelData.name, num);
+                                root.showAllSpaces = false;
+                                root.selectedIdx = 0;
+                            }
                             event.accepted = true;
                         } else if (root.mode === "mission" && event.key === Qt.Key_A) {
                             root.showAllSpaces = !root.showAllSpaces;
@@ -914,13 +986,13 @@ Scope {
                                                 onClicked: {
                                                     root.showAllSpaces = false;
                                                     if (mcWin.viewWsId === spCard.modelData.id) {
-                                                        root.switchWorkspaceAndClose(spCard.modelData.id);
+                                                        root.switchWorkspaceAndClose(spCard.modelData.id, mcWin.modelData.name);
                                                     } else {
                                                         root.pickWs(mcWin.modelData.name, spCard.modelData.id);
                                                         root.selectedIdx = 0;
                                                     }
                                                 }
-                                                onDoubleClicked: root.switchWorkspaceAndClose(spCard.modelData.id)
+                                                onDoubleClicked: root.switchWorkspaceAndClose(spCard.modelData.id, mcWin.modelData.name)
                                             }
 
                                             // Close workspace button (hover, when >1 space exists)
@@ -979,7 +1051,7 @@ Scope {
                                             hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
-                                                var nid = root.createWorkspace(mcWin.spaces);
+                                                var nid = root.createWorkspace(mcWin.spaces, mcWin.modelData.name);
                                                 root.pickWs(mcWin.modelData.name, nid);
                                                 root.showAllSpaces = false;
                                                 root.selectedIdx = 0;
@@ -1282,10 +1354,10 @@ Scope {
                                                 mcWin.draggingCard = null;
                                                 mcWin.hoverDropWs = -1;
                                                 if (target === -2) {
-                                                    var newId = root.createWorkspace(mcWin.spaces);
-                                                    root.moveWindowToWorkspace(addr, newId);
+                                                    var newId = root.createWorkspace(mcWin.spaces, mcWin.modelData.name);
+                                                    root.moveWindowToWorkspace(addr, newId, mcWin.modelData.name);
                                                 } else if (target > 0) {
-                                                    root.moveWindowToWorkspace(addr, target);
+                                                    root.moveWindowToWorkspace(addr, target, mcWin.modelData.name);
                                                 }
                                                 dragged = false;
                                                 return;

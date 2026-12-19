@@ -344,18 +344,24 @@ function mcMoved(c, l, mon, fsAddr) {
         || (!!fsAddr && normAddr(fsAddr) !== normAddr(l.address));
 }
 
-function nextFreeWorkspaceId(spaces) {
+function nextFreeWorkspaceId(spaces, usedWorkspaceIds) {
     var used = {};
     var list = Array.isArray(spaces) ? spaces : [];
     for (var i = 0; i < list.length; i++) used[Number(list[i].id)] = true;
+    var extra = Array.isArray(usedWorkspaceIds) ? usedWorkspaceIds : [];
+    for (var j = 0; j < extra.length; j++) {
+        var id = Number(extra[j]);
+        if (id > 0) used[id] = true;
+    }
     var candidate = 1;
     while (used[candidate]) candidate++;
     return candidate;
 }
 
-function buildStages(clients, monId, activeWsId, groupOverrides) {
+function buildStages(clients, monId, activeWsId, groupOverrides, parkedOrigin) {
     var cs = Array.isArray(clients) ? clients : [];
     var overrides = groupOverrides || {};
+    var origins = parkedOrigin || null;
     var groups = {};
 
     for (var i = 0; i < cs.length; i++) {
@@ -369,6 +375,11 @@ function buildStages(clients, monId, activeWsId, groupOverrides) {
 
         var addr = normAddr(c.address);
         if (!addr) continue;
+        if (isParked && monId !== undefined && monId !== null) {
+            var orig = origins ? origins[addr] : null;
+            var parkedMon = (orig && orig.mon !== undefined && orig.mon !== null) ? orig.mon : c.monitor;
+            if (parkedMon !== undefined && parkedMon !== null && parkedMon !== monId) continue;
+        }
         var cls = String(c["class"] || c.initialClass || "window");
         var gid = overrides[addr] ? String(overrides[addr]) : ("app:" + cls.toLowerCase());
         var fh = typeof c.focusHistoryID === "number" ? c.focusHistoryID : 999;

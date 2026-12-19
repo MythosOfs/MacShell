@@ -126,15 +126,19 @@ Scope {
     function addrOf(c) { return "0x" + String(c.address).replace(/^0x/, ""); }
     function sel(addr) { return 'window = "address:' + addr + '"'; }
 
+    function restoreAddrProps(addr) {
+        Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "border_size", value = "unset", ' + sel(addr) + ' })');
+        Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "unset", ' + sel(addr) + ' })');
+        Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "no_anim", value = "0", ' + sel(addr) + ' })');
+    }
+
     function reconcileStartup() {
         if (startupReconciled || clients.length === 0) return;
         startupReconciled = true;
         for (var i = 0; i < clients.length; i++) {
             var a = addrOf(clients[i]);
             if (a === "0x" || a === "") continue;
-            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "border_size", value = "unset", ' + sel(a) + ' })');
-            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "unset", ' + sel(a) + ' })');
-            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "no_anim", value = "0", ' + sel(a) + ' })');
+            restoreAddrProps(a);
         }
     }
 
@@ -145,19 +149,20 @@ Scope {
     }
 
     function recompute() {
-        var map = {}, order = {}, key = [];
+        var map = {}, order = {}, key = [], monById = {}, fsWs = {}, liveSet = {}, nextApplied = {};
         if (enabled) {
-            var cs = clients, ms = mons, i, j, c, m, monById = {}, fsWs = {}, cand = [];
+            var cs = clients, ms = mons, i, j, c, m, cand = [], occluders = [];
+            for (var ak in applied) nextApplied[ak] = applied[ak];
             for (i = 0; i < ms.length; i++) monById[ms[i].id] = ms[i];
             for (i = 0; i < cs.length; i++) {
                 c = cs[i];
+                if (c.address !== undefined) liveSet[addrOf(c)] = true;
                 if (c.mapped && !c.hidden && c.workspace && fullscreenOf(c)) fsWs[c.workspace.id] = true;
             }
             for (i = 0; i < cs.length; i++) {
                 c = cs[i];
                 if (!c.mapped || c.hidden || !c.at || !c.size || !c.workspace) continue;
-                if (c.size[0] < 220 || c.size[1] < 120) continue;
-                if (excludeClasses.indexOf(String(c["class"] || "")) >= 0 || excludeClasses.indexOf(String(c.initialClass || "")) >= 0) continue;
+                if (c.size[0] <= 0 || c.size[1] <= 0) continue;
                 m = monById[c.monitor];
                 if (!m) continue;
                 var ws = c.workspace.id;
@@ -166,38 +171,58 @@ Scope {
                 if (!shown || fsWs[ws]) continue;
                 var fh = typeof c.focusHistoryID === "number" ? c.focusHistoryID : 99;
                 var top = m.y + (m.reserved ? m.reserved[1] : 0);
+                var cAddr = addrOf(c);
                 var ax = c.at[0], ay = c.at[1];
-                if (dragAddr !== "" && addrOf(c) === dragAddr) { ax = dragX; ay = dragY; }
-                var inset = (ay - barH) < top;          // no room above the window: lay the bar over its first 28 px
-                cand.push({ c: c, m: m, inset: inset, z: (special ? 5000 : 0) + (c.floating ? 1000 + (500 - Math.min(fh, 499)) : 0),
-                            x: ax, y: inset ? ay : ay - barH, w: c.size[0], h: c.size[1] + (inset ? 0 : barH) });
+                if (dragAddr !== "" && cAddr === dragAddr) { ax = dragX; ay = dragY; }
+                var z = (special ? 5000 : 0) + (c.floating ? 1000 + (500 - Math.min(fh, 499)) : 0);
+                var excluded = excludeClasses.indexOf(String(c["class"] || "")) >= 0 || excludeClasses.indexOf(String(c.initialClass || "")) >= 0;
+                var decorated = c.size[0] >= 220 && c.size[1] >= 120 && !excluded;
+                var inset = !decorated || (ay - barH) < top;   // no room above the window: lay the bar over its first 28 px
+                var entry = { c: c, addr: cAddr, m: m, inset: inset, z: z, floating: !!c.floating,
+                              x: ax, y: inset ? ay : ay - barH, w: c.size[0], h: c.size[1] + (inset ? 0 : barH) };
+                // BUG-170: every mapped floating window (including small dialogs and excluded classes) occludes lower bars.
+                if (entry.floating) occluders.push(entry);
+                if (decorated) cand.push(entry);
             }
             for (i = 0; i < cand.length; i++) {
-                var a = cand[i], hidden = false;
-                for (j = 0; j < cand.length && !hidden; j++) {
-                    var b = cand[j];
-                    if (b === a || b.m !== a.m || b.z <= a.z || !b.c.floating) continue;
-                    // does b (with its own bar) cover the part of a that shows the titlebar?
+                var a = cand[i], hidden = false, bodyOccluded = false;
+                for (j = 0; j < occluders.length; j++) {
+                    var b = occluders[j];
+                    if (b.addr === a.addr || b.m !== a.m || b.z <= a.z) continue;
                     var ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
-                    var oy = Math.min(a.y + barH, b.y + b.h) - Math.max(a.y, b.y);
-                    if (ox > 2 && oy > 2) hidden = true;
+                    if (ox <= 2) continue;
+                    // does b (with its own bar if decorated) cover the part of a that shows the titlebar?
+                    var oyTitle = Math.min(a.y + barH, b.y + b.h) - Math.max(a.y, b.y);
+                    if (oyTitle > 2) hidden = true;
+                    // BUG-171: hide the Top-layer outline when a higher-z floating window overlaps the body.
+                    var oyBody = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+                    if (oyBody > 2) bodyOccluded = true;
+                    if (hidden && bodyOccluded) break;
                 }
-                var addr = addrOf(a.c);
+                var addr = a.addr;
                 var title = String(a.c.title || "");
                 if (title === "") title = String(a.c["class"] || "");
                 map[addr] = { addr: addr, mon: a.m.name, x: a.x - a.m.x, y: a.y - a.m.y, w: a.w, h: a.h, inset: a.inset,
-                              shown: !hidden, active: a.c.focusHistoryID === 0, floating: !!a.c.floating, title: title,
+                              shown: !hidden, outlineShown: !hidden && !bodyOccluded, active: a.c.focusHistoryID === 0, floating: a.floating, title: title,
                               bh: barH, atX: a.x, atY: a.inset ? a.y : a.y + barH, monX: a.m.x, monY: a.m.y, winW: a.c.size[0] };
                 if (!order[a.m.name]) order[a.m.name] = [];
                 order[a.m.name].push(addr);
-                if (!applied[addr]) {
-                    applied[addr] = true;
+                if (!nextApplied[addr]) {
+                    nextApplied[addr] = true;
                     Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "border_size", value = "0", ' + sel(addr) + ' })');
                     Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "' + radius + '", ' + sel(addr) + ' })');
                     // Hyprland reports where a window is GOING, then slides it there; a separate bar cannot follow a slide. No animation = no lag.
                     Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "no_anim", value = "1", ' + sel(addr) + ' })');
                 }
             }
+            // BUG-173: restore Hyprland props for windows that dropped out of candidates.
+            for (var oldAddr in nextApplied) {
+                if (!map[oldAddr]) {
+                    if (liveSet[oldAddr]) restoreAddrProps(oldAddr);
+                    delete nextApplied[oldAddr];
+                }
+            }
+            applied = nextApplied;
             for (var k in order) { order[k].sort(); key.push(k + ":" + order[k].join(",")); }
         }
         barMap = map;
@@ -207,11 +232,7 @@ Scope {
 
     // give the windows back their own border / corners (decoration switched off, or the radius changed)
     function restoreProps() {
-        for (var addr in applied) {
-            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "border_size", value = "unset", ' + sel(addr) + ' })');
-            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "unset", ' + sel(addr) + ' })');
-            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "no_anim", value = "0", ' + sel(addr) + ' })');
-        }
+        for (var addr in applied) restoreAddrProps(addr);
         applied = ({});
     }
 
@@ -429,6 +450,17 @@ Scope {
                             if (root.hub && root.hub.wm && root.hub.wm.cancelDragSnap) root.hub.wm.cancelDragSnap();
                             root.recompute();
                         }
+                        // BUG-172: cross-monitor drags destroy the grabbing delegate without emitting canceled.
+                        Component.onDestruction: {
+                            var activeAddr = dragAddrLocal !== "" ? dragAddrLocal : (deco.m ? deco.m.addr : "");
+                            if (activeAddr !== "" && root.dragAddr === activeAddr) {
+                                moving = false;
+                                root.dragAddr = "";
+                                dragAddrLocal = "";
+                                if (root.hub && root.hub.wm && root.hub.wm.cancelDragSnap) root.hub.wm.cancelDragSnap();
+                                root.recompute();
+                            }
+                        }
                         onDoubleClicked: if (deco.m) root.maximizeToggle(deco.m.addr)
                     }
 
@@ -499,6 +531,7 @@ Scope {
 
                     // outline around titlebar + window (click-through: it is outside the input mask)
                     Rectangle {
+                        visible: !!m && m.outlineShown
                         anchors.fill: parent
                         radius: deco.r
                         color: "transparent"
@@ -506,6 +539,7 @@ Scope {
                         border.color: Qt.rgba(1, 1, 1, root.edgeInactiveA + (root.edgeActiveA - root.edgeInactiveA) * focusS.value)
                     }
                     Rectangle {
+                        visible: !!m && m.outlineShown
                         anchors.fill: parent; anchors.margins: 1
                         radius: Math.max(0, deco.r - 1)
                         color: "transparent"

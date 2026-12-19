@@ -5,6 +5,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import "WindowMgmt.js" as WM
+import "shared/BatchSplit.js" as BatchSplit
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
 
@@ -121,9 +122,72 @@ Scope {
         when: root.hub !== null
     }
 
+    Component.onCompleted: recoverDesktopPeek()
+
     Component.onDestruction: {
+        flushQuickNote();
         if (desktopRevealed) restoreDesktop();
         if (stageManager || Object.keys(stageParkedOrigin).length > 0) restoreAllStaged();
+    }
+
+    // PERF-008: delegate geometry refreshes to hub.refreshGeo() (16 ms throttled) when available.
+    function refreshGeo(monitors) {
+        if (hub && hub.refreshGeo) { hub.refreshGeo(!!monitors); return; }
+        try {
+            if (monitors) Hyprland.refreshMonitors();
+            Hyprland.refreshToplevels();
+        } catch (err) { }
+    }
+
+    // BUG-011 / BUG-119: fetch a fresh monitors+clients snapshot in one hyprctl batch before
+    // recording preTileRects, arranging pairs, revealing desktop, or recovering orphaned peek windows.
+    property var pendingGeoCbs: []
+    property bool freshGeoAgain: false
+    property bool freshGeoGot: false
+    Process {
+        id: freshGeoProc
+        command: ["hyprctl", "--batch", "j/monitors; j/clients"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                root.freshGeoGot = true;
+                var pair = BatchSplit.split(text);
+                var ms = (pair && Array.isArray(pair[0])) ? pair[0] : root.liveMonitors();
+                var cs = (pair && Array.isArray(pair[1])) ? pair[1] : root.liveClients();
+                root.flushFreshGeo(ms, cs);
+            }
+        }
+        onRunningChanged: {
+            if (running) {
+                root.freshGeoGot = false;
+            } else {
+                if (!root.freshGeoGot) root.flushFreshGeo(root.liveMonitors(), root.liveClients());
+                if (root.freshGeoAgain && root.pendingGeoCbs.length > 0) {
+                    root.freshGeoAgain = false;
+                    freshGeoProc.running = true;
+                }
+            }
+        }
+    }
+
+    function flushFreshGeo(ms, cs) {
+        var cbs = pendingGeoCbs;
+        pendingGeoCbs = [];
+        for (var i = 0; i < cbs.length; i++) {
+            var cb = cbs[i];
+            if (typeof cb === "function") {
+                try { cb(ms, cs); } catch (err) { }
+            }
+        }
+    }
+
+    function withFreshGeo(cb) {
+        pendingGeoCbs.push(cb);
+        if (freshGeoProc.running) {
+            freshGeoAgain = true;
+            return;
+        }
+        freshGeoGot = false;
+        freshGeoProc.running = true;
     }
 
     // ── Hyprland data helpers (work even when geometry polling is idle) ──
@@ -153,11 +217,11 @@ Scope {
         return WM.findMonitor(liveMonitors(), idOrName);
     }
 
-    function focusedClient(explicitAddr) {
+    function focusedClientFrom(cs, explicitAddr) {
         var want = WM.normAddr(explicitAddr);
-        var cs = liveClients();
-        for (var i = 0; i < cs.length; i++) {
-            var c = cs[i];
+        var list = Array.isArray(cs) ? cs : liveClients();
+        for (var i = 0; i < list.length; i++) {
+            var c = list[i];
             var a = WM.normAddr(c.address);
             if (want !== "") {
                 if (a === want) return c;
@@ -167,14 +231,18 @@ Scope {
         }
         if (want === "") {
             var best = null;
-            for (var j = 0; j < cs.length; j++) {
-                var c2 = cs[j];
+            for (var j = 0; j < list.length; j++) {
+                var c2 = list[j];
                 if (!c2.mapped || c2.hidden || WM.isSpecialWorkspace(c2.workspace) || WM.isShellClass(c2["class"])) continue;
                 if (!best || (c2.focusHistoryID || 999) < (best.focusHistoryID || 999)) best = c2;
             }
             return best;
         }
         return null;
+    }
+
+    function focusedClient(explicitAddr) {
+        return focusedClientFrom(liveClients(), explicitAddr);
     }
 
     function iconForClass(cls) {
@@ -217,17 +285,24 @@ Scope {
     property var snapPreviewRect: ({ x: 0, y: 0, width: 0, height: 0 })
 
     function tileWindow(preset, explicitAddr) {
-        try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
         var p = String(preset || "").toLowerCase();
         if (p === "restore") return restoreTiledWindow(explicitAddr);
         if (p === "arrange-left-right") return arrangePair("left-right");
         if (p === "arrange-right-left") return arrangePair("right-left");
 
-        var c = focusedClient(explicitAddr);
+        withFreshGeo(function (ms, cs) {
+            root.applyTileWindow(p, explicitAddr, ms, cs);
+        });
+        return true;
+    }
+
+    function applyTileWindow(p, explicitAddr, ms, cs) {
+        var next = {};
+        var c = focusedClientFrom(cs, explicitAddr);
         if (!c) return false;
         var addr = WM.normAddr(c.address);
         if (!addr) return false;
-        var mon = monitorFor(c.monitor);
+        var mon = WM.findMonitor(ms, c.monitor);
         if (!mon) return false;
 
         var opts = usableOptsFor(mon);
@@ -236,7 +311,6 @@ Scope {
         if (!rect) return false;
 
         if (!preTileRects[addr] && Array.isArray(c.at) && Array.isArray(c.size)) {
-            var next = {};
             for (var k in preTileRects) next[k] = preTileRects[k];
             next[addr] = { floating: !!c.floating, x: c.at[0], y: c.at[1], w: c.size[0], h: c.size[1] };
             preTileRects = next;
@@ -253,7 +327,15 @@ Scope {
     }
 
     function restoreTiledWindow(explicitAddr) {
-        var c = focusedClient(explicitAddr);
+        if (WM.normAddr(explicitAddr) !== "") return applyRestoreTiledWindow(explicitAddr, liveClients());
+        withFreshGeo(function (_ms, cs) {
+            root.applyRestoreTiledWindow("", cs);
+        });
+        return true;
+    }
+
+    function applyRestoreTiledWindow(explicitAddr, cs) {
+        var c = focusedClientFrom(cs, explicitAddr);
         if (!c) return false;
         var addr = WM.normAddr(c.address);
         var saved = preTileRects[addr];
@@ -274,13 +356,19 @@ Scope {
     }
 
     function arrangePair(order) {
-        try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
-        var primary = focusedClient("");
+        withFreshGeo(function (ms, cs) {
+            root.applyArrangePair(order, ms, cs);
+        });
+        return true;
+    }
+
+    function applyArrangePair(order, ms, cs) {
+        var primary = focusedClientFrom(cs, "");
         if (!primary) return false;
-        var mon = monitorFor(primary.monitor);
+        var mon = WM.findMonitor(ms, primary.monitor);
         if (!mon) return false;
         var wsId = primary.workspace ? primary.workspace.id : (mon.activeWorkspace ? mon.activeWorkspace.id : 1);
-        var cs = liveClients(), candidates = [];
+        var candidates = [];
         for (var i = 0; i < cs.length; i++) {
             var c = cs[i];
             if (!c.mapped || c.hidden || WM.isSpecialWorkspace(c.workspace) || WM.isShellClass(c["class"])) continue;
@@ -291,8 +379,8 @@ Scope {
         if (candidates.length === 0) return false;
         var firstZone = order === "right-left" ? "right" : "left";
         var secondZone = order === "right-left" ? "left" : "right";
-        tileWindow(firstZone, candidates[0].address);
-        if (candidates.length >= 2) tileWindow(secondZone, candidates[1].address);
+        applyTileWindow(firstZone, candidates[0].address, ms, cs);
+        if (candidates.length >= 2) applyTileWindow(secondZone, candidates[1].address, ms, cs);
         Hyprland.dispatch('hl.dsp.focus({ window = "address:' + WM.normAddr(candidates[0].address) + '" })');
         return true;
     }
@@ -399,13 +487,48 @@ Scope {
     property string revealedScreen: ""
     property var revealedRecords: []
     property real revealedAt: 0
+    property int revealGen: 0
+
+    // BUG-119: if the shell died while Show Desktop was active, move stranded clients back off special:desktop-peek.
+    function recoverDesktopPeek() {
+        withFreshGeo(function (ms, cs) {
+            if (root.desktopRevealed) return;
+            root.applyRecoverDesktopPeek(ms, cs);
+        });
+    }
+
+    function applyRecoverDesktopPeek(ms, cs) {
+        var list = Array.isArray(cs) ? cs : [];
+        var fallbackMon = WM.findMonitor(ms, "");
+        var fallbackWs = (fallbackMon && fallbackMon.activeWorkspace && fallbackMon.activeWorkspace.id > 0) ? fallbackMon.activeWorkspace.id : 1;
+        var moved = 0;
+        for (var i = 0; i < list.length; i++) {
+            var c = list[i];
+            if (!c || !c.workspace || String(c.workspace.name || "") !== "special:desktop-peek") continue;
+            var a = WM.normAddr(c.address);
+            if (!a) continue;
+            var mon = WM.findMonitor(ms, c.monitor);
+            var ws = (mon && mon.activeWorkspace && mon.activeWorkspace.id > 0) ? mon.activeWorkspace.id : fallbackWs;
+            Hyprland.dispatch('hl.dsp.window.move({ workspace = "' + ws + '", follow = false, window = "address:' + a + '" })');
+            moved++;
+        }
+        return moved;
+    }
 
     function revealDesktop(screenName) {
         if (desktopRevealed) return true;
-        try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
-        var mon = monitorFor(screenName);
+        var gen = ++revealGen;
+        withFreshGeo(function (ms, cs) {
+            if (gen !== root.revealGen || root.desktopRevealed) return;
+            root.applyRevealDesktop(screenName, ms, cs);
+        });
+        return true;
+    }
+
+    function applyRevealDesktop(screenName, ms, cs) {
+        if (desktopRevealed) return true;
+        var mon = WM.findMonitor(ms, screenName);
         if (screenName && !mon) return false;
-        var cs = liveClients();
         var targets = [];
         var targetScreen = "";
         if (mon && mon.activeWorkspace) {
@@ -414,10 +537,10 @@ Scope {
         } else if (mon) {
             return false;
         } else {
-            var ms = liveMonitors();
-            for (var i = 0; i < ms.length; i++) {
-                if (ms[i].activeWorkspace)
-                    targets = targets.concat(WM.collectRevealTargets(cs, ms[i].id, ms[i].activeWorkspace.id));
+            var mons = Array.isArray(ms) ? ms : [];
+            for (var i = 0; i < mons.length; i++) {
+                if (mons[i].activeWorkspace)
+                    targets = targets.concat(WM.collectRevealTargets(cs, mons[i].id, mons[i].activeWorkspace.id));
             }
         }
         if (targets.length === 0) return false;
@@ -433,6 +556,7 @@ Scope {
     }
 
     function restoreDesktop() {
+        revealGen++;
         var recs = revealedRecords.slice();
         revealedScreen = "";
         revealedRecords = [];
@@ -522,11 +646,13 @@ Scope {
     }
 
     function syncStages(autoPark) {
+        var orig = {};
         if (!stageManager) return;
         var ms = liveMonitors();
         var cs = liveClients();
         var byScr = {};
         var alive = {};
+        var origDirty = false;
         for (var ci = 0; ci < cs.length; ci++) alive[WM.normAddr(cs[ci].address)] = true;
 
         // Prune closed windows from override/origin maps
@@ -536,11 +662,12 @@ Scope {
             else origChanged = true;
         }
         if (origChanged) stageParkedOrigin = nextOrig;
+        for (var pk in stageParkedOrigin) orig[pk] = stageParkedOrigin[pk];
 
         for (var i = 0; i < ms.length; i++) {
             var m = ms[i];
             var wsId = m.activeWorkspace ? m.activeWorkspace.id : 1;
-            var res = WM.buildStages(cs, m.id, wsId, stageGroupOverrides);
+            var res = WM.buildStages(cs, m.id, wsId, stageGroupOverrides, stageParkedOrigin);
             byScr[m.name] = res;
 
             if (autoPark && !stageSwitching && res.active && res.inactive.length > 0) {
@@ -552,16 +679,15 @@ Scope {
                     }
                 }
                 if (toPark.length > 0) {
-                    var orig = {};
-                    for (var pk in stageParkedOrigin) orig[pk] = stageParkedOrigin[pk];
+                    origDirty = true;
                     for (var p = 0; p < toPark.length; p++) {
                         orig[toPark[p]] = { ws: wsId, mon: m.id };
                         Hyprland.dispatch('hl.dsp.window.move({ workspace = "special:stage", follow = false, window = "address:' + toPark[p] + '" })');
                     }
-                    stageParkedOrigin = orig;
                 }
             }
         }
+        if (origDirty) stageParkedOrigin = orig;
         // glassClients changes on every geometry tick (60 Hz while dragging); only rebuild the strip when the stages differ
         var fp = WM.stagesFingerprint(byScr);
         if (fp === stageFp) return;
@@ -652,39 +778,32 @@ Scope {
         interval: 220
         onTriggered: {
             root.stageSwitching = false;
-            try { Hyprland.refreshToplevels(); } catch (err) { }
+            root.refreshGeo(false);
             root.syncStages(false);
         }
     }
 
-    // React to Hyprland events for Stage Manager + Desktop Reveal auto-restore + preTile cleanup
+    // React to Hyprland events for Stage Manager + Desktop Reveal auto-restore + preTile cleanup + hot-unplug (BUG-041)
     Connections {
         target: Hyprland
         function onRawEvent(event) {
+            var next = {};
             var en = event.name;
             if (en === "closewindow") {
                 var a = WM.normAddr(event.data);
                 if (a && root.preTileRects[a]) {
-                    var next = {};
                     for (var k in root.preTileRects) if (k !== a) next[k] = root.preTileRects[k];
                     root.preTileRects = next;
                 }
+            }
+            if (en === "monitorremoved" || en === "monitorremovedv2") {
+                if (root.desktopRevealed) root.restoreDesktop();
             }
             if (root.desktopRevealed && Date.now() - root.revealedAt > 350) {
                 if (en === "openwindow") root.restoreDesktop();
             }
             if (root.stageManager && (en === "openwindow" || en === "closewindow" || en === "workspace" || en === "workspacev2" || en === "movewindow" || en === "movewindowv2")) {
                 stageSyncSoon.restart();
-            }
-        }
-    }
-
-    Connections {
-        target: Hyprland
-        function onRawEvent(event) {
-            var en = event.name;
-            if (en === "monitorremoved" || en === "monitorremovedv2") {
-                if (root.desktopRevealed) root.restoreDesktop();
             }
         }
     }
@@ -1000,7 +1119,7 @@ Scope {
     function openQuickNote() { quickNoteOpen = true; }
     function closeQuickNote() { quickNoteOpen = false; }
     // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
-    onQuickNoteOpenChanged: if (!quickNoteOpen) qnKeep.restart()
+    onQuickNoteOpenChanged: if (!quickNoteOpen) { flushQuickNote(); qnKeep.restart(); }
     Timer { id: qnKeep; interval: 400 }
     function toggleQuickNote() { quickNoteOpen = !quickNoteOpen; }
 
@@ -1012,12 +1131,21 @@ Scope {
         onLoadFailed: root.quickNoteLoaded = true
     }
 
+    function saveQuickNoteNow() {
+        Quickshell.execDetached(["sh", "-c", "d=\"$HOME/.config/macshell\"; mkdir -p \"$d\" && t=$(mktemp \"$d/quick-note.md.XXXXXX\") && printf '%s' \"$1\" > \"$t\" && mv -f \"$t\" \"$d/quick-note.md\"", "sh", root.quickNoteText]);
+    }
+
+    function flushQuickNote() {
+        if (quickNoteSaveT.running) {
+            quickNoteSaveT.stop();
+            saveQuickNoteNow();
+        }
+    }
+
     Timer {
         id: quickNoteSaveT
         interval: 450
-        onTriggered: {
-            Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macshell\" && printf '%s' \"$1\" > \"$HOME/.config/macshell/quick-note.md\"", "sh", root.quickNoteText]);
-        }
+        onTriggered: root.saveQuickNoteNow()
     }
 
     Loader {
