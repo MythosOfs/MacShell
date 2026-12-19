@@ -61,6 +61,9 @@ cleanup() {
             kill -TERM -- "-$pid" 2>/dev/null || kill -TERM -- "$pid" 2>/dev/null || true
         done < "$work/jobpids"
     fi
+    for pid in "${bg_pids[@]}"; do
+        kill -TERM -- "$pid" 2>/dev/null || true
+    done
     wait 2>/dev/null || true
     rm -rf -- "$work"
 }
@@ -71,10 +74,10 @@ trap 'cleanup; exit 143' TERM
 # Node tests and python test modules run as parallel jobs from the start, next to the static checks below; their logs
 # are printed in a fixed order in the "node tests" / "python tests" steps. Each job gets its own short TMPDIR (tests put
 # Wayland sockets below it; test_desktop_watch's sway stack fails from ~50 chars on). MACSHELL_TEST_JOBS caps the
-# parallelism (default min(nproc, 8)). Slowest jobs of the last run start first; their times live in the git dir.
+# parallelism (default nproc; BLAS/OpenMP threads are pinned to 1 so parallel jobs do not oversubscribe). Slowest jobs of the last run start first; their times live in the git dir.
 njobs=${MACSHELL_TEST_JOBS:-$(nproc)}
 case "$njobs" in '' | *[!0-9]* | 0*) echo "MACSHELL_TEST_JOBS must be a positive integer" >&2; exit 2 ;; esac
-[ -n "${MACSHELL_TEST_JOBS:-}" ] || [ "$njobs" -le 8 ] || njobs=8
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 node_tests=(tests/test_*.mjs)
 py_mods=(tests/test*.py)
 times_file=$(git rev-parse --git-path macshell-check-times 2>/dev/null)
@@ -82,11 +85,47 @@ mkdir "$work/jobs"
 # A job name says what runs: node-<file> is a node test, py-<file> one python module through the same discover root
 # that one serial discover uses, so its imports behave the same. Each job runs in its own session (`setsid`) and its
 # PID is recorded, so a signal can reap the whole job tree without touching the caller's process group.
-{
-    command -v node >/dev/null && for t in "${node_tests[@]}"; do echo "node-${t##*/}"; done
-    for m in "${py_mods[@]}"; do echo "py-${m##*/}"; done
-} > "$work/joblist"
+# The few modules whose tests are slow are scheduled per test (or per class when setUpClass is shared), so no single
+# module is the critical path. Every test still runs exactly once: the summed "Ran N" is compared with one discover below.
+# A module that cannot be listed falls back to one whole-module job (the count check then still guards it).
+split_methods="test_ai_wave6_stt test_hillclimb_wave21_contrib test_live_transcribe test_screenshot_search test_item523_ai_daemons test_glass_keep test_iphone_hid_ctl test_shell_hardening test_quickshell_capture_fix test_hillclimb_wave13_install_greeter test_hillclimb_wave11_ai_daemons test_desktop_watch test_repo_invariants"
+split_classes="test_hillclimb_wave19_glass_shaders"
 (
+    list_split() {
+        PYTHONPATH=tests python3 -B -c 'import sys, unittest
+def flat(s):
+    for t in s:
+        if isinstance(t, unittest.TestSuite):
+            yield from flat(t)
+        else:
+            yield t
+mode, mods = sys.argv[1], sys.argv[2:]
+for mod in mods:
+    try:
+        ids = [t.id() for t in flat(unittest.defaultTestLoader.loadTestsFromName(mod))]
+        if not ids or any(i.startswith("unittest.loader.") for i in ids):
+            raise ImportError(mod)
+        if mode == "class":
+            ids = list(dict.fromkeys(i.rsplit(".", 1)[0] for i in ids))
+        for i in ids:
+            print("pym-" + i)
+    except BaseException:
+        print("py-" + mod + ".py")' "$@" 2>/dev/null
+    }
+    {
+        command -v node >/dev/null && for t in "${node_tests[@]}"; do echo "node-${t##*/}"; done
+        for m in "${py_mods[@]}"; do
+            m=${m##*/}
+            case " $split_methods $split_classes " in *" ${m%.py} "*) continue ;; esac
+            echo "py-$m"
+        done
+        # one lister process per module, in parallel (importing the big modules is not free)
+        mkdir "$work/split"
+        for m in $split_methods; do list_split method "$m" > "$work/split/$m" & done
+        for m in $split_classes; do list_split class "$m" > "$work/split/$m" & done
+        wait
+        cat "$work"/split/*
+    } | LC_ALL=C sort > "$work/joblist"
     # Jobs without a recorded time (new ones) count as slowest.
     awk 'NR == FNR { t[$2] = $1; next } { print (($0 in t) ? t[$0] : 1e9), $0 }' \
         "${times_file:-/dev/null}" "$work/joblist" 2>/dev/null | sort -s -k1,1gr | cut -d' ' -f2- > "$work/order"
@@ -102,6 +141,7 @@ mkdir "$work/jobs"
             case "$name" in
                 node-*) TMPDIR="$work/$slot" timeout 300 node -- "tests/${name#node-}" ;;
                 py-*) TMPDIR="$work/$slot" python3 -B -m unittest discover -s tests -p "${name#py-}" -v ;;
+                pym-*) TMPDIR="$work/$slot" PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python3 -B -m unittest -v "${name#pym-}" ;;
             esac
             rc=$?
             echo "$rc" > "$work/jobs/$name.rc"
@@ -121,44 +161,28 @@ show_job() {
     [ "$rc" = 0 ] || { echo "FAILED: $2 (exit $rc)"; fail=1; }
 }
 
-step "python syntax"
-# Tracked + untracked *.py, plus extensionless helpers that carry a python shebang (e.g. mac-*-ctl),
-# so a new helper is never silently exempt from the syntax gate.
-py_check() {
-    run python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$1"
+# The slow static checks (shellcheck, qmllint, qml smoke, js syntax) run in the background from here on, each in its
+# own subshell with its own list file; their output is printed under the usual step header, a non-zero exit fails.
+mkdir "$work/bg"
+bg_start() {
+    local name=$1
+    (
+        fail=0
+        list_file=$work/bg/$name.list
+        "bg_$name"
+        exit "$fail"
+    ) > "$work/bg/$name.out" 2>&1 &
+    bg_pids+=("$!")
+    eval "bg_pid_$name=\$!"
 }
-if git ls-files -z --cached --others --exclude-standard > "$list_file"; then
-    while IFS= read -r -d '' f; do
-        case "$f" in
-            *.py) py_check "$f" ;;
-            *)
-                base=${f##*/}
-                case "$base" in *.*) continue ;; esac
-                [ -f "$f" ] || continue
-                first=$(head -n 1 -- "$f" 2>/dev/null) || continue
-                case "$first" in
-                    *python*) py_check "$f" ;;
-                esac
-                ;;
-        esac
-    done < "$list_file"
-else
-    echo "FAILED: git ls-files"
-    fail=1
-fi
-
-# Shell scripts, split by shebang.
-sh_files="install.sh MacShell/macshell-update MacShell/assets/*.sh MacGreeter/*.sh MacGreeter/macshell-greeter* MacLock/*.sh hypr-macshell/scripts/*.sh scripts/check.sh scripts/sync-shared.sh contrib/quickshell-capture-fix/manage contrib/hypr-terminal-glass/macshell-glass-plugin contrib/helium-tab-mixer/install-native-host.sh tests/e2e/*.sh"
-
-step "shell syntax"
-for f in $sh_files; do
-    case $(head -n 1 -- "$f") in
-        '#!/bin/sh'*) run sh -n -- "$f" ;;
-        *) run bash -n -- "$f" ;;
-    esac
-done
-
-step "shellcheck (warnings and above)"
+bg_show() {
+    local v="bg_pid_$1"
+    wait "${!v}"
+    [ "$?" = 0 ] || fail=1
+    cat -- "$work/bg/$1.out"
+}
+bg_pids=()
+bg_shellcheck() {
 if command -v shellcheck >/dev/null; then
     # The excludes are pre-existing W-level findings in Batch-1/2 files (installer/update, assets, greeter, lock,
     # setwall); fixing them belongs to those batches so they are pinned here instead of failing every gate run.
@@ -171,74 +195,8 @@ else
     require_tool shellcheck
 fi
 
-step "lua syntax"
-if command -v luac >/dev/null; then
-    if git ls-files -z --cached --others --exclude-standard -- '*.lua' > "$list_file"; then
-        while IFS= read -r -d '' f; do
-            run luac -p -- "$f"
-        done < "$list_file"
-    else
-        echo "FAILED: git ls-files '*.lua'"
-        fail=1
-    fi
-    if git ls-files -z --cached --others --exclude-standard -- '*.lua.in' > "$list_file"; then
-        while IFS= read -r -d '' f; do
-            run bash -c 'set -o pipefail; sed "s/@[A-Z0-9_]*@/stub/g" -- "$1" | luac -p -' _ "$f"
-        done < "$list_file"
-    else
-        echo "FAILED: git ls-files '*.lua.in'"
-        fail=1
-    fi
-else
-    require_tool luac
-fi
-
-step "shared-file sync"
-run bash scripts/sync-shared.sh --check
-
-step "shader .qsb freshness"
-# Every shipped .qsb is loaded as it is, so it must match a fresh build of its .frag / .vert. Compared after unpacking
-# (a .qsb is a qCompress blob), so a different zlib build cannot make an unchanged shader look stale.
-# A shader source without a .qsb, and a .qsb without a source, are both hard failures instead of a skip.
-qsb=/usr/lib/qt6/bin/qsb
-[ -x "$qsb" ] || qsb=$(command -v qsb)
-if [ -n "$qsb" ]; then
-    qsb_dir=$(mktemp -d)
-    if git ls-files -z --cached --others --exclude-standard -- '*.frag' '*.vert' > "$list_file"; then
-        while IFS= read -r -d '' f; do
-            if [ ! -f "$f.qsb" ]; then
-                echo "FAILED: missing .qsb for $f (rebuild: qsb --qt6 -o $f.qsb $f)"
-                fail=1
-                continue
-            fi
-            if ! "$qsb" --qt6 -o "$qsb_dir/fresh.qsb" -- "$f" >/dev/null 2>&1; then
-                echo "FAILED: qsb could not compile $f"
-                fail=1
-                continue
-            fi
-            run python3 -I -c 'import sys, zlib
-a, b = (zlib.decompress(open(p, "rb").read()[4:]) for p in sys.argv[1:])
-sys.exit(0 if a == b else "stale: " + sys.argv[1] + " (rebuild: qsb --qt6 -o " + sys.argv[1] + " " + sys.argv[1][:-4] + ")")' "$f.qsb" "$qsb_dir/fresh.qsb"
-        done < "$list_file"
-    else
-        echo "FAILED: git ls-files '*.frag' '*.vert'"
-        fail=1
-    fi
-    # Orphaned .qsb (source renamed or removed) must not stay shipped silently.
-    if git ls-files -z --cached --others --exclude-standard -- '*.qsb' > "$list_file"; then
-        while IFS= read -r -d '' q; do
-            [ -f "${q%.qsb}" ] || { echo "FAILED: orphaned .qsb without source: $q"; fail=1; }
-        done < "$list_file"
-    else
-        echo "FAILED: git ls-files '*.qsb'"
-        fail=1
-    fi
-    rm -r -- "$qsb_dir"
-else
-    require_tool qsb
-fi
-
-step "qmllint (types reported, errors fail)"
+}
+bg_qmllint() {
 qmllint=/usr/lib/qt6/bin/qmllint
 [ -x "$qmllint" ] || qmllint=$(command -v qmllint)
 if [ -n "$qmllint" ]; then
@@ -283,7 +241,8 @@ else
     require_tool qmllint
 fi
 
-step "qml runtime smoke (headless)"
+}
+bg_smoke() {
 qml_rt=""
 if command -v qml6 >/dev/null 2>&1; then
     qml_rt=$(command -v qml6)
@@ -298,7 +257,8 @@ else
     require_tool qml6
 fi
 
-step "js syntax"
+}
+bg_js() {
 js_tmp=$(mktemp -d)
 if command -v node >/dev/null; then
     if git ls-files -z --cached --others --exclude-standard -- '*.js' > "$list_file"; then
@@ -315,6 +275,149 @@ else
     require_tool node
 fi
 rm -r -- "$js_tmp"
+
+}
+
+step "python syntax"
+# Tracked + untracked *.py, plus extensionless helpers that carry a python shebang (e.g. mac-*-ctl),
+# so a new helper is never silently exempt from the syntax gate.
+# One python process parses every file (a fork per file was ~120 interpreter starts). Extensionless helpers are
+# picked by their shebang line, the same test as `case $first in *python*)` had.
+if git ls-files -z --cached --others --exclude-standard > "$list_file"; then
+    run python3 -B -c 'import ast, os, sys
+bad = 0
+for f in open(sys.argv[1], "rb").read().decode("utf-8", "surrogateescape").split("\0"):
+    if not f:
+        continue
+    if not f.endswith(".py"):
+        if "." in os.path.basename(f) or not os.path.isfile(f):
+            continue
+        try:
+            with open(f, "rb") as fh:
+                first = fh.readline().decode("utf-8", "replace")
+        except OSError:
+            continue
+        if "python" not in first:
+            continue
+    try:
+        with open(f, encoding="utf-8") as fh:
+            ast.parse(fh.read(), f)
+    except (SyntaxError, ValueError, UnicodeDecodeError, OSError) as e:
+        print("%s: %s" % (f, e))
+        bad = 1
+sys.exit(bad)' "$list_file"
+else
+    echo "FAILED: git ls-files"
+    fail=1
+fi
+
+# Shell scripts, split by shebang.
+sh_files="install.sh MacShell/macshell-update MacShell/assets/*.sh MacGreeter/*.sh MacGreeter/macshell-greeter* MacLock/*.sh hypr-macshell/scripts/*.sh scripts/check.sh scripts/sync-shared.sh contrib/quickshell-capture-fix/manage contrib/hypr-terminal-glass/macshell-glass-plugin contrib/helium-tab-mixer/install-native-host.sh tests/e2e/*.sh"
+
+bg_start shellcheck
+bg_start qmllint
+bg_start smoke
+bg_start js
+
+step "shell syntax"
+for f in $sh_files; do
+    case $(head -n 1 -- "$f") in
+        '#!/bin/sh'*) run sh -n -- "$f" ;;
+        *) run bash -n -- "$f" ;;
+    esac
+done
+
+step "shellcheck (warnings and above)"
+bg_show shellcheck
+
+step "lua syntax"
+if command -v luac >/dev/null; then
+    if git ls-files -z --cached --others --exclude-standard -- '*.lua' > "$list_file"; then
+        while IFS= read -r -d '' f; do
+            run luac -p -- "$f"
+        done < "$list_file"
+    else
+        echo "FAILED: git ls-files '*.lua'"
+        fail=1
+    fi
+    if git ls-files -z --cached --others --exclude-standard -- '*.lua.in' > "$list_file"; then
+        while IFS= read -r -d '' f; do
+            run bash -c 'set -o pipefail; sed "s/@[A-Z0-9_]*@/stub/g" -- "$1" | luac -p -' _ "$f"
+        done < "$list_file"
+    else
+        echo "FAILED: git ls-files '*.lua.in'"
+        fail=1
+    fi
+else
+    require_tool luac
+fi
+
+step "shared-file sync"
+run bash scripts/sync-shared.sh --check
+
+step "shader .qsb freshness"
+# Every shipped .qsb is loaded as it is, so it must match a fresh build of its .frag / .vert. Compared after unpacking
+# (a .qsb is a qCompress blob), so a different zlib build cannot make an unchanged shader look stale.
+# A shader source without a .qsb, and a .qsb without a source, are both hard failures instead of a skip.
+qsb=/usr/lib/qt6/bin/qsb
+[ -x "$qsb" ] || qsb=$(command -v qsb)
+if [ -n "$qsb" ]; then
+    qsb_dir=$(mktemp -d)
+    if git ls-files -z --cached --others --exclude-standard -- '*.frag' '*.vert' > "$list_file"; then
+        # Each shader compiles in its own background process (qsb is slow); results are printed in file order.
+        qn=0
+        qsb_one() {
+            f=$1
+            if [ ! -f "$f.qsb" ]; then
+                echo "FAILED: missing .qsb for $f (rebuild: qsb --qt6 -o $f.qsb $f)"
+                return 1
+            fi
+            if ! "$qsb" --qt6 -o "$2" -- "$f" > /dev/null 2>&1; then
+                echo "FAILED: qsb could not compile $f"
+                return 1
+            fi
+            python3 -I -c 'import sys, zlib
+a, b = (zlib.decompress(open(p, "rb").read()[4:]) for p in sys.argv[1:])
+sys.exit(0 if a == b else "stale: " + sys.argv[1] + " (rebuild: qsb --qt6 -o " + sys.argv[1] + " " + sys.argv[1][:-4] + ")")' "$f.qsb" "$2" || { echo "FAILED: python3 -I stale check $f"; return 1; }
+        }
+        qsb_pids=()
+        while IFS= read -r -d '' f; do
+            qn=$((qn + 1))
+            (qsb_one "$f" "$qsb_dir/fresh$qn.qsb" > "$qsb_dir/out$qn" 2>&1 || : > "$qsb_dir/bad$qn") &
+            qsb_pids+=("$!")
+            [ $((qn % 8)) -ne 0 ] || wait "${qsb_pids[@]}"
+        done < "$list_file"
+        wait "${qsb_pids[@]}" 2>/dev/null
+        for ((i = 1; i <= qn; i++)); do
+            cat -- "$qsb_dir/out$i"
+            [ ! -e "$qsb_dir/bad$i" ] || fail=1
+        done
+    else
+        echo "FAILED: git ls-files '*.frag' '*.vert'"
+        fail=1
+    fi
+    # Orphaned .qsb (source renamed or removed) must not stay shipped silently.
+    if git ls-files -z --cached --others --exclude-standard -- '*.qsb' > "$list_file"; then
+        while IFS= read -r -d '' q; do
+            [ -f "${q%.qsb}" ] || { echo "FAILED: orphaned .qsb without source: $q"; fail=1; }
+        done < "$list_file"
+    else
+        echo "FAILED: git ls-files '*.qsb'"
+        fail=1
+    fi
+    rm -r -- "$qsb_dir"
+else
+    require_tool qsb
+fi
+
+step "qmllint (types reported, errors fail)"
+bg_show qmllint
+
+step "qml runtime smoke (headless)"
+bg_show smoke
+
+step "js syntax"
+bg_show js
 
 # The summed "Ran N" of all modules must equal what one discover loads, so no test is lost by the split.
 py_expected=$(python3 -B -c 'import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1]).countTestCases())' tests 2>&1)
@@ -333,13 +436,15 @@ fi
 
 step "python tests"
 py_ran=0
-for m in "${py_mods[@]}"; do
-    m=${m##*/}
-    show_job "py-$m" "python tests in tests/$m"
-    n=$(sed -n 's/^Ran \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' -- "$work/jobs/py-$m.log" | tail -n 1)
+py_jobs=0
+while IFS= read -r name; do
+    case "$name" in py-* | pym-*) ;; *) continue ;; esac
+    py_jobs=$((py_jobs + 1))
+    show_job "$name" "python tests: ${name#py*-}"
+    n=$(sed -n 's/^Ran \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' -- "$work/jobs/$name.log" | tail -n 1)
     py_ran=$((py_ran + ${n:-0}))
-done
-echo "python tests: ran $py_ran tests in ${#py_mods[@]} modules (discover loads $py_expected)"
+done < "$work/joblist"
+echo "python tests: ran $py_ran tests in $py_jobs jobs (discover loads $py_expected)"
 if [ "$py_ran" != "$py_expected" ]; then
     echo "FAILED: python test count mismatch (ran $py_ran, expected $py_expected)"
     fail=1

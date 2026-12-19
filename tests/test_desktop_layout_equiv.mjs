@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import os from "node:os";
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
 const qml = readFileSync(new URL("../MacShell/Desktop.qml", import.meta.url), "utf8");
 const desktopWidgetsSrc = readFileSync(new URL("../MacShell/DesktopWidgets.js", import.meta.url), "utf8")
@@ -89,8 +91,10 @@ const refSrc = shared.map((n) => extract(qml, n)).join("\n") + `
     }`;
 
 // deterministic PRNG so a failure is reproducible
-let seed = 0x5eed;
-const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296);
+// Scenario generation and the icon-drag sample points use separate streams, so a scenario does not depend on how many
+// samples the previous ones drew: the scenarios can then be checked in parallel (one worker thread per slice).
+const lcg = (init) => { let seed = init; return () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296); };
+let rnd = lcg(0x5eed);
 const ri = (a, b) => a + Math.floor(rnd() * (b - a + 1));
 
 function makeCtx(src, env) {
@@ -125,26 +129,50 @@ function scenario(full) {
 }
 
 const screens = [["DP-1", 2560, 1440], ["DP-1", 1920, 1080], ["HDMI-A-1", 1920, 1080], ["HDMI-A-1", 1706.6666666666667, 960.5], ["DP-1", 1366.4, 768]];
-let compared = 0, tRef = 0, tNew = 0;
-for (let s = 0; s < 20; s++) {
-    const env = scenario(s < 2);   // the first two: full desktop (200 items, 4 widgets)
-    const ref = makeCtx(refSrc, env), neu = makeCtx(newSrc, env);
-    for (const [name, w, h] of screens) {
-        let t = performance.now();
-        const a = ref.computeLayout(name, w, h);
-        tRef += performance.now() - t; t = performance.now();
-        const b = neu.computeLayout(name, w, h);
-        const b2 = neu.computeLayout(name, w, h);   // second pass hits the gridCells memo
-        tNew += performance.now() - t;
-        // JSON keeps key order and compares exact numbers; objects from two vm contexts have different prototypes
-        assert.equal(JSON.stringify(b), JSON.stringify(a), `layout differs (scenario ${s}, ${name} ${w}x${h})`);
-        assert.equal(JSON.stringify(b2), JSON.stringify(a));
-        // icon drag: nearest free cell around random points, with the item itself removed from the layout
-        for (let k = 0; k < 5; k++) {
-            const keys = Object.keys(a), n = keys[ri(0, keys.length - 1)], x = ri(-200, w + 200), y = ri(-200, h + 200);
-            assert.equal(JSON.stringify(neu.nearestFreePlace(n, name, x, y, w, h, b)), JSON.stringify(ref.nearestFreePlace(n, name, x, y, w, h, a)));
+function checkScenarios(ids) {
+    let compared = 0, tRef = 0, tNew = 0;
+    rnd = lcg(0x5eed);
+    for (let s = 0; s < 20; s++) {
+        const env = scenario(s < 2);   // the first two: full desktop (200 items, 4 widgets)
+        if (!ids.includes(s)) continue;
+        const ref = makeCtx(refSrc, env), neu = makeCtx(newSrc, env);
+        const drag = lcg(0xd1a9 + s);
+        const rd = (a, b) => a + Math.floor(drag() * (b - a + 1));
+        for (const [name, w, h] of screens) {
+            let t = performance.now();
+            const a = ref.computeLayout(name, w, h);
+            tRef += performance.now() - t; t = performance.now();
+            const b = neu.computeLayout(name, w, h);
+            const b2 = neu.computeLayout(name, w, h);   // second pass hits the gridCells memo
+            tNew += performance.now() - t;
+            // JSON keeps key order and compares exact numbers; objects from two vm contexts have different prototypes
+            assert.equal(JSON.stringify(b), JSON.stringify(a), `layout differs (scenario ${s}, ${name} ${w}x${h})`);
+            assert.equal(JSON.stringify(b2), JSON.stringify(a));
+            // icon drag: nearest free cell around random points, with the item itself removed from the layout
+            for (let k = 0; k < 5; k++) {
+                const keys = Object.keys(a), n = keys[rd(0, keys.length - 1)], x = rd(-200, w + 200), y = rd(-200, h + 200);
+                assert.equal(JSON.stringify(neu.nearestFreePlace(n, name, x, y, w, h, b)), JSON.stringify(ref.nearestFreePlace(n, name, x, y, w, h, a)));
+            }
+            compared++;
         }
-        compared++;
     }
+    return { compared, tRef, tNew };
 }
-console.log(`ok (${compared} layouts identical; computeLayout ref ${tRef.toFixed(0)} ms vs new ${(tNew / 2).toFixed(0)} ms per pass)`);
+
+if (!isMainThread) {
+    parentPort.postMessage(checkScenarios(workerData.ids));
+} else {
+    const nWorkers = Math.max(1, Math.min(20, os.availableParallelism()));
+    const slices = Array.from({ length: nWorkers }, () => []);
+    for (let s = 0; s < 20; s++) slices[s % nWorkers].push(s);   // heaviest (full) scenarios are 0 and 1: separate workers
+    const results = await Promise.all(slices.filter((ids) => ids.length).map((ids) => new Promise((resolve, reject) => {
+        const w = new Worker(new URL(import.meta.url), { workerData: { ids } });
+        w.once("message", resolve);
+        w.once("error", reject);
+        w.once("exit", (code) => { if (code !== 0) reject(new Error(`worker exited with ${code}`)); });
+    })));
+    const compared = results.reduce((n, r) => n + r.compared, 0);
+    const tRef = results.reduce((n, r) => n + r.tRef, 0), tNew = results.reduce((n, r) => n + r.tNew, 0);
+    assert.equal(compared, 100);
+    console.log(`ok (${compared} layouts identical; computeLayout ref ${tRef.toFixed(0)} ms vs new ${(tNew / 2).toFixed(0)} ms per pass, summed over workers)`);
+}
