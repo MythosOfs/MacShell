@@ -387,10 +387,13 @@ class GreeterApplySymlinkTest(unittest.TestCase):
             self.assertIn("--reuid=1000 --regid=1000 --clear-groups --", setpriv_log.read_text(encoding="utf-8"))
             calls = tar_log.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(calls), 2, calls)
-            self.assertIn(f"-C {stage} -cf - sys macshell-greeter", calls)
-            extract = [c for c in calls if "--no-same-owner -xf -" in c]
+            archive = [c for c in calls if f"-C {stage} -cf " in c and "snap.tar sys macshell-greeter" in c]
+            self.assertEqual(len(archive), 1, calls)
+            self.assertIn(".macshell-greeter-stage.", archive[0], "the archive is written into the private copy")
+            extract = [c for c in calls if "--no-same-owner -xf " in c]
             self.assertEqual(len(extract), 1, calls)
             self.assertIn(".macshell-greeter-stage.", extract[0], "the archive is unpacked into the private copy")
+            self.assertNotIn("-cf -", calls[0], "/bin/sh has no pipefail: the archive must be a real file")
             self.assertEqual((paths["SYS"] / "shell.qml").read_text(encoding="utf-8"), "// greeter\n")
             self.assertEqual(stat.S_IMODE((paths["SYS"] / "run-greeter.sh").stat().st_mode), 0o755)
             self.assertTrue(paths["BIN"].exists())
@@ -413,7 +416,10 @@ class GreeterApplySymlinkTest(unittest.TestCase):
                     r = self._run(script, env, "install", str(stage), "leon")
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                     self.assertFalse(setpriv_log.exists(), "setpriv ran without a usable SUDO_UID/SUDO_GID")
-                    self.assertFalse(tar_log.exists())
+                    # the tar path still runs (it closes the kernel races), just without dropping privileges
+                    calls = tar_log.read_text(encoding="utf-8").splitlines()
+                    self.assertEqual(len(calls), 2, calls)
+                    self.assertFalse(any("-cf -" in c for c in calls), "no unreported tar -c | tar -x pipeline")
                     self.assertEqual((paths["SYS"] / "shell.qml").read_text(encoding="utf-8"), "// greeter\n")
                     self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
 
@@ -426,6 +432,35 @@ class GreeterApplySymlinkTest(unittest.TestCase):
         for check in ('[ -L "$priv/sys" ]', 'find "$priv" ! -type d ! -type f', '[ -f "$priv/sys/shell.qml" ]'):
             self.assertGreater(self.src.index(check), self.src.index('setpriv --reuid="$SUDO_UID"'),
                                f"{check} must run on the snapshot result")
+
+    def test_failing_tar_create_aborts_without_installing(self) -> None:
+        # /bin/sh has no pipefail: `tar -c | tar -x` reported only the extractor's status, so a failing read side left
+        # a truncated archive and installed a half-populated login screen. The archive is a real file now, so a
+        # non-zero `tar -c` (unreadable entry) must abort the whole install.
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            script, paths, _calls, env = self._apply_with_stubs(base)
+            partial_log = base / "tar.log"
+            stub = base / "stub-bin" / "tar"
+            stub.write_text(
+                "#!/bin/sh\n"
+                f'printf \'%s\\n\' "$*" >> {partial_log}\n'
+                'case "$*" in *"-cf "*) echo "tar: /stage/sys/secret: Cannot open: Permission denied" >&2; '
+                '  exit 2 ;; esac\n'
+                'exec /usr/bin/tar "$@"\n',
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+            stage = self._stage(base)
+            r = self._run(script, env, "install", str(stage), "leon")
+            self.assertNotEqual(r.returncode, 0, "a failing tar -c must abort the install")
+            self.assertIn("could not read the staging folder", r.stderr)
+            self.assertFalse(paths["SYS"].exists(), "a truncated archive must never be installed")
+            self.assertFalse(paths["BIN"].exists())
+            calls = partial_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls), 1, f"the extract step ran despite a failed read: {calls}")
+            self.assertFalse(any("--no-same-owner -xf" in c for c in calls), calls)
+            self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
 
     def test_remove_rejects_an_invalid_remembered_display_manager(self) -> None:
         for bad in ("--now", "../evil.service", "evil.service; rm -rf /", "greeter", "-evil.service"):

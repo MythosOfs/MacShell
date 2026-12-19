@@ -34,14 +34,13 @@ positive_id() {
     esac
     [ "$1" -gt 0 ]
 }
-# Can the snapshot be taken with the rights of the user who called sudo? A FIFO or a swapped entry then cannot
+# Can the archive be written with the rights of the user who called sudo? A FIFO or a swapped entry then cannot
 # even be opened as root: the read side of the copy has no privileges to spend.
 sudo_snapshot_ok() {
     [ "$(id -u)" = 0 ] || return 1
     positive_id "${SUDO_UID:-}" || return 1
     positive_id "${SUDO_GID:-}" || return 1
     command -v setpriv >/dev/null 2>&1 || return 1
-    command -v tar >/dev/null 2>&1 || return 1
     return 0
 }
 [ "$(id -u)" = 0 ] || die "this part needs root: run it through sudo (install.sh does)"
@@ -72,21 +71,30 @@ install)
     # Snapshot the staging tree into a root-owned, mode-0700 sibling of $SYS. What that guarantees: after the
     # snapshot no unprivileged user can swap or add an entry any more (the folder is unreachable and unwritable for
     # them) and every privileged step works only on that copy. It does NOT make the copy itself atomic: an entry
-    # can still be exchanged while it is read. So the read side is tied to the invoking user - under sudo the
-    # snapshot runs through setpriv with SUDO_UID/SUDO_GID, i.e. root pulls in nothing the user could not read
-    # themselves (no FIFO to block on, no file only root may open). Without a usable SUDO_UID (> 0) it is a plain
-    # copy, and only the checks on $priv right below decide whether the result may be used.
+    # can still be exchanged while it is read. So the read side is tied to the invoking user - under sudo it runs
+    # through setpriv with SUDO_UID/SUDO_GID, i.e. root pulls in nothing the user could not read themselves (no
+    # FIFO to block on, no file only root may open). Every copy step is checked on its own exit status, and only
+    # the checks on $priv right below decide whether the result may be used.
     mkdir -p "${SYS%/*}" || die "could not create ${SYS%/*}"
     priv=$(mktemp -d "${SYS%/*}/.macshell-greeter-stage.XXXXXX") || die "could not create a private staging folder"
     trap 'rm -rf "$priv"' EXIT
     chmod 0700 "$priv" || die "could not restrict $priv"
-    if sudo_snapshot_ok; then
+    if command -v tar >/dev/null 2>&1; then
         # Copy the two entries as they are (a symlink stays a symlink, a FIFO is recreated as a FIFO node instead of
-        # being opened) and without root's rights: the following checks then reject anything that is not plain data.
-        if ! setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups -- \
-                tar -C "$stage" -cf - sys macshell-greeter | tar -C "$priv" --no-same-owner -xf -; then
-            die "could not copy the login screen into $priv"
+        # being opened) - into ONE archive whose exit status is checked, because /bin/sh has no pipefail: a failing
+        # `tar -c` (unreadable entry) leaves a truncated but valid-looking archive, and `tar -c | tar -x` would only
+        # report tar -x and install a half-populated login screen. Under sudo the archive is also written through
+        # setpriv with SUDO_UID/SUDO_GID, so root reads nothing the invoking user could not read themselves.
+        if sudo_snapshot_ok; then
+            setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups -- \
+                tar -C "$stage" -cf "$priv/snap.tar" sys macshell-greeter \
+                || die "could not read the staging folder: $stage"
+        else
+            tar -C "$stage" -cf "$priv/snap.tar" sys macshell-greeter \
+                || die "could not read the staging folder: $stage"
         fi
+        tar -C "$priv" --no-same-owner -xf "$priv/snap.tar" || die "could not unpack the login screen into $priv"
+        rm -f "$priv/snap.tar"
     else
         # Copy the two entries themselves - never their contents through a trailing "/." and never a FIFO's contents:
         # a symlinked $stage/sys stays a symlink here (so it is seen and rejected) and a FIFO swapped in for the
