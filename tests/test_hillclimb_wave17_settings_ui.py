@@ -306,6 +306,9 @@ class Wave17HelperExecutionTests(unittest.TestCase):
         for k in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"):
             env.pop(k, None)
         env["QT_QPA_PLATFORM"] = "offscreen"
+        # Qt 6.12 only writes console.log to stderr when it looks like a console; under check.sh/subprocess pipes
+        # it goes to journald and the harness's console.log result line would vanish.
+        env["QT_FORCE_STDERR_LOGGING"] = "1"
         harness = r'''
 import QtQuick
 import "MacShell" as MS
@@ -464,6 +467,7 @@ Item {{
         for k in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"):
             env.pop(k, None)
         env["QT_QPA_PLATFORM"] = "offscreen"
+        env["QT_FORCE_STDERR_LOGGING"] = "1"
         with tempfile.TemporaryDirectory() as d:
             hp = pathlib.Path(d) / "notif_ai_harness.qml"
             hp.write_text(harness, encoding="utf-8")
