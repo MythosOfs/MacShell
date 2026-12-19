@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <limits>
 #include <regex>
 #include <string>
 #include <unordered_map>
@@ -42,13 +44,19 @@ inline SnapBounds computeSnapBounds(double bx, double by, double bw, double bh, 
 // Conservative radius (framebuffer px) around a changed backdrop pixel that the 16-tap
 // mipmapped frost blur can sample from. Matches FS blurred():
 //   lod = log2(max(R * 0.443 / ds, 1.0)) + 0.35
+// The mip-level term accounts for the bilinear 2x2 tap footprint (~1.5 texels) on level L.
 inline int blurPadPx(float blurPx, int ds) {
   ds = std::clamp(ds, 1, 4);
-  if (blurPx < 0.5f) return ds;
-  float lod = std::log2(std::max(blurPx * 0.443f / (float)ds, 1.0f)) + 0.35f;
-  int mipLevel = std::clamp((int)std::ceil(lod), 0, 10);
-  int mipFootprint = (1 << mipLevel) * ds;
-  return (int)std::ceil(blurPx) + mipFootprint;
+  if (!std::isfinite(blurPx) || blurPx < 0.5f) return ds;
+  double lod = std::log2(std::max((double)blurPx * 0.443 / (double)ds, 1.0)) + 0.35;
+  int mipLevel = std::isfinite(lod)
+      ? std::clamp((int)std::ceil(lod), 0, 10)
+      : 10;
+  double mipFootprint = std::ceil(1.5 * (double)((1 << mipLevel) * ds));
+  double base = std::ceil((double)blurPx);
+  double total = base + mipFootprint;
+  if (total >= (double)std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();
+  return (int)total;
 }
 
 // Conservative extra radius (framebuffer px) for the refracting rim ring + chromatic dispersion.
@@ -144,19 +152,24 @@ struct SMatchEntry {
 class CClassMatcher {
  public:
   uint64_t regexSearchCount() const { return m_searchCount; }
+  uint64_t regexCompileCount() const { return m_compileCount; }
   uint64_t generation() const { return m_gen; }
   size_t   cacheSize() const { return m_cache.size(); }
 
   void setPattern(const std::string& pattern) {
-    if (pattern == m_src && (m_reOk || pattern.empty())) return;
-    m_src = pattern;
+    // Cache both valid and invalid patterns: an invalid config regex must not be
+    // recompiled (or throw/log) on every draw call.
+    if (pattern == m_lastPattern) return;
+    m_lastPattern = pattern;
     m_cache.clear();
     ++m_gen;
+    ++m_compileCount;
     try {
       m_re = std::regex(pattern);
       m_reOk = !pattern.empty();
     } catch (...) {
       m_reOk = false;
+      std::fprintf(stderr, "termglass: invalid class regex ignored: %s\n", pattern.c_str());
     }
   }
 
@@ -181,10 +194,11 @@ class CClassMatcher {
   void clear() { m_cache.clear(); }
 
  private:
-  std::string                                  m_src;
+  std::string                                  m_lastPattern;
   std::regex                                   m_re;
   bool                                         m_reOk = false;
   uint64_t                                     m_gen = 1;
+  uint64_t                                     m_compileCount = 0;
   uint64_t                                     m_searchCount = 0;
   std::unordered_map<const void*, SMatchEntry> m_cache;
 };
