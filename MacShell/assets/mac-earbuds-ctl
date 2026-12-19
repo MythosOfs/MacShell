@@ -277,7 +277,11 @@ def get_earbuds_battery(fallback_bat, st=None):
         bat_r = st.get("batteryR")
         bat_case = st.get("batteryCase")
         if bat_l is not None or bat_r is not None:
-            return {"left": bat_l or fallback_bat, "right": bat_r or fallback_bat, "case": bat_case}
+            return {
+                "left": bat_l if bat_l is not None else fallback_bat,
+                "right": bat_r if bat_r is not None else fallback_bat,
+                "case": bat_case,
+            }
     gb_cache = os.path.join(CONFIG_HOME, "GalaxyBudsClient", "state.json")
     if os.path.exists(gb_cache):
         try:
@@ -597,287 +601,332 @@ def run_daemon():
     if not hasattr(socket, "AF_BLUETOOTH"):
         sys.exit(1)
 
-    def handle_exit(signum, frame):
-        try:
-            if os.path.exists(UNIX_SOCK_PATH):
-                os.remove(UNIX_SOCK_PATH)
-        except Exception:
-            pass
-        sys.exit(0)
-
-    signal.signal(signal.SIGINT, handle_exit)
-    signal.signal(signal.SIGTERM, handle_exit)
-
-    try:
-        if os.path.exists(UNIX_SOCK_PATH):
-            os.remove(UNIX_SOCK_PATH)
-    except Exception:
-        pass
-
     os.makedirs(RUNTIME_DIR, exist_ok=True)
-    unix_server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    unix_server.bind(UNIX_SOCK_PATH)
-    unix_server.listen(5)
-    unix_server.setblocking(False)
+    lock_fd = os.open(os.path.join(RUNTIME_DIR, "mac-earbuds.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            sys.stderr.write("mac-earbuds-ctl: daemon already running\n")
+            sys.exit(1)
 
-    mode_map = {"off": 0x00, "anc": 0x01, "ambient": 0x02, "adaptive": 0x03}
-    mode_map_rev = {0x00: "off", 0x01: "anc", 0x02: "ambient", 0x03: "adaptive"}
-    eq_map = {
-        "Normal": 0x00,
-        "Bass Boost": 0x01,
-        "Soft": 0x02,
-        "Dynamic": 0x03,
-        "Clear": 0x04,
-        "Treble Boost": 0x05,
-    }
-    eq_map_rev = {v: k for k, v in eq_map.items()}
+        unix_server = None
+        bound_inode = None
 
-    rfcomm_sock = None
-    connected_mac = ""
-    rx_buf = bytearray()
-    target_dev = None
-    last_bt_check = 0.0
+        def handle_exit(signum, frame):
+            raise SystemExit(0)
 
-    def cleanup_rfcomm():
-        nonlocal rfcomm_sock, connected_mac, rx_buf
-        if rfcomm_sock:
+        signal.signal(signal.SIGINT, handle_exit)
+        signal.signal(signal.SIGTERM, handle_exit)
+
+        def cleanup_socket():
+            nonlocal unix_server, bound_inode
+            if unix_server is not None:
+                try:
+                    unix_server.close()
+                except Exception:
+                    pass
+                unix_server = None
+            if bound_inode is not None:
+                try:
+                    if os.stat(UNIX_SOCK_PATH).st_ino == bound_inode:
+                        os.remove(UNIX_SOCK_PATH)
+                except OSError:
+                    pass
+                bound_inode = None
+
+        try:
             try:
-                rfcomm_sock.close()
+                if os.path.exists(UNIX_SOCK_PATH):
+                    os.remove(UNIX_SOCK_PATH)
             except Exception:
                 pass
+
+            unix_server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            unix_server.bind(UNIX_SOCK_PATH)
+            try:
+                bound_inode = os.stat(UNIX_SOCK_PATH).st_ino
+            except OSError:
+                bound_inode = None
+            unix_server.listen(5)
+            unix_server.setblocking(False)
+
+            mode_map = {"off": 0x00, "anc": 0x01, "ambient": 0x02, "adaptive": 0x03}
+            mode_map_rev = {0x00: "off", 0x01: "anc", 0x02: "ambient", 0x03: "adaptive"}
+            eq_map = {
+                "Normal": 0x00,
+                "Bass Boost": 0x01,
+                "Soft": 0x02,
+                "Dynamic": 0x03,
+                "Clear": 0x04,
+                "Treble Boost": 0x05,
+            }
+            eq_map_rev = {v: k for k, v in eq_map.items()}
+
             rfcomm_sock = None
-        connected_mac = ""
-        rx_buf.clear()
+            connected_mac = ""
+            rx_buf = bytearray()
+            target_dev = None
+            last_bt_check = 0.0
 
-    while True:
-        try:
-            st = load_state()
-            # Skip the busctl poll while the RFCOMM link is up; recheck every 15 s.
-            if rfcomm_sock is None or time.monotonic() - last_bt_check >= 15.0:
-                last_bt_check = time.monotonic()
-                target_dev = None
-                for d in get_bt_audio_devices():
-                    if d["connected"] and re.search(r"buds|galaxy|samsung", d["name"], re.I):
-                        target_dev = d
-                        break
-
-            if not target_dev:
-                cleanup_rfcomm()
-                r, _, _ = select.select([unix_server], [], [], 2.0)
-                if unix_server in r:
+            def cleanup_rfcomm():
+                nonlocal rfcomm_sock, connected_mac, rx_buf
+                if rfcomm_sock:
                     try:
-                        conn, _ = unix_server.accept()
-                    except OSError:
-                        conn = None
-                    if conn is not None:
-                        with conn:
-                            try:
-                                conn.settimeout(1.0)
-                                conn.sendall(b"ERR\n")
-                            except (TimeoutError, OSError):
-                                pass
-                continue
-
-            current_mac = target_dev["mac"]
-            pref_ch = int(st.get("rfcommChannel", 27) or 27)
-
-            if not rfcomm_sock or current_mac != connected_mac:
-                cleanup_rfcomm()
-                connected_mac = current_mac
-                channels = [pref_ch] + [c for c in (27, 20, 10, 11, 2, 1, 5, 3, 4) if c != pref_ch]
-                for ch in channels:
-                    s = None
-                    try:
-                        s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
-                        s.settimeout(1.2)
-                        s.connect((connected_mac, ch))
-                        s.setblocking(False)
-                        handshake = build_samsung_spp_packet(0x88, bytes([0x01, 0x01, 0x22]))
-                        s.sendall(handshake)
-                        rfcomm_sock = s
-                        if ch != pref_ch:
-                            st["rfcommChannel"] = ch
-                            save_state_merged({"rfcommChannel": ch})
-                        break
+                        rfcomm_sock.close()
                     except Exception:
-                        if s:
-                            try:
-                                s.close()
-                            except Exception:
-                                pass
-                if not rfcomm_sock:
-                    cleanup_rfcomm()
-                    time.sleep(2.0)
-                    continue
-
-            read_socks = [unix_server]
-            if rfcomm_sock:
-                read_socks.append(rfcomm_sock)
-
-            r, _, _ = select.select(read_socks, [], [], 2.5)
-
-            # Service local MacShell UI requests
-            if unix_server in r:
+                        pass
+                    rfcomm_sock = None
+                connected_mac = ""
+                rx_buf.clear()
+                # Disconnect invalidates cached earbud battery readings so the UI never shows stale levels.
                 try:
-                    conn, _ = unix_server.accept()
-                except OSError:
-                    conn = None
-                if conn is not None:
-                    with conn:
-                        try:
-                            conn.settimeout(1.0)
-                            data = conn.recv(1024).decode("utf-8", "ignore").strip()
-                        except (TimeoutError, OSError):
-                            data = None
-                        if data is not None:
-                            ok = False
-                            try:
-                                req = json.loads(data) if data else {}
-                                action = req.get("action")
-                                val = req.get("val")
-                                pkt = None
-                                if action == "noise":
-                                    pkt = build_samsung_spp_packet(0x78, bytes([mode_map.get(val, 0x01)]))
-                                elif action == "eq":
-                                    pkt = build_samsung_spp_packet(0x86, bytes([eq_map.get(val, 0x03)]))
-                                elif action == "touch":
-                                    pkt = build_samsung_spp_packet(0x90, bytes([0x00 if val else 0x01] * 7))
-                                elif action == "latency":
-                                    pkt = build_samsung_spp_packet(0x87, bytes([0x01 if val else 0x00]))
-                                if pkt and rfcomm_sock:
-                                    rfcomm_sock.sendall(pkt)
-                                    ok = True
-                            except Exception:
-                                pass
-                            try:
-                                conn.sendall(b"OK\n" if ok else b"ERR\n")
-                            except (TimeoutError, OSError):
-                                pass
-
-            # Service incoming earbud notifications (gestures, battery)
-            if rfcomm_sock and rfcomm_sock in r:
-                try:
-                    chunk = rfcomm_sock.recv(1024)
-                    if not chunk:
-                        cleanup_rfcomm()
-                        continue
-                    rx_buf.extend(chunk)
+                    cur = load_state()
+                    if any(cur.get(k) is not None for k in ("batteryL", "batteryR", "batteryCase")):
+                        save_state_merged({"batteryL": None, "batteryR": None, "batteryCase": None})
                 except Exception:
-                    cleanup_rfcomm()
-                    continue
+                    pass
 
-                state_changed = False
-                changed = {}
-                while len(rx_buf) >= 4:
-                    try:
-                        start = rx_buf.index(0xFD)
-                    except ValueError:
-                        rx_buf.clear()
-                        break
-                    if start > 0:
-                        del rx_buf[:start]
-                    if len(rx_buf) < 4:
-                        break
-                    pkt_len = struct.unpack("<H", rx_buf[1:3])[0] & 0x03FF
-                    total_len = pkt_len + 4
-                    if len(rx_buf) < total_len:
-                        break
-                    raw_pkt = rx_buf[:total_len]
-                    del rx_buf[:total_len]
+            while True:
+                try:
+                    st = load_state()
+                    # Skip the busctl poll while the RFCOMM link is up; recheck every 15 s.
+                    if rfcomm_sock is None or time.monotonic() - last_bt_check >= 15.0:
+                        last_bt_check = time.monotonic()
+                        target_dev = None
+                        for d in get_bt_audio_devices():
+                            if d["connected"] and re.search(r"buds|galaxy|samsung", d["name"], re.I):
+                                target_dev = d
+                                break
 
-                    if raw_pkt[-1] == 0xDD and pkt_len >= 2:
-                        body = raw_pkt[3 : 3 + pkt_len - 2]
-                        if not body:
+                    if not target_dev:
+                        cleanup_rfcomm()
+                        r, _, _ = select.select([unix_server], [], [], 2.0)
+                        if unix_server in r:
+                            try:
+                                conn, _ = unix_server.accept()
+                            except OSError:
+                                conn = None
+                            if conn is not None:
+                                with conn:
+                                    try:
+                                        conn.settimeout(1.0)
+                                        conn.sendall(b"ERR\n")
+                                    except (TimeoutError, OSError):
+                                        pass
+                        continue
+
+                    current_mac = target_dev["mac"]
+                    pref_ch = int(st.get("rfcommChannel", 27) or 27)
+
+                    if not rfcomm_sock or current_mac != connected_mac:
+                        cleanup_rfcomm()
+                        connected_mac = current_mac
+                        channels = [pref_ch] + [c for c in (27, 20, 10, 11, 2, 1, 5, 3, 4) if c != pref_ch]
+                        for ch in channels:
+                            s = None
+                            try:
+                                s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+                                s.settimeout(1.2)
+                                s.connect((connected_mac, ch))
+                                s.setblocking(False)
+                                handshake = build_samsung_spp_packet(0x88, bytes([0x01, 0x01, 0x22]))
+                                s.sendall(handshake)
+                                rfcomm_sock = s
+                                if ch != pref_ch:
+                                    st["rfcommChannel"] = ch
+                                    save_state_merged({"rfcommChannel": ch})
+                                break
+                            except Exception:
+                                if s:
+                                    try:
+                                        s.close()
+                                    except Exception:
+                                        pass
+                        if not rfcomm_sock:
+                            cleanup_rfcomm()
+                            time.sleep(2.0)
                             continue
-                        if crc16_ccitt(bytes(body)) != struct.unpack("<H", raw_pkt[3 + pkt_len - 2 : 3 + pkt_len])[0]:
+
+                    read_socks = [unix_server]
+                    if rfcomm_sock:
+                        read_socks.append(rfcomm_sock)
+
+                    r, _, _ = select.select(read_socks, [], [], 2.5)
+
+                    # Service local MacShell UI requests
+                    if unix_server in r:
+                        try:
+                            conn, _ = unix_server.accept()
+                        except OSError:
+                            conn = None
+                        if conn is not None:
+                            with conn:
+                                try:
+                                    conn.settimeout(1.0)
+                                    data = conn.recv(1024).decode("utf-8", "ignore").strip()
+                                except (TimeoutError, OSError):
+                                    data = None
+                                if data is not None:
+                                    ok = False
+                                    try:
+                                        req = json.loads(data) if data else {}
+                                        action = req.get("action")
+                                        val = req.get("val")
+                                        pkt = None
+                                        if action == "noise":
+                                            pkt = build_samsung_spp_packet(0x78, bytes([mode_map.get(val, 0x01)]))
+                                        elif action == "eq":
+                                            pkt = build_samsung_spp_packet(0x86, bytes([eq_map.get(val, 0x03)]))
+                                        elif action == "touch":
+                                            pkt = build_samsung_spp_packet(0x90, bytes([0x00 if val else 0x01] * 7))
+                                        elif action == "latency":
+                                            pkt = build_samsung_spp_packet(0x87, bytes([0x01 if val else 0x00]))
+                                        if pkt and rfcomm_sock:
+                                            rfcomm_sock.sendall(pkt)
+                                            ok = True
+                                    except Exception:
+                                        pass
+                                    try:
+                                        conn.sendall(b"OK\n" if ok else b"ERR\n")
+                                    except (TimeoutError, OSError):
+                                        pass
+
+                    # Service incoming earbud notifications (gestures, battery)
+                    if rfcomm_sock and rfcomm_sock in r:
+                        try:
+                            chunk = rfcomm_sock.recv(1024)
+                            if not chunk:
+                                cleanup_rfcomm()
+                                continue
+                            rx_buf.extend(chunk)
+                        except Exception:
+                            cleanup_rfcomm()
                             continue
-                        msg_id = body[0]
-                        pld = body[1:]
 
-                        # 1. NOISE_CONTROLS_UPDATE (119 / 0x77) - sent by physical pinch/touch gestures
-                        if msg_id == 0x77 and len(pld) >= 1:
-                            new_mode_raw = pld[0]
-                            new_mode = mode_map_rev.get(new_mode_raw)
-                            if new_mode and st.get("noiseControl") != new_mode:
-                                st["noiseControl"] = new_mode
-                                changed["noiseControl"] = new_mode
-                                state_changed = True
-                                sys.stdout.write(f"[daemon] Gesture noise control: {new_mode}\n")
-                                sys.stdout.flush()
+                        state_changed = False
+                        changed = {}
+                        while len(rx_buf) >= 4:
+                            try:
+                                start = rx_buf.index(0xFD)
+                            except ValueError:
+                                rx_buf.clear()
+                                break
+                            if start > 0:
+                                del rx_buf[:start]
+                            if len(rx_buf) < 4:
+                                break
+                            pkt_len = struct.unpack("<H", rx_buf[1:3])[0] & 0x03FF
+                            total_len = pkt_len + 4
+                            if len(rx_buf) < total_len:
+                                break
+                            raw_pkt = rx_buf[:total_len]
+                            del rx_buf[:total_len]
 
-                        # 2. NOISE_REDUCTION_MODE_UPDATE (155 / 0x9B) - ANC on/off
-                        elif msg_id == 0x9B and len(pld) >= 1:
-                            new_mode = "anc" if pld[0] == 1 else "off"
-                            if st.get("noiseControl") != new_mode:
-                                st["noiseControl"] = new_mode
-                                changed["noiseControl"] = new_mode
-                                state_changed = True
-                                sys.stdout.write(f"[daemon] Gesture ANC mode: {new_mode}\n")
-                                sys.stdout.flush()
+                            if raw_pkt[-1] == 0xDD and pkt_len >= 2:
+                                body = raw_pkt[3 : 3 + pkt_len - 2]
+                                if not body:
+                                    continue
+                                if crc16_ccitt(bytes(body)) != struct.unpack("<H", raw_pkt[3 + pkt_len - 2 : 3 + pkt_len])[0]:
+                                    continue
+                                msg_id = body[0]
+                                pld = body[1:]
 
-                        # 3. AMBIENT_MODE_UPDATED (129 / 0x81) - Ambient on/off
-                        elif msg_id == 0x81 and len(pld) >= 1:
-                            new_mode = "ambient" if pld[0] == 1 else "off"
-                            if st.get("noiseControl") != new_mode:
-                                st["noiseControl"] = new_mode
-                                changed["noiseControl"] = new_mode
-                                state_changed = True
-                                sys.stdout.write(f"[daemon] Gesture Ambient mode: {new_mode}\n")
-                                sys.stdout.flush()
+                                # 1. NOISE_CONTROLS_UPDATE (119 / 0x77) - sent by physical pinch/touch gestures
+                                if msg_id == 0x77 and len(pld) >= 1:
+                                    new_mode_raw = pld[0]
+                                    new_mode = mode_map_rev.get(new_mode_raw)
+                                    if new_mode and st.get("noiseControl") != new_mode:
+                                        st["noiseControl"] = new_mode
+                                        changed["noiseControl"] = new_mode
+                                        state_changed = True
+                                        sys.stdout.write(f"[daemon] Gesture noise control: {new_mode}\n")
+                                        sys.stdout.flush()
 
-                        # 4. STATUS_UPDATED (96 / 0x60) - Battery updates
-                        elif msg_id == 0x60 and len(pld) >= 3:
-                            bat_l = int(pld[1])
-                            bat_r = int(pld[2])
-                            if st.get("batteryL") != bat_l or st.get("batteryR") != bat_r:
-                                st["batteryL"] = bat_l
-                                st["batteryR"] = bat_r
-                                changed["batteryL"] = bat_l
-                                changed["batteryR"] = bat_r
-                                state_changed = True
-                            if len(pld) >= 7 and pld[6] > 0 and st.get("batteryCase") != int(pld[6]):
-                                st["batteryCase"] = int(pld[6])
-                                changed["batteryCase"] = int(pld[6])
-                                state_changed = True
+                                # 2. NOISE_REDUCTION_MODE_UPDATE (155 / 0x9B) - ANC on/off
+                                elif msg_id == 0x9B and len(pld) >= 1:
+                                    new_mode = "anc" if pld[0] == 1 else "off"
+                                    if st.get("noiseControl") != new_mode:
+                                        st["noiseControl"] = new_mode
+                                        changed["noiseControl"] = new_mode
+                                        state_changed = True
+                                        sys.stdout.write(f"[daemon] Gesture ANC mode: {new_mode}\n")
+                                        sys.stdout.flush()
 
-                        # 5. EXTENDED_STATUS_UPDATED (97 / 0x61) - Comprehensive state
-                        elif msg_id == 0x61 and len(pld) >= 13:
-                            new_mode_raw = pld[12]
-                            new_mode = mode_map_rev.get(new_mode_raw)
-                            if new_mode and st.get("noiseControl") != new_mode:
-                                st["noiseControl"] = new_mode
-                                changed["noiseControl"] = new_mode
-                                state_changed = True
-                                sys.stdout.write(f"[daemon] Status noise control: {new_mode}\n")
-                                sys.stdout.flush()
+                                # 3. AMBIENT_MODE_UPDATED (129 / 0x81) - Ambient on/off
+                                elif msg_id == 0x81 and len(pld) >= 1:
+                                    new_mode = "ambient" if pld[0] == 1 else "off"
+                                    if st.get("noiseControl") != new_mode:
+                                        st["noiseControl"] = new_mode
+                                        changed["noiseControl"] = new_mode
+                                        state_changed = True
+                                        sys.stdout.write(f"[daemon] Gesture Ambient mode: {new_mode}\n")
+                                        sys.stdout.flush()
 
-                            bat_l = int(pld[2])
-                            bat_r = int(pld[3])
-                            if st.get("batteryL") != bat_l or st.get("batteryR") != bat_r:
-                                st["batteryL"] = bat_l
-                                st["batteryR"] = bat_r
-                                changed["batteryL"] = bat_l
-                                changed["batteryR"] = bat_r
-                                state_changed = True
+                                # 4. STATUS_UPDATED (96 / 0x60) - Battery updates
+                                elif msg_id == 0x60 and len(pld) >= 3:
+                                    bat_l = int(pld[1])
+                                    bat_r = int(pld[2])
+                                    if st.get("batteryL") != bat_l or st.get("batteryR") != bat_r:
+                                        st["batteryL"] = bat_l
+                                        st["batteryR"] = bat_r
+                                        changed["batteryL"] = bat_l
+                                        changed["batteryR"] = bat_r
+                                        state_changed = True
+                                    if len(pld) >= 7 and pld[6] > 0 and st.get("batteryCase") != int(pld[6]):
+                                        st["batteryCase"] = int(pld[6])
+                                        changed["batteryCase"] = int(pld[6])
+                                        state_changed = True
 
-                            if len(pld) >= 7 and pld[6] > 0 and st.get("batteryCase") != int(pld[6]):
-                                st["batteryCase"] = int(pld[6])
-                                changed["batteryCase"] = int(pld[6])
-                                state_changed = True
+                                # 5. EXTENDED_STATUS_UPDATED (97 / 0x61) - Comprehensive state
+                                elif msg_id == 0x61 and len(pld) >= 13:
+                                    new_mode_raw = pld[12]
+                                    new_mode = mode_map_rev.get(new_mode_raw)
+                                    if new_mode and st.get("noiseControl") != new_mode:
+                                        st["noiseControl"] = new_mode
+                                        changed["noiseControl"] = new_mode
+                                        state_changed = True
+                                        sys.stdout.write(f"[daemon] Status noise control: {new_mode}\n")
+                                        sys.stdout.flush()
 
-                            if len(pld) >= 10:
-                                eq_raw = pld[9]
-                                new_eq = eq_map_rev.get(eq_raw)
-                                if new_eq and st.get("eqPreset") != new_eq:
-                                    st["eqPreset"] = new_eq
-                                    changed["eqPreset"] = new_eq
-                                    state_changed = True
+                                    bat_l = int(pld[2])
+                                    bat_r = int(pld[3])
+                                    if st.get("batteryL") != bat_l or st.get("batteryR") != bat_r:
+                                        st["batteryL"] = bat_l
+                                        st["batteryR"] = bat_r
+                                        changed["batteryL"] = bat_l
+                                        changed["batteryR"] = bat_r
+                                        state_changed = True
 
-                if state_changed and changed:
-                    save_state_merged(changed)
+                                    if len(pld) >= 7 and pld[6] > 0 and st.get("batteryCase") != int(pld[6]):
+                                        st["batteryCase"] = int(pld[6])
+                                        changed["batteryCase"] = int(pld[6])
+                                        state_changed = True
 
+                                    if len(pld) >= 10:
+                                        eq_raw = pld[9]
+                                        new_eq = eq_map_rev.get(eq_raw)
+                                        if new_eq and st.get("eqPreset") != new_eq:
+                                            st["eqPreset"] = new_eq
+                                            changed["eqPreset"] = new_eq
+                                            state_changed = True
+
+                        if state_changed and changed:
+                            save_state_merged(changed)
+
+                except Exception:
+                    time.sleep(2.0)
+        finally:
+            cleanup_socket()
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
         except Exception:
-            time.sleep(2.0)
+            pass
+        try:
+            os.close(lock_fd)
+        except OSError:
+            pass
 
 
 def main():

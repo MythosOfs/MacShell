@@ -216,15 +216,23 @@ def emit(obj: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
-def split_command_lines(buffer: str, chunk: str) -> tuple[list[str], str]:
+MAX_STDIN_LINE = 64 * 1024
+
+
+def split_command_lines(buffer: str, chunk: str, max_line: int = MAX_STDIN_LINE) -> tuple[list[str], str]:
     """Append one decoded stdin chunk to `buffer`, split on newlines and return (complete lines, leftover).
 
     Every complete line in a single write is returned so none is swallowed by a buffered readline().
+    Lines larger than `max_line` are discarded (and an overlong unterminated buffer is dropped) so a
+    hostile writer cannot grow the bridge's heap without bound; later complete commands resynchronize.
     """
     buffer += chunk
     parts = buffer.split("\n")
     rest = parts.pop()
-    return parts, rest
+    if len(rest) > max_line:
+        rest = ""
+    lines = [line for line in parts if len(line) <= max_line]
+    return lines, rest
 
 
 def run_watch() -> int:
@@ -438,8 +446,13 @@ def run_watch() -> int:
         elif method_name == "UnregisterWindow":
             (win_id,) = parameters.unpack()
             wid = int(win_id)
-            entry = by_win.pop(wid, None)
-            if entry and entry["service"] in name_owners:
+            entry = by_win.get(wid)
+            # Only the service that registered the window may remove it.
+            if entry is None or entry.get("service") != sender:
+                invocation.return_value(None)
+                return
+            by_win.pop(wid, None)
+            if entry["service"] in name_owners:
                 name_owners[entry["service"]].discard(wid)
             prune_unused_subs()
             invocation.return_value(None)
@@ -497,7 +510,7 @@ def run_watch() -> int:
         None,
     )
 
-    query_seq = 0
+    query_seq_by_window: dict[Any, int] = {}
 
     def fetch_layout_async(service: str, path: str, on_done, on_error,
                            parent_id: int = 0, depth: int = MENU_DEPTH) -> None:
@@ -518,7 +531,6 @@ def run_watch() -> int:
             on_error(exc)
 
     def handle_cmd(line: str) -> None:
-        nonlocal query_seq
         try:
             msg = json.loads(line)
         except Exception:
@@ -535,12 +547,14 @@ def run_watch() -> int:
                 emit({"type": "menu", "pid": pid, "menus": [], "service": "", "path": ""})
                 return
 
-            # Generation guard: two quick queries can finish out of order; only the newest reply may win.
-            query_seq += 1
-            seq = query_seq
+            # Generation guard per window: two quick queries for the same window may finish out of order,
+            # but parallel queries for different windows must not discard each other's replies.
+            win_key = (entry.get("xid"), entry.get("service"), entry.get("path"))
+            seq = query_seq_by_window.get(win_key, 0) + 1
+            query_seq_by_window[win_key] = seq
 
             def on_layout(root: Any) -> None:
-                if seq != query_seq:
+                if query_seq_by_window.get(win_key) != seq:
                     return
                 emit({
                     "type": "menu",
@@ -551,7 +565,7 @@ def run_watch() -> int:
                 })
 
             def on_layout_error(exc: Exception) -> None:
-                if seq != query_seq:
+                if query_seq_by_window.get(win_key) != seq:
                     return
                 emit({"type": "menu", "pid": pid, "menus": [], "service": "", "path": "", "error": str(exc)})
 

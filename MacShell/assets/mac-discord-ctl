@@ -6,7 +6,10 @@ Detects active Discord clients on Hyprland + PipeWire voice streams and synchron
 microphone mute, call audio deafen, and window focus / launch without requiring any
 Discord API tokens or plugins.
 """
+import contextlib
+import fcntl
 import json
+import math
 import os
 import re
 import shutil
@@ -136,6 +139,31 @@ def save_state(st):
                 pass
 
 
+@contextlib.contextmanager
+def _state_lock():
+    lock_path = STATE_FILE + ".lock"
+    os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _parse_volume(val):
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v):
+        return None
+    return max(0.0, min(1.5, v))
+
+
 def get_status(pw_state=None, default_mic=None):
     win = get_discord_window()
     proc_running = bool(win) or bool(
@@ -191,103 +219,111 @@ def get_live_muted():
 
 
 def toggle_mute(explicit=None):
-    saved = load_saved_state()
-    saved_muted = bool(saved.get("muted", False))
-    in_streams = None
-    if explicit is not None:
-        target_bool = explicit in ("1", "true", "True")
-        live_muted, in_streams = get_live_muted()
-        current = live_muted if live_muted is not None else saved_muted
-        # The MacShell UI mutates PipeWire synchronously before spawning this script, so live already
-        # equals the target there; compare against the last applied state too so the Discord shortcut
-        # still fires, while the live check still catches mutes made inside Discord.
-        need_shortcut = target_bool != current or target_bool != saved_muted
-    else:
-        st = get_status()
-        current = st["muted"]
-        target_bool = not current
-        in_streams = st["inStreams"]
-        need_shortcut = True
-    target_mute = "1" if target_bool else "0"
-    run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", target_mute], timeout=0.8)
-    if in_streams is None:
-        in_streams, _ = get_pw_state()
-    for stream in in_streams:
-        run_cmd(["wpctl", "set-mute", str(stream["id"]), target_mute], timeout=0.8)
-    # Discord's shortcut only toggles: skip it when its state already matches the target.
-    if need_shortcut:
-        send_discord_shortcut("M")
-    saved["muted"] = target_bool
-    save_state(saved)
-    return {"ok": True, "muted": target_bool}
+    with _state_lock():
+        saved = load_saved_state()
+        saved_muted = bool(saved.get("muted", False))
+        in_streams = None
+        if explicit is not None:
+            target_bool = explicit in ("1", "true", "True")
+            live_muted, in_streams = get_live_muted()
+            current = live_muted if live_muted is not None else saved_muted
+            # The MacShell UI mutates PipeWire synchronously before spawning this script, so live already
+            # equals the target there; compare against the last applied state too so the Discord shortcut
+            # still fires, while the live check still catches mutes made inside Discord.
+            need_shortcut = target_bool != current or target_bool != saved_muted
+        else:
+            st = get_status()
+            current = st["muted"]
+            target_bool = not current
+            in_streams = st["inStreams"]
+            need_shortcut = True
+        target_mute = "1" if target_bool else "0"
+        run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", target_mute], timeout=0.8)
+        if in_streams is None:
+            in_streams, _ = get_pw_state()
+        for stream in in_streams:
+            run_cmd(["wpctl", "set-mute", str(stream["id"]), target_mute], timeout=0.8)
+        # Discord's shortcut only toggles: skip it when its state already matches the target.
+        if need_shortcut:
+            send_discord_shortcut("M")
+        saved["muted"] = target_bool
+        save_state(saved)
+        return {"ok": True, "muted": target_bool}
 
 
 def toggle_deaf(explicit=None):
-    saved = load_saved_state()
-    if explicit is not None:
-        target_deaf = explicit in ("1", "true", "True")
-    else:
-        st = get_status()
-        target_deaf = not st["deafened"]
-    target_val = "1" if target_deaf else "0"
-    in_streams, out_streams = get_pw_state()
-    for s in out_streams:
-        run_cmd(["wpctl", "set-mute", str(s["id"]), target_val], timeout=0.8)
-    if target_deaf:
-        if "muteBeforeDeafen" not in saved:
-            mic_muted, _ = get_default_mic()
-            source_before = bool(mic_muted)
-            if explicit is not None and mic_muted:
-                # The MacShell UI pre-mutes the default source before spawning toggle-deaf 1, so a
-                # live "muted" here can be the optimistic UI write. The saved last applied state
-                # still holds the state before the click.
-                source_before = bool(saved.get("muted", mic_muted))
-            saved["muteBeforeDeafen"] = {
-                "source": source_before,
-                "streams": {str(s["id"]): bool(s.get("muted")) for s in in_streams},
-            }
-        run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"], timeout=0.8)
-        for s in in_streams:
-            run_cmd(["wpctl", "set-mute", str(s["id"]), "1"], timeout=0.8)
-    else:
-        prev = saved.pop("muteBeforeDeafen", None) or {}
-        src_val = "1" if prev.get("source") else "0"
-        run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", src_val], timeout=0.8)
-        prev_streams = prev.get("streams") or {}
-        for s in in_streams:
-            sid = str(s["id"])
-            val = "1" if prev_streams.get(sid, False) else "0"
-            run_cmd(["wpctl", "set-mute", sid, val], timeout=0.8)
-        saved["muted"] = bool(prev.get("source"))
-    if explicit is None or target_deaf != bool(saved.get("deafened", False)):
-        send_discord_shortcut("D")
-    saved["deafened"] = target_deaf
-    if target_deaf:
-        saved["muted"] = True
-    save_state(saved)
-    return {"ok": True, "deafened": target_deaf}
+    with _state_lock():
+        saved = load_saved_state()
+        if explicit is not None:
+            target_deaf = explicit in ("1", "true", "True")
+        else:
+            st = get_status()
+            target_deaf = not st["deafened"]
+        target_val = "1" if target_deaf else "0"
+        in_streams, out_streams = get_pw_state()
+        for s in out_streams:
+            run_cmd(["wpctl", "set-mute", str(s["id"]), target_val], timeout=0.8)
+        if target_deaf:
+            if "muteBeforeDeafen" not in saved:
+                mic_muted, _ = get_default_mic()
+                source_before = bool(mic_muted)
+                if explicit is not None and mic_muted:
+                    # The MacShell UI pre-mutes the default source before spawning toggle-deaf 1, so a
+                    # live "muted" here can be the optimistic UI write. The saved last applied state
+                    # still holds the state before the click.
+                    source_before = bool(saved.get("muted", mic_muted))
+                saved["muteBeforeDeafen"] = {
+                    "source": source_before,
+                    "streams": {str(s["id"]): bool(s.get("muted")) for s in in_streams},
+                }
+            run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"], timeout=0.8)
+            for s in in_streams:
+                run_cmd(["wpctl", "set-mute", str(s["id"]), "1"], timeout=0.8)
+        else:
+            prev = saved.pop("muteBeforeDeafen", None) or {}
+            src_val = "1" if prev.get("source") else "0"
+            run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", src_val], timeout=0.8)
+            prev_streams = prev.get("streams") or {}
+            for s in in_streams:
+                sid = str(s["id"])
+                val = "1" if prev_streams.get(sid, False) else "0"
+                run_cmd(["wpctl", "set-mute", sid, val], timeout=0.8)
+            saved["muted"] = bool(prev.get("source"))
+        if explicit is None or target_deaf != bool(saved.get("deafened", False)):
+            send_discord_shortcut("D")
+        saved["deafened"] = target_deaf
+        if target_deaf:
+            saved["muted"] = True
+        save_state(saved)
+        return {"ok": True, "deafened": target_deaf}
 
 
 def set_voice_vol(val):
-    v = max(0.0, min(1.5, float(val)))
-    saved = load_saved_state()
-    saved["voiceVolume"] = round(v, 2)
-    save_state(saved)
-    _, out_streams = get_pw_state()
-    for s in out_streams:
-        run_cmd(["wpctl", "set-volume", str(s["id"]), f"{v:.2f}"], timeout=0.8)
-    return {"ok": True, "voiceVolume": round(v, 2)}
+    v = _parse_volume(val)
+    if v is None:
+        return {"ok": False, "error": "invalid volume"}
+    with _state_lock():
+        saved = load_saved_state()
+        saved["voiceVolume"] = round(v, 2)
+        save_state(saved)
+        _, out_streams = get_pw_state()
+        for s in out_streams:
+            run_cmd(["wpctl", "set-volume", str(s["id"]), f"{v:.2f}"], timeout=0.8)
+        return {"ok": True, "voiceVolume": round(v, 2)}
 
 
 def set_mic_vol(val):
-    v = max(0.0, min(1.5, float(val)))
-    mic_muted, _ = get_default_mic()
-    in_streams, out_streams = get_pw_state()
-    run_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", f"{v:.2f}"], timeout=0.8)
-    for s in in_streams:
-        run_cmd(["wpctl", "set-volume", str(s["id"]), f"{v:.2f}"], timeout=0.8)
-        s["volume"] = round(v, 2)
-    return get_status(pw_state=(in_streams, out_streams), default_mic=(mic_muted, v))
+    v = _parse_volume(val)
+    if v is None:
+        return {"ok": False, "error": "invalid volume"}
+    with _state_lock():
+        mic_muted, _ = get_default_mic()
+        in_streams, out_streams = get_pw_state()
+        run_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", f"{v:.2f}"], timeout=0.8)
+        for s in in_streams:
+            run_cmd(["wpctl", "set-volume", str(s["id"]), f"{v:.2f}"], timeout=0.8)
+            s["volume"] = round(v, 2)
+        return get_status(pw_state=(in_streams, out_streams), default_mic=(mic_muted, v))
 
 
 def resolve_launch_cmd():
