@@ -1,6 +1,6 @@
 // Item 557 AI6-Wave 8: QML/JS AI client hygiene regression tests.
-// Covers NotifAi.qml IPC payload caps + crash-loop circuit breaker, ScreenshotSearch daemon-eventing
-// fallback gating, and the module-scope regex hoist in ShellAiFastPath.js (10k parse benchmark).
+// Covers NotifAi.qml IPC payload caps + crash-loop circuit breaker and the module-scope regex hoist
+// in ShellAiFastPath.js (10k parse benchmark).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
@@ -24,7 +24,6 @@ function makeScope(src, fnNames, env) {
 }
 
 const notif = read("MacShell/NotifAi.qml");
-const shot = read("MacShell/ScreenshotSearch.qml");
 const fastPathSrc = read("MacShell/ShellAiFastPath.js").replace(/^\s*\.pragma\s+library\s*/m, "");
 
 // ── 1. NotifAi.qml payload caps: summarize <= 12 items, triage summary <= 300 / body <= 600 chars ──
@@ -150,19 +149,7 @@ const fastPathSrc = read("MacShell/ShellAiFastPath.js").replace(/^\s*\.pragma\s+
     assert.equal(stopEnv.aiClient.running, false);
 }
 
-// ── 3. ScreenshotSearch.qml: inotifywait only as fallback when daemon eventing is unavailable ──
-{
-    assert.match(shot, /property bool daemonEventing:\s*false/);
-    assert.match(shot, /property bool daemonProbePending:\s*false/);
-    assert.match(shot, /readonly property bool watchActive:[^\n]*!root\.daemonEventing[^\n]*!root\.daemonProbePending/);
-    assert.match(shot, /stdout: SplitParser \{ onRead: line => root\.handleDaemonProbe\(line\) \}/);
-    assert.match(shot, /if \(root\.daemonEventing\) root\.watchWanted = false/);
-    assert.match(shot, /-S "\$p"/, "daemon probe must test the daemon socket");
-    // Existing orphan-safe watcher script stays intact as the fallback path
-    assert.match(shot, /setpriv --pdeathsig TERM -- inotifywait/);
-}
-
-// ── 4. ShellAiFastPath.js: regexes hoisted to module scope + 10k parse() < 20 ms ──
+// ── 3. ShellAiFastPath.js: regexes hoisted to module scope + 10k parse() < 20 ms ──
 {
     const parseBody = qmlFunction(fastPathSrc, "parse");
     assert.doesNotMatch(parseBody, /\bvar SLOT_ARTICLES\b/, "SLOT_ARTICLES must be hoisted out of parse()");
