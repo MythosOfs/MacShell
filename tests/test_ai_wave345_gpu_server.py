@@ -509,6 +509,57 @@ class RouterSlotsAreVerbatim(unittest.TestCase):
         self.assertEqual(self.route("timer 5 minuten", 'start_timer minutes=5, label="Nudeln"')[1],
                          ["timer 5 minuten"])
 
+    def test_cancel_during_tiny_router(self):
+        """AI2-BUG-009 / AI2-BUG-015: cancel aborts a slow router request and skips chat fallback."""
+        started = threading.Event()
+        release = threading.Event()
+
+        class SlowRouter(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                started.set()
+                release.wait(timeout=3.0)
+                b = json.dumps({"choices": [{"message": {"content": "chat"}}]}).encode()
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(b)))
+                    self.end_headers()
+                    self.wfile.write(b)
+                except OSError:
+                    pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), SlowRouter)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        d = core.Daemon.__new__(core.Daemon)
+        core.LlamaSlot.__init__(d)
+        d.router = core.LlamaSlot()
+        chat_calls = []
+        cancel = threading.Event()
+        try:
+            def cancel_soon():
+                started.wait(timeout=2.0)
+                cancel.set()
+
+            threading.Thread(target=cancel_soon, daemon=True).start()
+            with unittest.mock.patch.object(d, "_prepare_backend",
+                                            lambda force_chat=False: chat_calls.append("prep") or (None, ("h", 1, "k"))), \
+                    unittest.mock.patch.object(d, "_answer_chat",
+                                               lambda *a, **k: chat_calls.append("chat") or {"ok": True}):
+                t0 = time.monotonic()
+                out = d._answer_tiny("Was ist ein Thread?", "127.0.0.1", srv.server_address[1], "k", cancel=cancel)
+                elapsed = time.monotonic() - t0
+            self.assertEqual(out, {"ok": False, "error": "cancelled", "answer": ""})
+            self.assertEqual(chat_calls, [], "chat model must not start after cancel during router")
+            self.assertLess(elapsed, 1.5, "cancel waited for the full slow router response")
+        finally:
+            release.set()
+            srv.shutdown()
+            srv.server_close()
+
 
 class ParallelPrewarm(Sandbox):
     """AI-PERF-009: Spotlight-open loads the chat model next to the router, so a `chat` question does not wait."""

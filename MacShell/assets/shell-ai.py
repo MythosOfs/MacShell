@@ -242,6 +242,13 @@ def ask(question: str) -> dict:
         return {"ok": False, "error": "empty", "answer": ""}
     if not load_config()["aiEnabled"]:
         return DISABLED_REPLY
+    if not mode:
+        fast = _core().server_fast_path(question)
+        if fast is not None:
+            d = _core().Daemon.__new__(_core().Daemon)
+            res = d.finish({"actions": [fast], "answer": ""})
+            res["fastPath"] = True
+            return res
     req = {"op": "ask", "q": question}
     if mode:
         req["context"] = {"mode": mode}
@@ -297,7 +304,8 @@ def _client_request(req: dict, client) -> None:
             client.write({"type": "done", "id": req_id, **DISABLED_REPLY})
             return
         _cancel_asks(client)
-        body = {"op": "ask", "q": q, "stream": bool(req.get("stream", True)) and mode != "screen",
+        # AI2-PERF-009: allow streaming for mode === "screen" too (SpotlightContent.qml shows deltas immediately).
+        body = {"op": "ask", "q": q, "stream": bool(req.get("stream", True)),
                 "context": ctx if mode else None}
         timeout = ask_timeout(mode)
         client.open(lambda: _with_daemon(lambda: _ac().open_unix(_sock_path(), body, timeout)), req_id, "done",

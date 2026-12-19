@@ -196,7 +196,155 @@ TOOLS = {
     "list_reminders": {"description": "Show the most recent saved reminders.", "params": {}},
 }
 
+# Multi-slot shared GPU server (AI2-PERF-010): 3 concurrent KV slots when free VRAM >= 6 GiB, else 1 slot.
+MULTISLOT_MIN_FREE_VRAM = 6 * 1024 ** 3
+MULTISLOT_COUNT = 3
+MULTISLOT_CTX = 12288
+MULTISLOT_KV_TYPE = "q8_0"
+SHARED_IDLE_HIGH_VRAM = 600.0
+
+SLOT_CHAT = 0
+SLOT_WRITING = 1
+SLOT_NOTIF = 2
+
+ROLE_SLOTS = {
+    "chat": SLOT_CHAT,
+    "shell": SLOT_CHAT,
+    "shell-ai": SLOT_CHAT,
+    "writing": SLOT_WRITING,
+    "writing-tools": SLOT_WRITING,
+    "notif": SLOT_NOTIF,
+    "notif-ai": SLOT_NOTIF,
+    "summary": SLOT_NOTIF,
+    "transcribe-summary": SLOT_NOTIF,
+    "live-transcribe": SLOT_NOTIF,
+}
+
+VISION_MAX_SIDE = 1440
+VISION_JPEG_QUALITY = 85
+
 _PROVIDERS_MOD = None
+_FP_COMPILED = None
+
+
+def _fast_path_res():
+    """Compile server fast-path regexes lazily so cold imports stay minimal."""
+    global _FP_COMPILED
+    if _FP_COMPILED is not None:
+        return _FP_COMPILED
+    r = _re()
+    I = r.IGNORECASE
+    _FP_COMPILED = {
+        "question_head": r.compile(
+            r"^(?:was|wie|warum|wieso|weshalb|wann|wer|wo|wohin|woher|welch\w*|"
+            r"what|how|why|when|who|where|which|erkl[äa]r\w*|explain|tell\s+me|"
+            r"sag\s+mir|ist|sind|kann|kannst|k[öo]nntest|darf|gibt\s+es|"
+            r"is|are|can|could|does|do\s+you|should)\b", I),
+        "multi_clause": r.compile(
+            r"(?:;\s*\S|,|\s+(?:dann|then|oder|or|aber|but|und|and)\s+)", I),
+        "polite_lead": r.compile(r"^(?:bitte|please)\s+", I),
+        "polite_tail": r.compile(r"\s+(?:bitte|please)$", I),
+        "reminders_de": r.compile(
+            r"^(?:(?:(?:zeig(?:e)?|gib|liste?)(?:\s+mir)?(?:\s+mal)?|[öo]ffne)\s+"
+            r"(?:(?:meine|die|alle)\s+)?(?:letzten?\s+|neuesten?\s+|aktuellen?\s+)?|"
+            r"(?:meine|alle|letzten?|neuesten?|aktuellen?)\s+)?"
+            r"erinnerungen(?:\s+(?:an|auf|anzeigen|auflisten|zeigen))?$", I),
+        "reminders_en": r.compile(
+            r"^(?:(?:(?:show|list|view|get)(?:\s+me)?)\s+"
+            r"(?:(?:my|the|all)\s+)?(?:recent\s+|latest\s+|saved\s+)?|"
+            r"(?:my|all|recent|latest|saved)\s+)?reminders$", I),
+        # Explicit notes/files/documents scope (DE/EN)
+        "search_scoped": (
+            r.compile(r"^(?:such(?:e)?|find(?:e)?)(?:\s+mal)?\s+(?:nach\s+)?(?:(?:meine[nr]?|den|die)\s+)?"
+                      r"(?:notizen|dateien|dokumente[n]?|notes|files|documents)\s+"
+                      r"(?:[üu]ber|zu|zum|zur|mit|von|about|on|for|mentioning)\s+(.+)$", I),
+            r.compile(r"^(?:such(?:e)?|find(?:e)?)(?:\s+mal)?\s+(?:nach\s+)?(.+?)\s+"
+                      r"in\s+(?:(?:meine[nr]?|den)\s+)?(?:notizen|dateien|dokumente[n]?|notes|files|documents)$", I),
+            r.compile(r"^(?:such(?:e)?|find(?:e)?)(?:\s+mal)?\s+in\s+(?:(?:meine[nr]?|den)\s+)?"
+                      r"(?:notizen|dateien|dokumente[n]?|notes|files|documents)\s+nach\s+(.+)$", I),
+            r.compile(r"^(?:search|find)\s+(?:(?:my|the)\s+)?(?:notes|files|documents)\s+"
+                      r"(?:for|about|on|mentioning)\s+(.+)$", I),
+            r.compile(r"^(?:search|find)\s+(?:for\s+)?(.+?)\s+in\s+(?:(?:my|the)\s+)?(?:notes|files|documents)$", I),
+        ),
+        # Bare "suche nach <term>" / "search for <term>" (strictly guarded against chat/knowledge phrases)
+        "search_bare": r.compile(r"^(?:such(?:e)?(?:\s+mal)?\s+nach|search\s+for)\s+(.+)$", I),
+        "slot_bad_chars": r.compile(r"[?!:;\"<>\\\x00-\x1f\x7f]"),
+        "slot_question": r.compile(
+            r"\b(?:was|wie|warum|wieso|weshalb|wann|wer|wo|wohin|woher|welch\w*|ob|"
+            r"what|how|why|when|who|where|which)\b", I),
+        "slot_blocked_pronoun": r.compile(
+            r"^(?:it|this|that|them|these|those|something|anything|everything|nothing|"
+            r"es|das|dies|etwas|irgendwas|alles|nichts|mir|mich|dich|uns)$", I),
+        "bare_bad_lead": r.compile(
+            r"^(?:a|an|the|ein|eine|einer|einem|einen|eines|der|die|das|den|dem|des|"
+            r"irgendein\w*|gute[rnms]?|beste[rnms]?|neue[rnms]?|sch[öo]ne[rnms]?|"
+            r"f[üu]r|for|of|von|mit|with|zu|to|[üu]ber|about|auf|in|an|by)\b", I),
+        "bare_bad_word": r.compile(
+            r"\b(?:erkl[äa]rung\w*|explanation\w*|anleitung\w*|tutorial\w*|guide\w*|"
+            r"info|infos|information\w*|definition\w*|bedeutung\w*|meaning\w*|"
+            r"beispiel\w*|example\w*|idee\w*|idea\w*|antwort\w*|answer\w*|"
+            r"frage\w*|question\w*|tipp\w*|tip|tips|rezept\w*|recipe\w*|"
+            r"restaurant\w*|pizzeria\w*|hotel\w*|wetter|weather|news|nachrichten|"
+            r"geschichte\w*|story|l[öo]sung\w*|solution\w*|hilfe|help|"
+            r"film\w*|movie\w*|song\w*|musik|music|bild\w*|image\w*|photo\w*|foto\w*|"
+            r"youtube|google|wikipedia|web|internet|online|"
+            r"erinnerung\w*|reminder\w*|fehler|error|problem\w*|"
+            r"grund|reason\w*|ursache\w*|cause\w*|vergleich\w*|comparison\w*|"
+            r"empfehlung\w*|recommendation\w*|[üu]bersicht\w*|overview\w*|"
+            r"zusammenfassung\w*|summary|f[üu]r|for|of)\b", I),
+    }
+    return _FP_COMPILED
+
+
+def _clean_search_slot(raw: str, rx: dict, *, bare: bool) -> str:
+    s = str(raw or "").strip()
+    if len(s) >= 2 and s[0] in ("'", '"', "„", "“") and s[-1] in ("'", '"', "“", "”"):
+        s = s[1:-1].strip()
+    s = " ".join(s.split()).rstrip(".!").strip()
+    if len(s) < 2 or len(s) > 60:
+        return ""
+    if rx["slot_bad_chars"].search(s) or rx["slot_question"].search(s):
+        return ""
+    if rx["slot_blocked_pronoun"].match(s):
+        return ""
+    words = s.split()
+    max_words = 3 if bare else 4
+    if len(words) > max_words:
+        return ""
+    if bare and (rx["bare_bad_lead"].match(s) or rx["bare_bad_word"].search(s)):
+        return ""
+    return s
+
+
+def server_fast_path(question: str) -> dict | None:
+    """AI2-PERF-002: <1 ms deterministic server fast-path for unambiguous list_reminders & search_files queries.
+
+    Returns a validated {"tool": ..., "args": ...} dict, or None so the query goes through the router/chat LLM.
+    """
+    raw = clean_text(str(question or ""), MAX_QUESTION).strip()
+    if not raw or len(raw) > 120 or raw.endswith("?"):
+        return None
+    s = " ".join(raw.rstrip(".!").split())
+    if not s:
+        return None
+    rx = _fast_path_res()
+    if rx["question_head"].match(s) or rx["multi_clause"].search(s):
+        return None
+    s = rx["polite_tail"].sub("", rx["polite_lead"].sub("", s)).strip()
+    if not s:
+        return None
+    if rx["reminders_de"].match(s) or rx["reminders_en"].match(s):
+        return {"tool": "list_reminders", "args": {}}
+    for pat in rx["search_scoped"]:
+        m = pat.match(s)
+        if m:
+            q = _clean_search_slot(m.group(1), rx, bare=False)
+            return validate_action("search_files", {"query": q}) if q else None
+    m = rx["search_bare"].match(s)
+    if m:
+        q = _clean_search_slot(m.group(1), rx, bare=True)
+        return validate_action("search_files", {"query": q}) if q else None
+    return None
 
 
 def _fold(s: str) -> str:
@@ -591,18 +739,57 @@ LEASE_HOLD = 180.0                  # a lease keeps the server this long: the lo
 _LEASE_OWNED: set = set()           # (port, pid, key) of listeners this process has already proven
 
 
-def lease_shared_text(model: str) -> tuple[str, int, str] | None:
+def slot_for_role(role: str | None, num_slots: int = 1) -> int:
+    """AI2-PERF-010: fixed llama-server id_slot mapping when running multi-slot GPU."""
+    if num_slots <= 1:
+        return 0
+    key = str(role or "").strip().lower()
+    slot = ROLE_SLOTS.get(key, SLOT_CHAT)
+    return slot if 0 <= slot < num_slots else 0
+
+
+def resolve_gpu_slots(model: str = "", draft: str = "", *, server: str | None = None) -> int:
+    """Use 3 concurrent KV slots on shared GPU when free VRAM >= 6 GiB (and covers model + KV + reserve), else 1."""
+    is_gpu = ("--shared" in resolve_llama_prefix(server)) if server is not None else _h("gpu_prefix")()
+    if not is_gpu:
+        return 1
+    free = _h("vram_free_bytes")()
+    if free is None:
+        return 1
+    need = MULTISLOT_MIN_FREE_VRAM
+    extra = 0
+    for p in (model, draft):
+        if p:
+            try:
+                extra += os.path.getsize(p)
+            except OSError:
+                pass
+    if extra:
+        need = max(need, extra + VRAM_WORK + (512 * 1024 ** 2) + VRAM_RESERVE)
+    return MULTISLOT_COUNT if free >= need else 1
+
+
+def lease_shared_text(model: str, role: str = "") -> tuple[str, int, str] | None:
     """AI-PERF-003 client: borrow the Shell AI daemon's GPU llama-server for `model` (Writing Tools, Notif AI).
 
     Returns (host, port, key), or None when the caller should run its own CPU server: no gpu-job, no VRAM
     headroom, Shell AI uses another model, or the daemon is unreachable. The Bearer key is only handed back
     after this process proved that the port belongs to the pid the daemon reported."""
+    got = lease_shared_text_with_slot(model, role=role)
+    return got[:3] if got is not None else None
+
+
+def lease_shared_text_with_slot(model: str, role: str = "") -> tuple[str, int, str, int] | None:
+    """Same as lease_shared_text(), also returning the assigned llama-server id_slot (AI2-PERF-010)."""
     if not gpu_prefix():
         return None
     sock = os.path.join(_core.runtime_dir(), SHELL_AI_SOCK)
     argv = [sys.executable, "-S", "-I", "-B", os.path.join(HERE, "shell-ai.py"), "serve"]
+    req = {"op": "lease", "model": model}
+    if role:
+        req["role"] = role
     try:
-        r = _core.with_daemon(lambda: _core.request_unix(sock, {"op": "lease", "model": model}, LEASE_TIMEOUT),
+        r = _core.with_daemon(lambda: _core.request_unix(sock, req, LEASE_TIMEOUT),
                               lambda: _core.spawn_daemon(argv))
     except (OSError, ValueError):
         return None
@@ -617,7 +804,9 @@ def lease_shared_text(model: str) -> tuple[str, int, str] | None:
         if not _core.port_owned_by_process_group(port, pid):
             return None
         _LEASE_OWNED.add((port, pid, key))
-    return ("127.0.0.1", port, key)
+    slot = r.get("slot")
+    slot = slot if (type(slot) is int and slot >= 0) else 0
+    return ("127.0.0.1", port, key, slot)
 
 
 def drop_shared_lease() -> None:
@@ -626,23 +815,35 @@ def drop_shared_lease() -> None:
 
 
 def build_llama_cmd(model: str, port: int, keyfile: Path,
-                    server: str | None = None, draft: str | None = None) -> list[str]:
-    """Build the optimized llama-server command line (including MTP draft pairing when available)."""
+                    server: str | None = None, draft: str | None = None,
+                    slots: int | None = None) -> list[str]:
+    """Build the optimized llama-server command line (MTP draft pairing + AI2-PERF-010 multi-slot KV)."""
+    mtp = _h("find_mtp_draft")(model) if draft is None else draft
+    if slots is None:
+        slots = resolve_gpu_slots(model, mtp, server=server)
+    np_slots = MULTISLOT_COUNT if slots >= MULTISLOT_COUNT else 1
+    flags = AI_RUNTIME.text_server_flags(
+        ctx=MULTISLOT_CTX if np_slots > 1 else None,
+        cpu_only=False,
+    )
     cmd = [
         *resolve_llama_prefix(server),
         "-m", model,
         "--host", "127.0.0.1",
         "--port", str(port),
-        "-np", "1",
+        "-np", str(np_slots),
         "--no-warmup",
         "-ngl", "99",
-        *AI_RUNTIME.text_server_flags(cpu_only=False),
+        *flags,
+    ]
+    if np_slots > 1:
+        cmd.extend(["-ctk", MULTISLOT_KV_TYPE, "-ctv", MULTISLOT_KV_TYPE])
+    cmd.extend([
         "--jinja",
         "--no-webui",
         "--alias", "macshell-shell-ai",
         "--api-key-file", str(keyfile),
-    ]
-    mtp = _h("find_mtp_draft")(model) if draft is None else draft
+    ])
     if mtp:
         cmd.extend(["--spec-type", "draft-mtp", "-md", mtp])
     return cmd
@@ -812,12 +1013,45 @@ def build_vision_cmd(model: str, mmproj: str, port: int, keyfile: Path,
     ]
 
 
+def _image_mime_from_b64(image_b64: str) -> str:
+    return "image/jpeg" if image_b64.startswith("/9j/") else "image/png"
+
+
+def resize_image_jpeg(data: bytes, max_side: int = VISION_MAX_SIDE,
+                      quality: int = VISION_JPEG_QUALITY) -> tuple[bytes, str]:
+    """AI2-PERF-009: downscale large PNG screenshots to <= max_side JPEG for smaller base64 and faster mmproj.
+
+    Falls back to the original PNG bytes when ImageMagick is unavailable, input is not PNG, or resizing fails.
+    """
+    if not data or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return data, "image/jpeg" if data.startswith(b"\xff\xd8\xff") else "image/png"
+    magick = _shutil().which("magick")
+    if not magick:
+        return data, "image/png"
+    try:
+        proc = _subprocess().run(
+            [magick, "-limit", "thread", "2", "-limit", "width", "16384",
+             "-limit", "height", "16384", "-limit", "memory", "384MiB",
+             "-limit", "map", "768MiB", "-limit", "disk", "0",
+             "png:-[0]", "-resize", f"{max_side}x{max_side}>",
+             "-background", "white", "-alpha", "remove", "-strip",
+             "-quality", str(quality), "jpeg:-"],
+            input=data, capture_output=True, timeout=10, check=False,
+        )
+        if proc.returncode == 0 and proc.stdout and proc.stdout.startswith(b"\xff\xd8\xff"):
+            if len(proc.stdout) < len(data):
+                return proc.stdout, "image/jpeg"
+    except (OSError, _subprocess().SubprocessError):
+        pass
+    return data, "image/png"
+
+
 def capture_screen_b64() -> tuple[str, dict, str]:
     """Capture the active window into a 0700 temp dir and return base64 image + window + error.
 
     The temporary PNG never outlives this function: the directory is removed as soon as the bytes are in RAM,
-    before the slow vision request. The 0700 directory protects the file even while grim creates it with the
-    process umask, and cleanup runs on every path (including errors).
+    before resizing and before the slow vision request. The 0700 directory protects the file even while grim
+    creates it with the process umask, and cleanup runs on every path (including errors).
     """
     tmp_dir = _Path(_c("tempfile").mkdtemp(prefix="macshell-screen-"))
     try:
@@ -830,9 +1064,10 @@ def capture_screen_b64() -> tuple[str, dict, str]:
             return "", win, "Der Screenshot konnte nicht gelesen werden."
         if not data:
             return "", win, "Der Screenshot ist leer."
-        return _base64().b64encode(data).decode("ascii"), win, ""
     finally:
         _shutil().rmtree(tmp_dir, ignore_errors=True)
+    resized, _mime = _h("resize_image_jpeg")(data)
+    return _base64().b64encode(resized).decode("ascii"), win, ""
 
 
 def capture_active_window(path: Path, runner=None) -> tuple[str, dict]:
@@ -1146,19 +1381,25 @@ class LlamaSlot:
         self.model = ""
         self.draft = ""
         self.tiny = False
+        self.num_slots = 1
         self.port = 0
         self.key = ""
         self.warmed = False
         self._verified = False
         self._starting = False
+        self._warm_seq = 0
+        self._warm_for_proc = None
 
     def stop_llama(self) -> None:
         self._lease = None
+        self._warm_seq += 1
+        self._warm_for_proc = None
         p, self.proc = self.proc, None
         _core.terminate_group(p)
         self.model = ""
         self.draft = ""
         self.tiny = False
+        self.num_slots = 1
         self.warmed = False
         self._verified = False
         self._starting = False
@@ -1167,8 +1408,22 @@ class LlamaSlot:
         """The server died by itself: forget it, the next question starts a new one."""
         if self.proc and self.proc.poll() is not None:
             self._lease = None
+            self._warm_seq += 1
+            self._warm_for_proc = None
             self.proc, self.model, self.draft, self.warmed, self._verified = None, "", "", False, False
+            self.num_slots = 1
             self._starting = False
+
+    def _is_healthy(self) -> bool:
+        if not self.proc or self.proc.poll() is not None or not self.port:
+            return False
+        if not _h("_port_owned_by_process_group")(self.port, self.proc.pid):
+            return False
+        try:
+            status, _ = _h("http_json")("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
+            return status == 200
+        except (OSError, _http().HTTPException):
+            return False
 
     def ensure_llama(self, model: str, tiny: bool = False) -> str:
         draft = "" if tiny else _h("find_mtp_draft")(model)
@@ -1210,9 +1465,11 @@ class LlamaSlot:
         log = _Path(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")) / "macshell" / self.log_name
         log.parent.mkdir(parents=True, exist_ok=True)
         if tiny:
+            slots = 1
             cmd = build_tiny_cmd(model, self.port, keyfile)
         else:
-            cmd = build_llama_cmd(model, self.port, keyfile, draft=draft)
+            slots = resolve_gpu_slots(model, draft)
+            cmd = build_llama_cmd(model, self.port, keyfile, draft=draft, slots=slots)
         try:
             # 0600 + O_NOFOLLOW: the log can contain prompt fragments and must not be written through
             # a symlink planted in ~/.cache.
@@ -1225,6 +1482,9 @@ class LlamaSlot:
         self.model = model
         self.draft = draft
         self.tiny = tiny
+        self.num_slots = slots
+        self._warm_seq += 1
+        self._warm_for_proc = None
         self._starting = True
         return ""
 
@@ -1265,7 +1525,8 @@ class LlamaSlot:
         return "the model did not start in time (GPU busy?)"
 
     def _publish_lease(self) -> None:
-        self._lease = (self.proc, self.port, self.key, self.model, getattr(self, "tiny", False))
+        self._lease = (self.proc, self.port, self.key, self.model, getattr(self, "tiny", False),
+                       getattr(self, "num_slots", 1))
 
 
 class Daemon(LlamaSlot):
@@ -1423,27 +1684,100 @@ class Daemon(LlamaSlot):
         model = os.path.expanduser(cfg["aiModel"]) or select_auto_model()
         return model if model and model.endswith(".gguf") and os.path.isfile(model) else ""
 
-    def _start_chat_beside_router(self) -> None:
+    def _effective_idle(self) -> float:
+        """AI2-PERF-006: keep the shared GPU server warm longer when VRAM is plentiful to avoid the 10 s gpu-job
+        FaultWindows teardown penalty, while unloading promptly under VRAM pressure."""
+        if os.environ.get("MACSHELL_SHELL_AI_IDLE"):
+            return self.idle
+        if self.proc and self.proc.poll() is None and not self.tiny and _h("gpu_prefix")():
+            free = _h("vram_free_bytes")()
+            if free is not None:
+                if free < VRAM_RESERVE:
+                    return 0.0
+                if free >= MULTISLOT_MIN_FREE_VRAM:
+                    return max(self.idle, SHARED_IDLE_HIGH_VRAM)
+        return self.idle
+
+    def _chat_warm_body(self) -> dict:
+        body = {
+            "model": "macshell-shell-ai", "temperature": 0.0, "max_tokens": 1,
+            "cache_prompt": True,
+            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": "."}],
+            "tools": openai_tools(), "tool_choice": "auto",
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        if getattr(self, "num_slots", 1) > 1:
+            body["id_slot"] = SLOT_CHAT
+        return body
+
+    def _spawn_chat_prefix_warmup(self) -> None:
+        """AI2-BUG-019 / AI2-PERF-006: wait for the async chat server's /health (no spawn!) and run a 1-token
+        KV-prefix warmup for SYSTEM_PROMPT + 9 tools so the first chat question hits ~17 ms TTFT instead of 172 ms."""
+        proc = self.proc
+        if proc is None or proc.poll() is not None or self.tiny or self.warmed or self._warm_for_proc is proc:
+            return
+        port, key, warm_seq = self.port, self.key, self._warm_seq
+        warm_body = self._chat_warm_body()
+        self._warm_for_proc = proc
+
+        def wait_and_warm() -> None:
+            owned = False
+            end = time.monotonic() + START_TIMEOUT
+            while time.monotonic() < end:
+                if self._stopping or self._warm_seq != warm_seq or self.proc is not proc or proc.poll() is not None:
+                    return
+                if self.warmed:
+                    return
+                if owned or _h("_port_accepts")(port):
+                    if not owned and not _h("_port_owned_by_process_group")(port, proc.pid):
+                        return
+                    owned = True
+                    try:
+                        status, _ = _h("http_json")("127.0.0.1", port, "GET", "/health", None, key, 0.5)
+                        if status == 200:
+                            break
+                    except (OSError, _http().HTTPException):
+                        pass
+                time.sleep(HEALTH_POLL_SEC)
+            else:
+                return
+            if self._stopping or self._warm_seq != warm_seq or self.proc is not proc or proc.poll() is not None or self.warmed:
+                return
+            try:
+                status, _ = _h("http_json")("127.0.0.1", port, "POST", "/v1/chat/completions", warm_body, key, 15.0)
+                if status == 200 and self._warm_seq == warm_seq and self.proc is proc and not self._stopping:
+                    self.warmed = True
+            except (OSError, _http().HTTPException):
+                pass
+
+        _c("threading").Thread(target=wait_and_warm, daemon=True).start()
+
+    def _start_chat_beside_router(self) -> bool:
         """AI-PERF-009: with the tiny router on, opening Spotlight also starts loading the chat model, so a question
         the router hands to `chat` (or an @sel question) does not wait for the load. ensure_llama() later waits for
         /health instead of restarting it. Runs on the worker thread like every spawn (PR_SET_PDEATHSIG)."""
         cfg = _h("load_config")()
         if not (cfg["aiEnabled"] and cfg["aiTinyEnabled"]) or cfg["aiEndpoint"] or not resolve_tiny_model(cfg["aiTinyModel"]):
-            return
+            return False
         model = self._chat_model(cfg)
         if not model:
-            return
+            return False
         draft = _h("find_mtp_draft")(model)
         if self.proc and self.proc.poll() is None and self.model == model and self.draft == draft and not self.tiny:
-            return
+            if not self.warmed:
+                self._spawn_chat_prefix_warmup()
+            return True
         if gpu_prefix() and not _h("gpu_headroom")(model, draft):
-            return                      # gpu-job would refuse it (exit 75); the question itself decides later
+            return False                # gpu-job would refuse it (exit 75); the question itself decides later
         self.stop_llama()
         err = self.start_llama(model, False, draft)
         if err:
             print(f"shell-ai: chat prewarm failed ({err})", file=sys.stderr)
+            return False
+        self._spawn_chat_prefix_warmup()
+        return True
 
-    def lease(self, model: str) -> dict:
+    def lease(self, model: str, role: str = "") -> dict:
         """AI-PERF-003: lend this chat llama-server (GPU, gpu-job --shared) to Writing Tools and Notif AI when they use
         the same GGUF, instead of each loading its own CPU copy. Same model, so their sampling and prompts are
         unchanged; the server still unloads after aiIdleSec without questions or leases."""
@@ -1467,21 +1801,24 @@ class Daemon(LlamaSlot):
         err = self.ensure_llama(model)
         if err:
             return {"ok": False, "error": "server"}
-        return self._lease_reply(self._lease, model) or {"ok": False, "error": "server"}
+        return self._lease_reply(self._lease, model, role=role) or {"ok": False, "error": "server"}
 
-    def _lease_reply(self, lease: tuple | None, model: str) -> dict | None:
+    def _lease_reply(self, lease: tuple | None, model: str, role: str = "") -> dict | None:
         """The reply for one snapshot of the proven server, or None when it is gone or serves another model."""
         if lease is None:
             return None
-        proc, port, key, served, tiny = lease
+        proc, port, key, served, tiny = lease[:5]
+        num_slots = lease[5] if len(lease) > 5 else 1
         if tiny or proc.poll() is not None or os.path.realpath(served) != os.path.realpath(model):
             return None
         # A borrowed request may run up to Writing Tools' 180 s timeout without another lease: do not idle out under it.
         self.last = max(self.last, time.monotonic() + max(0.0, LEASE_HOLD - self.idle))
-        return {"ok": True, "port": port, "key": key, "pid": proc.pid, "model": served}
+        slot = slot_for_role(role, num_slots)
+        return {"ok": True, "port": port, "key": key, "pid": proc.pid, "model": served,
+                "slot": slot, "slots": num_slots}
 
     def prewarm(self) -> dict:
-        self._start_chat_beside_router()
+        chat_warm_started = self._start_chat_beside_router()
         err_reply, backend = self._prepare_backend()
         if err_reply or not backend:
             return err_reply or {"ok": False, "error": "server"}
@@ -1494,25 +1831,24 @@ class Daemon(LlamaSlot):
                                           {"role": "user", "content": "hallo"}]}
             else:
                 # 1-token prefix-cache warmup so SYSTEM_PROMPT + 9 tools stay hot in KV slot 0
-                warm_body = {
-                    "model": "macshell-shell-ai", "temperature": 0.0, "max_tokens": 1,
-                    "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": "."}],
-                    "tools": openai_tools(), "tool_choice": "auto",
-                    "chat_template_kwargs": {"enable_thinking": False},
-                }
+                warm_body = self._chat_warm_body()
             try:
                 status, _ = _h("http_json")(host, port, "POST", "/v1/chat/completions", warm_body, key, 15.0)
                 if status == 200:
                     slot.warmed = True
             except (OSError, _http().HTTPException):
                 pass
-        return {"ok": True, "warmed": slot.warmed, "model": slot.model, "draft": slot.draft, "tiny": self._routed}
+        return {"ok": True, "warmed": slot.warmed, "model": slot.model, "draft": slot.draft,
+                "tiny": self._routed, "chatWarmStarted": bool(chat_warm_started)}
 
     def _answer_chat(self, question: str, host: str, port: int, key: str, on_delta=None, cancel=None) -> dict:
         body = {"model": "macshell-shell-ai", "temperature": 0.2, "max_tokens": 400,
+                "cache_prompt": True,
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": question}],
                 "tools": openai_tools(), "tool_choice": "auto",
                 "chat_template_kwargs": {"enable_thinking": False}}
+        if getattr(self, "num_slots", 1) > 1:
+            body["id_slot"] = SLOT_CHAT
         try:
             if on_delta is not None:
                 status, data = http_chat_stream(host, port, body, key, ASK_TIMEOUT, on_delta, cancel=cancel)
@@ -1524,7 +1860,8 @@ class Daemon(LlamaSlot):
         if status == 499:
             return {"ok": False, "error": "cancelled", "answer": ""}
         if status == 408:
-            self.stop_llama()
+            if not self._is_healthy():      # AI2-PERF-006: keep a healthy server to avoid the 10 s gpu-job cooldown
+                self.stop_llama()
             return {"ok": False, "error": "timeout", "answer": "The model did not answer in time."}
         if status != 200:
             return {"ok": False, "error": "request", "answer": f"The model returned HTTP {status}."}
@@ -1532,15 +1869,24 @@ class Daemon(LlamaSlot):
         return self.finish(parse_reply(data))
 
     def _answer_tiny(self, question: str, host: str, port: int, key: str, on_delta=None, cancel=None) -> dict:
+        if cancel is not None and cancel.is_set():
+            return {"ok": False, "error": "cancelled", "answer": ""}
         body = {"model": "macshell-shell-ai-tiny", "temperature": 0.0, "max_tokens": TINY_MAX_TOKENS,
                 "messages": [{"role": "system", "content": TINY_SYSTEM_PROMPT},
                              {"role": "user", "content": question}]}
         try:
-            status, data = _h("http_json")(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
+            # AI2-BUG-009: pass cancel (with on_delta=None so wire tokens never leak) so Escape stops the router.
+            status, data = self._complete(host, port, body, key, ASK_TIMEOUT, on_delta=None, cancel=cancel)
         except (OSError, _http().HTTPException) as e:
             # A hung router is dropped like a hung chat model: kept "verified", it cost every later ask ASK_TIMEOUT
             self.router.stop_llama()
             return {"ok": False, "error": "request", "answer": f"The model did not answer ({e.__class__.__name__})."}
+        if status == 499 or (cancel is not None and cancel.is_set()):
+            return {"ok": False, "error": "cancelled", "answer": ""}
+        if status == 408:
+            if not self.router._is_healthy():
+                self.router.stop_llama()
+            return {"ok": False, "error": "timeout", "answer": "The model did not answer in time."}
         if status != 200:
             return {"ok": False, "error": "request", "answer": f"The model returned HTTP {status}."}
         self.router.warmed = True
@@ -1555,10 +1901,14 @@ class Daemon(LlamaSlot):
         if parsed["kind"] == "actions" and not slots_verbatim(question, parsed["actions"]):
             parsed = {"kind": "chat"}       # AI-BUG-009: a slot the router made up is not the user's words
         if parsed["kind"] == "chat":
+            if cancel is not None and cancel.is_set():
+                return {"ok": False, "error": "cancelled", "answer": ""}
             # Free question: hand it to the chat model (same fallback as today's single-model path).
             err_reply, backend = self._prepare_backend(force_chat=True)
             if err_reply or not backend:
                 return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
+            if cancel is not None and cancel.is_set():
+                return {"ok": False, "error": "cancelled", "answer": ""}
             return self._answer_chat(question, backend[0], backend[1], backend[2], on_delta, cancel)
         return self.finish({"actions": parsed["actions"], "answer": ""})
 
@@ -1601,8 +1951,11 @@ class Daemon(LlamaSlot):
             return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
         host, port, key = backend
         body = {"model": "macshell-shell-ai", "temperature": 0.2, "max_tokens": 400,
+                "cache_prompt": True,
                 "messages": build_selection_messages(question, sel, win),
                 "chat_template_kwargs": {"enable_thinking": False}}
+        if getattr(self, "num_slots", 1) > 1:
+            body["id_slot"] = SLOT_CHAT
         try:
             status, data = self._complete(host, port, body, key, ASK_TIMEOUT, on_delta, cancel)
         except (OSError, _http().HTTPException) as e:
@@ -1611,7 +1964,8 @@ class Daemon(LlamaSlot):
         if status == 499:
             return {"ok": False, "error": "cancelled", "answer": ""}
         if status == 408:
-            self.stop_llama()
+            if not self._is_healthy():
+                self.stop_llama()
             return {"ok": False, "error": "timeout", "answer": "The model did not answer in time."}
         if status != 200:
             return {"ok": False, "error": "request", "answer": f"The model returned HTTP {status}."}
@@ -1619,7 +1973,7 @@ class Daemon(LlamaSlot):
         return self._content_answer(data, context="selection")
 
     def answer_screen(self, question: str, on_delta=None, cancel=None) -> dict:
-        """Capture the active window and ask the local vision model (CPU-only) or a loopback endpoint."""
+        """Capture the active window and ask the local vision model (GPU or CPU-only) or a loopback endpoint."""
         cfg = _h("load_config")()
         if not cfg["aiVisionEnabled"]:
             return {"ok": False, "error": "vision-disabled",
@@ -1643,7 +1997,7 @@ class Daemon(LlamaSlot):
             if err:
                 return {"ok": False, "error": "server", "answer": "Shell AI could not start the vision model: " + err}
             host, port, key = "127.0.0.1", self.vport, self.vkey
-        body = build_vision_body(question, image_b64, window=win)
+        body = build_vision_body(question, image_b64, mime=_image_mime_from_b64(image_b64), window=win)
         # A loopback endpoint's hardware is unknown: it keeps the full VISION_TIMEOUT.
         timeout = VISION_TIMEOUT if endpoint else vision_timeout(
             body["messages"][0]["content"][0]["text"], body["max_tokens"], self.vgpu)
@@ -1670,6 +2024,13 @@ class Daemon(LlamaSlot):
             return self.answer_screen(question, on_delta, cancel)
         if mode == "sel":
             return self.answer_selection(question, context.get("selection"), context.get("window"), on_delta, cancel)
+        fast = _h("server_fast_path")(question)
+        if fast is not None:
+            if not _h("load_config")()["aiEnabled"]:
+                return DISABLED_REPLY
+            res = self.finish({"actions": [fast], "answer": ""})
+            res["fastPath"] = True
+            return res
         err_reply, backend = self._prepare_backend()
         if err_reply or not backend:
             return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
@@ -1737,7 +2098,7 @@ class Daemon(LlamaSlot):
                     self.vproc, self.vmodel, self.vmmproj, self._vverified = None, "", "", False
                 # Do not exit for idle time under an open request: one that was accepted just before the timeout would
                 # lose its answer between accept and the generation lock. stop/prewarm/status arrive in parallel threads.
-                wait = None if self._conns else self.idle - (time.monotonic() - self.last)
+                wait = None if self._conns else self._effective_idle() - (time.monotonic() - self.last)
                 if wait is not None and wait <= 0:
                     break
                 ready = _select().select([srv, self._wake_r], [], [], wait)[0]
@@ -1814,7 +2175,7 @@ class Daemon(LlamaSlot):
                 self._send(conn, {"type": "done", "ok": False, "error": "cancelled", "answer": ""})
                 return
             if q is None:
-                reply = self.lease(req["model"]) if req.get("op") == "lease" else self.prewarm()
+                reply = self.lease(req["model"], role=str(req.get("role") or req.get("feature") or "")) if req.get("op") == "lease" else self.prewarm()
             elif req.get("stream"):
                 def emit_delta(delta: str) -> None:
                     if self._cancel.is_set():
@@ -1875,7 +2236,8 @@ class Daemon(LlamaSlot):
         elif op == "status":
             p = self.proc
             reply, keep = {"ok": True, "llama": bool(p and p.poll() is None),
-                           "model": self.model, "draft": self.draft, "warmed": self.warmed}, True
+                           "model": self.model, "draft": self.draft, "warmed": self.warmed,
+                           "slots": getattr(self, "num_slots", 1)}, True
         elif op == "cancel":
             # The client dropped its question (Escape, or a newer one): stop generating and skip what is queued.
             self._gate.supersede()
@@ -1885,18 +2247,30 @@ class Daemon(LlamaSlot):
             return False
         elif op == "lease":
             model = req.get("model")
+            role = str(req.get("role") or req.get("feature") or "")
             if not (isinstance(model, str) and os.path.isabs(model) and model.endswith(".gguf")
                     and os.path.isfile(model)):
                 reply, keep = {"ok": False, "error": "bad request"}, True
-            elif not self._stopping and (fast := self._lease_reply(self._lease, model)):
+            elif not self._stopping and (fast := self._lease_reply(self._lease, model, role=role)):
                 reply, keep = fast, True     # loaded: no queueing behind a running question
             else:
                 self._jobs.put((conn, req, None, 0))         # a spawn must run on the worker thread (PDEATHSIG)
                 return False
         elif op == "ask" and isinstance(req.get("q"), str) and req["q"].strip():
             q = clean_text(req["q"], MAX_QUESTION)
-            self._jobs.put((conn, req, q, self._gate.ticket()))
-            return False
+            ctx = req.get("context")
+            ctx_mode = ctx.get("mode") if isinstance(ctx, dict) else ""
+            if not ctx_mode and not self._stopping and (fast := _h("server_fast_path")(q)):
+                if not _h("load_config")()["aiEnabled"]:
+                    res = DISABLED_REPLY
+                else:
+                    res = self.finish({"actions": [fast], "answer": ""})
+                    res["fastPath"] = True
+                reply = {"type": "done", **res} if req.get("stream") else res
+                keep = True
+            else:
+                self._jobs.put((conn, req, q, self._gate.ticket()))
+                return False
         else:
             reply, keep = {"ok": False, "error": "bad request"}, True
         self._send(conn, reply)
@@ -1942,7 +2316,47 @@ def clean_answer(s: str) -> str:
     return _re().sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", s).strip()[:1500]
 
 
+def _providers_sock_path() -> str:
+    for key in ("MACSHELL_SPOTLIGHT_DAEMON_SOCKET", "MACSHELL_SPOTLIGHT_PROVIDERS_SOCKET",
+                "MACSHELL_SPOTLIGHT_SOCKET", "MACSHELL_SEARCH_DAEMON_SOCKET"):
+        value = os.environ.get(key)
+        if value:
+            return os.path.abspath(value)
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    path = os.path.join(base, "macbar", "run", "spotlight-providers.sock")
+    if len(path.encode()) > 100:
+        import hashlib
+        path = os.path.join("/tmp", f"macshell-{os.getuid()}",
+                            f"{hashlib.sha1(path.encode()).hexdigest()[:10]}-sp.sock")
+    return path
+
+
+def _content_search_socket(query: str, timeout: float = 1.0) -> list[dict] | None:
+    """AI2-PERF-002: query an already-running spotlight-providers daemon without spawning or reloading rg."""
+    path = _providers_sock_path()
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    st_mod = _c("stat")
+    if not st_mod.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        return None
+    try:
+        resp = _core.request_unix(path, {"op": "search", "query": query[:200]}, timeout)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(resp, dict) or not resp.get("ok"):
+        return None
+    hits = resp.get("result")
+    if not isinstance(hits, list):
+        return None
+    return [h for h in hits if isinstance(h, dict) and h.get("kind") == "content"]
+
+
 def content_search(query: str) -> list[dict]:
+    sock_hits = _content_search_socket(query)
+    if sock_hits is not None:
+        return sock_hits
     global _PROVIDERS_MOD
     if _PROVIDERS_MOD is None:
         sys.dont_write_bytecode = True       # no __pycache__ next to the installed assets
