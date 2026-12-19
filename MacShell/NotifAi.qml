@@ -388,8 +388,10 @@ Item {
     }
 
     // Payload caps: every string that crosses the NDJSON pipe is clamped here, so a huge item list, a
-    // 10 KB notification body or a missing record can never blow up the client (no TypeError, no unbounded IPC).
-    // Each function is self-contained (typeof guard for the caps) so the node unit harnesses can run it alone.
+    // 10 KB notification body or a missing record can never blow up the client (no TypeError, no unbounded IPC):
+    // app <= 80 (maxAppChars), summary <= 300 (maxTriageSummaryChars), body <= 600 (maxTriageBodyChars),
+    // lang <= 8 (maxLangChars). Each function is self-contained and falls back to the hard 80/8 budget via a
+    // typeof guard, so the node harnesses can run one function alone against a bare env object.
     function summarize(target, lang, cb) {
         var t = target || {};
         var appCap = (typeof maxAppChars === "number" && maxAppChars > 0) ? maxAppChars : 80;
@@ -423,4 +425,4 @@ Item {
         var body = String(r.body != null ? r.body : "").slice(0, maxTriageBodyChars);
         return request("replies", { app: String(r.app != null ? r.app : "").slice(0, appCap), summary: summary, body: body, lang: String(lang != null ? lang : "").slice(0, langCap) }, cb);
     }
-
+}

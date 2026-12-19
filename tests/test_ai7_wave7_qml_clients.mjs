@@ -42,13 +42,38 @@ const notifJs = read("MacShell/NotifAi.js");
 const fastPathSrc = read("MacShell/ShellAiFastPath.js");
 const spotlightSrc = read("MacShell/Spotlight.js");
 
-// ── 0. AI3 follow-up: the onLoaded hook is real code, not a comment workaround ──
+// ── 0. AI3 follow-up: the typed cast on onLoaded is real code; only the comment workaround is gone ──
 {
     const noComments = wt.replace(/\/\/[^\n]*/g, "");
-    assert.match(noComments, /^\s*onLoaded:\s*if\s*\(item\)\s*(?:\(item\s+as\s+WritingToolsWindow\)|item)\.wt\s*=\s*root\b/m,
-        "onLoaded must assign item.wt = root in real (comment-stripped) code");
-    assert.doesNotMatch(noComments, /\(item\s+as\s+WritingToolsWindow\)/,
-        "the qmllint cast workaround must be gone from WritingTools.qml");
+    assert.match(noComments, /^\s*onLoaded:\s*if\s*\(item\)\s*\(item\s+as\s+WritingToolsWindow\)\.wt\s*=\s*root\b/m,
+        "onLoaded must keep the typed cast (item as WritingToolsWindow).wt = root");
+    assert.doesNotMatch(noComments, /equivalent\s+to:\s*onLoaded/,
+        "the qmllint workaround comment must be gone from WritingTools.qml");
+}
+
+// ── 0b. NotifAi.qml structural integrity: QML braces balance and the root Item is closed ──
+{
+    // Strip // comments and string literals so braces inside them do not confuse the depth counter.
+    let depth = 0, inStr = null;
+    for (let i = 0; i < notifQml.length; i++) {
+        const ch = notifQml[i];
+        if (inStr) {
+            if (ch === "\\") { i++; continue; }
+            if (ch === inStr) inStr = null;
+            continue;
+        }
+        if (ch === '"' || ch === "'" || ch === "`") { inStr = ch; continue; }
+        if (ch === "/" && notifQml[i + 1] === "/") {
+            i = notifQml.indexOf("\n", i);
+            if (i < 0) break;
+            continue;
+        }
+        if (ch === "{") depth++;
+        else if (ch === "}") depth--;
+        assert.ok(depth >= 0, `NotifAi.qml has a stray closing brace at offset ${i}`);
+    }
+    assert.equal(depth, 0, "NotifAi.qml must have balanced braces (root Item closed)");
+    assert.equal(notifQml.trimEnd().slice(-1), "}", "NotifAi.qml must end with the root Item's closing brace");
 }
 
 // ── 1. NotifAi.qml: every IPC payload is clamped, missing records never throw ──
@@ -121,10 +146,20 @@ const spotlightSrc = read("MacShell/Spotlight.js");
         }
     }
 
-    // A missing cap property falls back to the fixed 80/8 budget instead of sending unbounded strings.
-    const bare = { maxSummaryItems: 12, maxTriageSummaryChars: 300, maxTriageBodyChars: 600, request() { return 1; } };
-    const bareScope = makeScope(notifQml, ["summarize"], bare);
+    // A missing cap property falls back to the fixed 80/8 budget on the sent payload instead of sending
+    // unbounded strings (the typeof guard must stay functional).
+    const bare = { maxSummaryItems: 12, maxTriageSummaryChars: 300, maxTriageBodyChars: 600, request(op, payload) { sent.push({ op, payload }); return 1; } };
+    const bareScope = makeScope(notifQml, ["summarize", "replies"], bare);
     assert.doesNotThrow(() => bareScope.summarize({ app: big("A"), items: [] }, big("l"), () => {}));
+    const bareSummary = sent[sent.length - 1].payload;
+    assert.equal(bareSummary.app.length, 80, "summarize must fall back to 80 app chars");
+    assert.equal(bareSummary.lang.length, 8, "summarize must fall back to 8 lang chars");
+    assert.doesNotThrow(() => bareScope.replies({ app: big("A"), summary: big("S"), body: big("B") }, big("l"), () => {}));
+    const bareReplies = sent[sent.length - 1].payload;
+    assert.equal(bareReplies.app.length, 80, "replies must fall back to 80 app chars");
+    assert.equal(bareReplies.summary.length, 300);
+    assert.equal(bareReplies.body.length, 600);
+    assert.equal(bareReplies.lang.length, 8, "replies must fall back to 8 lang chars");
 }
 
 // ── 2. Static guards: no hot-path regex left inside the parsers ──
