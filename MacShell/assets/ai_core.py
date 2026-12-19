@@ -426,6 +426,44 @@ def terminate_group(proc) -> None:
             pass
 
 
+class _WatchEvent:
+    """Event with synchronous watcher callbacks: cancels wake blocked HTTP guards without polling."""
+
+    def __init__(self) -> None:
+        threading = lazy("threading")
+        self._ev = threading.Event()
+        self._lock = threading.Lock()
+        self._watchers: set = set()
+
+    def is_set(self) -> bool:
+        return self._ev.is_set()
+
+    def wait(self, timeout=None):
+        return self._ev.wait(timeout)
+
+    def set(self) -> None:
+        self._ev.set()
+        with self._lock:
+            watchers = list(self._watchers)
+        for cb in watchers:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def clear(self) -> None:
+        self._ev.clear()
+
+    def add_watcher(self, cb) -> None:
+        with self._lock:
+            if not self._ev.is_set():
+                self._watchers.add(cb)
+
+    def remove_watcher(self, cb) -> None:
+        with self._lock:
+            self._watchers.discard(cb)
+
+
 class CancelGate:
     """Decides which queued generation may still run.
 
@@ -438,7 +476,7 @@ class CancelGate:
         threading = lazy("threading")
         self._lock = threading.Lock()
         self._seq = 0
-        self.event = threading.Event()
+        self.event = _WatchEvent()
 
     def ticket(self) -> int:
         return self._seq
@@ -501,8 +539,28 @@ def shell_config_path() -> str:
     return os.path.join(config_home(), "macbar", "spotlight-content.json")
 
 
+_SHELL_CONFIG_CACHE: list = [None, None]     # [stat key, parsed defaults-merged config]
+_SHELL_CONFIG_LOCK = None
+
+
+def _shell_config_copy(cfg: dict) -> dict:
+    out = dict(cfg)
+    out["contentDirs"] = list(cfg.get("contentDirs") or [])
+    return out
+
+
 def load_shell_config() -> dict:
-    raw = json_load(shell_config_path(), {})
+    """Parsed spotlight-content.json, stat-cached per (path, ino, size, mtime_ns); callers get a copy."""
+    path = shell_config_path()
+    try:
+        st = os.stat(path)
+    except OSError:
+        key, raw = None, {}
+    else:
+        key = (path, st.st_ino, st.st_size, st.st_mtime_ns)
+        if _SHELL_CONFIG_CACHE[0] == key and _SHELL_CONFIG_CACHE[1] is not None:
+            return _shell_config_copy(_SHELL_CONFIG_CACHE[1])
+        raw = json_load(path, {})
     cfg = dict(SHELL_DEFAULTS)
     if isinstance(raw, dict):
         for k, typ in SHELL_CONFIG_KEYS.items():
@@ -512,7 +570,13 @@ def load_shell_config() -> dict:
     cfg["aiIdleSec"] = max(30, min(3600, int(cfg["aiIdleSec"])))
     cfg["notifAiIdleSec"] = max(15, min(3600, int(cfg["notifAiIdleSec"])))
     cfg["contentDirs"] = [d for d in cfg["contentDirs"] if isinstance(d, str) and d.strip()][:8]
-    return cfg
+    if key is not None:
+        global _SHELL_CONFIG_LOCK
+        if _SHELL_CONFIG_LOCK is None:
+            _SHELL_CONFIG_LOCK = lazy("threading").Lock()
+        with _SHELL_CONFIG_LOCK:
+            _SHELL_CONFIG_CACHE[:] = [key, dict(cfg)]
+    return _shell_config_copy(cfg)
 
 
 def save_shell_config_key(key: str, value: str) -> dict:
@@ -669,17 +733,56 @@ def cpu_llama_prefix(server_override: str | None = None, system_llama: str = "/u
     return ["llama-server"]
 
 
+_PROC_OWNED_CACHE: dict = {}            # (port, pid, start_time) -> True (positive proofs only)
+_PROC_START_CACHE: dict = {}            # (pid, /proc/pid dir inode, ctime_ns) -> starttime
+_PROC_OWNED_LOCK = None
+_PROC_OWNED_MAX = 512
+
+
+def _proc_start_time(pid: int) -> int | None:
+    global _PROC_OWNED_LOCK
+    if _PROC_OWNED_LOCK is None:
+        _PROC_OWNED_LOCK = lazy("threading").Lock()
+    try:
+        st = os.stat(f"/proc/{pid}")
+    except OSError:
+        return None
+    ident = (pid, st.st_ino, st.st_ctime_ns)
+    with _PROC_OWNED_LOCK:
+        hit = _PROC_START_CACHE.get(ident)
+    if hit is not None:
+        return hit
+    try:
+        with open(f"/proc/{pid}/stat", "r", encoding="ascii", errors="replace") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        start = int(fields[19])         # field 22: starttime tick, guards against PID reuse
+    except (OSError, IndexError, ValueError):
+        return None
+    with _PROC_OWNED_LOCK:
+        _PROC_START_CACHE[ident] = start
+        while len(_PROC_START_CACHE) > _PROC_OWNED_MAX:
+            _PROC_START_CACHE.pop(next(iter(_PROC_START_CACHE)))
+    return start
+
+
 def port_owned_by_process_group(port: int, pid: int) -> bool:
     """True when every listener on `port` belongs to the process tree we started as `pid`.
 
     Ours means: in pid's process group, or a descendant of pid. Launchers such as gpu-job start the real server in a
     new session (own pgid) as their child, so the process group alone rejects every server they run. A listener of
-    any other process fails the check.
+    any other process fails the check. Positive proofs are cached per (port, pid, start_time): a lease then costs
+    one /proc stat instead of a full /proc scan.
     """
     # os.getpgid(0) returns the caller's own process group instead of raising, so pid=0 must be rejected here
     # (AI2-BUG-008). The same holds for a negative pid or a bool accidentally passed as int.
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return False
+    start_time = _proc_start_time(pid)
+    key = (port, pid, start_time) if start_time is not None else None
+    if key is not None:
+        with _PROC_OWNED_LOCK:
+            if key in _PROC_OWNED_CACHE:
+                return True
     inodes = listening_inodes(port)
     if not inodes:
         return False
@@ -722,4 +825,10 @@ def port_owned_by_process_group(port: int, pid: int) -> bool:
                 continue
             if target.startswith("socket:[") and target[8:-1] in inodes:
                 found.add(target[8:-1])
-    return bool(found) and found == inodes
+    ok = bool(found) and found == inodes
+    if ok and key is not None:
+        with _PROC_OWNED_LOCK:
+            _PROC_OWNED_CACHE[key] = True
+            while len(_PROC_OWNED_CACHE) > _PROC_OWNED_MAX:
+                _PROC_OWNED_CACHE.pop(next(iter(_PROC_OWNED_CACHE)))
+    return ok
