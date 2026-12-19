@@ -189,6 +189,68 @@ class SyncOwnerGuardTest(unittest.TestCase):
         self.assertFalse((d / "avatar").exists(), "a non-image file must not become the avatar")
         self.assertEqual([p.name for p in d.iterdir() if p.name.startswith("wallpaper.")], [])
 
+    def stub_root_owned(self, *names: str) -> None:
+        """stat -c %U: the given file names look root-owned (system wallpapers); the user folder stays ours."""
+        patterns = "|".join(f"*{name}*" for name in names)
+        self.stub(
+            "stat",
+            f'case "$*" in *%U*) case "$*" in {patterns}) echo root;; *) echo fakeuser;; esac;; '
+            '*) exec /usr/bin/stat "$@";; esac',
+        )
+
+    def test_sync_accepts_a_root_owned_system_wallpaper(self) -> None:
+        # /usr/share/backgrounds/... or /usr/share/pixmaps/... are root-owned; the old (and MacLock's) lookup
+        # accepted them, so the hardened lookup must too - sync runs unprivileged and only reads the file.
+        self.stub("id", 'echo fakeuser')
+        self.stub_root_owned("system-wall")
+        system_wall = self.home / "system-wall.png"
+        system_wall.write_bytes(b"\x89PNG\r\n\x1a\n" + b"W" * 16)
+        self.write_settings(str(system_wall))
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        copied = self.groot / "users" / "fakeuser" / "wallpaper.png"
+        self.assertEqual(copied.read_bytes(), system_wall.read_bytes())
+
+    def test_sync_accepts_a_real_root_owned_pixmap(self) -> None:
+        real = Path("/usr/share/pixmaps/archlinux-logo.png")
+        if not real.is_file() or real.stat().st_uid != 0:
+            self.skipTest("no root-owned /usr/share/pixmaps image on this machine")
+        self.stub("id", 'echo fakeuser')
+        self.stub_stat("fakeuser")
+        self.write_settings(str(real))
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        copied = self.groot / "users" / "fakeuser" / "wallpaper.png"
+        self.assertTrue(copied.exists(), "a root-owned system wallpaper must still be synced")
+        self.assertEqual(copied.read_bytes(), real.read_bytes())
+        self.assertEqual(real.stat().st_mode & 0o777, 0o644, "the system file must not be modified")
+
+    def test_sync_rejects_root_owned_non_image_files(self) -> None:
+        # root-owned is fine for pictures, never for /etc/shadow-style data that has no picture extension
+        for name in ("shadow", "passwd", "shadow-"):
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as td:
+                    tmp_home = Path(td) / "home"
+                    tmp_home.mkdir()
+                    self.stub("id", 'echo fakeuser')
+                    self.stub_root_owned(name)
+                    fake = tmp_home / name
+                    fake.write_text("root:x:0:0\n", encoding="utf-8")
+                    cfg = tmp_home / ".config" / "macbar"
+                    cfg.mkdir(parents=True)
+                    (cfg / "settings.json").write_text(
+                        json.dumps({"wallpaperPath": str(fake)}), encoding="utf-8"
+                    )
+                    env = self.env({"HOME": str(tmp_home), "XDG_CONFIG_HOME": str(tmp_home / ".config")})
+                    r = subprocess.run(
+                        ["sh", str(SYNC), "--quiet"], env=env, capture_output=True, text=True, timeout=30
+                    )
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    d = self.groot / "users" / "fakeuser"
+                    self.assertFalse(d.exists() and any(
+                        p.name.startswith("wallpaper.") for p in d.iterdir()
+                    ), f"{name} was copied as a wallpaper")
+
     def test_sync_rejects_an_oversized_image(self) -> None:
         self.stub("id", 'echo fakeuser')
         self.stub_stat("fakeuser")

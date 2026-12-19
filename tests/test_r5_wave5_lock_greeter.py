@@ -138,9 +138,21 @@ class GreeterApplySymlinkTest(unittest.TestCase):
 
     def test_symlink_guard_runs_before_copy(self) -> None:
         guard = self.src.index('find "$stage/sys" -type l')
-        copy = self.src.index('cp -RP --no-dereference "$stage/sys/."')
+        copy = self.src.index('cp -RP "$stage/sys" "$priv/"')
         self.assertLess(guard, copy, "symlink guard must run before copying the staging tree")
         self.assertIn('[ -L "$stage/sys" ]', self.src)
+        # a trailing "/." would dereference the staging folder itself and silently defeat the check above
+        self.assertNotIn('$stage/sys/.', self.src)
+        self.assertNotIn('"$stage/sys/."', self.src)
+
+    def test_snapshot_copies_the_entries_and_not_their_contents(self) -> None:
+        # cp -RP on the entry itself: a symlink stays a symlink and a FIFO is recreated as a node instead of
+        # being opened (cp -P without -R blocks forever reading a FIFO)
+        for entry in ('"$stage/sys"', '"$stage/macshell-greeter"'):
+            self.assertIn(f'cp -RP {entry} "$priv/"', self.src)
+        self.assertNotIn('cp -P ', self.src)
+        self.assertIn('[ -L "$priv/sys" ] || [ -L "$priv/macshell-greeter" ]', self.src)
+        self.assertIn('[ -d "$priv/sys" ] && [ -f "$priv/sys/shell.qml" ]', self.src)
 
     def test_staging_is_snapshotted_into_a_private_root_dir(self) -> None:
         # TOCTOU: the check and the use must not look at the user-owned tree; everything after the copy works on $priv.
@@ -285,6 +297,60 @@ class GreeterApplySymlinkTest(unittest.TestCase):
                     self.assertFalse(paths["BIN"].exists())
                     self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
 
+    def _race_stub(self, base: Path, body: str) -> None:
+        """Stubs mktemp: it runs between the staging pre-check and the snapshot, i.e. exactly in the race window."""
+        exe = base / "stub-bin" / "mktemp"
+        exe.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+        exe.chmod(0o755)
+
+    def test_sys_swapped_to_a_symlink_after_the_check_is_not_dereferenced(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            script, paths, _calls, env = self._apply_with_stubs(base)
+            stage = self._stage(base)
+            victim = base / "victim-sys"
+            victim.mkdir()
+            (victim / "shell.qml").write_text("// evil\n", encoding="utf-8")
+            (victim / "evil.qml").write_text("// evil\n", encoding="utf-8")
+            self._race_stub(
+                base,
+                'mv "$STAGE/sys" "$STAGE/sys.real"\nln -s "$VICTIM" "$STAGE/sys"\nexec /usr/bin/mktemp "$@"',
+            )
+            env.update({"STAGE": str(stage), "VICTIM": str(victim)})
+            r = self._run(script, env, "install", str(stage), "leon")
+            self.assertTrue((stage / "sys").is_symlink(), "the race stub did not swap the staging folder")
+            self.assertNotEqual(r.returncode, 0, "a symlinked staging folder must not be installed")
+            self.assertIn("symlink", r.stderr.lower())
+            self.assertFalse(paths["SYS"].exists(), "the symlink target was copied as if it were the login screen")
+            self.assertFalse(paths["BIN"].exists())
+            self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
+
+    def test_fifo_launcher_swapped_in_after_the_check_does_not_hang(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            script, paths, _calls, env = self._apply_with_stubs(base)
+            stage = self._stage(base)
+            self._race_stub(
+                base,
+                'rm -f "$STAGE/macshell-greeter"\nmkfifo "$STAGE/macshell-greeter"\nexec /usr/bin/mktemp "$@"',
+            )
+            env.update({"STAGE": str(stage)})
+            self.assertFalse(stat.S_ISFIFO(os.stat(stage / "macshell-greeter").st_mode), "checked too early")
+            r = subprocess.run(
+                ["timeout", "5", "sh", str(script), "install", str(stage), "leon"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertTrue(stat.S_ISFIFO(os.stat(stage / "macshell-greeter").st_mode), "the race stub did not run")
+            self.assertNotIn(r.returncode, (124, 137), "the copy hung on a FIFO instead of rejecting it")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("special files", r.stderr.lower())
+            self.assertFalse(paths["SYS"].exists())
+            self.assertFalse(paths["BIN"].exists())
+            self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
+
     def test_remove_rejects_an_invalid_remembered_display_manager(self) -> None:
         for bad in ("--now", "../evil.service", "evil.service; rm -rf /", "greeter", "-evil.service"):
             with self.subTest(bad=bad):
@@ -338,9 +404,15 @@ class GreeterSyncHardeningTest(unittest.TestCase):
             '[ "$_size" -le "$MAX_BYTES" ]',
             '*.jpg|*.jpeg|*.png|*.webp|*.bmp|*.gif|*.avif',
             '*.*) return 1 ;;',
+            '*) [ "$_no_ext" = 1 ] || return 1 ;;',
         ):
             self.assertIn(needle, self.src)
         self.assertIn('[ "$_allow_root" = 1 ] && [ "$_own" = root ] || return 1', self.src)
+        # wallpapers may be root-owned system files (/usr/share/backgrounds, /usr/share/pixmaps); avatars may be
+        # root-owned AccountsService icons, which carry no extension - nothing else gets those exceptions
+        self.assertIn('wall_src=$(safe_image_src "$cand" 1)', self.src)
+        self.assertIn('safe_image_src "$(cat "$CFG/macshell/wallpaper-video" 2>/dev/null)" 1', self.src)
+        self.assertIn('src=$(safe_image_src "$a" "$allow_root" "$no_ext")', self.src)
         # every copy uses the resolved path printed by the helper, never the raw candidate
         for var in ('"$wall_src"', '"$src"'):
             self.assertRegex(self.src, rf'cp -f {re.escape(var)} "\$D/')

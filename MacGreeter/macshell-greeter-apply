@@ -60,13 +60,19 @@ install)
     priv=$(mktemp -d "${SYS%/*}/.macshell-greeter-stage.XXXXXX") || die "could not create a private staging folder"
     trap 'rm -rf "$priv"' EXIT
     chmod 0700 "$priv" || die "could not restrict $priv"
-    mkdir "$priv/sys" || die "could not prepare $priv/sys"
-    cp -RP --no-dereference "$stage/sys/." "$priv/sys/" || die "could not copy the login screen into $priv"
-    cp -P --no-dereference "$stage/macshell-greeter" "$priv/macshell-greeter" || die "could not copy the greeter launcher into $priv"
+    # Copy the two entries themselves - never their contents through a trailing "/." and never a FIFO's contents:
+    # a symlinked $stage/sys stays a symlink here (so it is seen and rejected) and a FIFO swapped in for the
+    # launcher is recreated as a FIFO node instead of being opened, which would hang root forever.
+    cp -RP "$stage/sys" "$priv/" || die "could not copy the login screen into $priv"
+    cp -RP "$stage/macshell-greeter" "$priv/" || die "could not copy the greeter launcher into $priv"
     # hard check on the private copy: only folders and regular files, nothing that chown/chmod would follow
+    if [ -L "$priv/sys" ] || [ -L "$priv/macshell-greeter" ]; then
+        die "the staging folder must not contain symlinks: $stage"
+    fi
     if find "$priv" ! -type d ! -type f -print -quit | grep -q .; then
         die "the staging folder must not contain symlinks or special files: $stage"
     fi
+    [ -d "$priv/sys" ] && [ -f "$priv/sys/shell.qml" ] || die "the staging folder is missing or incomplete: $stage"
     [ -f "$priv/macshell-greeter" ] || die "the greeter launcher must be a regular file: $stage/macshell-greeter"
     rm -rf "$SYS.new"
     mv "$priv/sys" "$SYS.new" || die "could not prepare $SYS.new"
