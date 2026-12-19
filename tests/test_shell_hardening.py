@@ -200,28 +200,109 @@ class StartGuardTest(unittest.TestCase):
 class TerminalGlassInstallTest(unittest.TestCase):
     """install.sh --terminal-glass / --no-terminal-glass / --uninstall, run whole in a throwaway HOME (hyprctl stubbed)."""
 
-    def install(self, home, *args, hypr="0.57.0", stubs=None):
+    _HOME_TEXT_FILES = (
+        ".config/hypr/macshell.lua",
+        ".local/share/applications/macshell-installer.desktop",
+        ".local/share/macshell/bin/macshell-installer",
+        ".local/share/macshell/state.env",
+    )
+
+    @classmethod
+    def _run_install(cls, home, *args, hypr="0.57.0", stubs=None, from_dir=None):
         stub = home.parent / "stub"
         stub.mkdir(exist_ok=True)
         (stub / "hyprctl").write_text(f'#!/bin/sh\n[ "$1" = version ] && echo "Hyprland {hypr} built from branch main at commit 0"\nexit 0\n')
         for name, text in (stubs or {}).items():
             (stub / name).write_text(text)
-        for c in ("systemctl", "notify-send", "qs", "pkill", "pgrep", "killall", "loginctl"):
+        # fc-cache scans every system font (~2.2 s per call); these tests exercise terminal-glass/plugin/uninstall only.
+        for c in ("systemctl", "notify-send", "qs", "pkill", "pgrep", "killall", "loginctl", "fc-cache"):
             (stub / c).write_text("#!/bin/sh\nexit 1\n" if c == "pgrep" else "#!/bin/sh\nexit 0\n")
         for f in stub.iterdir():
             f.chmod(0o755)
         env = {"HOME": str(home), "XDG_RUNTIME_DIR": str(home.parent), "PATH": f"{stub}:/usr/bin:/bin", "TERM": "dumb"}
         r = subprocess.run(["bash", str(ROOT / "install.sh"), "-y", "--no-deps", "--no-services", "--no-start", "--no-verify",
-                            "--no-gui", "--no-lock", "--local", "--from-dir", str(ROOT), *args],
+                            "--no-gui", "--no-lock", "--local", "--from-dir", str(from_dir or ROOT), *args],
                            env=env, capture_output=True, text=True, timeout=120)
-        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        if r.returncode != 0:
+            raise AssertionError(r.stdout[-2000:] + r.stderr[-2000:])
         return r.stdout + r.stderr
+
+    @classmethod
+    def _plugin_stubs(cls, installed="aaaa", running="aaaa", build_ok=True, hypr="0.57.0"):
+        return {
+            "cmake": '#!/bin/sh\n' + ('[ "$1" = --build ] && touch "$2/termglass.so"\nexit 0\n' if build_ok else 'exit 1\n'),
+            "g++": "#!/bin/sh\nexit 0\n", "pkg-config": "#!/bin/sh\nexit 0\n",
+            "Hyprland": f'#!/bin/sh\necho "Hyprland 0.57.0 built from branch main at commit {installed} clean (x)"\n',
+            "hyprctl": f'''#!/bin/sh
+case "$1 $2" in
+  "version "*) echo "Hyprland {hypr} built from branch main at commit {running} clean (x)" ;;
+  "plugin list") [ -e "$HOME/loaded" ] && echo "Plugin termglass by MacShell:" ;;
+  "plugin load") echo "$3" >> "$HOME/load.log"; touch "$HOME/loaded" ;;
+esac
+exit 0
+''',
+        }
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tpl_tmp = tempfile.TemporaryDirectory(prefix="macshell-glass-tpl-")
+        tpl_root = Path(cls._tpl_tmp.name)
+        cls._plugin_tpl_home = tpl_root / "plugin" / "home"
+        (cls._plugin_tpl_home / ".config/kitty").mkdir(parents=True)
+        cls._glass_tpl_home = tpl_root / "glass" / "home"
+        (cls._glass_tpl_home / ".config/kitty").mkdir(parents=True)
+        (cls._glass_tpl_home / ".config/kitty/kitty.conf").write_text("font_size 11\n")
+        try:
+            with ThreadPoolExecutor(2) as pool:
+                f1 = pool.submit(cls._run_install, cls._plugin_tpl_home, "--glass-plugin", stubs=cls._plugin_stubs())
+                f2 = pool.submit(cls._run_install, cls._glass_tpl_home, "--terminal-glass")
+                f1.result()
+                f2.result()
+        except BaseException:
+            cls._tpl_tmp.cleanup()
+            raise
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tpl_tmp.cleanup()
+
+    def _clone_template(self, tpl_home):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name) / "home"
+        shutil.copytree(tpl_home, home, symlinks=True)
+        src_str, dst_str = str(tpl_home), str(home)
+        for rel in self._HOME_TEXT_FILES:
+            p = home / rel
+            if p.is_file():
+                text = p.read_text(encoding="utf-8")
+                if src_str in text:
+                    p.write_text(text.replace(src_str, dst_str), encoding="utf-8")
+        local_bin = home / ".local/bin"
+        if local_bin.is_dir():
+            for link in local_bin.iterdir():
+                if link.is_symlink():
+                    target = os.readlink(link)
+                    if src_str in target:
+                        link.unlink()
+                        link.symlink_to(target.replace(src_str, dst_str))
+        stub_src = tpl_home.parent / "stub"
+        if stub_src.is_dir():
+            shutil.copytree(stub_src, home.parent / "stub")
+        return home
+
+    def install(self, home, *args, hypr="0.57.0", stubs=None, from_dir=None):
+        return self._run_install(home, *args, hypr=hypr, stubs=stubs, from_dir=from_dir)
 
     def home(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name) / "home"
         (home / ".config/kitty").mkdir(parents=True)
+        # Pre-seed generated UI sounds from the class template so install.sh skips re-synthesizing WAVs on every test.
+        sounds_src = self._glass_tpl_home / ".local/share/sounds"
+        if sounds_src.is_dir():
+            shutil.copytree(sounds_src, home / ".local/share/sounds")
         return home
 
     def test_on_update_off_gives_back_kitty_conf_byte_for_byte(self):
@@ -229,11 +310,14 @@ class TerminalGlassInstallTest(unittest.TestCase):
                  "empty": "", "none": None}
         def case(item):
             name, user = item
-            home = self.home()
+            if name == "plain":
+                home = self._clone_template(self._glass_tpl_home)
+            else:
+                home = self.home()
+                if user is not None:
+                    (home / ".config/kitty/kitty.conf").write_text(user)
+                self.install(home, "--terminal-glass")
             conf, lua = home / ".config/kitty/kitty.conf", home / ".config/hypr/macshell.lua"
-            if user is not None:
-                conf.write_text(user)
-            self.install(home, "--terminal-glass")
             self.install(home)   # a later run without the flag keeps it (saved in state.env)
             text = conf.read_text()
             self.assertEqual(text.count("include macshell-glass.conf"), 1, name)
@@ -249,10 +333,8 @@ class TerminalGlassInstallTest(unittest.TestCase):
             list(pool.map(case, cases.items()))
 
     def test_uninstall_removes_the_glass(self):
-        home = self.home()
+        home = self._clone_template(self._glass_tpl_home)
         conf = home / ".config/kitty/kitty.conf"
-        conf.write_text("font_size 11\n")
-        self.install(home, "--terminal-glass")
         self.install(home, "--uninstall")
         self.assertEqual(conf.read_text(), "font_size 11\n")
         self.assertFalse((home / ".config/kitty/macshell-glass.conf").exists())
@@ -268,22 +350,11 @@ class TerminalGlassInstallTest(unittest.TestCase):
 
     # ---- glass plugin: build/load decisions run against stubbed cmake, Hyprland and hyprctl, nothing is compiled or loaded ----
     def plugin_stubs(self, installed="aaaa", running="aaaa", build_ok=True, hypr="0.57.0"):
-        return {
-            "cmake": '#!/bin/sh\n' + ('[ "$1" = --build ] && touch "$2/termglass.so"\nexit 0\n' if build_ok else 'exit 1\n'),
-            "g++": "#!/bin/sh\nexit 0\n", "pkg-config": "#!/bin/sh\nexit 0\n",
-            "Hyprland": f'#!/bin/sh\necho "Hyprland 0.57.0 built from branch main at commit {installed} clean (x)"\n',
-            "hyprctl": f'''#!/bin/sh
-case "$1 $2" in
-  "version "*) echo "Hyprland {hypr} built from branch main at commit {running} clean (x)" ;;
-  "plugin list") [ -e "$HOME/loaded" ] && echo "Plugin termglass by MacShell:" ;;
-  "plugin load") echo "$3" >> "$HOME/load.log"; touch "$HOME/loaded" ;;
-esac
-exit 0
-''',
-        }
+        return self._plugin_stubs(installed=installed, running=running, build_ok=build_ok, hypr=hypr)
 
     def tool(self, home, cmd, stubs, compositor_pid=None):
         stub = home.parent / "stub"
+        stub.mkdir(exist_ok=True)
         for name, text in stubs.items():
             (stub / name).write_text(text)
             (stub / name).chmod(0o755)
@@ -301,8 +372,7 @@ exit 0
         return log.read_text().splitlines() if log.exists() else []
 
     def test_glass_plugin_on_builds_and_writes_the_lua(self):
-        home = self.home()
-        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        home = self._clone_template(self._plugin_tpl_home)
         lua = (home / ".config/hypr/macshell.lua").read_text()
         self.assertIn("hl.plugin.termglass ~= nil", lua)
         self.assertIn("macshell-glass-plugin load", lua)
@@ -315,8 +385,7 @@ exit 0
         self.assertEqual(self.loads(home), [], "the installer must never load a plugin into a running session")
 
     def test_glass_plugin_is_kept_by_updates_and_removed_by_no_glass_plugin(self):
-        home = self.home()
-        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        home = self._clone_template(self._plugin_tpl_home)
         self.install(home, stubs=self.plugin_stubs())   # a plain update keeps it
         self.assertIn("hl.plugin.termglass", (home / ".config/hypr/macshell.lua").read_text())
         self.install(home, "--no-glass-plugin", stubs=self.plugin_stubs())
@@ -328,8 +397,7 @@ exit 0
         self.assertIn("glass_plugin=off", (home / ".local/share/macshell/state.env").read_text())
 
     def test_no_terminal_glass_takes_the_plugin_with_it(self):
-        home = self.home()
-        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        home = self._clone_template(self._plugin_tpl_home)
         self.install(home, "--no-terminal-glass", stubs=self.plugin_stubs())
         self.assertNotIn("termglass", (home / ".config/hypr/macshell.lua").read_text())
         self.assertFalse((home / ".local/share/macshell/glass-plugin").exists())
@@ -350,8 +418,7 @@ exit 0
         self.assertFalse((home / ".local/share/macshell/glass-plugin").exists())
 
     def test_load_loads_only_the_matching_build(self):
-        home = self.home()
-        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        home = self._clone_template(self._plugin_tpl_home)
         # running compositor is the installed build: loaded
         self.tool(home, "load", self.plugin_stubs())
         self.assertEqual(len(self.loads(home)), 1)
@@ -365,8 +432,7 @@ exit 0
         self.assertEqual(len(self.loads(home)), 2)
 
     def test_load_rebuilds_for_a_new_hyprland_and_falls_back_when_that_fails(self):
-        home = self.home()
-        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        home = self._clone_template(self._plugin_tpl_home)
         broken = self.plugin_stubs(installed="cccc", running="cccc", build_ok=False)
         self.assertNotEqual(self.tool(home, "check", broken).returncode, 0)   # built for aaaa, installed is cccc
         self.tool(home, "load", broken)
@@ -375,8 +441,7 @@ exit 0
 
     def test_stamp_does_not_depend_on_the_locale(self):
         # the header hash decides "rebuild or not": a different sort order at login than in the installer would rebuild every time
-        home = self.home()
-        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        home = self._clone_template(self._plugin_tpl_home)
         tool = str(home / ".local/share/macshell/bin/macshell-glass-plugin")
         stub = str(home.parent / "stub")
         def stamp(locale):
@@ -388,29 +453,36 @@ exit 0
 
     def test_load_refuses_a_compositor_that_was_replaced_on_disk(self):
         # same commit hash, but the binary was replaced by a package update after the session started: its exe is "(deleted)"
-        home = self.home()
-        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        home = self._clone_template(self._plugin_tpl_home)
         old = home / "old-sleep"
         shutil.copy("/bin/sleep", old)
         proc = subprocess.Popen([str(old), "30"])
-        self.addCleanup(proc.kill)
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
         old.unlink()
         r = self.tool(home, "load", self.plugin_stubs(), compositor_pid=proc.pid)
         self.assertEqual(self.loads(home), [], r.stdout)
         self.assertIn("replaced on disk", r.stdout)
 
     def test_changed_plugin_source_is_rebuilt_by_the_next_update(self):
-        home = self.home()
-        self.install(home, "--glass-plugin", stubs=self.plugin_stubs())
+        home = self._clone_template(self._plugin_tpl_home)
         stamp = home / ".local/share/macshell/glass-plugin/termglass.stamp"
         before = stamp.read_text()
         self.install(home, stubs=self.plugin_stubs())
         self.assertEqual(stamp.read_text(), before)   # unchanged source: nothing rebuilt
-        src = ROOT / "contrib/hypr-terminal-glass/src/main.cpp"
-        original = src.read_text()
-        self.addCleanup(src.write_text, original)
-        src.write_text(original + "\n// changed\n")
-        self.install(home, stubs=self.plugin_stubs())
+        # Copy the install source tree (excluding .git) into tmpdir so we never mutate the working tree.
+        alt_root = home.parent / "alt-root"
+        alt_root.mkdir()
+        for name in ("MacShell", "shared", "hypr-macshell", "contrib"):
+            src_sub = ROOT / name
+            if src_sub.is_dir():
+                shutil.copytree(src_sub, alt_root / name, symlinks=True)
+        for name in ("install.sh", "VERSION"):
+            src_f = ROOT / name
+            if src_f.is_file():
+                shutil.copy2(src_f, alt_root / name)
+        src = alt_root / "contrib/hypr-terminal-glass/src/main.cpp"
+        src.write_text(src.read_text() + "\n// changed\n")
+        self.install(home, stubs=self.plugin_stubs(), from_dir=alt_root)
         self.assertNotEqual(stamp.read_text(), before)
 
 

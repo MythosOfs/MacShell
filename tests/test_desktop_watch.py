@@ -60,6 +60,15 @@ def _child_inotifywait_cmds(parent_pid: int) -> list[list[str]]:
 _unread: weakref.WeakKeyDictionary[subprocess.Popen[str], str] = weakref.WeakKeyDictionary()
 
 
+def _wait_until(pred, timeout: float, interval: float = 0.02) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(interval)
+    return bool(pred())
+
+
 def _read_lines_until(
     proc: subprocess.Popen[str],
     predicate,
@@ -159,7 +168,8 @@ class DesktopWatchTests(unittest.TestCase):
         self.addCleanup(_stop_proc, sway)
 
         sock = None
-        for _ in range(50):
+        def _find_sock() -> bool:
+            nonlocal sock
             socks = [
                 x.name
                 for x in run_dir.iterdir()
@@ -167,8 +177,10 @@ class DesktopWatchTests(unittest.TestCase):
             ]
             if socks:
                 sock = socks[0]
-                break
-            time.sleep(0.1)
+                return True
+            return False
+
+        _wait_until(_find_sock, timeout=5.0, interval=0.02)
         self.assertIsNotNone(sock, "headless sway did not create a Wayland socket")
 
         qml = td / "shell.qml"
@@ -229,12 +241,11 @@ ShellRoot {{
 
         # Wait briefly for inotifywait to spawn once deskWatchReady flips true.
         cmds: list[list[str]] = []
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
+        def _got_inotify() -> bool:
+            nonlocal cmds
             cmds = _child_inotifywait_cmds(qs.pid)
-            if cmds:
-                break
-            time.sleep(0.05)
+            return bool(cmds)
+        _wait_until(_got_inotify, timeout=3.0, interval=0.02)
 
         self.assertEqual(
             len(cmds),
@@ -315,7 +326,7 @@ ShellRoot {{
     }}
     Timer {{
         id: switchDir
-        interval: 800
+        interval: 300
         running: desk.deskWatchReady
         onTriggered: {{
             desk.xdgDesktop = {json.dumps(str(dir_b))};
@@ -336,12 +347,11 @@ ShellRoot {{
         self.assertTrue(saw_switch, "did not reach SWITCHED_DIR:\n" + "\n".join(lines))
 
         cmds: list[list[str]] = []
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
+        def _switched_inotify() -> bool:
+            nonlocal cmds
             cmds = _child_inotifywait_cmds(qs.pid)
-            if len(cmds) == 1 and cmds[0][-1] == str(dir_b):
-                break
-            time.sleep(0.05)
+            return len(cmds) == 1 and cmds[0][-1] == str(dir_b)
+        _wait_until(_switched_inotify, timeout=3.0, interval=0.02)
 
         self.assertEqual(len(cmds), 1, f"expected 1 inotifywait after dir change, got {cmds}")
         self.assertEqual(
@@ -387,8 +397,8 @@ ShellRoot {{
         onXdgDesktopChanged: console.log("XDG:" + xdgDesktop)
         onFolderIconsReadyChanged: console.log("FOLDER:" + folderIconsReady)
     }}
-    Timer {{ interval: 1200; running: true; onTriggered: {{ console.log("TOGGLE"); fakeDock.desktopIcons = true }} }}
-    Timer {{ interval: 800; running: true; onTriggered: console.log("EARLY:xdg=[" + desk.xdgDesktop + "] folder=" + desk.folderIconsReady) }}
+    Timer {{ interval: 500; running: true; onTriggered: {{ console.log("TOGGLE"); fakeDock.desktopIcons = true }} }}
+    Timer {{ interval: 400; running: true; onTriggered: console.log("EARLY:xdg=[" + desk.xdgDesktop + "] folder=" + desk.folderIconsReady) }}
 }}
 """
         qs = self._run_harness(qml, home, cfg)
@@ -441,23 +451,23 @@ ShellRoot {{
         self.assertTrue(_read_lines_until(qs, lambda ln: "WATCH_READY:true" in ln, timeout=8.0, collected=lines),
                         "Desktop never became watch-ready:\n" + "\n".join(lines))
         first: list[list[str]] = []
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and not first:
+        def _got_first() -> bool:
+            nonlocal first
             first = _child_inotifywait_cmds(qs.pid)
-            time.sleep(0.05)
+            return bool(first)
+        _wait_until(_got_first, timeout=3.0, interval=0.02)
         self.assertEqual(len(first), 1, f"no initial inotifywait: {first}")
 
         shutil.rmtree(xdg_desk)
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and _child_inotifywait_cmds(qs.pid):
-            time.sleep(0.05)
+        _wait_until(lambda: not _child_inotifywait_cmds(qs.pid), timeout=3.0, interval=0.02)
         self.assertEqual(_child_inotifywait_cmds(qs.pid), [], "inotifywait should end with its folder")
 
         cmds: list[list[str]] = []
         deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline and not cmds:
             cmds = _child_inotifywait_cmds(qs.pid)
-            time.sleep(0.1)
+            if not cmds:
+                time.sleep(0.02)
         self.assertEqual(len(cmds), 1, "watcher did not come back after the backoff:\n" + "\n".join(lines))
         self.assertEqual(cmds[0][-1], str(xdg_desk))
         self.assertTrue(xdg_desk.is_dir(), "Desktop folder was not recreated")
@@ -484,15 +494,20 @@ import "{MACSHELL_DIR.as_uri()}" as MS
 
 ShellRoot {{
     property bool on: true
+    property int exits: 0
     Process {{
         id: dying
         running: retry.active && retry.wanted
         command: ["true"]
         onStarted: console.log("START:" + Date.now())
-        onExited: retry.exited()
+        onExited: {{
+            retry.exited();
+            exits++;
+            if (exits === 3) turnOff.restart();
+        }}
     }}
     MS.WatcherRetry {{ id: retry; active: on }}
-    Timer {{ interval: 16500; running: true; onTriggered: {{ on = false; console.log("OFF") }} }}
+    Timer {{ id: turnOff; interval: 150; onTriggered: {{ on = false; console.log("OFF") }} }}
 }}
 """
         qs = self._run_harness(qml, home, cfg)

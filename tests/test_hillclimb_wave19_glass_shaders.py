@@ -16,6 +16,8 @@ the live desktop.
 the GPU time per full-window glass pass of the old and the new shader on the real GPU and writes composited
 screenshots of both to OUT.
 """
+import hashlib
+import itertools
 import json
 import os
 import re
@@ -24,8 +26,10 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -145,10 +149,10 @@ Window {
             }
         }
         // something that changes every frame, so the bench renders continuously
-        Rectangle { width: 2; height: 2; color: "#010101"; NumberAnimation on x { from: 0; to: 4; duration: 500; loops: Animation.Infinite } }
+        Rectangle { width: 2; height: 2; color: "#010101"; NumberAnimation on x { running: win.job.settleMs !== undefined; from: 0; to: 4; duration: 500; loops: Animation.Infinite } }
     }
     Timer {
-        id: settle; interval: win.u("settleMs", 450)
+        id: settle; interval: win.u("settleMs", 150)
         onTriggered: {
             if (bg.status !== Image.Ready) { settle.restart(); return }
             if (win.job.out)
@@ -170,11 +174,7 @@ Window {
     id: win
     visible: true; width: 640; height: 640; color: "transparent"
     property var jobs: __JOBS__
-    property int idx: -1
-    property var job: idx >= 0 && idx < jobs.length ? jobs[idx] : ({})
-    property var obj: null
-    property int paints: 0
-    property int steps: 0
+    property int doneCount: 0
     function canvases(it) {
         var n = 0;
         for (var i = 0; i < it.children.length; i++) {
@@ -184,47 +184,66 @@ Window {
         }
         return n;
     }
-    function connectPaints(it) {
+    function connectPaints(it, cb) {
         for (var i = 0; i < it.children.length; i++) {
             var c = it.children[i];
-            if (typeof c.requestPaint === "function") c.paint.connect(function() { win.paints++ });
-            connectPaints(c);
+            if (typeof c.requestPaint === "function") c.paint.connect(cb);
+            connectPaints(c, cb);
         }
     }
-    function next() {
-        if (obj) { obj.destroy(); obj = null }
-        idx++;
-        if (idx >= jobs.length) { console.log("HARNESS-DONE"); Qt.quit(); return }
-        var comp = Qt.createComponent(win.job.url);
-        if (comp.status !== Component.Ready) { console.log("COMPONENT-ERROR " + comp.errorString()); Qt.quit(); return }
-        obj = comp.createObject(stage, win.job.props);
-        obj.x = 10; obj.y = 10;
-        paints = 0; steps = 0;
-        connectPaints(obj);
-        settle.restart();
+    function markDone() {
+        doneCount++;
+        if (doneCount >= jobs.length) { console.log("HARNESS-DONE"); Qt.quit(); }
     }
-    Component.onCompleted: next()
-    Item { id: stage; anchors.fill: parent }
-    Timer {
-        id: settle; interval: 400
-        onTriggered: win.obj.grabToImage(function(r) {
-            r.saveToFile(win.job.out);
-            console.log("GRABBED " + win.job.name + " canvases=" + win.canvases(win.obj));
-            win.paints = 0;
-            drag.restart();
-        })
-    }
-    // "dragging a knob": one geometry change per frame for 60 frames, then the same for the tint
-    Timer {
-        id: drag; interval: 16; repeat: true
-        onTriggered: {
-            win.steps++;
-            if (win.steps <= 60) win.obj.cornerR = win.job.props.cornerR + (win.steps % 2 ? 0.5 : 0);
-            else if (win.steps <= 120) win.obj.tint = Qt.rgba((win.steps % 7) / 7, 0.5, 0.6, 1);
-            else { stop(); after.restart() }
+    Item {
+        id: stage
+        anchors.fill: parent
+        Repeater {
+            model: win.jobs
+            Item {
+                id: slot
+                property var job: modelData
+                property var obj: null
+                property int paints: 0
+                property int steps: 0
+                Component.onCompleted: {
+                    var comp = Qt.createComponent(job.url);
+                    if (comp.status !== Component.Ready) { console.log("COMPONENT-ERROR " + comp.errorString()); Qt.quit(); return }
+                    obj = comp.createObject(slot, job.props);
+                    obj.x = 10; obj.y = 10;
+                    win.connectPaints(obj, function() { slot.paints++ });
+                    settle.restart();
+                }
+                Timer {
+                    id: settle; interval: 400
+                    onTriggered: slot.obj.grabToImage(function(r) {
+                        r.saveToFile(slot.job.out);
+                        console.log("GRABBED " + slot.job.name + " canvases=" + win.canvases(slot.obj));
+                        slot.paints = 0;
+                        drag.restart();
+                    })
+                }
+                // "dragging a knob": one geometry change per frame for 60 frames, then the same for the tint
+                Timer {
+                    id: drag; interval: 16; repeat: true
+                    onTriggered: {
+                        slot.steps++;
+                        if (slot.steps <= 60) slot.obj.cornerR = slot.job.props.cornerR + (slot.steps % 2 ? 0.5 : 0);
+                        else if (slot.steps <= 120) slot.obj.tint = Qt.rgba((slot.steps % 7) / 7, 0.5, 0.6, 1);
+                        else { stop(); after.restart() }
+                    }
+                }
+                Timer {
+                    id: after; interval: 700
+                    onTriggered: {
+                        console.log("PAINTS " + slot.job.name + " " + slot.paints);
+                        if (slot.obj) { slot.obj.destroy(); slot.obj = null }
+                        win.markDone();
+                    }
+                }
+            }
         }
     }
-    Timer { id: after; interval: 700; onTriggered: { console.log("PAINTS " + win.job.name + " " + win.paints); win.next() } }
 }
 """
 
@@ -251,21 +270,43 @@ def make_backdrops(d, w, h):
     return sharp, blurred
 
 
+_QSB_CACHE = {}
+_QSB_LOCK = threading.Lock()
+_HARNESS_SEQ = itertools.count(1)
+
+
 def compile_ref(rel, out_dir):
-    """The pre-change shader (REF_REV) compiled to a .qsb, or None when the history is not available."""
+    """The pre-change shader (REF_REV) compiled to a .qsb (cached by source hash), or None when history is absent."""
     src = subprocess.run(["git", "-C", str(ROOT), "show", f"{REF_REV}:{rel}"], capture_output=True, text=True)
     if src.returncode != 0:
         return None
+    digest = hashlib.sha256(src.stdout.encode("utf-8")).hexdigest()
+    out_qsb = out_dir / ("ref-" + Path(rel).name + ".qsb")
+    with _QSB_LOCK:
+        cached = _QSB_CACHE.get(digest)
+    if cached is not None:
+        out_qsb.write_bytes(cached)
+        return out_qsb
     f = out_dir / ("ref-" + Path(rel).name)
     f.write_text(src.stdout)
-    subprocess.run([str(QSB), "--qt6", "-o", f"{f}.qsb", str(f)], check=True, capture_output=True)
-    return Path(f"{f}.qsb")
+    subprocess.run([str(QSB), "--qt6", "-o", str(out_qsb), str(f)], check=True, capture_output=True)
+    with _QSB_LOCK:
+        _QSB_CACHE[digest] = out_qsb.read_bytes()
+    return out_qsb
+
+
+def compile_refs(shaders, out_dir):
+    """Compile all reference shaders in parallel (bounded by min(4, cpu_count))."""
+    workers = min(4, os.cpu_count() or 2, max(1, len(shaders)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = {k: pool.submit(compile_ref, v, out_dir) for k, v in shaders.items()}
+        return {k: f.result() for k, f in futs.items()}
 
 
 def private_sway_env(runtime, gpu=False):
     """Start a private headless sway in `runtime`; return (process, env for a Qt client on it)."""
     cfg = runtime / "sway.cfg"
-    cfg.write_text("xwayland disable\noutput * mode 1920x1080\n")
+    cfg.write_text("xwayland disable\noutput * mode 1920x1080\ndefault_border none\nfor_window [app_id=\".*\"] floating enable\n")
     env = {"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": str(runtime), "XDG_RUNTIME_DIR": str(runtime),
            "WLR_BACKENDS": "headless", "WLR_LIBINPUT_NO_DEVICES": "1", "WLR_RENDERER": "gles2" if gpu else "pixman"}
     log = open(runtime / "sway.log", "w")
@@ -277,7 +318,7 @@ def private_sway_env(runtime, gpu=False):
         sockets = [p for p in runtime.glob("wayland-*") if p.is_socket()]
         if sockets:
             break
-        time.sleep(0.05)
+        time.sleep(0.02)
     if not sockets:
         sway.kill()
         sway.wait()
@@ -291,7 +332,7 @@ def private_sway_env(runtime, gpu=False):
 
 
 def run_harness(template, jobs, d, env, timeout, size=(1280, 800)):
-    qml_file = d / f"harness-{time.monotonic_ns()}.qml"
+    qml_file = d / f"harness-{next(_HARNESS_SEQ)}-{time.monotonic_ns()}.qml"
     qml_file.write_text(template.replace("__JOBS__", json.dumps(jobs))
                         .replace("__W__", str(size[0])).replace("__H__", str(size[1])))
     proc = subprocess.run([str(QML), str(qml_file)], env=env, capture_output=True, text=True, timeout=timeout)
@@ -299,6 +340,17 @@ def run_harness(template, jobs, d, env, timeout, size=(1280, 800)):
     if "HARNESS-DONE" not in out:
         raise AssertionError(f"harness did not finish (exit {proc.returncode}):\n{out[-4000:]}")
     return out
+
+
+def run_harness_parallel(template, jobs, d, env, timeout, size=(1280, 800), max_workers=None):
+    """Shard `jobs` across parallel `qml` processes sharing the same headless sway."""
+    workers = min(max_workers or min(4, os.cpu_count() or 2), len(jobs))
+    if workers <= 1:
+        return run_harness(template, jobs, d, env, timeout, size=size)
+    shards = [jobs[i::workers] for i in range(workers)]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(run_harness, template, shard, d, env, timeout, size) for shard in shards if shard]
+        return "\n".join(f.result() for f in futs)
 
 
 def glass_jobs(d, shaders, backdrops):
@@ -375,7 +427,7 @@ class GlassRenderTests(unittest.TestCase):
         require_tools()
         cls.tmp = tempfile.TemporaryDirectory()
         d = cls.d = Path(cls.tmp.name)
-        refs = {k: compile_ref(v, d) for k, v in SHADERS.items()}
+        refs = compile_refs(SHADERS, d)
         if None in refs.values():
             cls.tmp.cleanup()
             raise RuntimeError(f"git history without {REF_REV} (fetch it; a shallow clone cannot compare)")
@@ -385,8 +437,8 @@ class GlassRenderTests(unittest.TestCase):
         try:
             sharp, blurred = make_backdrops(d, 1280, 800)
             new = {k: ROOT / f"{v}.qsb" for k, v in SHADERS.items()}
-            run_harness(GLASS_HARNESS, glass_jobs(d, {"old": refs, "new": new}, {"blurred": blurred, "sharp": sharp}),
-                        d, env, 240)
+            jobs = glass_jobs(d, {"old": refs, "new": new}, {"blurred": blurred, "sharp": sharp})
+            run_harness_parallel(GLASS_HARNESS, jobs, d, env, 240)
         except BaseException:
             cls.tearDownClass()
             raise
@@ -456,7 +508,7 @@ class CornerBorderRenderTests(unittest.TestCase):
                 jobs.append(dict(name=f"{name}.{variant}", url="file://" + str(url), props=props,
                                  out=str(d / f"{name}.{variant}.png")))
         try:
-            cls.log = run_harness(BORDER_HARNESS, jobs, d, env, 120)
+            cls.log = run_harness_parallel(BORDER_HARNESS, jobs, d, env, 120)
         except BaseException:
             cls.tearDownClass()
             raise

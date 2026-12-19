@@ -19,6 +19,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -94,30 +95,45 @@ class SSEFirstTokenTimeout(unittest.TestCase):
     so a first token later than the slice ("cannot read from timed out object") failed every slow prefill."""
 
     def test_slow_first_token_returns_the_full_text_in_both_modules(self):
-        with sse_server(1.6) as port:
-            status, data = core.http_chat_stream("127.0.0.1", port, {"messages": []}, "", 10.0, None)
+        with sse_server(1.6) as port, ThreadPoolExecutor(2) as pool:
+            f_core = pool.submit(core.http_chat_stream, "127.0.0.1", port, {"messages": []}, "", 10.0, None)
+            f_writ = pool.submit(writing.http_chat_stream, "127.0.0.1", port, {"messages": []}, "", 10.0, None)
+            status, data = f_core.result()
             self.assertEqual(status, 200)
             self.assertEqual(data["choices"][0]["message"]["content"], "Hallo")
-            self.assertEqual(writing.http_chat_stream("127.0.0.1", port, {"messages": []}, "", 10.0, None),
-                             (200, "Hallo"))
+            self.assertEqual(f_writ.result(), (200, "Hallo"))
 
     def test_cancel_while_waiting_for_the_first_token_returns_at_once(self):
-        for name, fn in (("shell_ai_core", core.http_chat_stream), ("writing-tools", writing.http_chat_stream)):
-            with self.subTest(name), sse_server(5.0) as port:
+        def run_one(fn):
+            with sse_server(5.0) as port:
                 cancel = threading.Event()
-                threading.Timer(0.3, cancel.set).start()
+                threading.Timer(0.25, cancel.set).start()
                 t0 = time.monotonic()
                 status = fn("127.0.0.1", port, {"messages": []}, "", 30.0, None, cancel=cancel)[0]
+                return status, time.monotonic() - t0
+
+        pairs = (("shell_ai_core", core.http_chat_stream), ("writing-tools", writing.http_chat_stream))
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda p: (p[0], *run_one(p[1])), pairs))
+        for name, status, took in results:
+            with self.subTest(name):
                 self.assertEqual(status, 499)
-                self.assertLess(time.monotonic() - t0, 1.3)
+                self.assertLess(took, 1.3)
 
     def test_deadline_still_ends_a_silent_stream(self):
-        for name, fn in (("shell_ai_core", core.http_chat_stream), ("writing-tools", writing.http_chat_stream)):
-            with self.subTest(name), sse_server(5.0) as port:
+        def run_one(fn):
+            with sse_server(5.0) as port:
                 t0 = time.monotonic()
                 status = fn("127.0.0.1", port, {"messages": []}, "", 0.5, None)[0]
+                return status, time.monotonic() - t0
+
+        pairs = (("shell_ai_core", core.http_chat_stream), ("writing-tools", writing.http_chat_stream))
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda p: (p[0], *run_one(p[1])), pairs))
+        for name, status, took in results:
+            with self.subTest(name):
                 self.assertEqual(status, 408)
-                self.assertLess(time.monotonic() - t0, 1.5)
+                self.assertLess(took, 1.5)
 
 
 # ── shell_ai_core daemon paths ────────────────────────────────────────────────────────────────────────────────
@@ -229,7 +245,7 @@ class Sandbox(unittest.TestCase):
         self.env = {"PATH": "/usr/bin:/bin", "HOME": str(t), "XDG_RUNTIME_DIR": str(t / "run"),
                     "XDG_CONFIG_HOME": str(t / "cfg"), "XDG_CACHE_HOME": str(t / "cache"),
                     "MACSHELL_MODELS_DIR": str(t / "models"), "MACSHELL_LLAMA_SERVER": str(llama),
-                    "FAKE_READY": str(t / "ready"), "FAKE_LOAD_SEC": "0.6"}
+                    "FAKE_READY": str(t / "ready"), "FAKE_LOAD_SEC": "0.3"}
 
     def wait_path(self, path, timeout):
         end = time.monotonic() + timeout
@@ -335,7 +351,13 @@ spec = importlib.util.spec_from_file_location("notif", sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 m.config = lambda: {"notifAiEnabled": True, "notifAiIdleSec": 30, "notifAiModel": ""}
 def slow_chat(self, messages, max_tokens):
-    time.sleep(3.0)
+    entered = os.environ.get("NOTIF_ENTERED")
+    release = os.environ.get("NOTIF_RELEASE")
+    if entered:
+        open(entered, "w").close()
+    deadline = time.monotonic() + 5.0
+    while release and not os.path.exists(release) and time.monotonic() < deadline:
+        time.sleep(0.02)
     return "Kurz"
 m.NotifDaemon._chat = slow_chat
 real_chmod = os.chmod
@@ -366,7 +388,7 @@ class H(BaseHTTPRequestHandler):
         self.reply({"status": "ok"})
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
-        time.sleep(0.2)
+        time.sleep(0.03)
         self.reply({"choices": [{"message": {"content": "Kurz"}}]})
 ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 '''
@@ -392,7 +414,10 @@ class NotifAi(Sandbox):
         BUG-112: one connection at a time, so a status or stop waited behind a running model call."""
         script = self.t / "notif-daemon.py"
         script.write_text(NOTIF_DAEMON, encoding="utf-8")
-        p = subprocess.Popen([sys.executable, "-I", "-B", str(script), str(ASSETS / "notif-ai.py")], env=self.env)
+        entered = self.t / "slow-entered"
+        release = self.t / "slow-release"
+        env = dict(self.env, NOTIF_ENTERED=str(entered), NOTIF_RELEASE=str(release))
+        p = subprocess.Popen([sys.executable, "-I", "-B", str(script), str(ASSETS / "notif-ai.py")], env=env)
         try:
             sock = self.t / "run" / notif.SOCK_NAME
             self.assertTrue(self.wait_path(sock, 10))
@@ -400,10 +425,11 @@ class NotifAi(Sandbox):
             slow = threading.Thread(target=self.ask, args=(sock, {"op": "summary", "app": "a",
                                                                   "items": [{"summary": "x"}]}))
             slow.start()
-            time.sleep(0.3)
+            self.assertTrue(self.wait_path(entered, 5))
             t0 = time.monotonic()
             self.assertTrue(self.ask(sock, {"op": "status"}, timeout=5)["ok"])
             self.assertLess(time.monotonic() - t0, 1.0)
+            release.write_text("go", encoding="utf-8")
             slow.join(10)
             self.assertEqual(self.ask(sock, {"op": "stop"})["stopped"], True)
             self.assertEqual(p.wait(timeout=5), 0)
@@ -417,12 +443,15 @@ class NotifAi(Sandbox):
         srv = socket.socket(socket.AF_UNIX)
         srv.bind(str(sock))
         srv.listen(8)
+        slow_entered = threading.Event()
+        release_slow = threading.Event()
 
         def serve_one(conn):
             with conn:
                 req = json.loads(conn.makefile("rb").readline())
                 if req.get("app") == "slow":
-                    time.sleep(3.0)
+                    slow_entered.set()
+                    release_slow.wait(3.0)
                 conn.sendall(json.dumps({"ok": True, "text": req.get("app")}).encode() + b"\n")
 
         def accept_loop():
@@ -440,16 +469,20 @@ class NotifAi(Sandbox):
         threading.Thread(target=lambda: [lines.put(json.loads(l)) for l in p.stdout], daemon=True).start()
         try:
             self.assertEqual(lines.get(timeout=10)["type"], "ready")
+            p.stdin.write(json.dumps({"id": 1, "op": "summary", "app": "slow"}) + "\n")
+            p.stdin.flush()
+            self.assertTrue(slow_entered.wait(5.0))
             t0 = time.monotonic()
-            for i, app in ((1, "slow"), (2, "fast")):
-                p.stdin.write(json.dumps({"id": i, "op": "summary", "app": app}) + "\n")
+            p.stdin.write(json.dumps({"id": 2, "op": "summary", "app": "fast"}) + "\n")
             p.stdin.flush()
             first = lines.get(timeout=10)
             self.assertEqual((first["id"], first["text"]), (2, "fast"))
             self.assertLess(time.monotonic() - t0, 1.5)
+            release_slow.set()
             second = lines.get(timeout=10)
             self.assertEqual((second["id"], second["type"], second["text"]), (1, "done", "slow"))
         finally:
+            release_slow.set()
             p.stdin.close()
             p.wait(timeout=10)
             p.stdout.close()
@@ -473,7 +506,7 @@ class NotifAi(Sandbox):
             sock = self.t / "run" / notif.SOCK_NAME
             self.assertTrue(self.wait_path(sock, 10))
             self.assertEqual(self.ask(sock, req)["text"], "Kurz")
-            time.sleep(0.5)                              # the connection's thread has ended by now
+            time.sleep(0.15)                             # the connection's thread has ended by now
             self.assertEqual(events(), ["START"], "llama-server was killed after the first connection")
             results = []
             burst = [threading.Thread(target=lambda: results.append(self.ask(sock, req))) for _ in range(4)]
@@ -482,13 +515,13 @@ class NotifAi(Sandbox):
             for t in burst:
                 t.join(15)
             self.assertEqual([r.get("text") for r in results], ["Kurz"] * 4)
-            time.sleep(0.5)
+            time.sleep(0.15)
             self.assertEqual(events(), ["START"], "llama-server was killed or restarted during the burst")
             self.assertEqual(self.ask(sock, {"op": "stop"})["stopped"], True)
             self.assertEqual(p.wait(timeout=5), 0)
             end = time.monotonic() + 5
             while events() != ["START", "TERM"] and time.monotonic() < end:
-                time.sleep(0.05)
+                time.sleep(0.02)
             self.assertEqual(events(), ["START", "TERM"])    # the daemon still takes its model with it
         finally:
             p.kill()

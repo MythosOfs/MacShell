@@ -68,10 +68,21 @@ def func_text(path, name):
     raise AssertionError(f"{name}() not found in {path}")
 
 
+def wait_until(pred, timeout=5.0, interval=0.02):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(interval)
+    return bool(pred())
+
+
 class Sandbox(unittest.TestCase):
     """A throwaway HOME, TMPDIR and PATH stub folder for one test."""
 
-    def sandbox(self):
+    SPAWNS_DAEMONS = False
+
+    def sandbox(self, track_procs=None):
         holder = tempfile.TemporaryDirectory(prefix="macshell-wave13-")
         self.addCleanup(holder.cleanup)
         root = Path(holder.name)
@@ -80,7 +91,8 @@ class Sandbox(unittest.TestCase):
         tmp = root / "tmp"
         for d in (home, stub_dir, tmp):
             d.mkdir()
-        self.addCleanup(self._kill_leftovers, root)
+        if self.SPAWNS_DAEMONS if track_procs is None else track_procs:
+            self.addCleanup(self._kill_leftovers, root)
         return root, home, stub_dir, tmp
 
     def _kill_leftovers(self, root):
@@ -356,6 +368,8 @@ printf 'shared_after_sync=%s\n' "$(cat "$DEST/shared/mod.qml" 2>/dev/null || ech
 
 class StartAndVerifyTest(InstallLibTest):
     """BUG-108: a reload that failed in the log must never count as a successful update."""
+
+    SPAWNS_DAEMONS = True
 
     def _harness(self, start_body, prelude=""):
         root, home, stub_dir, tmp = self.sandbox()
@@ -900,6 +914,8 @@ class WallpauseIpcTest(Sandbox):
 class SetwallKillScopeTest(Sandbox):
     """BUG-216: stopping our players must not kill the user's own mpvpaper instances."""
 
+    SPAWNS_DAEMONS = True
+
     def test_only_the_supervisor_group_is_stopped(self):
         root, home, stub_dir, tmp = self.sandbox()
         binary = root / "mpvpaper"
@@ -909,7 +925,8 @@ class SetwallKillScopeTest(Sandbox):
         self.addCleanup(self._terminate, own)
         user = subprocess.Popen([str(binary), "30"])
         self.addCleanup(self._terminate, user)
-        time.sleep(0.4)
+        # Wait until setsid has exec'd our own mpvpaper (its pgid becomes its pid).
+        wait_until(lambda: own.poll() is None and os.getpgid(own.pid) == own.pid, timeout=2.0)
         cache = root / "cache"
         cache.mkdir()
         supfile = cache / "wallsup.pid"
@@ -922,7 +939,7 @@ class SetwallKillScopeTest(Sandbox):
             "stop_video\n", encoding="utf-8")
         proc = run(["sh", str(harness)], self.env(root, home, stub_dir, tmp))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        time.sleep(0.5)
+        wait_until(lambda: own.poll() is not None, timeout=3.0)
         self.assertIsNotNone(own.poll(), "our own mpvpaper was left running")
         self.assertIsNone(user.poll(), "a mpvpaper the user started was killed")
         # the old blanket kill is gone (it only survives in the comment that explains why)
@@ -939,6 +956,8 @@ class SetwallKillScopeTest(Sandbox):
 
 class WallSupervisorEventTest(Sandbox):
     """PERF-121: follow Hyprland's socket2 instead of forking `hyprctl | jq` every 2 s."""
+
+    SPAWNS_DAEMONS = True
 
     def _setup(self, restricted=False, sockets=1):
         root, home, stub_dir, tmp = self.sandbox()
@@ -985,9 +1004,7 @@ class WallSupervisorEventTest(Sandbox):
         return len(counter.read_text(encoding="utf-8").split()) if counter.exists() else 0
 
     def _wait(self, wanted, timeout=10.0):
-        deadline = time.monotonic() + timeout
-        while self._count() < wanted and time.monotonic() < deadline:
-            time.sleep(0.05)
+        wait_until(lambda: self._count() >= wanted, timeout=timeout, interval=0.02)
         return self._count()
 
     def _tool_path(self, root, stub_dir):
@@ -1050,7 +1067,7 @@ class WallSupervisorEventTest(Sandbox):
                     leaked.append(pid_dir.name)
             if not leaked:
                 break
-            time.sleep(0.2)
+            time.sleep(0.02)
         self.assertEqual(leaked, [], "mpvpaper inherited the event fifo")
 
     def test_without_socat_and_python3_it_falls_back_to_polling(self):
@@ -1068,9 +1085,7 @@ class WallSupervisorEventTest(Sandbox):
         self.assertEqual(self._wait(1), 1)
         self.paths["state"].write_text("another-video.mp4\n", encoding="utf-8")
         conn.sendall(b"monitorremoved>>eDP-1\n")     # an event wakes the blocked read, then the loop sees the change
-        deadline = time.monotonic() + 10
-        while proc.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.1)
+        wait_until(lambda: proc.poll() is not None, timeout=10.0, interval=0.02)
         self.assertIsNotNone(proc.poll(), "the supervisor did not stop after the wallpaper changed")
         sock = str(self.paths["socket"]).encode()
         deadline = time.monotonic() + 5
@@ -1088,7 +1103,7 @@ class WallSupervisorEventTest(Sandbox):
                     leftovers.append(pid_dir.name)
             if not leftovers:
                 break
-            time.sleep(0.1)
+            time.sleep(0.02)
         self.assertEqual(leftovers, [], "socat/python3 kept running (and holding the socket) after the exit")
 
     @staticmethod

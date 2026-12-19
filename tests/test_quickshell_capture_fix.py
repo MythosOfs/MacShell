@@ -147,13 +147,14 @@ class Launcher:
     but a reply that lists a layer arrives .83 s into a wall-clock second, "subtick" the same .008 s into a centisecond of
     CLOCK_BOOTTIME (/proc/uptime). With "down" the launcher starts .7 s into a wall-clock second."""
 
-    def __init__(self, d, ipc="ok"):
-        self.dir, self.home, self.bin = d, d / "home", d / "bin"
+    def __init__(self, d, ipc="ok", virtual_clock=False):
+        self.dir, self.home, self.bin, self.ipc = d, d / "home", d / "bin", ipc
+        self.virtual_clock = virtual_clock or (ipc == "subtick")
         self.bin.mkdir(parents=True)
         text = (ROOT / "install.sh").read_text()
         body = re.search(r"<<'START'\n(.*?)\nSTART\n", text, re.S).group(1)
         self.uptime = d / "uptime"
-        if ipc == "subtick":
+        if self.virtual_clock:
             self.uptime.write_text("1000.08 0.00\n")
             assert "< /proc/uptime" in body, "macshell-start missing '< /proc/uptime' read"
             body = body.replace("< /proc/uptime", f'< "{self.uptime}"', 1)
@@ -179,7 +180,7 @@ class Launcher:
                                     "subtick": f'cat "{self.layers}" 2>/dev/null; exit 0',
                                     }.get(ipc) or f'sleep {ipc[4:]}; cat "{self.layers}" 2>/dev/null; exit 0')
         self.env_extra = 'kill() { if [ "$1" = -0 ]; then return 0; fi; command kill "$@"; }\n' if ipc == "reused" else \
-            f'python3 -c "{ALIGN % 0.7}"\n' if ipc == "down" else ""
+            f'python3 -c "{ALIGN % 0.7}"\n' if (ipc == "down" and not self.virtual_clock) else ""
         # passes --version, fails to start a shell
         stub(self.bin, "qs-broken", f'[ "$1" = --version ] && {{ echo "Quickshell 0.3.2"; exit 0; }}; echo "broken $*" >> "{self.calls}"; exit 1')
         (self.home / ".config/macshell").mkdir(parents=True)
@@ -194,10 +195,44 @@ class Launcher:
         the launcher noted the layer (no layer: after the start), s / t = advance MACSHELL_UPTIME by 500 / 501 ticks
         after the launcher noted the layer and exit 1, c or past the end = exit 0."""
         count = self.dir / "count"
-        noted = "" if layer is None else \
-            f'while ! grep -q "^up " "{self.home}/.local/state/macshell/.seen-CapFixTest"; do sleep .01; done; '
-
         seen = f"{self.home}/.local/state/macshell/.seen-CapFixTest"
+        noted = "" if layer is None else \
+            f'while ! grep -q "^up " "{seen}"; do sleep .01; done; '
+
+        if self.virtual_clock and self.ipc != "subtick":
+            # Virtualize /proc/uptime for e/l/h and layer-delay ticks so multi-attempt readiness rows do not burn
+            # 40 s of wall-clock sleeps while still exercising every watcher poll, ipc/up state and 501-tick check.
+            bump = lambda ticks: (
+                f'read -r _u _ < "{self.uptime}"; '
+                f'_t=$(( ${{_u%.*}} * 100 + 1${{_u#*.}} - 100 + {ticks} )); '
+                f'printf "%d.%02d 0.00\\n" $((_t / 100)) $((_t % 100)) > "{self.uptime}.tmp" && '
+                f'mv "{self.uptime}.tmp" "{self.uptime}"'
+            )
+            wait_ipc = f'while ! grep -qx ipc "{seen}"; do sleep .01; done'
+            if layer is None:
+                if self.ipc in ("ok", "flaky", "foreign"):
+                    pre_layer = f"sleep .05; {wait_ipc}\n"
+                elif self.ipc == "once":
+                    pre_layer = f"sleep .05; {wait_ipc}; sleep 1.1\n"
+                else:
+                    pre_layer = "sleep .15\n"
+            elif layer == 0:
+                pre_layer = (
+                    f'sleep .05; echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: $$" >> "{self.layers}"\n'
+                    f'while ! grep -q "^up " "{seen}"; do sleep .01; done\n'
+                )
+            else:
+                pre_layer = (
+                    f'sleep .05; {wait_ipc}; {bump(int(round(layer * 100)))}\n'
+                    f'echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: $$" >> "{self.layers}"\n'
+                    f'while ! grep -q "^up " "{seen}"; do sleep .01; done\n'
+                )
+            stub(self.bin, "qs-cand", f'n=$(($(cat "{count}" 2>/dev/null || echo 0) + 1)); echo $n > "{count}"\n'
+                 f': > "{self.fail_next}"; echo cand >> "{self.calls}"\n'
+                 + pre_layer
+                 + f'case "$(printf %s "{seq}" | cut -c$n)" in e) {bump(200)};; l) {bump(900)};; h) {bump(1200)};; *) exit 0;; esac; exit 1')
+            return self.bin / "qs-cand"
+
         stub(self.bin, "qs-cand", f'n=$(($(cat "{count}" 2>/dev/null || echo 0) + 1)); echo $n > "{count}"\n'
              f': > "{self.fail_next}"; echo cand >> "{self.calls}"\n'
              + ("" if layer is None else
@@ -263,10 +298,10 @@ MATRIX = [(ipc, layer, seq, exp) for ipc in ("ok", "flaky") for layer, seq, exp 
 class LauncherTest(unittest.TestCase):
     """The start script install.sh writes: a custom qs that fails at start falls back to the packaged qs."""
 
-    def fixture(self, ipc="ok"):
+    def fixture(self, ipc="ok", virtual_clock=False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        return Launcher(Path(tmp.name), ipc)
+        return Launcher(Path(tmp.name), ipc, virtual_clock=virtual_clock)
 
     def test_falls_back_to_packaged_qs(self):
         fx = self.fixture()
@@ -277,8 +312,12 @@ class LauncherTest(unittest.TestCase):
 
     def test_readiness_matrix(self):
         def run(row):
-            fx = self.fixture(row[0])
-            return fx.launch(f"MACSHELL_QS={fx.candidate(row[1], row[2])}\n")
+            ipc, layer, seq, _exp = row
+            # Keep wall-clock alignment (late, down+b/a), late-reply race (slow*) and subtick on their exact clocks;
+            # virtualize /proc/uptime for the remaining multi-second e/l/h rows.
+            use_vclock = ipc not in ("late", "subtick") and not ipc.startswith("slow") and not any(ch in seq for ch in "ab")
+            fx = self.fixture(ipc, virtual_clock=use_vclock)
+            return fx.launch(f"MACSHELL_QS={fx.candidate(layer, seq)}\n")
         with ThreadPoolExecutor(len(MATRIX)) as pool:  # the rows mostly sleep
             results = list(pool.map(run, MATRIX))
         for row, (rc, err, calls) in zip(MATRIX, results):
