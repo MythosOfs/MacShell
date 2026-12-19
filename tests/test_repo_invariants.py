@@ -24,8 +24,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 213
-EXPECTED_ALLOWLIST_SHA256 = "82e5ac908bfb17e2b3335df46cb4c98f65f37cab5463268e9ee4daac389caeae"
+EXPECTED_ALLOWLIST_COUNT = 116
+EXPECTED_ALLOWLIST_SHA256 = "be5cdf33cf8490dfc55df26df141675b1bfc49e655d8eecc09d40f7a0f4f5f7c"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -556,6 +556,7 @@ public:
     QString src;
     std::map<QString, QString> idTypes;
     std::map<QString, QString> propDecls;
+    std::map<QString, QString> propTypes;
     // R12: file properties that can hold a StackView -> true if declared as StackView, false if an untyped/Item value
     // without a literal initializer
     std::map<QString, bool> stackViewProps;
@@ -578,6 +579,7 @@ public:
                     propDecls[pm->name.toString()] = sliceSrc(src, pm);
                     QString ty = pm->memberType ? shortTypeName(qualifiedName(pm->memberType)) : QString();
                     QString tyRoot = localRoots ? resolveType(*localRoots, ty) : ty;
+                    propTypes[pm->name.toString()] = tyRoot;
                     auto *es = cast<ExpressionStatement *>(pm->statement);
                     ExpressionNode *init0 = es ? unwrapExpr(es->expression) : nullptr;
                     bool literalInit = init0 && (cast<ArrayPattern *>(init0) || cast<ObjectPattern *>(init0)
@@ -682,6 +684,26 @@ struct ScopeFrame {
     std::set<QString> localVars;
     std::map<QString, std::set<QString>> localVarInitRefs;
     std::map<QString, std::vector<ExpressionNode *>> localVarSources;  // initializers and rebinds (R12)
+    // R2-Wave 10 Rule 5: block-local var/const strictly initialized to {}/[]/Object.assign({}, ...),
+    // declared exactly once in the function, never a QML id or QML property, never rebound anywhere in the function.
+    // Maps VariableStatement* (only direct statements of a Block/body StatementList) -> eligible variable names.
+    std::map<VariableStatement *, std::set<QString>> blockPlainDeclMap;
+};
+
+// Collect VariableStatement nodes directly owned by a Block's StatementList (never unbraced if/for/while or case labels!).
+class DirectBlockVarStmtCollector : public Visitor {
+public:
+    std::vector<VariableStatement *> stmts;
+    void throwRecursionDepthError() override {}
+    bool visit(FunctionDeclaration *) override { return false; }
+    bool visit(FunctionExpression *) override { return false; }
+    bool visit(Block *b) override {
+        for (auto *sl = b->statements; sl; sl = sl->next) {
+            if (auto *vs = cast<VariableStatement *>(sl->statement))
+                stmts.push_back(vs);
+        }
+        return true;
+    }
 };
 
 static ScopeFrame analyzeScopeFrame(
@@ -690,7 +712,8 @@ static ScopeFrame analyzeScopeFrame(
     Node *scopeNode,
     StatementList *topStmts,
     FormalParameterList *formals,
-    const std::map<QString, QString> &idTypes
+    const std::map<QString, QString> &idTypes,
+    const std::map<QString, QString> &propDecls
 ) {
     ScopeFrame fr;
     fr.label = label;
@@ -700,8 +723,10 @@ static ScopeFrame analyzeScopeFrame(
     std::set<QString> seenTopNames;
     std::set<QString> dupNames;
     std::set<Node *> topDeclNodes;
+    std::map<QString, int> allDeclCounts;
+    std::map<VariableStatement *, std::set<QString>> blockCandidates;
 
-    // Collect ONLY direct top-level `var` / `const` declarations in `topStmts` (NEVER nested blocks or `let`!)
+    // Collect direct top-level `var` / `const` declarations in `topStmts`.
     for (auto *sl = topStmts; sl; sl = sl->next) {
         auto *vs = cast<VariableStatement *>(sl->statement);
         if (!vs) continue;
@@ -721,6 +746,39 @@ static ScopeFrame analyzeScopeFrame(
         }
     }
 
+    // Collect direct `var` / `const` declarations inside nested Block statements of the SAME function scope.
+    DirectBlockVarStmtCollector bvc;
+    if (topStmts) Node::accept(topStmts, &bvc);
+    for (VariableStatement *vs : bvc.stmts) {
+        auto kwLoc = vs->firstSourceLocation();
+        QString kw = src.mid(kwLoc.offset, kwLoc.length).trimmed();
+        if (kw != QLatin1String("var") && kw != QLatin1String("const")) continue;
+        for (auto *vd = vs->declarations; vd; vd = vd->next) {
+            PatternElement *pe = vd->declaration;
+            if (!pe || pe->bindingIdentifier.isEmpty()) continue;
+            QString vn = pe->bindingIdentifier.toString();
+            if (!isPlainMapOrArrayInit(pe->initializer)) continue;
+            if (idTypes.count(vn) || propDecls.count(vn)) continue;
+            blockCandidates[vs].insert(vn);
+            topDeclNodes.insert(pe);
+        }
+    }
+
+    // Count ALL PatternElement binding identifiers in this function scope to reject any duplicate/shadowing declaration.
+    class DeclCounter : public Visitor {
+    public:
+        std::map<QString, int> *counts = nullptr;
+        void throwRecursionDepthError() override {}
+        bool visit(PatternElement *n) override {
+            if (!n->bindingIdentifier.isEmpty())
+                (*counts)[n->bindingIdentifier.toString()]++;
+            return true;
+        }
+    } dc;
+    dc.counts = &allDeclCounts;
+    if (topStmts) Node::accept(topStmts, &dc);
+    else if (scopeNode) Node::accept(scopeNode, &dc);
+
     RebindDisqualifier disq;
     disq.topDeclNodes = topDeclNodes;
     if (topStmts) Node::accept(topStmts, &disq);
@@ -737,6 +795,12 @@ static ScopeFrame analyzeScopeFrame(
     for (const QString &c : candidates) {
         if (!disq.disqualified.count(c) && !dupNames.count(c))
             fr.plainLocalMaps.insert(c);
+    }
+    for (const auto &kv : blockCandidates) {
+        for (const QString &c : kv.second) {
+            if (!disq.disqualified.count(c) && allDeclCounts[c] == 1 && !dupNames.count(c))
+                fr.blockPlainDeclMap[kv.first].insert(c);
+        }
     }
     fr.localVars = std::move(disq.allLocalVars);
     fr.localVarInitRefs = std::move(disq.localVarInitRefs);
@@ -771,10 +835,16 @@ public:
     bool dumpAllowlist = false;
     std::map<QString, QString> idTypes;
     std::map<QString, QString> propDecls;
+    std::map<QString, QString> propTypes;
     std::map<QString, bool> stackViewProps;
 
+    struct BlockLocalFrame {
+        bool isFuncDeclBarrier = false;
+        std::set<QString> vars;
+    };
     std::vector<QString> typeStack;
     std::vector<ScopeFrame> scopeStack;
+    std::vector<BlockLocalFrame> blockLocalStack;
     std::set<Node *> allowedQtIdentifiers;
     std::set<Node *> allowedStackViewIdentifiers;
     std::set<Node *> allowedStackViewViewNodes;
@@ -796,10 +866,159 @@ public:
 
     // Resolved in the nearest frame that declares the name, so a callback (`forEach(x => out.push(x))`) sees the
     // outer plain local; RebindDisqualifier walks nested functions, so any rebinding or shadowing there disqualifies.
+    // R2-Wave 10 Rule 5: also accept block-local var/const strictly initialized to {}/[]/Object.assign({}, ...)
+    // that lexically dominates the write within the same Block (never crossing a hoisted FunctionDeclaration barrier).
     bool isPlainLocalMap(const QString &varName) const {
+        for (auto it = blockLocalStack.rbegin(); it != blockLocalStack.rend(); ++it) {
+            if (it->vars.count(varName) > 0)
+                return true;
+            if (it->isFuncDeclBarrier)
+                break;
+        }
         for (auto it = scopeStack.rbegin(); it != scopeStack.rend(); ++it) {
             if (it->localVars.count(varName) > 0)
                 return it->plainLocalMaps.count(varName) > 0;
+        }
+        return false;
+    }
+
+    bool isSafeItemSourceRef(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
+        if (lastProp != QLatin1String("source")) return false;
+        if (curType != QLatin1String("MultiEffect")
+            && curType != QLatin1String("ShaderEffect")
+            && curType != QLatin1String("Item"))
+            return false;
+        ExpressionNode *u = unwrapExpr(rhs);
+        if (auto *id = cast<IdentifierExpression *>(u)) {
+            const QString nm = id->name.toString();
+            if (isShadowedLocalVar(nm)) return false;
+            auto it = idTypes.find(nm);
+            if (it == idTypes.end()) return false;
+            return it->second != QLatin1String("Component") && it->second != QLatin1String("FileView");
+        }
+        if (auto *fm = cast<FieldMemberExpression *>(u)) {
+            if (fm->name != QLatin1String("glassSrc")) return false;
+            auto *baseId = cast<IdentifierExpression *>(unwrapExpr(fm->base));
+            if (!baseId || isShadowedLocalVar(baseId->name.toString())) return false;
+            auto pt = propTypes.find(QStringLiteral("glassSrc"));
+            if (pt != propTypes.end() && pt->second != QLatin1String("Item") && pt->second != QLatin1String("ShaderEffectSource"))
+                return false;
+            return true;
+        }
+        return false;
+    }
+
+    bool isSafeConfigBase(ExpressionNode *e) const {
+        e = unwrapExpr(e);
+        if (auto *id = cast<IdentifierExpression *>(e)) {
+            return id->name == QLatin1String("HOME")
+                && !isShadowedLocalVar(QStringLiteral("HOME"))
+                && !propDecls.count(QStringLiteral("HOME"));
+        }
+        if (auto *fm = cast<FieldMemberExpression *>(e)) {
+            auto *baseId = cast<IdentifierExpression *>(unwrapExpr(fm->base));
+            if (!baseId || baseId->name != QLatin1String("root") || isShadowedLocalVar(QStringLiteral("root")))
+                return false;
+            const QString mn = fm->name.toString();
+            return mn == QLatin1String("home")
+                || mn == QLatin1String("configDir")
+                || mn == QLatin1String("dockConfigDir")
+                || mn == QLatin1String("settingsDir")
+                || mn == QLatin1String("cfgDir");
+        }
+        if (auto *ce = cast<CallExpression *>(e)) {
+            auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
+            auto *baseId = fm ? cast<IdentifierExpression *>(unwrapExpr(fm->base)) : nullptr;
+            if (!baseId || baseId->name != QLatin1String("Quickshell") || fm->name != QLatin1String("env"))
+                return false;
+            if (isShadowedLocalVar(QStringLiteral("Quickshell"))) return false;
+            if (!ce->arguments || ce->arguments->next) return false;
+            auto *sl = cast<StringLiteral *>(unwrapExpr(ce->arguments->expression));
+            return sl && sl->value == QLatin1String("HOME");
+        }
+        return false;
+    }
+
+    bool isSafeLiteralConfigPath(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
+        if (curType != QLatin1String("FileView") || lastProp != QLatin1String("path"))
+            return false;
+        auto *be = cast<BinaryExpression *>(unwrapExpr(rhs));
+        if (!be || be->op != QSOperator::Add)
+            return false;
+        if (!isSafeConfigBase(be->left))
+            return false;
+        QString lit;
+        if (!evalPureStringLiteral(be->right, lit))
+            return false;
+        if (!lit.startsWith(QLatin1Char('/')) || lit.startsWith(QLatin1String("//")))
+            return false;
+        if (lit.contains(QLatin1Char('\\')) || lit.contains(QLatin1Char(':')) || lit.contains(QChar('\0')))
+            return false;
+        if (lit.contains(QLatin1Char('?')) || lit.contains(QLatin1Char('#')))
+            return false;
+        if (lit.split(QLatin1Char('/')).contains(QLatin1String("..")))
+            return false;
+        if (hasQmlAssetSuffix(lit))
+            return false;
+        return true;
+    }
+
+    static bool isSafeBareIconName(const QString &lit) {
+        static const QRegularExpression iconRe(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9._-]*$"));
+        if (!iconRe.match(lit).hasMatch()) return false;
+        if (lit.contains(QStringLiteral(".."))) return false;
+        if (hasQmlAssetSuffix(lit)) return false;
+        return true;
+    }
+
+    bool collectLiteralBranches(ExpressionNode *e, QStringList &out) const {
+        e = unwrapExpr(e);
+        if (!e) return false;
+        QString lit;
+        if (evalPureStringLiteral(e, lit)) {
+            out.append(lit);
+            return true;
+        }
+        if (auto *ce = cast<ConditionalExpression *>(e)) {
+            return collectLiteralBranches(ce->ok, out) && collectLiteralBranches(ce->ko, out);
+        }
+        return false;
+    }
+
+    bool isSafeLiteralResolvedUrlOrIconPath(ExpressionNode *rhs, QStringList &outUrls, std::vector<Node *> &outQtIds) const {
+        ExpressionNode *u = unwrapExpr(rhs);
+        if (!u) return false;
+        if (auto *cond = cast<ConditionalExpression *>(u)) {
+            return isSafeLiteralResolvedUrlOrIconPath(cond->ok, outUrls, outQtIds)
+                && isSafeLiteralResolvedUrlOrIconPath(cond->ko, outUrls, outQtIds);
+        }
+        auto *ce = cast<CallExpression *>(u);
+        if (!ce) return false;
+        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
+        auto *baseId = fm ? cast<IdentifierExpression *>(unwrapExpr(fm->base)) : nullptr;
+        if (!baseId) return false;
+        if (baseId->name == QLatin1String("Qt") && fm->name == QLatin1String("resolvedUrl")) {
+            if (!ce->arguments || ce->arguments->next) return false;
+            if (!collectLiteralBranches(ce->arguments->expression, outUrls)) return false;
+            outQtIds.push_back(baseId);
+            return true;
+        }
+        if (baseId->name == QLatin1String("Quickshell") && fm->name == QLatin1String("iconPath")) {
+            if (isShadowedLocalVar(QStringLiteral("Quickshell"))) return false;
+            if (!ce->arguments) return false;
+            QString nameLit;
+            if (!evalPureStringLiteral(ce->arguments->expression, nameLit) || !isSafeBareIconName(nameLit))
+                return false;
+            if (ce->arguments->next) {
+                if (ce->arguments->next->next) return false;
+                ExpressionNode *arg1 = unwrapExpr(ce->arguments->next->expression);
+                if (!cast<TrueLiteral *>(arg1) && !cast<FalseLiteral *>(arg1)) {
+                    QString fbLit;
+                    if (!evalPureStringLiteral(arg1, fbLit) || !isSafeBareIconName(fbLit))
+                        return false;
+                }
+            }
+            return true;
         }
         return false;
     }
@@ -1101,11 +1320,19 @@ public:
         if (recvId && recvId->name == QLatin1String("Qt") && mname == QLatin1String("resolvedUrl")) {
             QString lit;
             QString argNorm = sliceSrc(src, arg0);
+            QStringList branchUrls;
             if (evalPureStringLiteral(arg0, lit)) {
                 allowedQtIdentifiers.insert(recvId);
                 QString err = checkUrlInModule(filePath, lit, cfgDir);
                 if (!err.isEmpty())
                     addViolation(node, QStringLiteral("Qt.resolvedUrl(): ") + err);
+            } else if (collectLiteralBranches(arg0, branchUrls)) {
+                allowedQtIdentifiers.insert(recvId);
+                for (const QString &u : branchUrls) {
+                    QString err = checkUrlInModule(filePath, u, cfgDir);
+                    if (!err.isEmpty())
+                        addViolation(node, QStringLiteral("Qt.resolvedUrl(): ") + err);
+                }
             } else if (checkOrDumpAllowlist(currentType(), QStringLiteral("RESOLVED_URL"), QStringLiteral("Qt.resolvedUrl"), argNorm, QStringLiteral("Qt"), resolveRhsDepsHash(arg0))) {
                 allowedQtIdentifiers.insert(recvId);
             } else {
@@ -1117,10 +1344,13 @@ public:
 
         if (recvId && recvId->name == QLatin1String("Object") && mname == QLatin1String("assign")) {
             auto *ol = arg0 ? cast<ObjectPattern *>(unwrapExpr(arg0)) : nullptr;
-            bool isEmptyObj = (ol && !ol->properties);
-            QString callNorm = sliceSrc(src, node);
-            if (isEmptyObj && checkOrDumpAllowlist(currentType(), QStringLiteral("OBJECT_ASSIGN"), QStringLiteral("Object.assign"), callNorm, QStringLiteral("Object"), QStringLiteral("none"))) {
+            bool isEmptyObj = (ol && !ol->properties) && !isShadowedLocalVar(QStringLiteral("Object"));
+            if (isEmptyObj) {
                 allowedObjectAssignFields.insert(baseFieldNode);
+                for (size_t k = 1; k < args.size(); ++k) {
+                    if (cast<ObjectPattern *>(unwrapExpr(args[k])))
+                        inspectObjectLiteralProps(args[k], QStringLiteral("Object.assign()"));
+                }
             }
             return;
         }
@@ -1205,16 +1435,44 @@ public:
     }
 
     bool visit(FunctionDeclaration *node) override {
-        scopeStack.push_back(analyzeScopeFrame(functionSig(node), src, node, node->body, node->formals, idTypes));
+        scopeStack.push_back(analyzeScopeFrame(functionSig(node), src, node, node->body, node->formals, idTypes, propDecls));
+        BlockLocalFrame bf;
+        bf.isFuncDeclBarrier = true;
+        blockLocalStack.push_back(std::move(bf));
         return true;
     }
-    void endVisit(FunctionDeclaration *) override { if (!scopeStack.empty()) scopeStack.pop_back(); }
+    void endVisit(FunctionDeclaration *) override {
+        if (!blockLocalStack.empty()) blockLocalStack.pop_back();
+        if (!scopeStack.empty()) scopeStack.pop_back();
+    }
 
     bool visit(FunctionExpression *node) override {
-        scopeStack.push_back(analyzeScopeFrame(functionSig(node), src, node, node->body, node->formals, idTypes));
+        scopeStack.push_back(analyzeScopeFrame(functionSig(node), src, node, node->body, node->formals, idTypes, propDecls));
+        blockLocalStack.push_back(BlockLocalFrame{});
         return true;
     }
-    void endVisit(FunctionExpression *) override { if (!scopeStack.empty()) scopeStack.pop_back(); }
+    void endVisit(FunctionExpression *) override {
+        if (!blockLocalStack.empty()) blockLocalStack.pop_back();
+        if (!scopeStack.empty()) scopeStack.pop_back();
+    }
+
+    bool visit(Block *) override {
+        blockLocalStack.push_back(BlockLocalFrame{});
+        return true;
+    }
+    void endVisit(Block *) override {
+        if (!blockLocalStack.empty()) blockLocalStack.pop_back();
+    }
+
+    void endVisit(VariableStatement *node) override {
+        if (scopeStack.empty() || blockLocalStack.empty()) return;
+        const auto &bmap = scopeStack.back().blockPlainDeclMap;
+        auto it = bmap.find(node);
+        if (it != bmap.end()) {
+            for (const QString &vn : it->second)
+                blockLocalStack.back().vars.insert(vn);
+        }
+    }
 
     bool visit(UiImport *node) override {
         if (!node->fileName.isEmpty()) {
@@ -1234,7 +1492,7 @@ public:
     bool visit(UiPublicMember *node) override {
         // R11 #3: `property var x: { var out = []; ... }` gets the same plain-local scope frame as a script binding
         if (auto *blk = cast<Block *>(node->statement))
-            scopeStack.push_back(analyzeScopeFrame(QStringLiteral("bind:") + node->name.toString(), src, node, blk->statements, nullptr, idTypes));
+            scopeStack.push_back(analyzeScopeFrame(QStringLiteral("bind:") + node->name.toString(), src, node, blk->statements, nullptr, idTypes, propDecls));
         if (node->type == UiPublicMember::Property && node->memberType
             && qualifiedName(node->memberType) == QLatin1String("alias")) {
             QString target = sliceSrc(src, node->statement);
@@ -1278,7 +1536,7 @@ public:
         QString prop = qualifiedName(node->qualifiedId);
         StatementList *topStmts = nullptr;
         if (auto *blk = cast<Block *>(node->statement)) topStmts = blk->statements;
-        scopeStack.push_back(analyzeScopeFrame(QStringLiteral("bind:") + prop, src, node, topStmts, nullptr, idTypes));
+        scopeStack.push_back(analyzeScopeFrame(QStringLiteral("bind:") + prop, src, node, topStmts, nullptr, idTypes, propDecls));
         if (prop == QLatin1String("id")) {
             // R11 #1: the `id:` declaration itself is not a use of the StackView
             if (auto *es = cast<ExpressionStatement *>(node->statement))
@@ -1295,6 +1553,22 @@ public:
         ExpressionNode *rhs = es ? es->expression : nullptr;
         if (last == QLatin1String("initialItem") && isLocalComponentId(rhs))
             return true;
+        if (isSafeItemSourceRef(curType, last, rhs))
+            return true;
+        if (isSafeLiteralConfigPath(curType, last, rhs))
+            return true;
+        QStringList safeLitUrls;
+        std::vector<Node *> safeQtIds;
+        if (isSafeLiteralResolvedUrlOrIconPath(rhs, safeLitUrls, safeQtIds)) {
+            for (Node *qid : safeQtIds)
+                allowedQtIdentifiers.insert(qid);
+            for (const QString &u : safeLitUrls) {
+                QString err = checkUrlInModule(filePath, u, cfgDir);
+                if (!err.isEmpty())
+                    addViolation(node, prop + QStringLiteral(": ") + err);
+            }
+            return true;
+        }
         QString lit;
         if (evalPureStringLiteral(rhs, lit)) {
             if (isSafeNonUrlPathLiteral(curType, last, lit))
@@ -1653,6 +1927,7 @@ static int runAstMode(int argc, char **argv, bool dumpAllowlist) {
         auditor.dumpAllowlist = dumpAllowlist;
         auditor.idTypes = std::move(meta.idTypes);
         auditor.propDecls = std::move(meta.propDecls);
+        auditor.propTypes = std::move(meta.propTypes);
         auditor.stackViewProps = std::move(meta.stackViewProps);
         Node::accept(parser.rootNode(), &auditor);
 
