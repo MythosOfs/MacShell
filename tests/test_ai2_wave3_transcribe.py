@@ -175,6 +175,98 @@ class SummarySharedLeaseTests(unittest.TestCase):
                 srv.server_close()
                 core._LEASE_OWNED.clear()
 
+    def _capture_summary_http(self, core):
+        calls = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length) or b"{}")
+                calls.append({"auth": self.headers.get("Authorization"), "body": body})
+                out = json.dumps({"choices": [{"message": {"content": "- Slot Summary"}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *_args):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return port, calls
+
+    def test_lease_shared_text_with_slot_sends_exact_server_slot(self):
+        """Blocker 2: AI2-Wave-2 lease_shared_text_with_slot(model, role='summary') -> exact id_slot (0 or 2)."""
+        with tempfile.TemporaryDirectory() as d:
+            model = Path(d) / "summary.gguf"
+            model.write_bytes(b"GGUF")
+            lease_calls = []
+
+            class SlottedCore:
+                slot = 0
+
+                def lease_shared_text_with_slot(self, model_arg, role=""):
+                    lease_calls.append((model_arg, role, self.slot))
+                    return ("127.0.0.1", SlottedCore.port, "slot-key", self.slot)
+
+                def lease_shared_text(self, model_arg):
+                    raise AssertionError("legacy lease_shared_text must not be called when with_slot exists")
+
+                def drop_shared_lease(self):
+                    pass
+
+            port, calls = self._capture_summary_http(SlottedCore())
+            SlottedCore.port = port
+            for slot in (0, 2):
+                SlottedCore.slot = slot
+                with (
+                    mock.patch.dict(os.environ, {"MACSHELL_SUMMARY_ENDPOINT": "", "MACSHELL_SHELL_AI_SOCKET": ""}),
+                    mock.patch.object(lt, "_shared_core", return_value=SlottedCore()),
+                    mock.patch.object(lt, "SUMMARY_MODEL", str(model)),
+                ):
+                    out = lt.summarize_text("Transkript fuer Slot-Test.")
+                self.assertEqual(out, "- Slot Summary")
+                self.assertEqual(calls[-1]["body"].get("id_slot"), slot)
+                self.assertEqual(calls[-1]["auth"], "Bearer slot-key")
+                self.assertEqual(lease_calls[-1], (str(model), "summary", slot))
+
+    def test_legacy_lease_fallback_never_sends_hardcoded_id_slot(self):
+        """Blocker 2: older shell_ai_core without with_slot -> lease_shared_text and NO id_slot in payload."""
+        with tempfile.TemporaryDirectory() as d:
+            model = Path(d) / "summary.gguf"
+            model.write_bytes(b"GGUF")
+            legacy_calls = []
+
+            class LegacyCore:
+                def lease_shared_text(self, model_arg):
+                    legacy_calls.append(model_arg)
+                    return ("127.0.0.1", LegacyCore.port, "legacy-key")
+
+                def drop_shared_lease(self):
+                    pass
+
+            port, calls = self._capture_summary_http(LegacyCore())
+            LegacyCore.port = port
+            with (
+                mock.patch.dict(os.environ, {
+                    "MACSHELL_SUMMARY_ENDPOINT": "",
+                    "MACSHELL_SHELL_AI_SOCKET": "",
+                    "MACSHELL_SHELL_AI_SLOTS": "3",  # must be ignored: no invented slot heuristic
+                }),
+                mock.patch.object(lt, "_shared_core", return_value=LegacyCore()),
+                mock.patch.object(lt, "SUMMARY_MODEL", str(model)),
+            ):
+                out = lt.summarize_text("Transkript fuer Legacy-Test.")
+            self.assertEqual(out, "- Slot Summary")
+            self.assertEqual(legacy_calls, [str(model)])
+            self.assertNotIn("id_slot", calls[-1]["body"])
+            self.assertEqual(calls[-1]["auth"], "Bearer legacy-key")
+
     def test_lease_client_validation_rejects_wrong_model_or_bad_port(self):
         with tempfile.TemporaryDirectory() as d:
             model = Path(d) / "summary.gguf"
@@ -570,6 +662,48 @@ class DaemonSafetyAndPushTests(unittest.TestCase):
                     proc.wait(3.0)
 
 
+class AdaptiveThreadTests(unittest.TestCase):
+    """Punkt 3: busy host avoids 10-thread CLI oversubscription while idle hosts keep Stage-3 threads."""
+
+    def test_high_load_reduces_worker_threads_and_idle_keeps_stage3(self):
+        base = lt.AI_RUNTIME.stt_threads(False)
+        with (
+            mock.patch.object(lt.os, "getloadavg", return_value=(24.0, 24.0, 24.0)),
+            mock.patch.object(lt.os, "cpu_count", return_value=14),
+        ):
+            busy = lt._adaptive_stt_threads(False)
+        self.assertLessEqual(busy, 6)
+        self.assertGreaterEqual(busy, 4)
+        self.assertLessEqual(busy, base)
+        with (
+            mock.patch.object(lt.os, "getloadavg", return_value=(0.2, 0.2, 0.2)),
+            mock.patch.object(lt.os, "cpu_count", return_value=14),
+        ):
+            self.assertEqual(lt._adaptive_stt_threads(False), base)
+
+    def test_loaded_session_reuses_adaptive_threads_without_model_reload(self):
+        with tempfile.TemporaryDirectory() as d:
+            model = Path(d) / "cohere.gguf"
+            model.write_bytes(b"GGUF")
+            binary = Path(d) / "transcribe-cli"
+            binary.write_text("#!/bin/sh\n", encoding="utf-8")
+            binary.chmod(0o755)
+            session = lt.SttModelSession()
+            with (
+                mock.patch.object(lt, "discover_transcribe_lib", return_value=""),
+                mock.patch.object(lt.os, "getloadavg", return_value=(24.0, 24.0, 24.0)),
+                mock.patch.object(lt.os, "cpu_count", return_value=14),
+            ):
+                reused, _ = session.ensure_loaded(model=str(model), bin_path=str(binary), nano=False)
+                self.assertFalse(reused)
+                self.assertGreaterEqual(session._active_threads, 4)
+                self.assertLessEqual(session._active_threads, 6)
+                reused2, _ = session.ensure_loaded(model=str(model), bin_path=str(binary), nano=False)
+                self.assertTrue(reused2)
+                self.assertEqual(session.load_count, 1)
+                session.unload()
+
+
 class NativeSttFallbackTests(unittest.TestCase):
     """AI2-PERF-007: optional ctypes libtranscribe.so with clean CLI/mmap fallback when absent."""
 
@@ -596,6 +730,64 @@ class NativeSttFallbackTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"MACSHELL_TRANSCRIBE_LIB": os.path.join(d, "missing.so")}):
                 with self.assertRaises(OSError):
                     lt.open_native_transcribe_session(str(model), "")
+
+    def test_discover_ignores_foreign_openkodo_vulkan_bundle_and_accepts_beside_cli_or_env(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            bin_dir = root / "bin"
+            lib_dir = root / "lib"
+            bin_dir.mkdir()
+            lib_dir.mkdir()
+            cli = bin_dir / "transcribe-cli"
+            cli.write_text("#!/bin/sh\n", encoding="utf-8")
+            cli.chmod(0o755)
+            # Foreign app bundle (old blind scan picked this up) must never be discovered.
+            foreign = root / ".local" / "opt" / "openkodo" / "resources" / "node_modules" / \
+                "@transcribe-cpp" / "linux-x64-cpu-vulkan" / "libtranscribe.so"
+            foreign.parent.mkdir(parents=True)
+            foreign.write_bytes(b"ELF")
+            with (
+                mock.patch.dict(os.environ, {"HOME": str(root), "MACSHELL_TRANSCRIBE_LIB": ""}),
+                mock.patch("ctypes.util.find_library", return_value=None),
+            ):
+                self.assertEqual(lt.discover_transcribe_lib(str(cli)), "")
+
+            # Only the library beside the actually used CLI is accepted without env.
+            beside = lib_dir / "libtranscribe.so"
+            beside.write_bytes(b"ELF")
+            with (
+                mock.patch.dict(os.environ, {"MACSHELL_TRANSCRIBE_LIB": ""}),
+                mock.patch("ctypes.util.find_library", return_value=None),
+            ):
+                self.assertEqual(lt.discover_transcribe_lib(str(cli)), os.path.realpath(str(beside)))
+
+            # Explicit env override wins.
+            explicit = root / "explicit-libtranscribe.so"
+            explicit.write_bytes(b"ELF")
+            with mock.patch.dict(os.environ, {"MACSHELL_TRANSCRIBE_LIB": str(explicit)}):
+                self.assertEqual(lt.discover_transcribe_lib(str(cli)), os.path.realpath(str(explicit)))
+
+    def test_native_load_forces_transcribe_backends_cpu_before_cdll(self):
+        with tempfile.TemporaryDirectory() as d:
+            model = Path(d) / "cohere.gguf"
+            model.write_bytes(b"GGUF")
+            seen_env = []
+
+            def fake_cdll(path):
+                seen_env.append(os.environ.get("TRANSCRIBE_BACKENDS"))
+                raise RuntimeError("stop before loading fake library")
+
+            with (
+                mock.patch.dict(os.environ, {}, clear=False),
+                mock.patch.object(lt, "discover_transcribe_lib", return_value="/fake/libtranscribe.so"),
+                mock.patch("ctypes.CDLL", side_effect=fake_cdll),
+            ):
+                os.environ.pop("TRANSCRIBE_BACKENDS", None)
+                os.environ.pop("MACSHELL_TRANSCRIBE_NATIVE", None)
+                with self.assertRaises(RuntimeError):
+                    lt.open_native_transcribe_session(str(model), "")
+                self.assertEqual(seen_env, ["cpu"])
+                self.assertEqual(os.environ.get("TRANSCRIBE_BACKENDS"), "cpu")
 
 
 if __name__ == "__main__":

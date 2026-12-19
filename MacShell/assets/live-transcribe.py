@@ -442,19 +442,6 @@ def _shell_ai_socket_path(override: str | None = None) -> str:
     return os.path.join(_load("ai_core").runtime_dir(), "macshell-shell-ai.sock")
 
 
-def _summary_shared_slots(core: Any) -> int:
-    """Slots exposed by the shared Shell AI server: Wave-2 multi-slot servers allow id_slot 2 for summaries."""
-    for name in ("TEXT_SLOTS", "SHARED_TEXT_SLOTS", "SERVER_SLOTS"):
-        val = getattr(core, name, None)
-        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
-            return val
-    raw = os.environ.get("MACSHELL_SHELL_AI_SLOTS", "")
-    try:
-        return int(raw) if raw else 1
-    except ValueError:
-        return 1
-
-
 def summarize_via_resident_server(
     prompt: str,
     timeout: float = 60.0,
@@ -486,7 +473,8 @@ def summarize_via_resident_server(
             except (OSError, ValueError, RuntimeError):
                 pass
     core = None
-    shared = None
+    host = port = key = None
+    slot: int | None = None
     sock_override = socket_path is not None or bool(os.environ.get("MACSHELL_SHELL_AI_SOCKET", ""))
     sock = _shell_ai_socket_path(socket_path)
     try:
@@ -499,24 +487,38 @@ def summarize_via_resident_server(
                 if not sock or not os.path.exists(sock):
                     return None
                 # Explicit socket override (tests / custom runtime): same lease contract as shell_ai_core.
-                r = ac.request_unix(sock, {"op": "lease", "model": SUMMARY_MODEL}, min(timeout, 90.0))
+                r = ac.request_unix(
+                    sock,
+                    {"op": "lease", "model": SUMMARY_MODEL, "role": "summary"},
+                    min(timeout, 90.0),
+                )
                 if isinstance(r, dict) and r.get("ok"):
-                    port, pid, key, served = r.get("port"), r.get("pid"), r.get("key"), r.get("model")
-                    if (type(port) is int and 0 < port < 65536 and type(pid) is int and pid > 0
-                            and isinstance(key, str) and key and isinstance(served, str)
+                    rport, pid, rkey, served = r.get("port"), r.get("pid"), r.get("key"), r.get("model")
+                    if (type(rport) is int and 0 < rport < 65536 and type(pid) is int and pid > 0
+                            and isinstance(rkey, str) and rkey and isinstance(served, str)
                             and os.path.realpath(served) == os.path.realpath(SUMMARY_MODEL)
-                            and core._core.port_owned_by_process_group(port, pid)):
-                        shared = ("127.0.0.1", port, key)
+                            and core._core.port_owned_by_process_group(rport, pid)):
+                        host, port, key = "127.0.0.1", rport, rkey
+                        rslot = r.get("slot")
+                        if type(rslot) is int and rslot >= 0:
+                            slot = rslot
+            elif hasattr(core, "lease_shared_text_with_slot"):
+                # AI2-Wave-2 contract: server already decides 0 (-np 1) vs 2 (-np 3) for role="summary".
+                got = core.lease_shared_text_with_slot(SUMMARY_MODEL, role="summary")
+                if got is not None:
+                    host, port, key, slot = got[:4]
             else:
-                shared = core.lease_shared_text(SUMMARY_MODEL)
-        except (OSError, ValueError, RuntimeError, AttributeError):
-            shared = None
-    if not shared:
+                got = core.lease_shared_text(SUMMARY_MODEL)
+                if got is not None:
+                    host, port, key = got[:3]
+        except (OSError, ValueError, RuntimeError, AttributeError, TypeError):
+            host = port = key = None
+            slot = None
+    if not host or not port or not key:
         return None
-    host, port, key = shared
     req_body = {**body, "model": "macshell-shell-ai"}
-    if _summary_shared_slots(core) >= 3:
-        req_body["id_slot"] = 2
+    if type(slot) is int and not isinstance(slot, bool) and slot >= 0:
+        req_body["id_slot"] = slot
     try:
         status, data = ac.http_json(host, port, "POST", "/v1/chat/completions", req_body, key, min(timeout, 90.0))
         if status == 200:
@@ -853,7 +855,11 @@ _NATIVE_LIBS: dict = {}
 
 
 def discover_transcribe_lib(bin_path: str = "") -> str:
-    """Find libtranscribe.so (env override, beside the CLI, ~/.local/lib, @transcribe-cpp package)."""
+    """Find libtranscribe.so ONLY via explicit env, beside the used transcribe-cli, or system paths.
+
+    Never scans third-party application bundles (e.g. OpenKodo's cpu-vulkan package): loading a foreign
+    Vulkan-enabled build outside gpu-job is forbidden.
+    """
     env = os.environ.get("MACSHELL_TRANSCRIBE_LIB", "")
     if env:
         return env if os.path.isfile(env) else ""
@@ -863,19 +869,24 @@ def discover_transcribe_lib(bin_path: str = "") -> str:
         cands.extend([
             os.path.join(bdir, "libtranscribe.so"),
             os.path.join(bdir, "..", "lib", "libtranscribe.so"),
-            os.path.join(bdir, "..", "src", "libtranscribe.so"),
+            os.path.join(bdir, "..", "lib64", "libtranscribe.so"),
         ])
-    cands.append(os.path.join(HOME, ".local", "lib", "libtranscribe.so"))
-    try:
-        import glob
-        cands.extend(sorted(glob.glob(os.path.join(
-            HOME, ".local", "opt", "*", "resources", "node_modules",
-            "@transcribe-cpp", "*", "libtranscribe.so"))))
-    except OSError:
-        pass
+    cands.extend([
+        "/usr/lib/libtranscribe.so",
+        "/usr/lib64/libtranscribe.so",
+        "/usr/local/lib/libtranscribe.so",
+        "/usr/local/lib64/libtranscribe.so",
+    ])
     for c in cands:
         if c and os.path.isfile(c):
-            return c
+            return os.path.realpath(c)
+    try:
+        import ctypes.util
+        found = ctypes.util.find_library("transcribe")
+        if found:
+            return found
+    except (OSError, ImportError):
+        pass
     return ""
 
 
@@ -884,6 +895,8 @@ def _native_ctypes(lib_path: str):
     lib = _NATIVE_LIBS.get(lib_path)
     if lib is not None:
         return lib
+    # AI2-Wave-3 review blocker: never let libtranscribe probe libggml-vulkan.so outside gpu-job.
+    os.environ["TRANSCRIBE_BACKENDS"] = "cpu"
     import ctypes
     c = ctypes
 
@@ -1037,6 +1050,8 @@ def open_native_transcribe_session(
         raise OSError("libtranscribe.so not found")
     if not weights or not os.path.isfile(weights):
         raise OSError("Cohere Transcribe model not found")
+    # AI2-Wave-3 review blocker: force CPU backends BEFORE CDLL/load_file so Vulkan is never touched outside gpu-job.
+    os.environ["TRANSCRIBE_BACKENDS"] = "cpu"
     wrapped = _native_ctypes(lib_path)
     c = wrapped["ctypes"]
     lib = wrapped["lib"]
@@ -1064,6 +1079,21 @@ def open_native_transcribe_session(
 
 # ── Persistent warm STT worker (0600 Unix socket, idle unload, 1x model load) ─
 
+def _adaptive_stt_threads(nano: bool = False) -> int:
+    """Stage-3 thread count, reduced on a heavily contended host (avoids 10-thread oversubscription slowdown)."""
+    base = int(AI_RUNTIME.stt_threads(nano))
+    try:
+        load1 = float(os.getloadavg()[0])
+        cpus = int(os.cpu_count() or 1)
+    except (OSError, AttributeError, ValueError):
+        return base
+    if cpus >= 8 and load1 > cpus * 0.5:
+        return max(4, min(base, 6))
+    if cpus < 8 and load1 > cpus * 0.5:
+        return max(2, min(base, cpus // 2))
+    return base
+
+
 class SttModelSession:
     """Keeps one STT model warm in RAM across chunks/recordings and unloads cleanly on idle."""
 
@@ -1077,6 +1107,7 @@ class SttModelSession:
         self.requests = 0
         self.backend = "custom" if loader or runner else "mmap-cli"
         self._native: _NativeTranscribeSession | None = None
+        self._active_threads: int | None = None
         self._mm: Any = None
         self._fd: int | None = None
 
@@ -1135,6 +1166,10 @@ class SttModelSession:
             return True, 0.0
         self.unload()
         t0 = time.monotonic()
+        effective_threads = threads
+        if self._loader is None and effective_threads is None:
+            effective_threads = _adaptive_stt_threads(is_nano)
+        self._active_threads = effective_threads if self._loader is None else threads
         if self._loader is not None:
             self.handle = self._loader(weights, binary, is_nano, threads)
         else:
@@ -1145,7 +1180,9 @@ class SttModelSession:
             native = None
             if os.environ.get("MACSHELL_TRANSCRIBE_NATIVE", "1") != "0":
                 try:
-                    native = open_native_transcribe_session(weights, binary, threads=threads, nano=is_nano)
+                    native = open_native_transcribe_session(
+                        weights, binary, threads=effective_threads, nano=is_nano
+                    )
                 except (OSError, RuntimeError, ValueError):
                     native = None
             if native is not None:
@@ -1204,6 +1241,8 @@ class SttModelSession:
         if loaded is None:
             raise RuntimeError("STT model failed to load")
         weights, binary, is_nano, thr = loaded
+        if thr is None:
+            thr = self._active_threads
         if self._runner is not None:
             res = self._runner(
                 self.handle,
