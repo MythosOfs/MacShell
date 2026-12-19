@@ -142,6 +142,76 @@ def stt_threads(nano: bool = False) -> int:
     return _int("sttThreads", "MACSHELL_AI_STT_THREADS", min(10, cpu_count()), 1, 256)
 
 
+STT_PROFILES = ("hybrid", "stt_stream_fast", "quality")
+
+
+def stt_native_threads(nano: bool = False) -> int:
+    """In-process libtranscribe.so thread default (AI4-PERF-005).
+
+    Phase-1 thread sweep: Nano Q8 hits 47.1 ms at t=12 (-21.1% vs t=8), while Q4 hits an
+    oversubscription cliff at t=16 (607.1 ms), so Q4 stays capped at 12 (never 16).
+    CLI stt_threads() keeps its existing defaults for full compatibility.
+    """
+    cpus = cpu_count()
+    if nano:
+        raw = os.environ.get("MACSHELL_AI_STT_NATIVE_NANO_THREADS")
+        if raw is None or raw == "":
+            raw = os.environ.get("MACSHELL_AI_STT_NANO_THREADS")
+        if raw is None or raw == "":
+            cfg = settings()
+            raw = cfg.get("sttNativeNanoThreads")
+            if raw is None or raw == "":
+                raw = cfg.get("sttNanoThreads")
+        default = min(12, max(1, cpus - 2))
+        if raw is None or raw == "":
+            return default
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            val = default
+        return max(1, min(256, val))
+    raw = os.environ.get("MACSHELL_AI_STT_NATIVE_THREADS")
+    if raw is None or raw == "":
+        raw = os.environ.get("MACSHELL_AI_STT_THREADS")
+    if raw is None or raw == "":
+        cfg = settings()
+        raw = cfg.get("sttNativeThreads")
+        if raw is None or raw == "":
+            raw = cfg.get("sttThreads")
+    default = min(10, cpus)
+    if raw is None or raw == "":
+        return max(1, min(12, default))
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        val = default
+    return max(1, min(12, val))
+
+
+def stt_profile() -> str:
+    """Active STT model routing profile: 'hybrid' (default), 'stt_stream_fast', or 'quality'."""
+    raw = _str("sttProfile", "MACSHELL_STT_PROFILE", "").lower()
+    if raw in ("fast", "stt_stream_fast", "stream_fast"):
+        return "stt_stream_fast"
+    if raw in ("quality", "q4"):
+        return "quality"
+    if raw in ("hybrid", "dual"):
+        return "hybrid"
+    if _bool("sttStreamFast", "MACSHELL_STT_STREAM_FAST", False):
+        return "stt_stream_fast"
+    return "hybrid"
+
+
+def stt_stream_fast() -> bool:
+    """True when the opt-in end-to-end Nano Q8 profile (stt_stream_fast) is active."""
+    return stt_profile() == "stt_stream_fast"
+
+
+def stt_cache_slots() -> int:
+    """Resident LRU slot count for SttModelSession (default 2: Nano Q8 + Q4)."""
+    return _int("sttCacheSlots", "MACSHELL_STT_CACHE_SLOTS", 2, 1, 4)
+
+
 def image_max_tokens() -> int:
     return _int("imageMaxTokens", "MACSHELL_AI_IMAGE_MAX_TOKENS", 256, 32, 4096)
 
