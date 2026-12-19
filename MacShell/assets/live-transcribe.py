@@ -945,8 +945,11 @@ def discover_transcribe_lib(bin_path: str = "") -> str:
         return os.path.realpath(env) if os.path.isfile(env) else ""
     bench = os.path.join(HOME, "models", "macshell-ai-bench")
     transcribe_src = os.path.join(bench, "tools", "transcribe.cpp")
+    stt_prefix = os.path.join(HOME, ".local", "lib", "macshell-stt")
     cands: list[str] = [
-        os.path.join(HOME, ".local", "lib", "macshell-stt", "libtranscribe.so"),
+        # AI3-Wave 3 default install path (`build-libtranscribe.sh --prefix`) plus the legacy prefix/lib layout.
+        os.path.join(stt_prefix, "libtranscribe.so"),
+        os.path.join(stt_prefix, "lib", "libtranscribe.so"),
         os.path.join(bench, "r3", "builds", "transcribe-fast", "lib", "libtranscribe.so"),
         os.path.join(bench, "r3", "builds", "transcribe-fast", "lib64", "libtranscribe.so"),
     ]

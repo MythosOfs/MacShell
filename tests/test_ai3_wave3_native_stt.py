@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -167,6 +168,24 @@ class DiscoveryTests(unittest.TestCase):
             explicit.write_bytes(b"x")
             with mock.patch.dict(os.environ, {"MACSHELL_TRANSCRIBE_LIB": str(explicit)}, clear=False):
                 self.assertEqual(lt.discover_transcribe_lib(), os.path.realpath(explicit))
+
+    def test_default_build_install_path_is_discovered_without_env(self):
+        script = Path(BUILD_SCRIPT).read_text(encoding="utf-8")
+        match = re.search(r'DEFAULT_PREFIX="\$\{HOME\}(/[^"]+)"', script)
+        self.assertIsNotNone(match, "DEFAULT_PREFIX not found in build-libtranscribe.sh")
+        self.assertIn("-DCMAKE_INSTALL_LIBDIR=.", script)
+        self.assertIn('TRANSCRIBE_SO="$LIBDIR/libtranscribe.so"', script)
+        prefix = self.home / match.group(1).lstrip("/")
+        fresh = prefix / "libtranscribe.so"
+        fresh.parent.mkdir(parents=True, exist_ok=True)
+        fresh.write_bytes(b"fresh-default-install")
+        # There must be no legacy lib/ copy: the default build installs directly at <prefix>/libtranscribe.so.
+        legacy = prefix / "lib" / "libtranscribe.so"
+        if legacy.exists():
+            legacy.unlink()
+        env = self._env()
+        with mock.patch.object(lt, "HOME", str(self.home)), mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(lt.discover_transcribe_lib(), os.path.realpath(fresh))
 
     def test_bin_discovery_prefers_transcribe_fast(self):
         fast_bin = self.home / "models/macshell-ai-bench/r3/builds/transcribe-fast/bin/transcribe-cli"

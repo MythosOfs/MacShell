@@ -15,8 +15,8 @@ usage() {
     cat <<'USAGE'
 Usage: scripts/build-libtranscribe.sh [--src <dir>] [--build-dir <dir>] [--prefix <dir>]
 
-Builds CPU-only shared libtranscribe.so + libggml*.so from transcribe.cpp and installs them to <prefix>/lib
-with an $ORIGIN rpath. Fails if any Vulkan/CUDA/HIP library is linked (ldd guard).
+Builds CPU-only shared libtranscribe.so + libggml*.so from transcribe.cpp and installs them directly into
+<prefix> with an $ORIGIN rpath. Fails if any Vulkan/CUDA/HIP library is linked (ldd guard).
 USAGE
 }
 
@@ -61,7 +61,7 @@ else
     mkdir -p "$BUILD_DIR"
     BUILD_DIR="$(cd "$BUILD_DIR" && pwd -P)"
 fi
-LIBDIR="$PREFIX/lib"
+LIBDIR="$PREFIX"
 
 LOCK_FILE="${TMPDIR:-/tmp}/macshell-libtranscribe-build.lock"
 mkdir -p "$(dirname "$LOCK_FILE")"
@@ -92,7 +92,7 @@ fi
 cmake -S "$SRC" -B "$BUILD_DIR" "${GEN_ARGS[@]}" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_INSTALL_LIBDIR=. \
     -DTRANSCRIBE_BUILD_SHARED=ON \
     -DTRANSCRIBE_VULKAN=OFF \
     -DTRANSCRIBE_METAL=OFF \
