@@ -105,8 +105,8 @@ mkdir "$work/jobs" "$work/args"
 # touching the caller's process group. Every test still runs exactly once: the summed "Ran N" is checked against one
 # discover below. A module that cannot be listed falls back to one whole-module job.
 split_mods="test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillclimb_wave11_ai_daemons test_hillclimb_wave13_install_greeter test_ai_wave6_stt test_ai3_wave1_zerofork_search test_live_transcribe test_item523_ai_daemons test_hillclimb_wave8_9_22_macbar test_ai_wave7_search_ocr test_hillclimb_wave15_widgets test_ai_wave345_gpu_server test_desktop_watch test_quickshell_capture_fix test_glass_keep test_iphone_hid_ctl test_hillclimb_wave21_contrib test_uxplay_ctl test_repo_invariants test_screenshot_search test_ai4_wave2_spotlight_scale"
-# Micro-latency-sensitive tests run strictly alone (1 job at a time) AFTER all static checks, the main pool, and STT
-# have finished, so CPU contention never causes timing flakes without relaxing any threshold.
+# Micro-latency-sensitive tests (including the 10-thread STT latency suite) run strictly alone (1 job at a time)
+# AFTER all static checks and the main pool have finished, so CPU contention never causes timing flakes without relaxing any threshold.
 is_quiet_job() {
     case "$1" in
         node-test_hillclimb_wave16_eco_writing.mjs|\
@@ -121,16 +121,6 @@ is_quiet_job() {
         pym-test_ai_wave6_stt.RealFixtureEquivalenceAndLatencyTests|\
         py-test_ai_wave6_stt.py|\
         py-test_ai5_wave7_qml_e2e_full.py) return 0 ;;
-    esac
-    return 1
-}
-# Multi-threaded STT latency test (10-thread transcribe-cli) starts only once all static checks finish and the main
-# pool has drained to <=3 active stragglers (<=13 threads on 16-thread CPUs; 0 stragglers on <=4-core hosts), so its
-# Stop->Text p95 < 2 s phase runs on an uncontested CPU.
-is_stt_job() {
-    case "$1" in
-        pym-test_ai_wave6_stt.RealFixtureEquivalenceAndLatencyTests|\
-        py-test_ai_wave6_stt.py) return 0 ;;
     esac
     return 1
 }
@@ -505,17 +495,14 @@ with open(out_p, "w", encoding="utf-8") as fh:
         --repo . --specs "$work/job_specs.json" --jobs-dir "$work/jobs" \
         --hits-out "$work/cache_hits" --misses-out "$work/cache_misses"
 fi
-# Partition ONLY cache-miss jobs into main parallel pool, low-CPU sleep-bound jobs (when njobs > 1), STT drain job, and micro-latency quiet tail.
+# Partition ONLY cache-miss jobs into main parallel pool, low-CPU sleep-bound jobs (when njobs > 1), and micro-latency quiet tail.
 : > "$work/main_list"
 : > "$work/quiet_order"
-: > "$work/stt_order"
 : > "$work/low_order"
 while IFS= read -r name; do
     [ -n "$name" ] || continue
     if is_quiet_job "$name"; then
         printf '%s\n' "$name" >> "$work/quiet_order"
-    elif is_stt_job "$name"; then
-        printf '%s\n' "$name" >> "$work/stt_order"
     elif [ "$njobs" -gt 1 ] && is_low_cpu_job "$name"; then
         printf '%s\n' "$name" >> "$work/low_order"
     else
@@ -886,46 +873,12 @@ bg_start js
 # Main parallel test pool with CPU-budget reservation:
 # - While sharded static checks run (~2-3 s), keep at least 4 main-pool slots (when njobs >= 8) so heavy LPT jobs
 #   start immediately at t=0 without waiting for static checks to drain.
-# - On >=8-thread hosts, reserve realistic 6 threads (or min(6, njobs-2)) for STT (measured avg ~5.7 cores) instead
-#   of 10, so the rest of the pool keeps moving without CPU thrashing, then expand to full njobs once STT finishes.
-# - On smaller hosts (<8 threads), STT runs strictly alone after the main pool drains.
+# - Once static checks finish, expand to full njobs; latency-sensitive (and 10-thread STT) jobs run alone afterwards.
 (
     bg_live() {
         local c=0 f
         for f in "$work"/bg/*.run; do [ -e "$f" ] && c=$((c + 1)); done
         echo "$c"
-    }
-    stt_allow=0
-    if [ "$njobs" -ge 8 ]; then
-        stt_reserve=6
-        [ "$stt_reserve" -gt $((njobs - 2)) ] && stt_reserve=$((njobs - 2))
-        stt_allow=$((njobs - stt_reserve))
-        [ "$stt_allow" -lt 2 ] && stt_allow=2
-    fi
-    stt_started=0
-    stt_pid=""
-    stt_name=""
-    stt_done=0
-    [ -s "$work/stt_order" ] || stt_done=1
-    maybe_start_stt() {
-        [ "$stt_done" = 1 ] && return 0
-        if [ "$stt_started" = 1 ]; then
-            if [ -f "$work/jobs/$stt_name.rc" ]; then
-                wait "$stt_pid" 2>/dev/null || true
-                stt_done=1
-            fi
-            return 0
-        fi
-        [ "$stt_allow" -gt 0 ] || return 0
-        [ "$(bg_live)" -eq 0 ] || return 0
-        local cur_jobs
-        cur_jobs=$(jobs -rp | wc -l)
-        [ "$cur_jobs" -le "$stt_allow" ] || return 0
-        IFS= read -r stt_name < "$work/stt_order"
-        [ -n "$stt_name" ] || { stt_done=1; return 0; }
-        run_one_job "$stt_name" "s1"
-        stt_pid=$last_job_pid
-        stt_started=1
     }
     cap_now() {
         local bgl
@@ -938,8 +891,6 @@ bg_start js
                 b=1
             fi
             echo "$b"
-        elif [ "$stt_allow" -gt 0 ] && [ "$stt_done" = 0 ]; then
-            echo "$stt_allow"
         else
             echo "$njobs"
         fi
@@ -948,15 +899,10 @@ bg_start js
     while IFS= read -r name; do
         [ -n "$name" ] || continue
         while :; do
-            maybe_start_stt
             cur=$(jobs -rp | wc -l)
-            # When stt_pid is running inside this subshell, exclude it from main-pool worker count.
-            [ "$stt_started" = 1 ] && [ "$stt_done" = 0 ] && cur=$((cur - 1))
             cap=$(cap_now)
             [ "$cur" -lt "$cap" ] && break
-            if [ "$stt_started" = 0 ] && [ "$stt_done" = 0 ] && [ "$stt_allow" -gt 0 ]; then
-                sleep 0.1
-            elif [ "$(jobs -rp | wc -l)" -gt 0 ]; then
+            if [ "$(jobs -rp | wc -l)" -gt 0 ]; then
                 wait -n
             else
                 sleep 0.05
@@ -965,18 +911,6 @@ bg_start js
         n=$((n + 1))
         run_one_job "$name" "m$n"
     done < "$work/order"
-    if [ "$stt_started" = 0 ] && [ "$stt_done" = 0 ]; then
-        while [ "$(bg_live)" -gt 0 ] || [ "$(jobs -rp | wc -l)" -gt 0 ]; do
-            if [ "$(jobs -rp | wc -l)" -gt 0 ]; then wait -n; else sleep 0.05; fi
-        done
-        sn=0
-        while IFS= read -r name; do
-            [ -n "$name" ] || continue
-            sn=$((sn + 1))
-            run_one_job "$name" "s$sn"
-            wait "$last_job_pid" || true
-        done < "$work/stt_order"
-    fi
     wait
 ) &
 sched=$!

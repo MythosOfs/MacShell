@@ -83,6 +83,11 @@ _COMP_METHOD_HINTS = frozenset({
 _QML_SINKS_CACHE_RACY_NS = 2_000_000_000
 
 
+@functools.lru_cache(maxsize=1)
+def _self_source_sha256() -> str:
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
 def derive_qml_sinks_inventory(qml_root: Path = QMLTYPES_ROOT) -> dict:
     """Mechanically derive all top-level and recursive nested/grouped URL/component sinks from Qt6 + Quickshell .qmltypes."""
     qmltypes_files: list[Path] = []
@@ -99,14 +104,16 @@ def derive_qml_sinks_inventory(qml_root: Path = QMLTYPES_ROOT) -> dict:
     if use_cache:
         try:
             now_ns = __import__("time").time_ns()
-            sig_parts = [f"v1\0root={qml_root.resolve()}"]
+            sig_parts = [f"v2\0self={_self_source_sha256()}\0root={qml_root.resolve()}"]
             racy = False
             for p in qmltypes_files:
                 st = p.stat()
-                if (now_ns - st.st_mtime_ns) < _QML_SINKS_CACHE_RACY_NS:
+                if (now_ns - st.st_mtime_ns) < _QML_SINKS_CACHE_RACY_NS or (now_ns - st.st_ctime_ns) < _QML_SINKS_CACHE_RACY_NS:
                     racy = True
                     break
-                sig_parts.append(f"{p.relative_to(qml_root).as_posix()}:{st.st_mtime_ns}:{st.st_size}:{st.st_ino}")
+                sig_parts.append(
+                    f"{p.relative_to(qml_root).as_posix()}:{st.st_mtime_ns}:{st.st_size}:{st.st_ino}:{st.st_ctime_ns}"
+                )
             if not racy:
                 sig_key = hashlib.sha256("\0".join(sig_parts).encode("utf-8")).hexdigest()
                 cache_path = _qml_audit_cache_dir() / "qml-sinks-v1.json"
@@ -2982,14 +2989,20 @@ def _qml_ast_module_types_hash(
     import time as _time
     h = hashlib.sha256()
     cfg_tag = re.sub(r"[^A-Za-z0-9._-]", "_", str(cfg_resolved.name))
-    cache_path = (memo_root / f"ast-types-stat-v1-{cfg_tag}.json") if memo_root is not None else None
+    code_sha = _self_source_sha256()
+    cache_path = (memo_root / f"ast-types-stat-v2-{cfg_tag}.json") if memo_root is not None else None
     stat_entries: dict[str, list] = {}
     dirty = False
     now_ns = _time.time_ns()
     if cache_path is not None and cache_path.is_file():
         try:
             raw_c = json.loads(cache_path.read_text(encoding="utf-8"))
-            if isinstance(raw_c, dict) and raw_c.get("v") == 1 and isinstance(raw_c.get("entries"), dict):
+            if (
+                isinstance(raw_c, dict)
+                and raw_c.get("v") == 2
+                and raw_c.get("code_sha") == code_sha
+                and isinstance(raw_c.get("entries"), dict)
+            ):
                 stat_entries = raw_c["entries"]
         except (OSError, ValueError):
             stat_entries = {}
@@ -3008,18 +3021,25 @@ def _qml_ast_module_types_hash(
                 st = p.stat()
             except OSError:
                 pass
-            if st is not None and cache_path is not None and (now_ns - st.st_mtime_ns) >= _QML_SINKS_CACHE_RACY_NS:
+            is_stable = (
+                st is not None
+                and cache_path is not None
+                and (now_ns - st.st_mtime_ns) >= _QML_SINKS_CACHE_RACY_NS
+                and (now_ns - st.st_ctime_ns) >= _QML_SINKS_CACHE_RACY_NS
+            )
+            if is_stable:
                 rec = stat_entries.get(p_key)
                 if (
                     isinstance(rec, list)
-                    and len(rec) == 5
+                    and len(rec) == 6
                     and rec[0] == st.st_mtime_ns
                     and rec[1] == st.st_size
                     and rec[2] == st.st_ino
-                    and isinstance(rec[3], str)
+                    and rec[3] == st.st_ctime_ns
                     and isinstance(rec[4], str)
+                    and isinstance(rec[5], str)
                 ):
-                    h.update(f"QML:{rel_s}:{rec[3]}:{rec[4]}\0".encode("utf-8"))
+                    h.update(f"QML:{rel_s}:{rec[4]}:{rec[5]}\0".encode("utf-8"))
                     continue
             try:
                 raw = p.read_text(encoding="utf-8", errors="replace")
@@ -3048,13 +3068,13 @@ def _qml_ast_module_types_hash(
                     break
             ic_s = "|".join(inline_comps)
             h.update(f"QML:{rel_s}:{root_ty}:{ic_s}\0".encode("utf-8"))
-            if st is not None and cache_path is not None and (now_ns - st.st_mtime_ns) >= _QML_SINKS_CACHE_RACY_NS:
-                new_rec = [st.st_mtime_ns, st.st_size, st.st_ino, root_ty, ic_s]
+            if is_stable:
+                new_rec = [st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns, root_ty, ic_s]
                 if stat_entries.get(p_key) != new_rec:
                     stat_entries[p_key] = new_rec
                     dirty = True
     if dirty and cache_path is not None:
-        _atomic_write_json(cache_path, {"v": 1, "entries": stat_entries})
+        _atomic_write_json(cache_path, {"v": 2, "code_sha": code_sha, "entries": stat_entries})
     return h.hexdigest()
 
 

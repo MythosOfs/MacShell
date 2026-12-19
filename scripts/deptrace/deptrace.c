@@ -626,8 +626,6 @@ static void log_path_at(char tag, int dirfd, const char *path) {
     int rc = resolve_path(dirfd, path, abs_buf, sizeof(abs_buf));
     if (rc == 0) {
         log_record(tag, abs_buf);
-    } else if (rc == -2) {
-        log_record('E', "path-contains-newline");
     } else if (rc == -1) {
         log_record('E', "path-too-long");
     } else {
@@ -647,8 +645,6 @@ static void log_path_and_maybe_close_proc_fd(char tag, int dirfd, const char *pa
             return;
         }
         log_record(tag, abs_buf);
-    } else if (rc == -2) {
-        log_record('E', "path-contains-newline");
     } else if (rc == -1) {
         log_record('E', "path-too-long");
     } else {

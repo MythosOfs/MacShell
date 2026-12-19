@@ -1250,8 +1250,8 @@ ShellRoot {
     // (avoiding startup-latency races under parallel CPU load) before cancelling with "".
     Connections {
         target: sc
-        function onProviderActiveReqIdChanged() { harness.maybeCancelInFlight(); }
-        function onSemActiveReqIdChanged() { harness.maybeCancelInFlight(); }
+        function onProviderActiveReqIdChanged() { Qt.callLater(harness.maybeCancelInFlight); }
+        function onSemActiveReqIdChanged() { Qt.callLater(harness.maybeCancelInFlight); }
     }
 
     Timer {
