@@ -27,6 +27,8 @@ def _clean_env(cache_dir: Path, deptrace_lib: str | None = None) -> dict[str, st
     env.pop("MACSHELL_CHECK_NOCACHE", None)
     env.pop("LD_PRELOAD", None)
     env.pop("MACSHELL_DEPTRACE_DIR", None)
+    env.pop("MACSHELL_DEPTRACE_MIRROR_DIR", None)
+    env.pop("MACSHELL_DEPTRACE_MIRROR_NESTED", None)
     if deptrace_lib:
         env["MACSHELL_DEPTRACE_LIB"] = deptrace_lib
     else:
@@ -71,6 +73,7 @@ class DeptraceBuildAndLintTests(unittest.TestCase):
             self.assertEqual(r_sc.returncode, 0, r_sc.stdout + r_sc.stderr)
 
         src = BUILD_SH.read_text(encoding="utf-8")
+        self.assertIn("-Wstack-usage=1024", src, "build-deptrace.sh must enforce -Wstack-usage=1024")
         # cleanup() must never unlink the flock lock file
         m_cleanup = re.search(r"cleanup\(\)\s*\{.*?\n\}", src, re.S)
         self.assertIsNotNone(m_cleanup)
@@ -305,6 +308,277 @@ class DeptraceRuntimeTests(unittest.TestCase):
             self.assertIn("x", entry.get("repo_files") or {})
             outer_logs = "".join(p.read_text(encoding="utf-8", errors="replace") for p in outer_dt.glob("*.log"))
             self.assertIn("E nested-deptrace", outer_logs)
+
+    def test_vfork_clone_small_stack_no_tls_or_fd_leak(self) -> None:
+        true_bin = shutil.which("true")
+        if not true_bin:
+            raise unittest.SkipTest("true binary not found")
+        true_real = os.path.realpath(true_bin)
+
+        c_src = r"""
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
+
+struct linux_dirent64 {
+    uint64_t d_ino;
+    int64_t d_off;
+    unsigned short d_reclen;
+    unsigned char d_type;
+    char d_name[];
+};
+
+static int count_open_fds_raw(void) {
+    int dfd = (int)syscall(SYS_openat, AT_FDCWD, "/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+    if (dfd < 0) {
+        return -1;
+    }
+    char buf[4096];
+    int count = 0;
+    for (;;) {
+        long n = syscall(SYS_getdents64, dfd, buf, sizeof(buf));
+        if (n <= 0) {
+            break;
+        }
+        long pos = 0;
+        while (pos < n) {
+            struct linux_dirent64 *d = (struct linux_dirent64 *)(buf + pos);
+            if (strcmp(d->d_name, ".") != 0 && strcmp(d->d_name, "..") != 0) {
+                count++;
+            }
+            pos += d->d_reclen;
+        }
+    }
+    syscall(SYS_close, dfd);
+    /* Subtract the temporary dfd itself. */
+    return count - 1;
+}
+
+static int read_file_once(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return -1;
+    }
+    char b[64];
+    ssize_t n = read(fd, b, sizeof(b));
+    close(fd);
+    return n >= 0 ? 0 : -1;
+}
+
+struct child_ctx {
+    int mode;
+    const char *bin;
+};
+
+static int child_fn(void *arg) {
+    struct child_ctx *c = (struct child_ctx *)arg;
+    char *argv_abs[] = { (char *)c->bin, NULL };
+    char *argv_path[] = { (char *)"true", NULL };
+    char *argv_bad[] = { (char *)"/nonexistent-deptrace-vfork-test", NULL };
+    if (c->mode == 0) {
+        execv(c->bin, argv_abs);
+    } else if (c->mode == 1) {
+        execve(c->bin, argv_abs, environ);
+    } else if (c->mode == 2) {
+        execvp("true", argv_path);
+    } else if (c->mode == 3) {
+        execvpe("true", argv_path, environ);
+    } else {
+        int rc = execve("/nonexistent-deptrace-vfork-test", argv_bad, environ);
+        if (rc == -1 && errno == ENOENT) {
+            _exit(42);
+        }
+        _exit(99);
+    }
+    _exit(127);
+}
+
+int main(int argc, char **argv) {
+    if (argc != 4) {
+        return 2;
+    }
+    const char *file_a = argv[1];
+    const char *file_b = argv[2];
+    const char *true_bin = argv[3];
+
+    if (read_file_once(file_a) != 0) {
+        perror("read file_a");
+        return 3;
+    }
+
+    int fd_before = count_open_fds_raw();
+    if (fd_before < 0) {
+        return 4;
+    }
+
+    /* 13.5 KiB stack matching Qt QProcess clone(CLONE_VM|CLONE_VFORK) */
+    static unsigned char child_stack[13824] __attribute__((aligned(16)));
+
+    for (int mode = 0; mode < 5; mode++) {
+        struct child_ctx ctx = { .mode = mode, .bin = true_bin };
+        int pid = clone(child_fn, child_stack + sizeof(child_stack),
+                        CLONE_VM | CLONE_VFORK | SIGCHLD, &ctx);
+        if (pid < 0) {
+            perror("clone");
+            return 10 + mode;
+        }
+        int status = 0;
+        if (waitpid(pid, &status, 0) != pid) {
+            perror("waitpid");
+            return 20 + mode;
+        }
+        int expected = (mode == 4) ? 42 : 0;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != expected) {
+            fprintf(stderr, "mode %d unexpected status=0x%x\n", mode, status);
+            return 30 + mode;
+        }
+    }
+
+    if (read_file_once(file_b) != 0) {
+        perror("read file_b");
+        return 40;
+    }
+
+    int fd_after = count_open_fds_raw();
+    printf("FDS=%d:%d\n", fd_before, fd_after);
+    if (fd_after != fd_before) {
+        fprintf(stderr, "parent FD count leaked: before=%d after=%d\n", fd_before, fd_after);
+        return 50;
+    }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="macshell-w2-vfork-") as td:
+            tdp = Path(td)
+            src_c = tdp / "repro_vfork.c"
+            bin_c = tdp / "repro_vfork"
+            file_a = tdp / "file_a.txt"
+            file_b = tdp / "file_b.txt"
+            logdir = tdp / "logs"
+            logdir.mkdir()
+            src_c.write_text(c_src, encoding="utf-8")
+            file_a.write_text("alpha\n", encoding="utf-8")
+            file_b.write_text("beta\n", encoding="utf-8")
+
+            r_cc = subprocess.run(
+                ["gcc", "-O2", "-Wall", "-Wextra", "-Werror", str(src_c), "-o", str(bin_c)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(r_cc.returncode, 0, r_cc.stdout + r_cc.stderr)
+
+            env = _clean_env(tdp / "unused_cache", self.so)
+            env["LD_PRELOAD"] = self.so
+            env["MACSHELL_DEPTRACE_DIR"] = str(logdir)
+            r = subprocess.run(
+                [str(bin_c), str(file_a), str(file_b), true_bin],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(r.returncode, 0, f"stdout={r.stdout!r} stderr={r.stderr!r}")
+            m_fds = re.search(r"FDS=(\d+):(\d+)", r.stdout)
+            self.assertIsNotNone(m_fds, f"missing FDS marker in {r.stdout!r}")
+            assert m_fds is not None
+            self.assertEqual(int(m_fds.group(1)), int(m_fds.group(2)), "parent FD count must remain unchanged across vfork+exec")
+
+            log_files = sorted(logdir.glob("*.log"))
+            self.assertGreaterEqual(len(log_files), 5, f"expected parent + child logs, got {log_files}")
+            lines: list[str] = []
+            for lf in log_files:
+                lines.extend(lf.read_text(encoding="utf-8", errors="replace").splitlines())
+
+            a_paths = {str(file_a), os.path.realpath(file_a)}
+            b_paths = {str(file_b), os.path.realpath(file_b)}
+            x_paths = {true_bin, true_real}
+            self.assertTrue(any(ln.startswith("R ") and ln[2:] in a_paths for ln in lines), f"file_a missing in {lines}")
+            self.assertTrue(any(ln.startswith("R ") and ln[2:] in b_paths for ln in lines), f"file_b missing after vfork+exec (g_in_hook TLS leak?): {lines}")
+            self.assertTrue(any(ln.startswith("X ") and ln[2:] in x_paths for ln in lines), f"exec target {x_paths} missing in {lines}")
+            self.assertFalse(any(ln.startswith("E ") for ln in lines), f"unexpected error records in {lines}")
+
+    def test_mirror_nested_opt_in_mirrors_to_outer_without_error(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="macshell-w2-mirror-") as td:
+            tdp = Path(td)
+            repo = tdp / "repo"
+            inner_cache = tdp / "inner_cache"
+            outer_dt = tdp / "outer_dt"
+            outer_dt.mkdir()
+            (repo / "tests").mkdir(parents=True)
+            (repo / "x").write_text("x-v1\n", encoding="utf-8")
+            (repo / "y").write_text("y-v1\n", encoding="utf-8")
+            (repo / "tests" / "test_nest_mirror.py").write_text(
+                "import subprocess, unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_read_both(self):\n"
+                "        r1 = subprocess.run(['sh', '-c', 'cat x'], capture_output=True, text=True, check=True)\n"
+                "        r2 = subprocess.run(['env', '-i', '/bin/sh', '-c', 'cat y'], capture_output=True, text=True, check=True)\n"
+                "        self.assertEqual(r1.stdout.strip(), 'x-v1')\n"
+                "        self.assertEqual(r2.stdout.strip(), 'y-v1')\n",
+                encoding="utf-8",
+            )
+            env = _clean_env(inner_cache, self.so)
+            env["LD_PRELOAD"] = self.so
+            env["MACSHELL_DEPTRACE_DIR"] = str(outer_dt)
+            env["MACSHELL_DEPTRACE_MIRROR_NESTED"] = "1"
+            cmd = [
+                sys.executable, "-B", str(CHECK_CACHE), "run-py",
+                "--repo", str(repo),
+                "--job-id", "py-test_nest_mirror.py",
+                "--cache-policy", "auto",
+                "--", "discover", "-s", "tests", "-p", "test_nest_mirror.py", "-v",
+            ]
+            r = subprocess.run(cmd, cwd=str(repo), env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            entry = self._load_single_entry(inner_cache)
+            self.assertTrue(entry.get("deptrace_used"))
+            self.assertEqual(entry.get("tree_roots"), [], f"inner trace must stay clean: {entry.get('deptrace_force_dot_reasons')}")
+            repo_files = set((entry.get("repo_files") or {}).keys())
+            self.assertIn("x", repo_files)
+            self.assertIn("y", repo_files)
+
+            outer_lines: list[str] = []
+            for lf in outer_dt.glob("*.log"):
+                outer_lines.extend(lf.read_text(encoding="utf-8", errors="replace").splitlines())
+            self.assertFalse(any("nested-deptrace" in ln for ln in outer_lines), f"unexpected nested-deptrace in {outer_lines}")
+            x_real = os.path.realpath(repo / "x")
+            y_real = os.path.realpath(repo / "y")
+            self.assertTrue(any(ln == f"R {x_real}" or ln == f"R {repo / 'x'}" for ln in outer_lines), f"x not mirrored to outer_dt: {outer_lines}")
+            self.assertTrue(any(ln == f"R {y_real}" or ln == f"R {repo / 'y'}" for ln in outer_lines), f"y (across env -i) not mirrored to outer_dt: {outer_lines}")
+
+            # Non-fatal check: unwritable / missing MACSHELL_DEPTRACE_MIRROR_DIR must never break tracing.
+            main_dt = tdp / "main_dt"
+            main_dt.mkdir()
+            env_nf = _clean_env(tdp / "unused_cache", self.so)
+            env_nf["LD_PRELOAD"] = self.so
+            env_nf["MACSHELL_DEPTRACE_DIR"] = str(main_dt)
+            env_nf["MACSHELL_DEPTRACE_MIRROR_DIR"] = str(tdp / "does_not_exist" / "mirror")
+            r_nf = subprocess.run(
+                ["sh", "-c", "cat x"],
+                cwd=str(repo),
+                env=env_nf,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(r_nf.returncode, 0, r_nf.stderr)
+            self.assertEqual(r_nf.stdout.strip(), "x-v1")
+            main_lines = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in main_dt.glob("*.log"))
+            self.assertTrue(f"R {x_real}" in main_lines or f"R {repo / 'x'}" in main_lines, main_lines)
 
     def test_path_with_newline_is_escaped_and_tracked_without_dot_root(self) -> None:
         with tempfile.TemporaryDirectory(prefix="macshell-w2-nl-") as td:

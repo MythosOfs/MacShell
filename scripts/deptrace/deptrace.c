@@ -57,6 +57,9 @@ static int g_atfork_done = 0;
 static int g_enabled = 0;
 static char g_trace_dir[PATH_MAX];
 static size_t g_trace_dir_len = 0;
+static char g_mirror_dir[PATH_MAX];
+static size_t g_mirror_dir_len = 0;
+static int g_mirror_nested = 0;
 static char g_self_lib[PATH_MAX];
 static size_t g_self_lib_len = 0;
 
@@ -195,6 +198,21 @@ static void strip_trailing_slashes(char *p, size_t *len_out) {
     *len_out = n;
 }
 
+static bool same_dir_norm(const char *a, const char *b) {
+    if (!a || !b) {
+        return false;
+    }
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    while (la > 1 && a[la - 1] == '/') {
+        la--;
+    }
+    while (lb > 1 && b[lb - 1] == '/') {
+        lb--;
+    }
+    return la == lb && memcmp(a, b, la) == 0;
+}
+
 static void ensure_init_locked(void) {
     if (!g_atfork_done) {
         g_atfork_done = 1;
@@ -214,6 +232,24 @@ static void ensure_init_locked(void) {
             strip_trailing_slashes(g_trace_dir, &g_trace_dir_len);
             g_enabled = 1;
         }
+    }
+
+    const char *mdir = getenv("MACSHELL_DEPTRACE_MIRROR_DIR");
+    if (mdir && mdir[0] == '/') {
+        size_t mlen = strlen(mdir);
+        if (mlen < sizeof(g_mirror_dir)) {
+            memcpy(g_mirror_dir, mdir, mlen + 1);
+            strip_trailing_slashes(g_mirror_dir, &g_mirror_dir_len);
+            if (g_trace_dir_len > 0 && same_dir_norm(g_mirror_dir, g_trace_dir)) {
+                g_mirror_dir[0] = '\0';
+                g_mirror_dir_len = 0;
+            }
+        }
+    }
+
+    const char *mn = getenv("MACSHELL_DEPTRACE_MIRROR_NESTED");
+    if (mn && strcmp(mn, "1") == 0) {
+        g_mirror_nested = 1;
     }
 
     Dl_info info;
@@ -295,6 +331,9 @@ static bool should_skip_path(char tag, const char *abs_path) {
     if (is_under_dir(abs_path, g_trace_dir, g_trace_dir_len)) {
         return true;
     }
+    if (is_under_dir(abs_path, g_mirror_dir, g_mirror_dir_len)) {
+        return true;
+    }
     if (strcmp(abs_path, "/proc") == 0 || has_prefix(abs_path, "/proc/") ||
         strcmp(abs_path, "/sys") == 0 || has_prefix(abs_path, "/sys/") ||
         strcmp(abs_path, "/dev") == 0 || has_prefix(abs_path, "/dev/")) {
@@ -321,7 +360,7 @@ static void close_log_fd_locked(void) {
     }
 }
 
-static int ensure_log_fd_locked(void) {
+static __attribute__((noinline)) int ensure_log_fd_locked(void) {
     if (!g_enabled || g_trace_dir_len == 0) {
         return -1;
     }
@@ -389,6 +428,37 @@ static int ensure_log_fd_locked(void) {
     return g_log_fd;
 }
 
+static __attribute__((noinline)) void write_ephemeral_locked(const char *dir, size_t dir_len,
+                                                             pid_t cur_pid, const char *buf,
+                                                             size_t total) {
+    if (dir_len == 0 || total == 0) {
+        return;
+    }
+    char pid_buf[32];
+    size_t pid_len = fmt_uint((unsigned long)cur_pid, pid_buf, sizeof(pid_buf));
+    if (dir_len + 1 + pid_len + 4 + 1 > sizeof(g_log_path)) {
+        return;
+    }
+    size_t pos = 0;
+    memcpy(g_log_path + pos, dir, dir_len);
+    pos += dir_len;
+    g_log_path[pos++] = '/';
+    memcpy(g_log_path + pos, pid_buf, pid_len);
+    pos += pid_len;
+    memcpy(g_log_path + pos, ".log", 4);
+    pos += 4;
+    g_log_path[pos] = '\0';
+
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, g_log_path,
+                          O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return;
+    }
+    ssize_t rc = write(fd, buf, total);
+    (void)rc;
+    close(fd);
+}
+
 static uint64_t fnv1a(char tag, const char *s, size_t len) {
     uint64_t h = 14695981039346656037ULL;
     h ^= (unsigned char)tag;
@@ -417,7 +487,7 @@ static bool dedup_check_and_insert_locked(char tag, const char *payload, size_t 
     return false;
 }
 
-static void write_record_locked(char tag, const char *payload, size_t len) {
+static void write_record_locked(char tag, const char *payload, size_t len, bool exec_ctx) {
     if (len == 0) {
         return;
     }
@@ -492,8 +562,28 @@ static void write_record_locked(char tag, const char *payload, size_t len) {
         len = strlen(payload);
     }
 
+    pid_t cur_pid = getpid();
+    /* In an exec* hook running inside a vfork/CLONE_VM child (getpid() != g_log_pid),
+     * write via a local O_CLOEXEC FD and close it immediately without mutating
+     * the parent's shared g_log_fd/g_log_pid/g_log_dev/g_log_ino/g_dedup state. */
+    if (exec_ctx && cur_pid != g_log_pid) {
+        if (!g_enabled || g_trace_dir_len == 0) {
+            return;
+        }
+        g_rec_buf[0] = tag;
+        g_rec_buf[1] = ' ';
+        memcpy(g_rec_buf + 2, payload, len);
+        g_rec_buf[2 + len] = '\n';
+        size_t total = len + 3;
+        write_ephemeral_locked(g_trace_dir, g_trace_dir_len, cur_pid, g_rec_buf, total);
+        if (g_mirror_dir_len > 0) {
+            write_ephemeral_locked(g_mirror_dir, g_mirror_dir_len, cur_pid, g_rec_buf, total);
+        }
+        return;
+    }
+
     int fd = ensure_log_fd_locked();
-    if (fd < 0) {
+    if (fd < 0 && g_mirror_dir_len == 0) {
         return;
     }
     if (dedup_check_and_insert_locked(tag, payload, len)) {
@@ -505,11 +595,16 @@ static void write_record_locked(char tag, const char *payload, size_t len) {
     memcpy(g_rec_buf + 2, payload, len);
     g_rec_buf[2 + len] = '\n';
     size_t total = len + 3;
-    ssize_t rc = write(fd, g_rec_buf, total);
-    (void)rc;
+    if (fd >= 0) {
+        ssize_t rc = write(fd, g_rec_buf, total);
+        (void)rc;
+    }
+    if (g_mirror_dir_len > 0) {
+        write_ephemeral_locked(g_mirror_dir, g_mirror_dir_len, cur_pid, g_rec_buf, total);
+    }
 }
 
-static void log_record(char tag, const char *payload) {
+static void log_record_ctx(char tag, const char *payload, bool exec_ctx) {
     if (!g_enabled || !payload || !payload[0]) {
         return;
     }
@@ -518,7 +613,7 @@ static void log_record(char tag, const char *payload) {
     }
     int saved = errno;
     pthread_mutex_lock(&g_mu);
-    write_record_locked(tag, payload, strlen(payload));
+    write_record_locked(tag, payload, strlen(payload), exec_ctx);
     pthread_mutex_unlock(&g_mu);
     errno = saved;
 }
@@ -613,28 +708,32 @@ static int resolve_path_locked(int dirfd, const char *path, char *out, size_t ou
     return normalize_path_locked(g_joined_buf, out, out_sz);
 }
 
-static void log_path_at_locked(char tag, int dirfd, const char *path) {
+static void log_path_at_locked(char tag, int dirfd, const char *path, bool exec_ctx) {
     int rc = resolve_path_locked(dirfd, path, g_abs_buf, sizeof(g_abs_buf));
     if (rc == 0) {
         if (!should_skip_path(tag, g_abs_buf)) {
-            write_record_locked(tag, g_abs_buf, strlen(g_abs_buf));
+            write_record_locked(tag, g_abs_buf, strlen(g_abs_buf), exec_ctx);
         }
     } else if (rc == -1) {
-        write_record_locked('E', "path-too-long", strlen("path-too-long"));
+        write_record_locked('E', "path-too-long", strlen("path-too-long"), exec_ctx);
     } else {
-        write_record_locked('E', "dirfd-resolve-failed", strlen("dirfd-resolve-failed"));
+        write_record_locked('E', "dirfd-resolve-failed", strlen("dirfd-resolve-failed"), exec_ctx);
     }
 }
 
-static void log_path_at(char tag, int dirfd, const char *path) {
+static void log_path_at_ctx(char tag, int dirfd, const char *path, bool exec_ctx) {
     if (!g_enabled || !path || !path[0]) {
         return;
     }
     int saved = errno;
     pthread_mutex_lock(&g_mu);
-    log_path_at_locked(tag, dirfd, path);
+    log_path_at_locked(tag, dirfd, path, exec_ctx);
     pthread_mutex_unlock(&g_mu);
     errno = saved;
+}
+
+static void log_path_at(char tag, int dirfd, const char *path) {
+    log_path_at_ctx(tag, dirfd, path, false);
 }
 
 static void log_path_and_maybe_close_proc_fd(char tag, int dirfd, const char *path) {
@@ -648,12 +747,12 @@ static void log_path_and_maybe_close_proc_fd(char tag, int dirfd, const char *pa
         if (is_proc_fd_dir(g_abs_buf)) {
             close_log_fd_locked();
         } else if (!should_skip_path(tag, g_abs_buf)) {
-            write_record_locked(tag, g_abs_buf, strlen(g_abs_buf));
+            write_record_locked(tag, g_abs_buf, strlen(g_abs_buf), false);
         }
     } else if (rc == -1) {
-        write_record_locked('E', "path-too-long", strlen("path-too-long"));
+        write_record_locked('E', "path-too-long", strlen("path-too-long"), false);
     } else {
-        write_record_locked('E', "dirfd-resolve-failed", strlen("dirfd-resolve-failed"));
+        write_record_locked('E', "dirfd-resolve-failed", strlen("dirfd-resolve-failed"), false);
     }
     pthread_mutex_unlock(&g_mu);
     errno = saved;
@@ -696,6 +795,7 @@ struct env_alloc {
     char **envp;
     char *ld_str;
     char *dir_str;
+    char *mirror_str;
 };
 
 static void free_env_alloc(struct env_alloc *ea) {
@@ -704,37 +804,27 @@ static void free_env_alloc(struct env_alloc *ea) {
     }
     free(ea->ld_str);
     free(ea->dir_str);
+    free(ea->mirror_str);
     free(ea->envp);
     ea->ld_str = NULL;
     ea->dir_str = NULL;
+    ea->mirror_str = NULL;
     ea->envp = NULL;
 }
 
-static bool same_dir_norm(const char *a, const char *b) {
-    if (!a || !b) {
-        return false;
-    }
-    size_t la = strlen(a);
-    size_t lb = strlen(b);
-    while (la > 1 && a[la - 1] == '/') {
-        la--;
-    }
-    while (lb > 1 && b[lb - 1] == '/') {
-        lb--;
-    }
-    return la == lb && memcmp(a, b, la) == 0;
-}
-
-static char *const *prepare_envp(char *const envp[], struct env_alloc *ea) {
+static char *const *prepare_envp(char *const envp[], struct env_alloc *ea, bool exec_ctx) {
     ea->envp = NULL;
     ea->ld_str = NULL;
     ea->dir_str = NULL;
+    ea->mirror_str = NULL;
     if (!g_enabled || g_trace_dir_len == 0 || g_self_lib_len == 0) {
         return envp;
     }
 
     const char *cur_ld = NULL;
     const char *cur_dir = NULL;
+    const char *cur_mirror = NULL;
+    const char *cur_mn = NULL;
     size_t count = 0;
     if (envp) {
         for (; envp[count] != NULL; count++) {
@@ -742,6 +832,10 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea) {
                 cur_ld = envp[count] + 11;
             } else if (strncmp(envp[count], "MACSHELL_DEPTRACE_DIR=", 22) == 0) {
                 cur_dir = envp[count] + 22;
+            } else if (strncmp(envp[count], "MACSHELL_DEPTRACE_MIRROR_DIR=", 29) == 0) {
+                cur_mirror = envp[count] + 29;
+            } else if (strncmp(envp[count], "MACSHELL_DEPTRACE_MIRROR_NESTED=", 32) == 0) {
+                cur_mn = envp[count] + 32;
             }
         }
     }
@@ -749,19 +843,58 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea) {
     bool ld_ok = preload_contains_self(cur_ld);
     bool has_abs_dir = (cur_dir != NULL && cur_dir[0] == '/');
     bool nested_dir = (has_abs_dir && !same_dir_norm(cur_dir, g_trace_dir));
-    if (nested_dir) {
-        /* Preserve the nested tracer's MACSHELL_DEPTRACE_DIR so inner check-cache
-         * invocations receive their own child logs; mark the outer trace incomplete
-         * so the outer job falls back conservatively instead of missing deps. */
-        log_record('E', "nested-deptrace");
+    bool has_abs_mirror = (cur_mirror != NULL && cur_mirror[0] == '/');
+
+    bool want_mirror_nested = (g_mirror_nested != 0);
+    if (cur_mn != NULL) {
+        want_mirror_nested = (strcmp(cur_mn, "1") == 0);
+    } else if (!want_mirror_nested) {
+        const char *env_mn = getenv("MACSHELL_DEPTRACE_MIRROR_NESTED");
+        if (env_mn && strcmp(env_mn, "1") == 0) {
+            want_mirror_nested = true;
+        }
     }
+
+    const char *inject_mirror = NULL;
+    size_t inject_mirror_len = 0;
+    bool nested_needs_mirror = false;
+
+    if (nested_dir) {
+        if (want_mirror_nested) {
+            bool multi_level_conflict = (g_mirror_dir_len > 0 &&
+                                         !same_dir_norm(g_mirror_dir, cur_dir) &&
+                                         !same_dir_norm(g_mirror_dir, g_trace_dir));
+            bool caller_mirror_conflict = (has_abs_mirror &&
+                                           !same_dir_norm(cur_mirror, g_trace_dir));
+            if (multi_level_conflict || caller_mirror_conflict) {
+                log_record_ctx('E', "nested-deptrace", exec_ctx);
+            } else if (!has_abs_mirror) {
+                inject_mirror = g_trace_dir;
+                inject_mirror_len = g_trace_dir_len;
+                nested_needs_mirror = true;
+            }
+        } else {
+            /* Preserve the nested tracer's MACSHELL_DEPTRACE_DIR so inner check-cache
+             * invocations receive their own child logs; mark the outer trace incomplete
+             * so the outer job falls back conservatively instead of missing deps. */
+            log_record_ctx('E', "nested-deptrace", exec_ctx);
+        }
+    } else if (g_mirror_dir_len > 0 && !has_abs_mirror) {
+        inject_mirror = g_mirror_dir;
+        inject_mirror_len = g_mirror_dir_len;
+    }
+
     bool dir_ok = has_abs_dir;
-    if (ld_ok && dir_ok) {
+    bool mirror_ok = (inject_mirror == NULL);
+    if (ld_ok && dir_ok && mirror_ok) {
         return envp;
     }
 
-    char **out = (char **)malloc((count + 3) * sizeof(char *));
+    char **out = (char **)malloc((count + 4) * sizeof(char *));
     if (!out) {
+        if (nested_needs_mirror) {
+            log_record_ctx('E', "nested-deptrace", exec_ctx);
+        }
         return envp;
     }
 
@@ -774,6 +907,9 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea) {
             if (!dir_ok && strncmp(envp[i], "MACSHELL_DEPTRACE_DIR=", 22) == 0) {
                 continue;
             }
+            if (!mirror_ok && strncmp(envp[i], "MACSHELL_DEPTRACE_MIRROR_DIR=", 29) == 0) {
+                continue;
+            }
             out[out_n++] = envp[i];
         }
     }
@@ -784,6 +920,9 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea) {
         char *ld = (char *)malloc(need);
         if (!ld) {
             free(out);
+            if (nested_needs_mirror) {
+                log_record_ctx('E', "nested-deptrace", exec_ctx);
+            }
             return envp;
         }
         size_t p = 0;
@@ -808,6 +947,9 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea) {
             free(ea->ld_str);
             ea->ld_str = NULL;
             free(out);
+            if (nested_needs_mirror) {
+                log_record_ctx('E', "nested-deptrace", exec_ctx);
+            }
             return envp;
         }
         memcpy(ds, "MACSHELL_DEPTRACE_DIR=", 22);
@@ -816,17 +958,70 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea) {
         out[out_n++] = ds;
     }
 
+    if (!mirror_ok) {
+        size_t need = 29 + inject_mirror_len + 1;
+        char *ms = (char *)malloc(need);
+        if (!ms) {
+            free(ea->ld_str);
+            ea->ld_str = NULL;
+            free(ea->dir_str);
+            ea->dir_str = NULL;
+            free(out);
+            if (nested_needs_mirror) {
+                log_record_ctx('E', "nested-deptrace", exec_ctx);
+            }
+            return envp;
+        }
+        memcpy(ms, "MACSHELL_DEPTRACE_MIRROR_DIR=", 29);
+        memcpy(ms + 29, inject_mirror, inject_mirror_len + 1);
+        ea->mirror_str = ms;
+        out[out_n++] = ms;
+    }
+
     out[out_n] = NULL;
     ea->envp = out;
     return out;
 }
 
-static void log_exec_target(const char *file, bool use_path, char *const envp[]) {
+static __attribute__((noinline)) void log_exec_target_oom_locked(const char *file, size_t flen,
+                                                                 const char *path_env,
+                                                                 bool exec_ctx) {
+    pthread_mutex_lock(&g_mu);
+    const char *p = path_env;
+    while (1) {
+        const char *sep = strchr(p, ':');
+        size_t dlen = sep ? (size_t)(sep - p) : strlen(p);
+        if (dlen == 0) {
+            if (flen + 1 < sizeof(g_cand_buf)) {
+                memcpy(g_cand_buf, file, flen + 1);
+                if (syscall(SYS_faccessat, AT_FDCWD, g_cand_buf, X_OK, 0) == 0) {
+                    log_path_at_locked('X', AT_FDCWD, g_cand_buf, exec_ctx);
+                    break;
+                }
+            }
+        } else if (flen < sizeof(g_cand_buf) - 2 && dlen < sizeof(g_cand_buf) - 2 - flen) {
+            memcpy(g_cand_buf, p, dlen);
+            g_cand_buf[dlen] = '/';
+            memcpy(g_cand_buf + dlen + 1, file, flen + 1);
+            if (syscall(SYS_faccessat, AT_FDCWD, g_cand_buf, X_OK, 0) == 0) {
+                log_path_at_locked('X', AT_FDCWD, g_cand_buf, exec_ctx);
+                break;
+            }
+        }
+        if (!sep) {
+            break;
+        }
+        p = sep + 1;
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
+static void log_exec_target(const char *file, bool use_path, char *const envp[], bool exec_ctx) {
     if (!g_enabled || !file || !file[0]) {
         return;
     }
     if (!use_path || strchr(file, '/') != NULL) {
-        log_path_at('X', AT_FDCWD, file);
+        log_path_at_ctx('X', AT_FDCWD, file, exec_ctx);
         return;
     }
     const char *path_env = find_env_val(envp, "PATH", 4);
@@ -838,25 +1033,46 @@ static void log_exec_target(const char *file, bool use_path, char *const envp[])
     }
     size_t flen = strlen(file);
     int saved = errno;
-    pthread_mutex_lock(&g_mu);
+
+    /* Scan PATH without holding g_mu over SYS_faccessat while keeping stack usage tiny. */
+    size_t max_dlen = 0;
+    if (flen < PATH_MAX - 2) {
+        for (const char *q = path_env; ; ) {
+            const char *sep = strchr(q, ':');
+            size_t dlen = sep ? (size_t)(sep - q) : strlen(q);
+            if (dlen > max_dlen && dlen <= PATH_MAX - 2 - flen) {
+                max_dlen = dlen;
+            }
+            if (!sep) {
+                break;
+            }
+            q = sep + 1;
+        }
+    }
+
+    size_t cand_sz = (max_dlen > 0) ? (max_dlen + 1 + flen + 1) : 0;
+    char *cand = (cand_sz > 0) ? (char *)malloc(cand_sz) : NULL;
+    if (cand_sz > 0 && !cand) {
+        log_exec_target_oom_locked(file, flen, path_env, exec_ctx);
+        errno = saved;
+        return;
+    }
+
     const char *p = path_env;
     while (1) {
         const char *sep = strchr(p, ':');
         size_t dlen = sep ? (size_t)(sep - p) : strlen(p);
         if (dlen == 0) {
-            if (flen + 1 < sizeof(g_cand_buf)) {
-                memcpy(g_cand_buf, file, flen + 1);
-                if (syscall(SYS_faccessat, AT_FDCWD, g_cand_buf, X_OK, 0) == 0) {
-                    log_path_at_locked('X', AT_FDCWD, g_cand_buf);
-                    break;
-                }
+            if (flen + 1 < PATH_MAX && syscall(SYS_faccessat, AT_FDCWD, file, X_OK, 0) == 0) {
+                log_path_at_ctx('X', AT_FDCWD, file, exec_ctx);
+                break;
             }
-        } else if (dlen + 1 + flen + 1 < sizeof(g_cand_buf)) {
-            memcpy(g_cand_buf, p, dlen);
-            g_cand_buf[dlen] = '/';
-            memcpy(g_cand_buf + dlen + 1, file, flen + 1);
-            if (syscall(SYS_faccessat, AT_FDCWD, g_cand_buf, X_OK, 0) == 0) {
-                log_path_at_locked('X', AT_FDCWD, g_cand_buf);
+        } else if (cand && flen < cand_sz - 2 && dlen <= cand_sz - 2 - flen) {
+            memcpy(cand, p, dlen);
+            cand[dlen] = '/';
+            memcpy(cand + dlen + 1, file, flen + 1);
+            if (syscall(SYS_faccessat, AT_FDCWD, cand, X_OK, 0) == 0) {
+                log_path_at_ctx('X', AT_FDCWD, cand, exec_ctx);
                 break;
             }
         }
@@ -865,7 +1081,7 @@ static void log_exec_target(const char *file, bool use_path, char *const envp[])
         }
         p = sep + 1;
     }
-    pthread_mutex_unlock(&g_mu);
+    free(cand);
     errno = saved;
 }
 
@@ -1430,7 +1646,7 @@ DIR *fdopendir(int fd) {
             if (is_proc_fd_dir(g_fd_target_buf)) {
                 close_log_fd_locked();
             } else {
-                log_path_at_locked('L', AT_FDCWD, g_fd_target_buf);
+                log_path_at_locked('L', AT_FDCWD, g_fd_target_buf, false);
             }
         }
         pthread_mutex_unlock(&g_mu);
@@ -1457,12 +1673,14 @@ int execve(const char *pathname, char *const argv[], char *const envp[]) {
     g_in_hook++;
     ensure_init();
     struct env_alloc ea;
-    char *const *use_env = prepare_envp(envp, &ea);
+    char *const *use_env = prepare_envp(envp, &ea, true);
     if (g_enabled) {
-        log_exec_target(pathname, false, use_env);
+        log_exec_target(pathname, false, use_env, true);
     }
+    g_in_hook--;
     int rc = real_execve(pathname, argv, use_env);
     int saved = errno;
+    g_in_hook++;
     free_env_alloc(&ea);
     g_in_hook--;
     errno = saved;
@@ -1482,11 +1700,12 @@ int execv(const char *pathname, char *const argv[]) {
     g_in_hook++;
     ensure_init();
     struct env_alloc ea;
-    char *const *use_env = prepare_envp(environ, &ea);
+    char *const *use_env = prepare_envp(environ, &ea, true);
     if (g_enabled) {
-        log_exec_target(pathname, false, use_env);
+        log_exec_target(pathname, false, use_env, true);
     }
     int rc;
+    g_in_hook--;
     if (ea.envp != NULL && real_execve != NULL) {
         rc = real_execve(pathname, argv, use_env);
     } else if (real_execv != NULL) {
@@ -1496,6 +1715,7 @@ int execv(const char *pathname, char *const argv[]) {
         rc = -1;
     }
     int saved = errno;
+    g_in_hook++;
     free_env_alloc(&ea);
     g_in_hook--;
     errno = saved;
@@ -1515,11 +1735,12 @@ int execvp(const char *file, char *const argv[]) {
     g_in_hook++;
     ensure_init();
     struct env_alloc ea;
-    char *const *use_env = prepare_envp(environ, &ea);
+    char *const *use_env = prepare_envp(environ, &ea, true);
     if (g_enabled) {
-        log_exec_target(file, true, use_env);
+        log_exec_target(file, true, use_env, true);
     }
     int rc;
+    g_in_hook--;
     if (ea.envp != NULL && real_execvpe != NULL) {
         rc = real_execvpe(file, argv, use_env);
     } else if (real_execvp != NULL) {
@@ -1529,6 +1750,7 @@ int execvp(const char *file, char *const argv[]) {
         rc = -1;
     }
     int saved = errno;
+    g_in_hook++;
     free_env_alloc(&ea);
     g_in_hook--;
     errno = saved;
@@ -1549,12 +1771,14 @@ int execvpe(const char *file, char *const argv[], char *const envp[]) {
     g_in_hook++;
     ensure_init();
     struct env_alloc ea;
-    char *const *use_env = prepare_envp(envp, &ea);
+    char *const *use_env = prepare_envp(envp, &ea, true);
     if (g_enabled) {
-        log_exec_target(file, true, use_env);
+        log_exec_target(file, true, use_env, true);
     }
+    g_in_hook--;
     int rc = real_execvpe(file, argv, use_env);
     int saved = errno;
+    g_in_hook++;
     free_env_alloc(&ea);
     g_in_hook--;
     errno = saved;
@@ -1577,9 +1801,9 @@ int posix_spawn(pid_t *pid, const char *path,
     g_in_hook++;
     ensure_init();
     struct env_alloc ea;
-    char *const *use_env = prepare_envp(envp ? envp : environ, &ea);
+    char *const *use_env = prepare_envp(envp ? envp : environ, &ea, false);
     if (g_enabled) {
-        log_exec_target(path, false, use_env);
+        log_exec_target(path, false, use_env, false);
     }
     int rc = real_posix_spawn(pid, path, file_actions, attrp, argv, use_env);
     free_env_alloc(&ea);
@@ -1603,9 +1827,9 @@ int posix_spawnp(pid_t *pid, const char *file,
     g_in_hook++;
     ensure_init();
     struct env_alloc ea;
-    char *const *use_env = prepare_envp(envp ? envp : environ, &ea);
+    char *const *use_env = prepare_envp(envp ? envp : environ, &ea, false);
     if (g_enabled) {
-        log_exec_target(file, true, use_env);
+        log_exec_target(file, true, use_env, false);
     }
     int rc = real_posix_spawnp(pid, file, file_actions, attrp, argv, use_env);
     free_env_alloc(&ea);

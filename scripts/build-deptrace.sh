@@ -49,7 +49,7 @@ if [[ -f "$out_so" ]]; then
     exit 0
 fi
 
-gcc -O2 -shared -fPIC -Wall -Wextra -o "$tmp_so" "$src" -ldl -pthread
+gcc -O2 -shared -fPIC -Wall -Wextra -Wstack-usage=1024 -Werror=stack-usage=1024 -o "$tmp_so" "$src" -ldl -pthread
 chmod 0755 "$tmp_so"
 mv -f -- "$tmp_so" "$out_so"
 
