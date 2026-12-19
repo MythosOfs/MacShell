@@ -1928,6 +1928,9 @@ export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-wayland}"
 export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Hyprland}"
 export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-Hyprland}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
+# R2-PERF-003: point glibc at the localtime cache so tzset()/QDateTime stop stat()ing /etc/localtime ~46x/s.
+# A user-set TZ (environment, auto-env or ~/.config/macshell/env loaded below) always wins.
+export TZ="${TZ:-:/etc/localtime}"
 # Quickshell's allocator (jemalloc) hands freed memory back to the system only while the same arena keeps allocating, so
 # after a reload or an image burst it keeps 40-160 MiB it no longer uses; a background thread returns it within seconds,
 # and disabling THP avoids 2 MiB page-promotion bloat on THP=always kernels

@@ -475,7 +475,7 @@ ShellRoot {
         //   hot  (16 ms IPC / 90 ms hyprctl): a change nobody announced, i.e. a window dragged or resized with the mouse (Hyprland sends
         //        no event for that), for 1.5 s after the last such change;
         //   warm (250 ms): the 5 s after that, so the next drag is picked up quickly;
-        //   idle (1 s): a safety poll. Window / workspace events do not make it hot: j/clients already reports where a window is
+        //   idle (10 s, ipcSafetyMs): a safety poll (1 s while ipcBroken / recovering). Window / workspace events do not make it hot: j/clients already reports where a window is
         //        animating TO, so a few settle reads after the event (geoSettle) see the final layout. (Every event used to mean
         //        1.5 s of 60 Hz, ~90 refreshes, our own popovers' layer events included, and the idle poll ran at 2.5 Hz.)
         readonly property bool geoWanted: barWantsGeo || dockWantsGeo || decorWantsGeo || wmWantsGeo
@@ -535,11 +535,35 @@ ShellRoot {
         Timer { id: geoReqT; onTriggered: sharedHub.geoFlush() }
         // Relaxed one-shot refresh for WindowDecor title / focus updates without waking 60 Hz geometry polling
         Timer { id: decorSync; interval: 40; onTriggered: sharedHub.geoRead() }
+        // R2-PERF-005: ONE central Hyprland rawEvent dispatch for shell.qml. The 11 per-file listeners stay for now
+        // (MacBar/Dock/... follow in later waves); future consumers attach to these hub signals instead of adding
+        // another Hyprland.onRawEvent handler. Our own screencast / screencastv2 events are dropped at the very front,
+        // before any state change or signal emission.
+        signal hyprRawEvent(string name, string data)
+        signal hyprActiveWindow(string data)
+        signal hyprWorkspaceEvent(string name, string data)
+        signal hyprWindowEvent(string name, string data)
         Connections {
             target: Hyprland
             function onRawEvent(event) {
-                if (event.name === "openwindow" || event.name === "closewindow") { sharedHub.churn = true; churnRelease.restart(); }
-                if (event.name === "closewindow") {
+                var en = event && event.name !== undefined ? String(event.name) : "";
+                if (en === "screencast" || en === "screencastv2") return;     // our own previews / captures: not a change
+                var edata = event && event.data !== undefined ? String(event.data) : "";
+                if (sharedHub.hyprRawEvent) sharedHub.hyprRawEvent(en, edata);
+                if (sharedHub.hyprActiveWindow && (en === "activewindow" || en === "activewindowv2")) sharedHub.hyprActiveWindow(edata);
+                if (sharedHub.hyprWorkspaceEvent && (en === "workspace" || en === "workspacev2" || en === "focusedmon" || en === "focusedmonv2"
+                    || en === "activespecial" || en === "activespecialv2" || en === "moveworkspace" || en === "moveworkspacev2")) {
+                    sharedHub.hyprWorkspaceEvent(en, edata);
+                }
+                if (sharedHub.hyprWindowEvent && (en === "openwindow" || en === "closewindow" || en === "movewindow" || en === "movewindowv2"
+                    || en === "windowtitle" || en === "windowtitlev2" || en === "fullscreen" || en === "changefloatingmode"
+                    || en === "minimize" || en === "destroywindow")) {
+                    sharedHub.hyprWindowEvent(en, edata);
+                }
+                if (sharedHub.onRawEvent) sharedHub.onRawEvent(event);        // focus bookkeeping (closewindow / monitor hotplug)
+                if (en === "configreloaded") overlayRuleReload.restart();
+                if (en === "openwindow" || en === "closewindow") { sharedHub.churn = true; churnRelease.restart(); }
+                if (en === "closewindow") {
                     var cw = {}, a = String(event.data).replace(/^0x/i, "").trim().toLowerCase();
                     for (var k in sharedHub.closingWins) cw[k] = true;
                     cw[a] = true;
@@ -560,7 +584,6 @@ ShellRoot {
                     }
                 }
                 // titles changing (terminals, browsers, players do it all the time) move nothing on screen
-                var en = event.name;
                 if (en === "windowtitle" || en === "windowtitlev2" || en === "activewindow") {
                     if (sharedHub.decorWantsGeo) {
                         sharedHub.refreshGeo(false);
@@ -568,8 +591,6 @@ ShellRoot {
                     }
                     return;
                 }
-                // our own window previews / screen captures announce themselves as "screencast": not a change
-                if (en === "screencast" || en === "screencastv2") return;
                 // workspace switch, window moved to another workspace / monitor, fullscreen, float toggle, special workspace,
                 // or monitor hotplug: refresh monitors + windows NOW so the glass (and smart hide) follow within a frame
                 if (en === "workspace" || en === "workspacev2" || en === "focusedmon" || en === "focusedmonv2" || en === "activespecial" || en === "activespecialv2"
@@ -595,17 +616,16 @@ ShellRoot {
                 sharedHub.geoSettle(); tlDebounce.restart();
             }
         }
-        Connections {
-            target: Hyprland
-            function onRawEvent(event) {
-                var en = event.name;
-                if (en === "closewindow") {
-                    // lastActive holds activewindowv2's raw data (no 0x prefix): compare both sides normalized
-                    var a = sharedHub.normAddr(event.data);
-                    if (a && a === sharedHub.normAddr(sharedHub.lastActive)) sharedHub.lastActive = "";
-                } else if (en === "monitoradded" || en === "monitoraddedv2" || en === "monitorremoved" || en === "monitorremovedv2") {
-                    sharedHub.lastActive = "";
-                }
+        // Focus bookkeeping half of the raw-event hub (BUG-019): called by the single dispatch above; kept as a method
+        // with the wave-2 test's name/signature so the behavioural test can still exercise it on its own.
+        function onRawEvent(event) {
+            var en = event.name;
+            if (en === "closewindow") {
+                // lastActive holds activewindowv2's raw data (no 0x prefix): compare both sides normalized
+                var a = sharedHub.normAddr(event.data);
+                if (a && a === sharedHub.normAddr(sharedHub.lastActive)) sharedHub.lastActive = "";
+            } else if (en === "monitoradded" || en === "monitoraddedv2" || en === "monitorremoved" || en === "monitorremovedv2") {
+                sharedHub.lastActive = "";
             }
         }
 
@@ -703,13 +723,14 @@ ShellRoot {
                 // the answer lands in lastIpcObject and is read on the next poll. Monitors only change on workspace / monitor events
                 // (those refresh them right away, see onRawEvent): every 6th poll is plenty
                 refreshGeo(withMonitors === true || (++monTick % 6) === 0);
-            } catch (err) { ipcBroken = true; ipcOk = false; return; }
+            } catch (err) { ipcBroken = true; ipcOk = false; ipcRecovery = true; return; }
             // no answer (yet): keep the last good geometry (clearing it blanked every backdrop until the next read) and leave it to
             // the hyprctl fallback only after 3 misses in a row (geoFallback)
-            if (mo.length === 0 || (ts.length > 0 && cl.length === 0)) { ipcOk = false; ipcMiss++; return; }
+            if (mo.length === 0 || (ts.length > 0 && cl.length === 0)) { ipcOk = false; ipcMiss++; ipcRecovery = true; return; }
             ipcMiss = 0;
             ipcBroken = false;
             ipcOk = true;
+            ipcRecovery = false;
             // fingerprint the GEOMETRY only: a window retitling itself (a terminal, a browser tab, a player) is no
             // reason to wake the 60 Hz path — that kept it hot (and the main thread busy) the whole time.
             // A plain string (no JSON.stringify of nested arrays): this runs up to 60 times a second.
@@ -766,9 +787,15 @@ ShellRoot {
             running: (sharedHub.barWantsGeo || sharedHub.dockWantsGeo || sharedHub.decorWantsGeo || sharedHub.wmWantsGeo) && sharedHub.ipcBroken
             onTriggered: sharedHub.ipcBroken = false // main poll Timer (triggeredOnStart: true) immediately runs ipcPoll()
         }
+        // R2-PERF-002: while the Hyprland event stream is healthy the safety poll runs every 10 s (it only catches
+        // changes nobody announced; events still trigger refreshGeo/geoFlush at once). During IPC failure / recovery
+        // (ipcBroken or ipcRecovery after a miss) keep the fast 1 s probe so the shell recovers within a second.
+        property bool ipcRecovery: false
+        readonly property int ipcSafetyMs: 10000
         Timer {
-            // 60 Hz while a window is dragged / resized, 4 Hz for 5 s after that, otherwise a 1 Hz safety check (see geoHot above)
-            interval: sharedHub.geoHot ? 16 : (sharedHub.geoWarm ? 250 : 1000)
+            // 60 Hz while a window is dragged / resized, 4 Hz for 5 s after that, otherwise a 10 s safety check
+            // (1 s while ipcBroken / recovering, see geoHot above; ipcSafetyMs keeps the idle rate in one place)
+            interval: sharedHub.geoHot ? 16 : (sharedHub.geoWarm ? 250 : ((sharedHub.ipcBroken || sharedHub.ipcRecovery) ? 1000 : (sharedHub.ipcSafetyMs || 1000)))
             repeat: true
             running: (sharedHub.barWantsGeo || sharedHub.dockWantsGeo || sharedHub.decorWantsGeo || sharedHub.wmWantsGeo) && !sharedHub.ipcBroken
             triggeredOnStart: true
@@ -863,11 +890,7 @@ ShellRoot {
         }
         Component.onCompleted: register(false)
         Timer { id: overlayRuleReload; interval: 400; onTriggered: overlayNoAnim.register(true) }
-        // stays below sharedHub: tests/test_windecor_minimizefx.mjs runs the first onRawEvent in this file
-        Connections {
-            target: Hyprland
-            function onRawEvent(event) { if (event.name === "configreloaded") overlayRuleReload.restart(); }
-        }
+        // configreloaded is dispatched by the central hub in sharedHub (overlayRuleReload stays here, above)
     }
 
     MacBar { id: macBar; hub: sharedHub }
