@@ -124,6 +124,85 @@ class SyncOwnerGuardTest(unittest.TestCase):
         mode = (self.groot / "users" / "fakeuser").stat().st_mode & 0o777
         self.assertEqual(mode, 0o711, oct(mode))
 
+    # ── R6-Wave 2: image sources are resolved and validated before they are copied ──
+    def stub_stat(self, file_owner: str) -> None:
+        """stat -c %U: the user folder belongs to us, the picture file to `file_owner`; %s is real."""
+        self.stub(
+            "stat",
+            'case "$*" in *%U*) case "$*" in *picture.png*) echo '
+            + file_owner
+            + ';; *) echo fakeuser;; esac;; *) exec /usr/bin/stat "$@";; esac',
+        )
+
+    def write_settings(self, wallpaper: str) -> None:
+        cfg = self.home / ".config" / "macbar"
+        cfg.mkdir(parents=True, exist_ok=True)
+        (cfg / "settings.json").write_text(json.dumps({"wallpaperPath": wallpaper}), encoding="utf-8")
+
+    def run_sync(self, extra: dict | None = None):
+        return subprocess.run(
+            ["sh", str(SYNC), "--quiet"], env=self.env(extra), capture_output=True, text=True, timeout=30
+        )
+
+    def test_sync_accepts_a_user_owned_dotfile_symlink(self) -> None:
+        self.stub("id", 'echo fakeuser')
+        self.stub_stat("fakeuser")
+        dotfiles = self.home / "dotfiles"
+        dotfiles.mkdir()
+        picture = dotfiles / "picture.png"
+        picture.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 16)
+        (self.home / ".face").symlink_to(picture)
+        wall = dotfiles / "wall.png"
+        wall.write_bytes(b"\x89PNG\r\n\x1a\n" + b"1" * 16)
+        self.write_settings(str(self.home / "wall-link.png"))
+        (self.home / "wall-link.png").symlink_to(wall)
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        d = self.groot / "users" / "fakeuser"
+        self.assertEqual((d / "avatar").read_bytes(), picture.read_bytes())
+        self.assertEqual((d / "wallpaper.png").read_bytes(), wall.read_bytes())
+        self.assertFalse((d / "avatar").is_symlink())
+        self.assertEqual(picture.stat().st_mode & 0o777, 0o644, "the source must not be touched")
+
+    def test_sync_rejects_a_foreign_owned_picture(self) -> None:
+        # a dotfile symlink that points at a file another account owns must never be copied
+        self.stub("id", 'echo fakeuser')
+        self.stub_stat("someoneelse")
+        picture = self.home / "picture.png"
+        picture.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 16)
+        (self.home / ".face").symlink_to(picture)
+        self.write_settings("/nonexistent/wall.png")
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((self.groot / "users" / "fakeuser" / "avatar").exists())
+
+    def test_sync_rejects_non_image_and_proc_symlinks(self) -> None:
+        self.stub("id", 'echo fakeuser')
+        self.stub_stat("fakeuser")
+        d = self.groot / "users" / "fakeuser"
+        notes = self.home / "notes.txt"
+        notes.write_text("secret\n", encoding="utf-8")
+        (self.home / ".face").symlink_to(notes)
+        self.write_settings("/proc/self/environ")
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((d / "avatar").exists(), "a non-image file must not become the avatar")
+        self.assertEqual([p.name for p in d.iterdir() if p.name.startswith("wallpaper.")], [])
+
+    def test_sync_rejects_an_oversized_image(self) -> None:
+        self.stub("id", 'echo fakeuser')
+        self.stub_stat("fakeuser")
+        big = self.home / "dotfiles"
+        big.mkdir()
+        picture = big / "huge.png"
+        with open(picture, "wb") as fh:
+            fh.truncate(67108865)  # 64 MiB + 1, sparse
+        (self.home / ".face").symlink_to(picture)
+        self.write_settings("/nonexistent/wall.png")
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((self.groot / "users" / "fakeuser" / "avatar").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

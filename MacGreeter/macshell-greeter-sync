@@ -9,7 +9,40 @@ say() { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
 [ -d "$R/users" ] || { say "The login screen is not installed ($R/users is missing): run  macshell-install --login-screen"; exit 0; }
 command -v jq >/dev/null 2>&1 || { say "jq is required"; exit 1; }
 U=$(id -un); D="$R/users/$U"; CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
+MAX_BYTES=67108864
 umask 022
+
+# safe_image_src <candidate> [allow_root]
+# Resolves a picture/video candidate and prints the real path, or fails. A symlink is allowed (a dotfile such as
+# ~/.face -> ~/dotfiles/face.png is a normal setup) but only when the resolved file is a readable regular file,
+# owned by us (or by root when allow_root=1, e.g. /var/lib/AccountsService/icons/<user>), outside /proc, /sys
+# and /dev, at most 64 MiB big, and named like a picture (AccountsService icons have no extension at all).
+safe_image_src() {
+    _cand="${1:-}"; _allow_root="${2:-0}"
+    [ -n "$_cand" ] || return 1
+    _real=$(realpath -e -- "$_cand" 2>/dev/null) || return 1
+    [ -n "$_real" ] || return 1
+    [ -f "$_real" ] || return 1
+    [ -r "$_real" ] || return 1
+    case "$_real" in
+        /proc/*|/sys/*|/dev/*) return 1 ;;
+    esac
+    _own=$(stat -c %U -- "$_real" 2>/dev/null) || return 1
+    if [ "$_own" != "$U" ]; then
+        [ "$_allow_root" = 1 ] && [ "$_own" = root ] || return 1
+    fi
+    _size=$(stat -c %s -- "$_real" 2>/dev/null) || return 1
+    case "$_size" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_size" -le "$MAX_BYTES" ] || return 1
+    _base=$(printf '%s' "${_real##*/}" | tr 'A-Z' 'a-z')
+    case "$_base" in
+        *.jpg|*.jpeg|*.png|*.webp|*.bmp|*.gif|*.avif|*.mp4|*.webm|*.mkv|*.mov|*.m4v) : ;;
+        *.*) return 1 ;;   # any other extension is not a picture
+        *) : ;;            # no extension: ~/.face and the AccountsService icons are named that way
+    esac
+    printf '%s\n' "$_real"
+}
+
 # Never follow a symlink or write into a folder owned by someone else: both would let
 # another account redirect the greeter data (or get it written) under a foreign name.
 [ -L "$D" ] && { say "$D is a symlink; refusing to write there"; exit 1; }
@@ -19,31 +52,34 @@ if [ -e "$D" ]; then
     # Lock the directory down before anything is copied into it (owner traverse only).
     chmod 711 "$D" 2>/dev/null || true
 else
-    mkdir -p "$D" 2>/dev/null || { say "cannot write to $D"; exit 1; }
-    # Lock the directory down immediately after creation, before any copy runs.
-    chmod 711 "$D" 2>/dev/null || true
-    # re-check after creation (a race could have planted a symlink in between)
+    # Created with the final mode in one step, then re-checked: a race could have planted a symlink.
+    mkdir -m 711 -- "$D" 2>/dev/null || { say "cannot write to $D"; exit 1; }
     [ -L "$D" ] && { say "$D is a symlink; refusing to write there"; exit 1; }
+    [ -d "$D" ] || { say "$D exists and is not a directory; refusing to write there"; exit 1; }
     [ "$(stat -c %U -- "$D" 2>/dev/null)" = "$U" ] || { say "$D is not owned by $U; refusing to write there"; exit 1; }
+    chmod 711 "$D" 2>/dev/null || true
 fi
 S="$CFG/macbar/settings.json"; S2="$CFG/macdock/settings.json"
 
 # ── wallpaper: the same lookup order MacLock uses; a video wallpaper becomes its first frame ──
-p=$(jq -r '.wallpaperPath // empty' "$S" 2>/dev/null)
-[ -f "$p" ] && [ ! -L "$p" ] || p=$(jq -r '.wallpaperPath // empty' "$S2" 2>/dev/null)
-[ -f "$p" ] && [ ! -L "$p" ] || p=$(awww query 2>/dev/null | sed -n 's/.*image: //p' | head -n1)
+wall_src=""
+for cand in "$(jq -r '.wallpaperPath // empty' "$S" 2>/dev/null)" \
+            "$(jq -r '.wallpaperPath // empty' "$S2" 2>/dev/null)" \
+            "$(awww query 2>/dev/null | sed -n 's/.*image: //p' | head -n1)"; do
+    wall_src=$(safe_image_src "$cand") || { wall_src=""; continue; }
+    break
+done
 wall=""
-if [ -f "$p" ] && [ ! -L "$p" ]; then
-    ext=$(printf '%s' "${p##*.}" | tr 'A-Z' 'a-z')
+if [ -n "$wall_src" ]; then
+    ext=$(printf '%s' "${wall_src##*.}" | tr 'A-Z' 'a-z')
     case "$ext" in
         jpg|jpeg|png|webp|bmp|gif|avif)
-            cp -f "$p" "$D/wallpaper.$ext.new" && mv -f "$D/wallpaper.$ext.new" "$D/wallpaper.$ext" && wall="$D/wallpaper.$ext" ;;
+            cp -f "$wall_src" "$D/wallpaper.$ext.new" && mv -f "$D/wallpaper.$ext.new" "$D/wallpaper.$ext" && wall="$D/wallpaper.$ext" ;;
     esac
 fi
 if [ -z "$wall" ]; then
-    v=$(cat "$CFG/macshell/wallpaper-video" 2>/dev/null)
-    [ -f "$v" ] && [ ! -L "$v" ] || v="$p"
-    if [ -f "$v" ] && [ ! -L "$v" ] && command -v ffmpeg >/dev/null 2>&1; then
+    v=$(safe_image_src "$(cat "$CFG/macshell/wallpaper-video" 2>/dev/null)") || v="$wall_src"
+    if [ -n "$v" ] && command -v ffmpeg >/dev/null 2>&1; then
         ffmpeg -y -loglevel error -i "$v" -frames:v 1 "$D/wallpaper.jpg.new.jpg" 2>/dev/null && mv -f "$D/wallpaper.jpg.new.jpg" "$D/wallpaper.jpg" && wall="$D/wallpaper.jpg"
     fi
 fi
@@ -52,7 +88,12 @@ for f in "$D"/wallpaper.*; do [ -e "$f" ] || continue; [ "$f" = "$wall" ] || rm 
 # ── picture and name ──
 avatar=""
 for a in "$HOME/.face" "$HOME/.face.icon" "/var/lib/AccountsService/icons/$U"; do
-    [ -f "$a" ] && [ ! -L "$a" ] && { cp -f "$a" "$D/avatar.new" && mv -f "$D/avatar.new" "$D/avatar" && avatar="$D/avatar"; break; }
+    case "$a" in
+        /var/lib/AccountsService/icons/*) allow_root=1 ;;
+        *) allow_root=0 ;;
+    esac
+    src=$(safe_image_src "$a" "$allow_root") || continue
+    cp -f "$src" "$D/avatar.new" && mv -f "$D/avatar.new" "$D/avatar" && avatar="$D/avatar" && break
 done
 [ -n "$avatar" ] || rm -f "$D/avatar"
 name=$(getent passwd "$U" | cut -d: -f5 | cut -d, -f1); name="${name:-$U}"

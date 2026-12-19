@@ -584,6 +584,90 @@ elif args[:2] == ["hyprglass", "minimize"]:
             self.assertEqual(json.loads((rt_dir / "macshell-genie.json").read_text()), {"0xdef": [15, 25]})
 
 
+class GenieTempAndJsonTest(unittest.TestCase):
+    """R6-Wave 2: a failing fsync must not leak .tmp files, and broken hyprctl JSON must not crash icon_rect()."""
+
+    def _stub_env(self, td, script_body):
+        bin_dir = Path(td) / "bin"
+        rt_dir = Path(td) / "runtime"
+        bin_dir.mkdir()
+        rt_dir.mkdir()
+        log_file = Path(td) / "hyprctl.log"
+        stub = bin_dir / "hyprctl"
+        stub.write_text("#!/usr/bin/env python3\n" + script_body)
+        stub.chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '/usr/bin:/bin')}"
+        env["XDG_RUNTIME_DIR"] = str(rt_dir)
+        env["GENIE_TEST_LOG"] = str(log_file)
+        env["GENIE_PATH"] = str(GENIE)
+        return rt_dir, log_file, env
+
+    OK_MIN = """
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["GENIE_TEST_LOG"], "a") as f:
+    f.write(json.dumps(args) + "\\n")
+if args == ["-j", "clients"]:
+    print(json.dumps([]))
+elif args == ["-j", "activewindow"]:
+    print(json.dumps({"address": "0xabc", "at": [12, 34], "monitor": 0, "class": "kitty"}))
+elif args == ["-j", "monitors"]:
+    print(json.dumps([{"id": 0, "name": "DP-1"}]))
+elif args[:2] == ["hyprglass", "minimize"]:
+    print("ok")
+"""
+
+    def test_failing_fsync_leaves_no_tmp_files_behind(self):
+        with tempfile.TemporaryDirectory() as td:
+            rt_dir, _log, env = self._stub_env(td, self.OK_MIN)
+            driver = Path(td) / "driver.py"
+            driver.write_text(
+                "import errno, os, runpy, sys\n"
+                "def _boom(fd):\n"
+                "    raise OSError(errno.ENOSPC, 'No space left on device')\n"
+                "os.fsync = _boom\n"
+                "sys.argv = ['macshell-genie', 'min']\n"
+                "runpy.run_path(os.environ['GENIE_PATH'], run_name='__main__')\n",
+                encoding="utf-8",
+            )
+            r = subprocess.run([sys.executable, str(driver)], env=env, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(r.returncode, 0, "a failing fsync must be reported")
+            self.assertIn("No space left on device", r.stderr)
+            self.assertEqual(sorted(p.name for p in rt_dir.glob("*.tmp")), [], "a .tmp file leaked")
+            self.assertFalse((rt_dir / "macshell-genie.json").exists())
+
+    def test_broken_monitors_json_does_not_break_min(self):
+        broken = self.OK_MIN.replace(
+            'elif args == ["-j", "monitors"]:\n    print(json.dumps([{"id": 0, "name": "DP-1"}]))',
+            'elif args == ["-j", "monitors"]:\n    print("[{\\"id\\": 0, \\\"name\\":\\")", end="")',
+        )
+        self.assertNotEqual(broken, self.OK_MIN, "the stub was not rewritten")
+        with tempfile.TemporaryDirectory() as td:
+            rt_dir, log_file, env = self._stub_env(td, broken)
+            r = subprocess.run([sys.executable, str(GENIE), "min"], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            state = json.loads((rt_dir / "macshell-genie.json").read_text())
+            self.assertEqual(state, {"0xabc": [12, 34]})
+            calls = [json.loads(line) for line in log_file.read_text().splitlines()]
+            minimize = next(c for c in calls if c[:2] == ["hyprglass", "minimize"])
+            self.assertEqual(minimize[-1], "600", "a broken monitor list must not change the call")
+
+    def test_icon_rect_returns_empty_for_garbage_json(self):
+        import importlib.machinery
+        import importlib.util
+
+        loader = importlib.machinery.SourceFileLoader("genie_mod", str(GENIE))
+        spec = importlib.util.spec_from_loader("genie_mod", loader)
+        assert spec
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        for payload in ("[{\"id\": 0,", "", "not json at all", '{"id": 0}'):
+            with self.subTest(payload=payload):
+                mod.ctl = lambda *a, _p=payload: _p
+                self.assertEqual(mod.icon_rect({"monitor": 0, "class": "kitty"}), [])
+
+
 class InstallNativeHostNitTest(unittest.TestCase):
     def test_relative_prefix_resolved_to_absolute_and_missing_arg_exits_2(self):
         with tempfile.TemporaryDirectory() as td:

@@ -12,11 +12,38 @@ CFG=/etc/greetd/config.toml
 say()  { printf '%s\n' "$*"; }
 warn() { printf '  ! %s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+# A systemd unit name we are willing to hand to systemctl: no option-looking value (`--now`), no path
+# separators and no shell metacharacters - it comes from a file any local user could have written.
+valid_unit() {
+    case "${1:-}" in
+        ""|-*) return 1 ;;
+    esac
+    case "$1" in
+        *.service) : ;;
+        *) return 1 ;;
+    esac
+    case "$1" in
+        *[!A-Za-z0-9_.@-]*) return 1 ;;
+    esac
+    return 0
+}
 [ "$(id -u)" = 0 ] || die "this part needs root: run it through sudo (install.sh does)"
 
 case "${1:-}" in
 install)
     stage="${2:-}"; [ -f "$stage/sys/shell.qml" ] || die "the staging folder is missing or incomplete: $stage"
+    # The staging tree comes from an unprivileged user. Refuse symlinks/special files anywhere inside it before
+    # anything else happens; the copy below re-checks the same in a root-private folder, where nobody can swap
+    # an entry in between the check and the copy (TOCTOU).
+    if [ -L "$stage/sys" ] || find "$stage/sys" -type l -print -quit | grep -q .; then
+        die "the staging folder must not contain symlinks: $stage/sys"
+    fi
+    if [ -L "$stage/macshell-greeter" ] || [ ! -f "$stage/macshell-greeter" ]; then
+        die "the greeter launcher must be a regular file: $stage/macshell-greeter"
+    fi
+    if find "$stage" ! -type d ! -type f -print -quit | grep -q .; then
+        die "the staging folder must not contain special files (fifo/device/socket): $stage"
+    fi
     command -v Hyprland >/dev/null 2>&1 || die "Hyprland is not installed"
     command -v qs >/dev/null 2>&1 || die "quickshell (qs) is not installed"
     command -v jq >/dev/null 2>&1 || pacman -S --needed --noconfirm jq
@@ -26,20 +53,27 @@ install)
     fi
 
     say "  copying the login screen to $SYS"
-    # The staging tree comes from an unprivileged user. Refuse symlinks anywhere inside it: a
-    # symlink planted there would be preserved by cp -a and then followed by chown/find/chmod as root.
-    if [ -L "$stage/sys" ] || find "$stage/sys" -type l -print -quit | grep -q .; then
-        die "the staging folder must not contain symlinks: $stage/sys"
+    # Snapshot the staging tree into a root-owned, mode-0700 sibling of $SYS. The user cannot reach that folder
+    # (no path through it, no swap of an entry), so every later privileged step works on data that can no longer
+    # change. -P/--no-dereference keeps symlinks as symlinks (they are then rejected) and special files unread.
+    mkdir -p "${SYS%/*}" || die "could not create ${SYS%/*}"
+    priv=$(mktemp -d "${SYS%/*}/.macshell-greeter-stage.XXXXXX") || die "could not create a private staging folder"
+    trap 'rm -rf "$priv"' EXIT
+    chmod 0700 "$priv" || die "could not restrict $priv"
+    mkdir "$priv/sys" || die "could not prepare $priv/sys"
+    cp -RP --no-dereference "$stage/sys/." "$priv/sys/" || die "could not copy the login screen into $priv"
+    cp -P --no-dereference "$stage/macshell-greeter" "$priv/macshell-greeter" || die "could not copy the greeter launcher into $priv"
+    # hard check on the private copy: only folders and regular files, nothing that chown/chmod would follow
+    if find "$priv" ! -type d ! -type f -print -quit | grep -q .; then
+        die "the staging folder must not contain symlinks or special files: $stage"
     fi
-    if [ -L "$stage/macshell-greeter" ] || [ ! -f "$stage/macshell-greeter" ]; then
-        die "the greeter launcher must be a regular file: $stage/macshell-greeter"
-    fi
-    rm -rf "$SYS.new"; mkdir -p "$SYS.new"
-    cp -a "$stage/sys/." "$SYS.new/"
+    [ -f "$priv/macshell-greeter" ] || die "the greeter launcher must be a regular file: $stage/macshell-greeter"
+    rm -rf "$SYS.new"
+    mv "$priv/sys" "$SYS.new" || die "could not prepare $SYS.new"
     chown -R root:root "$SYS.new"
     find "$SYS.new" -type d -exec chmod 755 {} +
     find "$SYS.new" -type f -exec chmod 644 {} +
-    chmod 755 "$SYS.new"/*.sh
+    find "$SYS.new" -maxdepth 1 -type f -name '*.sh' -exec chmod 755 {} +
     # Atomic swap: stage -> new, move the live tree aside, then rename. Any failure restores the
     # previous tree instead of leaving a half-installed (or missing) login screen.
     old="$SYS.macshell-old"
@@ -53,7 +87,7 @@ install)
         if [ -d "$old" ]; then mv "$old" "$SYS"; fi
         die "could not activate the new login screen"
     fi
-    if ! install -m 755 -o root -g root "$stage/macshell-greeter" "$BIN"; then
+    if ! install -m 755 -o root -g root "$priv/macshell-greeter" "$BIN"; then
         rm -rf "$SYS"
         if [ -d "$old" ]; then mv "$old" "$SYS"; fi
         die "could not install $BIN"
@@ -99,7 +133,9 @@ TOML
     case "$prev" in
         ""|display-manager.service) ;;
         *)
-            if [ -f "$VAR/previous-dm" ]; then
+            if ! valid_unit "$prev"; then
+                warn "the current display manager name is not a plain unit name and is not remembered: $prev"
+            elif [ -f "$VAR/previous-dm" ]; then
                 say "  the display manager to restore ($(head -n1 "$VAR/previous-dm")) is already known and is kept"
             else
                 printf '%s\n' "$prev" > "$VAR/previous-dm"
@@ -119,6 +155,8 @@ remove)
     if [ -f "$VAR/previous-dm" ]; then
         prev=$(head -n1 "$VAR/previous-dm")
         if [ -n "$prev" ]; then
+            # the file is user-writable: never hand a non-unit name ("--now", "../evil.service") to systemctl
+            valid_unit "$prev" || die "the remembered display manager name is not valid: $prev (fix or remove $VAR/previous-dm)"
             systemctl enable --force "$prev" || die "could not enable $prev again; leaving the login screen files and backup in place"
             say "  $prev is enabled again"
         fi

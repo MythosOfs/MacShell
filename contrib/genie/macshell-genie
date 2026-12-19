@@ -30,11 +30,20 @@ def valid_address(value):
     return isinstance(value, str) and re.fullmatch(r"0x[0-9a-fA-F]+", value)
 
 
+def _monitors():
+    """hyprctl's monitor list, or [] - truncated/garbled JSON must never crash the caller."""
+    try:
+        monitors = json.loads(ctl("-j", "monitors") or "[]")
+    except (OSError, ValueError):
+        return []
+    return monitors if isinstance(monitors, list) else []
+
+
 def icon_rect(window):
     mon_id = window.get("monitor")
     if mon_id is None:
         return []
-    monitors = json.loads(ctl("-j", "monitors") or "[]")
+    monitors = _monitors()
     for monitor in monitors:
         if not isinstance(monitor, dict) or monitor.get("id") != mon_id:
             continue
@@ -69,15 +78,17 @@ def load():
 def save(stack):
     STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", dir=STATE.parent, prefix=f".{STATE.name}.", suffix=".tmp", delete=False) as fh:
-        fh.write(json.dumps(stack))
-        fh.flush()
-        os.fsync(fh.fileno())
         temp = Path(fh.name)
-    try:
-        temp.replace(STATE)
-    except OSError:
-        temp.unlink(missing_ok=True)
-        raise
+        try:
+            fh.write(json.dumps(stack))
+            fh.flush()
+            os.fsync(fh.fileno())
+            temp.replace(STATE)
+        except BaseException:
+            # never leave a half-written .tmp behind (a full disk made fsync raise here, leaked files piled up)
+            fh.close()
+            temp.unlink(missing_ok=True)
+            raise
 
 
 @contextmanager

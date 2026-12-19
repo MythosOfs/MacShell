@@ -2,6 +2,7 @@
 lock/root-safety regressions."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -129,7 +130,7 @@ class LockViaIpcTest(unittest.TestCase):
 
 
 class GreeterApplySymlinkTest(unittest.TestCase):
-    """Point 5: root-side staging tree must reject symlinks before cp/chmod."""
+    """Point 5: root-side staging tree must reject symlinks before cp/chmod (R6-Wave 2: verified in a root-private copy)."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -137,43 +138,172 @@ class GreeterApplySymlinkTest(unittest.TestCase):
 
     def test_symlink_guard_runs_before_copy(self) -> None:
         guard = self.src.index('find "$stage/sys" -type l')
-        copy = self.src.index('cp -a "$stage/sys/."')
+        copy = self.src.index('cp -RP --no-dereference "$stage/sys/."')
         self.assertLess(guard, copy, "symlink guard must run before copying the staging tree")
         self.assertIn('[ -L "$stage/sys" ]', self.src)
+
+    def test_staging_is_snapshotted_into_a_private_root_dir(self) -> None:
+        # TOCTOU: the check and the use must not look at the user-owned tree; everything after the copy works on $priv.
+        self.assertIn('priv=$(mktemp -d "${SYS%/*}/.macshell-greeter-stage.XXXXXX")', self.src)
+        self.assertIn('chmod 0700 "$priv"', self.src)
+        self.assertIn("trap 'rm -rf \"$priv\"' EXIT", self.src)
+        self.assertIn('find "$priv" ! -type d ! -type f -print -quit', self.src)
+        # the hard check runs on the private copy, i.e. before any chown/chmod/mv/install
+        check = self.src.index('find "$priv" ! -type d ! -type f')
+        for later in ('chown -R root:root', 'mv "$priv/sys" "$SYS.new"', 'install -m 755 -o root -g root "$priv/macshell-greeter"'):
+            self.assertLess(check, self.src.index(later), f"{later} must run after the private-copy check")
+        # nothing privileged is read from the user-owned staging tree afterwards
+        after = self.src[check:]
+        self.assertNotIn('"$stage/', after)
+        # only regular *.sh files in the top level become 0755 - never a glob that could match a planted entry
+        self.assertNotIn('chmod 755 "$SYS.new"/*.sh', self.src)
+        self.assertIn('find "$SYS.new" -maxdepth 1 -type f -name \'*.sh\' -exec chmod 755 {} +', self.src)
+
+    def _apply_with_stubs(self, base: Path):
+        """A copy of the script with every absolute target redirected into `base`, plus stubs for the root tools."""
+        paths = {
+            "SYS": base / "usr-local-share-macshell-greeter",
+            "BIN": base / "usr-local-bin" / "macshell-greeter",
+            "APPLY": base / "usr-local-bin" / "macshell-greeter-apply",
+            "VAR": base / "var-lib-macshell-greeter",
+            "CFG": base / "etc-greetd" / "config.toml",
+        }
+        originals = {
+            "SYS": "SYS=/usr/local/share/macshell-greeter",
+            "BIN": "BIN=/usr/local/bin/macshell-greeter",
+            "APPLY": "APPLY=/usr/local/bin/macshell-greeter-apply",
+            "VAR": "VAR=/var/lib/macshell-greeter",
+            "CFG": "CFG=/etc/greetd/config.toml",
+        }
+        text = GREETER_APPLY.read_text(encoding="utf-8")
+        for name, value in paths.items():
+            self.assertIn(originals[name], text)
+            text = text.replace(originals[name], f"{name}={value}")
+        dm_dir = base / "systemd"
+        dm_dir.mkdir(parents=True, exist_ok=True)
+        for unit in ("sddm.service", "greetd.service"):
+            (dm_dir / unit).write_text("[Unit]\n", encoding="utf-8")
+        dm = dm_dir / "display-manager.service"
+        dm.symlink_to(dm_dir / "sddm.service")
+        self.assertIn("/etc/systemd/system/display-manager.service", text)
+        text = text.replace("/etc/systemd/system/display-manager.service", str(dm))
+        script = base / "macshell-greeter-apply"
+        script.write_text(text, encoding="utf-8")
+        (paths["BIN"]).parent.mkdir(parents=True, exist_ok=True)
+        stub_dir = base / "stub-bin"
+        stub_dir.mkdir(exist_ok=True)
+        calls = base / "systemctl.log"
+
+        def stub(name: str, body: str) -> None:
+            exe = stub_dir / name
+            exe.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+            exe.chmod(0o755)
+
+        stub("id", 'if [ "$1" = "-u" ]; then echo 0; else exec /usr/bin/id "$@"; fi')
+        stub("systemctl", f'printf "%s\\n" "$*" >> {calls}\n'
+                          'case "$1" in get-default) echo graphical.target ;; esac\nexit 0')
+        for name in ("greetd", "pacman", "useradd", "qs", "Hyprland"):
+            stub(name, "exit 0")
+        stub("chown", "exit 0")  # the sandbox belongs to the test user, not to root
+        stub("install", 'last=""; prev=""\nfor a in "$@"; do prev="$last"; last="$a"; done\n'
+                        'for a in "$@"; do [ "$a" = "-d" ] && { mkdir -p "$last"; exit 0; }; done\n'
+                        'if [ -n "$prev" ]; then mkdir -p "$(dirname "$last")"; cp -f "$prev" "$last"; fi\nexit 0')
+        env = {"PATH": f"{stub_dir}:/usr/bin:/bin", "HOME": str(base)}
+        return script, paths, calls, env
+
+    def _stage(self, base: Path) -> Path:
+        stage = base / "stage"
+        (stage / "sys").mkdir(parents=True)
+        (stage / "sys" / "shell.qml").write_text("// greeter\n", encoding="utf-8")
+        (stage / "sys" / "run-greeter.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (stage / "macshell-greeter").write_text("#!/bin/sh\necho greeter\n", encoding="utf-8")
+        return stage
+
+    def _run(self, script: Path, env: dict, *args: str):
+        return subprocess.run(
+            ["sh", str(script), *args], env=env, capture_output=True, text=True, timeout=30
+        )
+
+    def test_install_works_from_the_private_copy_and_leaves_no_temp_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            script, paths, _calls, env = self._apply_with_stubs(base)
+            stage = self._stage(base)
+            r = self._run(script, env, "install", str(stage), "leon")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual((paths["SYS"] / "shell.qml").read_text(encoding="utf-8"), "// greeter\n")
+            self.assertTrue(paths["BIN"].exists(), "the launcher was not installed")
+            self.assertIn("echo greeter", paths["BIN"].read_text(encoding="utf-8"))
+            self.assertEqual(stat.S_IMODE((paths["SYS"] / "run-greeter.sh").stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE((paths["SYS"] / "shell.qml").stat().st_mode), 0o644)
+            self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [], "private staging dir leaked")
 
     def test_apply_rejects_symlink_in_staging_sys(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
-            stage = base / "stage"
-            sysdir = stage / "sys"
-            sysdir.mkdir(parents=True)
-            (sysdir / "shell.qml").write_text("// qml\n", encoding="utf-8")
+            script, paths, _calls, env = self._apply_with_stubs(base)
+            stage = self._stage(base)
+            (stage / "sys" / "shell.qml").unlink()  # keep the symlink the only problem
+            (stage / "sys" / "shell.qml").write_text("// qml\n", encoding="utf-8")
             victim = base / "victim"
             victim.write_text("secret\n", encoding="utf-8")
-            (sysdir / "evil").symlink_to(victim)
-            (stage / "macshell-greeter").write_text("#!/bin/sh\n", encoding="utf-8")
-            bin_dir = base / "bin"
-            bin_dir.mkdir()
-            for name, body in {
-                "id": "#!/bin/sh\necho 0\n",
-                "Hyprland": "#!/bin/sh\nexit 0\n",
-                "qs": "#!/bin/sh\nexit 0\n",
-                "jq": "#!/bin/sh\nexit 0\n",
-            }.items():
-                exe = bin_dir / name
-                exe.write_text(body, encoding="utf-8")
-                exe.chmod(0o755)
-            env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(base)}
-            r = subprocess.run(
-                ["sh", str(GREETER_APPLY), "install", str(stage), "leon"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
+            (stage / "sys" / "evil").symlink_to(victim)
+            r = self._run(script, env, "install", str(stage), "leon")
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("symlink", r.stderr.lower())
             self.assertEqual(victim.read_text(encoding="utf-8"), "secret\n")
+            self.assertFalse(paths["SYS"].exists(), "nothing may be installed from a symlinked staging tree")
+
+    def test_apply_rejects_symlinked_launcher(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            script, paths, _calls, env = self._apply_with_stubs(base)
+            stage = self._stage(base)
+            victim = base / "launcher-victim"
+            victim.write_text("#!/bin/sh\necho evil\n", encoding="utf-8")
+            (stage / "macshell-greeter").unlink()
+            (stage / "macshell-greeter").symlink_to(victim)
+            r = self._run(script, env, "install", str(stage), "leon")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("regular file", r.stderr.lower())
+            self.assertFalse(paths["BIN"].exists())
+            self.assertFalse(paths["SYS"].exists())
+
+    def test_apply_rejects_special_files_without_hanging(self) -> None:
+        for where in ("sys", ""):
+            with self.subTest(where=where or "stage"):
+                with tempfile.TemporaryDirectory() as td:
+                    base = Path(td)
+                    script, paths, _calls, env = self._apply_with_stubs(base)
+                    stage = self._stage(base)
+                    fifo = (stage / where / "evil.fifo") if where else (stage / "evil.fifo")
+                    os.mkfifo(fifo)
+                    r = self._run(script, env, "install", str(stage), "leon")
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn("special files", r.stderr.lower())
+                    self.assertFalse(paths["SYS"].exists())
+                    self.assertFalse(paths["BIN"].exists())
+                    self.assertEqual(list(base.glob(".macshell-greeter-stage.*")), [])
+
+    def test_remove_rejects_an_invalid_remembered_display_manager(self) -> None:
+        for bad in ("--now", "../evil.service", "evil.service; rm -rf /", "greeter", "-evil.service"):
+            with self.subTest(bad=bad):
+                with tempfile.TemporaryDirectory() as td:
+                    base = Path(td)
+                    script, paths, calls, env = self._apply_with_stubs(base)
+                    paths["VAR"].mkdir(parents=True)
+                    (paths["VAR"] / "previous-dm").write_text(bad + "\n", encoding="utf-8")
+                    r = self._run(script, env, "remove")
+                    self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn("not valid", r.stderr)
+                    log = calls.read_text(encoding="utf-8") if calls.exists() else ""
+                    self.assertNotIn("enable --force", log, f"{bad!r} reached systemctl")
+                    self.assertEqual((paths["VAR"] / "previous-dm").read_text(encoding="utf-8").strip(), bad)
+
+    def test_valid_unit_names_are_still_accepted(self) -> None:
+        self.assertIn("*.service) : ;;", self.src)
+        self.assertIn("*[!A-Za-z0-9_.@-]*) return 1 ;;", self.src)
+        self.assertIn('valid_unit "$prev" || die', self.src)
 
 
 class GreeterSyncHardeningTest(unittest.TestCase):
@@ -188,66 +318,131 @@ class GreeterSyncHardeningTest(unittest.TestCase):
         first_copy = self.src.index('cp -f ')
         self.assertLess(chmod, first_copy, "0711 must be applied before anything is copied into $D")
 
-    def test_copies_require_regular_non_symlink_sources(self) -> None:
-        for var in ('"$p"', '"$v"', '"$a"'):
-            esc = re.escape(var)
-            self.assertRegex(self.src, rf'\[\s*-f\s+{esc}\s*\]\s*&&\s*\[\s*! -L\s+{esc}\s*\]')
+    def test_user_dir_is_created_with_mode_711_and_rechecked(self) -> None:
+        self.assertIn('mkdir -m 711 -- "$D"', self.src)
+        self.assertNotIn('mkdir -p "$D"', self.src)
+        branch = self.src[self.src.index('mkdir -m 711 -- "$D"'):]
+        branch = branch[: branch.index("fi\n")]
+        for check in ('[ -L "$D" ]', '[ -d "$D" ]', 'stat -c %U -- "$D"'):
+            self.assertIn(check, branch, f"{check} must run before the copy")
+        self.assertLess(branch.index('stat -c %U -- "$D"'), branch.index('chmod 711 "$D"'))
+
+    def test_copies_only_go_through_the_validated_source(self) -> None:
+        self.assertIn("safe_image_src() {", self.src)
+        for needle in (
+            '_real=$(realpath -e -- "$_cand" 2>/dev/null)',
+            '[ -f "$_real" ]',
+            '[ -r "$_real" ]',
+            '/proc/*|/sys/*|/dev/*) return 1 ;;',
+            '_size=$(stat -c %s -- "$_real" 2>/dev/null)',
+            '[ "$_size" -le "$MAX_BYTES" ]',
+            '*.jpg|*.jpeg|*.png|*.webp|*.bmp|*.gif|*.avif',
+            '*.*) return 1 ;;',
+        ):
+            self.assertIn(needle, self.src)
+        self.assertIn('[ "$_allow_root" = 1 ] && [ "$_own" = root ] || return 1', self.src)
+        # every copy uses the resolved path printed by the helper, never the raw candidate
+        for var in ('"$wall_src"', '"$src"'):
+            self.assertRegex(self.src, rf'cp -f {re.escape(var)} "\$D/')
+        self.assertNotRegex(self.src, r'cp -f "\$[pva]" "\$D/')
 
     def test_never_chmods_symlinks_in_destination(self) -> None:
         self.assertNotRegex(self.src, r'chmod\s+644\s+"\$D"/\*')
         self.assertIn('find "$D" -mindepth 1 -maxdepth 1 -type f -exec chmod 644', self.src)
 
-    def test_sync_rejects_symlink_avatar_and_does_not_chmod_symlink_targets(self) -> None:
+    def _sync_env(self, base: Path, home: Path) -> dict:
+        root = base / "greeter"
+        (root / "users").mkdir(parents=True, exist_ok=True)
+        bin_dir = base / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        id_stub = bin_dir / "id"
+        id_stub.write_text(
+            "#!/bin/sh\n[ \"${1:-}\" = -un ] && echo r6wave2testuser || /usr/bin/id \"$@\"\n", encoding="utf-8"
+        )
+        id_stub.chmod(0o755)
+        stat_stub = bin_dir / "stat"
+        stat_stub.write_text(
+            "#!/bin/sh\ncase \"$*\" in *-c*%U*) echo r6wave2testuser;; *) /usr/bin/stat \"$@\";; esac\n",
+            encoding="utf-8",
+        )
+        stat_stub.chmod(0o755)
+        return {
+            **os.environ,
+            "MACSHELL_GREETER_ROOT": str(root),
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+        }
+
+    def _run_sync(self, env: dict):
+        return subprocess.run(
+            ["sh", str(GREETER_SYNC), "--quiet"], env=env, capture_output=True, text=True, timeout=30
+        )
+
+    def _settings(self, home: Path, wallpaper: str) -> None:
+        cfg = home / ".config" / "macbar"
+        cfg.mkdir(parents=True, exist_ok=True)
+        (cfg / "settings.json").write_text(
+            json.dumps({"wallpaperPath": wallpaper, "use24h": True}), encoding="utf-8"
+        )
+
+    def test_sync_rejects_symlinked_non_image_avatar_and_does_not_chmod_symlink_targets(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
-            root = base / "greeter"
-            (root / "users").mkdir(parents=True)
             home = base / "home"
             home.mkdir()
-            cfg = home / ".config" / "macbar"
-            cfg.mkdir(parents=True)
-            (cfg / "settings.json").write_text(
-                '{"wallpaperPath": "/nonexistent/wall.png", "use24h": true}', encoding="utf-8"
-            )
-            victim = base / "victim"
+            self._settings(home, "/nonexistent/wall.png")
+            victim = base / "notes.txt"
             victim.write_text("private\n", encoding="utf-8")
             victim.chmod(0o600)
             (home / ".face").symlink_to(victim)
-            bin_dir = base / "bin"
-            bin_dir.mkdir()
-            id_stub = bin_dir / "id"
-            id_stub.write_text("#!/bin/sh\n[ \"${1:-}\" = -un ] && echo r5wave5testuser || /usr/bin/id \"$@\"\n", encoding="utf-8")
-            id_stub.chmod(0o755)
-            stat_stub = bin_dir / "stat"
-            stat_stub.write_text("#!/bin/sh\nfor last; do :; done\ncase \"$*\" in *-c*%U*) echo r5wave5testuser;; *) /usr/bin/stat \"$@\";; esac\n", encoding="utf-8")
-            stat_stub.chmod(0o755)
-            # unique user name: no /var/lib/AccountsService/icons entry can interfere
-            d_dir = root / "users" / "r5wave5testuser"
+            env = self._sync_env(base, home)
+            d_dir = base / "greeter" / "users" / "r6wave2testuser"
             d_dir.mkdir(parents=True)
             d_dir.chmod(0o755)
             (d_dir / "linked").symlink_to(victim)
-            env = {
-                **os.environ,
-                "MACSHELL_GREETER_ROOT": str(root),
-                "HOME": str(home),
-                "XDG_CONFIG_HOME": str(home / ".config"),
-                "PATH": f"{bin_dir}:/usr/bin:/bin",
-            }
-            r = subprocess.run(
-                ["sh", str(GREETER_SYNC), "--quiet"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
+            r = self._run_sync(env)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertFalse((d_dir / "avatar").exists(), "symlinked ~/.face must not be copied")
+            self.assertFalse((d_dir / "avatar").exists(), "a symlink to a non-image file must not be copied")
             self.assertEqual(stat.S_IMODE(d_dir.stat().st_mode), 0o711)
             self.assertEqual(
-                stat.S_IMODE(victim.stat().st_mode),
-                0o600,
-                "destination symlink target must never be chmodded",
+                stat.S_IMODE(victim.stat().st_mode), 0o600, "destination symlink target must never be chmodded"
             )
+
+    def test_sync_accepts_a_user_owned_dotfile_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            home = base / "home"
+            home.mkdir()
+            dotfiles = home / "dotfiles"
+            dotfiles.mkdir()
+            picture = dotfiles / "face.png"
+            picture.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
+            (home / ".face").symlink_to(picture)
+            wallpaper = dotfiles / "wall.png"
+            wallpaper.write_bytes(b"\x89PNG\r\n\x1a\n" + b"1" * 32)
+            self._settings(home, str(home / "wall-link.png"))
+            (home / "wall-link.png").symlink_to(wallpaper)
+            env = self._sync_env(base, home)
+            r = self._run_sync(env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            d_dir = base / "greeter" / "users" / "r6wave2testuser"
+            self.assertEqual((d_dir / "avatar").read_bytes(), picture.read_bytes())
+            self.assertEqual((d_dir / "wallpaper.png").read_bytes(), wallpaper.read_bytes())
+            self.assertFalse((d_dir / "avatar").is_symlink(), "the avatar must be a plain copy, not a link")
+            self.assertEqual(stat.S_IMODE(picture.stat().st_mode), 0o644, "source must not be modified")
+
+    def test_sync_rejects_a_symlink_into_proc(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            home = base / "home"
+            home.mkdir()
+            self._settings(home, "/nonexistent/wall.png")
+            (home / ".face").symlink_to("/proc/self/environ.png")
+            env = self._sync_env(base, home)
+            r = self._run_sync(env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse((base / "greeter" / "users" / "r6wave2testuser" / "avatar").exists())
 
 
 class GreeterAvatarTest(unittest.TestCase):
