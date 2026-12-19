@@ -89,6 +89,8 @@ MAX_INSTRUCTION = 500
 START_TIMEOUT = 120.0
 REWRITE_TIMEOUT = 180.0
 HEALTH_POLL_SEC = 0.05
+SSE_LINE_MAX = 1024 * 1024        # one SSE `data:` line (a JSON chunk) may exceed 64 KiB; cap it explicitly
+SSE_TOTAL_MAX = 8 * 1024 * 1024   # hard cap on the whole event stream: past it the answer is unusable
 DEFAULT_MODEL_REL = AI_RUNTIME.DEFAULT_MODELS["text"]
 
 
@@ -431,17 +433,23 @@ def stream_guard(sock, cancel, deadline: float):
 
     The stream reads blocking: a short socket timeout marked the response unreadable after its first expiry, so every
     rewrite whose prefill took longer than the slice failed and restarted the model (same guard as shell_ai_core).
+    AI6-Wave 4: the watcher blocks on events only (`Event.wait`), so a long prefill costs zero wakeups; the former
+    `done.wait(0.05)` loop woke the daemon 20×/s for the whole generation.
     """
     done = _lazy("threading").Event()
 
     def watch() -> None:
-        while not done.wait(0.05 if cancel is not None else max(0.0, deadline - time.monotonic())):
-            if (cancel is not None and cancel.is_set()) or time.monotonic() >= deadline:
-                try:
-                    sock.shutdown(_lazy("socket").SHUT_RDWR)
-                except OSError:
-                    pass
-                return
+        remaining = max(0.0, deadline - time.monotonic())
+        if cancel is not None:
+            cancel.wait(remaining)      # True: cancelled, False: the deadline elapsed
+        else:
+            done.wait(remaining)
+        if done.is_set():               # the caller finished first: nothing to shut down
+            return
+        try:
+            sock.shutdown(_lazy("socket").SHUT_RDWR)
+        except OSError:
+            pass
 
     _lazy("threading").Thread(target=watch, daemon=True).start()
     return done
@@ -451,7 +459,8 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                      on_delta, cancel=None) -> tuple[int, str]:
     """POST a streaming completion, forwarding content deltas. Returns (status, accumulated text).
 
-    `timeout` is an overall deadline. A set `cancel` stops it within ~50 ms. 499 = cancelled, 408 = timed out.
+    `timeout` is an overall deadline. A set `cancel` stops it immediately. 499 = cancelled, 408 = timed out,
+    413 = the SSE line/stream exceeded SSE_LINE_MAX/SSE_TOTAL_MAX (a hard, visible error instead of a silent drop).
     """
     req_body = {**body, "stream": True}
     deadline = time.monotonic() + timeout
@@ -480,7 +489,8 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                     on_delta(text)
                 return r.status, text
             total = 0
-            while total < 512 * 1024:
+            buf = b""                     # AI6-Wave 4: one logical SSE line, accumulated across readline() calls
+            while True:
                 if cancel is not None and cancel.is_set():
                     return 499, "".join(parts)
                 if time.monotonic() > deadline:
@@ -491,9 +501,22 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                         return 499, "".join(parts)
                     if time.monotonic() >= deadline:
                         return 408, "".join(parts)
-                    break
-                total += len(raw)
-                kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
+                    if not buf:             # a stream that just ends after its last newline
+                        break
+                    # EOF cut a line short: parse what arrived instead of dropping it
+                else:
+                    total += len(raw)
+                    if total > SSE_TOTAL_MAX:
+                        return 413, "".join(parts)
+                    buf += raw
+                    if len(buf) > SSE_LINE_MAX:    # never split/drop silently: report the hard cap
+                        return 413, "".join(parts)
+                    if not buf.endswith(b"\n"):
+                        continue                   # a >64 KiB line is legal: keep accumulating
+                line = b""
+                if buf:
+                    line, _, buf = buf.partition(b"\n")
+                kind, obj = parse_sse_line(line.decode("utf-8", errors="replace"))
                 if kind == "done":
                     break
                 if kind == "data" and obj is not None:
@@ -514,11 +537,14 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
 
 
 class Daemon:
-    shared_model = ""               # the rewrite runs on the Shell AI daemon's GPU server with this GGUF
-    _shared_slot = None
-
     def __init__(self) -> None:
         self.proc: _subprocess().Popen | None = None
+        self._proc_lock = _lazy("threading").RLock()   # AI6-Wave 4: serve()/status poll self.proc while
+                                                       # stop_llama()/ensure_llama() swap it -> snapshot under lock
+        # AI6-Wave 4: the rewrite runs on the Shell AI daemon's GPU server with this GGUF. Per instance, never a
+        # class attribute: a mutated class attribute leaked the lease from one daemon (test) into the next.
+        self.shared_model = ""
+        self._shared_slot = None
         self.model = ""
         self.port = 0
         self.key = ""
@@ -538,14 +564,33 @@ class Daemon:
             self.idle = float(os.environ["MACSHELL_WRITING_IDLE"])
         _lazy("threading").Thread(target=self._gen_worker, daemon=True).start()
 
+    def _proc_snapshot(self):
+        """Atomic view of self.proc; a poll on the snapshot can never hit a None mutated by a concurrent stop."""
+        lock = getattr(self, "_proc_lock", None)
+        if lock is None:
+            lock = self._proc_lock = _lazy("threading").RLock()
+        with lock:
+            return self.proc
+
+    def _proc_alive(self) -> bool:
+        p = self._proc_snapshot()
+        return p is not None and p.poll() is None
+
+    def _reset_shared(self) -> None:
+        """AI6-Wave 4: a stopped/failed model must not leave a stale shared lease that a later rewrite routes to."""
+        self.shared_model = ""
+        self._shared_slot = None
+
     def stop_llama(self) -> None:
-        p, self.proc = self.proc, None
+        with self._proc_lock:
+            p, self.proc = self.proc, None
         _core.terminate_group(p)
         self.model = ""
         self._verified = False
+        self._reset_shared()
 
     def ensure_llama(self, model: str) -> str:
-        if self.proc and self.proc.poll() is None and self.model == model:
+        if self._proc_alive() and self.model == model:
             if self._verified or (self._ours() and self._healthy()):
                 return ""
         self.stop_llama()
@@ -572,8 +617,11 @@ class Daemon:
             if self._stopping:             # a superseded rewrite keeps the model loading for the next one
                 self.stop_llama()
                 return "cancelled"
-            if self.proc.poll() is not None:
-                self.proc = None
+            p = self._proc_snapshot()
+            if p is not None and p.poll() is not None:
+                with self._proc_lock:
+                    if self.proc is p:
+                        self.proc = None
                 self.model = ""
                 return "llama-server exited (see ~/.cache/macshell/writing-tools-llama.log)"
             if _port_accepts(self.port):
@@ -589,7 +637,8 @@ class Daemon:
     def _ours(self) -> bool:
         """/health carries the Bearer key and every rewrite the selected text, so the listener must be ours:
         a process that raced llama-server to the port would otherwise receive both."""
-        return _port_owned_by_process_group(self.port, self.proc.pid)
+        p = self._proc_snapshot()
+        return p is not None and _port_owned_by_process_group(self.port, p.pid)
 
     def _healthy(self) -> bool:
         try:
@@ -700,6 +749,10 @@ class Daemon:
                     + str(getattr(e, "strerror", e))}
         if status == 408:
             return {"ok": False, "error": "timeout", "text": "", "message": "Das Modell hat zu lange gebraucht."}
+        if status == 413:
+            # AI6-Wave 4: an over-long SSE line is a hard, visible error now, never a silently dropped answer.
+            return {"ok": False, "error": "too-large", "text": "",
+                    "message": "Die Modellantwort war zu groß (überlange SSE-Zeile)."}
         if status != 200:
             return {"ok": False, "error": "server", "text": "", "message": f"Modell antwortete mit HTTP {status}."}
         result = clean_output(raw)
@@ -758,8 +811,11 @@ class Daemon:
                     self._stop = True
                     break
                 workers = [t for t in workers if t.is_alive()]
-                if self.proc and self.proc.poll() is not None:
-                    self.proc, self.model, self._verified = None, "", False
+                p = self._proc_snapshot()
+                if p is not None and p.poll() is not None:
+                    with self._proc_lock:
+                        if self.proc is p:
+                            self.proc, self.model, self._verified = None, "", False
                 # An open request holds the daemon: one accepted just before the timeout would lose its answer.
                 wait = None if self._conns else self.idle - (time.monotonic() - self.last)
                 if wait is not None and wait <= 0:
@@ -983,8 +1039,7 @@ class Daemon:
             self._gate.supersede()
             reply, keep = {"ok": True}, True
         elif op == "status":
-            reply, keep = {"ok": True, "llama": bool(self.proc and self.proc.poll() is None),
-                           "model": self.model}, True
+            reply, keep = {"ok": True, "llama": self._proc_alive(), "model": self.model}, True
         elif op == "rewrite" and isinstance(req.get("text"), str) and req["text"].strip():
             # a new mode click stops the running generation and outdates the queued ones before this one is queued
             self._jobs.put((conn, req, self._gate.supersede()))
