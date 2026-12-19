@@ -106,6 +106,15 @@ ShellRoot {
     QtObject {
         id: lockState
         property var now: new Date()
+        property int clockMinute: -1
+        // Qt timers run on CLOCK_MONOTONIC, which stops during suspend. Ticking once a second detects a wall-clock
+        // minute jump (e.g. after resume) within 1 s instead of waiting up to a minute.
+        function refreshClock() {
+            var minute = Math.floor(Date.now() / 60000);
+            if (minute === clockMinute) return;
+            clockMinute = minute;
+            now = new Date();
+        }
         property string wallpaper: ""
         property string wallpaperVideo: ""      // animated wallpaper set in MacShell (~/.config/macshell/wallpaper-video)
         property string aerialVideo: ""         // optional slow-motion Aerial screensaver video (~/.config/maclock/settings.json)
@@ -125,11 +134,14 @@ ShellRoot {
         property bool capsLock: false
         property bool use24h: true          // MacShell → Menu Bar → "24-hour clock"
         property string canvasMode: "off"
+        // Privacy opt-in: online lyrics send the current track's artist/title to third-party providers.
+        property bool lyricsOnline: false
         // Authentication generation. Every attempt gets a sequence number; fail()/unlock() advance it
         // so a late PAM callback from an aborted round can never resolve the next one.
         property int authSeq: 0
         property int activeSeq: 0
         property bool responded: false      // the password for the current attempt was already sent
+        property string queuedPass: ""       // keys typed while a slow PAM attempt is still running
         // Settings → Lock Screen → Clock (MACLOCK_CLOCK='{"f":"serif",...}' overrides it, for previews)
         property var clockCfg: { try { return JSON.parse(Quickshell.env("MACLOCK_CLOCK") || "{}"); } catch (e) { return {}; } }
         property bool artBg: true           // blurred album art behind everything while the cover is enlarged (MacShell setting)
@@ -166,6 +178,7 @@ ShellRoot {
             authSeq++;
             activeSeq = authSeq;
             responded = false;
+            queuedPass = "";
             busy = true;
             message = "";
             if (!pam.start()) {
@@ -176,11 +189,22 @@ ShellRoot {
             }
             pamTimeout.restart();
         }
+        function typePass(text) {
+            if (busy) queuedPass += text;
+            else pass += text;
+            message = "";
+        }
+        function backspacePass(all) {
+            if (busy) queuedPass = all ? "" : queuedPass.slice(0, -1);
+            else pass = all ? "" : pass.slice(0, -1);
+        }
         function fail(msg) {
             // invalidate any callback still in flight for the failed round
             authSeq++;
-            pass = "";
-            message = msg;
+            // keep what the user typed during the slow attempt, so the next attempt is not lost
+            pass = queuedPass;
+            queuedPass = "";
+            message = I18n.tr(msg);
             fails++;
             // exponential backoff (1 s, 2 s, 4 s … capped at 30 s) so an automated retry cannot
             // hammer PAM until pam_faillock locks the account
@@ -192,6 +216,7 @@ ShellRoot {
         function cancelAuth() {
             if (!busy) return;
             authSeq++;
+            queuedPass = "";
             busy = false;
             if (pam.active) pam.abort();
             pamTimeout.stop();
@@ -200,6 +225,7 @@ ShellRoot {
         }
         function unlock() {
             authSeq++;
+            queuedPass = "";
             unlocking = true;
             unlockGen++;
             unlockTimer.unlockFor = unlockGen;
@@ -229,11 +255,12 @@ ShellRoot {
             var data = readSettings();
             lockState.mediaSlot = data.mediaSlot === "bottom" ? "bottom" : "top";
             lockState.canvasMode = typeof data.canvasMode === "string" ? data.canvasMode : "off";
+            lockState.lyricsOnline = data.lyricsOnline === true;
             lockState.aerialVideo = typeof data.aerialVideo === "string" ? data.aerialVideo.trim() : "";
             lockState.aerialRate = (typeof data.aerialRate === "number" && isFinite(data.aerialRate))
                 ? Math.max(0.25, Math.min(1.0, data.aerialRate)) : 0.75;
         }
-        onLoadFailed: lockState.canvasMode = "off"
+        onLoadFailed: { lockState.canvasMode = "off"; lockState.lyricsOnline = false; }
     }
     // Caps Lock indicator
     Process {
@@ -249,18 +276,15 @@ ShellRoot {
     // any key press pokes (engage = one check) and Caps Lock itself re-checks via capsSoon. An idle lock spawns nothing.
     Timer { interval: 700; repeat: true; running: lockState.engaged; triggeredOnStart: true; onTriggered: lockState.checkCaps() }
 
-    // the clock only shows minutes: tick once at each minute boundary instead of re-reading Date() every second
-    // (the lock screen's own live timer keeps running at 250 ms only while a timer/stopwatch is on screen)
+    // The clock only shows minutes, but the 1 s tick is intentional: a monotonic timer freezes across suspend,
+    // and the wall-clock minute check catches resume/drift within one second instead of re-arming blindly.
     Timer {
         id: clockTimer
         interval: 1000
         running: true
         repeat: true
         triggeredOnStart: true
-        onTriggered: {
-            lockState.now = new Date();
-            clockTimer.interval = 60000 - (Date.now() % 60000);
-        }
+        onTriggered: lockState.refreshClock()
     }
     Timer { interval: 1500; repeat: true; running: root.preview && Quickshell.env("MACLOCK_TEST_MORPH") === "1"; onTriggered: lockState.use24h = !lockState.use24h }
     Timer { id: idleTimer; interval: 9000; onTriggered: if (lockState.pass.length === 0 && !lockState.busy) lockState.engaged = false }
@@ -348,7 +372,8 @@ ShellRoot {
     // Resolve wallpaper paths independently of slower network/profile probes so the lock scene can decode them immediately.
     Process {
         id: wallProbe
-        running: true
+        // daemon mode must not probe (and play the lock sound) at start-up and again on requestLock()
+        running: !root.daemonMode
         command: ["sh", "-c",
             "p=$(jq -r '.wallpaperPath // empty' \"$HOME/.config/macbar/settings.json\" 2>/dev/null); "
             + "[ -f \"$p\" ] || p=$(jq -r '.wallpaperPath // empty' \"$HOME/.config/macdock/settings.json\" 2>/dev/null); "
@@ -368,7 +393,7 @@ ShellRoot {
     // ── one-shot lookups: real name, avatar, wifi, and other settings
     Process {
         id: userProbe
-        running: true
+        running: !root.daemonMode
         command: ["sh", "-c",
             "n=$(getent passwd \"$USER\" | cut -d: -f5 | cut -d, -f1); printf '%s\\n' \"${n:-$USER}\"; "
             + "for a in \"$HOME/.face\" \"$HOME/.face.icon\" \"/var/lib/AccountsService/icons/$USER\"; do [ -f \"$a\" ] && { printf '%s' \"$a\"; break; }; done; echo; "
@@ -401,7 +426,7 @@ ShellRoot {
     // short timeout and play it as soon as that returns.
     Process {
         id: soundProbe
-        running: true
+        running: !root.daemonMode
         command: ["sh", "-c",
             "[ \"$(jq -r '.uiSounds' \"$HOME/.config/macbar/settings.json\" 2>/dev/null)\" != false ] && [ ! -f \"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}/macshell-gaming.state\" ] && echo snd || echo -"]
         stdout: StdioCollector {
@@ -421,7 +446,7 @@ ShellRoot {
         // otherwise the session is left unlocked with no locker watching it.
         property bool wasSecure: false
         onSecureChanged: {
-            if (secure) { wasSecure = true; root.lockTimedOut = false; return; }
+            if (secure) { wasSecure = true; root.lockTimedOut = false; lockState.refreshClock(); return; }
             if (wasSecure && !root.preview && root.lockRequested) { console.log("[maclock] lost the session lock: re-locking"); root.relock(); }
         }
 

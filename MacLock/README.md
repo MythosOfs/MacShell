@@ -27,10 +27,14 @@ This uses the `hl.bind` / `hl.dsp.exec_cmd` style. Change `SUPER + L` if that ke
 
 Expanded artwork can play Motion Artwork from a public Apple Music album page or Spotify Canvas for tracks
 that expose a Spotify track URL. Apple Music Motion uses `ffmpeg` to cache the clip locally. Set `canvasMode`
-in `~/.config/maclock/settings.json` to `both` (default), `applemusic`, `spotify` or `off`. If the selected
-providers have no video, MacLock shows the album art.
+in `~/.config/maclock/settings.json` to `both`, `applemusic`, `spotify` or `off` (default: `off`). If the
+selected providers have no video, MacLock shows the album art. Spotify Canvas needs a personal `sp_dc`
+cookie in `~/.config/maclock/sp_dc` (mode 0600) or `$SP_DC`; without it the Spotify provider stays off.
 
-Lyrics use NetEase and LRCLIB, with optional `syncedlyrics` providers and Genius for plain text.
+Online lyrics are opt-in. By default MacLock does not fetch them (and the lock screen sends no track
+metadata anywhere). Set `"lyricsOnline": true` in `~/.config/maclock/settings.json` to allow the lock
+screen to send the current artist/title to NetEase (`music.163.com`), LRCLIB (`lrclib.net`) and Genius,
+with optional `syncedlyrics` providers. Results are cached locally in `~/.cache/maclock/lyrics`.
 
 ## Direct IPC
 

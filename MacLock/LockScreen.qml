@@ -21,6 +21,8 @@ Item {
     readonly property string fam: "Open Runde"
     readonly property string famDisplay: fam
     readonly property bool leaving: st.unlocking
+    // visible on-screen primary surface: gates the 83/50/250 ms animation/clock timers while hidden or leaving
+    readonly property bool onScreen: ls.visible && ls.isPrimary && ls.shown && !ls.leaving
 
     function omValues(m) { return m ? m.values : []; }
     function loaderProp(ld, name) { return ld && ld.item ? ld.item[name] : undefined; }
@@ -211,7 +213,7 @@ Item {
     }
     Timer {
         interval: 83; repeat: true
-        running: ls.glassChainActive && !ls.leaving && (wallVideo.active || canvasBgLoader.active)
+        running: ls.onScreen && (wallVideo.active || canvasBgLoader.active)
         onTriggered: { sceneTex.scheduleUpdate(); glassTex.scheduleUpdate(); }
     }
     MultiEffect {
@@ -336,15 +338,15 @@ Item {
     }
     readonly property var clockSt: { try { return clockFile.loaded ? JSON.parse(clockFile.text()) : null; } catch (e) { return null; } }
     property real nowMs: Date.now()
-    Timer { interval: 250; repeat: true; running: ls.liveKind !== ""; onTriggered: ls.nowMs = Date.now() }
+    Timer { interval: 250; repeat: true; running: ls.onScreen && ls.liveKind !== ""; onTriggered: ls.nowMs = Date.now() }
     readonly property string liveKind: !clockSt ? "" : (clockSt.ringing ? "ring" : ((clockSt.timer && clockSt.timer.state && clockSt.timer.state !== "idle") ? "timer"
                                        : ((clockSt.sw && (clockSt.sw.running || clockSt.sw.acc > 0)) ? "sw" : "")))
     function pad2(n) { return (n < 10 ? "0" : "") + n; }
     function fmtDur(ms) { var s = Math.ceil(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return (h > 0 ? h + ":" + pad2(m) : pad2(m)) + ":" + pad2(s % 60); }
     function notifAge(t) {
         var d = Math.floor((nowMs2 - t) / 60000);
-        if (d < 1) return "now";
-        if (d < 60) return d + "m ago";
+        if (d < 1) return I18n.tr("now");
+        if (d < 60) return d + I18n.tr("m ago");
         var dt = new Date(t);
         return ls.st.use24h ? pad2(dt.getHours()) + ":" + pad2(dt.getMinutes()) : Qt.formatTime(dt, "h:mm AP");
     }
@@ -401,13 +403,13 @@ Item {
                 Text {
                     width: parent.width; elide: Text.ElideRight
                     text: ls.liveKind === "timer" && liveCard.tm ? (liveCard.tm.label || I18n.tr("Timer")) + (liveCard.tm.state === "paused" ? I18n.tr(" · Paused") : "")
-                        : (ls.liveKind === "sw" ? "Stopwatch" : (ls.liveKind === "ring" && ls.clockSt.ringing ? (ls.clockSt.ringing.kind === "timer" ? "Timer" : "Alarm") : ""))
+                        : (ls.liveKind === "sw" ? I18n.tr("Stopwatch") : (ls.liveKind === "ring" && ls.clockSt.ringing ? (ls.clockSt.ringing.kind === "timer" ? I18n.tr("Timer") : I18n.tr("Alarm")) : ""))
                     color: "#FF9F0A"; font.family: ls.fam; font.pixelSize: 13 * ls.u; font.weight: Font.DemiBold
                 }
                 Text {
                     text: ls.liveKind === "timer" && liveCard.tm ? ls.fmtDur(liveCard.remain)
                         : (ls.liveKind === "sw" ? ls.fmtDur(liveCard.swMs).replace(/^(\d\d:\d\d)$/, "$1")
-                        : (ls.liveKind === "ring" && ls.clockSt.ringing ? (ls.clockSt.ringing.kind === "timer" ? "Done" : ls.clockSt.ringing.time) : ""))
+                        : (ls.liveKind === "ring" && ls.clockSt.ringing ? (ls.clockSt.ringing.kind === "timer" ? I18n.tr("Done") : ls.clockSt.ringing.time) : ""))
                     color: "white"; font.family: ls.fam; font.pixelSize: 30 * ls.u; font.weight: Font.Medium
                     font.features: { "tnum": 1 }
                 }
@@ -423,7 +425,7 @@ Item {
                         required property string modelData
                         width: (liveCard.width - 40 * ls.u) / (ls.clockSt.ringing.kind === "timer" ? 1 : 2); height: 30 * ls.u; radius: height / 2
                         color: modelData === "Stop" ? "#FF9F0A" : Qt.rgba(1, 1, 1, ringBtn.pressed ? 0.32 : 0.2)
-                        Text { anchors.centerIn: parent; text: parent.modelData; color: parent.modelData === "Stop" ? "black" : "white"; font.family: ls.fam; font.pixelSize: 13 * ls.u; font.weight: Font.DemiBold }
+                        Text { anchors.centerIn: parent; text: I18n.tr(parent.modelData); color: parent.modelData === "Stop" ? "black" : "white"; font.family: ls.fam; font.pixelSize: 13 * ls.u; font.weight: Font.DemiBold }
                         MouseArea { id: ringBtn; anchors.fill: parent; onClicked: Quickshell.execDetached(["qs", "-c", "MacShell", "ipc", "call", "clock", parent.modelData === "Stop" ? "stop" : "snooze"]) }
                     }
                 }
@@ -722,7 +724,14 @@ Item {
     function coverTry() {
         if (!coverPending) return;
         var t = coverIdx === 0 ? coverB : coverA;
-        if (t.status === Image.Loading && coverWait.running) return;
+        if (t.status === Image.Error) {
+            // a failed art URL must not replace the valid cover with an empty slot
+            coverPending = false;
+            coverWait.stop();
+            t.source = "";
+            return;
+        }
+        if (t.status !== Image.Ready) return;   // wait for Loading to resolve (or timeout and keep the old cover)
         coverPending = false;
         coverWait.stop();
         coverIdx = 1 - coverIdx;
@@ -1091,7 +1100,7 @@ Item {
             y: scrub.y + scrub.height + 6 * ls.u
             width: 32 * ls.u; height: 34 * ls.u
             readonly property bool active: ls.st.npMode === "lyrics" || ls.st.npMode === "artlyrics"
-            opacity: ls.lyrStatus === "none" || ls.lyrStatus === "instrumental" ? 0.4 : 1
+            opacity: ls.lyrStatus === "none" || ls.lyrStatus === "instrumental" || ls.lyrStatus === "disabled" ? 0.4 : 1
             Rectangle {
                 anchors.centerIn: parent
                 width: 30 * ls.u; height: width; radius: 9 * ls.u
@@ -1254,7 +1263,7 @@ Item {
     property real estPos: 0
     Timer {
         interval: 50; repeat: true
-        running: (ls.lyricsMode || ls.lyrT > 0.01) && ls.posPlaying
+        running: (ls.lyricsMode || ls.lyrT > 0.01) && ls.posPlaying && ls.onScreen && ls.lyrStatus === "synced"
         onTriggered: ls.estPos = ls.posBase + (ls.posPlaying ? (Date.now() - ls.posAt) / 1000 : 0)
     }
 
@@ -1272,13 +1281,14 @@ Item {
     }
     // lyrics for the current track: NetEase, LRCLIB, and Genius, cached in ~/.cache/maclock/lyrics
     property var lyrLines: []              // [{ t: seconds (-1 = unsynced), text }]
-    property string lyrStatus: "idle"      // idle | loading | synced | plain | none
+    property string lyrStatus: "idle"      // idle | loading | synced | plain | none | disabled
     readonly property string trackKey: media.pl ? JSON.stringify([media.pl.trackArtist, media.pl.trackTitle, media.pl.trackAlbum]) : ""
     onTrackKeyChanged: {
         if (trackKey === "" || canvasSource === "spotify" || trackArtUrl === "") clearCanvas();
         lyrRetry.stop();
         lyrLines = [];
-        lyrFetchDelay.restart();
+        if (ls.st.lyricsOnline === true) lyrFetchDelay.restart();
+        else lyrStatus = "disabled";
     }
     Timer { id: lyrFetchDelay; interval: 400; onTriggered: { ls.lyrTries = 0; ls.fetchLyrics(); } }
     property int lyrTries: 0
@@ -1289,6 +1299,13 @@ Item {
     function fetchLyrics() {
         if (lyrProc.running) return;
         if (!ls.isPrimary || !media.pl || !(media.pl.trackTitle || "")) { lyrLines = []; lyrStatus = "idle"; return; }
+        if (ls.st.lyricsOnline !== true) {
+            // privacy opt-in: never send artist/title to NetEase/LRCLIB/Genius unless explicitly enabled
+            lyrRetry.stop();
+            lyrLines = [];
+            lyrStatus = "disabled";
+            return;
+        }
         lyrLines = []; lyrStatus = "loading";
         var len = media.pl.lengthSupported ? Math.round(media.pl.length) : 0;
         lyricRequestKey = trackKey;
@@ -1573,9 +1590,10 @@ Item {
         MorphText {
             anchors.centerIn: parent
             horizontalAlignment: Text.AlignHCenter
-            visible: ls.lyrStatus === "loading" || ls.lyrStatus === "none" || ls.lyrStatus === "instrumental" || ls.lyrStatus === "offline"
+            visible: ls.lyrStatus === "loading" || ls.lyrStatus === "none" || ls.lyrStatus === "instrumental" || ls.lyrStatus === "offline" || ls.lyrStatus === "disabled"
             text: ls.lyrStatus === "loading" ? I18n.tr("Loading lyrics…") : (ls.lyrStatus === "instrumental" ? I18n.tr("Instrumental")
-                  : (ls.lyrStatus === "offline" ? "Lyrics are unavailable right now" : "No lyrics for this song"))
+                  : (ls.lyrStatus === "offline" ? I18n.tr("Lyrics are unavailable right now")
+                     : (ls.lyrStatus === "disabled" ? I18n.tr("Online lyrics are off") : I18n.tr("No lyrics for this song"))))
             color: Qt.rgba(1, 1, 1, 0.55)
             font.family: ls.fam; font.pixelSize: 20 * ls.u; font.weight: Font.DemiBold
         }
@@ -1902,9 +1920,18 @@ Item {
         ls.st.poke();
         if (event.key === Qt.Key_CapsLock) capsSoon.restart();
         if (ls.st.busy) {
-            // Escape cancels the in-flight attempt instead of being swallowed silently
+            // Escape cancels the in-flight attempt; other edits are buffered so the next attempt is not lost.
             if (event.key === Qt.Key_Escape) {
                 if (typeof ls.st.cancelAuth === "function") ls.st.cancelAuth();
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Backspace) {
+                ls.st.backspacePass(Boolean(event.modifiers & Qt.ControlModifier));
+                event.accepted = true;
+            } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_U) {
+                ls.st.backspacePass(true);
+                event.accepted = true;
+            } else if (event.text !== "" && event.text.charCodeAt(0) >= 32 && !(event.modifiers & Qt.ControlModifier)) {
+                ls.st.typePass(event.text);
                 event.accepted = true;
             }
             return;
@@ -1917,18 +1944,16 @@ Item {
             ls.st.submit();
             handled = true;
         } else if (event.key === Qt.Key_Escape) {
-            ls.st.pass = "";
+            ls.st.backspacePass(true);
             handled = true;
         } else if (event.key === Qt.Key_Backspace) {
-            if (event.modifiers & Qt.ControlModifier) ls.st.pass = "";
-            else ls.st.pass = ls.st.pass.slice(0, -1);
+            ls.st.backspacePass(Boolean(event.modifiers & Qt.ControlModifier));
             handled = true;
         } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_U) {
-            ls.st.pass = "";
+            ls.st.backspacePass(true);
             handled = true;
         } else if (event.text !== "" && event.text.charCodeAt(0) >= 32 && !(event.modifiers & Qt.ControlModifier)) {
-            ls.st.pass += event.text;
-            ls.st.message = "";
+            ls.st.typePass(event.text);
             handled = true;
         }
         // unhandled keys (Tab, shortcuts, media keys, …) fall through instead of being swallowed here

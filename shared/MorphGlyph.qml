@@ -20,12 +20,15 @@ Item {
     }
     function blurOf(item) { return item ? item.bl : 0; }
     component G: Item {
+        id: gitem
         property alias kind: gl.kind
         property real bl: 0
         anchors.fill: parent
         WGlyph { id: gl; anchors.fill: parent; color: mg.color }
         layer.enabled: bl > 0.001
-        layer.effect: MultiEffect { blurEnabled: true; blurMax: 16; blur: mg.blurOf(parent); autoPaddingEnabled: true }
+        // Bind to this glyph's own `bl`: layer.effect is reparented to the layered item's parent, so `parent`
+        // here was the MorphGlyph root (no `bl`), leaving the blur at 0 and the offscreen layer allocated forever.
+        layer.effect: MultiEffect { blurEnabled: true; blurMax: 16; blur: gitem.bl; autoPaddingEnabled: true }
     }
     G { id: ga; opacity: 1 }
     G { id: gb; opacity: 0 }
@@ -39,5 +42,6 @@ Item {
         NumberAnimation { target: morph.inG; property: "opacity"; from: 0; to: 1; duration: mg.duration; easing.type: Easing.OutQuint }
         NumberAnimation { target: morph.inG; property: "bl"; from: 1; to: 0; duration: mg.duration; easing.type: Easing.OutQuint }
         NumberAnimation { target: morph.inG; property: "scale"; from: 1.3; to: 1; duration: mg.duration; easing.type: Easing.OutQuint }
+        onFinished: { ga.bl = 0; gb.bl = 0; }   // release both offscreen blur layers once the morph is done
     }
 }

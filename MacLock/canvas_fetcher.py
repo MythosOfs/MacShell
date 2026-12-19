@@ -48,12 +48,14 @@ def cache_key(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def prune(folder, count, limit, min_age=0):
+def prune(folder, count, limit, min_age=0, suffixes=None):
     now = time.time()
     entries = []
     for p in folder.iterdir():
         try:
             if not p.is_file() or p.name.startswith("."):
+                continue
+            if suffixes and not p.name.endswith(suffixes):
                 continue
             st = p.stat()
         except OSError:
@@ -65,6 +67,26 @@ def prune(folder, count, limit, min_age=0):
         total += size
         # Never prune a file that was written in the last minute (it may be the one we just handed out).
         if (i >= count or total > limit) and (min_age <= 0 or now - mtime_ns / 1_000_000_000 >= min_age):
+            try:
+                file.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def prune_negatives(folder, limit=256, ttl=NEGATIVE_TTL):
+    """Expire old negative-cache markers separately, so they never count against the video cache."""
+    now = time.time()
+    entries = []
+    for p in folder.glob("*.none"):
+        try:
+            if not p.is_file():
+                continue
+            entries.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    entries.sort(key=lambda e: e[0], reverse=True)
+    for i, (mtime, file) in enumerate(entries):
+        if i >= limit or now - mtime >= ttl:
             try:
                 file.unlink(missing_ok=True)
             except OSError:
@@ -145,6 +167,7 @@ def select_variant(playlist_url):
 
 def apple_motion(title, artist, album, art_url):
     MOTION_CACHE.mkdir(parents=True, exist_ok=True)
+    prune_negatives(MOTION_CACHE)
     deadline = time.monotonic() + 40          # whole lookup/download budget across all HTTP steps
     album_key = f"{artist}\0{album or title}\0{art_url}"
     key = cache_key(album_key)
@@ -165,6 +188,7 @@ def apple_motion(title, artist, album, art_url):
             negative.write_text("", encoding="utf-8")
         except OSError:
             pass
+        prune_negatives(MOTION_CACHE)
         return ""
 
     album_url = apple_album_url(title, artist, album)
@@ -191,7 +215,7 @@ def apple_motion(title, artist, album, art_url):
         negative.unlink(missing_ok=True)
     except OSError:
         pass
-    prune(MOTION_CACHE, 4, MAX_MOTION_BYTES, min_age=60)
+    prune(MOTION_CACHE, 4, MAX_MOTION_BYTES, min_age=60, suffixes=(".mp4",))
     return str(target) if target.is_file() else ""
 
 

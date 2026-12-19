@@ -17,6 +17,9 @@ import time
 
 MAX_CANVAS_BYTES = 20 * 1024 * 1024
 MAX_CANVAZ_BYTES = 2 * 1024 * 1024     # the canvaz-cache reply is a small protobuf; never buffer an unbounded body
+MAX_CANVAS_FILES = 16
+MAX_CANVAS_CACHE_BYTES = 64 * 1024 * 1024
+ERROR_LOG_MAX_BYTES = 64 * 1024
 ALLOWED_HOST_SUFFIXES = ("scdn.co", "spotifycdn.com", "spotify.com")
 
 
@@ -61,10 +64,52 @@ def log_err(cache_dir, msg):
     """Keep the last failure reason in <cache>/last-error.log so a missing Canvas can be diagnosed."""
     try:
         os.makedirs(cache_dir, exist_ok=True)
-        with open(os.path.join(cache_dir, "last-error.log"), "a", encoding="utf-8") as f:
+        path = os.path.join(cache_dir, "last-error.log")
+        with open(path, "a", encoding="utf-8") as f:
             f.write(msg + "\n")
+        # Rotate/truncate the diagnostic log so a persistently failing provider cannot grow it without bound.
+        try:
+            if os.path.getsize(path) > ERROR_LOG_MAX_BYTES:
+                with open(path, "rb") as f:
+                    f.seek(max(0, os.path.getsize(path) - ERROR_LOG_MAX_BYTES // 2))
+                    tail = f.read()
+                nl = tail.find(b"\n")
+                if nl >= 0:
+                    tail = tail[nl + 1:]
+                tmp_path = path + ".tmp"
+                with open(tmp_path, "wb") as f:
+                    f.write(tail)
+                os.replace(tmp_path, path)
+        except OSError:
+            pass
     except OSError:
         pass
+
+
+def prune(cache_dir, count, limit, min_age=0, suffixes=(".mp4",)):
+    """Keep the newest cached canvases within count/byte limits; negative markers are handled separately."""
+    now = time.time()
+    entries = []
+    for name in os.listdir(cache_dir):
+        if name.startswith(".") or not name.endswith(suffixes):
+            continue
+        path = os.path.join(cache_dir, name)
+        try:
+            st = os.stat(path)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+        except OSError:
+            continue
+        entries.append((st.st_mtime, st.st_size, path))
+    entries.sort(key=lambda e: e[0], reverse=True)
+    total = 0
+    for i, (mtime, size, path) in enumerate(entries):
+        total += size
+        if (i >= count or total > limit) and (min_age <= 0 or now - mtime >= min_age):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 def read_sp_dc():
     """Optional Spotify web-player cookie (sp_dc). Put it in ~/.config/maclock/sp_dc or $SP_DC."""
@@ -104,11 +149,14 @@ def ld(tag, payload):
 
 def get_token(cache_dir, ua):
     sp_dc = read_sp_dc()
+    # The anonymous web-player token endpoint now answers 403 "URL Blocked". A personal sp_dc cookie is the
+    # supported opt-in; without it, fail locally instead of hammering a blocked endpoint for every track.
+    if not sp_dc:
+        log_err(cache_dir, "token unavailable: Spotify Canvas needs a personal sp_dc cookie (~/.config/maclock/sp_dc or $SP_DC)")
+        return None
     urls = ["https://open.spotify.com/get_access_token?reason=transport&productType=web_player"]
     for url in urls:
-        hdr = {"User-Agent": ua, "App-Platform": "WebPlayer", "Accept": "application/json"}
-        if sp_dc:
-            hdr["Cookie"] = "sp_dc=" + sp_dc
+        hdr = {"User-Agent": ua, "App-Platform": "WebPlayer", "Accept": "application/json", "Cookie": "sp_dc=" + sp_dc}
         try:
             req = urllib.request.Request(url, headers=hdr)
             with urllib.request.urlopen(req, timeout=8) as resp:
@@ -181,6 +229,7 @@ def fetch_canvas(track_id, cache_dir):
             with open(tmp_path, "wb") as f:
                 f.write(content)
             os.replace(tmp_path, video_path)
+            prune(cache_dir, MAX_CANVAS_FILES, MAX_CANVAS_CACHE_BYTES, min_age=60)
             return video_path
     except Exception as e:
         log_err(cache_dir, "canvas download failed: %r" % (e,))
