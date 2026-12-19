@@ -182,13 +182,13 @@ class DiscordStubTests(unittest.TestCase):
         patches = [
             mock.patch.object(discord, "STATE_FILE", self.state_file),
             mock.patch.object(discord, "run_cmd", side_effect=self.run_cmd),
-            mock.patch.object(discord, "send_discord_shortcut"),
         ]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        self.shortcut = mock.patch.object(discord, "send_discord_shortcut").start()
-        self.addCleanup(mock.patch.stopall)
+        shortcut = mock.patch.object(discord, "send_discord_shortcut")
+        self.shortcut = shortcut.start()
+        self.addCleanup(shortcut.stop)
 
     def run_cmd(self, args, timeout=2.5):
         self.calls.append(list(args))
@@ -229,6 +229,7 @@ class DiscordStubTests(unittest.TestCase):
             self.assertFalse(saved.get("muted"))
 
     def test_undeafen_restores_previously_muted_source(self):
+        discord.save_state({"deafened": False, "muted": True})
         streams = ([{"id": 11, "name": "Mic", "muted": True, "volume": 0.5, "state": "running"}], [])
         self.responses["wpctl get-volume"] = "Volume: 0.50 [MUTED]"
         with mock.patch.object(discord, "get_pw_state", side_effect=lambda: streams):
@@ -237,6 +238,47 @@ class DiscordStubTests(unittest.TestCase):
             discord.toggle_deaf("0")
             self.assertIn(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"], self.wpctl_calls())
             self.assertIn(["wpctl", "set-mute", "11", "1"], self.wpctl_calls())
+
+    def test_ui_premutated_mute_still_sends_shortcut(self):
+        discord.save_state({"deafened": False, "muted": False})
+        # MacBar sets micSource and Discord input nodes to muted before spawning toggle-mute 1.
+        self.responses["wpctl get-volume"] = "Volume: 0.50 [MUTED]"
+        streams = ([{"id": 11, "name": "Mic", "muted": True, "volume": 0.5, "state": "running"}], [])
+        pw_state = mock.Mock(return_value=streams)
+        with mock.patch.object(discord, "get_pw_state", pw_state):
+            discord.toggle_mute("1")
+        self.assertEqual(pw_state.call_count, 1, "one pw-dump per toggle")
+        self.assertEqual(self.shortcut.call_count, 1, "UI mute must still reach Discord")
+        self.assertTrue(discord.load_saved_state()["muted"])
+        # UI unmute pre-mutates PipeWire back to unmuted before spawning toggle-mute 0.
+        self.calls.clear()
+        self.responses["wpctl get-volume"] = "Volume: 0.50"
+        streams = ([{"id": 11, "name": "Mic", "muted": False, "volume": 0.5, "state": "running"}], [])
+        with mock.patch.object(discord, "get_pw_state", side_effect=lambda: streams):
+            discord.toggle_mute("0")
+        self.assertEqual(self.shortcut.call_count, 2, "UI unmute must still reach Discord")
+        self.assertFalse(discord.load_saved_state()["muted"])
+
+    def test_ui_premutated_deafen_restores_unmuted_source(self):
+        discord.save_state({"deafened": False, "muted": False})
+        # MacBar mutes the default source and output nodes before spawning toggle-deaf 1.
+        self.responses["wpctl get-volume"] = "Volume: 0.50 [MUTED]"
+        streams = ([{"id": 11, "name": "Mic", "muted": False, "volume": 0.5, "state": "running"}],
+                   [{"id": 12, "name": "Out", "muted": True, "volume": 1.0, "state": "running"}])
+        with mock.patch.object(discord, "get_pw_state", side_effect=lambda: streams):
+            discord.toggle_deaf("1")
+        self.assertIn(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"], self.wpctl_calls())
+        self.calls.clear()
+        # MacBar does not restore micSource on undeafen; the daemon must restore the pre-deafen state.
+        streams = ([{"id": 11, "name": "Mic", "muted": True, "volume": 0.5, "state": "running"}],
+                   [{"id": 12, "name": "Out", "muted": False, "volume": 1.0, "state": "running"}])
+        with mock.patch.object(discord, "get_pw_state", side_effect=lambda: streams):
+            discord.toggle_deaf("0")
+        self.assertIn(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "0"], self.wpctl_calls())
+        self.assertIn(["wpctl", "set-mute", "11", "0"], self.wpctl_calls())
+        saved = discord.load_saved_state()
+        self.assertNotIn("muteBeforeDeafen", saved)
+        self.assertFalse(saved.get("muted"))
 
     def test_explicit_mute_shortcut_uses_live_state_not_cached_state(self):
         discord.save_state({"deafened": False, "muted": False})

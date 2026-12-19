@@ -181,31 +181,41 @@ def get_status(pw_state=None, default_mic=None):
 
 
 def get_live_muted():
+    """Return (muted, in_streams), or (None, None) when PipeWire does not answer."""
     raw = run_cmd(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], timeout=0.8)
     if not raw:
-        return None
+        return None, None
     muted = "[MUTED]" in raw
     in_streams, _ = get_pw_state()
-    return muted or any(s.get("muted") for s in in_streams)
+    return muted or any(s.get("muted") for s in in_streams), in_streams
 
 
 def toggle_mute(explicit=None):
     saved = load_saved_state()
+    saved_muted = bool(saved.get("muted", False))
+    in_streams = None
     if explicit is not None:
         target_bool = explicit in ("1", "true", "True")
-        live_muted = get_live_muted()
-        current = live_muted if live_muted is not None else bool(saved.get("muted", False))
+        live_muted, in_streams = get_live_muted()
+        current = live_muted if live_muted is not None else saved_muted
+        # The MacShell UI mutates PipeWire synchronously before spawning this script, so live already
+        # equals the target there; compare against the last applied state too so the Discord shortcut
+        # still fires, while the live check still catches mutes made inside Discord.
+        need_shortcut = target_bool != current or target_bool != saved_muted
     else:
         st = get_status()
         current = st["muted"]
         target_bool = not current
+        in_streams = st["inStreams"]
+        need_shortcut = True
     target_mute = "1" if target_bool else "0"
     run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", target_mute], timeout=0.8)
-    in_streams, _ = get_pw_state()
+    if in_streams is None:
+        in_streams, _ = get_pw_state()
     for stream in in_streams:
         run_cmd(["wpctl", "set-mute", str(stream["id"]), target_mute], timeout=0.8)
     # Discord's shortcut only toggles: skip it when its state already matches the target.
-    if explicit is None or target_bool != current:
+    if need_shortcut:
         send_discord_shortcut("M")
     saved["muted"] = target_bool
     save_state(saved)
@@ -226,8 +236,14 @@ def toggle_deaf(explicit=None):
     if target_deaf:
         if "muteBeforeDeafen" not in saved:
             mic_muted, _ = get_default_mic()
+            source_before = bool(mic_muted)
+            if explicit is not None and mic_muted:
+                # The MacShell UI pre-mutes the default source before spawning toggle-deaf 1, so a
+                # live "muted" here can be the optimistic UI write. The saved last applied state
+                # still holds the state before the click.
+                source_before = bool(saved.get("muted", mic_muted))
             saved["muteBeforeDeafen"] = {
-                "source": bool(mic_muted),
+                "source": source_before,
                 "streams": {str(s["id"]): bool(s.get("muted")) for s in in_streams},
             }
         run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"], timeout=0.8)

@@ -614,7 +614,8 @@ def build_dbus_objects():
             pass
 
     class Agent(dbus.service.Object):
-        """DisplayOnly: the iPhone types the code shown on this PC. Just Works / confirmation only in the window."""
+        """DisplayOnly: the iPhone types the code shown on this PC. Passkey entry only; Just Works and
+        confirmation/authorization requests are rejected."""
         PATH = "/org/macshell/iphonehid/agent"
 
         def __init__(self, bus, bridge):

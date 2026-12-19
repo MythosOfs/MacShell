@@ -115,6 +115,8 @@ def save_state(st):
         os.replace(tmp, STATE_PATH)
         tmp = None
     except Exception:
+        pass
+    finally:
         if tmp:
             try:
                 os.remove(tmp)
