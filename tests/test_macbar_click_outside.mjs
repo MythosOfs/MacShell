@@ -10,7 +10,7 @@ function loadPragmaLib(relPath, exportsList) {
     return fn();
 }
 
-const MB = loadPragmaLib("MacShell/MenuBar.js", ["dismissSurfaceHeight", "dismissMaskHeight"]);
+const MB = loadPragmaLib("MacShell/MenuBar.js", ["dismissSurfaceHeight", "dismissMaskHeight", "shouldDismissOnHyprEvent"]);
 const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
 
 // ── Geometry: open menus/popovers get a temporary full-monitor click-away surface + mask ──
@@ -97,8 +97,27 @@ assert.match(clickAway, /onPressed: ui\.pop = ""/);
 
 const rawConn = bar.slice(bar.indexOf("function onRawEvent(event)", bar.indexOf("id: clickAway")));
 assert.match(rawConn.slice(0, 420), /function onRawEvent\(event\)/);
-assert.match(rawConn.slice(0, 600), /activewindowv2.*focusedmonv2.*workspacev2/s,
-    "focus/monitor/workspace changes on another output must dismiss an open menu");
+assert.match(rawConn.slice(0, 700), /MenuBar\.shouldDismissOnHyprEvent\(event \? event\.name : "", event \? event\.data : ""\)/,
+    "the rawEvent handler must ask MenuBar.shouldDismissOnHyprEvent, not match the event names itself");
+assert.doesNotMatch(rawConn.slice(0, 700), /activewindowv2/,
+    "the rawEvent handler must not hard-code activewindowv2 (its empty-address case is the bug)");
+
+// ── shouldDismissOnHyprEvent: the menu's own short keyboard grab makes Hyprland emit activewindowv2 with an EMPTY
+// address, and that must NOT close the menu ~120 ms after it opened. A real window address still dismisses. ──
+const dismiss = MB.shouldDismissOnHyprEvent;
+for (const empty of ["", "   ", "\t\n", null, undefined]) {
+    assert.equal(dismiss("activewindowv2", empty), false, `activewindowv2 with ${JSON.stringify(empty)} is the grab, not a click`);
+}
+assert.equal(dismiss("activewindowv2", "55f0c42c0b80"), true, "a real focused window dismisses the menu");
+assert.equal(dismiss("activewindowv2", " 55f0c42c0b80\n"), true, "a real address survives surrounding whitespace");
+for (const name of ["focusedmonv2", "workspacev2"]) {
+    assert.equal(dismiss(name, ""), true, `${name} always dismisses (also without data)`);
+    assert.equal(dismiss(name, "DP-1,1"), true, `${name} always dismisses`);
+}
+for (const name of ["", "openwindow", "closewindow", "activelayout", "createworkspacev2", "submap", "monitoraddedv2"]) {
+    assert.equal(dismiss(name, "55f0c42c0b80"), false, `${name || "(empty name)"} must not dismiss a menu`);
+}
+assert.equal(dismiss(undefined, "55f0c42c0b80"), false, "a missing event name must not dismiss a menu");
 
 // ── Every single menu/popover really closes on that click-away: the handler only clears ui.pop, so each popup's own
 // open latch (read from its real QML source, not a copy of the logic) must be driven by that same pop id. ──

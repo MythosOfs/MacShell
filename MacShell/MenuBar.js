@@ -188,6 +188,16 @@ function dismissMaskHeight(modalOpen, surfaceH, barH, barShown, autoHidden) {
     return autoHidden ? 3 : 0;
 }
 
+// Hyprland raw events that dismiss an open menu/popover on the monitor that owns it.
+// `activewindowv2` carries the address of the newly focused window; a layer surface that only grabs the keyboard (the short
+// Exclusive grab an opened menu takes, kbGrab) emits the same event with an EMPTY address. Dismissing on that would close every
+// menu about 120 ms after it opened, so only a real (non-blank) window address counts. Focus/monitor/workspace switches are
+// always a dismissal (a click into another output's window or a workspace change leaves the menu behind otherwise).
+function shouldDismissOnHyprEvent(name, data) {
+    if (name === "activewindowv2") return String(data === undefined || data === null ? "" : data).trim().length > 0;
+    return name === "focusedmonv2" || name === "workspacev2";
+}
+
 // split an `nmcli -t` line on unescaped colons (and unescape \: and \\)
 function splitNm(line) {
     var out = [], cur = "";

@@ -7285,12 +7285,13 @@ Scope {
                 }
                 // Clicking/focusing a window or switching monitors/workspaces dismisses an open menu there as well (the
                 // full-height mask only exists on the monitor that owns the menu). Raw events keep this free of polling.
+                // MenuBar.shouldDismissOnHyprEvent ignores the empty activewindowv2 that Hyprland emits for the menu's own
+                // keyboard grab (it would otherwise close every menu ~120 ms after opening).
                 Connections {
                     target: Hyprland
                     function onRawEvent(event) {
                         if (!ui.modalOpen) return;
-                        var n = event ? event.name : "";
-                        if (n === "activewindowv2" || n === "focusedmonv2" || n === "workspacev2") ui.pop = "";
+                        if (MenuBar.shouldDismissOnHyprEvent(event ? event.name : "", event ? event.data : "")) ui.pop = "";
                     }
                 }
 
