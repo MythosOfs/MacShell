@@ -3381,7 +3381,12 @@ Scope {
         Quickshell.execDetached(["notify-send", "-a", "macbar", "About " + n, l.join("\n")]);
     }
     function forceQuitActive(aw) {
-        if (aw && aw.pid > 0) Quickshell.execDetached(["kill", "-9", String(Math.floor(aw.pid))]);
+        if (!aw || !(aw.pid > 0)) return;
+        var sendKill = function () { Quickshell.execDetached(["kill", "-9", String(Math.floor(aw.pid))]); };
+        // Pause every glass / preview capture first (closeQuietly: hold now, kill after 150 ms) so no capture frame is
+        // still in flight when the target toplevel vanishes (Force Quit Crash, Item 543). Beim Wegbrechen des Toplevels
+        // hielt SafeCapture sonst eine aktive Hyprland-Screencopy, worauf die Wayland-Verbindung mit "invalid object" starb.
+        if (hub && hub.closeQuietly) hub.closeQuietly(sendKill); else sendKill();
     }
     function helpFor(id, n) {    // man page if there is one, otherwise a web search
         var c = (id || "").toLowerCase().replace(/[^a-z0-9._+-]/g, "");

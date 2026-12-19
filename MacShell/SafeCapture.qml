@@ -71,6 +71,18 @@ ScreencopyView {
         pulse = false;
     }
 
+    // A toplevel that is being torn down must not get a fresh capture context: Hyprland may already have released its
+    // objects, so the request lands on a dying object and takes the whole Wayland connection down ("invalid object NN").
+    // Screens (the whole-screen snapshot) have no `wayland` / `address` and are always considered alive.
+    function alive(t) {
+        if (t === null || t === undefined) return false;
+        try {
+            if (!(t.wayland !== undefined || t.address !== undefined)) return true;
+            var ts = ToplevelManager.toplevels.values;
+            for (var i = 0; i < ts.length; i++) if (ts[i] === t) return true;
+            return false;
+        } catch (err) { return true; }
+    }
     // ── rebuild ──
     property int tries: 0
     readonly property int maxTries: 3     // every rebuild is another capture context created and destroyed: few, and spread out
@@ -80,6 +92,15 @@ ScreencopyView {
     property bool ended: false           // Hyprland ended the capture (it HAD a picture and lost it): no frame is in flight any more
     function recover(fast) {
         if (want === null || held === null || reviving || dead || hold) return;
+        // The window is already gone (abrupt close / Force Quit): wait out the grace period and release the source, but
+        // never rebuild a capture on the dying toplevel (attach() refuses it too).
+        if (!alive(want)) {
+            log("want gone, releasing");
+            reviving = true;
+            reviveA.interval = ended ? Math.max(120, Math.round(graceMs * 0.5)) : graceMs;
+            reviveA.restart();
+            return;
+        }
         if (++tries > maxTries) { log("gave up after " + maxTries + " rebuilds"); dead = true; wakeT.restart(); return; }
         if (!ended) Gate.noteFail();
         log("rebuild " + tries + (ended ? " (compositor ended it)" : " (no picture)"));
@@ -154,19 +175,19 @@ ScreencopyView {
     // A capture context is created through attach(): globally at most one every few ms (CaptureGate.slotDelay), so a workspace switch,
     // a batch of new windows or the shell's own start never creates dozens of contexts in the same instant.
     function attach() {
-        if (want === null) return;
+        if (want === null || !alive(want)) return;
         var d = stagger || tries > 0 ? Gate.slotDelay() : 0;
         if (held !== null && held !== want && !ended) d = Math.max(d, graceMs);
         if (d <= 0) { held = want; return; }
         attachT.interval = d;
         attachT.restart();
     }
-    Timer { id: attachT; onTriggered: { if (sc.want !== null && !sc.hold) sc.held = sc.want; } }
+    Timer { id: attachT; onTriggered: { if (sc.want !== null && sc.alive(sc.want) && !sc.hold) sc.held = sc.want; } }
 
     onWantChanged: {
         tries = 0; missTicks = 0; dead = false;
         wakeT.stop(); reviveA.stop(); reviveB.stop(); reviving = false;
-        if (want !== null) { releaseT.stop(); if (held !== want) attach(); else attachT.stop(); }
+        if (want !== null && alive(want)) { releaseT.stop(); if (held !== want) attach(); else attachT.stop(); }
         else { attachT.stop(); if (held !== null) releaseT.restart(); }
     }
     Component.onCompleted: { log("created"); if (want !== null) attach(); }

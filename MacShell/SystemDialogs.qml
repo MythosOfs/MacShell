@@ -58,9 +58,15 @@ Scope {
             }
         }
         if (!match) { clearFqArm(); return; }
-        if (match.pid > 0) Quickshell.execDetached(["kill", "-9", String(match.pid)]);
-        else Quickshell.execDetached(["pkill", "-9", "-x", match.name]);
+        var sendKill = function () {
+            if (match.pid > 0) Quickshell.execDetached(["kill", "-9", String(match.pid)]);
+            else Quickshell.execDetached(["pkill", "-9", "-x", match.name]);
+        };
+        clearFqArm();
         closeForceQuit();
+        // Pause every glass / preview capture first (hold now, kill after 150 ms) so no capture frame is in flight when the
+        // target toplevel vanishes (Force Quit Crash, Item 543).
+        if (root.hub && root.hub.closeQuietly) root.hub.closeQuietly(sendKill); else sendKill();
     }
 
     // ── Native Activity Monitor state ──
@@ -118,10 +124,12 @@ Scope {
         var p = actProcFor(actSelectedPid);
         if (!p) { actSelectedPid = -1; return; }
         if (actArmedPid !== p.pid || actArmedName !== p.name) { actArmedPid = p.pid; actArmedName = p.name; return; }
-        Quickshell.execDetached(["kill", "-9", String(p.pid)]);
+        var sendKill = function () { Quickshell.execDetached(["kill", "-9", String(p.pid)]); };
         actArmedPid = 0; actArmedName = "";
         removeProc(p.pid);
         actSelectedPid = -1;
+        // Same capture pause as the Force Quit dialog (Item 543).
+        if (root.hub && root.hub.closeQuietly) root.hub.closeQuietly(sendKill); else sendKill();
     }
     function actCycleTab(dir) {
         var i = actTabs.indexOf(actTab);

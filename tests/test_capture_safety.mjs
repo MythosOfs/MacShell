@@ -247,10 +247,10 @@ function extractFn(src, name) {
     };
     const Gate = { slotDelay: () => 0, noteFailCalls: 0, noteFail() { this.noteFailCalls++; } };
     const attach = new Function(
-        "Gate", "attachT", "s",
+        "Gate", "attachT", "s", "alive",
         attachSpec.body.replace(/\b(want|held|ended|graceMs|stagger|tries)\b/g, "s.$1"),
     );
-    attach(Gate, attachT, st);
+    attach(Gate, attachT, st, () => true);
     assert.equal(attachRestarted, true, "switching active captureSource must be delayed by graceMs");
     assert.equal(attachInterval, 250);
     assert.deepEqual(st.held, { id: 1 }, "held must not be overwritten synchronously");
@@ -259,12 +259,12 @@ function extractFn(src, name) {
     let slots = 0;
     const busyGate = { slotDelay: () => { slots++; return 45; } };
     const fresh = { want: { id: 3 }, held: null, ended: false, graceMs: 250, stagger: false, tries: 0 };
-    attach(busyGate, attachT, fresh);
+    attach(busyGate, attachT, fresh, () => true);
     assert.deepEqual(fresh.held, { id: 3 }, "unstaggered first attach must be immediate");
     assert.equal(slots, 0);
     attachRestarted = false;
     const rebuilt = { want: { id: 3 }, held: null, ended: false, graceMs: 250, stagger: false, tries: 1 };
-    attach(busyGate, attachT, rebuilt);
+    attach(busyGate, attachT, rebuilt, () => true);
     assert.equal(rebuilt.held, null, "a rebuild must keep the gate's stagger");
     assert.equal(slots, 1);
     assert.equal(attachInterval, 45);
@@ -288,29 +288,122 @@ function extractFn(src, name) {
     const wakeT = { restart() {} };
     const recover = new Function(
         ...recoverSpec.params,
-        "Gate", "Date", "log", "wakeT", "reviveA", "s",
+        "Gate", "Date", "log", "wakeT", "reviveA", "s", "alive",
         recoverSpec.body.replace(
             /\b(want|held|reviving|dead|hold|tries|maxTries|ended|lastRebuild|lastSnapAt|graceMs)\b/g,
             "s.$1",
         ),
     );
-    recover(true, Gate, FakeDate, () => {}, wakeT, reviveA, rState);
+    recover(true, Gate, FakeDate, () => {}, wakeT, reviveA, rState, () => true);
     assert.equal(Gate.noteFailCalls, 0, "recover() must not double-count when ended === true");
     assert.equal(reviveAInterval, 125);
 
     // Recent snap forces long grace period even when ended === true
     rState.reviving = false;
     rState.lastSnapAt = now - 20;
-    recover(true, Gate, FakeDate, () => {}, wakeT, reviveA, rState);
+    recover(true, Gate, FakeDate, () => {}, wakeT, reviveA, rState, () => true);
     assert.equal(reviveAInterval, 400, "recent snap must get long grace period");
 
     // !ended notes failure once and uses >= 400ms grace
     rState.reviving = false;
     rState.ended = false;
     rState.lastSnapAt = 0;
-    recover(false, Gate, FakeDate, () => {}, wakeT, reviveA, rState);
+    recover(false, Gate, FakeDate, () => {}, wakeT, reviveA, rState, () => true);
     assert.equal(Gate.noteFailCalls, 1);
     assert.equal(reviveAInterval, 400);
+}
+
+// 7. Item 543: Force Quit pauses captures before SIGKILL and SafeCapture refuses a dead toplevel
+{
+    // MacBar.forceQuitActive: closeQuietly (capture gate) first, kill -9 only in the callback afterwards
+    const spec = extractFn(barQml, "forceQuitActive");
+    let calls = [];
+    let pending = null;
+    const hub = { closeQuietly(fn) { calls.push("gate"); pending = fn; } };
+    const Quickshell = { execDetached(cmd) { calls.push(cmd.join(" ")); } };
+    const forceQuitActive = new Function(...spec.params, "hub", "Quickshell", spec.body);
+    forceQuitActive({ pid: 4242 }, hub, Quickshell);
+    assert.deepEqual(calls, ["gate"], "forceQuitActive must pause captures before killing");
+    assert.equal(typeof pending, "function");
+    pending();
+    assert.deepEqual(calls, ["gate", "kill -9 4242"]);
+    // without a hub it still kills immediately (no lost action)
+    calls = [];
+    forceQuitActive({ pid: 7 }, null, Quickshell);
+    assert.deepEqual(calls, ["kill -9 7"]);
+}
+
+{
+    // SystemDialogs.fqForceQuit: same gate-then-kill ordering
+    const dialogsQml = read("../MacShell/SystemDialogs.qml");
+    const spec = extractFn(dialogsQml, "fqForceQuit");
+    let calls = [];
+    let pending = null;
+    const root = { hub: { closeQuietly(fn) { calls.push("gate"); pending = fn; } } };
+    const Quickshell = { execDetached(cmd) { calls.push(cmd.join(" ")); } };
+    const clearFqArm = () => calls.push("clear");
+    const closeForceQuit = () => calls.push("close");
+    const fqForceQuit = new Function(
+        ...spec.params,
+        "root", "Quickshell", "clearFqArm", "closeForceQuit", "fqConfirmArmed", "fqArmedKey", "fqArmedPid", "fqArmedName", "fqSelected",
+        spec.body,
+    );
+    const apps = [{ key: "discord", pid: 777, name: "discord" }];
+    fqForceQuit(apps, root, Quickshell, clearFqArm, closeForceQuit, true, "discord", 777, "discord", 0);
+    assert.deepEqual(calls, ["clear", "close", "gate"], "Force Quit dialog must pause captures before killing");
+    pending();
+    assert.deepEqual(calls, ["clear", "close", "gate", "kill -9 777"]);
+}
+
+{
+    // SafeCapture.alive: a toplevel no longer in ToplevelManager is dead, a screen and a live toplevel are alive
+    const spec = extractFn(safeCapQml, "alive");
+    const live = { wayland: { appId: "kitty" }, address: "0x111" };
+    const dead = { wayland: { appId: "discord" }, address: "0x222" };
+    const screen = { name: "DP-1", width: 1920 };
+    const ToplevelManager = { toplevels: { values: [live] } };
+    const alive = new Function(...spec.params, "ToplevelManager", spec.body);
+    assert.equal(alive(live, ToplevelManager), true);
+    assert.equal(alive(dead, ToplevelManager), false, "a toplevel that vanished must not be recaptured");
+    assert.equal(alive(screen, ToplevelManager), true, "whole-screen captures are not toplevels");
+    assert.equal(alive(null, ToplevelManager), false);
+
+    // attach() refuses a dead toplevel (no new capture context on a dying object)
+    const attachSpec = extractFn(safeCapQml, "attach");
+    let attachRestarted = false;
+    const attachT = { set interval(v) {}, restart() { attachRestarted = true; } };
+    const Gate = { slotDelay: () => 0 };
+    const st = { want: dead, held: null, ended: false, graceMs: 250, stagger: true, tries: 0 };
+    const attach = new Function(
+        "Gate", "attachT", "s", "alive",
+        attachSpec.body.replace(/\b(want|held|ended|graceMs|stagger|tries)\b/g, "s.$1"),
+    );
+    attach(Gate, attachT, st, (t) => t !== dead);
+    assert.equal(st.held, null, "attach must refuse a dead toplevel");
+    assert.equal(attachRestarted, false, "no attach timer for a dead toplevel");
+
+    // recover() on a dead toplevel waits out the grace, does not count a rebuild and does not attach
+    const recoverSpec = extractFn(safeCapQml, "recover");
+    let reviveInterval = -1, revived = false, logged = "";
+    const reviveA = { set interval(v) { reviveInterval = v; }, restart() { revived = true; } };
+    const wakeT = { restart() { throw new Error("must not give up on a dead window"); } };
+    const rs = {
+        want: dead, held: dead, reviving: false, dead: false, hold: false, tries: 0, maxTries: 3,
+        ended: true, lastRebuild: 0, lastSnapAt: 0, graceMs: 250,
+    };
+    const recover = new Function(
+        ...recoverSpec.params,
+        "Gate", "Date", "log", "wakeT", "reviveA", "s", "alive",
+        recoverSpec.body.replace(
+            /\b(want|held|reviving|dead|hold|tries|maxTries|ended|lastRebuild|lastSnapAt|graceMs)\b/g,
+            "s.$1",
+        ),
+    );
+    recover(true, Gate, { now: () => 100_000 }, (m) => { logged = m; }, wakeT, reviveA, rs, (t) => t !== dead);
+    assert.equal(revived, true, "dead toplevel still releases after the grace period");
+    assert.equal(reviveInterval, 125);
+    assert.equal(rs.tries, 0, "no rebuild counted for a dead toplevel");
+    assert.match(logged, /want gone/);
 }
 
 console.log("ok");
