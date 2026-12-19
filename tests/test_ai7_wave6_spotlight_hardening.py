@@ -11,6 +11,7 @@ Covers:
 from __future__ import annotations
 
 import array
+import heapq
 import importlib.util
 import json
 import os
@@ -159,6 +160,19 @@ class TrigramFastPathTests(unittest.TestCase):
         self.assertIn("L3:", mixed[0]["snippet"])
         mtimes = [r["mtime"] for r in results]
         self.assertEqual(mtimes, sorted(mtimes, reverse=True))
+
+    def test_mixed_case_before_exact_case_returns_first_line(self):
+        text = "Foo bar\nfoo bar"
+        idx = {
+            "entries": [],
+            "text_files": [("/corpus/mixed.txt", len(text), 1.0, 1, text, 0)],
+            "trigrams": {"foo": array.array("I", [0])},
+            "over_text_cap": False,
+            "scan_roots": [],
+        }
+        results = self.ss._search_indexed(idx, "foo", "foo", 5)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["snippet"], "L1: Foo bar")
 
     def test_query_latency_and_tracemalloc_peak(self):
         # Warm code paths first.
@@ -391,6 +405,62 @@ class HeapAndDumpsTests(unittest.TestCase):
         scored = [(r["score"], r["mtime"]) for r in results]
         self.assertEqual(scored, sorted(scored, key=lambda s: (-s[0], -s[1])))
         self.assertLess(best_ms, 60.0, f"50k single-char query too slow: {best_ms:.3f} ms")
+
+    def test_limit_zero_and_negative_return_empty(self):
+        ss = _load("ss_ai7w6_limit", SEARCH_CORE_PY)
+        self.addCleanup(ss._close_all_root_indexes)
+        idx = {
+            "entries": [_entry("/corpus/a_file.txt", size=10, mtime=2.0, mns=2)],
+            "text_files": [],
+            "trigrams": {},
+            "over_text_cap": False,
+            "scan_roots": [],
+        }
+        self.assertEqual(ss._search_indexed(idx, "a", "a", 0), [])
+        self.assertEqual(ss._search_indexed(idx, "a", "a", -1), [])
+
+    def test_tie_breaking_matches_legacy_heap_on_equal_score_mtime(self):
+        ss = _load("ss_ai7w6_tie", SEARCH_CORE_PY)
+        self.addCleanup(ss._close_all_root_indexes)
+        mt = 5.0
+        entries = [
+            (f"/corpus/a{i}.txt", False, 10 + i, mt, i, f"a{i}.txt")
+            for i in range(5)
+        ]
+        idx = {
+            "entries": entries,
+            "text_files": [],
+            "trigrams": {},
+            "over_text_cap": False,
+            "scan_roots": [],
+        }
+        # Exact origin/main heap algorithm: equal (sc, mt) evicts the oldest seq.
+        cap = 2
+        top = []
+        seq = 0
+        for path_str, is_dir, sz, emt, _mns, name_low in entries:
+            if "a" not in name_low:
+                continue
+            sc = 95 if name_low.startswith("a") else 75
+            rec = {
+                "path": path_str,
+                "isDir": is_dir,
+                "snippet": "",
+                "size": sz,
+                "mtime": emt,
+                "score": sc,
+            }
+            heapq.heappush(top, (sc, emt, seq, rec))
+            seq += 1
+            if len(top) > cap:
+                heapq.heappop(top)
+        expected = [rec for _sc, _mt, _seq, rec in top]
+        expected.sort(key=lambda r: (-int(r["score"]), -float(r["mtime"])))
+        expected = expected[:1]
+        actual = ss._search_indexed(idx, "a", "a", 1)
+        self.assertEqual(actual, expected)
+        # Regression guard: the buggy '<=' skip kept seq 0 instead of the newer heap winners.
+        self.assertEqual(actual[0]["path"], "/corpus/a3.txt")
 
     def test_dumps_maps_non_finite_floats_to_null(self):
         ss = _load("ss_ai7w6_dumps", SEARCH_CORE_PY)

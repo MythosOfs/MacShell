@@ -1202,17 +1202,22 @@ def _find_lowercase_in_windows(raw_text: str, ql: str) -> int:
     while start < n:
         end = min(start + window, n)
         win = raw_text[start:end]
-        lpos = win.lower().find(ql)
-        if lpos >= 0:
-            acc = 0
-            raw_off = 0
-            for ch in win:
-                nxt = acc + len(ch.lower())
-                if lpos < nxt:
-                    break
-                acc = nxt
-                raw_off += 1
-            return start + raw_off
+        if win.islower():
+            lpos = win.find(ql)
+            if lpos >= 0:
+                return start + lpos
+        else:
+            lpos = win.lower().find(ql)
+            if lpos >= 0:
+                acc = 0
+                raw_off = 0
+                for ch in win:
+                    nxt = acc + len(ch.lower())
+                    if lpos < nxt:
+                        break
+                    acc = nxt
+                    raw_off += 1
+                return start + raw_off
         if end >= n:
             break
         nxt_start = end - overlap
@@ -1262,13 +1267,15 @@ def _query_trigram_text(idx: dict, ql: str, results: list[dict], seen: set[str],
         fpath, sz, mt, _mns, raw_text, _cost = item
         if fpath in seen:
             continue
-        # Zero-alloc exact-case fast path; only mixed-case candidates fall back
-        # to a lazy lowercase window scan.
-        pos = raw_text.find(ql)
-        if pos < 0:
+        # Zero-alloc exact-case fast path only when the body is already fully
+        # lowercase; mixed-case bodies scan windows from offset 0 so the very
+        # first case-insensitive match wins (same as raw_text.lower().find()).
+        if raw_text.islower():
+            pos = raw_text.find(ql)
+        else:
             pos = _find_lowercase_in_windows(raw_text, ql)
-            if pos < 0:
-                continue
+        if pos < 0:
+            continue
         ls = raw_text.rfind("\n", 0, pos) + 1
         le = raw_text.find("\n", pos)
         if le < 0:
@@ -1339,6 +1346,8 @@ def _collect_rg_hits(q: str, scan_roots: list[str], limit: int, cap: int,
 
 def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
     cap = limit * 2
+    if cap <= 0:
+        return []
     results: list[dict] = []
     seen: set[str] = set()
     # Bounded top-``cap`` heap over the full entry scan. No early break: a
@@ -1354,7 +1363,7 @@ def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
         if ql not in name_low:
             continue
         sc = (100 if name_low.startswith(ql) else 80) if is_dir else (95 if name_low.startswith(ql) else 75)
-        if len(top) >= cap and (sc, mt) <= (top[0][0], top[0][1]):
+        if len(top) >= cap and (sc, mt) < (top[0][0], top[0][1]):
             continue
         heapq.heappush(top, (sc, mt, seq, path_str, is_dir, sz))
         seq += 1
