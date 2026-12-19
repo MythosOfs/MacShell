@@ -142,6 +142,11 @@ ShellRoot {
         property int activeSeq: 0
         property bool responded: false      // the password for the current attempt was already sent
         property string queuedPass: ""       // keys typed while a slow PAM attempt is still running
+        // Number of dots the lock screen shows: the password of this attempt plus the keys buffered during a slow
+        // PAM round, so typing never goes unseen. It is a plain property written once at the end of each mutator
+        // below (never a `pass.length + queuedPass.length` binding): fail() moves queuedPass into pass, and a
+        // binding would re-evaluate between those two assignments and flash the dots (double count, then a shrink).
+        property int passLen: 0
         // Settings → Lock Screen → Clock (MACLOCK_CLOCK='{"f":"serif",...}' overrides it, for previews)
         property var clockCfg: { try { return JSON.parse(Quickshell.env("MACLOCK_CLOCK") || "{}"); } catch (e) { return {}; } }
         property bool artBg: true           // blurred album art behind everything while the cover is enlarged (MacShell setting)
@@ -179,6 +184,7 @@ ShellRoot {
             activeSeq = authSeq;
             responded = false;
             queuedPass = "";
+            passLen = pass.length + queuedPass.length;
             busy = true;
             message = "";
             if (!pam.start()) {
@@ -192,11 +198,13 @@ ShellRoot {
         function typePass(text) {
             if (busy) queuedPass += text;
             else pass += text;
+            passLen = pass.length + queuedPass.length;
             message = "";
         }
         function backspacePass(all) {
             if (busy) queuedPass = all ? "" : queuedPass.slice(0, -1);
             else pass = all ? "" : pass.slice(0, -1);
+            passLen = pass.length + queuedPass.length;
         }
         function fail(msg) {
             // invalidate any callback still in flight for the failed round
@@ -204,6 +212,7 @@ ShellRoot {
             // keep what the user typed during the slow attempt, so the next attempt is not lost
             pass = queuedPass;
             queuedPass = "";
+            passLen = pass.length + queuedPass.length;      // one atomic step: the buffered dots stay, the failed attempt's dots go
             message = I18n.tr(msg);
             fails++;
             // exponential backoff (1 s, 2 s, 4 s … capped at 30 s) so an automated retry cannot
@@ -217,6 +226,7 @@ ShellRoot {
             if (!busy) return;
             authSeq++;
             queuedPass = "";
+            passLen = pass.length + queuedPass.length;
             busy = false;
             if (pam.active) pam.abort();
             pamTimeout.stop();
@@ -226,6 +236,7 @@ ShellRoot {
         function unlock() {
             authSeq++;
             queuedPass = "";
+            passLen = pass.length + queuedPass.length;
             unlocking = true;
             unlockGen++;
             unlockTimer.unlockFor = unlockGen;
@@ -287,7 +298,7 @@ ShellRoot {
         onTriggered: lockState.refreshClock()
     }
     Timer { interval: 1500; repeat: true; running: root.preview && Quickshell.env("MACLOCK_TEST_MORPH") === "1"; onTriggered: lockState.use24h = !lockState.use24h }
-    Timer { id: idleTimer; interval: 9000; onTriggered: if (lockState.pass.length === 0 && !lockState.busy) lockState.engaged = false }
+    Timer { id: idleTimer; interval: 9000; onTriggered: if (lockState.passLen === 0 && !lockState.busy) lockState.engaged = false }
     Timer { id: msgTimer; interval: 3500; onTriggered: lockState.message = "" }
     Timer { id: cooldownTimer; onTriggered: lockState.cooldown = false }
     // let the exit animation play, then drop the lock and quit

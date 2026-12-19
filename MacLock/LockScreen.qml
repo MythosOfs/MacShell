@@ -1678,7 +1678,7 @@ Item {
             Accessible.name: I18n.tr("Password")
             Accessible.description: ls.st.capsLock ? I18n.tr("Caps Lock is on")
                                   : (ls.st.busy ? I18n.tr("Authenticating…") : I18n.tr("Enter your password to unlock"))
-            width: (ls.st.pass.length > 0 || ls.st.engaged ? 236 : 210) * ls.u
+            width: (ls.st.passLen > 0 || ls.st.engaged ? 236 : 210) * ls.u
             height: 36 * ls.u
             Behavior on width { NumberAnimation { duration: 450; easing.type: Easing.OutQuint } }
             // pressed: Liquid Glass "squish" (a bit wider, a bit flatter); it stays squished while you hold
@@ -1749,21 +1749,24 @@ Item {
                 text: I18n.tr("Enter Password")
                 color: Qt.rgba(1, 1, 1, 0.62)
                 font.family: ls.fam; font.pixelSize: 14 * ls.u
-                opacity: ls.st.pass.length === 0 ? 1 : 0
+                opacity: ls.st.passLen === 0 ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 140 } }
             }
 
             // password dots: one entry per character, so only the dot you just typed animates in (and only the one you
             // deleted animates out) — the row slides over smoothly as it grows / shrinks; the rest never move or blink
+            // The count is ls.st.passLen (= pass + keys buffered while PAM is busy), so typing during a slow attempt
+            // still shows a dot and Backspace still removes exactly one.
             ListModel { id: dotModel }
             function syncDots() {
-                var want = ls.st.pass.length, alive = 0, i;
+                var want = ls.st.passLen, alive = 0, i;
                 for (i = 0; i < dotModel.count; i++) if (!dotModel.get(i).dying) alive++;
                 while (alive < want) { dotModel.append({ dying: false }); alive++; }
                 for (i = dotModel.count - 1; i >= 0 && alive > want; i--)
                     if (!dotModel.get(i).dying) { dotModel.setProperty(i, "dying", true); alive--; }
             }
-            Connections { target: ls.st; function onPassChanged() { pwBox.syncDots(); } }
+            Connections { target: ls.st; function onPassLenChanged() { pwBox.syncDots(); } }
+            Component.onCompleted: syncDots()   // a surface created later than the typing still shows the dots
             Item {
                 anchors.left: parent.left; anchors.leftMargin: 16 * ls.u
                 anchors.right: ls.st.capsLock ? capsIcon.left : goBtn.left; anchors.rightMargin: 8 * ls.u
@@ -1837,7 +1840,7 @@ Item {
                 anchors.right: parent.right; anchors.rightMargin: 6 * ls.u
                 anchors.verticalCenter: parent.verticalCenter
                 width: 24 * ls.u; height: width
-                readonly property bool on: ls.st.pass.length > 0 || ls.st.busy
+                readonly property bool on: ls.st.passLen > 0 || ls.st.busy
                 opacity: on ? 1 : 0
                 scale: on ? 1 : 0.4
                 Behavior on opacity { NumberAnimation { duration: 200 } }
