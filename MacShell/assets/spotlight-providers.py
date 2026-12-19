@@ -522,12 +522,254 @@ def search(query: str, providers: list[str] | None = None, budget: float = PROVI
     return rank(hits)
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) >= 3 and argv[1] == "search":
+# ── persistent query daemon (AI-PERF-008) ───────────────────────────────────
+
+def _daemon_socket_path() -> str:
+    for key in ("MACSHELL_SPOTLIGHT_DAEMON_SOCKET", "MACSHELL_SPOTLIGHT_PROVIDERS_SOCKET",
+                "MACSHELL_SPOTLIGHT_SOCKET", "MACSHELL_SEARCH_DAEMON_SOCKET"):
+        value = os.environ.get(key)
+        if value:
+            return os.path.abspath(value)
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    path = os.path.join(base, "macbar", "run", "spotlight-providers.sock")
+    if len(path.encode()) > 100:
+        import hashlib
+        path = os.path.join("/tmp", "macshell-%d-%s-sp.sock" %
+                            (os.getuid(), hashlib.sha1(path.encode()).hexdigest()[:10]))
+    return path
+
+
+def _daemon_idle() -> float:
+    for key in ("MACSHELL_SPOTLIGHT_DAEMON_IDLE", "MACSHELL_SPOTLIGHT_IDLE", "MACSHELL_SEARCH_DAEMON_IDLE",
+                "MACSHELL_DAEMON_IDLE"):
+        raw = os.environ.get(key)
+        if raw:
+            try:
+                return max(0.05, min(86400.0, float(raw)))
+            except ValueError:
+                pass
+    return 60.0
+
+
+def _daemon_call(req: dict, timeout: float = 30.0):
+    import json
+    import socket
+    path = _daemon_socket_path()
+
+    def attempt():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
         try:
-            out = search(argv[2][:200])
+            s.connect(path)
+            s.sendall(json.dumps(req, separators=(",", ":")).encode("utf-8") + b"\n")
+            buf = b""
+            while b"\n" not in buf and len(buf) < 4 * 1024 * 1024:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+            if not buf:
+                raise OSError("empty daemon response")
+            resp = json.loads(buf.split(b"\n", 1)[0].decode("utf-8", errors="replace"))
+            if not isinstance(resp, dict) or not resp.get("ok"):
+                raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
+            return resp.get("result")
         finally:
-            kill_children()
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    try:
+        return attempt()
+    except (OSError, ValueError):
+        pass
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    import fcntl
+    import subprocess
+    with open(path + ".lock", "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            return attempt()
+        except (OSError, ValueError):
+            pass
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        subprocess.Popen([sys.executable, "-B", os.path.abspath(__file__), "serve"], env=env,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+        deadline = time.monotonic() + 5.0
+        last_error = None
+        while time.monotonic() < deadline:
+            try:
+                return attempt()
+            except (OSError, ValueError) as error:
+                last_error = error
+                time.sleep(0.01)
+        raise OSError(f"spotlight daemon did not start: {last_error}")
+
+
+def serve() -> int:
+    import json
+    import select
+    import signal
+    import socket
+    path = _daemon_socket_path()
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    try:
+        dir_info = os.lstat(directory)
+        if not stat.S_ISDIR(dir_info.st_mode) or dir_info.st_uid != os.getuid():
+            return 1
+    except OSError:
+        return 1
+    if os.path.lexists(path):
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            probe.settimeout(0.2)
+            probe.connect(path)
+            return 0                    # another daemon already serves this socket
+        except OSError:
+            try:
+                info = os.lstat(path)
+                if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid():
+                    os.unlink(path)
+            except OSError:
+                return 1
+        finally:
+            probe.close()
+    old_umask = os.umask(0o177)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        srv.bind(path)                  # 0600 from creation, never world-connectable in between
+    except OSError:
+        os.umask(old_umask)
+        srv.close()
+        return 1
+    finally:
+        os.umask(old_umask)
+    try:
+        os.chmod(path, 0o600)
+        bound_inode = os.lstat(path).st_ino
+        srv.listen(64)
+        srv.setblocking(False)
+    except OSError:
+        srv.close()
+        return 1
+    idle = _daemon_idle()
+    stop = threading.Event()
+    active = [0]
+    active_lock = threading.Lock()
+    last = [time.monotonic()]
+
+    def on_signal(_sig, _frame):
+        stop.set()
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+
+    def handle(conn) -> None:
+        try:
+            conn.settimeout(max(1.0, min(30.0, idle + 5.0)))
+            buf = b""
+            while not stop.is_set():
+                try:
+                    chunk = conn.recv(65536)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                if len(buf) > 4 * 1024 * 1024:
+                    break
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if not line.strip():
+                        continue
+                    try:
+                        req = json.loads(line.decode("utf-8", errors="replace"))
+                    except ValueError:
+                        resp = {"ok": False, "error": "bad request"}
+                    else:
+                        req = req if isinstance(req, dict) else {}
+                        op = req.get("op") or req.get("cmd")
+                        if op in ("stop", "shutdown"):
+                            resp = {"ok": True, "result": {"stopped": True}}
+                            stop.set()
+                        elif op == "search":
+                            try:
+                                resp = {"ok": True, "result": search(str(req.get("query") or "")[:200])}
+                            except Exception as error:
+                                resp = {"ok": False, "error": str(error)}
+                        else:
+                            resp = {"ok": False, "error": "unsupported request"}
+                    try:
+                        conn.sendall(json.dumps(resp, separators=(",", ":")).encode("utf-8") + b"\n")
+                    except OSError:
+                        return
+                    last[0] = time.monotonic()
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            with active_lock:
+                active[0] -= 1
+                last[0] = time.monotonic()
+
+    while not stop.is_set():
+        with active_lock:
+            busy = active[0] > 0
+            remaining = idle - (time.monotonic() - last[0])
+        if remaining <= 0 and not busy:
+            break
+        timeout = 0.5 if busy else max(0.01, min(0.5, remaining))
+        try:
+            ready, _, _ = select.select([srv], [], [], timeout)
+        except (OSError, ValueError):
+            break
+        if not ready:
+            if not os.path.exists(path):
+                break
+            continue
+        try:
+            conn, _ = srv.accept()
+        except (BlockingIOError, InterruptedError):
+            continue
+        except OSError:
+            break
+        with active_lock:
+            active[0] += 1
+            last[0] = time.monotonic()
+        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+    kill_children()
+    try:
+        srv.close()
+    except OSError:
+        pass
+    try:
+        info = os.lstat(path)
+        if stat.S_ISSOCK(info.st_mode) and info.st_ino == bound_inode:
+            os.unlink(path)
+    except OSError:
+        pass
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) >= 2 and argv[1] == "serve":
+        return serve()
+    if len(argv) >= 3 and argv[1] == "search":
+        query = argv[2][:200]
+        try:
+            out = _daemon_call({"op": "search", "query": query})
+        except Exception:
+            try:
+                out = search(query)
+            finally:
+                kill_children()
         if out:
             import json
             sys.stdout.write(json.dumps(out, separators=(",", ":")))
@@ -535,6 +777,12 @@ def main(argv: list[str]) -> int:
             sys.stdout.write("[]")
         sys.stdout.flush()
         os._exit(0)                     # do not wait for a provider thread that missed its deadline
+    if len(argv) >= 2 and argv[1] == "stop":
+        try:
+            _daemon_call({"op": "stop"})
+        except Exception:
+            pass
+        return 0
     sys.stdout.write("[]")
     return 0
 

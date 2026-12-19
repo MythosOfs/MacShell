@@ -401,38 +401,75 @@ def _write_search_db(docs: list) -> None:
             pass
 
 
+_DB_CACHE = {"key": None, "conn": None, "lock": None}
+
+
+def _db_connection(db_path):
+    """Reuse one read-only connection while the db/snapshot inode is unchanged (sub-ms fallback queries in the
+    persistent daemon)."""
+    sqlite3 = _sqlite3()
+    dstat = os.stat(db_path)
+    sstat = os.stat(snapshot_path())
+    key = (str(db_path), dstat.st_ino, dstat.st_size, dstat.st_mtime_ns,
+           sstat.st_ino, sstat.st_size, sstat.st_mtime_ns)
+    cache = _DB_CACHE
+    if cache["conn"] is not None and cache["key"] == key:
+        return cache["conn"], key
+    if cache["conn"] is not None:
+        try:
+            cache["conn"].close()
+        except Exception:
+            pass
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, check_same_thread=False)
+    cache["conn"], cache["key"] = conn, key
+    return conn, key
+
+
 def _db_search(q: str, terms: list[str], limit: int):
     """fallback_search over the search db; None when the db is missing or older than snapshot.json."""
     sqlite3 = _sqlite3()
     try:
         stamp = _snapshot_stamp()
-        with _lazy("contextlib").closing(sqlite3.connect(f"file:{search_db_path()}?mode=ro", uri=True)) as db:
-            row = db.execute("SELECT v FROM meta WHERE k='snapshot'").fetchone()
-            if not row or row[0] != stamp:
-                return None
-            # Python's `term in hay` per term (duplicates count, as before) and the phrase bonus, in SQL.
-            cols = " + ".join("(instr(d.hay, ?) > 0)" for _ in terms)
-            sel = f"SELECT d.pos, instr(d.hay, ?) > 0, {cols} FROM docs d"
-            if all(len(t) >= 3 for t in terms):
-                # trigram: a quoted string matches exactly the documents that contain it as a substring
-                match = " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
-                rows = db.execute(sel + " JOIN fts ON fts.rowid = d.pos WHERE fts MATCH ? ORDER BY d.pos",
-                                  (q, *terms, match)).fetchall()
-            else:
-                rows = db.execute(sel + " ORDER BY d.pos", (q, *terms)).fetchall()
-            scored = []
-            for pos, phrase, matched in rows:
-                if not matched:
-                    continue
-                score = (20.0 if phrase else 0.0) + matched * 6.0 + min(len(terms), matched) / max(len(terms), 1) * 8.0
-                scored.append((pos, round(score, 2)))
-            scored.sort(key=lambda r: -r[1])
-            top = scored[:limit]
-            if not top:
-                return []
-            info = {r[0]: r[1:] for r in db.execute(
-                f"SELECT pos, id, kind, title, text, path FROM docs WHERE pos IN ({','.join('?' * len(top))})",
-                [pos for pos, _ in top])}
+        db_path = search_db_path()
+        cache = _DB_CACHE
+        if cache["lock"] is None:
+            cache["lock"] = _lazy("threading").Lock()
+        with cache["lock"]:
+            db, key = _db_connection(db_path)
+            try:
+                row = db.execute("SELECT v FROM meta WHERE k='snapshot'").fetchone()
+                if not row or row[0] != stamp:
+                    return None
+                # Python's `term in hay` per term (duplicates count, as before) and the phrase bonus, in SQL.
+                cols = " + ".join("(instr(d.hay, ?) > 0)" for _ in terms)
+                sel = f"SELECT d.pos, instr(d.hay, ?) > 0, {cols} FROM docs d"
+                if all(len(t) >= 3 for t in terms):
+                    # trigram: a quoted string matches exactly the documents that contain it as a substring
+                    match = " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
+                    rows = db.execute(sel + " JOIN fts ON fts.rowid = d.pos WHERE fts MATCH ? ORDER BY d.pos",
+                                      (q, *terms, match)).fetchall()
+                else:
+                    rows = db.execute(sel + " ORDER BY d.pos", (q, *terms)).fetchall()
+                scored = []
+                for pos, phrase, matched in rows:
+                    if not matched:
+                        continue
+                    score = (20.0 if phrase else 0.0) + matched * 6.0 + min(len(terms), matched) / max(len(terms), 1) * 8.0
+                    scored.append((pos, round(score, 2)))
+                scored.sort(key=lambda r: -r[1])
+                top = scored[:limit]
+                if not top:
+                    return []
+                info = {r[0]: r[1:] for r in db.execute(
+                    f"SELECT pos, id, kind, title, text, path FROM docs WHERE pos IN ({','.join('?' * len(top))})",
+                    [pos for pos, _ in top])}
+            except Exception:
+                try:
+                    db.close()
+                except Exception:
+                    pass
+                cache["conn"], cache["key"] = None, None
+                raise
     except (OSError, UnicodeError, sqlite3.Error):
         return None
     results = []
@@ -568,12 +605,280 @@ def fallback_search(query: str, limit: int = 8, snapshot: dict | None = None) ->
     return results[:limit]
 
 
+# ── local embedding fallback (AI-BUG-011) ───────────────────────────────────
+
+_EMBED = {"proc": None, "url": "", "key": "", "lock": None}
+
+
+def _embed_endpoint_from_env() -> str:
+    for name in ("MACSHELL_EMBED_URL", "MACSHELL_SEMANTIC_EMBED_URL", "MACSHELL_EMBEDDING_URL"):
+        raw = (os.environ.get(name) or "").strip()
+        if not raw:
+            continue
+        if raw.lower() in ("0", "off", "none", "false", "disable", "disabled"):
+            return ""
+        if "://" not in raw:
+            raw = "http://" + raw
+        raw = raw.rstrip("/")
+        if raw.endswith("/v1/embeddings"):
+            return raw
+        if raw.endswith("/v1"):
+            return raw + "/embeddings"
+        return raw + "/v1/embeddings"
+    port = (os.environ.get("MACSHELL_EMBED_PORT") or "").strip()
+    if port.isdigit():
+        return f"http://127.0.0.1:{int(port)}/v1/embeddings"
+    return ""
+
+
+def _stop_local_embedding() -> None:
+    proc = _EMBED.get("proc")
+    _EMBED.update(proc=None, url="", key="")
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=3)
+            except Exception:
+                pass
+
+
+_RUNTIME_CACHE = [None]
+
+
+def _embedding_runtime():
+    if _RUNTIME_CACHE[0] is None:
+        try:
+            import importlib.util
+            runtime_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai_runtime.py")
+            spec = importlib.util.spec_from_file_location("macshell_ai_runtime", runtime_path)
+            runtime = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(runtime)
+            _RUNTIME_CACHE[0] = (runtime, runtime.embedding_server_flags(cpu_only=True, ))
+        except Exception:
+            _RUNTIME_CACHE[0] = False
+    return _RUNTIME_CACHE[0] or None
+
+
+def _start_local_embedding() -> str:
+    """Start the local jina embedding server (llama-server, CPU-only) only when its model file exists."""
+    loaded = _embedding_runtime()
+    if not loaded:
+        return ""
+    runtime, flags = loaded
+    try:
+        model = (os.environ.get("MACSHELL_EMBED_MODEL") or "").strip() or runtime.default_model_path("embedding")
+        model = os.path.expanduser(model)
+    except Exception:
+        return ""
+    if not model or not os.path.isfile(model):
+        return ""
+    binary = (os.environ.get("MACSHELL_LLAMA_SERVER") or "").strip() or _shutil().which("llama-server")
+    if not binary or not os.path.isfile(binary) or not os.access(binary, os.X_OK):
+        return ""
+    sock = _lazy("socket").socket()
+    try:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    finally:
+        sock.close()
+    import subprocess
+    env = dict(os.environ)
+    proc = subprocess.Popen([binary, "-m", model, *flags, "--host", "127.0.0.1", "--port", str(port), "--no-webui"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=env, start_new_session=True, close_fds=True)
+    url = f"http://127.0.0.1:{port}/v1/embeddings"
+    try:
+        timeout = float(os.environ.get("MACSHELL_EMBED_START_TIMEOUT") or 30.0)
+    except ValueError:
+        timeout = 30.0
+    deadline = time.monotonic() + max(1.0, timeout)
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return ""
+        try:
+            with _lazy("socket").create_connection(("127.0.0.1", port), 0.2, timeout=max(0.05, deadline - time.monotonic())) as s:
+                s.sendall(b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+                data = s.recv(256)
+            if b" 200 " in data:
+                _EMBED.update(proc=proc, url=url, key="local-jina")
+                return url
+        except OSError:
+            pass
+        time.sleep(0.05)
+    try:
+        proc.terminate()
+        proc.wait(timeout=2)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    return ""
+
+
+def embedding_url() -> tuple[str, str]:
+    """(endpoint, cache key). Empty endpoint disables the embedding fallback."""
+    env_url = _embed_endpoint_from_env()
+    if env_url:
+        return env_url, env_url
+    if _EMBED.get("proc") is not None and _EMBED["proc"].poll() is None:
+        return _EMBED["url"], _EMBED["key"]
+    url = _start_local_embedding()
+    return (url, "local-jina") if url else ("", "")
+
+
+def _embed_post(url: str, texts: list[str], timeout: float = 30.0) -> list[list[float]] | None:
+    rest = url.split("://", 1)[-1]
+    hostport, _, path = rest.partition("/")
+    path = "/" + path
+    body = _json().dumps({"input": texts}).encode("utf-8")
+    try:
+        http = _lazy("http.client")
+        conn_cls = http.HTTPSConnection if url.startswith("https://") else http.HTTPConnection
+        with _lazy("contextlib").closing(conn_cls(hostport, timeout=timeout)) as conn:
+            conn.request("POST", path, body, {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            raw = response.read(32 * 1024 * 1024)
+            if response.status != 200:
+                return None
+            data = _json().loads(raw)
+    except (OSError, ValueError, _lazy("http.client").HTTPException):
+        return None
+    rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or len(rows) != len(texts):
+        return None
+    if all(isinstance(r, dict) and isinstance(r.get("index"), int) for r in rows):
+        rows = sorted(rows, key=lambda r: r["index"])
+    vectors: list[list[float]] = []
+    for row in rows:
+        vec = row.get("embedding") if isinstance(row, dict) else None
+        if not isinstance(vec, list) or not vec:
+            return None
+        try:
+            floats = [float(x) for x in vec]
+        except (TypeError, ValueError):
+            return None
+        norm = sum(x * x for x in floats) ** 0.5
+        if norm <= 0 or norm != norm:
+            return None
+        vectors.append([x / norm for x in floats])
+    return vectors
+
+
+def _embed_cache_path():
+    return cache_root() / "embeddings.sqlite3"
+
+
+def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict] | None:
+    snapshot = load_snapshot()
+    if not snapshot:
+        return None
+    qvecs = _embed_post(endpoint, [query], timeout=10.0)
+    if not qvecs:
+        return None
+    qvec = qvecs[0]
+    sqlite3 = _sqlite3()
+    cache = _embed_cache_path()
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(cache.parent, 0o700)
+        except OSError:
+            pass
+        with _lazy("contextlib").closing(sqlite3.connect(str(cache), timeout=5)) as db:
+            try:
+                os.chmod(cache, 0o600)
+            except OSError:
+                pass
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("CREATE TABLE IF NOT EXISTS embeddings("
+                       "id TEXT NOT NULL, model TEXT NOT NULL, digest TEXT NOT NULL, vec BLOB NOT NULL, "
+                       "PRIMARY KEY(id, model))")
+            docs = list(snapshot.values())
+            try:
+                max_docs = max(1, int(os.environ.get("MACSHELL_SEMANTIC_EMBED_MAX_DOCS") or 400))
+            except ValueError:
+                max_docs = 400
+            if len(docs) > max_docs:
+                terms = _token_re().findall(query.lower())[:12]
+                def priority(doc):
+                    hay = (str(doc.get("title") or "") + "\n" + str(doc.get("text") or "")).lower()
+                    lexical = sum(1 for t in terms if t in hay)
+                    return (-lexical, -float(doc.get("mtime") or 0))
+                docs = sorted(docs, key=priority)[:max_docs]
+            digests = {}
+            for doc in docs:
+                ident = str(doc.get("id") or "")
+                digests[ident] = _digest(_doc_content(doc))
+            cached: dict[str, tuple[bytes, int]] = {}
+            for ident, dig in digests.items():
+                row = db.execute("SELECT digest, vec FROM embeddings WHERE id=? AND model=?",
+                                 (ident, key)).fetchone()
+                if row and row[0] == dig and isinstance(row[1], (bytes, bytearray)) and len(row[1]) >= 4 and len(row[1]) % 4 == 0:
+                    cached[ident] = (bytes(row[1]), len(row[1]) // 4)
+            missing = [doc for doc in docs if str(doc.get("id") or "") not in cached]
+            changed = False
+            batch_size = 32
+            for start in range(0, len(missing), batch_size):
+                batch = missing[start:start + batch_size]
+                inputs = [str(doc.get("title") or "") + "\n" + str(doc.get("text") or "")[:2000] for doc in batch]
+                vectors = _embed_post(endpoint, inputs, timeout=60.0)
+                if not vectors:
+                    break
+                for doc, vec in zip(batch, vectors):
+                    ident = str(doc.get("id") or "")
+                    raw = _lazy("array").array("f", vec).tobytes()
+                    db.execute("INSERT OR REPLACE INTO embeddings(id, model, digest, vec) VALUES (?,?,?,?)",
+                               (ident, key, digests[ident], raw))
+                    cached[ident] = (raw, len(vec))
+                changed = True
+            if changed:
+                db.commit()
+    except (OSError, UnicodeError, sqlite3.Error, ValueError):
+        return None
+    scored = []
+    for doc in docs:
+        ident = str(doc.get("id") or "")
+        entry = cached.get(ident)
+        if not entry:
+            continue
+        raw, dim = entry
+        if dim != len(qvec):
+            continue
+        arr = _lazy("array").array("f")
+        arr.frombytes(raw)
+        if len(arr) != dim:
+            continue
+        score = sum(a * b for a, b in zip(arr, qvec))
+        title = str(doc.get("title") or "")
+        snippet = str(doc.get("text") or "").strip().replace("\n", " ")
+        scored.append((score, {"id": ident, "kind": doc.get("kind", "file"), "title": _clean(title, 120),
+                               "sub": _clean(snippet, 160), "path": doc.get("path", ""),
+                               "score": round(float(score) * 100.0, 2)}))
+    if not scored:
+        return None
+    scored.sort(key=lambda r: -r[0])
+    return [hit for _, hit in scored[:limit]]
+
+
 def search(query: str, limit: int = 8, url: str | None = None, force_fallback: bool = False) -> list[dict]:
     if not str(query or "").strip():
         return []
     if not force_fallback and xerj_available(url):
         try:
             hits = xerj_search(query, limit, url)
+            if hits:
+                return hits
+        except Exception:
+            pass
+    endpoint, key = embedding_url()
+    if endpoint:
+        try:
+            hits = _embed_search(str(query), limit, endpoint, key)
             if hits:
                 return hits
         except Exception:
@@ -618,8 +923,266 @@ def status() -> dict:
             "docs_dir": str(docs_dir())}
 
 
+# ── persistent query daemon (AI-PERF-008) ───────────────────────────────────
+
+def _daemon_socket_path() -> str:
+    for key in ("MACSHELL_SEMANTIC_DAEMON_SOCKET", "MACSHELL_SEMANTIC_SEARCH_SOCKET",
+                "MACSHELL_SEMANTIC_SOCKET", "MACSHELL_SEARCH_DAEMON_SOCKET"):
+        value = os.environ.get(key)
+        if value:
+            return os.path.abspath(value)
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    path = os.path.join(cache, "macbar", "run", "semantic-search.sock")
+    if len(path.encode()) > 100:
+        import hashlib
+        path = os.path.join("/tmp", "macshell-%d-%s-sem.sock" %
+                            (os.getuid(), hashlib.sha1(path.encode()).hexdigest()[:10]))
+    return path
+
+
+def _daemon_idle() -> float:
+    for key in ("MACSHELL_SEMANTIC_DAEMON_IDLE", "MACSHELL_SEMANTIC_IDLE", "MACSHELL_SEARCH_DAEMON_IDLE",
+                "MACSHELL_DAEMON_IDLE"):
+        raw = os.environ.get(key)
+        if raw:
+            try:
+                return max(0.05, min(86400.0, float(raw)))
+            except ValueError:
+                pass
+    return 60.0
+
+
+def _daemon_call(req: dict, timeout: float = 30.0):
+    import socket
+    path = _daemon_socket_path()
+
+    def attempt():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect(path)
+            s.sendall(_json().dumps(req, separators=(",", ":")).encode("utf-8") + b"\n")
+            buf = b""
+            while b"\n" not in buf and len(buf) < 4 * 1024 * 1024:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+            if not buf:
+                raise OSError("empty daemon response")
+            resp = _json().loads(buf.split(b"\n", 1)[0].decode("utf-8", errors="replace"))
+            if not isinstance(resp, dict) or not resp.get("ok"):
+                raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
+            return resp.get("result")
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    try:
+        return attempt()
+    except (OSError, ValueError):
+        pass
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    import fcntl
+    import subprocess
+    with open(path + ".lock", "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            return attempt()
+        except (OSError, ValueError):
+            pass
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        subprocess.Popen([sys.executable, "-B", os.path.abspath(__file__), "serve"], env=env,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+        deadline = time.monotonic() + 5.0
+        last_error = None
+        while time.monotonic() < deadline:
+            try:
+                return attempt()
+            except (OSError, ValueError) as error:
+                last_error = error
+                time.sleep(0.01)
+        raise OSError(f"semantic daemon did not start: {last_error}")
+
+
+def _daemon_dispatch(req: dict) -> dict:
+    op = req.get("op") or req.get("cmd")
+    if op == "search":
+        query = str(req.get("query") or "")
+        try:
+            limit = max(1, min(40, int(req.get("limit", 8))))
+        except (TypeError, ValueError):
+            limit = 8
+        return {"ok": True, "result": search(query, limit)}
+    if op == "status":
+        return {"ok": True, "result": status()}
+    if op == "snapshot":
+        return {"ok": True, "result": list(load_snapshot().values())}
+    if op == "index":
+        return {"ok": True, "result": index(force=bool(req.get("force")))}
+    return {"ok": False, "error": "unsupported request"}
+
+
+def serve() -> int:
+    import select
+    import signal
+    import socket
+    path = _daemon_socket_path()
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    try:
+        info = os.lstat(directory)
+        if not _lazy("stat").S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return 1
+    except (OSError, AttributeError):
+        return 1
+    if os.path.lexists(path):
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            probe.settimeout(0.2)
+            probe.connect(path)
+            return 0
+        except OSError:
+            try:
+                st = os.lstat(path)
+                if _lazy("stat").S_ISSOCK(st.st_mode) and st.st_uid == os.getuid():
+                    os.unlink(path)
+            except OSError:
+                return 1
+        finally:
+            probe.close()
+    old_umask = os.umask(0o177)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        srv.bind(path)
+    except OSError:
+        os.umask(old_umask)
+        srv.close()
+        return 1
+    finally:
+        os.umask(old_umask)
+    try:
+        os.chmod(path, 0o600)
+        bound_inode = os.lstat(path).st_ino
+        srv.listen(64)
+        srv.setblocking(False)
+    except OSError:
+        srv.close()
+        return 1
+    idle = _daemon_idle()
+    stop = _lazy("threading").Event()
+    active = [0]
+    active_lock = _lazy("threading").Lock()
+    last = [time.monotonic()]
+
+    def on_signal(_sig, _frame):
+        stop.set()
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+
+    def handle(conn) -> None:
+        try:
+            conn.settimeout(max(1.0, min(60.0, idle + 5.0)))
+            buf = b""
+            while not stop.is_set():
+                try:
+                    chunk = conn.recv(2097152)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                if len(buf) > 16 * 1024 * 1024:
+                    break
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if not line.strip():
+                        continue
+                    try:
+                        req = _json().loads(line.decode("utf-8", errors="replace"))
+                    except ValueError:
+                        resp = {"ok": False, "error": "bad request"}
+                    else:
+                        req = req if isinstance(req, dict) else {}
+                        op = req.get("op") or req.get("cmd")
+                        if op in ("stop", "shutdown"):
+                            resp = {"ok": True, "result": {"stopped": True}}
+                            stop.set()
+                        else:
+                            try:
+                                resp = _daemon_dispatch(req)
+                            except Exception as error:
+                                resp = {"ok": False, "error": str(error)}
+                    try:
+                        conn.sendall(_json().dumps(resp, separators=(",", ":")).encode("utf-8") + b"\n")
+                    except OSError:
+                        return
+                    last[0] = time.monotonic()
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            with active_lock:
+                active[0] -= 1
+                last[0] = time.monotonic()
+
+    while not stop.is_set():
+        with active_lock:
+            busy = active[0] > 0
+            remaining = idle - (time.monotonic() - last[0])
+        if remaining <= 0 and not busy:
+            break
+        timeout = 0.5 if busy else max(0.01, min(0.5, remaining))
+        try:
+            ready, _, _ = select.select([srv], [], [], timeout)
+        except (OSError, ValueError):
+            break
+        if not ready:
+            if not os.path.exists(path):
+                break
+            continue
+        try:
+            conn, _ = srv.accept()
+        except (BlockingIOError, InterruptedError):
+            continue
+        except OSError:
+            break
+        with active_lock:
+            active[0] += 1
+            last[0] = time.monotonic()
+        _lazy("threading").Thread(target=handle, args=(conn,), daemon=True).start()
+    _stop_local_embedding()
+    try:
+        srv.close()
+    except OSError:
+        pass
+    try:
+        st = os.lstat(path)
+        if _lazy("stat").S_ISSOCK(st.st_mode) and st.st_ino == bound_inode:
+            os.unlink(path)
+    except OSError:
+        pass
+    return 0
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "serve":
+        return serve()
+    if cmd == "stop":
+        try:
+            _daemon_call({"op": "stop"})
+        except Exception:
+            pass
+        return 0
     if cmd == "search" and len(argv) >= 3:
         limit = 8
         if "--limit" in argv:
@@ -627,11 +1190,17 @@ def main(argv: list[str]) -> int:
                 limit = max(1, min(40, int(argv[argv.index("--limit") + 1])))
             except (ValueError, IndexError):
                 pass
-        out = search(argv[2], limit)
+        try:
+            out = _daemon_call({"op": "search", "query": argv[2], "limit": limit})
+        except Exception:
+            out = search(argv[2], limit)
     elif cmd == "index":
         out = index(force="--force" in argv)
     elif cmd == "status":
-        out = status()
+        try:
+            out = _daemon_call({"op": "status"})
+        except Exception:
+            out = status()
     elif cmd == "snapshot":
         out = list(load_snapshot().values())
     else:
@@ -640,6 +1209,9 @@ def main(argv: list[str]) -> int:
     sys.stdout.write(_json().dumps(out, ensure_ascii=False, separators=(",", ":")))
     return 0
 
+
+import atexit as _atexit
+_atexit.register(_stop_local_embedding)
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv))
