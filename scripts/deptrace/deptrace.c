@@ -65,6 +65,16 @@ static pid_t g_log_pid = -1;
 static dev_t g_log_dev = 0;
 static ino_t g_log_ino = 0;
 
+static char g_log_path[PATH_MAX];
+static char g_enc_buf[LOG_BUF_MAX];
+static char g_rec_buf[LOG_BUF_MAX];
+static char g_abs_buf[PATH_MAX];
+static char g_base_buf[PATH_MAX];
+static char g_joined_buf[PATH_MAX * 2];
+static char g_cand_buf[PATH_MAX];
+static size_t g_norm_lens[512];
+static char g_fd_target_buf[PATH_MAX];
+
 static struct dedup_entry g_dedup[DEDUP_SLOTS];
 
 static __thread int g_in_hook = 0;
@@ -311,17 +321,6 @@ static void close_log_fd_locked(void) {
     }
 }
 
-static void close_log_fd_if_proc_fd(const char *abs_path) {
-    if (!g_enabled || !abs_path || !is_proc_fd_dir(abs_path)) {
-        return;
-    }
-    int saved = errno;
-    pthread_mutex_lock(&g_mu);
-    close_log_fd_locked();
-    pthread_mutex_unlock(&g_mu);
-    errno = saved;
-}
-
 static int ensure_log_fd_locked(void) {
     if (!g_enabled || g_trace_dir_len == 0) {
         return -1;
@@ -343,23 +342,22 @@ static int ensure_log_fd_locked(void) {
         memset(g_dedup, 0, sizeof(g_dedup));
     }
 
-    char log_path[PATH_MAX];
     char pid_buf[32];
     size_t pid_len = fmt_uint((unsigned long)cur_pid, pid_buf, sizeof(pid_buf));
-    if (g_trace_dir_len + 1 + pid_len + 4 + 1 > sizeof(log_path)) {
+    if (g_trace_dir_len + 1 + pid_len + 4 + 1 > sizeof(g_log_path)) {
         return -1;
     }
     size_t pos = 0;
-    memcpy(log_path + pos, g_trace_dir, g_trace_dir_len);
+    memcpy(g_log_path + pos, g_trace_dir, g_trace_dir_len);
     pos += g_trace_dir_len;
-    log_path[pos++] = '/';
-    memcpy(log_path + pos, pid_buf, pid_len);
+    g_log_path[pos++] = '/';
+    memcpy(g_log_path + pos, pid_buf, pid_len);
     pos += pid_len;
-    memcpy(log_path + pos, ".log", 4);
+    memcpy(g_log_path + pos, ".log", 4);
     pos += 4;
-    log_path[pos] = '\0';
+    g_log_path[pos] = '\0';
 
-    int raw_fd = (int)syscall(SYS_openat, AT_FDCWD, log_path,
+    int raw_fd = (int)syscall(SYS_openat, AT_FDCWD, g_log_path,
                               O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (raw_fd < 0) {
         return -1;
@@ -427,8 +425,9 @@ static void write_record_locked(char tag, const char *payload, size_t len) {
         return;
     }
     /* Encode paths containing CR/LF using lowercase tag (r/l/s/x) with %25/%0A/%0D
-     * escapes so multi-line records are never emitted and real POSIX paths stay tracked. */
-    char enc_buf[LOG_BUF_MAX];
+     * escapes so multi-line records are never emitted and real POSIX paths stay tracked.
+     * Uses g_enc_buf/g_rec_buf (protected by g_mu) so vfork() children with tiny stacks
+     * (e.g. Qt QProcess clone(CLONE_VM|CLONE_VFORK)) never smash the parent stack frame. */
     bool needs_enc = false;
     if (tag != 'E') {
         for (size_t i = 0; i < len; i++) {
@@ -448,23 +447,23 @@ static void write_record_locked(char tag, const char *payload, size_t len) {
                     overflow = true;
                     break;
                 }
-                enc_buf[o++] = '%';
+                g_enc_buf[o++] = '%';
                 if (ch == '\n') {
-                    enc_buf[o++] = '0';
-                    enc_buf[o++] = 'A';
+                    g_enc_buf[o++] = '0';
+                    g_enc_buf[o++] = 'A';
                 } else if (ch == '\r') {
-                    enc_buf[o++] = '0';
-                    enc_buf[o++] = 'D';
+                    g_enc_buf[o++] = '0';
+                    g_enc_buf[o++] = 'D';
                 } else {
-                    enc_buf[o++] = '2';
-                    enc_buf[o++] = '5';
+                    g_enc_buf[o++] = '2';
+                    g_enc_buf[o++] = '5';
                 }
             } else {
                 if (o + 1 > LOG_BUF_MAX - 3) {
                     overflow = true;
                     break;
                 }
-                enc_buf[o++] = (char)ch;
+                g_enc_buf[o++] = (char)ch;
             }
         }
         if (overflow) {
@@ -482,7 +481,7 @@ static void write_record_locked(char tag, const char *payload, size_t len) {
                 len = strlen(payload);
             }
             if (tag != 'E') {
-                payload = enc_buf;
+                payload = g_enc_buf;
                 len = o;
             }
         }
@@ -501,13 +500,12 @@ static void write_record_locked(char tag, const char *payload, size_t len) {
         return;
     }
 
-    char buf[LOG_BUF_MAX];
-    buf[0] = tag;
-    buf[1] = ' ';
-    memcpy(buf + 2, payload, len);
-    buf[2 + len] = '\n';
+    g_rec_buf[0] = tag;
+    g_rec_buf[1] = ' ';
+    memcpy(g_rec_buf + 2, payload, len);
+    g_rec_buf[2 + len] = '\n';
     size_t total = len + 3;
-    ssize_t rc = write(fd, buf, total);
+    ssize_t rc = write(fd, g_rec_buf, total);
     (void)rc;
 }
 
@@ -525,11 +523,10 @@ static void log_record(char tag, const char *payload) {
     errno = saved;
 }
 
-static int normalize_path(const char *in, char *out, size_t out_sz) {
+static int normalize_path_locked(const char *in, char *out, size_t out_sz) {
     if (!in || in[0] != '/' || out_sz < 2) {
         return -1;
     }
-    size_t lens[512];
     size_t depth = 0;
     size_t pos = 0;
     const char *p = in;
@@ -552,17 +549,17 @@ static int normalize_path(const char *in, char *out, size_t out_sz) {
         if (clen == 2 && start[0] == '.' && start[1] == '.') {
             if (depth > 0) {
                 depth--;
-                pos = lens[depth];
+                pos = g_norm_lens[depth];
             }
             continue;
         }
-        if (depth >= (sizeof(lens) / sizeof(lens[0]))) {
+        if (depth >= (sizeof(g_norm_lens) / sizeof(g_norm_lens[0]))) {
             return -1;
         }
         if (pos + 1 + clen + 1 > out_sz) {
             return -1;
         }
-        lens[depth++] = pos;
+        g_norm_lens[depth++] = pos;
         out[pos++] = '/';
         memcpy(out + pos, start, clen);
         pos += clen;
@@ -576,18 +573,17 @@ static int normalize_path(const char *in, char *out, size_t out_sz) {
     return 0;
 }
 
-static int resolve_path(int dirfd, const char *path, char *out, size_t out_sz) {
+static int resolve_path_locked(int dirfd, const char *path, char *out, size_t out_sz) {
     if (!path || !path[0]) {
         return -1;
     }
     if (path[0] == '/') {
-        return normalize_path(path, out, out_sz);
+        return normalize_path_locked(path, out, out_sz);
     }
 
-    char base[PATH_MAX];
     if (dirfd == AT_FDCWD) {
-        long rc = syscall(SYS_getcwd, base, sizeof(base));
-        if (rc <= 0 || base[0] != '/') {
+        long rc = syscall(SYS_getcwd, g_base_buf, sizeof(g_base_buf));
+        if (rc <= 0 || g_base_buf[0] != '/') {
             return -3;
         }
     } else if (dirfd >= 0) {
@@ -597,59 +593,70 @@ static int resolve_path(int dirfd, const char *path, char *out, size_t out_sz) {
         memcpy(linkp, "/proc/self/fd/", 14);
         memcpy(linkp + 14, fd_buf, fdl);
         linkp[14 + fdl] = '\0';
-        long n = syscall(SYS_readlinkat, AT_FDCWD, linkp, base, sizeof(base) - 1);
-        if (n <= 0 || base[0] != '/') {
+        long n = syscall(SYS_readlinkat, AT_FDCWD, linkp, g_base_buf, sizeof(g_base_buf) - 1);
+        if (n <= 0 || g_base_buf[0] != '/') {
             return -3;
         }
-        base[n] = '\0';
+        g_base_buf[n] = '\0';
     } else {
         return -3;
     }
 
-    char joined[PATH_MAX * 2];
-    size_t blen = strlen(base);
+    size_t blen = strlen(g_base_buf);
     size_t plen = strlen(path);
-    if (blen + 1 + plen + 1 > sizeof(joined)) {
+    if (blen + 1 + plen + 1 > sizeof(g_joined_buf)) {
         return -1;
     }
-    memcpy(joined, base, blen);
-    joined[blen] = '/';
-    memcpy(joined + blen + 1, path, plen + 1);
-    return normalize_path(joined, out, out_sz);
+    memcpy(g_joined_buf, g_base_buf, blen);
+    g_joined_buf[blen] = '/';
+    memcpy(g_joined_buf + blen + 1, path, plen + 1);
+    return normalize_path_locked(g_joined_buf, out, out_sz);
+}
+
+static void log_path_at_locked(char tag, int dirfd, const char *path) {
+    int rc = resolve_path_locked(dirfd, path, g_abs_buf, sizeof(g_abs_buf));
+    if (rc == 0) {
+        if (!should_skip_path(tag, g_abs_buf)) {
+            write_record_locked(tag, g_abs_buf, strlen(g_abs_buf));
+        }
+    } else if (rc == -1) {
+        write_record_locked('E', "path-too-long", strlen("path-too-long"));
+    } else {
+        write_record_locked('E', "dirfd-resolve-failed", strlen("dirfd-resolve-failed"));
+    }
 }
 
 static void log_path_at(char tag, int dirfd, const char *path) {
     if (!g_enabled || !path || !path[0]) {
         return;
     }
-    char abs_buf[PATH_MAX];
-    int rc = resolve_path(dirfd, path, abs_buf, sizeof(abs_buf));
-    if (rc == 0) {
-        log_record(tag, abs_buf);
-    } else if (rc == -1) {
-        log_record('E', "path-too-long");
-    } else {
-        log_record('E', "dirfd-resolve-failed");
-    }
+    int saved = errno;
+    pthread_mutex_lock(&g_mu);
+    log_path_at_locked(tag, dirfd, path);
+    pthread_mutex_unlock(&g_mu);
+    errno = saved;
 }
 
 static void log_path_and_maybe_close_proc_fd(char tag, int dirfd, const char *path) {
     if (!g_enabled || !path || !path[0]) {
         return;
     }
-    char abs_buf[PATH_MAX];
-    int rc = resolve_path(dirfd, path, abs_buf, sizeof(abs_buf));
+    int saved = errno;
+    pthread_mutex_lock(&g_mu);
+    int rc = resolve_path_locked(dirfd, path, g_abs_buf, sizeof(g_abs_buf));
     if (rc == 0) {
-        if (is_proc_fd_dir(abs_buf)) {
-            close_log_fd_if_proc_fd(abs_buf);
-            return;
+        if (is_proc_fd_dir(g_abs_buf)) {
+            close_log_fd_locked();
+        } else if (!should_skip_path(tag, g_abs_buf)) {
+            write_record_locked(tag, g_abs_buf, strlen(g_abs_buf));
         }
-        log_record(tag, abs_buf);
     } else if (rc == -1) {
-        log_record('E', "path-too-long");
+        write_record_locked('E', "path-too-long", strlen("path-too-long"));
     } else {
-        log_record('E', "dirfd-resolve-failed");
+        write_record_locked('E', "dirfd-resolve-failed", strlen("dirfd-resolve-failed"));
     }
+    pthread_mutex_unlock(&g_mu);
+    errno = saved;
 }
 
 static const char *find_env_val(char *const envp[], const char *key, size_t key_len) {
@@ -830,26 +837,27 @@ static void log_exec_target(const char *file, bool use_path, char *const envp[])
         path_env = "/bin:/usr/bin";
     }
     size_t flen = strlen(file);
+    int saved = errno;
+    pthread_mutex_lock(&g_mu);
     const char *p = path_env;
     while (1) {
         const char *sep = strchr(p, ':');
         size_t dlen = sep ? (size_t)(sep - p) : strlen(p);
-        char cand[PATH_MAX];
         if (dlen == 0) {
-            if (flen + 1 < sizeof(cand)) {
-                memcpy(cand, file, flen + 1);
-                if (syscall(SYS_faccessat, AT_FDCWD, cand, X_OK, 0) == 0) {
-                    log_path_at('X', AT_FDCWD, cand);
-                    return;
+            if (flen + 1 < sizeof(g_cand_buf)) {
+                memcpy(g_cand_buf, file, flen + 1);
+                if (syscall(SYS_faccessat, AT_FDCWD, g_cand_buf, X_OK, 0) == 0) {
+                    log_path_at_locked('X', AT_FDCWD, g_cand_buf);
+                    break;
                 }
             }
-        } else if (dlen + 1 + flen + 1 < sizeof(cand)) {
-            memcpy(cand, p, dlen);
-            cand[dlen] = '/';
-            memcpy(cand + dlen + 1, file, flen + 1);
-            if (syscall(SYS_faccessat, AT_FDCWD, cand, X_OK, 0) == 0) {
-                log_path_at('X', AT_FDCWD, cand);
-                return;
+        } else if (dlen + 1 + flen + 1 < sizeof(g_cand_buf)) {
+            memcpy(g_cand_buf, p, dlen);
+            g_cand_buf[dlen] = '/';
+            memcpy(g_cand_buf + dlen + 1, file, flen + 1);
+            if (syscall(SYS_faccessat, AT_FDCWD, g_cand_buf, X_OK, 0) == 0) {
+                log_path_at_locked('X', AT_FDCWD, g_cand_buf);
+                break;
             }
         }
         if (!sep) {
@@ -857,6 +865,8 @@ static void log_exec_target(const char *file, bool use_path, char *const envp[])
         }
         p = sep + 1;
     }
+    pthread_mutex_unlock(&g_mu);
+    errno = saved;
 }
 
 static bool flags_need_mode(int flags) {
@@ -1406,22 +1416,25 @@ DIR *fdopendir(int fd) {
     g_in_hook++;
     ensure_init();
     if (g_enabled && fd >= 0) {
+        int saved = errno;
+        pthread_mutex_lock(&g_mu);
         char linkp[64];
         char fd_buf[32];
-        char target[PATH_MAX];
         size_t fdl = fmt_uint((unsigned long)(unsigned int)fd, fd_buf, sizeof(fd_buf));
         memcpy(linkp, "/proc/self/fd/", 14);
         memcpy(linkp + 14, fd_buf, fdl);
         linkp[14 + fdl] = '\0';
-        long n = syscall(SYS_readlinkat, AT_FDCWD, linkp, target, sizeof(target) - 1);
-        if (n > 0 && target[0] == '/') {
-            target[n] = '\0';
-            if (is_proc_fd_dir(target)) {
-                close_log_fd_if_proc_fd(target);
+        long n = syscall(SYS_readlinkat, AT_FDCWD, linkp, g_fd_target_buf, sizeof(g_fd_target_buf) - 1);
+        if (n > 0 && g_fd_target_buf[0] == '/') {
+            g_fd_target_buf[n] = '\0';
+            if (is_proc_fd_dir(g_fd_target_buf)) {
+                close_log_fd_locked();
             } else {
-                log_path_at('L', AT_FDCWD, target);
+                log_path_at_locked('L', AT_FDCWD, g_fd_target_buf);
             }
         }
+        pthread_mutex_unlock(&g_mu);
+        errno = saved;
     }
     DIR *d = real_fdopendir(fd);
     g_in_hook--;

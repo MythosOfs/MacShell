@@ -2324,9 +2324,21 @@ def cmd_run_py(args: argparse.Namespace) -> int:
         os.environ["MACSHELL_DEPTRACE_DIR"] = deptrace_dir
 
         def _is_nested_dt_env(env_arg) -> bool:
-            raw = env_arg.get("MACSHELL_DEPTRACE_DIR")
-            if raw is None:
-                raw = env_arg.get(b"MACSHELL_DEPTRACE_DIR")
+            if not env_arg:
+                return False
+            raw = None
+            if isinstance(env_arg, os._Environ):
+                raw = env_arg.get("MACSHELL_DEPTRACE_DIR")
+            else:
+                try:
+                    raw = env_arg.get("MACSHELL_DEPTRACE_DIR")
+                except TypeError:
+                    raw = None
+                if raw is None:
+                    try:
+                        raw = env_arg.get(b"MACSHELL_DEPTRACE_DIR")
+                    except TypeError:
+                        raw = None
             if raw is None:
                 return False
             s = os.fsdecode(raw) if isinstance(raw, bytes) else str(raw)

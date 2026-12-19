@@ -957,6 +957,36 @@ class DeptraceParserHookTests(unittest.TestCase):
             )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_deptrace_popen_handles_os_environ_and_bytes_env_without_type_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            fake_lib = base / "libdeptrace-fake.so"
+            fake_lib.write_bytes(b"")
+            repo = _make_fake_repo(base)
+            cache_dir = base / "cache"
+            (repo / "tests" / "test_dt_bytes_env.py").write_text(
+                "import os, subprocess, sys, unittest\n"
+                "class DtBytesEnvTest(unittest.TestCase):\n"
+                "    def test_bytes_and_os_environ(self):\n"
+                "        benv = {b'PATH': b'/usr/bin:/bin'}\n"
+                "        r1 = subprocess.run([sys.executable, '-I', '-B', '-c', 'import os; print(os.environ.get(\"MACSHELL_DEPTRACE_DIR\", \"\"))'], env=benv, capture_output=True, text=True, check=True)\n"
+                "        self.assertTrue(r1.stdout.strip().startswith('/'))\n"
+                "        saved = os.environ.pop('MACSHELL_DEPTRACE_DIR', None)\n"
+                "        try:\n"
+                "            r2 = subprocess.run([sys.executable, '-I', '-B', '-c', 'print(2)'], capture_output=True, text=True, check=True)\n"
+                "            self.assertEqual(r2.stdout.strip(), '2')\n"
+                "        finally:\n"
+                "            if saved is not None:\n"
+                "                os.environ['MACSHELL_DEPTRACE_DIR'] = saved\n",
+                encoding="utf-8",
+            )
+            r = _run_py(
+                repo, cache_dir, "py-dt-bytes-env",
+                ["discover", "-s", "tests", "-p", "test_dt_bytes_env.py", "-v"],
+                extra_env={"MACSHELL_DEPTRACE_LIB": str(fake_lib)},
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
