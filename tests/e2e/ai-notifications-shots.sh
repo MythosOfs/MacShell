@@ -43,9 +43,18 @@ class H(BaseHTTPRequestHandler):
         except Exception: req = {}
         msgs = req.get("messages") or []
         system = " ".join(str(m.get("content", "")) for m in msgs if m.get("role") == "system").lower()
-        if "one word" in system:
+        user = ""
+        for m in msgs:
+            if m.get("role") == "user":
+                user = str(m.get("content", "")).lower()
+        # AI3-BUG-013: the task prompt closes the *user* turn (COMMON_SYSTEM is static), so route on both messages.
+        text_all = system + "\n" + user
+        if "triage_batch" in text_all:
+            count = text_all.count("| body:") or 1
+            text = "\n".join(f"{i}=normal" for i in range(1, count + 1))
+        elif "triage" in text_all:
             text = "urgent"
-        elif "draft" in system or "replies" in system:
+        elif "replies" in text_all or "draft" in text_all:
             text = REPLIES
         else:
             text = SUMMARY

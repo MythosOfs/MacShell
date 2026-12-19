@@ -735,18 +735,40 @@ def _embed_server_argv(prefix, model, flags, port, key_file) -> list[str]:
     return argv
 
 
+# AI3-BUG-012 / AI3-PERF-006: the bearer token of the auto-started embedding server is read from disk once and then
+# held in RAM, keyed on the file's identity. `_embed_post()` / `_embed_health()` run on every query, so a stat() is
+# all they cost while the file is unchanged; a rotated/replaced key (new inode, mtime, size, mode or owner) reloads.
+_EMBED_KEY_CACHE: dict = {"sig": None, "token": ""}
+
+
+def _embed_api_key_cached(path: str) -> str:
+    """The token of `path`, from RAM when the stat identity is unchanged; "" when missing or not private."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        _EMBED_KEY_CACHE.update(sig=None, token="")
+        return ""
+    sig = (path, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_mode, info.st_uid)
+    if sig == _EMBED_KEY_CACHE["sig"]:
+        return _EMBED_KEY_CACHE["token"]
+    token = ""
+    if stat_is_private(info):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                token = fh.read().strip()
+        except OSError:
+            token = ""
+    if len(token) < 16:
+        token = ""
+    _EMBED_KEY_CACHE.update(sig=sig, token=token)
+    return token
+
+
 def _embed_api_key(create: bool = False) -> str:
     """The 0600 key file of the auto-started embedding server; empty when it is missing or not private."""
     path = _embed_api_key_path()
-    raw = ""
-    try:
-        info = os.stat(path)
-        if stat_is_private(info):
-            with open(path, encoding="utf-8") as fh:
-                raw = fh.read().strip()
-    except OSError:
-        raw = ""
-    if raw and len(raw) >= 16:
+    raw = _embed_api_key_cached(path)
+    if raw:
         return raw
     if not create:
         return ""
@@ -762,6 +784,11 @@ def _embed_api_key(create: bool = False) -> str:
             os.write(fd, token.encode("ascii"))
         finally:
             os.close(fd)
+        try:
+            os.chmod(path, 0o600)          # an existing file keeps its old mode without this
+        except OSError:
+            pass
+        _EMBED_KEY_CACHE.update(sig=None, token=token)
         return token
     except OSError:
         return ""
@@ -798,9 +825,21 @@ def _embed_health(port: int, timeout: float) -> bool:
     return b" 200 " in data
 
 
+def _drop_embed_api_key() -> None:
+    """AI3-BUG-012: the token dies with the server it belongs to, so nothing stale outlives it in the private dir."""
+    _EMBED_KEY_CACHE.update(sig=None, token="")
+    path = _embed_api_key_path()
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
 def _stop_local_embedding_locked() -> None:
     proc = _EMBED.get("proc")
     _EMBED.update(proc=None, url="", key="")
+    if proc is not None:
+        _drop_embed_api_key()          # rotate: the next start creates a fresh 0600 token file
     if proc is not None and proc.poll() is None:
         ai = _ai_core()
         if ai is not None:
@@ -1679,6 +1718,17 @@ def _daemon_stop() -> None:
         pass
 
 
+def _safe_req_id(val):
+    """AI3-BUG-011: only an int (never bool) or a short str may be mirrored back as NDJSON `id`; never a list/dict."""
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        return val[:64]
+    return None
+
+
 def client() -> int:
     """Persistent NDJSON client for SpotlightContent.qml: 0 Python forks per keystroke.
 
@@ -1730,7 +1780,8 @@ def client() -> int:
                 else:
                     ident = int(ident)
         if isinstance(parsed, dict):
-            ident = parsed.get("id")      # keep a salvageable "id" so QML never waits out its timeout on a bad request
+            # AI3-BUG-011: keep a salvageable "id" so QML never waits out its timeout, but never echo a list/dict.
+            ident = _safe_req_id(parsed.get("id"))
         try:
             if not isinstance(parsed, dict):
                 raise ValueError("request must be a JSON object")

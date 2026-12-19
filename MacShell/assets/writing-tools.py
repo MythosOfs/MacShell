@@ -634,7 +634,13 @@ class Daemon:
         return http_chat_stream(host, port, build_chat_body(messages, True, slot), key,
                                 REWRITE_TIMEOUT, on_delta, cancel)
 
-    def rewrite(self, mode: str, text: str, instruction: str, on_delta=None, cancel=None) -> dict:
+    def rewrite(self, mode: str, text: str, instruction: str, on_delta=None, cancel=None,
+                on_reset=None) -> dict:
+        """Rewrite `text`.
+
+        `on_reset` (AI3-BUG-004) is called at most once, right before the CPU fallback re-streams an answer whose
+        first attempt died after it had already emitted deltas: the consumer must clear what it buffered.
+        """
         try:
             messages = build_messages(mode, text, instruction)
         except RewriteError as e:
@@ -643,9 +649,17 @@ class Daemon:
         if err_reply or not backend:
             return err_reply or {"ok": False, "error": "server", "text": ""}
         status, raw, failure = None, "", None
+        reset_sent = False
         for attempt in range(2):
+            emitted = [0]                       # how many delta chunks this attempt already pushed downstream
+
+            def counting_delta(delta: str, _user=on_delta, _count=emitted) -> None:
+                _count[0] += 1
+                if _user is not None:
+                    _user(delta)
+
             try:
-                status, raw = self._chat_once(backend, messages, on_delta, cancel)
+                status, raw = self._chat_once(backend, messages, counting_delta, cancel)
             except (OSError, _http().HTTPException) as e:
                 if cancel is not None and cancel.is_set():
                     return {"ok": False, "error": "cancelled", "text": ""}
@@ -659,6 +673,11 @@ class Daemon:
             # AI2-BUG-014: a shared server that is gone / 5xx / 408 falls back once, transparently, to the local
             # CPU server instead of showing the user an error; the stale lease is dropped for 408/5xx too.
             if attempt == 0 and self.shared_model:
+                # AI3-BUG-004: deltas already went out, so the fallback must clear the preview exactly once.
+                if emitted[0] >= 1 and not reset_sent:
+                    reset_sent = True
+                    if on_reset is not None:
+                        on_reset()
                 model = self.shared_model
                 _shared_core().drop_shared_lease()
                 self.shared_model = ""
@@ -812,7 +831,16 @@ class Daemon:
                                                 separators=(",", ":")).encode() + b"\n")
                     except OSError:
                         self._cancel.set()
-                reply = self.rewrite(mode, text, instruction, on_delta=emit_delta, cancel=self._cancel)
+
+                def emit_reset() -> None:
+                    # AI3-BUG-004: the client clears its preview buffer before the fallback re-streams the answer.
+                    try:
+                        conn.settimeout(5)
+                        conn.sendall(b'{"type":"reset"}\n')
+                    except OSError:
+                        self._cancel.set()
+                reply = self.rewrite(mode, text, instruction, on_delta=emit_delta, cancel=self._cancel,
+                                     on_reset=emit_reset)
                 reply = {"type": "done", **reply}
             else:
                 reply = self.rewrite(mode, text, instruction)

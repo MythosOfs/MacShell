@@ -56,6 +56,9 @@ def _shared_core():
 
 START_TIMEOUT = 90.0
 ASK_TIMEOUT = 60.0
+# AI3-BUG-003: every in-process wait for a model/triage answer is bounded. A crashed worker or a shutdown race
+# must wake the connection thread with an error instead of hanging it for the life of the daemon.
+WAIT_TIMEOUT = START_TIMEOUT + ASK_TIMEOUT + 10.0
 HEALTH_POLL_SEC = 0.02
 SOCK_NAME = "macshell-notif-ai.sock"
 LOCK_NAME = "macshell-notif-ai.lock"
@@ -327,6 +330,7 @@ class NotifDaemon:
         self._triage_cv = None      # burst collector (150 ms window) while serve() runs
         self._triage_pending: list = []
         self._triage_stop = False
+        self.wait_timeout = WAIT_TIMEOUT   # AI3-BUG-003: overridable so unit tests can force the timeout path fast
         cfg = config()
         self.idle = float(os.environ.get("MACSHELL_NOTIF_AI_IDLE") or cfg["notifAiIdleSec"])
 
@@ -462,7 +466,8 @@ class NotifDaemon:
         box: list = []
         done = _lazy("threading").Event()
         jobs.put((fn, box, done))
-        done.wait()
+        if not done.wait(getattr(self, "wait_timeout", WAIT_TIMEOUT)) or not box:
+            return {"ok": False, "error": "timeout"}   # AI3-BUG-003: never an unbounded wait
         return box[0]
 
     def _model_worker(self) -> None:
@@ -500,41 +505,66 @@ class NotifDaemon:
         done = _lazy("threading").Event()
         cv = self._triage_cv
         with cv:
+            # AI3-BUG-003: a stop or a dead collector must be seen under the lock, before the wait.
+            if self._triage_stop:
+                return {"ok": False, "error": "stopping"}
             self._triage_pending.append(((app, summary, body), box, done))
             cv.notify()
-        done.wait()
-        return box[0] if box else {"ok": False, "error": "request"}
+        if not done.wait(getattr(self, "wait_timeout", WAIT_TIMEOUT)) or not box:
+            with cv:
+                for entry in list(self._triage_pending):
+                    if entry[2] is done:
+                        self._triage_pending.remove(entry)   # drop it so a late batch cannot resurrect it
+                        break
+            return {"ok": False, "error": "timeout"}        # AI3-BUG-003: bounded, never an endless hang
+        return box[0]
 
     def _triage_batcher(self) -> None:
         cv = self._triage_cv
-        while True:
-            with cv:
-                while not self._triage_pending and not self._triage_stop:
-                    cv.wait()
-                if not self._triage_pending:
-                    return
-                deadline = time.monotonic() + TRIAGE_BATCH_WINDOW
-                while len(self._triage_pending) < MAX_TRIAGE_BATCH and not self._triage_stop:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    cv.wait(remaining)
-                batch = self._triage_pending[:MAX_TRIAGE_BATCH]
-                del self._triage_pending[:len(batch)]
-            items = [{"app": a, "summary": s, "body": b} for (a, s, b), _box, _ev in batch]
-            try:
-                levels, err = self._triage_batch_call(items)
-            except Exception as e:
-                levels, err = None, {"ok": False, "error": "request", "detail": e.__class__.__name__}
-            if err is not None or levels is None:
-                err = err or {"ok": False, "error": "request"}
-                for _req, box, ev in batch:
-                    box.append(err)
+        batch: list = []             # the in-flight batch, so a crash mid-call can still wake its waiters
+        try:
+            while True:
+                batch = []
+                with cv:
+                    while not self._triage_pending and not self._triage_stop:
+                        cv.wait()
+                    if self._triage_stop or not self._triage_pending:
+                        return
+                    deadline = time.monotonic() + TRIAGE_BATCH_WINDOW
+                    while len(self._triage_pending) < MAX_TRIAGE_BATCH and not self._triage_stop:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        cv.wait(remaining)
+                    if self._triage_stop:
+                        return
+                    batch = self._triage_pending[:MAX_TRIAGE_BATCH]
+                    del self._triage_pending[:len(batch)]
+                items = [{"app": a, "summary": s, "body": b} for (a, s, b), _box, _ev in batch]
+                try:
+                    levels, err = self._triage_batch_call(items)
+                except Exception as e:
+                    levels, err = None, {"ok": False, "error": "request", "detail": e.__class__.__name__}
+                if err is not None or levels is None:
+                    err = err or {"ok": False, "error": "request"}
+                    for _req, box, ev in batch:
+                        box.append(err)
+                        ev.set()
+                    continue
+                for (_req, box, ev), level in zip(batch, levels):
+                    box.append({"ok": True, "level": level})
                     ev.set()
-                continue
-            for (_req, box, ev), level in zip(batch, levels):
-                box.append({"ok": True, "level": level})
-                ev.set()
+                batch = []
+        finally:
+            # AI3-BUG-003: on shutdown and on an unexpected crash alike, neither a queued nor an in-flight waiter
+            # may stay asleep: every event that is still unset gets an error and a set().
+            with cv:
+                self._triage_stop = True
+                leftover, self._triage_pending[:] = self._triage_pending[:], []
+            for _req, box, ev in leftover + [e for e in batch if not e[2].is_set()]:
+                if not ev.is_set():
+                    box.append({"ok": False, "error": "stopping"})
+                    ev.set()
 
     def handle(self, req: dict) -> dict:
         if not isinstance(req, dict):
