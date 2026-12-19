@@ -453,20 +453,42 @@ class ColdSearchAndBackgroundVectors(Base):
 # ── AI2-PERF-005: the persistent client NDJSON contract (AI2-Wave 5 `SpotlightContent.qml`) ─────────────────
 
 class ClientNdjson(Base):
-    def test_client_answers_every_line_with_one_json_line(self):
+    """The exact wire contract of SpotlightContent.qml (AI2-Wave 5): ready line, `result` array, EOF exit."""
+
+    def start_client(self):
         self.write("vulkan.md", "# Vulkan\nPipeline cache und Shader.\n")
         self.cli(["index"])
-        sock = self.sock()
-        proc = subprocess.Popen([sys.executable, "-B", str(SEM), "client"], stdin=subprocess.PIPE,
+        # exactly how MacShell/SpotlightContent.qml starts it: python3 -S -I <script> client, stdin enabled
+        proc = subprocess.Popen([sys.executable, "-S", "-I", str(SEM), "client"], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=dict(os.environ))
         self.addCleanup(proc.kill)
         self.addCleanup(proc.stdin.close)
+        return proc
+
+    def test_first_line_is_ready_and_queries_sent_before_it_are_answered(self):
+        proc = self.start_client()
+        # QML writes the pending query into stdin the moment the process starts, before it has seen `ready`
+        proc.stdin.write(json.dumps({"id": 7, "op": "search", "query": "vulkan", "limit": 12}) + "\n")
+        proc.stdin.flush()
+        ready = json.loads(proc.stdout.readline())
+        self.assertEqual(ready, {"type": "ready"})
+        reply = json.loads(proc.stdout.readline())
+        self.assertEqual(reply["id"], 7)
+        self.assertTrue(reply["ok"], reply)
+        self.assertIsInstance(reply["result"], list)
+        self.assertEqual(reply["result"][0]["title"], "vulkan.md")
+        proc.stdin.close()
+        self.assertEqual(proc.wait(timeout=30), 0)      # EOF on stdin: clean exit, no hang
+
+    def test_every_qml_request_shape_gets_exactly_one_result_line(self):
+        proc = self.start_client()
+        self.assertEqual(json.loads(proc.stdout.readline()), {"type": "ready"})
         requests = [
             {"id": 1, "op": "ping"},
-            {"id": 2, "op": "search", "query": "vulkan", "limit": 5},
-            {"id": 3, "op": "search", "query": "pipeline", "dirs": [str(self.notes)], "limit": 5},
+            {"id": 2, "op": "search", "query": "vulkan", "limit": 12},
+            {"id": 3, "op": "search", "query": "pipeline", "dirs": [str(self.notes)], "limit": 12},
             {"id": 4, "op": "status"},
-            {"id": 5, "op": "search", "query": "gibtsnicht", "limit": 5},
+            {"id": 5, "op": "search", "query": "gibtsnicht", "limit": 12},
         ]
         for req in requests:
             proc.stdin.write(json.dumps(req) + "\n")
@@ -476,26 +498,62 @@ class ClientNdjson(Base):
             reply = json.loads(line)
             self.assertEqual(reply["id"], req["id"])
             self.assertTrue(reply["ok"], reply)
+            self.assertIn("result", reply)
             if req["op"] == "search":
-                self.assertIsInstance(reply["results"], list)
-            else:
-                self.assertIn("result", reply)
-        proc.stdin.write('{"id": 6, "op": "search", "query": "vulkan", "limit": 5}\n')
+                self.assertIsInstance(reply["result"], list)
+        # a malformed line is answered (never swallowed) and the client keeps serving
         proc.stdin.write("{not json\n")
         proc.stdin.flush()
+        self.assertFalse(json.loads(proc.stdout.readline())["ok"])
+        proc.stdin.write(json.dumps({"id": 6, "op": "search", "query": "vulkan", "limit": 12}) + "\n")
+        proc.stdin.flush()
         self.assertTrue(json.loads(proc.stdout.readline())["ok"])
-        bad = json.loads(proc.stdout.readline())
-        self.assertFalse(bad["ok"])
-        self.assertEqual(bad["id"], None)
+        proc.stdin.close()
+        self.assertEqual(proc.wait(timeout=30), 0)
 
-        # one persistent process, one daemon: no per-query fork of the search daemon
+    def test_stop_is_answered_and_the_next_query_auto_starts_a_daemon_again(self):
+        proc = self.start_client()
+        self.assertEqual(json.loads(proc.stdout.readline()), {"type": "ready"})
+        proc.stdin.write(json.dumps({"id": 1, "op": "stop"}) + "\n")
+        proc.stdin.flush()
+        reply = json.loads(proc.stdout.readline())
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["result"], {"stopped": True})
+        proc.stdin.write(json.dumps({"id": 2, "op": "search", "query": "vulkan", "limit": 12}) + "\n")
+        proc.stdin.flush()
+        again = json.loads(proc.stdout.readline())
+        self.assertEqual(again["id"], 2)
+        self.assertTrue(again["ok"], again)
+        self.assertEqual(again["result"][0]["title"], "vulkan.md")
+        proc.stdin.close()
+        self.assertEqual(proc.wait(timeout=30), 0)
+
+    def test_the_client_never_leaves_bytecode_in_the_assets_dir(self):
+        assets = SEM.parent
+        before = set(assets.glob("__pycache__/*"))
+        proc = self.start_client()
+        self.assertEqual(json.loads(proc.stdout.readline()), {"type": "ready"})
+        proc.stdin.write(json.dumps({"id": 1, "op": "search", "query": "vulkan", "limit": 12}) + "\n")
+        proc.stdin.flush()
+        self.assertTrue(json.loads(proc.stdout.readline())["ok"])
+        proc.stdin.close()
+        self.assertEqual(proc.wait(timeout=30), 0)
+        self.assertEqual(set(assets.glob("__pycache__/*")) - before, set(),
+                         "client/search must not write .pyc files next to the shipped scripts")
+
+    def test_one_persistent_process_for_twenty_queries(self):
+        proc = self.start_client()
+        self.assertEqual(json.loads(proc.stdout.readline()), {"type": "ready"})
         started = time.perf_counter()
         for index in range(20):
-            proc.stdin.write(json.dumps({"id": 100 + index, "op": "search", "query": "vulkan"}) + "\n")
+            proc.stdin.write(json.dumps({"id": 100 + index, "op": "search", "query": "vulkan",
+                                         "limit": 12}) + "\n")
             proc.stdin.flush()
-            self.assertTrue(json.loads(proc.stdout.readline())["ok"])
+            reply = json.loads(proc.stdout.readline())
+            self.assertTrue(reply["ok"])
+            self.assertIsInstance(reply["result"], list)
         self.assertLess((time.perf_counter() - started) / 20, 0.05)
-        self.sock() == sock
+        self.assertTrue(os.path.exists(self.sock()))
         proc.stdin.close()
         self.assertEqual(proc.wait(timeout=30), 0)
 

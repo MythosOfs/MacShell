@@ -4,7 +4,8 @@
   semantic-search.py search QUERY [--limit N]   query the xerj node, or the local fallback when it is down
   semantic-search.py index [--force]            incremental re-index (autoindex via xerj when reachable)
   semantic-search.py status                     what the index currently holds
-  semantic-search.py client                     NDJSON request/response loop on stdin/stdout (0 forks per query)
+  semantic-search.py client                     NDJSON client for SpotlightContent.qml: {"type":"ready"} first,
+                                                then {"id","op":"search","query","limit"} -> {"id","ok","result"}
 
 The indexer materialises one small text file per document under ~/.cache/macbar/semantic-index/docs so `xerj
 autoindex` can embed it with the node's EmbeddingGemma backend. Only changed documents are rewritten; an unchanged
@@ -813,7 +814,12 @@ def _embedding_runtime():
             runtime_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai_runtime.py")
             spec = importlib.util.spec_from_file_location("macshell_ai_runtime", runtime_path)
             runtime = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(runtime)
+            old_flag = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True      # never leave a __pycache__ in MacShell/assets behind
+            try:
+                spec.loader.exec_module(runtime)
+            finally:
+                sys.dont_write_bytecode = old_flag
             _RUNTIME_CACHE[0] = (runtime, runtime.embedding_server_flags(cpu_only=True, ))
         except Exception:
             _RUNTIME_CACHE[0] = False
@@ -1651,22 +1657,37 @@ def _daemon_stop() -> None:
 
 
 def client() -> int:
-    """NDJSON request/response loop on stdin/stdout over the persistent 0600 socket: 0 Python forks per keystroke.
+    """Persistent NDJSON client for SpotlightContent.qml: 0 Python forks per keystroke.
 
-    Request line:  {"id": 1, "op": "search", "query": "...", "dirs": ["..."], "limit": 10}
-                   also {"id": 2, "op": "ping"} / {"op": "status"}
-    Reply line:    {"id": 1, "ok": true, "results": [...]}  or  {"id": 1, "ok": false, "error": "..."}
+    The first stdout line is always `{"type": "ready"}`: the QML sets `semClientReady` only after it and holds the
+    pending query until then. Every stdin line is answered with exactly one stdout line:
+
+      request   {"id": 1, "op": "search", "query": "...", "limit": 12}
+                also {"id": 2, "op": "ping"} / {"op": "status"} / {"op": "stop"}
+      reply     {"id": 1, "ok": true, "result": [...]}     (search: the hit array; "results" is a kept alias)
+                {"id": 1, "ok": false, "error": "..."}   on any failure
     """
     out = sys.stdout
+    out.write('{"type":"ready"}\n')
+    out.flush()
     conn = None
     timeout = 30.0
+
+    def emit(reply: dict) -> bool:
+        try:
+            out.write(_json().dumps(reply, ensure_ascii=False, separators=(",", ":")) + "\n")
+            out.flush()
+        except (OSError, ValueError):
+            return False
+        return True
+
     while True:
         try:
             line = sys.stdin.readline()
         except (KeyboardInterrupt, OSError):
             break
         if not line:
-            break
+            break                       # EOF (the panel closed the pipe): exit cleanly
         line = line.strip()
         if not line:
             continue
@@ -1680,30 +1701,54 @@ def client() -> int:
             ident = req.get("id")
             payload = _payload(req)
         except ValueError:
-            reply = {"id": None, "ok": False, "error": "bad request"}
-            out.write(_json().dumps(reply, separators=(",", ":")) + "\n")
-            out.flush()
+            if not emit({"ok": False, "error": "bad request"}):
+                break
             continue
+        op = req.get("op") or req.get("cmd")
         try:
-            if conn is None:
-                conn = _ensure_daemon(timeout)
-            result = _daemon_send(conn, payload, timeout).get("result")
-            if (req.get("op") or req.get("cmd")) == "search":
-                reply = {"id": ident, "ok": True, "results": result if isinstance(result, list) else []}
+            try:
+                if conn is None:
+                    conn = _ensure_daemon(timeout)
+                result = _daemon_send(conn, payload, timeout).get("result")
+            except (OSError, ValueError):
+                if op in ("stop", "shutdown"):
+                    raise
+                # a daemon that just went down (idle timeout, stop, crash) is replaced, not reported as a failure
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                    conn = None
+                time.sleep(0.02)
+                result = _daemon_call(req, timeout)
+            if op == "search":
+                hits = result if isinstance(result, list) else []
+                reply = {"id": ident, "ok": True, "result": hits, "results": hits}
+            elif op in ("ping", "health"):
+                reply = {"id": ident, "ok": True,
+                         "result": result if isinstance(result, dict) else {"pong": True}}
+            elif op in ("stop", "shutdown"):
+                reply = {"id": ident, "ok": True, "result": {"stopped": True}}
             else:
                 reply = {"id": ident, "ok": True, "result": result}
         except Exception as error:
             reply = {"id": ident, "ok": False, "error": str(error) or error.__class__.__name__}
+        if op in ("stop", "shutdown"):
+            # the daemon went down with the reply; the next line must reconnect (and auto-start it again)
             if conn is not None:
                 try:
                     conn.close()
                 except OSError:
                     pass
                 conn = None
-        try:
-            out.write(_json().dumps(reply, ensure_ascii=False, separators=(",", ":")) + "\n")
-            out.flush()
-        except OSError:
+        elif conn is not None and not reply.get("ok"):
+            try:
+                conn.close()
+            except OSError:
+                pass
+            conn = None
+        if not emit(reply):
             break
     if conn is not None:
         try:
