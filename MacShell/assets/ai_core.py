@@ -733,7 +733,7 @@ def cpu_llama_prefix(server_override: str | None = None, system_llama: str = "/u
     return ["llama-server"]
 
 
-_PROC_OWNED_CACHE: dict = {}            # (port, pid, start_time) -> True (positive proofs only)
+_PROC_OWNED_CACHE: dict = {}            # (port, pid, start_time) -> (inodes, holder fds)
 _PROC_START_CACHE: dict = {}            # (pid, /proc/pid dir inode, ctime_ns) -> starttime
 _PROC_OWNED_LOCK = None
 _PROC_OWNED_MAX = 512
@@ -765,13 +765,84 @@ def _proc_start_time(pid: int) -> int | None:
     return start
 
 
+def _listening_endpoints(port: int, inodes: set[str]) -> list:
+    """Local (family, address) endpoints for the listeners of `port` whose inode is in `inodes`."""
+    struct = lazy("struct")
+    sock = lazy("socket")
+    endpoints: list = []
+    seen: set = set()
+    for name, family in (("/proc/net/tcp", sock.AF_INET), ("/proc/net/tcp6", sock.AF_INET6)):
+        try:
+            with open(name, "r", encoding="ascii", errors="replace") as f:
+                next(f, None)
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 10 or parts[3] != "0A" or parts[9] not in inodes:
+                        continue
+                    host_hex, port_hex = parts[1].rsplit(":", 1)
+                    try:
+                        if int(port_hex, 16) != port:
+                            continue
+                        raw = bytes.fromhex(host_hex)
+                        # /proc prints each 32-bit word in host (little-endian) byte order.
+                        words = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4))
+                        addr = sock.inet_ntop(family, words)
+                    except (ValueError, OSError):
+                        continue
+                    if (family, addr) not in seen:
+                        seen.add((family, addr))
+                        endpoints.append((family, addr))
+        except OSError:
+            continue
+    return endpoints
+
+
+def _port_shared_by_reuseport(port: int, inodes: set[str]) -> bool:
+    """True unless every listener endpoint on `port` is exclusive to its owner socket.
+
+    A new listener can only join the port if the existing socket set SO_REUSEPORT (same address, same uid).
+    Probing once when caching a positive proof keeps that proof sound: shared/reuseport ports are simply not
+    cached positive. Any probe error is treated as shared (conservative, no cache).
+    """
+    sock = lazy("socket")
+    for family, addr in _listening_endpoints(port, inodes):
+        probe = sock.socket(family, sock.SOCK_STREAM)
+        try:
+            probe.setsockopt(sock.SOL_SOCKET, sock.SO_REUSEPORT, 1)
+            if family == sock.AF_INET6:
+                probe.setsockopt(sock.IPPROTO_IPV6, sock.IPV6_V6ONLY, 1)
+            probe.bind((addr, port))
+            return True                 # another listener joined: the positive proof must not be cached
+        except OSError as exc:
+            if getattr(exc, "errno", None) != lazy("errno").EADDRINUSE:
+                return True             # unknown state: stay conservative and skip the cache
+        finally:
+            probe.close()
+    return False
+
+
+def _holders_still_own(holders: tuple, pid: int, start_time: int | None) -> bool:
+    for holder_pid, holder_start, fd_path, inode in holders:
+        if holder_pid != pid:
+            if holder_start is None or _proc_start_time(holder_pid) != holder_start:
+                return False
+        try:
+            target = os.readlink(fd_path)
+        except OSError:
+            return False
+        if target != f"socket:[{inode}]":
+            return False
+    return True
+
+
 def port_owned_by_process_group(port: int, pid: int) -> bool:
     """True when every listener on `port` belongs to the process tree we started as `pid`.
 
     Ours means: in pid's process group, or a descendant of pid. Launchers such as gpu-job start the real server in a
     new session (own pgid) as their child, so the process group alone rejects every server they run. A listener of
-    any other process fails the check. Positive proofs are cached per (port, pid, start_time): a lease then costs
-    one /proc stat instead of a full /proc scan.
+    any other process fails the check. Positive proofs are cached per (port, pid, start_time) together with the
+    holder fd paths and listener inodes: a lease then just re-reads those few fd links instead of a full /proc scan.
+    Shared (SO_REUSEPORT) ports are never cached positive, so a foreign listener that joins later is always seen.
     """
     # os.getpgid(0) returns the caller's own process group instead of raising, so pid=0 must be rejected here
     # (AI2-BUG-008). The same holds for a negative pid or a bool accidentally passed as int.
@@ -781,8 +852,13 @@ def port_owned_by_process_group(port: int, pid: int) -> bool:
     key = (port, pid, start_time) if start_time is not None else None
     if key is not None:
         with _PROC_OWNED_LOCK:
-            if key in _PROC_OWNED_CACHE:
+            hit = _PROC_OWNED_CACHE.get(key)
+        if hit is not None:
+            inodes, holders = hit
+            if _holders_still_own(holders, pid, start_time):
                 return True
+            with _PROC_OWNED_LOCK:
+                _PROC_OWNED_CACHE.pop(key, None)
     inodes = listening_inodes(port)
     if not inodes:
         return False
@@ -791,6 +867,7 @@ def port_owned_by_process_group(port: int, pid: int) -> bool:
     except OSError:
         return False
     children: dict[int, list[int]] = {}
+    starts: dict[int, int | None] = {pid: start_time}
     ours = {pid}
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
@@ -799,6 +876,7 @@ def port_owned_by_process_group(port: int, pid: int) -> bool:
             with open(f"/proc/{entry}/stat", "r", encoding="ascii", errors="replace") as f:
                 stat_fields = f.read().rsplit(")", 1)[1].split()
             ppid, pgid = int(stat_fields[1]), int(stat_fields[2])
+            starts[int(entry)] = int(stat_fields[19])
         except (OSError, IndexError, ValueError):
             continue
         children.setdefault(ppid, []).append(int(entry))
@@ -812,6 +890,7 @@ def port_owned_by_process_group(port: int, pid: int) -> bool:
                 todo.append(child)
     ours |= tree
     found: set[str] = set()
+    owners: dict[str, tuple] = {}
     for proc_pid in ours:
         fd_dir = f"/proc/{proc_pid}/fd"
         try:
@@ -824,11 +903,16 @@ def port_owned_by_process_group(port: int, pid: int) -> bool:
             except OSError:
                 continue
             if target.startswith("socket:[") and target[8:-1] in inodes:
-                found.add(target[8:-1])
+                inode = target[8:-1]
+                found.add(inode)
+                if inode not in owners:
+                    owners[inode] = (proc_pid, starts.get(proc_pid), f"{fd_dir}/{fd}", inode)
     ok = bool(found) and found == inodes
-    if ok and key is not None:
-        with _PROC_OWNED_LOCK:
-            _PROC_OWNED_CACHE[key] = True
-            while len(_PROC_OWNED_CACHE) > _PROC_OWNED_MAX:
-                _PROC_OWNED_CACHE.pop(next(iter(_PROC_OWNED_CACHE)))
+    if ok and key is not None and not _port_shared_by_reuseport(port, inodes):
+        holders = tuple(owners[inode] for inode in sorted(inodes))
+        if all(h[1] is not None or h[0] == pid for h in holders):
+            with _PROC_OWNED_LOCK:
+                _PROC_OWNED_CACHE[key] = (frozenset(inodes), holders)
+                while len(_PROC_OWNED_CACHE) > _PROC_OWNED_MAX:
+                    _PROC_OWNED_CACHE.pop(next(iter(_PROC_OWNED_CACHE)))
     return ok
