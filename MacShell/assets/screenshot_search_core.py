@@ -2296,6 +2296,9 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
     watch_target = None
     watch_failures = 0
     reconnect_at = None
+    # Exactly one watch_fallback per watch intent, whether the daemon pushes it or this client has to
+    # synthesise it from a `watching: false` reply.
+    fallback_sent = False
 
     def drop_sock() -> None:
         nonlocal sock, sock_buf
@@ -2317,9 +2320,16 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
             json_mod = _mod("json")
         emit_raw(json_mod.dumps(obj, separators=(",", ":"), allow_nan=False) + "\n")
 
+    def emit_fallback(reason: str) -> None:
+        nonlocal fallback_sent
+        if fallback_sent:
+            return
+        fallback_sent = True
+        emit({"type": "watch_fallback", "reason": str(reason or "inotify unavailable")})
+
     def pump_sock(timeout: float):
         """Read one chunk from the daemon, forward push events, return the next plain response."""
-        nonlocal sock_buf, json_mod, quiet_since
+        nonlocal sock_buf, json_mod, quiet_since, fallback_sent
         if sock is None:
             return None
         try:
@@ -2345,6 +2355,10 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
             except (ValueError, RecursionError):
                 continue
             if isinstance(obj, dict) and obj.get("type") in ("indexed", "watch_fallback"):
+                if obj.get("type") == "watch_fallback":
+                    if fallback_sent:
+                        continue  # already reported for this watch intent: never duplicate
+                    fallback_sent = True
                 emit_raw(text + "\n")
                 quiet_since = time.monotonic()
                 continue
@@ -2389,41 +2403,56 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
             raise RuntimeError(str((resp or {}).get("error") if isinstance(resp, dict) else "daemon error"))
         return resp.get("result")
 
-    def start_watch(target) -> bool:
-        """Subscribe to daemon push events; a fallback reason is already pushed by the daemon."""
-        nonlocal watch_failures
-        watch_failures = 0
+    def start_watch(target) -> int:
+        """Subscribe to daemon push events.
+
+        1 = watching confirmed, 0 = refused/answered for good (fallback emitted, no retry),
+        -1 = transport problem (caller retries with backoff). `watch_failures` is only cleared once the
+        daemon actually confirmed the watch, so a daemon that keeps answering `watching: false` can
+        never turn the reconnect backoff into a 4 Hz livelock.
+        """
+        nonlocal watch_failures, watch_target
         if not isinstance(target, dict):
-            return False
+            return 0
         try:
             resp = daemon_request({"op": "watch", **target}, timeout=min(30.0, max(1.0, idle)))
         except Exception:
-            emit({"type": "watch_fallback", "reason": "daemon unavailable"})
-            return False
+            return -1
         if not isinstance(resp, dict) or not resp.get("ok"):
-            emit({"type": "watch_fallback", "reason": "watch rejected"})
-            return False
+            emit_fallback("watch rejected")
+            watch_target = None
+            return 0
         result = resp.get("result") if isinstance(resp.get("result"), dict) else {}
         if not result.get("watching"):
-            return False
+            # The daemon refused this folder (missing dir, inotify limit): permanent for this target.
+            emit_fallback(str(result.get("reason") or "inotify unavailable"))
+            watch_target = None
+            return 0
+        watch_failures = 0
         emit({"type": "watch", "ok": True, "result": {"watching": True}})
-        return True
+        return 1
 
     def reconnect_watch() -> bool:
-        """Reconnect + resubscribe after a daemon restart, with 250 ms .. 5 s backoff and 3 tries."""
+        """Reconnect + resubscribe after a daemon restart, 250 ms .. 5 s backoff, 3 tries."""
         nonlocal sock, watch_failures, reconnect_at, watch_target
         if sock is None:
             try:
                 sock = _h("_daemon_connect")(timeout=30.0)
             except OSError:
                 sock = None
-        if sock is not None and start_watch(watch_target):
-            reconnect_at = None
-            return True
-        drop_sock()
+        if sock is not None:
+            status = start_watch(watch_target)
+            if status == 1:
+                reconnect_at = None
+                return True
+            if status == 0:
+                # Refused watch: the fallback was emitted and the target dropped, so no retry loop.
+                reconnect_at = None
+                return False
+            drop_sock()
         watch_failures += 1
         if watch_failures >= 3:
-            emit({"type": "watch_fallback", "reason": "daemon unavailable"})
+            emit_fallback("daemon unavailable")
             watch_target = None
             reconnect_at = None
             return False
@@ -2431,7 +2460,7 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
         return False
 
     def handle_line(line: bytes) -> None:
-        nonlocal json_mod, watch_target, watch_failures, reconnect_at
+        nonlocal json_mod, watch_target, watch_failures, reconnect_at, fallback_sent
         if not line.strip():
             return
         if len(line) > CLIENT_MAX_LINE_BYTES:
@@ -2458,18 +2487,24 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
             _h("_daemon_stop")()
             emit({"id": req_id, "ok": True, "result": {"stopped": True}})
         elif op == "watch":
+            fallback_sent = False
+            watch_failures = 0
             watch_target = {
                 "folder": str(req.get("folder") or "")[:4096],
                 "rename_since_ms": _safe_req_id(req.get("rename_since_ms", 0)),
                 "port": os.environ.get("MACSHELL_SCREENSHOT_VISION_PORT", "0"),
             }
             reconnect_at = None
-            if not start_watch(watch_target):
+            status = start_watch(watch_target)
+            if status != 1:
+                if status < 0:
+                    emit_fallback("daemon unavailable")
                 watch_target = None
         elif op == "unwatch":
             watch_target = None
             reconnect_at = None
             watch_failures = 0
+            fallback_sent = False
             if sock is not None:
                 try:
                     daemon_request({"op": "unwatch"}, timeout=min(5.0, max(1.0, idle)))
@@ -2608,6 +2643,7 @@ def _make_wake_pipe() -> tuple[int, int]:
 
 
 def serve() -> int:
+    import errno as errno_mod
     import select
     import signal
     import socket
@@ -2734,12 +2770,17 @@ def serve() -> int:
     conns: set = set()
     threads: set = set()
     last = [time.monotonic()]
-    # AI7-Wave2: push watch subscribers. The daemon owns the inotify fd and indexes in-process, so a
-    # watched folder needs no inotifywait process and no client polling. All writes to a connection are
-    # serialized on write_lock so push events can never interleave with a request reply.
+    # AI7-Wave2: push watch subscribers. The daemon owns the inotify fds and indexes in-process, so a
+    # watched folder needs no inotifywait process and no client polling. Two ownership rules keep the
+    # daemon alive: connection threads only *retire* a watch (fds are closed by the main loop alone,
+    # because a cross-thread close races select()/drain and used to kill the daemon with EBADF), and the
+    # debounced index pass runs on one dedicated worker thread so accept/search/stop stay responsive.
     write_lock = threading_mod.Lock()
     watch_subs: dict = {}
+    retired_fds: list = []
     push_debounce = _h("_daemon_push_debounce")()
+    index_job: list = [None]
+    index_wake = threading_mod.Event()
 
     def push_line(conn, obj) -> bool:
         try:
@@ -2753,20 +2794,36 @@ def serve() -> int:
             except OSError:
                 return False
 
+    def retire_fds(fds) -> None:
+        queued = False
+        with active_lock:
+            for fd in fds:
+                if fd is not None and fd >= 0:
+                    retired_fds.append(fd)
+                    queued = True
+        if queued:
+            wake()
+
+    def drain_retired_fds() -> None:
+        """Main loop only: close the inotify fds of unregistered watches outside select()."""
+        while True:
+            with active_lock:
+                if not retired_fds:
+                    return
+                fd = retired_fds.pop()
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
     def watch_unregister(conn) -> None:
         with active_lock:
             sub = watch_subs.pop(conn, None)
             last[0] = time.monotonic()
         if sub is None:
             return
-        for fd in sub.get("fds", ()):
-            if fd is None or fd < 0:
-                continue
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        wake()
+        # Never close here: the main loop owns every inotify fd (see retire_fds/drain_retired_fds).
+        retire_fds(sub.get("fds", ()))
 
     def watch_register(conn, req):
         try:
@@ -2797,34 +2854,53 @@ def serve() -> int:
         wake()
         return {"ok": True, "result": {"watching": True}}, None
 
-    def watch_push_due() -> None:
-        """Run one debounced index pass and push the result to every watch subscriber."""
-        now = time.monotonic()
-        due = []
+    def watch_schedule_due() -> None:
+        """Hand one due folder to the index worker without blocking the accept/search loop."""
         with active_lock:
-            for conn_, sub in list(watch_subs.items()):
-                if sub.get("due") is not None and now >= sub["due"]:
-                    sub["due"] = None
-                    due.append((sub["folder"], sub["rename_since_ms"], sub["port"]))
+            if index_job[0] is not None:
+                return
+            now = time.monotonic()
+            due = [sub for sub in watch_subs.values()
+                   if sub.get("due") is not None and now >= sub["due"]]
             if not due:
                 return
+            folder = due[0]["folder"]
+            for sub in watch_subs.values():
+                if sub.get("folder") == folder:
+                    sub["due"] = None
+            index_job[0] = (folder, due[0]["rename_since_ms"], due[0]["port"])
             last[0] = time.monotonic()
-            targets = list(watch_subs)
-        folder, rename_since_ms, port = due[0]
-        try:
-            resp = _h("_daemon_index_request")({"op": "index", "folder": folder,
-                                               "rename_since_ms": rename_since_ms, "port": port})
-        except Exception:
-            resp = {"ok": False, "error": "index failed"}
-        if not isinstance(resp, dict):
-            resp = {"ok": False, "error": "index failed"}
-        payload = {"type": "indexed", "ok": bool(resp.get("ok"))}
-        if payload["ok"]:
-            payload["result"] = resp.get("result") if isinstance(resp.get("result"), dict) else {}
-        else:
-            payload["error"] = str(resp.get("error") or "index failed")[:200]
-        for target in targets:
-            push_line(target, payload)
+        index_wake.set()
+
+    def index_worker() -> None:
+        """One worker: run a debounced index pass and push it to the subscribers of that folder."""
+        while not stop.is_set():
+            index_wake.wait()
+            index_wake.clear()
+            with active_lock:
+                job = index_job[0]
+                index_job[0] = None
+            if job is None:
+                continue
+            folder, rename_since_ms, port = job
+            try:
+                resp = _h("_daemon_index_request")({"op": "index", "folder": folder,
+                                                    "rename_since_ms": rename_since_ms, "port": port})
+            except Exception:
+                resp = {"ok": False, "error": "index failed"}
+            if not isinstance(resp, dict):
+                resp = {"ok": False, "error": "index failed"}
+            payload = {"type": "indexed", "ok": bool(resp.get("ok"))}
+            if payload["ok"]:
+                payload["result"] = resp.get("result") if isinstance(resp.get("result"), dict) else {}
+            else:
+                payload["error"] = str(resp.get("error") or "index failed")[:200]
+            # Only subscribers of the indexed folder get this result (folder routing, no blind fan-out).
+            with active_lock:
+                targets = [conn_ for conn_, sub in watch_subs.items() if sub.get("folder") == folder]
+            for target in targets:
+                push_line(target, payload)
+            wake()
 
     def on_signal(_sig, _frame):
         stop.set()
@@ -2954,10 +3030,20 @@ def serve() -> int:
             except (ValueError, AttributeError):
                 pass
 
+    # AI7-Wave2: the debounced index pass runs off the accept/search thread (joined in the finally below).
+    index_thread = threading_mod.Thread(target=index_worker, daemon=True)
+    try:
+        index_thread.start()
+    except Exception:
+        index_thread = None
+
     try:
         # AI4-PERF-006: 0-Hz idle select() — block for the full remaining idle timeout (or indefinitely while busy)
         # until an accept(), stop/signal wake-pipe event, or actual idle expiration.
         while not stop.is_set():
+            # AI7-Wave2: the main loop is the only owner that closes inotify fds, so a retire request from
+            # a connection thread is drained here, outside select() and before the next fd set is built.
+            drain_retired_fds()
             if bound_inode is not None and socket_lost():
                 stop.set()
                 break
@@ -2982,19 +3068,33 @@ def serve() -> int:
                 watch_fds.append(sock_watch_fd)
             fd_owner = {}
             with active_lock:
+                queued_job = index_job[0] is not None
                 for conn_, sub in watch_subs.items():
                     for fd in sub.get("fds", ()):
                         if fd is not None and fd >= 0:
                             fd_owner[fd] = conn_
                             watch_fds.append(fd)
-                    if sub.get("due") is not None:
+                    # While a pass is queued its folder is already claimed; other folders wait for the
+                    # worker wake and must not spin the select() with a zero timeout.
+                    if not queued_job and sub.get("due") is not None:
                         wait = max(0.0, sub["due"] - time.monotonic())
                         timeout = wait if timeout is None else min(timeout, wait)
             try:
                 ready, _, _ = select.select(watch_fds, [], [], timeout)
             except InterruptedError:
                 continue
-            except (OSError, ValueError):
+            except (OSError, ValueError) as select_error:
+                if isinstance(select_error, OSError) and select_error.errno == errno_mod.EBADF:
+                    # AI7-Wave2: a stale watch fd must never take the daemon down. Drop the affected
+                    # fd set, tell those subscribers to fall back, and rebuild on the next iteration.
+                    with active_lock:
+                        stale = [fd for sub in watch_subs.values() for fd in sub.get("fds", ())]
+                        orphaned = list(watch_subs)
+                        watch_subs.clear()
+                    retire_fds(stale)
+                    for orphan in orphaned:
+                        push_line(orphan, {"type": "watch_fallback", "reason": "inotify fd rebuild"})
+                    continue
                 break
             if wake_r in ready:
                 while True:
@@ -3043,7 +3143,7 @@ def serve() -> int:
                         sub = watch_subs.get(owner)
                         if sub is not None and sub.get("due") is None:
                             sub["due"] = time.monotonic() + push_debounce
-            watch_push_due()
+            watch_schedule_due()
             if srv not in ready:
                 continue
             try:
@@ -3087,6 +3187,7 @@ def serve() -> int:
                     pass
     finally:
         stop.set()
+        index_wake.set()
         if sock_watch_fd >= 0:
             try:
                 os.close(sock_watch_fd)
@@ -3123,6 +3224,9 @@ def serve() -> int:
             stale_watch = list(watch_subs)
         for conn_ in stale_watch:
             watch_unregister(conn_)
+        drain_retired_fds()
+        if index_thread is not None:
+            index_thread.join(timeout=3.0)
         _h("_close_all_inotify_states")()
         _h("_close_db_cache")()
         if bound_inode is not None:

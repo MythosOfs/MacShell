@@ -2,7 +2,9 @@
 
 Covers keep-alive vision connection reset on oversize/undrained bodies, the hard bounded search
 cursor (MAX_SEARCH_SCAN_ROWS), the 30 s languages cooldown incl. osd.traineddata edge cases, and
-real daemon push eventing (watch/unwatch, debounce, reconnect+resubscribe, watch_fallback).
+real daemon push eventing (watch/unwatch, debounce, reconnect+resubscribe, watch_fallback), plus the
+review fixes: refused-watch fallback without a 4 Hz retry livelock, daemon fd ownership under
+watch/disconnect churn (no EBADF exit, no fd leak), folder-routed pushes and a non-blocking index pass.
 """
 
 from __future__ import annotations
@@ -13,6 +15,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -57,6 +61,127 @@ def _sock_call(sock_path: str, req: dict, timeout: float = 3.0) -> dict:
         return json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
     finally:
         s.close()
+
+
+class RawSock:
+    """Minimal NDJSON socket for daemon tests that only need line level control."""
+
+    def __init__(self, path, timeout: float = 3.0):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(timeout)
+        self.sock.connect(path)
+        self.buf = b""
+
+    def send(self, obj: dict) -> None:
+        self.sock.sendall(json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n")
+
+    def read(self, timeout: float = 3.0):
+        deadline = time.monotonic() + timeout
+        while b"\n" not in self.buf:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None
+            self.sock.settimeout(rem)
+            try:
+                chunk = self.sock.recv(65536)
+            except (socket.timeout, TimeoutError):
+                return None
+            except OSError:
+                return None
+            if not chunk:
+                return None
+            self.buf += chunk
+        line, self.buf = self.buf.split(b"\n", 1)
+        try:
+            return json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            return None
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class FakeWatchDaemon(threading.Thread):
+    """Scriptable daemon socket: confirms the first watch, then refuses every resubscribe.
+
+    Used to prove the client emits one watch_fallback and stops watching instead of retrying the
+    refused subscribe at 4 Hz. Requests are counted so a retry storm is visible in the test.
+    """
+
+    def __init__(self, path, refuse_after: int = 1):
+        super().__init__(daemon=True)
+        self.path = path
+        self.refuse_after = refuse_after
+        self.watch_requests = 0
+        self.connections = 0
+        self._lock = threading.Lock()
+        self._stopped = threading.Event()
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(path)
+        self.srv.listen(16)
+        self.srv.settimeout(0.2)
+
+    def run(self):
+        while not self._stopped.is_set():
+            try:
+                conn, _ = self.srv.accept()
+            except (socket.timeout, TimeoutError):
+                continue
+            except OSError:
+                break
+            with self._lock:
+                self.connections += 1
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn):
+        buf = b""
+        try:
+            conn.settimeout(5.0)
+            while not self._stopped.is_set():
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    try:
+                        req = json.loads(line.decode("utf-8", errors="replace"))
+                    except ValueError:
+                        continue
+                    op = req.get("op") if isinstance(req, dict) else ""
+                    if op == "watch":
+                        with self._lock:
+                            self.watch_requests += 1
+                            count = self.watch_requests
+                        if count <= self.refuse_after:
+                            conn.sendall(b'{"ok":true,"result":{"watching":true}}\n')
+                            time.sleep(0.05)
+                            conn.close()  # simulate a daemon restart right after the confirmation
+                            return
+                        # No watch_fallback push: the client itself must report the refusal.
+                        conn.sendall(b'{"ok":true,"result":{"watching":false,'
+                                     b'"reason":"fake refusal"}}\n')
+                    elif op == "ping":
+                        conn.sendall(b'{"ok":true,"result":{"pong":true}}\n')
+                    else:
+                        conn.sendall(b'{"ok":true,"result":[]}\n')
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def stop(self):
+        self._stopped.set()
+        try:
+            self.srv.close()
+        except OSError:
+            pass
 
 
 class IsolatedBase(unittest.TestCase):
@@ -572,6 +697,295 @@ class DaemonPushEventingTest(IsolatedBase):
                          f"without inotify the daemon must push a watch_fallback, got {msg}")
         self.assertTrue(msg.get("reason"))
 
+
+class DaemonWatchRefusedTest(IsolatedBase):
+    """AI7-Wave2 (A): a daemon that answers `watching: false` must end in one fallback, not a retry loop."""
+
+    def _client(self, sock_path):
+        env = {**self.env, "MACSHELL_SCREENSHOT_DAEMON_SOCKET": sock_path,
+               "MACSHELL_SCREENSHOT_DAEMON_IDLE": "15"}
+        client = NdjsonClient(env)
+        self.addCleanup(client.close)
+        self.assertIsNotNone(client.wait_line(lambda m: m.get("type") == "ready", timeout=5.0))
+        return client
+
+    def test_refused_resubscribe_stops_retrying_and_reports_client_side(self):
+        sock = str(self.t / "faked.sock")
+        fake = FakeWatchDaemon(sock)
+        fake.start()
+        self.addCleanup(fake.stop)
+        deadline = time.monotonic() + 5.0
+        while not os.path.exists(sock) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        client = self._client(sock)
+        client.send("watch", folder=str(self.folder), rename_since_ms=0)
+        confirmed = client.wait_line(lambda m: m.get("type") == "watch", timeout=5.0)
+        self.assertIsNotNone(confirmed, f"the fake daemon must confirm the first watch: {client.messages()}")
+        fallback = client.wait_line(lambda m: m.get("type") == "watch_fallback", timeout=5.0)
+        self.assertIsNotNone(fallback, f"a refused resubscribe must be reported: {client.messages()}")
+        self.assertIn("fake refusal", str(fallback.get("reason")))
+        time.sleep(1.2)
+        with fake._lock:
+            requests = fake.watch_requests
+        self.assertEqual(requests, 2,
+                         f"the client must stop after one refused resubscribe, saw {requests} watch requests")
+        messages = client.messages()
+        self.assertEqual(len([m for m in messages if m.get("type") == "watch_fallback"]), 1,
+                         f"exactly one watch_fallback per watch intent: {messages}")
+
+    def test_refused_resubscribe_emits_one_fallback_without_retry_loop(self):
+        sock = self.track_sock(self.t / "refused.sock")
+        daemon = self.start_daemon(sock)
+        client = self._client(sock)
+        client.send("watch", folder=str(self.folder), rename_since_ms=0)
+        first = client.wait_line(lambda m: m.get("type") in ("watch", "watch_fallback"), timeout=5.0)
+        self.assertEqual(first.get("type"), "watch", f"initial watch must work, got {first}")
+
+        # Remove every watchable directory: the respawned daemon can only answer `watching: false`.
+        shutil.rmtree(self.folder)
+        shutil.rmtree(self.desktop)
+        daemon.kill()
+        daemon.wait(timeout=3)
+
+        fallback = client.wait_line(lambda m: m.get("type") == "watch_fallback", timeout=10.0)
+        self.assertIsNotNone(fallback, f"a refused resubscribe must emit watch_fallback, lines={client.messages()}")
+        self.assertTrue(fallback.get("reason"))
+        # Give the old 4 Hz livelock time to show up: no repeated watch/fallback churn, client still idle.
+        time.sleep(1.2)
+        messages = client.messages()
+        self.assertEqual(len([m for m in messages if m.get("type") == "watch_fallback"]), 1,
+                         f"exactly one watch_fallback per watch intent, lines={messages}")
+        self.assertEqual(len([m for m in messages if m.get("type") == "watch"]), 1,
+                         f"a refused watch must not be retried in a loop, lines={messages}")
+        self.assertIsNone(client.proc.poll(), "the client must stay alive after a refused watch")
+
+
+class DaemonWatchStabilityTest(IsolatedBase):
+    """AI7-Wave2 (B): watch/disconnect churn must never kill the daemon or leak inotify fds."""
+
+    def _fd_count(self, pid: int) -> int:
+        try:
+            return len(os.listdir(f"/proc/{pid}/fd"))
+        except OSError:
+            return -1
+
+    def test_rapid_watch_disconnect_churn_keeps_daemon_alive(self):
+        sock = self.track_sock(self.t / "churn.sock")
+        daemon = self.start_daemon(sock, extra_env={"MACSHELL_SCREENSHOT_PUSH_DEBOUNCE_MS": "150"})
+        baseline = self._fd_count(daemon.pid)
+        self.assertGreater(baseline, 0, "daemon must be up before measuring fds")
+        errors: list = []
+        # A long lived watcher: its registration and inotify fd must survive the whole churn.
+        steady = RawSock(sock, timeout=5.0)
+        self.addCleanup(steady.close)
+        steady.send({"op": "watch", "folder": str(self.folder), "rename_since_ms": 0})
+        self.assertTrue((steady.read(3.0) or {}).get("result", {}).get("watching"))
+        (self.folder / "Screenshot-2027-06-000000.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"steady")
+        self.assertIsNotNone(steady.read(5.0), "the steady watcher must receive pushes")
+
+        def churn(worker: int):
+            for i in range(15):
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    s.settimeout(2.0)
+                    s.connect(sock)
+                    s.sendall(json.dumps({"op": "watch", "folder": str(self.folder),
+                                          "rename_since_ms": 0}).encode("utf-8") + b"\n")
+                    buf = b""
+                    while b"\n" not in buf:
+                        chunk = s.recv(4096)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    if i % 2:
+                        s.sendall(b'{"op":"unwatch"}\n')
+                    # Keep inotify events flowing so select() is busy while watch fds are retired.
+                    (self.folder / f"Screenshot-2027-06-{worker:02d}{i:02d}.png").write_bytes(
+                        b"\x89PNG\r\n\x1a\n" + f"{worker}-{i}".encode())
+                    s.close()  # disconnect without unwatch: the fd is retired by the handler thread
+                except OSError as error:
+                    errors.append(error)
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+
+        workers = [threading.Thread(target=churn, args=(w,)) for w in range(6)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=120)
+        self.assertEqual(errors, [], f"churn connections must not fail: {errors[:3]}")
+        self.assertIsNone(daemon.poll(), f"watch churn must not kill the daemon (exit={daemon.poll()})")
+        self.assertTrue(_sock_call(sock, {"op": "ping"}, timeout=3.0).get("ok"),
+                        "a retired watch fd must not break the daemon (no EBADF exit)")
+        # The steady watcher survived the churn: its registration + inotify fd are still owned correctly.
+        (self.folder / "Screenshot-2027-06-999999.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"after")
+        survivor = steady.read(5.0)
+        self.assertIsNotNone(survivor, "a watch must survive unrelated watch/unwatch churn")
+        self.assertEqual(survivor.get("type"), "indexed")
+        steady.close()
+        time.sleep(0.6)
+        self.assertLessEqual(self._fd_count(daemon.pid), baseline + 8,
+                             "watch churn must not leak inotify fds")
+
+
+class DaemonWatchRoutingTest(IsolatedBase):
+    """AI7-Wave2 (C): pushes are routed by folder and the index pass never blocks accept/search."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder_b = self.home / "OtherShots"
+        self.folder_b.mkdir(parents=True, exist_ok=True)
+        self.mod = _load("ai7_push_routing")
+        self.addCleanup(self.mod._close_db_cache)
+        self.addCleanup(self.mod._close_all_inotify_states)
+        self.sock_path = str(self.t / "inproc.sock")
+        env = {**self.env, "MACSHELL_SCREENSHOT_DAEMON_SOCKET": self.sock_path,
+               "MACSHELL_SCREENSHOT_DAEMON_IDLE": "10",
+               "MACSHELL_SCREENSHOT_PUSH_DEBOUNCE_MS": "100"}
+        env_patch = unittest.mock.patch.dict(os.environ, env, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        # serve() installs signal handlers, which only a main thread may do.
+        signal_patch = unittest.mock.patch.object(signal, "signal")
+        signal_patch.start()
+        self.addCleanup(signal_patch.stop)
+        self.index_calls: list = []
+        self._errors: list = []
+
+    def _daemon(self):
+        def run():
+            try:
+                self.mod.serve()
+            except BaseException as error:  # pragma: no cover - reported by the assertions below
+                self._errors.append(error)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                probe.settimeout(0.1)
+                probe.connect(self.sock_path)
+                probe.close()
+                break
+            except OSError:
+                probe.close()
+                time.sleep(0.01)
+        self.addCleanup(thread.join, 5.0)
+        self.addCleanup(self._stop)
+        self.assertEqual(self._errors, [])
+        return thread
+
+    def _stop(self):
+        try:
+            _sock_call(self.sock_path, {"op": "stop"}, timeout=0.5)
+        except Exception:
+            pass
+        try:
+            os.unlink(self.sock_path)
+        except OSError:
+            pass
+
+    def test_push_is_routed_to_the_watched_folder_only(self):
+        self._daemon()
+
+        def fast_index(req):
+            self.index_calls.append(dict(req))
+            return {"ok": True, "result": {"ocr": False, "vision": "off", "pending": False}}
+
+        with unittest.mock.patch.dict(self.mod.__dict__, {"_daemon_index_request": fast_index}):
+            a = RawSock(self.sock_path)
+            self.addCleanup(a.close)
+            b = RawSock(self.sock_path)
+            self.addCleanup(b.close)
+            a.send({"op": "watch", "folder": str(self.folder), "rename_since_ms": 0})
+            self.assertTrue((a.read(3.0) or {}).get("result", {}).get("watching"))
+            b.send({"op": "watch", "folder": str(self.folder_b), "rename_since_ms": 0})
+            self.assertTrue((b.read(3.0) or {}).get("result", {}).get("watching"))
+            (self.folder / "Screenshot-2027-05-01_101010.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"a")
+            event = a.read(3.0)
+            self.assertIsNotNone(event, "the subscriber of the changed folder must get the push")
+            self.assertEqual(event.get("type"), "indexed")
+            self.assertTrue(event.get("ok"))
+            self.assertTrue(self.index_calls, "the index pass must run")
+            self.assertEqual(self.index_calls[-1]["folder"], str(self.folder))
+            self.assertIsNone(b.read(1.0), "a subscriber of another folder must not receive that push")
+
+    def test_watch_fds_are_released_by_the_main_loop(self):
+        self._daemon()
+
+        def inotify_fds() -> int:
+            count = 0
+            for fd in os.listdir("/proc/self/fd"):
+                try:
+                    target = os.readlink(f"/proc/self/fd/{fd}")
+                except OSError:
+                    continue
+                if "inotify" in target:
+                    count += 1
+            return count
+
+        def fast_index(req):
+            return {"ok": True, "result": {"ocr": False, "vision": "off", "pending": False}}
+
+        with unittest.mock.patch.dict(self.mod.__dict__, {"_daemon_index_request": fast_index}):
+            baseline = inotify_fds()
+            for _ in range(12):
+                conn = RawSock(self.sock_path)
+                try:
+                    conn.send({"op": "watch", "folder": str(self.folder), "rename_since_ms": 0})
+                    self.assertTrue((conn.read(3.0) or {}).get("result", {}).get("watching"))
+                    self.assertGreaterEqual(inotify_fds(), baseline + 1,
+                                            "an active watch must own exactly its own inotify fd")
+                    conn.send({"op": "unwatch"})
+                    self.assertTrue(conn.read(3.0))
+                finally:
+                    conn.close()
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and inotify_fds() > baseline:
+                time.sleep(0.05)
+            self.assertEqual(inotify_fds(), baseline,
+                             "every retired watch fd must be closed by the daemon main loop")
+
+    def test_index_pass_does_not_block_accept_search_or_ping(self):
+        self._daemon()
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_index(req):
+            self.index_calls.append(dict(req))
+            started.set()
+            release.wait(8.0)
+            return {"ok": True, "result": {"ocr": False, "vision": "off", "pending": False}}
+
+        with unittest.mock.patch.dict(self.mod.__dict__, {"_daemon_index_request": slow_index}):
+            a = RawSock(self.sock_path)
+            self.addCleanup(a.close)
+            a.send({"op": "watch", "folder": str(self.folder), "rename_since_ms": 0})
+            self.assertTrue((a.read(3.0) or {}).get("result", {}).get("watching"))
+            (self.folder / "Screenshot-2027-05-02_202020.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"b")
+            self.assertTrue(started.wait(5.0), "the debounced index pass must start")
+            started_at = time.monotonic()
+            probe = RawSock(self.sock_path)
+            self.addCleanup(probe.close)
+            probe.send({"op": "ping"})
+            reply = probe.read(1.0)
+            ping_latency = time.monotonic() - started_at
+            self.assertIsNotNone(reply, "accept+ping must answer while an index pass is running")
+            self.assertTrue(reply.get("ok"))
+            self.assertLess(ping_latency, 0.6, f"ping must not wait for the index pass ({ping_latency:.2f}s)")
+            started_at = time.monotonic()
+            probe.send({"op": "search", "query": "Screenshot"})
+            reply = probe.read(2.0)
+            self.assertIsNotNone(reply, "search must answer while an index pass is running")
+            self.assertLess(time.monotonic() - started_at, 1.0)
+            release.set()
+            event = a.read(5.0)
+            self.assertIsNotNone(event, "the finished index pass must still push its result")
+            self.assertEqual(event.get("type"), "indexed")
 
 class PushWatchQmlContractTest(unittest.TestCase):
     """AI7-Wave2 #4d: ScreenshotSearch.qml gates watcher/timer on the push watch."""
