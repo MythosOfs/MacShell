@@ -191,6 +191,8 @@ def build_messages(mode: str, text: str, instruction: str = "") -> list[dict]:
         task += "\nAnweisung: " + note
     elif note:
         task += "\nZusätzliche Anweisung: " + note
+    if mode == "translate":             # last line: a 4B model follows the end of the prompt, not the system's tail
+        task += "\nZielsprache: " + target + ". Gib nur die Übersetzung ins " + target + "e aus."
     user = "Text:\n" + body + "\n\n" + task
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 

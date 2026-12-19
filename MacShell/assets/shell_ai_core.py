@@ -587,7 +587,8 @@ def vision_timeout(text: str, max_tokens: int, gpu: bool) -> float:
 
 SHELL_AI_SOCK = "macshell-shell-ai.sock"
 LEASE_TIMEOUT = START_TIMEOUT + 10.0
-_LEASE_OWNED: set = set()           # (port, pid) pairs whose listener this process has already proven
+LEASE_HOLD = 180.0                  # a lease keeps the server this long: the longest borrowed request (Writing Tools)
+_LEASE_OWNED: set = set()           # (port, pid, key) of listeners this process has already proven
 
 
 def lease_shared_text(model: str) -> tuple[str, int, str] | None:
@@ -607,13 +608,15 @@ def lease_shared_text(model: str) -> tuple[str, int, str] | None:
         return None
     if not isinstance(r, dict) or not r.get("ok"):
         return None
-    port, pid, key = r.get("port"), r.get("pid"), r.get("key")
-    if not (isinstance(port, int) and isinstance(pid, int) and isinstance(key, str) and key):
+    port, pid, key, served = r.get("port"), r.get("pid"), r.get("key"), r.get("model")
+    if not (type(port) is int and 0 < port < 65536 and type(pid) is int and pid > 0
+            and isinstance(key, str) and key and isinstance(served, str)
+            and os.path.realpath(served) == os.path.realpath(model)):
         return None
-    if (port, pid) not in _LEASE_OWNED:
+    if (port, pid, key) not in _LEASE_OWNED:
         if not _core.port_owned_by_process_group(port, pid):
             return None
-        _LEASE_OWNED.add((port, pid))
+        _LEASE_OWNED.add((port, pid, key))
     return ("127.0.0.1", port, key)
 
 
@@ -1133,8 +1136,12 @@ class LlamaSlot:
     log_name = "shell-ai-llama.log"
     _stopping = False               # the daemon is shutting down: a model that is still loading is given up
     _starting = False               # spawned by start_llama(), /health not yet proven: ensure_llama() waits for it
+    # (proc, port, key, model, tiny) of the proven server, or None. Replaced as one reference, never mutated, so a
+    # lease read from a connection thread cannot mix a stopped server's port with a new one's key or pid.
+    _lease: tuple | None = None
 
     def __init__(self) -> None:
+        self._lease = None
         self.proc: _subprocess().Popen | None = None
         self.model = ""
         self.draft = ""
@@ -1146,6 +1153,7 @@ class LlamaSlot:
         self._starting = False
 
     def stop_llama(self) -> None:
+        self._lease = None
         p, self.proc = self.proc, None
         _core.terminate_group(p)
         self.model = ""
@@ -1158,6 +1166,7 @@ class LlamaSlot:
     def reap(self) -> None:
         """The server died by itself: forget it, the next question starts a new one."""
         if self.proc and self.proc.poll() is not None:
+            self._lease = None
             self.proc, self.model, self.draft, self.warmed, self._verified = None, "", "", False, False
             self._starting = False
 
@@ -1179,6 +1188,7 @@ class LlamaSlot:
                     status, _ = _h("http_json")("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                     if status == 200:
                         self._verified = True
+                        self._publish_lease()
                         return ""
                 except (OSError, _http().HTTPException):
                     pass
@@ -1190,6 +1200,7 @@ class LlamaSlot:
         """Spawn the server without waiting for it; ensure_llama() later waits for /health (AI-PERF-009).
 
         Call only from the daemon's persistent worker thread: PR_SET_PDEATHSIG is tied to the spawning thread."""
+        self._lease = None
         self.port, self.key = _h("free_port")(), _secrets().token_hex(16)
         rd = ensure_runtime_dir()
         keyfile = rd / self.key_name
@@ -1245,12 +1256,16 @@ class LlamaSlot:
                     if status == 200:
                         self._verified = True
                         self._starting = False
+                        self._publish_lease()
                         return ""
                 except (OSError, _http().HTTPException):
                     pass
             time.sleep(HEALTH_POLL_SEC)
         self.stop_llama()
         return "the model did not start in time (GPU busy?)"
+
+    def _publish_lease(self) -> None:
+        self._lease = (self.proc, self.port, self.key, self.model, getattr(self, "tiny", False))
 
 
 class Daemon(LlamaSlot):
@@ -1421,6 +1436,8 @@ class Daemon(LlamaSlot):
         draft = _h("find_mtp_draft")(model)
         if self.proc and self.proc.poll() is None and self.model == model and self.draft == draft and not self.tiny:
             return
+        if gpu_prefix() and not _h("gpu_headroom")(model, draft):
+            return                      # gpu-job would refuse it (exit 75); the question itself decides later
         self.stop_llama()
         err = self.start_llama(model, False, draft)
         if err:
@@ -1435,21 +1452,33 @@ class Daemon(LlamaSlot):
             if cfg["aiEndpoint"]:
                 return {"ok": False, "error": "model"}      # Shell AI unloads this slot on every endpoint question
             chat = self._chat_model(cfg)
-            if chat and os.path.realpath(chat) != os.path.realpath(model):
-                return {"ok": False, "error": "model"}      # sharing would swap models between features
-        alive = self.proc is not None and self.proc.poll() is None and not self.tiny
-        if alive and self.model != model:
-            return {"ok": False, "error": "model"}
-        if not alive and not (gpu_prefix() and _h("gpu_headroom")(model, _h("find_mtp_draft")(model))):
+            if chat:
+                if os.path.realpath(chat) != os.path.realpath(model):
+                    return {"ok": False, "error": "model"}  # sharing would swap models between features
+                model = chat                # Shell AI's own spelling of the path: neither side restarts the server
+        p = self.proc
+        alive = p is not None and p.poll() is None and not self.tiny
+        if alive:
+            if os.path.realpath(self.model) != os.path.realpath(model):
+                return {"ok": False, "error": "model"}
+            model = self.model
+        elif not (gpu_prefix() and _h("gpu_headroom")(model, _h("find_mtp_draft")(model))):
             return {"ok": False, "error": "no-gpu"}
         err = self.ensure_llama(model)
         if err:
             return {"ok": False, "error": "server"}
-        return self._lease_reply()
+        return self._lease_reply(self._lease, model) or {"ok": False, "error": "server"}
 
-    def _lease_reply(self) -> dict:
-        self.last = time.monotonic()
-        return {"ok": True, "port": self.port, "key": self.key, "pid": self.proc.pid, "model": self.model}
+    def _lease_reply(self, lease: tuple | None, model: str) -> dict | None:
+        """The reply for one snapshot of the proven server, or None when it is gone or serves another model."""
+        if lease is None:
+            return None
+        proc, port, key, served, tiny = lease
+        if tiny or proc.poll() is not None or os.path.realpath(served) != os.path.realpath(model):
+            return None
+        # A borrowed request may run up to Writing Tools' 180 s timeout without another lease: do not idle out under it.
+        self.last = max(self.last, time.monotonic() + max(0.0, LEASE_HOLD - self.idle))
+        return {"ok": True, "port": port, "key": key, "pid": proc.pid, "model": served}
 
     def prewarm(self) -> dict:
         self._start_chat_beside_router()
@@ -1760,7 +1789,7 @@ class Daemon(LlamaSlot):
             except Exception:
                 pass
             finally:
-                self.last = time.monotonic()          # idle timeout counts from the end of the last generation
+                self.last = max(self.last, time.monotonic())  # idle counts from the last generation or lease hold
                 self._close(conn)
 
     def _close(self, conn) -> None:
@@ -1844,7 +1873,8 @@ class Daemon(LlamaSlot):
             self._wake()
             reply, keep = {"ok": True}, True
         elif op == "status":
-            reply, keep = {"ok": True, "llama": bool(self.proc and self.proc.poll() is None),
+            p = self.proc
+            reply, keep = {"ok": True, "llama": bool(p and p.poll() is None),
                            "model": self.model, "draft": self.draft, "warmed": self.warmed}, True
         elif op == "cancel":
             # The client dropped its question (Escape, or a newer one): stop generating and skip what is queued.
@@ -1855,13 +1885,11 @@ class Daemon(LlamaSlot):
             return False
         elif op == "lease":
             model = req.get("model")
-            p = self.proc
             if not (isinstance(model, str) and os.path.isabs(model) and model.endswith(".gguf")
                     and os.path.isfile(model)):
                 reply, keep = {"ok": False, "error": "bad request"}, True
-            elif (not self._stopping and p is not None and p.poll() is None and self.model == model
-                  and self._verified and not self.tiny):
-                reply, keep = self._lease_reply(), True      # loaded: no queueing behind a running question
+            elif not self._stopping and (fast := self._lease_reply(self._lease, model)):
+                reply, keep = fast, True     # loaded: no queueing behind a running question
             else:
                 self._jobs.put((conn, req, None, 0))         # a spawn must run on the worker thread (PDEATHSIG)
                 return False

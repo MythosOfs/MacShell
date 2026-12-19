@@ -259,6 +259,132 @@ class WritingPromptLayout(unittest.TestCase):
     def test_requests_ask_for_prompt_caching(self):
         self.assertIs(writing.build_chat_body([], True)["cache_prompt"], True)
 
+    def test_translate_names_the_target_language_at_the_end_of_the_user_turn(self):
+        for text, target in ((self.TEXT, "Englische"), ("Hi team, the meeting is at ten tomorrow. Please bring the "
+                                                       "numbers.", "Deutsche")):
+            user = writing.build_messages("translate", text, "Für Slack.")[1]["content"]
+            self.assertTrue(user.startswith("Text:\n" + text + "\n\n"))
+            self.assertTrue(user.endswith("Gib nur die Übersetzung ins " + target + " aus."), user[-120:])
+
+
+class LeaseSnapshot(unittest.TestCase):
+    """Review of Item 547: a lease read beside a stop/restart must never mix two servers or crash the reply."""
+
+    class Proc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def poll(self):
+            return None
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.model = os.path.join(self.tmp.name, "chat.gguf")
+        pathlib.Path(self.model).write_bytes(b"GGUF")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def bare(self):
+        import queue
+        d = core.Daemon.__new__(core.Daemon)
+        core.LlamaSlot.__init__(d)
+        d._jobs, d.last, d.idle = queue.Queue(), time.monotonic(), 300.0
+        return d
+
+    def lease_over_socket(self, d, model):
+        a, b = socket.socketpair()
+        try:
+            b.sendall(json.dumps({"op": "lease", "model": model}).encode() + b"\n")
+            if not d.handle(a):
+                return None                     # queued for the worker thread
+            return json.loads(b.recv(4096).split(b"\n")[0])
+        finally:
+            a.close()
+            b.close()
+
+    def test_a_lease_beside_a_restart_is_always_one_whole_server(self):
+        d, served, errors, done, leases = self.bare(), set(), [], threading.Event(), []
+
+        def swap():
+            i, end = 0, time.monotonic() + 1.5
+            while time.monotonic() < end:
+                i += 1
+                d.stop_llama()
+                d.port, d.key, d.proc = 20000 + i, "k%d" % i, self.Proc(40000 + i)
+                d.model, d._verified = self.model, True
+                served.add((20000 + i, "k%d" % i, 40000 + i))
+                getattr(d, "_publish_lease", lambda: None)()
+            done.set()
+
+        def lease():
+            while not done.is_set():
+                try:
+                    r = self.lease_over_socket(d, self.model)
+                except Exception as e:          # the old code raised AttributeError on proc None
+                    errors.append(repr(e))
+                    continue
+                if r and r.get("ok"):
+                    leases.append(1)
+                    if (r["port"], r["key"], r["pid"]) not in served or r["model"] != self.model:
+                        errors.append(r)
+
+        interval = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)             # switch threads between bytecodes, where the old reads tore
+        self.addCleanup(sys.setswitchinterval, interval)
+        with unittest.mock.patch.object(core._core, "terminate_group", lambda p: None):
+            readers = [threading.Thread(target=lease) for _ in range(4)]
+            for t in readers:
+                t.start()
+            swap()
+            for t in readers:
+                t.join()
+        self.assertEqual(errors[:3], [])
+        self.assertGreater(len(leases), 100, "the readers barely overlapped the restarts")
+
+    def test_a_dead_or_other_model_server_is_not_lent_from_the_fast_path(self):
+        d = self.bare()
+        d.port, d.key, d.proc, d.model, d._verified = 20001, "k", self.Proc(4242), self.model, True
+        d._publish_lease()
+        self.assertEqual(self.lease_over_socket(d, self.model)["pid"], 4242)
+        other = os.path.join(self.tmp.name, "other.gguf")
+        pathlib.Path(other).write_bytes(b"GGUF")
+        self.assertIsNone(self.lease_over_socket(d, other), "another model must queue, not borrow this one")
+        d.reap()                                # still alive: nothing to forget
+        d.proc.poll = lambda: 1
+        self.assertIsNone(self.lease_over_socket(d, self.model), "a dead server must not be lent")
+
+    def test_a_symlinked_model_path_shares_the_same_server(self):
+        d = self.bare()
+        link = os.path.join(self.tmp.name, "link.gguf")
+        os.symlink(self.model, link)
+        d.port, d.key, d.proc, d.model, d._verified = 20001, "k", self.Proc(4242), self.model, True
+        d._publish_lease()
+        self.assertEqual(self.lease_over_socket(d, link)["model"], self.model)
+
+    def test_a_lease_holds_the_server_through_a_long_borrowed_request(self):
+        d = self.bare()
+        d.idle = 30.0
+        d.port, d.key, d.proc, d.model, d._verified = 20001, "k", self.Proc(4242), self.model, True
+        d._publish_lease()
+        self.lease_over_socket(d, self.model)
+        self.assertGreaterEqual(d.last + d.idle - time.monotonic(), core.LEASE_HOLD - 5)
+
+    def test_the_client_rejects_a_reply_for_another_model_or_a_bogus_port(self):
+        other = os.path.join(self.tmp.name, "other.gguf")
+        good = {"ok": True, "port": 20001, "key": "k", "pid": 4242, "model": self.model}
+        cases = [({}, True), ({"model": other}, False), ({"port": True}, False), ({"port": 70000}, False),
+                 ({"pid": 0}, False), ({"model": None}, False)]
+        for change, ok in cases:
+            reply = {**good, **change}
+            core._LEASE_OWNED.clear()
+            with unittest.mock.patch.object(core, "gpu_prefix", lambda: True), \
+                    unittest.mock.patch.object(core._core, "with_daemon", lambda req, spawn, r=reply: r), \
+                    unittest.mock.patch.object(core._core, "port_owned_by_process_group", lambda port, pid: True):
+                got = core.lease_shared_text(self.model)
+            self.assertEqual(got is not None, ok, change)
+        core._LEASE_OWNED.clear()
+
 
 class VisionOnGpu(Sandbox):
     """AI-PERF-004 + AI-BUG-007: vision under gpu-job --shared with headroom, CPU when that fails, timeout from tokens."""
@@ -404,6 +530,12 @@ class ParallelPrewarm(Sandbox):
         out = subprocess.run([sys.executable, "-B", "-I", str(ASSETS / "shell-ai.py"), *args], env=self.env,
                              capture_output=True, text=True, timeout=60, check=True).stdout
         return json.loads(out)
+
+    def test_without_vram_headroom_only_the_router_prewarms(self):
+        self.start_daemon(FAKE_VRAM=str(GIB))
+        warm = core._core.request_unix(str(self.t / "run" / core.SHELL_AI_SOCK), {"op": "prewarm"}, 30)
+        self.assertTrue(warm["ok"])
+        self.assertEqual(["--grammar-file" in a for a in self.starts()], [True], "the chat model started without VRAM")
 
     def test_router_and_chat_model_load_at_the_same_time(self):
         t0 = time.monotonic()
