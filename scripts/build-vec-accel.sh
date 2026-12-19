@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# AI4-PERF-001: build the CPU-only C99 SIMD dot-product helper libvec_dot.so.
+# AI5-PERF-001 / AI5-BUG-006: build the CPU-only C99 AVX2 vector helper libvec_accel.so
+# (with atomic compat symlink libvec_dot.so -> libvec_accel.so).
 # 0 external dependencies beyond libc/compiler runtime, 0 GPU libraries (verified with ldd).
 set -euo pipefail
 
@@ -9,15 +10,18 @@ PREFIX="${HOME:-/tmp}/.local/lib/macshell-ai"
 CC_BIN="${CC:-}"
 BUILD_DIR=""
 AUTO_BUILD_DIR=0
+STAGE=""
+LINK_STAGE=""
 LOCK_FILE="${TMPDIR:-/tmp}/macshell-vec-accel-build.lock"
 
 usage() {
     cat <<'USAGE'
 Usage: scripts/build-vec-accel.sh [--prefix <dir>] [--src <file>] [--cc <compiler>]
 
-Builds MacShell/assets/vec_accel.c with -O3 -march=native -ffast-math -shared -fPIC and installs
-libvec_dot.so into <prefix> (default: ~/.local/lib/macshell-ai). The ldd gate fails if any
-Vulkan/CUDA/HIP/GPU library or unresolved dependency is linked.
+Builds MacShell/assets/vec_accel.c with -O3 -march=native -fno-math-errno -fno-trapping-math
+-shared -fPIC and installs libvec_accel.so into <prefix> (default: ~/.local/lib/macshell-ai),
+plus an atomic compatibility symlink libvec_dot.so -> libvec_accel.so. The ldd gate fails if any
+Vulkan/CUDA/HIP/OpenCL library or unresolved dependency is linked.
 USAGE
 }
 
@@ -58,7 +62,8 @@ SRC="$(cd "$(dirname "$SRC")" && pwd -P)/$(basename "$SRC")"
 
 mkdir -p "$PREFIX"
 PREFIX="$(cd "$PREFIX" && pwd -P)"
-LIB_OUT="$PREFIX/libvec_dot.so"
+LIB_OUT="$PREFIX/libvec_accel.so"
+COMPAT_LINK="$PREFIX/libvec_dot.so"
 if [[ -z "$BUILD_DIR" ]]; then
     BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/macshell-vec-build.XXXXXX")"
     AUTO_BUILD_DIR=1
@@ -75,38 +80,51 @@ fi
 
 cleanup() {
     local rc=$?
+    if [[ -n "$STAGE" && -e "$STAGE" ]]; then
+        rm -f "$STAGE" 2>/dev/null || true
+    fi
+    if [[ -n "$LINK_STAGE" && ( -e "$LINK_STAGE" || -L "$LINK_STAGE" ) ]]; then
+        rm -f "$LINK_STAGE" 2>/dev/null || true
+    fi
     if [[ "$AUTO_BUILD_DIR" -eq 1 && -n "$BUILD_DIR" && -d "$BUILD_DIR" ]]; then
         rm -rf "$BUILD_DIR"
     fi
-    rm -f "$LOCK_FILE" 2>/dev/null || true
+    # AI5-BUG-006: never unlink LOCK_FILE while/after holding flock(9) (avoids inode unlink race).
     return "$rc"
 }
 trap cleanup EXIT
 
-SO_TMP="$BUILD_DIR/libvec_dot.so"
-"$CC_BIN" -std=c99 -O3 -march=native -ffast-math -shared -fPIC -Wall -Wextra \
+SO_TMP="$BUILD_DIR/libvec_accel.so"
+"$CC_BIN" -std=c99 -O3 -march=native -fno-math-errno -fno-trapping-math -shared -fPIC -Wall -Wextra \
     -o "$SO_TMP" "$SRC"
 
-# Hard gate: CPU-only and self-contained (no Vulkan/CUDA/HIP or unresolved libraries).
+# Hard gate: CPU-only and self-contained (no Vulkan/CUDA/HIP/OpenCL or unresolved libraries).
 LDD_OUT="$(ldd "$SO_TMP" 2>&1 || true)"
 FORBIDDEN_RE='libvulkan|libcuda|libhip|libamdhip|librocblas|libvulkan_lvp|libggml-vulkan|libcudart|libOpenCL'
 if grep -Eiq "$FORBIDDEN_RE" <<<"$LDD_OUT"; then
-    echo "error: forbidden GPU library linked into libvec_dot.so:" >&2
+    echo "error: forbidden GPU library linked into libvec_accel.so:" >&2
     grep -Ei "$FORBIDDEN_RE" <<<"$LDD_OUT" >&2 || true
     exit 5
 fi
 if grep -Eq 'not found' <<<"$LDD_OUT"; then
-    echo "error: unresolved shared library dependency for libvec_dot.so:" >&2
+    echo "error: unresolved shared library dependency for libvec_accel.so:" >&2
     grep -E 'not found' <<<"$LDD_OUT" >&2 || true
     exit 5
 fi
 
-STAGE="$PREFIX/.libvec_dot.so.$$.tmp"
+STAGE="$(mktemp "$PREFIX/.libvec_accel.so.XXXXXX")"
 install -m 0755 "$SO_TMP" "$STAGE"
 mv -f "$STAGE" "$LIB_OUT"
+STAGE=""
+
+LINK_STAGE="$(mktemp "$PREFIX/.libvec_dot.so.XXXXXX")"
+ln -sf "libvec_accel.so" "$LINK_STAGE"
+mv -Tf "$LINK_STAGE" "$COMPAT_LINK"
+LINK_STAGE=""
 
 echo "verified CPU-only vector helper:"
 echo "  $LIB_OUT"
+echo "  $COMPAT_LINK -> libvec_accel.so"
 echo "ldd gate: PASS (no Vulkan/CUDA/HIP/OpenCL dependencies)"
 ldd "$LIB_OUT" 2>&1 | sed 's/^/  /' || true
-echo "built libvec_dot: $LIB_OUT"
+echo "built libvec_accel: $LIB_OUT"

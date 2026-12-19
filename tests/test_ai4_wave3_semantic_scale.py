@@ -234,7 +234,7 @@ class VectorEngineScale(unittest.TestCase):
             raw_rows.append(vals)
             entries[f"v{i}"] = ("", array.array("f", vals).tobytes())
         q = [rnd.uniform(-1.0, 1.0) for _ in range(dim)]
-        packed = self.sem._PackedVectors(entries)
+        packed = self.sem._PackedVectors(entries, keep_f32=True)
         simd = packed.dot_simd(q)
         py = packed.dot_python(q)
         self.assertIsNotNone(simd, "libvec_dot.dot_f32_batch was not used by dot_simd")
@@ -264,7 +264,7 @@ class VectorEngineScale(unittest.TestCase):
             vals = array.array("f", (rnd.uniform(-1.0, 1.0) for _ in range(dim)))
             entries[f"d{i}"] = ("", vals.tobytes())
         q = [rnd.uniform(-1.0, 1.0) for _ in range(dim)]
-        packed = self.sem._PackedVectors(entries)
+        packed = self.sem._PackedVectors(entries, keep_f32=True)
         self.assertEqual((packed.n, packed.dim), (n, dim))
         self.assertEqual(len(packed.buf), n * dim * 4)
         self.assertIsInstance(packed.buf, bytearray)
@@ -578,17 +578,31 @@ class LiveCpuVectorSmoke(unittest.TestCase):
         sem = load_sem("semantic_search_ai4w3_live")
         sem._EMBED_KEY_CACHE.update(sig=None, token="")
         self.addCleanup(sem._stop_local_embedding)
+        real_home = os.environ.get("HOME") or os.path.expanduser("~")
+        models_dir = os.environ.get("MACSHELL_MODELS_DIR") or os.path.join(real_home, "models")
         with tempfile.TemporaryDirectory(prefix="ai4w3-live-") as td:
             t = pathlib.Path(td)
+            fake_home = t / "home"
+            runtime_dir = t / "run"
+            state_dir = t / "state"
+            cache_dir = t / "cache"
+            cfg_dir = t / "cfg"
+            for d in (fake_home, runtime_dir, state_dir, cache_dir, cfg_dir):
+                d.mkdir(parents=True, exist_ok=True)
             env = dict(os.environ)
             env.pop("MACSHELL_EMBED_URL", None)
             env.pop("MACSHELL_EMBED_MODEL", None)
-            env["XDG_CACHE_HOME"] = str(t / "cache")
-            env["XDG_CONFIG_HOME"] = str(t / "cfg")
+            # AI5-BUG-009: isolate HOME/XDG_RUNTIME_DIR/XDG_STATE_HOME while pointing MACSHELL_MODELS_DIR at real models.
+            env["HOME"] = str(fake_home)
+            env["XDG_RUNTIME_DIR"] = str(runtime_dir)
+            env["XDG_STATE_HOME"] = str(state_dir)
+            env["XDG_CACHE_HOME"] = str(cache_dir)
+            env["XDG_CONFIG_HOME"] = str(cfg_dir)
+            env["MACSHELL_MODELS_DIR"] = str(models_dir)
             env["TMPDIR"] = "/tmp"
             with mock.patch.dict(os.environ, env, clear=False):
                 url = sem._start_local_embedding()
-                self.assertTrue(url, "AI4-BUG-012: local CPU embedding model/binary was not found under real HOME")
+                self.assertTrue(url, "AI4-BUG-012: local CPU embedding model/binary was not found under MACSHELL_MODELS_DIR")
                 texts = ["Abgaben und Einkommensteuer", "Steuererklärung 2026", "Der Hund bellt im Garten"]
                 vecs = sem._embed_post(url, texts, timeout=120.0)
                 self.assertTrue(vecs, "local CPU embedding server did not answer")

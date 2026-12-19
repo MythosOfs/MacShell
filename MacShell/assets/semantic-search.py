@@ -7,6 +7,7 @@ import sys
 
 _MODS = {}
 _CORE = [None]
+_INITIAL_STDIN = b""
 _LAZY = ("shutil", "sqlite3", "json", "re", "hashlib", "subprocess", "tempfile", "time", "threading",
          "array", "ctypes", "math", "socket", "select", "signal", "struct", "fcntl", "errno", "stat",
          "contextlib", "secrets")
@@ -104,9 +105,55 @@ def _embed_server_argv(prefix, model, flags, port, key_file) -> list[str]:
 
 
 def client() -> int:
+    global _INITIAL_STDIN
     out = sys.stdout
-    out.write('{"type":"ready"}\n')
-    out.flush()
+    try:
+        out.write('{"type":"ready"}\n')
+        out.flush()
+    except OSError:
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, 1)
+            os.close(devnull)
+        except OSError:
+            pass
+        return 0
+    # AI5-PERF-004: wait on select([0]) before importing semantic_search_core (0 core RAM while idle).
+    idle = 600.0
+    for key in ("MACSHELL_SEMANTIC_CLIENT_IDLE", "MACSHELL_SEMANTIC_NDJSON_IDLE",
+                "MACSHELL_SEMANTIC_CLIENT_IDLE_SEC"):
+        raw = os.environ.get(key)
+        if raw:
+            try:
+                idle = max(0.05, min(86400.0, float(raw)))
+                break
+            except ValueError:
+                pass
+    select = _lazy("select")
+    try:
+        fd = sys.stdin.fileno()
+    except (AttributeError, OSError, ValueError):
+        fd = None
+    if fd is not None:
+        while True:
+            try:
+                ready, _, _ = select.select([fd], [], [], idle)
+            except InterruptedError:
+                continue
+            except (OSError, ValueError):
+                return 0
+            if not ready:
+                return 0
+            try:
+                first = os.read(fd, 65536)
+            except InterruptedError:
+                continue
+            except OSError:
+                return 0
+            if not first:
+                return 0
+            _INITIAL_STDIN = first
+            break
     return _get_core().client(False)
 
 
