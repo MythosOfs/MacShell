@@ -203,6 +203,22 @@ class GamingModeBug001(Env):
         self.assertTrue(wait_for(lambda: proc_state(own.pid) != "T"))
         self.assertIn('"pause",true', self.log("ipc.log"))
 
+    def test_wallpause_supfile_honours_xdg_cache_home(self):
+        src = WALLPAUSE.read_text()
+        self.assertIn('supfile="${XDG_CACHE_HOME:-$HOME/.cache}/macshell/wallsup.pid"', src)
+        own = self.start_player(own=False)
+        xdg_cache = self.tmp / "xdgcache"
+        alt = xdg_cache / "macshell"
+        alt.mkdir(parents=True)
+        (alt / "wallsup.pid").write_text(f"{own.pid}\n")
+        self.make_socket("DP-1")
+        self.stop(own)
+        r = self.sh(WALLPAUSE, "DP-1", "pause", env={"XDG_CACHE_HOME": str(xdg_cache)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(wait_for(lambda: proc_state(own.pid) != "T"),
+                        "wallpause must find the supervisor in XDG_CACHE_HOME")
+        self.assertIn('"pause",true', self.log("ipc.log"))
+
     def test_gaming_off_reapplies_paused_markers_after_cont(self):
         own = self.start_player(own=True)
         self.make_socket("DP-1")
@@ -267,8 +283,13 @@ class OwnProcessesOnlyBug002(Env):
 
     def test_gaming_off_keeps_state_when_hyprctl_eval_fails(self):
         src = GAMING.read_text()
-        self.assertIn("[ \"$eval_ok\" = 1 ] || exit 1", src)
-        self.assertLess(src.index("eval_ok=1"), src.index('rm -f "$state"'))
+        off_branch = src[src.index("\noff)\n"):]
+        eval_pos = off_branch.index("if ! hyprctl eval")
+        self.assertLess(eval_pos, off_branch.index("sig_players CONT"))
+        self.assertLess(eval_pos, off_branch.index("powerprofilesctl set"))
+        self.assertLess(eval_pos, off_branch.index('rm -f "$state"'))
+        own = self.start_player(own=True)
+        self.stop(own)
         self.gaming_state()
         self.fake("hyprctl", """#!/bin/sh
 case "$*" in
@@ -277,10 +298,17 @@ case "$*" in
 esac
 exit 0
 """)
+        self.fake("powerprofilesctl", f"""#!/bin/sh
+printf '%s\\n' "$*" >> "{self.logs}/power.log"
+exit 0
+""")
         r = self.sh(GAMING, "off")
         self.assertNotEqual(r.returncode, 0, "failed restore must be reported")
         self.assertTrue((self.run_dir / "macshell-gaming.state").exists(),
                         "state must be kept until hyprctl eval succeeds")
+        self.assertEqual(proc_state(own.pid), "T", "failed eval must not wake paused players")
+        self.assertFalse((self.logs / "power.log").exists(),
+                         "failed eval must not change the power profile")
 
 
 class SupervisorTests(Env):

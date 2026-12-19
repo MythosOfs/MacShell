@@ -20,7 +20,7 @@ fi
 # Only OUR players: the mpvpaper processes in the process group of the MacShell wallpaper supervisor (pid in $supfile,
 # see macshell-setwall.sh). Never `pkill -x mpvpaper`: that also hit mpvpaper instances the user started (R3-BUG-002).
 # Without a valid supervisor group nothing is signalled.
-supfile="$HOME/.cache/macshell/wallsup.pid"
+supfile="${XDG_CACHE_HOME:-$HOME/.cache}/macshell/wallsup.pid"
 own_players() {
     _g=$(cat "$supfile" 2>/dev/null)
     case "$_g" in ''|*[!0-9]*|0*) return 0 ;; esac
