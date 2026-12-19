@@ -147,6 +147,7 @@ class SetwallAtomicThumbTests(TmpCase):
         write_exe(self.bin / "ffmpeg", """#!/bin/sh
 last=""
 for a in "$@"; do last="$a"; done
+printf '%s\n' "$*" >> "$LOG/ffmpeg.log"
 printf '0123456789' > "$last"
 if [ -f "$FAIL_MARKER" ]; then exit 1; fi
 exit 0
@@ -177,6 +178,13 @@ echo '[{"name":"DP-1","width":1920,"height":1080,"transform":0}]'
         self.assertEqual(len(pngs), 1, list(frames.iterdir()))
         self.assertGreater(pngs[0].stat().st_size, 0)
         self.assertEqual([p for p in frames.iterdir() if ".tmp" in p.name], [])
+        log = (self.logs / "ffmpeg.log").read_text().splitlines()
+        frame_calls = [l for l in log if "/frames/" in l]
+        self.assertTrue(frame_calls, log)
+        for line in frame_calls:
+            args = line.split()
+            self.assertTrue(args[-1].endswith(".png"), f"frame temp output must end in .png: {line}")
+            self.assertIn("-f image2", f" {line} ", f"frame call must set -f image2: {line}")
 
 
 class RecordAndAboutTests(TmpCase):

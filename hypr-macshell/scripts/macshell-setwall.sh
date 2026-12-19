@@ -31,11 +31,11 @@ abs_path() { readlink -f -- "$1" 2>/dev/null || printf '%s' "$1"; }
 frame_for() {
     out="$cache/frames/$(key_of "$1").png"
     if [ ! -s "$out" ]; then
-        tmp="$out.tmp.$$"
+        tmp="${out%.png}.tmp.$$.png"
         (
             trap 'rm -f "$tmp"' EXIT INT TERM HUP
-            ffmpeg -loglevel error -y -ss 1 -i "$1" -frames:v 1 "$tmp" </dev/null \
-                || ffmpeg -loglevel error -y -i "$1" -frames:v 1 "$tmp" </dev/null \
+            ffmpeg -loglevel error -y -ss 1 -i "$1" -frames:v 1 -f image2 "$tmp" </dev/null \
+                || ffmpeg -loglevel error -y -i "$1" -frames:v 1 -f image2 "$tmp" </dev/null \
                 || exit 1
             [ -s "$tmp" ] || exit 1
             mv -f "$tmp" "$out"
