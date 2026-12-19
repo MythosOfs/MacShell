@@ -212,6 +212,19 @@ DEFAULT_SUMMARY_PROMPT = (
     "Transkript:\n{text}\n"
 )
 
+# AI6-W6: SLOT_NOTIF (slot 2) is shared with notif-ai; the transcript summary must reuse the exact
+# notif_ai_core.COMMON_SYSTEM prefix so the resident slot-2 KV cache survives a summary request.
+COMMON_SYSTEM = (
+    "You handle desktop notifications for a menu bar. Follow the task at the end of the user message. "
+    "Answer only in the requested format: no explanations, no quotes, no markdown. "
+    "Be concrete and neutral and never invent facts."
+)
+
+
+def summary_messages(prompt: str) -> list[dict[str, str]]:
+    """Messages for the resident text server: shared static system prefix first, then the task."""
+    return [{"role": "system", "content": COMMON_SYSTEM}, {"role": "user", "content": prompt}]
+
 
 def _text(err: BaseException | str) -> str:
     return str(err).strip()
@@ -533,7 +546,7 @@ def summarize_via_resident_server(
     """
     ac = _load("ai_core")
     body = {
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": summary_messages(prompt),
         "max_tokens": 320,
         "temperature": 0.0,
         "cache_prompt": True,
@@ -913,27 +926,38 @@ def write_pcm_wav(path: str, pcm_bytes: bytes, sample_rate: int = SAMPLE_RATE, c
         f.write(pcm_bytes)
 
 
+def frames_rms(samples: Any, frame_samples: int) -> list[float]:
+    """Per-frame RMS energy (int16 scale) over an int16 sample sequence: C loop via math.sumprod (AI6-W6)."""
+    if frame_samples <= 0:
+        return []
+    math = _lazy("math")
+    sumprod = getattr(math, "sumprod", None)     # CPython >= 3.12: C-level dot product, no per-sample bytecode
+    inv = 1.0 / frame_samples
+    out: list[float] = []
+    limit = len(samples) - frame_samples + 1
+    for i in range(0, limit, frame_samples):
+        seg = samples[i:i + frame_samples]
+        if sumprod is not None:
+            out.append(math.sqrt(sumprod(seg, seg) * inv))
+            continue
+        s2 = 0
+        for x in seg:
+            s2 += x * x
+        out.append(math.sqrt(s2 * inv))
+    return out
+
+
 def pcm_frame_rms(pcm_bytes: bytes, frame_samples: int = 480) -> list[float]:
     """Compute per-frame RMS energy (int16 scale) over 16-bit mono PCM bytes."""
     n_bytes = (len(pcm_bytes) // 2) * 2
     if n_bytes < frame_samples * 2 or frame_samples <= 0:
         return []
     array = _lazy("array")
-    math = _lazy("math")
     samples = array.array("h")
     samples.frombytes(pcm_bytes[:n_bytes])
     if sys.byteorder != "little":
         samples.byteswap()
-    out: list[float] = []
-    limit = len(samples) - frame_samples + 1
-    inv = 1.0 / frame_samples
-    for i in range(0, limit, frame_samples):
-        seg = samples[i:i + frame_samples]
-        s2 = 0
-        for x in seg:
-            s2 += x * x
-        out.append(math.sqrt(s2 * inv))
-    return out
+    return frames_rms(samples, frame_samples)
 
 
 def _adaptive_vad_threshold(rms_list: list[float], base: float = STREAM_VAD_RMS_THRESHOLD) -> float:
@@ -952,10 +976,15 @@ def pcm_has_speech(
     sample_rate: int = SAMPLE_RATE,
     threshold: float = STREAM_VAD_RMS_THRESHOLD,
     min_speech_frames: int = 4,
+    rms: list[float] | None = None,
 ) -> bool:
-    """True when PCM audio contains enough voiced energy frames (prevents silence hallucinations)."""
+    """True when PCM audio contains enough voiced energy frames (prevents silence hallucinations).
+
+    `rms` accepts a precomputed frame-energy list (AI6-W6 incremental VAD cache) to skip the rescan.
+    """
     frame_samples = max(1, int(sample_rate * STREAM_VAD_FRAME_MS / 1000))
-    rms = pcm_frame_rms(pcm_bytes, frame_samples)
+    if rms is None:
+        rms = pcm_frame_rms(pcm_bytes, frame_samples)
     if len(rms) < min_speech_frames:
         return False
     thr = min(threshold, max(160.0, _adaptive_vad_threshold(rms, threshold)))
@@ -975,12 +1004,17 @@ def find_vad_cut_point(
     max_chunk_s: float = STREAM_MAX_CHUNK_S,
     silence_ms: int = STREAM_VAD_SILENCE_MS,
     base_threshold: float = STREAM_VAD_RMS_THRESHOLD,
+    rms: list[float] | None = None,
 ) -> tuple[int, bool] | None:
-    """Return `(cut_byte_offset, need_overlap)` when ready to emit an incremental chunk, else None."""
+    """Return `(cut_byte_offset, need_overlap)` when ready to emit an incremental chunk, else None.
+
+    `rms` accepts the incrementally cached per-frame energies of `pcm_bytes` (AI6-W6: O(T) instead of O(T²)).
+    """
     frame_s = STREAM_VAD_FRAME_MS / 1000.0
     frame_samples = max(1, int(sample_rate * frame_s))
     frame_bytes = frame_samples * 2
-    rms = pcm_frame_rms(pcm_bytes, frame_samples)
+    if rms is None:
+        rms = pcm_frame_rms(pcm_bytes, frame_samples)
     min_f = max(1, int(min_chunk_s / frame_s))
     max_f = min(len(rms), max(min_f + 1, int(max_chunk_s / frame_s)))
     if len(rms) <= min_f:
@@ -1197,42 +1231,28 @@ def _native_ctypes(lib_path: str):
     return wrapped
 
 
-_F32_BYTES_LUT: tuple[bytes, ...] | None = None
-
-
-def _f32_bytes_lut() -> tuple[bytes, ...]:
-    global _F32_BYTES_LUT
-    lut = _F32_BYTES_LUT
-    if lut is None:
-        struct = _lazy("struct")
-        inv = 1.0 / 32768.0
-        lut = tuple(
-            struct.pack("<f", ((x - 65536) if x >= 32768 else x) * inv)
-            for x in range(65536)
-        )
-        _F32_BYTES_LUT = lut
-    return lut
-
-
 def _pcm_s16le_to_f32(frames: bytes, c: Any) -> tuple[Any, int]:
-    """Convert little-endian int16 PCM bytes to a ctypes c_float array without Python float boxing."""
+    """Convert little-endian int16 PCM bytes to a ctypes c_float array without any LUT (AI6-W6).
+
+    Zero-LUT: no 65 536-entry 2.81 MiB tuple and no 23 ms first-call build. The lane view is zero-copy
+    (`memoryview.cast("h")`), the scaling runs as one C-level list/array construction, and the ctypes
+    array is a zero-copy view over the float array (`from_buffer`, keeps it alive).
+    """
     n = len(frames) // 2
     if n <= 0:
         return (c.c_float * 0)(), 0
     buf = frames if len(frames) == n * 2 else frames[: n * 2]
     array = _lazy("array")
-    if sys.byteorder != "little":
+    if sys.byteorder == "little":
+        ints: Any = memoryview(buf).cast("h")     # zero-copy int16 lane view, no byteswap needed
+    else:
         s_ints = array.array("h")
         s_ints.frombytes(buf)
         s_ints.byteswap()
-        ints = array.array("H")
-        ints.frombytes(s_ints.tobytes())
-    else:
-        ints = array.array("H")
-        ints.frombytes(buf)
-    lut = _f32_bytes_lut()
-    raw = b"".join(map(lut.__getitem__, ints))
-    return (c.c_float * n).from_buffer_copy(raw), n
+        ints = s_ints
+    inv = 1.0 / 32768.0
+    floats = array.array("f", [x * inv for x in ints])
+    return (c.c_float * n).from_buffer(floats), n
 
 
 def _make_wake_pipe() -> tuple[int, int]:
@@ -1260,18 +1280,25 @@ class _NativeTranscribeSession:
         msg = wrapped["lib"].transcribe_status_string(int(status))
         return msg.decode("utf-8", "replace") if msg else f"status {status}"
 
-    def transcribe(self, wav_path: str, language: str = "auto", timeout: float = 300.0,
-                   allow_empty: bool = False) -> dict[str, Any]:
+    def transcribe(self, wav_path: str = "", language: str = "auto", timeout: float = 300.0,
+                   allow_empty: bool = False, pcm: bytes | None = None) -> dict[str, Any]:
+        """Transcribe a WAV file or raw in-memory 16 kHz mono s16le PCM (AI6-W6: no disk roundtrip)."""
         c = self._w["ctypes"]
-        import wave
-        with wave.open(str(wav_path), "rb") as w:
-            if w.getsampwidth() != 2:
-                raise RuntimeError("in-process transcribe requires 16-bit PCM WAV")
-            rate = w.getframerate()
-            channels = w.getnchannels()
-            frames = w.readframes(w.getnframes())
-        if rate != SAMPLE_RATE or channels != 1:
-            raise RuntimeError("in-process transcribe requires 16 kHz mono WAV")
+        if pcm is not None:
+            # Direct in-memory PCM: the streaming path already has these bytes, no chunk WAV on disk.
+            frames = pcm if len(pcm) % 2 == 0 else pcm[: len(pcm) - 1]
+        else:
+            if not wav_path:
+                raise RuntimeError("in-process transcribe requires a WAV path or PCM bytes")
+            import wave
+            with wave.open(str(wav_path), "rb") as w:
+                if w.getsampwidth() != 2:
+                    raise RuntimeError("in-process transcribe requires 16-bit PCM WAV")
+                rate = w.getframerate()
+                channels = w.getnchannels()
+                frames = w.readframes(w.getnframes())
+            if rate != SAMPLE_RATE or channels != 1:
+                raise RuntimeError("in-process transcribe requires 16 kHz mono WAV")
         pcm, n = _pcm_s16le_to_f32(frames, c)
         if n <= 0:
             if allow_empty:
@@ -1573,7 +1600,7 @@ class SttModelSession:
 
     def transcribe(
         self,
-        wav_path: str,
+        wav_path: str = "",
         model: str = "",
         bin_path: str = "",
         language: str = "auto",
@@ -1581,6 +1608,7 @@ class SttModelSession:
         threads: int | None = None,
         timeout: float = 300.0,
         allow_empty: bool = False,
+        pcm: bytes | None = None,
     ) -> dict[str, Any]:
         reused, load_ms = self.ensure_loaded(model=model, bin_path=bin_path, nano=nano, threads=threads)
         t0 = time.monotonic()
@@ -1591,6 +1619,55 @@ class SttModelSession:
         weights, binary, is_nano, thr = loaded
         if thr is None:
             thr = slot["active_threads"]
+        pcm_tmpdir = ""
+        if pcm is not None and not wav_path:
+            if self._runner is None and slot["native"] is not None:
+                # AI6-W6: hand the in-memory PCM straight to transcribe.cpp, no chunk WAV on disk.
+                res = slot["native"].transcribe(
+                    language=language,
+                    timeout=timeout,
+                    allow_empty=allow_empty,
+                    pcm=pcm,
+                )
+                self.requests += 1
+                out = dict(res)
+                out["reused"] = reused
+                out["loadCount"] = self.load_count
+                out["cachedModels"] = len(self._slots)
+                out["loadMs"] = round(load_ms, 2)
+                out["elapsedMs"] = round((time.monotonic() - t0) * 1000.0, 2)
+                return out
+            # Runner / CLI backends take a path: materialise one temporary WAV, never inside the tmpdir.
+            pcm_tmpdir = _tempfile().mkdtemp(prefix="stt-pcm-")
+            wav_path = os.path.join(pcm_tmpdir, "chunk.wav")
+            write_pcm_wav(wav_path, pcm)
+        try:
+            res = self._transcribe_loaded(slot, wav_path, weights, binary, is_nano, thr, language,
+                                          timeout, allow_empty)
+        finally:
+            if pcm_tmpdir:
+                _shutil().rmtree(pcm_tmpdir, ignore_errors=True)
+        self.requests += 1
+        out = dict(res)
+        out["reused"] = reused
+        out["loadCount"] = self.load_count
+        out["cachedModels"] = len(self._slots)
+        out["loadMs"] = round(load_ms, 2)
+        out["elapsedMs"] = round((time.monotonic() - t0) * 1000.0, 2)
+        return out
+
+    def _transcribe_loaded(
+        self,
+        slot: dict[str, Any],
+        wav_path: str,
+        weights: str,
+        binary: str,
+        is_nano: bool,
+        thr: int,
+        language: str,
+        timeout: float,
+        allow_empty: bool,
+    ) -> dict[str, Any]:
         if self._runner is not None:
             res = self._runner(
                 slot["handle"],
@@ -1623,14 +1700,7 @@ class SttModelSession:
                 nano=is_nano,
                 allow_empty=allow_empty,
             )
-        self.requests += 1
-        out = dict(res)
-        out["reused"] = reused
-        out["loadCount"] = self.load_count
-        out["cachedModels"] = len(self._slots)
-        out["loadMs"] = round(load_ms, 2)
-        out["elapsedMs"] = round((time.monotonic() - t0) * 1000.0, 2)
-        return out
+        return res if isinstance(res, dict) else {"text": str(res or ""), "realtime": None}
 
 
 class SttWorker:
@@ -1683,7 +1753,8 @@ class SttWorker:
                 return {"ok": False, "error": _text(err), "loadCount": self.session.load_count}, False
         if cmd == "transcribe":
             wav_path = str(req.get("wavPath", ""))
-            if not wav_path:
+            pcm = _decode_pcm_b64(req.get("pcmB64"))
+            if not wav_path and pcm is None:
                 return {"ok": False, "error": "missing wavPath"}, False
             try:
                 with self.lock:
@@ -1696,6 +1767,7 @@ class SttWorker:
                         threads=req.get("threads"),
                         timeout=float(req.get("timeout", 300.0)),
                         allow_empty=bool(req.get("allowEmpty", False)),
+                        pcm=pcm,
                     )
                 self.last_activity = time.monotonic()
                 return {"ok": True, **res}, False
@@ -1736,17 +1808,13 @@ def worker_serve(
     except OSError:
         lock_file.close()
         return 0  # another worker already owns this socket
-    try:
-        if _Path(sock_path).exists():
-            _Path(sock_path).unlink()
-    except OSError:
-        pass
 
     w = worker or SttWorker(idle_timeout=idle_timeout)
     if idle_timeout is not None:
         w.idle_timeout = _resolve_worker_idle(idle_timeout)
     stop_event = _threading().Event()
-    server = _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM)
+    ac = _load("ai_core")
+    server: Any = None
     wake_r, wake_w = _make_wake_pipe()
     wake_lock = _threading().RLock()
     wake_closed = [False]
@@ -1806,13 +1874,8 @@ def worker_serve(
         _signal().signal(_signal().SIGTERM, on_signal)
         _signal().signal(_signal().SIGINT, on_signal)
 
-    old_umask = os.umask(0o177)  # socket is 0600 from creation
-    try:
-        server.bind(str(sock_path))
-        server.listen(64)
-    finally:
-        os.umask(old_umask)
-    bound_inode = _socket_inode(sock_path)
+    server, bound_inode = _bind_daemon_socket(sock_path)
+    ino_fd = ac.inotify_watch_dir(os.path.dirname(sock_path) or ".")
 
     select = _lazy("select")
     struct = _lazy("struct")
@@ -1872,8 +1935,9 @@ def worker_serve(
                 timeout: float | None = remaining  # 0-Hz idle wakeup: sleep until exact idle deadline
             else:
                 timeout = None
+            watch = [server, wake_r] + ([ino_fd] if ino_fd >= 0 else [])
             try:
-                ready, _, _ = select.select([server, wake_r], [], [], timeout)
+                ready, _, _ = select.select(watch, [], [], timeout)
             except InterruptedError:
                 continue
             except (OSError, ValueError):
@@ -1883,6 +1947,11 @@ def worker_serve(
                     os.read(wake_r, 4096)
                 except OSError:
                     pass
+            if ino_fd >= 0 and ino_fd in ready:
+                ac.drain_inotify(ino_fd)
+                if not ac.socket_matches(sock_path, bound_inode):
+                    stop_event.set()  # event-driven: external unlink/replace of our socket
+                    break
             if stop_event.is_set():
                 break
             if server not in ready:
@@ -2014,7 +2083,7 @@ class SttWorkerClient:
 
     def transcribe(
         self,
-        wav_path: str,
+        wav_path: str = "",
         model: str = "",
         bin_path: str = "",
         language: str = "auto",
@@ -2022,21 +2091,24 @@ class SttWorkerClient:
         threads: int | None = None,
         timeout: float = 300.0,
         allow_empty: bool = False,
+        pcm: bytes | None = None,
     ) -> dict[str, Any] | None:
-        resp = self.request(
-            {
-                "cmd": "transcribe",
-                "wavPath": str(wav_path),
-                "model": str(model),
-                "binPath": str(bin_path),
-                "language": str(language),
-                "nano": nano,
-                "threads": threads,
-                "timeout": float(timeout),
-                "allowEmpty": bool(allow_empty),
-            },
-            timeout=timeout + 5.0,
-        )
+        """Transcribe a WAV path or in-memory 16 kHz mono s16le PCM (AI6-W6: no chunk WAV on disk)."""
+        payload: dict[str, Any] = {
+            "cmd": "transcribe",
+            "model": str(model),
+            "binPath": str(bin_path),
+            "language": str(language),
+            "nano": nano,
+            "threads": threads,
+            "timeout": float(timeout),
+            "allowEmpty": bool(allow_empty),
+        }
+        if pcm is not None and not wav_path:
+            payload["pcmB64"] = _encode_pcm_b64(pcm)
+        else:
+            payload["wavPath"] = str(wav_path)
+        resp = self.request(payload, timeout=timeout + 5.0)
         if resp is None:
             return None
         if not resp.get("ok"):
@@ -2115,6 +2187,10 @@ class StreamingTranscriber:
         self._chunk_idx = 0
         self._chunk_retries = 0
         self.failed_chunks = 0
+        # AI6-W6: unprocessed tail from the cursor plus its incrementally cached per-frame RMS.
+        self._vad_buf = bytearray()
+        self._vad_rms: list[float] = []
+        self._pcm_reads = 0     # diagnostics: number of PCM bytes read from disk (O(T), never O(T²))
 
     def start(self) -> None:
         self._thread = _threading().Thread(target=self._run, daemon=True)
@@ -2176,69 +2252,131 @@ class StreamingTranscriber:
         self._channels = ch
         return True
 
-    def _read_available_pcm(self) -> bytes:
+    def _frame_samples(self) -> int:
+        return max(1, int(self._sample_rate * STREAM_VAD_FRAME_MS / 1000))
+
+    def _extend_frame_cache(self) -> None:
+        """Compute RMS only for frames that arrived since the last poll: O(T) total instead of O(T²)."""
+        frame_samples = self._frame_samples()
+        frame_bytes = frame_samples * 2
+        done = len(self._vad_rms) * frame_bytes
+        frames = (len(self._vad_buf) - done) // frame_bytes
+        if frames <= 0:
+            return
+        array = _lazy("array")
+        samples = array.array("h")
+        samples.frombytes(bytes(self._vad_buf[done:done + frames * frame_bytes]))
+        if sys.byteorder != "little":
+            samples.byteswap()
+        self._vad_rms.extend(frames_rms(samples, frame_samples))
+
+    def _append_new_pcm(self) -> int:
+        """Read only bytes beyond the cached tail (AI6-W6) and extend the incremental frame-RMS cache."""
         if not self._ensure_header():
-            return b""
+            return 0
         try:
             size = os.path.getsize(self.wav_path)
         except OSError:
-            return b""
-        start = self._data_offset + self._cursor
-        if size <= start:
-            return b""
+            return 0
+        start = self._data_offset + self._cursor + len(self._vad_buf)
         avail = ((size - start) // 2) * 2
         if avail <= 0:
-            return b""
+            return 0
         try:
             with open(self.wav_path, "rb") as f:
                 f.seek(start)
-                return f.read(avail)
+                data = f.read(avail)
         except OSError:
-            return b""
+            return 0
+        if not data:
+            return 0
+        self._vad_buf.extend(data)
+        self._pcm_reads += len(data)
+        self._extend_frame_cache()
+        return len(data)
+
+    def _read_available_pcm(self) -> bytes:
+        """Full unprocessed tail from the cursor (used by finalize; the poll loop stays incremental)."""
+        self._append_new_pcm()
+        return bytes(self._vad_buf)
+
+    def _advance_cursor(self, advance: int) -> None:
+        """Consume `advance` bytes of the cached tail and keep the frame cache aligned with it."""
+        frame_bytes = self._frame_samples() * 2
+        self._cursor += advance
+        if advance > 0:
+            del self._vad_buf[:advance]
+            dropped = advance // frame_bytes
+            if dropped:
+                del self._vad_rms[:dropped]
+            if advance % frame_bytes:
+                self._vad_rms.clear()   # frame grid shifted: recompute once from the remaining tail
+                self._extend_frame_cache()
 
     def _transcribe_pcm_chunk(self, pcm_bytes: bytes, had_overlap: bool, allow_empty: bool = True) -> None:
+        """Transcribe one chunk. AI6-W6: hand the PCM to the worker in memory, no stream-chunk-N.wav roundtrip."""
         self._chunk_idx += 1
-        chunk_wav = os.path.join(self.tmpdir, f"stream-chunk-{self._chunk_idx}.wav")
-        try:
-            write_pcm_wav(chunk_wav, pcm_bytes, sample_rate=self._sample_rate, channels=self._channels)
-            res = self._call_stt(chunk_wav, allow_empty=allow_empty)
-            piece = res.get("text", res if isinstance(res, str) else "") if isinstance(res, dict) else str(res or "")
-            self.chunks_processed += 1
-            merged = merge_transcript_chunks(self.transcript, str(piece), had_overlap=had_overlap)
-            if merged != self.transcript:
-                self.transcript = merged
-                if self.on_partial is not None:
-                    self.on_partial(self.transcript)
-        finally:
+        res = None
+        if self.worker_client is not None:
             try:
-                os.unlink(chunk_wav)
-            except OSError:
-                pass
+                if self.worker_client.ensure_running():
+                    res = self.worker_client.transcribe(
+                        model=self.partial_model,
+                        bin_path=self.bin_path,
+                        language=self.language,
+                        nano=self.partial_nano,
+                        allow_empty=allow_empty,
+                        pcm=pcm_bytes,
+                    )
+            except (OSError, RuntimeError, ValueError):
+                res = None
+        if res is None:
+            # Runner / CLI backends (and tests) keep working unchanged: they take the WAV path.
+            chunk_wav = os.path.join(self.tmpdir, f"stream-chunk-{self._chunk_idx}.wav")
+            try:
+                write_pcm_wav(chunk_wav, pcm_bytes, sample_rate=self._sample_rate, channels=self._channels)
+                res = self._call_stt(chunk_wav, allow_empty=allow_empty)
+            finally:
+                try:
+                    os.unlink(chunk_wav)
+                except OSError:
+                    pass
+        piece = res.get("text", res if isinstance(res, str) else "") if isinstance(res, dict) else str(res or "")
+        self.chunks_processed += 1
+        merged = merge_transcript_chunks(self.transcript, str(piece), had_overlap=had_overlap)
+        if merged != self.transcript:
+            self.transcript = merged
+            if self.on_partial is not None:
+                self.on_partial(self.transcript)
 
     def _drain_ready_chunks(self) -> None:
         overlap_bytes = int(self.overlap_s * self._sample_rate) * 2
         while not self._stop_event.is_set():
-            pcm = self._read_available_pcm()
-            if not pcm:
+            self._append_new_pcm()
+            tail = bytes(self._vad_buf)
+            if not tail:
                 break
             cut = find_vad_cut_point(
-                pcm,
+                tail,
                 sample_rate=self._sample_rate,
                 min_chunk_s=self.min_chunk_s,
                 max_chunk_s=self.max_chunk_s,
+                rms=self._vad_rms,
             )
             if cut is None:
                 break
             cut_bytes, need_overlap = cut
             if cut_bytes <= 0:
                 break
-            chunk_pcm = pcm[:cut_bytes]
+            chunk_pcm = tail[:cut_bytes]
             step = cut_bytes - (overlap_bytes if need_overlap and cut_bytes > overlap_bytes else 0)
             advance = max(2, (step // 2) * 2)
             had_ov = self._prev_overlap
-            if not pcm_has_speech(chunk_pcm, sample_rate=self._sample_rate):
+            frame_bytes = self._frame_samples() * 2
+            if not pcm_has_speech(chunk_pcm, sample_rate=self._sample_rate,
+                                  rms=self._vad_rms[:cut_bytes // frame_bytes]):
                 # Silence-skipped chunk: advance past it without touching the transcript.
-                self._cursor += advance
+                self._advance_cursor(advance)
                 self._prev_overlap = need_overlap
                 self._chunk_retries = 0
                 continue
@@ -2251,12 +2389,12 @@ class StreamingTranscriber:
                 if self._chunk_retries >= 2:
                     # Repeated failure: remember it and let finalize() fall back to a full-WAV transcription.
                     self.failed_chunks += 1
-                    self._cursor += advance
+                    self._advance_cursor(advance)
                     self._prev_overlap = need_overlap
                     self._chunk_retries = 0
                 break
             self._chunk_retries = 0
-            self._cursor += advance
+            self._advance_cursor(advance)
             self._prev_overlap = need_overlap
 
     def _run(self) -> None:
@@ -2720,7 +2858,32 @@ MAX_DAEMON_LINE = 4 << 20   # 4 MiB hard cap (AI4-BUG-011)
 REQUEST_READ_TIMEOUT = 5.0  # AI5-BUG-015: monotonic request-read deadline (subscribe streams stay persistent)
 ACCEPT_BACKLOG = 64         # AI5-BUG-015: listen backlog (was 8/16)
 MAX_CONCURRENT_CONNS = 32   # AI5-BUG-015: bounded connection worker pool
+MAX_SUBSCRIBER_CONNS = 8    # AI6-W6: subscribe streams get their own cap, never an RPC slot
 _DEFAULT_READ_TIMEOUT = object()
+
+
+def _bind_daemon_socket(sock_path: str, backlog: int = ACCEPT_BACKLOG) -> tuple[Any, int | None]:
+    """Atomic daemon socket bind (AI6-W6): bind a tmp path, server.listen(64), then os.replace the path.
+
+    unlink()+bind() left a window where a parallel client hit FileNotFoundError or ConnectionRefusedError;
+    ai_core.bind_unix_listener() publishes the path only once the listener is complete, so 100 parallel
+    connects never see a half-bound socket.
+    """
+    return _load("ai_core").bind_unix_listener(sock_path, backlog, 0o600)
+
+
+def _encode_pcm_b64(pcm: bytes) -> str:
+    return _lazy("base64").b64encode(bytes(pcm)).decode("ascii")
+
+
+def _decode_pcm_b64(raw: Any) -> bytes | None:
+    """Decode in-memory PCM from a worker request; None for absent/invalid payloads (never a crash)."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return _lazy("base64").b64decode(raw.encode("ascii"), validate=True)
+    except (ValueError, TypeError):
+        return None
 
 
 def _shutdown_socket(sock: Any) -> None:
@@ -2969,16 +3132,12 @@ def serve() -> int:
     except OSError:
         lock_file.close()
         return 0  # another daemon already owns the socket
-    try:
-        if _Path(sock_path).exists():
-            _Path(sock_path).unlink()
-    except OSError:
-        pass
 
     daemon = Daemon()
     idle_timeout = _daemon_idle_timeout()
     stop_event = _threading().Event()
-    server = _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM)
+    ac = _load("ai_core")
+    server: Any = None
     select = _lazy("select")
     struct = _lazy("struct")
     json_mod = _json()
@@ -2989,8 +3148,10 @@ def serve() -> int:
     conns: set = set()
     conns_lock = _threading().Lock()
     conn_sem = _threading().BoundedSemaphore(32)
+    sub_sem = _threading().BoundedSemaphore(MAX_SUBSCRIBER_CONNS)
     active_lock = _threading().Lock()
-    active = [0]
+    active = [0]      # RPC connections only: an open subscribe stream never pins the idle shutdown
+    subs = [0]
     workers: list[Any] = []
     bound_inode: int | None = None
 
@@ -3051,13 +3212,8 @@ def serve() -> int:
         _signal().signal(_signal().SIGTERM, on_signal)
         _signal().signal(_signal().SIGINT, on_signal)
 
-    old_umask = os.umask(0o177)                           # the socket is 0600 from the moment it exists
-    try:
-        server.bind(str(sock_path))
-        server.listen(64)
-    finally:
-        os.umask(old_umask)
-    bound_inode = _socket_inode(sock_path)
+    server, bound_inode = _bind_daemon_socket(sock_path)
+    ino_fd = ac.inotify_watch_dir(os.path.dirname(sock_path) or ".")
 
     def send_line(conn: Any, obj: dict[str, Any]) -> None:
         conn.sendall((json_mod.dumps(obj, ensure_ascii=False, allow_nan=False) + "\n").encode())
@@ -3106,9 +3262,12 @@ def serve() -> int:
                     pass
 
     def handle_conn(conn: Any) -> None:
+        subscriber = False
+        held_sem: Any = None
+        pending = True      # accept() already counted this connection as an active RPC client
         try:
             try:
-                conn.settimeout(30.0)
+                conn.settimeout(REQUEST_READ_TIMEOUT)   # AI6-W6: 5.0 s monotone slowloris deadline
                 uid = struct.unpack("3i", conn.getsockopt(_socket().SOL_SOCKET, _socket().SO_PEERCRED, 12))[1]
                 if uid != my_uid:
                     return
@@ -3121,7 +3280,22 @@ def serve() -> int:
                 if not isinstance(req, dict):
                     req = {}
                 cmd = str(req.get("cmd", ""))
-                if cmd == "subscribe":
+                # AI6-W6: subscribe streams get their own cap and their own counter, so 32 busy RPC
+                # threads never starve an open popover and an open popover never blocks idle shutdown.
+                subscriber = cmd == "subscribe"
+                held_sem = sub_sem if subscriber else conn_sem
+                if not held_sem.acquire(blocking=False):
+                    send_line(conn, {"ok": False, "error": "busy"})
+                    held_sem = None
+                    return
+                if subscriber:
+                    with active_lock:
+                        active[0] -= 1        # hand the pending RPC slot over to the subscriber counter
+                        subs[0] += 1
+                    pending = False
+                    wake()
+                    last_activity[0] = time.monotonic()
+                    conn.settimeout(None)               # long-lived stream: never inherit the read deadline
                     push_events(conn)
                     return
                 resp = _handle(daemon, req)
@@ -3142,15 +3316,20 @@ def serve() -> int:
                 conn.close()
             except OSError:
                 pass
+            became_idle = False
             with active_lock:
-                active[0] -= 1
-                became_idle = (active[0] == 0)
+                if pending:
+                    active[0] -= 1
+                    became_idle = (active[0] == 0)
+                else:
+                    subs[0] -= 1
+            if held_sem is not None:
+                try:
+                    held_sem.release()
+                except ValueError:
+                    pass
             if became_idle:
                 wake()
-            try:
-                conn_sem.release()
-            except ValueError:
-                pass
 
     last_activity = [time.monotonic()]
     last_state = ["idle"]
@@ -3167,14 +3346,16 @@ def serve() -> int:
             last_state[0] = state
             with active_lock:
                 n_active = active[0]
+                n_total = active[0] + subs[0]
             timeout: float | None = None
             if state == "idle" and n_active == 0:
                 remaining = (last_activity[0] + idle_timeout) - now
                 if remaining <= 0:
                     break
                 timeout = remaining
+            watch = [server, wake_r] + ([ino_fd] if ino_fd >= 0 else [])
             try:
-                ready, _, _ = select.select([server, wake_r], [], [], timeout)
+                ready, _, _ = select.select(watch, [], [], timeout)
             except InterruptedError:
                 continue
             except (OSError, ValueError):
@@ -3184,12 +3365,17 @@ def serve() -> int:
                     os.read(wake_r, 4096)
                 except OSError:
                     pass
+            if ino_fd >= 0 and ino_fd in ready:
+                ac.drain_inotify(ino_fd)
+                if not ac.socket_matches(sock_path, bound_inode):
+                    stop_event.set()  # event-driven stale-socket exit (no idle-timeout orphan)
+                    break
             if server in ready:
                 try:
                     conn, _ = server.accept()
                 except OSError:
                     break
-                if not conn_sem.acquire(blocking=False):
+                if n_total >= MAX_CONCURRENT_CONNS + MAX_SUBSCRIBER_CONNS:
                     try:
                         conn.close()
                     except OSError:
@@ -3214,10 +3400,6 @@ def serve() -> int:
                         conn.close()
                     except OSError:
                         pass
-                    try:
-                        conn_sem.release()
-                    except ValueError:
-                        pass
             if stop_event.is_set():
                 break
     finally:
@@ -3237,6 +3419,11 @@ def serve() -> int:
             pass
         _join_threads_bounded(workers, 1.0)
         _unlink_socket_if_inode(sock_path, bound_inode)
+        if ino_fd >= 0:
+            try:
+                os.close(ino_fd)
+            except OSError:
+                pass
         close_wake()
         try:
             atexit.unregister(cleanup)
