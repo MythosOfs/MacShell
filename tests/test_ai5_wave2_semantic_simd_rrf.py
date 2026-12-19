@@ -179,13 +179,15 @@ class VecAccelAbiAndNanHardening(unittest.TestCase):
         else:
             os.environ["MACSHELL_VEC_ACCEL_LIB"] = cls._old_env
 
-    def test_abi_version_is_2_and_overflow_guards_return_safely(self):
-        self.assertEqual(self.sem.vec_accel_abi_version(), 2)
+    def test_abi_version_is_at_least_2_and_overflow_guards_return_safely(self):
+        self.assertGreaterEqual(self.sem.vec_accel_abi_version(), 2)
+        self.assertEqual(self.sem.vec_accel_abi_version(), 3)
         lib = ctypes.CDLL(str(self.lib_path))
         ver = lib.vec_accel_abi_version
         ver.argtypes = []
         ver.restype = ctypes.c_uint32
-        self.assertEqual(int(ver()), 2)
+        self.assertGreaterEqual(int(ver()), 2)
+        self.assertEqual(int(ver()), 3)
 
         topk = lib.dot_i8_scaled_topk
         topk.argtypes = [
@@ -933,11 +935,11 @@ class BuildScriptHardening(unittest.TestCase):
             prefix = t / "prefix"
             tmp_dir = t / "tmp"
             tmp_dir.mkdir(parents=True, exist_ok=True)
-            env = dict(os.environ, TMPDIR=str(tmp_dir))
+            env = dict(os.environ, TMPDIR=str(tmp_dir), XDG_RUNTIME_DIR=str(tmp_dir))
             res = subprocess.run(["bash", str(BUILD_SCRIPT), "--prefix", str(prefix)],
                                  env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            lock_file = tmp_dir / "macshell-vec-accel-build.lock"
+            lock_file = tmp_dir / f"macshell-vec-accel-build-{os.getuid()}.lock"
             self.assertTrue(lock_file.exists(), "AI5-BUG-006: build-vec-accel.sh unlinked LOCK_FILE in cleanup!")
             lib_accel = prefix / "libvec_accel.so"
             lib_dot = prefix / "libvec_dot.so"

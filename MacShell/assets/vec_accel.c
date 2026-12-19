@@ -17,10 +17,31 @@
 #include <immintrin.h>
 #endif
 
-#define VEC_ACCEL_ABI_VERSION 2u
+#if defined(__AVX2__) && (defined(__AVXVNNI__) || (defined(__AVX512VNNI__) && defined(__AVX512VL__)))
+#define VEC_ACCEL_HAS_VNNI 1
+#endif
+
+#define VEC_ACCEL_ABI_VERSION 3u
 
 uint32_t vec_accel_abi_version(void) {
     return VEC_ACCEL_ABI_VERSION;
+}
+
+uint32_t vec_accel_isa_flags(void) {
+    uint32_t flags = 0;
+#ifdef __AVX2__
+    flags |= 1u;
+#endif
+#ifdef __FMA__
+    flags |= 2u;
+#endif
+#ifdef __AVXVNNI__
+    flags |= 4u;
+#endif
+#ifdef __AVX512VNNI__
+    flags |= 8u;
+#endif
+    return flags;
 }
 
 static int size_mul_ok(size_t a, size_t b, size_t elem_size) {
@@ -58,6 +79,7 @@ static inline int32_t hsum256_epi32(__m256i v) {
     return _mm_cvtsi128_si32(_mm_add_epi32(sum64, hi32));
 }
 
+#ifndef VEC_ACCEL_HAS_VNNI
 static inline int32_t dot_i8_row_avx2_no_min128(const int8_t *row, const int8_t *q, size_t dim) {
     const __m256i ones = _mm256_set1_epi16(1);
     __m256i acc0 = _mm256_setzero_si256();
@@ -93,6 +115,116 @@ static inline int32_t dot_i8_row_avx2_no_min128(const int8_t *row, const int8_t 
     }
     return total;
 }
+
+static inline __m256i dot32_avx2_step(__m256i acc, const int8_t *row, __m256i qv, __m256i ones) {
+    __m256i rv = _mm256_loadu_si256((const __m256i *)row);
+    __m256i av = _mm256_abs_epi8(rv);
+    __m256i sv = _mm256_sign_epi8(qv, rv);
+    __m256i pv = _mm256_maddubs_epi16(av, sv);
+    return _mm256_add_epi32(acc, _mm256_madd_epi16(pv, ones));
+}
+
+/* 4-row register tiling: each query YMM is loaded once and reused against four matrix rows. */
+static void dot_i8_4rows_avx2_no_min128(const int8_t *r0, const int8_t *r1,
+                                        const int8_t *r2, const int8_t *r3,
+                                        const int8_t *q, size_t dim, int32_t *out) {
+    const __m256i ones = _mm256_set1_epi16(1);
+    __m256i a0 = _mm256_setzero_si256();
+    __m256i a1 = _mm256_setzero_si256();
+    __m256i a2 = _mm256_setzero_si256();
+    __m256i a3 = _mm256_setzero_si256();
+    __m256i b0 = _mm256_setzero_si256();
+    __m256i b1 = _mm256_setzero_si256();
+    __m256i b2 = _mm256_setzero_si256();
+    __m256i b3 = _mm256_setzero_si256();
+    size_t j = 0;
+    for (; j + 64 <= dim; j += 64) {
+        __m256i qv0 = _mm256_loadu_si256((const __m256i *)(q + j));
+        __m256i qv1 = _mm256_loadu_si256((const __m256i *)(q + j + 32));
+        a0 = dot32_avx2_step(a0, r0 + j, qv0, ones);
+        a1 = dot32_avx2_step(a1, r1 + j, qv0, ones);
+        a2 = dot32_avx2_step(a2, r2 + j, qv0, ones);
+        a3 = dot32_avx2_step(a3, r3 + j, qv0, ones);
+        b0 = dot32_avx2_step(b0, r0 + j + 32, qv1, ones);
+        b1 = dot32_avx2_step(b1, r1 + j + 32, qv1, ones);
+        b2 = dot32_avx2_step(b2, r2 + j + 32, qv1, ones);
+        b3 = dot32_avx2_step(b3, r3 + j + 32, qv1, ones);
+    }
+    for (; j + 32 <= dim; j += 32) {
+        __m256i qv = _mm256_loadu_si256((const __m256i *)(q + j));
+        a0 = dot32_avx2_step(a0, r0 + j, qv, ones);
+        a1 = dot32_avx2_step(a1, r1 + j, qv, ones);
+        a2 = dot32_avx2_step(a2, r2 + j, qv, ones);
+        a3 = dot32_avx2_step(a3, r3 + j, qv, ones);
+    }
+    int32_t t0 = hsum256_epi32(_mm256_add_epi32(a0, b0));
+    int32_t t1 = hsum256_epi32(_mm256_add_epi32(a1, b1));
+    int32_t t2 = hsum256_epi32(_mm256_add_epi32(a2, b2));
+    int32_t t3 = hsum256_epi32(_mm256_add_epi32(a3, b3));
+    for (; j < dim; ++j) {
+        int32_t qj = (int32_t)q[j];
+        t0 += (int32_t)r0[j] * qj;
+        t1 += (int32_t)r1[j] * qj;
+        t2 += (int32_t)r2[j] * qj;
+        t3 += (int32_t)r3[j] * qj;
+    }
+    out[0] = t0;
+    out[1] = t1;
+    out[2] = t2;
+    out[3] = t3;
+}
+
+#else
+
+static inline __m256i dot32_vnni_step(__m256i acc, const int8_t *row, __m256i qv, __m256i flip) {
+    __m256i rv = _mm256_loadu_si256((const __m256i *)row);
+    /* dpbusd takes u8 * i8: xor 0x80 maps signed r -> (r + 128) unsigned; subtract 128*sum(q) later. */
+    __m256i uv = _mm256_xor_si256(rv, flip);
+    return _mm256_dpbusd_epi32(acc, uv, qv);
+}
+
+static void dot_i8_4rows_vnni(const int8_t *r0, const int8_t *r1,
+                              const int8_t *r2, const int8_t *r3,
+                              const int8_t *q, size_t dim, int64_t correction, int32_t *out) {
+    const __m256i flip = _mm256_set1_epi8((char)0x80);
+    __m256i a0 = _mm256_setzero_si256();
+    __m256i a1 = _mm256_setzero_si256();
+    __m256i a2 = _mm256_setzero_si256();
+    __m256i a3 = _mm256_setzero_si256();
+    size_t j = 0;
+    for (; j + 32 <= dim; j += 32) {
+        __m256i qv = _mm256_loadu_si256((const __m256i *)(q + j));
+        a0 = dot32_vnni_step(a0, r0 + j, qv, flip);
+        a1 = dot32_vnni_step(a1, r1 + j, qv, flip);
+        a2 = dot32_vnni_step(a2, r2 + j, qv, flip);
+        a3 = dot32_vnni_step(a3, r3 + j, qv, flip);
+    }
+    int64_t t0 = (int64_t)hsum256_epi32(a0) - correction;
+    int64_t t1 = (int64_t)hsum256_epi32(a1) - correction;
+    int64_t t2 = (int64_t)hsum256_epi32(a2) - correction;
+    int64_t t3 = (int64_t)hsum256_epi32(a3) - correction;
+    for (; j < dim; ++j) {
+        int32_t qj = (int32_t)q[j];
+        t0 += (int32_t)r0[j] * qj;
+        t1 += (int32_t)r1[j] * qj;
+        t2 += (int32_t)r2[j] * qj;
+        t3 += (int32_t)r3[j] * qj;
+    }
+    out[0] = (int32_t)t0;
+    out[1] = (int32_t)t1;
+    out[2] = (int32_t)t2;
+    out[3] = (int32_t)t3;
+}
+
+static inline int64_t vnni_correction(const int8_t *q, size_t dim) {
+    size_t vec_end = dim & ~(size_t)31;
+    int64_t sum = 0;
+    for (size_t j = 0; j < vec_end; ++j) {
+        sum += (int32_t)q[j];
+    }
+    return sum * 128;
+}
+#endif
 #endif
 
 static inline int32_t dot_i8_row_scalar(const int8_t *row, const int8_t *q, size_t dim) {
@@ -110,7 +242,7 @@ static inline int32_t dot_i8_row_scalar(const int8_t *row, const int8_t *q, size
     return (s0 + s1) + (s2 + s3);
 }
 
-#ifdef __AVX2__
+#if defined(__AVX2__) && !defined(VEC_ACCEL_HAS_VNNI)
 static int query_has_min128(const int8_t *q, size_t dim) {
     for (size_t j = 0; j < dim; ++j) {
         if (q[j] == INT8_MIN) {
@@ -209,15 +341,164 @@ void dot_i8_batch(const int8_t *mat, const int8_t *q, int n, int dim, int32_t *o
         return;
     }
 #ifdef __AVX2__
+#ifdef VEC_ACCEL_HAS_VNNI
+    {
+        int64_t corr = vnni_correction(q, sdim);
+        size_t i = 0;
+        for (; i + 4 <= sn; i += 4) {
+            if (i + 4 < sn) {
+                _mm_prefetch((const char *)(mat + (i + 4) * sdim), _MM_HINT_T0);
+            }
+            const int8_t *base = mat + i * sdim;
+            dot_i8_4rows_vnni(base, base + sdim, base + 2 * sdim, base + 3 * sdim,
+                              q, sdim, corr, out + i);
+        }
+        for (; i < sn; ++i) {
+            out[i] = dot_i8_row_scalar(mat + i * sdim, q, sdim);
+        }
+        return;
+    }
+#else
     if (!query_has_min128(q, sdim)) {
-        for (size_t i = 0; i < sn; ++i) {
+        size_t i = 0;
+        for (; i + 4 <= sn; i += 4) {
+            if (i + 4 < sn) {
+                _mm_prefetch((const char *)(mat + (i + 4) * sdim), _MM_HINT_T0);
+            }
+            const int8_t *base = mat + i * sdim;
+            dot_i8_4rows_avx2_no_min128(base, base + sdim, base + 2 * sdim, base + 3 * sdim,
+                                        q, sdim, out + i);
+        }
+        for (; i < sn; ++i) {
             out[i] = dot_i8_row_avx2_no_min128(mat + i * sdim, q, sdim);
         }
         return;
     }
 #endif
+#endif
     for (size_t i = 0; i < sn; ++i) {
         out[i] = dot_i8_row_scalar(mat + i * sdim, q, sdim);
+    }
+}
+
+void dot_i8_scaled_batch(const int8_t *mat,
+                         const float *row_scales,
+                         const int8_t *q,
+                         float q_scale,
+                         size_t n,
+                         size_t dim,
+                         float *out) {
+    if (!mat || !row_scales || !q || !out || n == 0 || dim == 0) {
+        return;
+    }
+    if (!size_mul_ok(n, dim, sizeof(int8_t))) {
+        return;
+    }
+    if (!isfinite(q_scale)) {
+        for (size_t i = 0; i < n; ++i) {
+            out[i] = -2.0f;
+        }
+        return;
+    }
+    double dq_scale = (double)q_scale;
+#ifdef __AVX2__
+#ifdef VEC_ACCEL_HAS_VNNI
+    {
+        int64_t corr = vnni_correction(q, dim);
+        size_t i = 0;
+        for (; i + 4 <= n; i += 4) {
+            if (i + 4 < n) {
+                _mm_prefetch((const char *)(mat + (i + 4) * dim), _MM_HINT_T0);
+            }
+            int32_t dots[4];
+            const int8_t *base = mat + i * dim;
+            dot_i8_4rows_vnni(base, base + dim, base + 2 * dim, base + 3 * dim, q, dim, corr, dots);
+            for (size_t r = 0; r < 4; ++r) {
+                float rs = row_scales[i + r];
+                float score = -2.0f;
+                if (isfinite(rs)) {
+                    float s = (float)((double)dots[r] * (double)rs * dq_scale);
+                    score = isfinite(s) ? s : -2.0f;
+                }
+                out[i + r] = score;
+            }
+        }
+        for (; i < n; ++i) {
+            float rs = row_scales[i];
+            float score = -2.0f;
+            if (isfinite(rs)) {
+                int32_t dot = dot_i8_row_scalar(mat + i * dim, q, dim);
+                float s = (float)((double)dot * (double)rs * dq_scale);
+                score = isfinite(s) ? s : -2.0f;
+            }
+            out[i] = score;
+        }
+        return;
+    }
+#else
+    if (!query_has_min128(q, dim)) {
+        size_t i = 0;
+        for (; i + 4 <= n; i += 4) {
+            if (i + 4 < n) {
+                _mm_prefetch((const char *)(mat + (i + 4) * dim), _MM_HINT_T0);
+            }
+            int32_t dots[4];
+            const int8_t *base = mat + i * dim;
+            dot_i8_4rows_avx2_no_min128(base, base + dim, base + 2 * dim, base + 3 * dim,
+                                        q, dim, dots);
+            for (size_t r = 0; r < 4; ++r) {
+                float rs = row_scales[i + r];
+                float score = -2.0f;
+                if (isfinite(rs)) {
+                    float s = (float)((double)dots[r] * (double)rs * dq_scale);
+                    score = isfinite(s) ? s : -2.0f;
+                }
+                out[i + r] = score;
+            }
+        }
+        for (; i < n; ++i) {
+            float rs = row_scales[i];
+            float score = -2.0f;
+            if (isfinite(rs)) {
+                int32_t dot = dot_i8_row_avx2_no_min128(mat + i * dim, q, dim);
+                float s = (float)((double)dot * (double)rs * dq_scale);
+                score = isfinite(s) ? s : -2.0f;
+            }
+            out[i] = score;
+        }
+        return;
+    }
+#endif
+#endif
+    for (size_t i = 0; i < n; ++i) {
+        float rs = row_scales[i];
+        float score = -2.0f;
+        if (isfinite(rs)) {
+            int32_t dot = dot_i8_row_scalar(mat + i * dim, q, dim);
+            float s = (float)((double)dot * (double)rs * dq_scale);
+            score = isfinite(s) ? s : -2.0f;
+        }
+        out[i] = score;
+    }
+}
+
+void s16le_to_f32(const int16_t *src, size_t n, float *dst) {
+    if (!src || !dst || n == 0) {
+        return;
+    }
+    const float inv_scale = 1.0f / 32768.0f;
+    size_t j = 0;
+#ifdef __AVX2__
+    const __m256 vinv = _mm256_set1_ps(inv_scale);
+    for (; j + 8 <= n; j += 8) {
+        __m128i v16 = _mm_loadu_si128((const __m128i *)(src + j));
+        __m256i v32 = _mm256_cvtepi16_epi32(v16);
+        __m256 vf = _mm256_mul_ps(_mm256_cvtepi32_ps(v32), vinv);
+        _mm256_storeu_ps(dst + j, vf);
+    }
+#endif
+    for (; j < n; ++j) {
+        dst[j] = (float)src[j] * inv_scale;
     }
 }
 
@@ -453,6 +734,30 @@ void quantize_f32_to_i8_batch(const float *mat,
     }
 }
 
+static inline void topk_push(float *out_scores, int32_t *out_idx, size_t eff_k, size_t *count,
+                             float *min_score, float score, int32_t row_idx) {
+    if (!isfinite(score)) {
+        return;
+    }
+    if (*count == eff_k && score < *min_score) {
+        return;
+    }
+    if (*count < eff_k) {
+        out_scores[*count] = score;
+        out_idx[*count] = row_idx;
+        heap_sift_up(out_scores, out_idx, *count);
+        ++(*count);
+        if (*count == eff_k) {
+            *min_score = out_scores[0];
+        }
+    } else if (entry_worse(out_scores[0], out_idx[0], score, row_idx)) {
+        out_scores[0] = score;
+        out_idx[0] = row_idx;
+        heap_sift_down(out_scores, out_idx, eff_k, 0);
+        *min_score = out_scores[0];
+    }
+}
+
 /*
  * Fused int8 scaled dot-product + exact tie-stable Top-K selection.
  * Writes up to `k` finite results in descending score order (ascending row index on ties)
@@ -479,39 +784,91 @@ size_t dot_i8_scaled_topk(const int8_t *mat,
 
     size_t eff_k = k < n ? k : n;
     size_t count = 0;
+    float min_score = -FLT_MAX;
     double dq_scale = (double)q_scale;
 #ifdef __AVX2__
-    int use_avx2 = !query_has_min128(q, dim);
+#ifdef VEC_ACCEL_HAS_VNNI
+    {
+        int64_t corr = vnni_correction(q, dim);
+        size_t i = 0;
+        for (; i + 4 <= n; i += 4) {
+            if (i + 4 < n) {
+                _mm_prefetch((const char *)(mat + (i + 4) * dim), _MM_HINT_T0);
+            }
+            int32_t dots[4];
+            const int8_t *base = mat + i * dim;
+            dot_i8_4rows_vnni(base, base + dim, base + 2 * dim, base + 3 * dim, q, dim, corr, dots);
+            for (size_t r = 0; r < 4; ++r) {
+                float r_scale = row_scales[i + r];
+                if (!isfinite(r_scale)) {
+                    continue;
+                }
+                float score = (float)((double)dots[r] * (double)r_scale * dq_scale);
+                topk_push(out_scores, out_idx, eff_k, &count, &min_score, score, (int32_t)(i + r));
+            }
+        }
+        for (; i < n; ++i) {
+            float r_scale = row_scales[i];
+            if (!isfinite(r_scale)) {
+                continue;
+            }
+            int32_t dot = dot_i8_row_scalar(mat + i * dim, q, dim);
+            float score = (float)((double)dot * (double)r_scale * dq_scale);
+            topk_push(out_scores, out_idx, eff_k, &count, &min_score, score, (int32_t)i);
+        }
+    }
+#else
+    if (!query_has_min128(q, dim)) {
+        size_t i = 0;
+        for (; i + 4 <= n; i += 4) {
+            if (i + 4 < n) {
+                _mm_prefetch((const char *)(mat + (i + 4) * dim), _MM_HINT_T0);
+            }
+            int32_t dots[4];
+            const int8_t *base = mat + i * dim;
+            dot_i8_4rows_avx2_no_min128(base, base + dim, base + 2 * dim, base + 3 * dim,
+                                        q, dim, dots);
+            for (size_t r = 0; r < 4; ++r) {
+                float r_scale = row_scales[i + r];
+                if (!isfinite(r_scale)) {
+                    continue;
+                }
+                float score = (float)((double)dots[r] * (double)r_scale * dq_scale);
+                topk_push(out_scores, out_idx, eff_k, &count, &min_score, score, (int32_t)(i + r));
+            }
+        }
+        for (; i < n; ++i) {
+            float r_scale = row_scales[i];
+            if (!isfinite(r_scale)) {
+                continue;
+            }
+            int32_t dot = dot_i8_row_avx2_no_min128(mat + i * dim, q, dim);
+            float score = (float)((double)dot * (double)r_scale * dq_scale);
+            topk_push(out_scores, out_idx, eff_k, &count, &min_score, score, (int32_t)i);
+        }
+    } else {
+        for (size_t i = 0; i < n; ++i) {
+            float r_scale = row_scales[i];
+            if (!isfinite(r_scale)) {
+                continue;
+            }
+            int32_t dot = dot_i8_row_scalar(mat + i * dim, q, dim);
+            float score = (float)((double)dot * (double)r_scale * dq_scale);
+            topk_push(out_scores, out_idx, eff_k, &count, &min_score, score, (int32_t)i);
+        }
+    }
 #endif
-
+#else
     for (size_t i = 0; i < n; ++i) {
         float r_scale = row_scales[i];
         if (!isfinite(r_scale)) {
             continue;
         }
-        const int8_t *row = mat + i * dim;
-#ifdef __AVX2__
-        int32_t dot = use_avx2 ? dot_i8_row_avx2_no_min128(row, q, dim)
-                               : dot_i8_row_scalar(row, q, dim);
-#else
-        int32_t dot = dot_i8_row_scalar(row, q, dim);
-#endif
+        int32_t dot = dot_i8_row_scalar(mat + i * dim, q, dim);
         float score = (float)((double)dot * (double)r_scale * dq_scale);
-        if (!isfinite(score)) {
-            continue;
-        }
-        int32_t row_idx = (int32_t)i;
-        if (count < eff_k) {
-            out_scores[count] = score;
-            out_idx[count] = row_idx;
-            heap_sift_up(out_scores, out_idx, count);
-            ++count;
-        } else if (entry_worse(out_scores[0], out_idx[0], score, row_idx)) {
-            out_scores[0] = score;
-            out_idx[0] = row_idx;
-            heap_sift_down(out_scores, out_idx, eff_k, 0);
-        }
+        topk_push(out_scores, out_idx, eff_k, &count, &min_score, score, (int32_t)i);
     }
+#endif
 
     /* Sort the min-heap in-place into descending score (ascending index on ties) order. */
     for (size_t end = count; end > 1; --end) {

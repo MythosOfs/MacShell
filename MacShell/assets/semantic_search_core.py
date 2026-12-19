@@ -606,9 +606,11 @@ def materialize(docs: list[dict], force: bool = False) -> dict:
     changed = 0
     new_state: dict[str, dict] = {}
     by_file: dict[str, str] = {}
+    digests: dict[str, str] = {}
     for doc in docs:
         content = _doc_content(doc)
         digest = _digest(content)
+        digests[doc["id"]] = digest
         fname = _hashlib().sha1(doc["id"].encode("utf-8", "replace")).hexdigest() + ".txt"
         target = out_dir / fname
         entry = state.get(doc["id"])
@@ -627,7 +629,11 @@ def materialize(docs: list[dict], force: bool = False) -> dict:
     state_changed = new_state != state
     if state_changed:
         _atomic_write(state_path(), _json().dumps(new_state, ensure_ascii=False, separators=(",", ":")))
-    docs_proj = [{k: d.get(k) for k in ("id", "kind", "title", "text", "path", "mtime")} for d in docs]
+    docs_proj = []
+    for d in docs:
+        proj = {k: d.get(k) for k in ("id", "kind", "title", "text", "path", "mtime")}
+        proj["digest"] = digests.get(d.get("id"), "")
+        docs_proj.append(proj)
     snapshot = {"version": 1, "docs": docs_proj}
     snap_text = _json().dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
     old_docs = list(load_snapshot().values())
@@ -1743,13 +1749,16 @@ def _ranked_docs(snapshot: dict, query: str) -> list[dict]:
 HERE = os.path.dirname(os.path.abspath(__file__))
 VEC_ACCEL_LIB_ENV = "MACSHELL_VEC_ACCEL_LIB"
 _VEC_ACCEL = {"key": None, "loaded": False, "lib": None, "path": "", "abi_version": 0,
+              "isa_flags": 0, "env": None, "stat_ts": 0.0, "path_sig": None, "load_error": "",
               "dot_f32_batch": None, "dot_i8_batch": None,
-              "dot_i8_scaled_topk": None, "quantize_f32_to_i8_batch": None}
+              "dot_i8_scaled_topk": None, "dot_i8_scaled_batch": None,
+              "quantize_f32_to_i8_batch": None}
 _VEC_ACCEL_LOCK = threading.Lock()
+_VEC_ACCEL_STAT_TTL = 2.0
 
 
 def vec_accel_candidates() -> list[str]:
-    """Discovery order: MACSHELL_VEC_ACCEL_LIB > ~/.local/lib/macshell-ai > next to semantic-search.py."""
+    """Discovery order: MACSHELL_VEC_ACCEL_LIB > ~/.local/lib/macshell-ai > XDG data lib > next to semantic-search.py."""
     out: list[str] = []
     override = (os.environ.get(VEC_ACCEL_LIB_ENV) or "").strip()
     if override:
@@ -1757,6 +1766,10 @@ def vec_accel_candidates() -> list[str]:
     local_dir = os.path.join(os.path.expanduser("~"), ".local", "lib", "macshell-ai")
     out.append(os.path.join(local_dir, "libvec_accel.so"))
     out.append(os.path.join(local_dir, "libvec_dot.so"))
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    data_dir = os.path.join(data_home, "macshell", "lib")
+    out.append(os.path.join(data_dir, "libvec_accel.so"))
+    out.append(os.path.join(data_dir, "libvec_dot.so"))
     out.append(os.path.join(HERE, "libvec_accel.so"))
     out.append(os.path.join(HERE, "libvec_dot.so"))
     seen: set[str] = set()
@@ -1779,62 +1792,70 @@ def _vec_accel_key(candidates: list[str]):
     return tuple(key)
 
 
+def _vec_accel_env() -> str:
+    override = (os.environ.get(VEC_ACCEL_LIB_ENV) or "").strip()
+    return os.path.expanduser(override) if override else ""
+
+
+def _vec_accel_path_sig(path: str):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 def _vec_accel_reset() -> None:
     with _VEC_ACCEL_LOCK:
         _VEC_ACCEL.update(key=None, loaded=False, lib=None, path="", abi_version=0,
+                          isa_flags=0, env=None, stat_ts=0.0, path_sig=None, load_error="",
                           dot_f32_batch=None, dot_i8_batch=None,
-                          dot_i8_scaled_topk=None, quantize_f32_to_i8_batch=None)
+                          dot_i8_scaled_topk=None, dot_i8_scaled_batch=None,
+                          quantize_f32_to_i8_batch=None)
+
+
+def _vec_accel_cached_fresh(cache: dict, override: str, now: float) -> bool:
+    """Return True when the cached descriptor is still valid under the 2 s stat TTL and env key."""
+    if not cache["loaded"] or cache.get("env") != override:
+        return False
+    age = now - float(cache.get("stat_ts") or 0.0)
+    if age < _VEC_ACCEL_STAT_TTL:
+        return True
+    if cache["lib"] is None:
+        return False
+    if _vec_accel_path_sig(cache["path"]) == cache.get("path_sig"):
+        cache["stat_ts"] = now
+        return True
+    return False
 
 
 def _vec_accel():
     """The loaded libvec_accel.so descriptor or None; loaded once via stdlib ctypes, works under -S -I -B."""
-    candidates = vec_accel_candidates()
-    key = _vec_accel_key(candidates)
     cache = _VEC_ACCEL
-    if cache["loaded"] and cache["key"] == key:
+    override = _vec_accel_env()
+    now = time.monotonic()
+    if _vec_accel_cached_fresh(cache, override, now):
         return cache if cache["lib"] is not None else None
     with _VEC_ACCEL_LOCK:
-        candidates = vec_accel_candidates()
-        key = _vec_accel_key(candidates)
-        if cache["loaded"] and cache["key"] == key:
+        override = _vec_accel_env()
+        now = time.monotonic()
+        if _vec_accel_cached_fresh(cache, override, now):
             return cache if cache["lib"] is not None else None
+        candidates = vec_accel_candidates()
         ctypes = _lazy("ctypes")
+        last_error = ""
         for path in candidates:
             if not os.path.isfile(path):
                 continue
             try:
                 lib = ctypes.CDLL(path)
                 fn = lib.dot_f32_batch
-            except (OSError, AttributeError):
+            except (OSError, AttributeError) as exc:
+                detail = str(exc).strip() or "invalid ELF or missing dot_f32_batch"
+                last_error = f"{path}: {detail}"
                 continue
             fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
             fn.restype = None
-            i8 = None
-            try:
-                i8 = lib.dot_i8_batch
-                i8.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-                i8.restype = None
-            except AttributeError:
-                i8 = None
-            topk = None
-            try:
-                topk = lib.dot_i8_scaled_topk
-                topk.argtypes = [
-                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_float,
-                    ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
-                    ctypes.c_void_p, ctypes.c_void_p,
-                ]
-                topk.restype = ctypes.c_size_t
-            except AttributeError:
-                topk = None
-            quant = None
-            try:
-                quant = lib.quantize_f32_to_i8_batch
-                quant.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t,
-                                  ctypes.c_void_p, ctypes.c_void_p]
-                quant.restype = None
-            except AttributeError:
-                quant = None
             abi_ver = 1
             try:
                 ver_fn = lib.vec_accel_abi_version
@@ -1843,13 +1864,64 @@ def _vec_accel():
                 abi_ver = int(ver_fn())
             except AttributeError:
                 abi_ver = 1
-            cache.update(key=key, loaded=True, lib=lib, path=path, abi_version=abi_ver,
+            isa_flags = 0
+            try:
+                isa_fn = lib.vec_accel_isa_flags
+                isa_fn.argtypes = []
+                isa_fn.restype = ctypes.c_uint32
+                isa_flags = int(isa_fn())
+            except AttributeError:
+                isa_flags = 0
+            i8 = None
+            try:
+                i8 = lib.dot_i8_batch
+                i8.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+                i8.restype = None
+            except AttributeError:
+                i8 = None
+            topk = None
+            if abi_ver >= 2:
+                try:
+                    topk = lib.dot_i8_scaled_topk
+                    topk.argtypes = [
+                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_float,
+                        ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+                        ctypes.c_void_p, ctypes.c_void_p,
+                    ]
+                    topk.restype = ctypes.c_size_t
+                except AttributeError:
+                    topk = None
+            scaled_batch = None
+            if abi_ver >= 3:
+                try:
+                    scaled_batch = lib.dot_i8_scaled_batch
+                    scaled_batch.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                             ctypes.c_float, ctypes.c_size_t, ctypes.c_size_t,
+                                             ctypes.c_void_p]
+                    scaled_batch.restype = None
+                except AttributeError:
+                    scaled_batch = None
+            quant = None
+            try:
+                quant = lib.quantize_f32_to_i8_batch
+                quant.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t,
+                                  ctypes.c_void_p, ctypes.c_void_p]
+                quant.restype = None
+            except AttributeError:
+                quant = None
+            path_sig = _vec_accel_path_sig(path)
+            cache.update(key=None, loaded=True, lib=lib, path=path, abi_version=abi_ver,
+                         isa_flags=isa_flags, env=override, stat_ts=time.monotonic(),
+                         path_sig=path_sig, load_error="",
                          dot_f32_batch=fn, dot_i8_batch=i8,
-                         dot_i8_scaled_topk=topk, quantize_f32_to_i8_batch=quant)
+                         dot_i8_scaled_topk=topk, dot_i8_scaled_batch=scaled_batch,
+                         quantize_f32_to_i8_batch=quant)
             return cache
-        cache.update(key=key, loaded=True, lib=None, path="", abi_version=0,
+        cache.update(key=None, loaded=True, lib=None, path="", abi_version=0, isa_flags=0,
+                     env=override, stat_ts=time.monotonic(), path_sig=None, load_error=last_error,
                      dot_f32_batch=None, dot_i8_batch=None,
-                     dot_i8_scaled_topk=None, quantize_f32_to_i8_batch=None)
+                     dot_i8_scaled_topk=None, dot_i8_scaled_batch=None,
+                     quantize_f32_to_i8_batch=None)
         return None
 
 
@@ -1862,13 +1934,24 @@ def vec_accel_status() -> dict:
     """Explicit status for the optional native helper; exposes the fallback reason instead of a silent fallback."""
     accel = _vec_accel()
     if accel and accel.get("lib") is not None:
-        return {"vecAccel": True, "vecAccelPath": str(accel.get("path") or ""), "vecAccelReason": ""}
+        abi = int(accel.get("abi_version") or 0)
+        return {"vecAccel": True, "vecAccelPath": str(accel.get("path") or ""), "vecAccelReason": "",
+                "vecAccelFallback": "", "abiVersion": abi,
+                "isaFlags": int(accel.get("isa_flags") or 0),
+                "hasTopk": bool(accel.get("dot_i8_scaled_topk")) and abi >= 2,
+                "hasScaledBatch": bool(accel.get("dot_i8_scaled_batch")) and abi >= 3}
     existing = [p for p in vec_accel_candidates() if os.path.isfile(p)]
     if not existing:
         reason = "libvec_accel.so not found"
     else:
-        reason = "libvec_accel.so failed to load (dot_f32_batch missing or invalid ELF)"
-    return {"vecAccel": False, "vecAccelPath": "", "vecAccelReason": reason, "vecAccelFallback": reason}
+        err = str((accel or {}).get("load_error") or "")
+        if err:
+            reason = f"libvec_accel.so failed to load: {err}"
+        else:
+            reason = "libvec_accel.so failed to load (dot_f32_batch missing or invalid ELF)"
+    return {"vecAccel": False, "vecAccelPath": "", "vecAccelReason": reason,
+            "vecAccelFallback": reason, "abiVersion": 0, "isaFlags": 0,
+            "hasTopk": False, "hasScaledBatch": False}
 
 
 def vec_accel_abi_version() -> int:
@@ -2222,34 +2305,71 @@ class _PackedVectors:
 
     @_synchronized
     def remove_ids(self, ids) -> None:
-        """Remove deleted documents from the packed Int8 matrix (used by the delete/digest purge)."""
+        """Remove deleted documents from the packed Int8 matrix in-place over keep-spans (0 extra peak)."""
         drop = {str(ident) for ident in ids}
         if not drop or not self.ids:
             return
-        keep = [idx for idx, ident in enumerate(self.ids) if ident not in drop]
-        if len(keep) == len(self.ids):
+        old_ids = self.ids
+        total = len(old_ids)
+        keep_ids: list[str] = []
+        spans: list[tuple[int, int, int]] = []
+        src = 0
+        dst = 0
+        while src < total:
+            if old_ids[src] in drop:
+                src += 1
+                continue
+            start = src
+            while src < total and old_ids[src] not in drop:
+                keep_ids.append(old_ids[src])
+                src += 1
+            cnt = src - start
+            if dst != start:
+                spans.append((dst, start, cnt))
+            dst += cnt
+        if len(keep_ids) == total:
             return
         self._invalidate_ptrs()
-        array = _lazy("array")
         dim = self.dim
-        new_i8 = bytearray(len(keep) * dim)
-        new_scales = array.array("f", [0.0]) * len(keep)
-        has_f32 = self._f32_buf is not None
-        new_f32 = bytearray(len(keep) * dim * 4) if has_f32 else None
-        step4 = dim * 4
-        for dst, src in enumerate(keep):
-            new_i8[dst * dim:(dst + 1) * dim] = self.i8_buf[src * dim:(src + 1) * dim]
-            new_scales[dst] = self.scales[src]
-            if new_f32 is not None:
-                new_f32[dst * step4:(dst + 1) * step4] = self._f32_buf[src * step4:(src + 1) * step4]
-        self.ids = [self.ids[idx] for idx in keep]
-        self.row_of = {ident: idx for idx, ident in enumerate(self.ids)}
-        self.n = len(self.ids)
-        self.i8_buf = new_i8
-        self._i8_cap = len(new_i8)
-        self.scales = new_scales
-        if new_f32 is not None:
-            self._f32_buf = new_f32
+        n_keep = len(keep_ids)
+        if spans:
+            mv = memoryview(self.i8_buf)
+            try:
+                for d_row, s_row, cnt in spans:
+                    d_off = d_row * dim
+                    s_off = s_row * dim
+                    ln = cnt * dim
+                    mv[d_off:d_off + ln] = mv[s_off:s_off + ln]
+            finally:
+                mv.release()
+            del mv
+            smv = memoryview(self.scales)
+            try:
+                for d_row, s_row, cnt in spans:
+                    smv[d_row:d_row + cnt] = smv[s_row:s_row + cnt]
+            finally:
+                smv.release()
+            del smv
+            if self._f32_buf is not None:
+                step4 = dim * 4
+                fmv = memoryview(self._f32_buf)
+                try:
+                    for d_row, s_row, cnt in spans:
+                        d_off = d_row * step4
+                        s_off = s_row * step4
+                        ln = cnt * step4
+                        fmv[d_off:d_off + ln] = fmv[s_off:s_off + ln]
+                finally:
+                    fmv.release()
+                del fmv
+        del self.i8_buf[n_keep * dim:]
+        del self.scales[n_keep:]
+        if self._f32_buf is not None:
+            del self._f32_buf[n_keep * dim * 4:]
+        self.ids = keep_ids
+        self.row_of = {ident: idx for idx, ident in enumerate(keep_ids)}
+        self.n = n_keep
+        self._i8_cap = len(self.i8_buf)
         self._rows = None
         self._invalidate_ptrs()
 
@@ -2401,9 +2521,17 @@ class _PackedVectors:
             elif self._f32_buf is not None:
                 raw = self._f32_buf[idx * step:(idx + 1) * step]
             if raw is not None and len(raw) == step:
-                row = array.array("f")
-                row.frombytes(raw)
-                val = float(sumprod(row, q_arr))
+                val = None
+                if sys.byteorder == "little":
+                    try:
+                        row_view = memoryview(raw).cast("f")
+                        val = float(sumprod(row_view, q_arr))
+                    except (TypeError, ValueError):
+                        val = None
+                if val is None:
+                    row = array.array("f")
+                    row.frombytes(raw)
+                    val = float(sumprod(row, q_arr))
                 if not isfinite(val):
                     continue
                 reranked.append((-val, idx, val))
@@ -2433,6 +2561,21 @@ class _PackedVectors:
             out_ptr, keep_out = _f32_pointer(out, ctypes)
             try:
                 accel["dot_f32_batch"](mat_ptr, q_ptr, self.n, self.dim, out_ptr)
+            finally:
+                del keep_q, keep_out
+            return out
+        if accel.get("dot_i8_scaled_batch"):
+            isfinite = _lazy("math").isfinite
+            q_i8, q_scale = _quantize_query_i8(qvec, accel=accel)
+            if not isfinite(q_scale):
+                return array.array("f", [-2.0]) * self.n
+            out = array.array("f", [0.0]) * self.n
+            i8_ptr, sc_ptr = self._i8_pointers(ctypes)
+            q_ptr, keep_q = _f32_pointer(q_i8, ctypes)
+            out_ptr, keep_out = _f32_pointer(out, ctypes)
+            try:
+                accel["dot_i8_scaled_batch"](i8_ptr, sc_ptr, q_ptr, float(q_scale),
+                                              self.n, self.dim, out_ptr)
             finally:
                 del keep_q, keep_out
             return out
@@ -2804,7 +2947,7 @@ def _background_embed_loop() -> None:
         stale = []
         for ident in list(digests.keys()):
             doc = snapshot.get(ident)
-            if doc is None or digests.get(ident) != _digest(_doc_content(doc)):
+            if doc is None or digests.get(ident) != (doc.get("digest") or _digest(_doc_content(doc))):
                 stale.append(ident)
         writer = _embed_writer_connection()
         try:
@@ -2823,7 +2966,7 @@ def _background_embed_loop() -> None:
                 got = _embed_post(endpoint, [_doc_input(doc) for _s_id, doc in batch], timeout=60.0)
                 if not got:
                     return
-                rows = [(s_id, _digest(_doc_content(doc)),
+                rows = [(s_id, doc.get("digest") or _digest(_doc_content(doc)),
                          _lazy("array").array("f", vec).tobytes())
                         for (s_id, doc), vec in zip(batch, got)]
                 _store_vectors(key, rows, conn=writer)
@@ -2925,7 +3068,7 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
         stale = []
         for ident in list(digests.keys()):
             doc = snapshot.get(ident)
-            if doc is None or digests.get(ident) != _digest(_doc_content(doc)):
+            if doc is None or digests.get(ident) != (doc.get("digest") or _digest(_doc_content(doc))):
                 stale.append(ident)
         if stale:
             _purge_vectors(key, stale)
@@ -2943,7 +3086,8 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
                 got = _embed_post(endpoint, [_doc_input(doc) for doc in batch], timeout=60.0)
                 if not got:
                     break
-                _store_vectors(key, [(str(doc.get("id") or ""), _digest(_doc_content(doc)),
+                _store_vectors(key, [(str(doc.get("id") or ""),
+                                      doc.get("digest") or _digest(_doc_content(doc)),
                                       _lazy("array").array("f", vec).tobytes()) for doc, vec in zip(batch, got)])
                 missing = missing[len(batch):]
             packed = _packed_vectors(key)
@@ -3331,251 +3475,256 @@ def _serve_bound(path: str, select, signal, socket) -> int:
         os.set_blocking(wake_r, False)
         os.set_blocking(wake_w, False)
 
-    # AI5-BUG-008: watch socket parent dir via inotify for instant orphan exit at 0 Hz idle CPU.
-    sock_ino_fd = _inotify_open()
-    if sock_ino_fd >= 0:
-        if _inotify_watch(sock_ino_fd, os.path.dirname(path) or ".", _IN_SOCK_MASK) < 0:
-            try:
-                os.close(sock_ino_fd)
-            except OSError:
-                pass
-            sock_ino_fd = -1
-
+    sock_ino_fd = -1
     wake_lock = _lazy("threading").Lock()
     wake_closed = [False]
-
-    def wake() -> None:
-        with wake_lock:
-            if wake_closed[0]:
-                return
-            try:
-                os.write(wake_w, b"\x01")
-            except OSError:
-                pass
-
-    def socket_still_ours() -> bool:
-        try:
-            st = os.lstat(path)
-            return _lazy("stat").S_ISSOCK(st.st_mode) and st.st_ino == bound_inode
-        except OSError:
-            return False
-
-    _STATE["daemon"] = True
-    idle = _daemon_idle()
-    read_timeout = 5.0                      # AI5-BUG-008: hard 5.0 s monotonic read deadline
     stop = _lazy("threading").Event()
     active = [0]
     active_lock = _lazy("threading").Lock()
     active_conns: set = set()
     conn_sem = _lazy("threading").BoundedSemaphore(32)
     last = [time.monotonic()]
-
-    def on_signal(_sig, _frame):
-        stop.set()
-        wake()
-
-    signal.signal(signal.SIGTERM, on_signal)
-    signal.signal(signal.SIGINT, on_signal)
-
     workers = []
-    max_buffer = 4 * 1024 * 1024            # AI4-BUG-011: bounded daemon NDJSON buffer
+    try:
+        # AI5-BUG-008: watch socket parent dir via inotify for instant orphan exit at 0 Hz idle CPU.
+        sock_ino_fd = _inotify_open()
+        if sock_ino_fd >= 0:
+            if _inotify_watch(sock_ino_fd, os.path.dirname(path) or ".", _IN_SOCK_MASK) < 0:
+                try:
+                    os.close(sock_ino_fd)
+                except OSError:
+                    pass
+                sock_ino_fd = -1
 
-    def handle(conn) -> None:
-        try:
-            try:
-                uid = _lazy("struct").unpack(
-                    "3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
-            except (OSError, AttributeError):
-                return
-            if uid != os.getuid():
-                return
-            buf = b""
-            req_deadline = time.monotonic() + read_timeout
-            while not stop.is_set():
-                remain = req_deadline - time.monotonic()
-                if remain <= 0:
+
+        def wake() -> None:
+            with wake_lock:
+                if wake_closed[0]:
                     return
                 try:
-                    conn.settimeout(remain)
-                    chunk = conn.recv(65536)
-                except socket.timeout:
-                    return                  # AI5-BUG-008: close Slowloris socket on deadline; never continue
+                    os.write(wake_w, b"\x01")
                 except OSError:
-                    break
-                if not chunk:
-                    break
-                buf += chunk
-                if len(buf) > max_buffer:
-                    try:
-                        conn.settimeout(5.0)
-                        conn.sendall(b'{"ok":false,"error":"request too large"}\n')
-                    except OSError:
-                        pass
-                    return
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
-                    if not line.strip():
-                        req_deadline = time.monotonic() + read_timeout
-                        continue
-                    shutdown = False
-                    try:
-                        req = _json().loads(line.decode("utf-8", errors="replace"))
-                    except (ValueError, RecursionError):
-                        resp = {"ok": False, "error": "bad request"}
-                    else:
-                        req = req if isinstance(req, dict) else {}
-                        op = req.get("op") or req.get("cmd")
-                        if op in ("stop", "shutdown"):
-                            resp = {"ok": True, "result": {"stopped": True}}
-                            shutdown = True
-                        else:
-                            try:
-                                resp = _daemon_dispatch(req)
-                            except Exception:
-                                resp = {"ok": False, "error": "internal error"}
-                    try:
-                        wire = _json().dumps(resp, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
-                    except (TypeError, ValueError):
-                        wire = b'{"ok":false,"error":"non-finite response"}\n'
-                    try:
-                        conn.settimeout(5.0)
-                        conn.sendall(wire)
-                    except OSError:
-                        return
-                    with active_lock:
-                        last[0] = time.monotonic()
-                    req_deadline = time.monotonic() + read_timeout
-                    if shutdown:
-                        stop.set()      # only after the reply is on the wire, otherwise the client sees EOF
-                        wake()
-                        return
-        finally:
-            with active_lock:
-                active_conns.discard(conn)
-                active[0] -= 1
-                last[0] = time.monotonic()
+                    pass
+
+        def socket_still_ours() -> bool:
             try:
-                conn.close()
+                st = os.lstat(path)
+                return _lazy("stat").S_ISSOCK(st.st_mode) and st.st_ino == bound_inode
             except OSError:
-                pass
-            try:
-                conn_sem.release()
-            except ValueError:
-                pass
+                return False
+
+        _STATE["daemon"] = True
+        idle = _daemon_idle()
+        read_timeout = 5.0                      # AI5-BUG-008: hard 5.0 s monotonic read deadline
+
+        def on_signal(_sig, _frame):
+            stop.set()
             wake()
 
-    while not stop.is_set():
-        with active_lock:
-            busy = active[0] > 0
-            remaining = idle - (time.monotonic() - last[0])
-        if remaining <= 0 and not busy:
-            break
-        if not socket_still_ours():
-            break
-        timeout = None if busy else max(0.0, remaining)
-        try:
-            ready, _, _ = select.select([srv, wake_r] + ([sock_ino_fd] if sock_ino_fd >= 0 else []), [], [], timeout)
-        except InterruptedError:
-            continue
-        except (OSError, ValueError):
-            break
-        if sock_ino_fd >= 0 and sock_ino_fd in ready:
-            _inotify_drain(sock_ino_fd)
-            if not socket_still_ours():
-                break
-        if wake_r in ready:
-            try:
-                while os.read(wake_r, 4096):
-                    pass
-            except (BlockingIOError, OSError):
-                pass
-            workers[:] = [w for w in workers if w.is_alive()]   # AI4-BUG-005: prune finished workers
-        if stop.is_set():
-            break
-        if not ready:
-            if not socket_still_ours():
-                break
-            continue
-        if srv not in ready:
-            continue
-        try:
-            conn, _ = srv.accept()
-        except (BlockingIOError, InterruptedError):
-            continue
-        except OSError:
-            break
-        if not conn_sem.acquire(blocking=False):
-            try:
-                conn.settimeout(5.0)
-                conn.sendall(b'{"ok":false,"error":"server busy"}\n')
-            except OSError:
-                pass
-            try:
-                conn.close()
-            except OSError:
-                pass
-            continue
-        with active_lock:
-            active_conns.add(conn)
-            active[0] += 1
-            last[0] = time.monotonic()
-        workers[:] = [w for w in workers if w.is_alive()]
-        worker = _lazy("threading").Thread(target=handle, args=(conn,), daemon=True)
-        try:
-            worker.start()
-        except Exception:
-            with active_lock:
-                active_conns.discard(conn)
-                active[0] -= 1
-            try:
-                conn.close()
-            except OSError:
-                pass
-            try:
-                conn_sem.release()
-            except ValueError:
-                pass
-            continue
-        workers.append(worker)
+        signal.signal(signal.SIGTERM, on_signal)
+        signal.signal(signal.SIGINT, on_signal)
 
-    # AI5-BUG-008: deterministic fast teardown: close srv -> SHUT_RDWR active conns -> capped join -> locked wake close.
-    stop.set()
-    try:
-        srv.close()
-    except (OSError, ValueError):
-        pass
-    with active_lock:
-        open_conns = list(active_conns)
-    for c in open_conns:
-        try:
-            c.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-    join_deadline = time.monotonic() + 0.5
-    for worker in list(workers):
-        remain = join_deadline - time.monotonic()
-        if remain <= 0:
-            break
-        worker.join(timeout=remain)
-    _stop_local_embedding()
-    with wake_lock:
-        wake_closed[0] = True
-        for fd in (wake_r, wake_w):
+        max_buffer = 4 * 1024 * 1024            # AI4-BUG-011: bounded daemon NDJSON buffer
+
+        def handle(conn) -> None:
             try:
-                os.close(fd)
+                try:
+                    uid = _lazy("struct").unpack(
+                        "3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+                except (OSError, AttributeError):
+                    return
+                if uid != os.getuid():
+                    return
+                buf = b""
+                req_deadline = time.monotonic() + read_timeout
+                while not stop.is_set():
+                    remain = req_deadline - time.monotonic()
+                    if remain <= 0:
+                        return
+                    try:
+                        conn.settimeout(remain)
+                        chunk = conn.recv(65536)
+                    except socket.timeout:
+                        return                  # AI5-BUG-008: close Slowloris socket on deadline; never continue
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    buf += chunk
+                    if len(buf) > max_buffer:
+                        try:
+                            conn.settimeout(5.0)
+                            conn.sendall(b'{"ok":false,"error":"request too large"}\n')
+                        except OSError:
+                            pass
+                        return
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        if not line.strip():
+                            req_deadline = time.monotonic() + read_timeout
+                            continue
+                        shutdown = False
+                        try:
+                            req = _json().loads(line.decode("utf-8", errors="replace"))
+                        except (ValueError, RecursionError):
+                            resp = {"ok": False, "error": "bad request"}
+                        else:
+                            req = req if isinstance(req, dict) else {}
+                            op = req.get("op") or req.get("cmd")
+                            if op in ("stop", "shutdown"):
+                                resp = {"ok": True, "result": {"stopped": True}}
+                                shutdown = True
+                            else:
+                                try:
+                                    resp = _daemon_dispatch(req)
+                                except Exception:
+                                    resp = {"ok": False, "error": "internal error"}
+                        try:
+                            wire = _json().dumps(resp, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+                        except (TypeError, ValueError):
+                            wire = b'{"ok":false,"error":"non-finite response"}\n'
+                        try:
+                            conn.settimeout(5.0)
+                            conn.sendall(wire)
+                        except OSError:
+                            return
+                        with active_lock:
+                            last[0] = time.monotonic()
+                        req_deadline = time.monotonic() + read_timeout
+                        if shutdown:
+                            stop.set()      # only after the reply is on the wire, otherwise the client sees EOF
+                            wake()
+                            return
+            finally:
+                with active_lock:
+                    active_conns.discard(conn)
+                    active[0] -= 1
+                    last[0] = time.monotonic()
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                try:
+                    conn_sem.release()
+                except ValueError:
+                    pass
+                wake()
+
+        while not stop.is_set():
+            with active_lock:
+                busy = active[0] > 0
+                remaining = idle - (time.monotonic() - last[0])
+            if remaining <= 0 and not busy:
+                break
+            if not socket_still_ours():
+                break
+            timeout = None if busy else max(0.0, remaining)
+            try:
+                ready, _, _ = select.select([srv, wake_r] + ([sock_ino_fd] if sock_ino_fd >= 0 else []), [], [], timeout)
+            except InterruptedError:
+                continue
             except (OSError, ValueError):
-                pass
-    if sock_ino_fd >= 0:
+                break
+            if sock_ino_fd >= 0 and sock_ino_fd in ready:
+                _inotify_drain(sock_ino_fd)
+                if not socket_still_ours():
+                    break
+            if wake_r in ready:
+                try:
+                    while os.read(wake_r, 4096):
+                        pass
+                except (BlockingIOError, OSError):
+                    pass
+                workers[:] = [w for w in workers if w.is_alive()]   # AI4-BUG-005: prune finished workers
+            if stop.is_set():
+                break
+            if not ready:
+                if not socket_still_ours():
+                    break
+                continue
+            if srv not in ready:
+                continue
+            try:
+                conn, _ = srv.accept()
+            except (BlockingIOError, InterruptedError):
+                continue
+            except OSError:
+                break
+            if not conn_sem.acquire(blocking=False):
+                try:
+                    conn.settimeout(5.0)
+                    conn.sendall(b'{"ok":false,"error":"server busy"}\n')
+                except OSError:
+                    pass
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                continue
+            with active_lock:
+                active_conns.add(conn)
+                active[0] += 1
+                last[0] = time.monotonic()
+            workers[:] = [w for w in workers if w.is_alive()]
+            worker = _lazy("threading").Thread(target=handle, args=(conn,), daemon=True)
+            try:
+                worker.start()
+            except Exception:
+                with active_lock:
+                    active_conns.discard(conn)
+                    active[0] -= 1
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                try:
+                    conn_sem.release()
+                except ValueError:
+                    pass
+                continue
+            workers.append(worker)
+
+    finally:
+        stop.set()
         try:
-            os.close(sock_ino_fd)
+            srv.close()
+        except (OSError, ValueError):
+            pass
+        with active_lock:
+            open_conns = list(active_conns)
+        for c in open_conns:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        join_deadline = time.monotonic() + 0.5
+        for worker in list(workers):
+            remain = join_deadline - time.monotonic()
+            if remain <= 0:
+                break
+            worker.join(timeout=remain)
+        try:
+            _stop_local_embedding()
+        except Exception:
+            pass
+        with wake_lock:
+            wake_closed[0] = True
+            for fd in (wake_r, wake_w):
+                try:
+                    os.close(fd)
+                except (OSError, ValueError):
+                    pass
+        if sock_ino_fd >= 0:
+            try:
+                os.close(sock_ino_fd)
+            except OSError:
+                pass
+        try:
+            st = os.lstat(path)
+            if _lazy("stat").S_ISSOCK(st.st_mode) and st.st_ino == bound_inode:
+                os.unlink(path)
         except OSError:
             pass
-    try:
-        st = os.lstat(path)
-        if _lazy("stat").S_ISSOCK(st.st_mode) and st.st_ino == bound_inode:
-            os.unlink(path)
-    except OSError:
-        pass
     return 0
 
 def _daemon_stop() -> None:
