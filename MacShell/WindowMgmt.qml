@@ -144,6 +144,7 @@ Scope {
     // BUG-011 / BUG-119: fetch a fresh monitors+clients snapshot in one hyprctl batch before
     // recording preTileRects, arranging pairs, revealing desktop, or recovering orphaned peek windows.
     property var pendingGeoCbs: []
+    property int freshGeoGen: 0
     property bool freshGeoAgain: false
     property bool freshGeoGot: false
     Process {
@@ -155,39 +156,55 @@ Scope {
                 var pair = BatchSplit.split(text);
                 var ms = (pair && Array.isArray(pair[0])) ? pair[0] : root.liveMonitors();
                 var cs = (pair && Array.isArray(pair[1])) ? pair[1] : root.liveClients();
-                root.flushFreshGeo(ms, cs);
+                root.flushFreshGeo(ms, cs, root.freshGeoGen);
             }
         }
         onRunningChanged: {
             if (running) {
                 root.freshGeoGot = false;
             } else {
-                if (!root.freshGeoGot) root.flushFreshGeo(root.liveMonitors(), root.liveClients());
+                if (!root.freshGeoGot) root.flushFreshGeo(root.liveMonitors(), root.liveClients(), root.freshGeoGen);
                 if (root.freshGeoAgain && root.pendingGeoCbs.length > 0) {
                     root.freshGeoAgain = false;
+                    root.freshGeoGen = Number(root.freshGeoGen || 0) + 1;
                     freshGeoProc.running = true;
                 }
             }
         }
     }
 
-    function flushFreshGeo(ms, cs) {
+    function flushFreshGeo(ms, cs, gen) {
+        var snapGen = (typeof gen === "number") ? gen : Number(root.freshGeoGen || 0);
         var cbs = pendingGeoCbs;
         pendingGeoCbs = [];
+        var deferred = [];
         for (var i = 0; i < cbs.length; i++) {
-            var cb = cbs[i];
-            if (typeof cb === "function") {
+            var entry = cbs[i];
+            var cb = (typeof entry === "function") ? entry : (entry && entry.cb);
+            var reqGen = (entry && typeof entry === "object" && typeof entry.requestGen === "number") ? entry.requestGen : 0;
+            if (typeof cb !== "function") continue;
+            if (snapGen > reqGen) {
                 try { cb(ms, cs); } catch (err) { }
+            } else {
+                deferred.push(entry);
             }
+        }
+        if (deferred.length > 0) {
+            var merged = deferred.concat(Array.isArray(pendingGeoCbs) ? pendingGeoCbs : []);
+            pendingGeoCbs = merged;
+            freshGeoAgain = true;
         }
     }
 
     function withFreshGeo(cb) {
-        pendingGeoCbs.push(cb);
+        var reqGen = Number(root.freshGeoGen || 0);
         if (freshGeoProc.running) {
+            pendingGeoCbs.push({ cb: cb, requestGen: reqGen });
             freshGeoAgain = true;
             return;
         }
+        root.freshGeoGen = reqGen + 1;
+        pendingGeoCbs.push({ cb: cb, requestGen: reqGen });
         freshGeoGot = false;
         freshGeoProc.running = true;
     }
@@ -795,6 +812,13 @@ Scope {
                 var next = {};
                 for (var k in root.preTileRects) if (k !== a) next[k] = root.preTileRects[k];
                 root.preTileRects = next;
+            }
+            if (a && root.stageGroupOverrides && Object.prototype.hasOwnProperty.call(root.stageGroupOverrides, a)) {
+                var ovNext = {};
+                for (var ok in root.stageGroupOverrides) {
+                    if (ok !== a && Object.prototype.hasOwnProperty.call(root.stageGroupOverrides, ok)) ovNext[ok] = root.stageGroupOverrides[ok];
+                }
+                root.stageGroupOverrides = ovNext;
             }
         }
         if (en === "monitorremoved" || en === "monitorremovedv2") {

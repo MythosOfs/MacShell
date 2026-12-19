@@ -1,8 +1,8 @@
 .pragma library
 
 function normAddr(addr) {
-    var s = String(addr || "").replace(/^0x/i, "").trim().toLowerCase();
-    return s ? ("0x" + s) : "";
+    var s = String(addr || "").trim().toLowerCase().replace(/^0x/i, "");
+    return /^0x[0-9a-f]+$/.test("0x" + s) ? ("0x" + s) : "";
 }
 
 function isSpecialWorkspace(ws) {
@@ -23,6 +23,11 @@ function usableArea(mon, opts) {
     var my = mon ? Number(mon.y || 0) : 0;
     var mw = mon ? Math.round(Number(mon.width || 1920) / sc) : 1920;
     var mh = mon ? Math.round(Number(mon.height || 1080) / sc) : 1080;
+    if (mon && Math.abs(Number(mon.transform || 0)) % 2 === 1) {
+        var tmp = mw;
+        mw = mh;
+        mh = tmp;
+    }
     var res = (mon && Array.isArray(mon.reserved) && mon.reserved.length >= 4) ? mon.reserved : [0, 0, 0, 0];
     var left = Math.max(Number(res[0] || 0), Number(o.leftInset || 0));
     var top = Math.max(Number(res[1] || 0), Number(o.topInset || 0));

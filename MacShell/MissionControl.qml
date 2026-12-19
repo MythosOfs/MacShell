@@ -334,6 +334,7 @@ Scope {
     function tryWarmReopen() {
         if (open || !warmHold) return false;
         open = true;
+        goneAddrs = ({});
         endDrain();
         if (!armed) { armT.restart(); armCap.restart(); }
         refreshNow();
