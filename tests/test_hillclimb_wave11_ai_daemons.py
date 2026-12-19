@@ -343,6 +343,34 @@ os.chmod = lambda path, mode, *a, **k: None if str(path).endswith(".sock") else 
 sys.exit(m.NotifDaemon().serve())
 '''
 
+# A fake llama-server with a chat endpoint that logs its start and every SIGTERM it gets.
+FAKE_CHAT_LLAMA = r'''
+import json, os, signal, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+log = os.environ["FAKE_LLAMA_LOG"]
+def note(what):
+    with open(log, "a") as f:
+        f.write(f"{what} {os.getpid()} {time.time()!r}\n")
+def on_term(*_):
+    note("TERM")
+    os._exit(0)
+signal.signal(signal.SIGTERM, on_term)
+note("START")
+port = int(sys.argv[sys.argv.index("--port") + 1])
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def reply(self, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        self.reply({"status": "ok"})
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        time.sleep(0.2)
+        self.reply({"choices": [{"message": {"content": "Kurz"}}]})
+ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+'''
+
 
 class NotifAi(Sandbox):
     def ask(self, sock, req, timeout=10):
@@ -426,6 +454,48 @@ class NotifAi(Sandbox):
             p.wait(timeout=10)
             p.stdout.close()
             srv.close()
+
+    def test_model_survives_its_first_connection_and_a_burst_and_dies_with_the_daemon(self):
+        """Wave 11 review: llama-server got PR_SET_PDEATHSIG from a per-connection thread. Linux fires it when that
+        thread exits, so the model was SIGTERMed right after the first answer and the next requests hit a dead port."""
+        llama = self.t / "llama-chat"
+        llama.write_text("#!" + sys.executable + " -I\n" + FAKE_CHAT_LLAMA, encoding="utf-8")
+        llama.chmod(0o755)
+        log = self.t / "llama.log"
+        (self.t / "cfg" / "macbar" / "spotlight-content.json").write_text(
+            json.dumps({"notifAiEnabled": True}), encoding="utf-8")
+        env = dict(self.env, MACSHELL_LLAMA_SERVER=str(llama), FAKE_LLAMA_LOG=str(log),
+                   MACSHELL_NOTIF_AI_MODEL=str(self.model), MACSHELL_NOTIF_AI_IDLE="60")
+        events = lambda: [line.split()[0] for line in log.read_text().splitlines()] if log.exists() else []
+        req = {"op": "summary", "app": "Mail", "items": [{"summary": "Rechnung", "body": "fällig am Montag"}]}
+        p = subprocess.Popen([sys.executable, "-I", "-B", str(ASSETS / "notif-ai.py"), "serve"], env=env)
+        try:
+            sock = self.t / "run" / notif.SOCK_NAME
+            self.assertTrue(self.wait_path(sock, 10))
+            self.assertEqual(self.ask(sock, req)["text"], "Kurz")
+            time.sleep(0.5)                              # the connection's thread has ended by now
+            self.assertEqual(events(), ["START"], "llama-server was killed after the first connection")
+            results = []
+            burst = [threading.Thread(target=lambda: results.append(self.ask(sock, req))) for _ in range(4)]
+            for t in burst:
+                t.start()
+            for t in burst:
+                t.join(15)
+            self.assertEqual([r.get("text") for r in results], ["Kurz"] * 4)
+            time.sleep(0.5)
+            self.assertEqual(events(), ["START"], "llama-server was killed or restarted during the burst")
+            self.assertEqual(self.ask(sock, {"op": "stop"})["stopped"], True)
+            self.assertEqual(p.wait(timeout=5), 0)
+            end = time.monotonic() + 5
+            while events() != ["START", "TERM"] and time.monotonic() < end:
+                time.sleep(0.05)
+            self.assertEqual(events(), ["START", "TERM"])    # the daemon still takes its model with it
+        finally:
+            p.kill()
+            p.wait()
+            for line in log.read_text().splitlines() if log.exists() else []:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(line.split()[1]), 9)
 
 
 # ── live-transcribe ───────────────────────────────────────────────────────────────────────────────────────────

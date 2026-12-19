@@ -218,6 +218,7 @@ class NotifDaemon:
         self._verified = False
         self.last = time.monotonic()
         self._stop = False
+        self._model_jobs = None     # queue of the model thread while serve() runs
         cfg = config()
         self.idle = float(os.environ.get("MACSHELL_NOTIF_AI_IDLE") or cfg["notifAiIdleSec"])
 
@@ -290,18 +291,10 @@ class NotifDaemon:
             return {"ok": False, "error": "no-model"}
         body = {"model": "macshell-notif-ai", "temperature": 0.0, "max_tokens": max_tokens,
                 "messages": messages, "chat_template_kwargs": {"enable_thinking": False}}
-        # One llama-server slot (-np 1): model work runs one at a time, while status/stop on other connections
-        # keep answering.
-        with self._model_lock:
-            err = self.ensure_llama(model)
-            if err:
-                return {"ok": False, "error": "server", "detail": err}
-            try:
-                status, data = _core.http_json("127.0.0.1", self.port, "POST", "/v1/chat/completions", body,
-                                               self.key, ASK_TIMEOUT)
-            except (OSError, Exception) as e:
-                self.stop_llama()
-                return {"ok": False, "error": "request", "detail": e.__class__.__name__}
+        out = self._on_model_thread(lambda: self._complete(model, body))
+        if isinstance(out, dict):
+            return out
+        status, data = out
         if status != 200:
             return {"ok": False, "error": "request", "detail": f"HTTP {status}"}
         try:
@@ -310,6 +303,37 @@ class NotifDaemon:
         except (KeyError, IndexError, TypeError):
             content = ""
         return str(content or "")
+
+    def _complete(self, model: str, body: dict):
+        err = self.ensure_llama(model)
+        if err:
+            return {"ok": False, "error": "server", "detail": err}
+        try:
+            return _core.http_json("127.0.0.1", self.port, "POST", "/v1/chat/completions", body, self.key, ASK_TIMEOUT)
+        except (OSError, Exception) as e:
+            self.stop_llama()
+            return {"ok": False, "error": "request", "detail": e.__class__.__name__}
+
+    def _on_model_thread(self, fn):
+        """Run fn() on the daemon's model thread and return its result; inline when not serving."""
+        jobs = self._model_jobs
+        if jobs is None:
+            return fn()
+        box: list = []
+        done = _lazy("threading").Event()
+        jobs.put((fn, box, done))
+        done.wait()
+        return box[0]
+
+    def _model_worker(self) -> None:
+        while True:
+            fn, box, done = self._model_jobs.get()
+            try:
+                box.append(fn())
+            except Exception as e:
+                box.append({"ok": False, "error": "request", "detail": e.__class__.__name__})
+            finally:
+                done.set()
 
     def handle(self, req: dict) -> dict:
         if not isinstance(req, dict):
@@ -367,7 +391,12 @@ class NotifDaemon:
         socket_mod = _lazy("socket")
         json_mod = _lazy("json")
         threading = _lazy("threading")
-        self._model_lock = threading.Lock()
+        # llama-server gets PR_SET_PDEATHSIG, which Linux ties to the spawning *thread*: spawned from a per-connection
+        # thread, the model was SIGTERMed as soon as that connection ended. All model work (spawn, health, chat) runs
+        # on one thread that lives as long as the daemon; one at a time also fits llama-server's single slot (-np 1).
+        # status/stop keep answering on their own connection threads.
+        self._model_jobs = _lazy("queue").Queue()
+        threading.Thread(target=self._model_worker, daemon=True).start()
         workers: list = []
 
         def serve_conn(conn) -> None:
