@@ -25,6 +25,10 @@ def _load_module(name, path, filename):
 
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "client":
+    try:
+        os.write(1, b'{"type":"ready"}\n')
+    except OSError:
+        raise SystemExit(0)
     _ncl = _load_module("macshell_ndjson_client", os.path.join(HERE, "ndjson_client.py"), __file__)
     _core_mods: list = []
 
@@ -34,7 +38,7 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "client":
                                            os.path.join(HERE, "notif_ai_core.py"), __file__))
         _core_mods[0]["_client_request"](req, client)
 
-    raise SystemExit(_ncl["NdjsonClient"]().run(_handle, idle=3660.0))
+    raise SystemExit(_ncl["NdjsonClient"]().run(_handle, idle=3660.0, announce=False))
 
 
 def _load_core():

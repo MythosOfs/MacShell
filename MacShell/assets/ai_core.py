@@ -111,6 +111,112 @@ def open_secure_file(path, flags: int, mode: int = 0o600) -> int:
         raise
 
 
+def request_read_deadline(default: float = 5.0) -> float:
+    """Monotone per-request read deadline; MACSHELL_REQUEST_READ_DEADLINE allows a fast unit-test override."""
+    raw = os.environ.get("MACSHELL_REQUEST_READ_DEADLINE")
+    if raw:
+        try:
+            value = float(raw)
+        except ValueError:
+            value = default
+        if value == value and 0.05 <= value <= 60.0:
+            return value
+    return default
+
+
+def bind_unix_listener(sock_path, backlog: int = 64, mode: int = 0o600):
+    """Atomic bind: bind(tmp) -> chmod(0600) -> listen(64) -> replace(sock), returning (srv, bound_inode)."""
+    socket = lazy("socket")
+    path = os.fspath(sock_path)
+    tmp = path + ".tmp"
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        old = os.umask(0o177)
+        try:
+            srv.bind(tmp)
+        finally:
+            os.umask(old)
+        os.chmod(tmp, mode)
+        srv.listen(backlog)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            srv.close()
+        except OSError:
+            pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        bound_inode = os.stat(path).st_ino
+    except OSError:
+        bound_inode = None
+    return srv, bound_inode
+
+
+def socket_matches(path, bound_inode) -> bool:
+    """True while `path` is still this daemon's socket inode (stale-socket / replacement check)."""
+    try:
+        st = os.lstat(os.fspath(path))
+    except OSError:
+        return False
+    stat = lazy("stat")
+    return bool(stat.S_ISSOCK(st.st_mode) and bound_inode is not None and st.st_ino == bound_inode)
+
+
+def inotify_watch_dir(path) -> int:
+    """Watch a directory for socket unlink/replace events; returns a non-blocking fd or -1 when unavailable.
+
+    Selecting on this fd keeps stale-socket detection event-driven: 0 idle wakeups, immediate orphan exit.
+    """
+    try:
+        ctypes = lazy("ctypes")
+        libc = ctypes.CDLL(None, use_errno=True)
+        fd = libc.inotify_init1(0o2000000 | 0o4000)        # IN_CLOEXEC | IN_NONBLOCK
+        if fd < 0:
+            return -1
+        IN_ATTRIB, IN_MOVED_FROM, IN_MOVED_TO, IN_CREATE, IN_DELETE = 0x4, 0x40, 0x80, 0x100, 0x200
+        mask = IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
+        wd = libc.inotify_add_watch(fd, os.fsencode(os.fspath(path)), mask)
+        if wd < 0:
+            os.close(fd)
+            return -1
+        return fd
+    except Exception:
+        return -1
+
+
+def drain_inotify(fd: int) -> None:
+    if fd < 0:
+        return
+    while True:
+        try:
+            data = os.read(fd, 4096)
+        except (BlockingIOError, OSError):
+            return
+        if not data:
+            return
+
+
+def unlink_if_same_inode(path, bound_inode) -> None:
+    """Unlink only our own socket: a replacement daemon's socket must survive a late cleanup."""
+    try:
+        st = os.lstat(os.fspath(path))
+    except OSError:
+        return
+    if bound_inode is not None and st.st_ino == bound_inode:
+        try:
+            os.unlink(os.fspath(path))
+        except OSError:
+            pass
+
+
 def set_pdeathsig() -> None:
     try:
         ctypes = lazy("ctypes")
@@ -167,7 +273,7 @@ def atomic_write_private(path, raw: dict, json_mod=None) -> None:
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(raw, indent=2))
+            f.write(json.dumps(raw, indent=2, allow_nan=False))
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_name, path)
@@ -211,30 +317,38 @@ def http_json(host: str, port: int, method: str, path: str, body: dict | None, k
         headers = {"Content-Type": "application/json"}
         if key:
             headers["Authorization"] = "Bearer " + key
-        conn.request(method, path, json.dumps(body) if body is not None else None, headers)
+        conn.request(method, path, json.dumps(body, allow_nan=False) if body is not None else None, headers)
         r = conn.getresponse()
         data = r.read(256 * 1024)
         try:
             return r.status, json.loads(data or b"{}")
-        except ValueError:
+        except (ValueError, RecursionError):
             return r.status, {}
     finally:
         conn.close()
 
 
 def socket_request(sock_path: str, payload: bytes, timeout: float) -> bytes:
+    """Send one NDJSON request and read its reply line with a monotone deadline and a 4 MiB hard cap."""
     socket = lazy("socket")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    deadline = time.monotonic() + max(0.0, float(timeout))
     try:
-        s.settimeout(timeout)
+        s.settimeout(max(0.05, deadline - time.monotonic()))
         s.connect(sock_path)
         s.sendall(payload)
         buf = b""
         while b"\n" not in buf:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("socket_request timed out")
+            s.settimeout(max(0.05, remaining))
             chunk = s.recv(65536)
             if not chunk:
                 break
             buf += chunk
+            if len(buf) > NDJSON_MAX_LINE:
+                raise ValueError("NDJSON reply exceeds the 4 MiB cap")
         return buf
     finally:
         s.close()
@@ -242,18 +356,22 @@ def socket_request(sock_path: str, payload: bytes, timeout: float) -> bytes:
 
 def request_unix(sock_path: str, req: dict, timeout: float):
     json = lazy("json")
-    buf = socket_request(sock_path, json.dumps(req, separators=(",", ":")).encode() + b"\n", timeout)
-    return json.loads(buf.split(b"\n", 1)[0] or b"null")
+    buf = socket_request(sock_path, json.dumps(req, separators=(",", ":"), allow_nan=False).encode() + b"\n", timeout)
+    try:
+        return json.loads(buf.split(b"\n", 1)[0] or b"null")
+    except RecursionError as e:
+        raise ValueError("nested JSON reply") from e
 
 
 def open_unix(sock_path: str, req: dict, timeout: float):
     """Connect and send one request line; the caller reads the reply lines and closes the socket."""
     socket = lazy("socket")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    deadline = time.monotonic() + max(0.0, float(timeout))
     try:
-        s.settimeout(timeout)
+        s.settimeout(max(0.05, deadline - time.monotonic()))
         s.connect(sock_path)
-        s.sendall(lazy("json").dumps(req, separators=(",", ":")).encode() + b"\n")
+        s.sendall(lazy("json").dumps(req, separators=(",", ":"), allow_nan=False).encode() + b"\n")
     except BaseException:
         s.close()
         raise
@@ -339,126 +457,26 @@ class CancelGate:
             return True
 
 
-CLIENT_IDLE = 600.0
-NDJSON_MAX_LINE = 1024 * 1024
+def _load_ndjson_client():
+    util = lazy("importlib.util")
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ndjson_client.py")
+    spec = util.spec_from_file_location("macshell_ndjson_client", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("ndjson_client.py not found next to ai_core.py")
+    mod = util.module_from_spec(spec)
+    old = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = old
+    return mod
 
 
-class NdjsonClient:
-    """Persistent stdin/stdout NDJSON bridge between a QML Process and a helper daemon.
-
-    One select() loop watches stdin and every open daemon connection, so a request line (a cancel, a newer
-    question) is handled while an answer is still streaming. A blocking read per request used to queue it behind
-    the running generation, which made cancel and "the new request wins" dead on arrival.
-
-    A client with nothing open for CLIENT_IDLE seconds exits: it is only a pipe, but it stayed resident (14 MB)
-    from the first use until the shell quit. The shell starts it again with the next request.
-    """
-
-    def __init__(self) -> None:
-        self._streams: dict = {}       # socket -> [buffer, request id, final type, failure reply, timeout, deadline]
-
-    def write(self, obj: dict) -> None:
-        sys.stdout.write(lazy("json").dumps(obj, separators=(",", ":")) + "\n")
-        sys.stdout.flush()
-
-    def open(self, connect, req_id, final: str, failure: dict, timeout: float) -> None:
-        """Forward the reply lines of connect()'s socket: typed lines as they are, the last one as `final`."""
-        try:
-            sock = connect()
-        except (OSError, ValueError):
-            self.write({"type": final, "id": req_id, **failure})
-            return
-        self._streams[sock] = [b"", req_id, final, failure, timeout, time.monotonic() + timeout]
-
-    def drop(self, final: str) -> bool:
-        """Close the open streams of one kind without an answer (their request was superseded)."""
-        gone = [s for s, st in self._streams.items() if st[2] == final]
-        for s in gone:
-            del self._streams[s]
-            s.close()
-        return bool(gone)
-
-    def _finish(self, sock, reply) -> None:
-        st = self._streams.pop(sock)
-        sock.close()
-        self.write({"type": st[2], "id": st[1], **(reply if isinstance(reply, dict) else st[3])})
-
-    def _pump(self, sock) -> None:
-        st = self._streams[sock]
-        try:
-            chunk = sock.recv(65536)
-        except OSError:
-            chunk = b""
-        st[0] += chunk
-        st[5] = time.monotonic() + st[4]
-        while b"\n" in st[0]:
-            line, st[0] = st[0].split(b"\n", 1)
-            if len(line) > NDJSON_MAX_LINE:
-                self._finish(sock, None)
-                return
-            if not line.strip():
-                continue
-            try:
-                obj = lazy("json").loads(line)
-            except ValueError:
-                obj = None
-            if isinstance(obj, dict) and obj.get("type") not in (None, "done"):
-                self.write({"id": st[1], **obj})
-                continue
-            self._finish(sock, obj)
-            return
-        if len(st[0]) > NDJSON_MAX_LINE:
-            self._finish(sock, None)
-            return
-        if not chunk:
-            self._finish(sock, None)
-
-    def run(self, handle, idle: float = CLIENT_IDLE) -> int:
-        """handle(request, client) answers one stdin line; it may open() daemon streams. Returns at stdin EOF, or
-        after `idle` seconds with nothing open."""
-        sys.stdout.write('{"type":"ready"}\n')
-        sys.stdout.flush()
-        select = lazy("select")
-        idle = float(os.environ.get("MACSHELL_CLIENT_IDLE") or idle)
-        pending = b""
-        quiet_since = time.monotonic()
-        while True:
-            now = time.monotonic()
-            for sock in [s for s, st in self._streams.items() if now >= st[5]]:
-                self._finish(sock, None)
-            if self._streams:
-                quiet_since = now                   # an open answer is not quiet, however long it takes
-                wake = min(st[5] for st in self._streams.values())
-            else:
-                wake = quiet_since + idle
-                if now >= wake:
-                    return 0
-            ready, _, _ = select.select([0, *self._streams], [], [], max(0.0, wake - now))
-            if ready:
-                quiet_since = time.monotonic()
-            for src in ready:
-                if src != 0:
-                    if src in self._streams:        # a request handled in this round may have dropped it
-                        self._pump(src)
-                    continue
-                data = os.read(0, 65536)
-                if not data:
-                    return 0
-                combined = pending + data
-                if len(combined) > NDJSON_MAX_LINE and b"\n" not in combined:
-                    return 0                    # abort an incomplete line at the cap instead of growing forever
-                *lines, pending = combined.split(b"\n")
-                if len(pending) > NDJSON_MAX_LINE:
-                    return 0
-                for line in lines:
-                    if len(line) > NDJSON_MAX_LINE:
-                        return 0
-                    try:
-                        req = lazy("json").loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(req, dict):
-                        handle(req, self)
+_NDJSON_CLIENT = _load_ndjson_client()
+NdjsonClient = _NDJSON_CLIENT.NdjsonClient      # single source of truth: ndjson_client.NdjsonClient
+NDJSON_MAX_LINE = _NDJSON_CLIENT.NDJSON_MAX_LINE
+CLIENT_IDLE = _NDJSON_CLIENT.CLIENT_IDLE
 
 
 # ── shared shell-config + small-model discovery ─────────────────────────────

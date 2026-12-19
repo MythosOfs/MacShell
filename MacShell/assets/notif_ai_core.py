@@ -329,6 +329,9 @@ class NotifDaemon:
         self._stop = False
         self._model_jobs = None     # queue of the model thread while serve() runs
         self._wake_r = self._wake_w = -1
+        self._wake_lock = _lazy("threading").RLock()
+        self._conns: set = set()
+        self._accept_seq = 0        # strictly monotone order assigned in the single-thread accept() loop
         self._triage_cv = None      # burst collector (150 ms window) while serve() runs
         self._triage_pending: list = []
         self._triage_stop = False
@@ -510,8 +513,11 @@ class NotifDaemon:
             return None, out
         return parse_triage_batch(out, len(items)), None
 
-    def _triage_queued(self, app: str, summary: str, body: str) -> dict:
-        """AI2-PERF-010: hand a triage request to the 150-ms burst collector (serve() only)."""
+    def _triage_queued(self, app: str, summary: str, body: str, accept_seq: int = 0) -> dict:
+        """AI2-PERF-010: hand a triage request to the 150-ms burst collector (serve() only).
+
+        AI5-BUG-002: accept_seq comes from the single-thread accept() loop and orders the batch deterministically.
+        """
         box: list = []
         done = _lazy("threading").Event()
         cv = self._triage_cv
@@ -519,7 +525,7 @@ class NotifDaemon:
             # AI3-BUG-003: a stop or a dead collector must be seen under the lock, before the wait.
             if self._triage_stop:
                 return {"ok": False, "error": "stopping"}
-            self._triage_pending.append(((app, summary, body), box, done))
+            self._triage_pending.append(((app, summary, body), box, done, int(accept_seq or 0)))
             cv.notify()
         if not done.wait(getattr(self, "wait_timeout", WAIT_TIMEOUT)) or not box:
             with cv:
@@ -549,20 +555,23 @@ class NotifDaemon:
                         cv.wait(remaining)
                     if self._triage_stop:
                         return
+                    self._triage_pending.sort(key=lambda entry: entry[3] if len(entry) > 3 else 0)
                     batch = self._triage_pending[:MAX_TRIAGE_BATCH]
                     del self._triage_pending[:len(batch)]
-                items = [{"app": a, "summary": s, "body": b} for (a, s, b), _box, _ev in batch]
+                items = [{"app": entry[0][0], "summary": entry[0][1], "body": entry[0][2]} for entry in batch]
                 try:
                     levels, err = self._triage_batch_call(items)
                 except Exception as e:
                     levels, err = None, {"ok": False, "error": "request", "detail": e.__class__.__name__}
                 if err is not None or levels is None:
                     err = err or {"ok": False, "error": "request"}
-                    for _req, box, ev in batch:
+                    for entry in batch:
+                        box, ev = entry[1], entry[2]
                         box.append(err)
                         ev.set()
                     continue
-                for (_req, box, ev), level in zip(batch, levels):
+                for entry, level in zip(batch, levels):
+                    box, ev = entry[1], entry[2]
                     box.append({"ok": True, "level": level})
                     ev.set()
                 batch = []
@@ -572,12 +581,13 @@ class NotifDaemon:
             with cv:
                 self._triage_stop = True
                 leftover, self._triage_pending[:] = self._triage_pending[:], []
-            for _req, box, ev in leftover + [e for e in batch if not e[2].is_set()]:
+            for entry in leftover + [e for e in batch if not e[2].is_set()]:
+                box, ev = entry[1], entry[2]
                 if not ev.is_set():
                     box.append({"ok": False, "error": "stopping"})
                     ev.set()
 
-    def handle(self, req: dict) -> dict:
+    def handle(self, req: dict, accept_seq: int = 0) -> dict:
         if not isinstance(req, dict):
             return {"ok": False, "error": "bad-request"}
         op = req.get("op")
@@ -606,7 +616,7 @@ class NotifDaemon:
             return {"ok": bool(text), "text": text, "error": "" if text else "empty"}
         if op == "triage":
             if self._triage_cv is not None:
-                return self._triage_queued(app, summary, body)
+                return self._triage_queued(app, summary, body, accept_seq)
             return self._triage_one(app, summary, body)
         if op == "triage_batch":
             items = req.get("items")
@@ -632,11 +642,17 @@ class NotifDaemon:
 
     def _wake(self) -> None:
         """Let the accept loop re-check its exit conditions (a connection ended, `stop` arrived)."""
-        if self._wake_w >= 0:
-            try:
-                os.write(self._wake_w, b"x")
-            except (BlockingIOError, OSError):
-                pass
+        lock = getattr(self, "_wake_lock", None)
+        if lock is None:
+            lock = _lazy("threading").RLock()
+            self._wake_lock = lock
+        with lock:
+            fd = self._wake_w
+            if fd >= 0:
+                try:
+                    os.write(fd, b"x")
+                except (BlockingIOError, OSError):
+                    pass
 
     def serve(self) -> int:
         rd = _core.ensure_runtime_dir()
@@ -648,16 +664,11 @@ class NotifDaemon:
             lock.close()
             return 0
         sock = os.path.join(rd, SOCK_NAME)
-        try:
-            os.unlink(sock)
-        except OSError:
-            pass
         _sig = _lazy("signal")
         _sig.signal(_sig.SIGTERM, _core.exit_on_signal)
         if hasattr(_sig, "SIGINT"):
             _sig.signal(_sig.SIGINT, _core.exit_on_signal)
         socket_mod = _lazy("socket")
-        json_mod = _lazy("json")
         threading = _lazy("threading")
         # llama-server gets PR_SET_PDEATHSIG, which Linux ties to the spawning *thread*: spawned from a per-connection
         # thread, the model was SIGTERMed as soon as that connection ended. All model work (spawn, health, chat) runs
@@ -668,104 +679,164 @@ class NotifDaemon:
         self._wake_r, self._wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
         self._triage_cv = threading.Condition()
         self._triage_stop = False
+        self._accept_seq = 0
+        self._conns = set()
         threading.Thread(target=self._triage_batcher, daemon=True).start()
+        sem = threading.BoundedSemaphore(32)
         workers: list = []
 
         struct_mod = _lazy("struct")
+        json_mod = _lazy("json")
 
-        def serve_conn(conn) -> None:
-            with conn:
-                conn.settimeout(5.0)
-                try:
-                    # AI2-BUG-017: only a same-uid peer may talk to the daemon socket (SO_PEERCRED).
-                    uid = struct_mod.unpack("3i", conn.getsockopt(socket_mod.SOL_SOCKET, socket_mod.SO_PEERCRED,
-                                                                   12))[1]
-                    if uid != os.getuid():
-                        return
-                    buf = b""
-                    while b"\n" not in buf and len(buf) <= MAX_REQUEST_BYTES:
-                        chunk = conn.recv(65536)
-                        if not chunk:
-                            break
-                        buf += chunk
-                    line = buf.split(b"\n", 1)[0]
-                    if len(line) > MAX_REQUEST_BYTES:
-                        res = {"ok": False, "error": "request too large"}
-                    else:
-                        res = self.handle(json_mod.loads(line or b"{}"))
-                    conn.sendall(json_mod.dumps(res, separators=(",", ":")).encode() + b"\n")
-                    if res.get("stopped"):
-                        self._stop = True                 # after the reply went out
-                except (OSError, ValueError, struct_mod.error):
-                    pass
-                finally:
-                    self.last = time.monotonic()
-                    self._wake()
-
-        srv = socket_mod.socket(socket_mod.AF_UNIX, socket_mod.SOCK_STREAM)
-        try:
-            old_umask = os.umask(0o177)                   # the socket is 0600 from the moment it exists
+        def serve_conn(conn, accept_seq: int) -> None:
             try:
-                srv.bind(sock)
+                with conn:
+                    try:
+                        # AI2-BUG-017: only a same-uid peer may talk to the daemon socket (SO_PEERCRED).
+                        uid = struct_mod.unpack("3i", conn.getsockopt(socket_mod.SOL_SOCKET, socket_mod.SO_PEERCRED,
+                                                                       12))[1]
+                        if uid != os.getuid():
+                            return
+                        deadline = time.monotonic() + _core.request_read_deadline(5.0)
+                        buf = b""
+                        while b"\n" not in buf and len(buf) <= MAX_REQUEST_BYTES:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                return
+                            conn.settimeout(max(0.05, remaining))
+                            chunk = conn.recv(65536)
+                            if not chunk:
+                                break
+                            buf += chunk
+                        line = buf.split(b"\n", 1)[0]
+                        if len(line) > MAX_REQUEST_BYTES:
+                            res = {"ok": False, "error": "request too large"}
+                        else:
+                            res = self.handle(json_mod.loads(line or b"{}"), accept_seq)
+                        try:
+                            payload = json_mod.dumps(res, separators=(",", ":"), allow_nan=False).encode() + b"\n"
+                        except (ValueError, TypeError):
+                            payload = b'{"ok":false,"error":"non-finite"}\n'
+                        conn.settimeout(5.0)
+                        conn.sendall(payload)
+                        if isinstance(res, dict) and res.get("stopped"):
+                            self._stop = True                 # after the reply went out
+                    except (OSError, ValueError, RecursionError, struct_mod.error):
+                        pass
+                    finally:
+                        self.last = time.monotonic()
+                        self._wake()
             finally:
-                os.umask(old_umask)
-            srv.listen(8)
+                self._conns.discard(conn)
+                sem.release()
+
+        def conn_worker(conn, accept_seq: int) -> None:
+            serve_conn(conn, accept_seq)
+
+        srv, bound_inode = _core.bind_unix_listener(sock, backlog=64)
+        stale_fd = _core.inotify_watch_dir(rd)
+        try:
             # AI2-BUG-017: no 1-Hz accept() timeout. select() sleeps until a client connects, the idle time is up,
             # or _wake() reports a finished connection / stop; 0 idle wakeups.
             select = _lazy("select").select
             while not self._stop:
+                if not _core.socket_matches(sock, bound_inode):
+                    self._stop = True
+                    break
                 workers = [t for t in workers if t.is_alive()]
                 wait = None if workers else self.idle - (time.monotonic() - self.last)
                 if wait is not None and wait <= 0:
                     break
-                ready = select([srv, self._wake_r], [], [], wait)[0]
+                watch_fds = [srv, self._wake_r] + ([stale_fd] if stale_fd >= 0 else [])
+                ready = select(watch_fds, [], [], wait)[0]
                 if self._wake_r in ready:
                     try:
                         os.read(self._wake_r, 4096)
                     except (BlockingIOError, OSError):
                         pass
+                if stale_fd >= 0 and stale_fd in ready:
+                    _core.drain_inotify(stale_fd)
+                if not _core.socket_matches(sock, bound_inode):
+                    self._stop = True
+                    break
                 if srv not in ready:
                     continue
                 try:
                     conn, _ = srv.accept()
                 except OSError:
+                    continue
+                # Strictly monotone accept order from this single-thread loop drives deterministic triage batches.
+                self._accept_seq += 1
+                accept_seq = self._accept_seq
+                acquired = False
+                while not self._stop and _core.socket_matches(sock, bound_inode):
+                    if sem.acquire(timeout=0.05):
+                        acquired = True
+                        break
+                if not acquired:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
                     break
+                self._conns.add(conn)
                 # A connection per thread: a slow model call no longer holds a status query or a stop.
-                t = threading.Thread(target=serve_conn, args=(conn,), daemon=True)
+                t = threading.Thread(target=conn_worker, args=(conn, accept_seq), daemon=True)
                 workers.append(t)
                 t.start()
         finally:
+            if stale_fd >= 0:
+                try:
+                    os.close(stale_fd)
+                except OSError:
+                    pass
             self.stop_llama()
             if self._triage_cv is not None:
                 with self._triage_cv:
                     self._triage_stop = True
                     self._triage_cv.notify_all()
+            for conn in list(self._conns):
+                try:
+                    conn.shutdown(socket_mod.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+            end = time.monotonic() + 0.2
+            for t in list(workers):
+                t.join(max(0.0, end - time.monotonic()))
             try:
                 srv.close()
             except OSError:
                 pass
-            try:
-                os.unlink(sock)
-            except OSError:
-                pass
+            _core.unlink_if_same_inode(sock, bound_inode)
             try:
                 os.unlink(os.path.join(rd, KEY_NAME))
             except OSError:
                 pass
+            wake_lock = getattr(self, "_wake_lock", None)
+            if wake_lock is None:
+                wake_lock = threading.RLock()
+                self._wake_lock = wake_lock
+            with wake_lock:
+                fds, (self._wake_r, self._wake_w) = (self._wake_r, self._wake_w), (-1, -1)
+                for fd in fds:
+                    if fd >= 0:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
             try:
                 _lazy("fcntl").flock(lock, _lazy("fcntl").LOCK_UN)
             except OSError:
                 pass
-            lock.close()
-            fds, (self._wake_r, self._wake_w) = (self._wake_r, self._wake_w), (-1, -1)
-            for fd in fds:
-                if fd >= 0:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
+            try:
+                lock.close()
+            except OSError:
+                pass
         return 0
-
 
 # ── client ───────────────────────────────────────────────────────────────────
 
@@ -820,7 +891,7 @@ def main(argv: list[str]) -> int:
         try:
             req = _lazy("json").loads(sys.stdin.read() or "{}")
             out = _with_daemon(req) if isinstance(req, dict) else {"ok": False, "error": "bad-request"}
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             out = {"ok": False, "error": "request"}
     elif cmd in ("stop", "status"):
         try:
@@ -835,7 +906,7 @@ def main(argv: list[str]) -> int:
     else:
         sys.stderr.write(__doc__ or "")
         return 2
-    sys.stdout.write(_lazy("json").dumps(out, separators=(",", ":")))
+    sys.stdout.write(_lazy("json").dumps(out, separators=(",", ":"), allow_nan=False))
     return 0
 
 

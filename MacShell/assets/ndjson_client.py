@@ -12,7 +12,8 @@ import os
 import sys
 
 CLIENT_IDLE = 600.0
-MAX_LINE = 1024 * 1024          # hard cap for one NDJSON line / partial line without a newline
+NDJSON_MAX_LINE = 4 * 1024 * 1024   # hard cap for one NDJSON line / partial line without a newline
+MAX_LINE = NDJSON_MAX_LINE
 
 
 def _json():
@@ -20,15 +21,59 @@ def _json():
     return json
 
 
+def _finite(obj):
+    """Replace NaN/Infinity recursively so allow_nan=False never leaks invalid JSON to QML."""
+    if isinstance(obj, float):
+        if obj != obj or obj in (float("inf"), float("-inf")):
+            return None
+        return obj
+    if isinstance(obj, dict):
+        return {k: _finite(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_finite(v) for v in obj]
+    if isinstance(obj, tuple):
+        return [_finite(v) for v in obj]
+    return obj
+
+
+def _dumps(obj) -> str:
+    json = _json()
+    try:
+        return json.dumps(obj, separators=(",", ":"), allow_nan=False)
+    except (ValueError, TypeError):
+        return json.dumps(_finite(obj), separators=(",", ":"), allow_nan=False)
+
+
+def _mute_stdout() -> None:
+    """After a closed stdout pipe, point fd 1 at /dev/null so interpreter shutdown emits no traceback."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, 1)
+        finally:
+            os.close(devnull)
+    except OSError:
+        pass
+
+
 class NdjsonClient:
     """stdin/stdout NDJSON bridge forwarding daemon streams through one select() loop."""
 
     def __init__(self) -> None:
         self._streams: dict = {}       # socket -> [buffer, request id, final type, failure reply, timeout, deadline]
+        self._broken = False
 
-    def write(self, obj: dict) -> None:
-        sys.stdout.write(_json().dumps(obj, separators=(",", ":")) + "\n")
-        sys.stdout.flush()
+    def write(self, obj: dict):
+        if self._broken:
+            return 0
+        try:
+            sys.stdout.write(_dumps(obj) + "\n")
+            sys.stdout.flush()
+            return 0
+        except (BrokenPipeError, OSError):
+            self._broken = True
+            _mute_stdout()
+            return 0
 
     def open(self, connect, req_id, final: str, failure: dict, timeout: float) -> None:
         """Forward the reply lines of connect()'s socket: typed lines as they are, the last one as `final`."""
@@ -36,7 +81,7 @@ class NdjsonClient:
         try:
             sock = connect()
         except (OSError, ValueError):
-            self.write({"type": final, "id": req_id, **failure})
+            self.write({**failure, "type": final, "id": req_id})
             return
         self._streams[sock] = [b"", req_id, final, failure, timeout, time.monotonic() + timeout]
 
@@ -51,7 +96,7 @@ class NdjsonClient:
     def _finish(self, sock, reply) -> None:
         st = self._streams.pop(sock)
         sock.close()
-        self.write({"type": st[2], "id": st[1], **(reply if isinstance(reply, dict) else st[3])})
+        self.write({**(reply if isinstance(reply, dict) else st[3]), "type": st[2], "id": st[1]})
 
     def _pump(self, sock) -> None:
         st = self._streams[sock]
@@ -70,10 +115,10 @@ class NdjsonClient:
                 continue
             try:
                 obj = _json().loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 obj = None
             if isinstance(obj, dict) and obj.get("type") not in (None, "done"):
-                self.write({"id": st[1], **obj})
+                self.write({**obj, "id": st[1]})
                 continue
             self._finish(sock, obj)
             return
@@ -88,17 +133,30 @@ class NdjsonClient:
         import time
         return time.monotonic()
 
-    def run(self, handle, idle: float = CLIENT_IDLE) -> int:
+    def run(self, handle, idle: float = CLIENT_IDLE, announce: bool = True) -> int:
         """handle(request, client) answers one stdin line; it may open() daemon streams. Returns at stdin EOF,
-        after `idle` seconds with nothing open, or when an incomplete line exceeds the 1 MiB hard cap."""
-        sys.stdout.write('{"type":"ready"}\n')
-        sys.stdout.flush()
+        after `idle` seconds with nothing open, or when an incomplete line exceeds the 4 MiB hard cap.
+
+        `announce=False` lets a thin bootstrap emit the ready line before even loading this module.
+        """
+        if self._broken:
+            return 0
+        if announce:
+            try:
+                sys.stdout.write('{"type":"ready"}\n')
+                sys.stdout.flush()
+            except (BrokenPipeError, OSError):
+                self._broken = True
+                _mute_stdout()
+                return 0
         import select
         import time
         idle = float(os.environ.get("MACSHELL_CLIENT_IDLE") or idle)
         pending = b""
         quiet_since = time.monotonic()
         while True:
+            if self._broken:
+                return 0
             now = time.monotonic()
             for sock in [s for s, st in self._streams.items() if now >= st[5]]:
                 self._finish(sock, None)
@@ -117,7 +175,10 @@ class NdjsonClient:
                     if src in self._streams:        # a request handled in this round may have dropped it
                         self._pump(src)
                     continue
-                data = os.read(0, 65536)
+                try:
+                    data = os.read(0, 65536)
+                except OSError:
+                    return 0
                 if not data:
                     return 0
                 combined = pending + data
@@ -131,7 +192,9 @@ class NdjsonClient:
                         return 0
                     try:
                         req = _json().loads(line)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
                     if isinstance(req, dict):
                         handle(req, self)
+                        if self._broken:
+                            return 0

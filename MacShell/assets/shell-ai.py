@@ -87,12 +87,16 @@ def _ndjson_client():
 
 def client_loop() -> int:
     """Persistent stdin/stdout NDJSON client for SpotlightContent.qml (0 idle CPU, streaming, no per-ask spawn)."""
+    try:
+        os.write(1, b'{"type":"ready"}\n')      # announce before even loading ndjson_client/core/json
+    except OSError:
+        return 0
     ncl = _ndjson_client()
 
     def handle(req, client):
         _get("_client_request")(req, client)
 
-    return ncl["NdjsonClient"]().run(handle)
+    return ncl["NdjsonClient"]().run(handle, announce=False)
 
 
 def main(argv: list[str]) -> int:

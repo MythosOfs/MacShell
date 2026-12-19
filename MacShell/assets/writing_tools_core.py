@@ -327,7 +327,7 @@ def parse_sse_line(line: str) -> tuple[str, dict | None]:
         return ("done", None)
     try:
         obj = _json().loads(payload)
-    except ValueError:
+    except (ValueError, RecursionError):
         return ("skip", None)
     return ("data", obj) if isinstance(obj, dict) else ("skip", None)
 
@@ -463,7 +463,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
         conn.connect()
         done = stream_guard(conn.sock, cancel, deadline)
         try:
-            conn.request("POST", "/v1/chat/completions", _json().dumps(req_body), headers)
+            conn.request("POST", "/v1/chat/completions", _json().dumps(req_body, allow_nan=False), headers)
             r = conn.getresponse()
             if r.status != 200:
                 r.read(64 * 1024)
@@ -473,7 +473,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                 data = r.read(256 * 1024)
                 try:
                     obj = _json().loads(data or b"{}")
-                except ValueError:
+                except (ValueError, RecursionError):
                     obj = {}
                 text = parse_reply(obj)
                 if text and on_delta is not None:
@@ -530,6 +530,7 @@ class Daemon:
         self._gate = _core.CancelGate()
         self._cancel = self._gate.event
         self._gen_lock = _lazy("threading").Lock()
+        self._wake_lock = _lazy("threading").RLock()
         self._jobs: _lazy("queue").Queue = _lazy("queue").Queue()
         self._wake_r = self._wake_w = -1
         self.idle = load_config()["idleSec"]
@@ -716,17 +717,19 @@ class Daemon:
             lock.close()
             return 0
         path = rd / SOCKET_NAME
+        sock_path = str(path)
         try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
-        srv = _lazy("socket").socket(_lazy("socket").AF_UNIX, _lazy("socket").SOCK_STREAM)
-        old = os.umask(0o177)
-        try:
-            srv.bind(str(path))
-        finally:
-            os.umask(old)
-        srv.listen(4)
+            srv, bound_inode = _core.bind_unix_listener(sock_path, backlog=64)
+        except BaseException:
+            try:
+                _lazy("fcntl").flock(lock, _lazy("fcntl").LOCK_UN)
+            except OSError:
+                pass
+            try:
+                lock.close()
+            except OSError:
+                pass
+            raise
         _sig = _lazy("signal")
         _sig.signal(_sig.SIGTERM, exit_on_signal)
         if hasattr(_sig, "SIGINT"):
@@ -735,49 +738,109 @@ class Daemon:
         # select() until a client connects, the idle time is up, or _wake() says a request ended / `stop` arrived.
         self._wake_r, self._wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
         select = _lazy("select").select
+        threading = _lazy("threading")
+        socket_mod = _lazy("socket")
+        sem = threading.BoundedSemaphore(32)
+        if not hasattr(self, "_wake_lock"):
+            self._wake_lock = threading.RLock()
+        workers: list = []
+        stale_fd = _core.inotify_watch_dir(str(rd))
+
+        def conn_worker(conn) -> None:
+            try:
+                self._serve_conn(conn)
+            finally:
+                sem.release()
+
         try:
             while not self._stop:
+                if not _core.socket_matches(sock_path, bound_inode):
+                    self._stop = True
+                    break
+                workers = [t for t in workers if t.is_alive()]
                 if self.proc and self.proc.poll() is not None:
                     self.proc, self.model, self._verified = None, "", False
                 # An open request holds the daemon: one accepted just before the timeout would lose its answer.
                 wait = None if self._conns else self.idle - (time.monotonic() - self.last)
                 if wait is not None and wait <= 0:
                     break
-                ready = select([srv, self._wake_r], [], [], wait)[0]
+                watch_fds = [srv, self._wake_r] + ([stale_fd] if stale_fd >= 0 else [])
+                ready = select(watch_fds, [], [], wait)[0]
                 if self._wake_r in ready:
                     try:
                         os.read(self._wake_r, 4096)
                     except (BlockingIOError, OSError):
                         pass
+                if stale_fd >= 0 and stale_fd in ready:
+                    _core.drain_inotify(stale_fd)
+                if not _core.socket_matches(sock_path, bound_inode):
+                    self._stop = True
+                    break
                 if srv not in ready:
                     continue
                 try:
                     conn, _ = srv.accept()
                 except OSError:
                     continue
+                acquired = False
+                while not self._stop and _core.socket_matches(sock_path, bound_inode):
+                    if sem.acquire(timeout=0.05):
+                        acquired = True
+                        break
+                if not acquired:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                    break
                 self._conns.add(conn)
-                _lazy("threading").Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
+                t = threading.Thread(target=conn_worker, args=(conn,), daemon=True)
+                workers.append(t)
+                t.start()
         finally:
+            if stale_fd >= 0:
+                try:
+                    os.close(stale_fd)
+                except OSError:
+                    pass
+            self._stopping = True
+            cancel = getattr(self, "_cancel", None)
+            if cancel is not None:
+                cancel.set()
             self.stop_llama()
+            for conn in list(self._conns):
+                try:
+                    conn.shutdown(socket_mod.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+            end = time.monotonic() + 0.2
+            for t in list(workers):
+                t.join(max(0.0, end - time.monotonic()))
             try:
                 srv.close()
             except OSError:
                 pass
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+            _core.unlink_if_same_inode(sock_path, bound_inode)
             try:
                 (rd / "macshell-writing-tools.key").unlink()
-            except FileNotFoundError:
+            except OSError:
                 pass
-            fds, (self._wake_r, self._wake_w) = (self._wake_r, self._wake_w), (-1, -1)
-            for fd in fds:
-                if fd >= 0:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
+            wake_lock = getattr(self, "_wake_lock", None)
+            if wake_lock is None:
+                wake_lock = threading.RLock()
+                self._wake_lock = wake_lock
+            with wake_lock:
+                fds, (self._wake_r, self._wake_w) = (self._wake_r, self._wake_w), (-1, -1)
+                for fd in fds:
+                    if fd >= 0:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
             try:
                 _lazy("fcntl").flock(lock, _lazy("fcntl").LOCK_UN)
             except OSError:
@@ -804,11 +867,17 @@ class Daemon:
 
     def _wake(self) -> None:
         """Let the accept loop re-check its exit conditions (a request ended, `stop` arrived)."""
-        if self._wake_w >= 0:
-            try:
-                os.write(self._wake_w, b"x")
-            except (BlockingIOError, OSError):
-                pass
+        lock = getattr(self, "_wake_lock", None)
+        if lock is None:
+            lock = _lazy("threading").RLock()
+            self._wake_lock = lock
+        with lock:
+            fd = self._wake_w
+            if fd >= 0:
+                try:
+                    os.write(fd, b"x")
+                except (BlockingIOError, OSError):
+                    pass
 
     def _close(self, conn) -> None:
         self._conns.discard(conn)
@@ -821,7 +890,12 @@ class Daemon:
     def _send(self, conn: _lazy("socket").socket, reply: dict) -> None:
         try:
             conn.settimeout(5)
-            conn.sendall(_json().dumps(reply, separators=(",", ":")).encode() + b"\n")
+            try:
+                line = _json().dumps(reply, separators=(",", ":"), allow_nan=False)
+            except (ValueError, TypeError):
+                line = _json().dumps({"type": reply.get("type"), "ok": False, "error": "non-finite"},
+                                     separators=(",", ":"), allow_nan=False)
+            conn.sendall(line.encode() + b"\n")
         except OSError:
             pass
 
@@ -840,7 +914,7 @@ class Daemon:
                     try:
                         conn.settimeout(5)
                         conn.sendall(_json().dumps({"type": "delta", "delta": delta},
-                                                separators=(",", ":")).encode() + b"\n")
+                                                separators=(",", ":"), allow_nan=False).encode() + b"\n")
                     except OSError:
                         self._cancel.set()
 
@@ -869,7 +943,7 @@ class Daemon:
                 self._close(conn)
 
     def handle(self, conn: _lazy("socket").socket) -> bool:
-        conn.settimeout(5)
+        deadline = time.monotonic() + _core.request_read_deadline(5.0)
         try:
             uid = _lazy("struct").unpack("3i", conn.getsockopt(_lazy("socket").SOL_SOCKET, _lazy("socket").SO_PEERCRED, 12))[1]
             if uid != os.getuid():
@@ -879,6 +953,10 @@ class Daemon:
                 if len(buf) > MAX_REQUEST_BYTES:
                     self._send(conn, {"ok": False, "error": "request too large"})
                     return True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return True
+                conn.settimeout(max(0.05, remaining))
                 chunk = conn.recv(4096)
                 if not chunk:
                     break
@@ -888,7 +966,7 @@ class Daemon:
                 self._send(conn, {"ok": False, "error": "request too large"})
                 return True
             req = _json().loads(line or b"{}")
-        except (OSError, ValueError, _lazy("struct").error):
+        except (OSError, ValueError, RecursionError, _lazy("struct").error):
             return True
         op = req.get("op") if isinstance(req, dict) else None
         if op == "stop":
@@ -950,7 +1028,7 @@ def _client_request(req: dict, client) -> None:
     op = req.get("op")
     req_id = req.get("id", 0)
     if op == "selection":
-        client.write({"type": "selection", "id": req_id, **read_selection()})
+        client.write({**read_selection(), "type": "selection", "id": req_id})
     elif op in ("cancel", "stop"):
         if op == "cancel":
             client.drop("done")         # the popover closed: its preview has no reader any more
@@ -1018,5 +1096,5 @@ def main(argv: list[str]) -> int:
     else:
         sys.stderr.write(__doc__ or "")
         return 2
-    sys.stdout.write(_json().dumps(out, separators=(",", ":")))
+    sys.stdout.write(_json().dumps(out, separators=(",", ":"), allow_nan=False))
     return 0
