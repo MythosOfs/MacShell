@@ -5,6 +5,8 @@ Used by the desktop Quick Preview (Desktop.qml statProc) for the "Dimensions" ro
 image readers report as the image size (no EXIF rotation; Image.autoTransform is off there). Prints nothing for
 other or broken files, so the caller falls back to Qt.
 """
+import os
+import stat
 import struct
 import sys
 
@@ -60,7 +62,16 @@ def _webp(head):
 
 
 def dims(path):
-    with open(path, "rb") as f:
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        f = os.fdopen(fd, "rb")
+        fd = -1
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    with f:
         head = f.read(30)
         if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
             return struct.unpack(">II", head[16:24])

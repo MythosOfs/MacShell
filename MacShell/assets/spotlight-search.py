@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import os
+import select
 import stat
 import sys
 import time
 
 # This script starts once per debounced keystroke, so its start-up is search latency: pathlib, shutil and subprocess
-# load only where a command needs them, and the JSON output is written without `import json` (whose decoder
-# pulls in `re`). Together that was two thirds of the interpreter start.
+# stay out of this hot path (we use os.path / which / os.posix_spawn + select.poll), and JSON output is written without
+# `import json` (whose decoder pulls in `re`). Together that removes ~20 ms of interpreter start.
 try:
     from _json import encode_basestring_ascii as _quote
 except ImportError:                                       # no C accelerator: the plain encoder gives the same text
@@ -30,27 +31,110 @@ def dumps(value) -> str:
     return "[" + ",".join(dumps(v) for v in value) + "]"
 
 
+def _which(name: str) -> str:
+    for d in (os.environ.get("PATH") or os.defpath).split(os.pathsep):
+        if not d:
+            continue
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return ""
+
+
+def _spawn_capture(argv: list[str]) -> tuple[int, int] | None:
+    r_fd, w_fd = os.pipe()
+    devnull = -1
+    try:
+        devnull = os.open(os.devnull, os.O_RDWR)
+        file_actions = [
+            (os.POSIX_SPAWN_DUP2, devnull, 0),
+            (os.POSIX_SPAWN_DUP2, w_fd, 1),
+            (os.POSIX_SPAWN_DUP2, devnull, 2),
+        ]
+        for fd in (r_fd, w_fd, devnull):
+            if fd > 2:
+                file_actions.append((os.POSIX_SPAWN_CLOSE, fd))
+        os.set_blocking(r_fd, False)
+        pid = os.posix_spawn(argv[0], argv, os.environ, file_actions=file_actions)
+        os.close(w_fd)
+        os.close(devnull)
+        return pid, r_fd
+    except OSError:
+        for fd in (r_fd, w_fd, devnull):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        return None
+
+
+def _kill_pid(pid: int) -> None:
+    try:
+        os.kill(pid, 9)
+    except OSError:
+        pass
+
+
+def _collect_capture(pid: int, r_fd: int, deadline: float, *, read_output: bool = True) -> bytes:
+    chunks: list[bytes] = []
+    try:
+        if not read_output:
+            _kill_pid(pid)
+            return b""
+        poller = select.poll()
+        poller.register(r_fd, select.POLLIN)
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                _kill_pid(pid)
+                break
+            ev = poller.poll(int(rem * 1000) + 1)
+            if not ev:
+                _kill_pid(pid)
+                break
+            try:
+                data = os.read(r_fd, 65536)
+            except BlockingIOError:
+                continue
+            except OSError:
+                break
+            if not data:
+                break
+            chunks.append(data)
+    finally:
+        try:
+            os.close(r_fd)
+        except OSError:
+            pass
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+    return b"".join(chunks)
+
+
 # Preview must never expose credential stores or system files, and must not follow symlinks.
 SENSITIVE_DIR_PARTS = {".ssh", ".gnupg", ".pki", ".aws", ".password-store", ".kube"}
 SENSITIVE_PREFIXES = ("/etc", "/proc", "/sys", "/dev", "/root", "/boot")
 SENSITIVE_SUBSTRINGS = ("/.local/share/keyrings", "/.mozilla/", "/.config/chromium/", "/.config/google-chrome/")
 
 
-def _safe_preview_path(p: Path) -> Path | None:
-    from pathlib import Path
+def _safe_preview_path(p: str) -> str | None:
     try:
-        st = p.lstat()
+        st = os.lstat(p)
     except OSError:
         return None
     if stat.S_ISLNK(st.st_mode):
         return None
-    real = Path(os.path.realpath(p))
-    if real.parts and set(real.parts) & SENSITIVE_DIR_PARTS:
+    real = os.path.realpath(p)
+    parts = real.split(os.sep)
+    if parts and any(part in SENSITIVE_DIR_PARTS for part in parts):
         return None
-    s = str(real)
-    if s.startswith(SENSITIVE_PREFIXES) or any(part in s for part in SENSITIVE_SUBSTRINGS):
+    if real.startswith(SENSITIVE_PREFIXES) or any(part in real for part in SENSITIVE_SUBSTRINGS):
         return None
     return real
+
 
 SKIP_DIRS = {
     ".git",
@@ -75,7 +159,7 @@ TEXT_EXTS = {
 }
 
 
-def safe_stat(p) -> tuple[int, float]:
+def safe_stat(p: str) -> tuple[int, float]:
     try:
         st = os.stat(p)
         return int(st.st_size), float(st.st_mtime)
@@ -83,7 +167,7 @@ def safe_stat(p) -> tuple[int, float]:
         return 0, 0.0
 
 
-def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict[str, Any]]:
+def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
     q = query.strip()
     if not q:
         return []
@@ -92,7 +176,7 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict[str, A
     if not os.path.exists(root):
         return []
 
-    results: list[dict[str, Any]] = []
+    results: list[dict] = []
     seen: set[str] = set()
     cap = limit * 2                                       # hard global cap: a deep walk cannot grow unbounded
 
@@ -117,110 +201,143 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict[str, A
 
     # 2. Full-text content search via ripgrep (when installed and query >= 3 chars). It starts before the name scan
     # and runs beside it; its output is only read when the names did not fill the list.
+    # --null puts a NUL between the path and "line:text" so paths containing ':' parse cleanly (BUG-126).
     rg_proc = None
     if len(q) >= 3 and os.path.isdir(root):
-        import shutil
-        import subprocess
-        rg = shutil.which("rg")
+        rg = _which("rg")
         if rg:
-            try:
-                rg_proc = subprocess.Popen(
-                    [rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case",
-                     "--max-count", "1", "--max-filesize", "512K", "--max-depth", "4",
-                     "--fixed-strings", "--", q] + scan_roots,
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-            except OSError:
-                rg_proc = None
+            rg_proc = _spawn_capture(
+                [rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case", "--null",
+                 "--max-count", "1", "--max-filesize", "512K", "--max-depth", "4",
+                 "--fixed-strings", "--", q] + scan_roots
+            )
     rg_deadline = time.monotonic() + 2.0
 
     # 1. Fast filename/folder scan: depth-first in listing order, folders of a directory before its files.
+    scandir = os.scandir
+    skip_dirs = SKIP_DIRS
     deadline = time.monotonic() + 1.5      # watchdog: a huge/remote tree must not stall Spotlight
     stack = [(base, 0) for base in reversed(scan_roots)]
+    stack_pop = stack.pop
+    stack_extend = stack.extend
     while stack and len(results) < cap and time.monotonic() <= deadline:
-        dirpath, depth = stack.pop()
-        dirs, files, subdirs = [], [], []
+        dirpath, depth = stack_pop()
+        dir_hits: list[tuple[str, str, int]] = []
+        file_hits: list[tuple[str, str, int]] = []
+        subdirs: list[tuple[str, int]] = []
         try:
-            with os.scandir(dirpath) as it:
+            with scandir(dirpath) as it:
                 for entry in it:
                     name = entry.name
-                    if name.startswith("."):
+                    if name[0] == ".":
                         continue
                     try:
-                        is_dir = entry.is_dir()
+                        is_dir_real = entry.is_dir(follow_symlinks=False)
                     except OSError:
-                        is_dir = False
-                    if not is_dir:
-                        files.append(name)
-                    elif name not in SKIP_DIRS:
-                        dirs.append(name)
-                        # depth-5 folders are matched by name; their contents are never listed. Links are not followed.
-                        if depth < 4 and not entry.is_symlink():
+                        is_dir_real = False
+                    if is_dir_real:
+                        if name in skip_dirs:
+                            continue
+                        # depth-5 folders are matched by name; their contents are never listed.
+                        if depth < 4:
                             subdirs.append((entry.path, depth + 1))
+                        if ql in name or ql in (low := name.lower()):
+                            low = name.lower() if ql in name else low
+                            dir_hits.append((entry.path, name, 100 if low.startswith(ql) else 80))
+                    elif ql in name or ql in (low := name.lower()):
+                        is_dir = False
+                        try:
+                            if entry.is_symlink():
+                                is_dir = entry.is_dir()
+                        except OSError:
+                            is_dir = False
+                        if is_dir and name in skip_dirs:
+                            continue
+                        low = name.lower() if ql in name else low
+                        if is_dir:
+                            dir_hits.append((entry.path, name, 100 if low.startswith(ql) else 80))
+                        else:
+                            file_hits.append((entry.path, name, 95 if low.startswith(ql) else 75))
         except OSError:
             continue
-        for names, is_dir, starts, contains in ((dirs, True, 100, 80), (files, False, 95, 75)):
-            for name in names:
-                low = name.lower()
-                if ql in low:
-                    add_hit(os.path.join(dirpath, name), is_dir, "", starts if low.startswith(ql) else contains)
-        stack.extend(reversed(subdirs))
+        for p, _n, sc in dir_hits:
+            add_hit(p, True, "", sc)
+        for p, _n, sc in file_hits:
+            add_hit(p, False, "", sc)
+        if subdirs:
+            stack_extend(reversed(subdirs))
 
     if rg_proc is not None:
-        try:
-            if len(results) >= limit:
-                rg_proc.kill()
-            out, _ = rg_proc.communicate(timeout=max(0.05, rg_deadline - time.monotonic()))
-            for line in out.splitlines() if len(results) < limit else ():
-                parts = line.split(":", 2)
-                if len(parts) < 3:
+        pid, r_fd = rg_proc
+        raw = _collect_capture(pid, r_fd, max(time.monotonic() + 0.05, rg_deadline), read_output=len(results) < limit)
+        if raw and len(results) < limit:
+            out = raw.decode("utf-8", errors="replace")
+            for line in out.split("\n"):
+                if not line:
                     continue
-                fpath, lineno, text_hit = parts[0], parts[1], parts[2].strip()
+                if "\0" in line:
+                    fpath, rest = line.split("\0", 1)
+                    lineno, sep, text_hit = rest.partition(":")
+                    if not sep or not lineno.isdigit():
+                        continue
+                    text_hit = text_hit.strip()
+                else:
+                    parts = line.split(":", 2)
+                    if len(parts) < 3 or not parts[1].isdigit():
+                        continue
+                    fpath, lineno, text_hit = parts[0], parts[1], parts[2].strip()
                 add_hit(fpath, False, f"L{lineno}: {text_hit}", 60)
                 if len(results) >= cap:
                     break
-        except Exception:
-            rg_proc.kill()
-            rg_proc.wait()
 
     results.sort(key=lambda r: (-int(r["score"]), -float(r["mtime"])))
     return results[:limit]
 
 
-def read_preview(path_str: str, max_chars: int = 2400) -> dict[str, Any]:
-    from pathlib import Path
-    p = Path(path_str).expanduser()
-    if not p.exists():
+def read_preview(path_str: str, max_chars: int = 2400) -> dict:
+    p = os.path.expanduser(path_str)
+    try:
+        os.lstat(p)
+    except OSError:
         return {"ok": False, "error": "missing"}
-    safe = _safe_preview_path(p)
-    if safe is None:
+    real = _safe_preview_path(p)
+    if real is None:
         return {"ok": False, "error": "forbidden"}
-    p = safe
-    sz, mt = safe_stat(p)
-    if p.is_dir():
+    try:
+        st = os.lstat(real)
+    except OSError:
+        return {"ok": False, "error": "missing"}
+    sz, mt = int(st.st_size), float(st.st_mtime)
+    if stat.S_ISDIR(st.st_mode):
         try:
-            entries = sorted(e.name for e in p.iterdir() if not e.name.startswith("."))[:16]
+            entries = sorted(name for name in os.listdir(real) if not name.startswith("."))[:16]
         except OSError:
             entries = []
         return {"ok": True, "kind": "dir", "size": sz, "mtime": mt, "text": "\n".join(entries), "count": len(entries)}
 
-    ext = p.suffix.lower()
+    # BUG-109: never open or pass FIFOs / devices / sockets to open() or pdftotext.
+    if not stat.S_ISREG(st.st_mode):
+        return {"ok": True, "kind": "file", "size": 0, "mtime": mt, "text": ""}
+
+    ext = os.path.splitext(real)[1].lower()
     if ext == ".pdf":
-        import shutil
-        import subprocess
-        pdftotext = shutil.which("pdftotext")
+        pdftotext = _which("pdftotext")
         if pdftotext:
-            try:
-                proc = subprocess.run([pdftotext, "-f", "1", "-l", "2", str(p), "-"], capture_output=True, text=True, timeout=2.0, check=False)
-                return {"ok": True, "kind": "pdf", "size": sz, "mtime": mt, "text": proc.stdout[:max_chars].strip()}
-            except Exception:
-                pass
+            proc = _spawn_capture([pdftotext, "-f", "1", "-l", "2", real, "-"])
+            if proc is not None:
+                raw = _collect_capture(proc[0], proc[1], time.monotonic() + 2.0)
+                return {"ok": True, "kind": "pdf", "size": sz, "mtime": mt,
+                        "text": raw.decode("utf-8", errors="replace")[:max_chars].strip()}
         return {"ok": True, "kind": "pdf", "size": sz, "mtime": mt, "text": ""}
 
     if ext in TEXT_EXTS or sz <= 65536:
         try:
-            # O_NOFOLLOW: even if the path is swapped to a symlink after the check, the open fails.
-            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+            # O_NOFOLLOW + O_NONBLOCK + fstat(S_ISREG): never follow a swapped symlink and never block on a FIFO.
+            fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             try:
+                fst = os.fstat(fd)
+                if not stat.S_ISREG(fst.st_mode):
+                    return {"ok": True, "kind": "file", "size": 0, "mtime": float(fst.st_mtime), "text": ""}
                 raw = os.read(fd, max_chars * 2)
             finally:
                 os.close(fd)

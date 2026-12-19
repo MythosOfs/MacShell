@@ -633,7 +633,68 @@ Item {
                                     else barCtx.requestSpotPreview("");
                                 }
                                 property int keep: 1                         // last non-empty row count, so the panel shrinks while it fades out
-                                onItemsChanged: if (items.length > 0) keep = items.length
+                                // PERF-108: keyed ListModel diff keeps delegates (and loaded async Image textures) alive
+                                // across keystrokes, async provider landings and AI stream tokens instead of rebuilding every row.
+                                ListModel { id: resModel }
+                                function resRowKey(it) {
+                                    if (!it) return "";
+                                    if (it.card && it.card.kind) return "card:" + String(it.card.kind);
+                                    if (it.filePath) return "fp:" + String(it.filePath);
+                                    if (it.path) return "p:" + String(it.path);
+                                    return "t:" + String(it.glyph || "") + "|" + String(it.icon || "") + "|" + String(it.title || "");
+                                }
+                                function syncResModel() {
+                                    var src = items || [];
+                                    var n = src.length;
+                                    if (n === 0) {
+                                        if (resModel.count > 0) resModel.clear();
+                                        return;
+                                    }
+                                    for (var i = 0; i < n; i++) {
+                                        var it = src[i];
+                                        var key = resRowKey(it);
+                                        var ttl = it ? String(it.title || "") : "";
+                                        var sub = it ? String(it.sub || "") : "";
+                                        var ico = (it && it.icon) ? String(it.icon) : "";
+                                        var gly = (it && it.glyph) ? String(it.glyph) : "";
+                                        var tl = !!(it && it.path);
+                                        var cf = !!(it && it.confirm === true);
+                                        var pv = (it && it.preview) ? String(it.preview) : "";
+                                        var hit = -1;
+                                        for (var j = i; j < resModel.count; j++) {
+                                            if (resModel.get(j).rowKey === key) { hit = j; break; }
+                                        }
+                                        if (hit >= 0) {
+                                            if (hit !== i) resModel.move(hit, i, 1);
+                                            var cur = resModel.get(i);
+                                            if (cur.rowTitle !== ttl) resModel.setProperty(i, "rowTitle", ttl);
+                                            if (cur.rowSub !== sub) resModel.setProperty(i, "rowSub", sub);
+                                            if (cur.rowIcon !== ico) resModel.setProperty(i, "rowIcon", ico);
+                                            if (cur.rowGlyph !== gly) resModel.setProperty(i, "rowGlyph", gly);
+                                            if (cur.rowTwoLine !== tl) resModel.setProperty(i, "rowTwoLine", tl);
+                                            if (cur.rowConfirm !== cf) resModel.setProperty(i, "rowConfirm", cf);
+                                            if (cur.rowPreview !== pv) resModel.setProperty(i, "rowPreview", pv);
+                                        } else if (i < resModel.count) {
+                                            var old = resModel.get(i);
+                                            if (old.rowKey !== key) resModel.setProperty(i, "rowKey", key);
+                                            if (old.rowTitle !== ttl) resModel.setProperty(i, "rowTitle", ttl);
+                                            if (old.rowSub !== sub) resModel.setProperty(i, "rowSub", sub);
+                                            if (old.rowIcon !== ico) resModel.setProperty(i, "rowIcon", ico);
+                                            if (old.rowGlyph !== gly) resModel.setProperty(i, "rowGlyph", gly);
+                                            if (old.rowTwoLine !== tl) resModel.setProperty(i, "rowTwoLine", tl);
+                                            if (old.rowConfirm !== cf) resModel.setProperty(i, "rowConfirm", cf);
+                                            if (old.rowPreview !== pv) resModel.setProperty(i, "rowPreview", pv);
+                                        } else {
+                                            resModel.append({
+                                                rowKey: key, rowTitle: ttl, rowSub: sub, rowIcon: ico,
+                                                rowGlyph: gly, rowTwoLine: tl, rowConfirm: cf, rowPreview: pv
+                                            });
+                                        }
+                                    }
+                                    if (resModel.count > n) resModel.remove(n, resModel.count - n);
+                                }
+                                Component.onCompleted: syncResModel()
+                                onItemsChanged: { if (items.length > 0) keep = items.length; syncResModel(); }
                                 onSelIdxChanged: {
                                     // keep the selected row inside the 5-row window (pointer hover must not scroll)
                                     if (uiCtx.spHover) { uiCtx.spHover = false; return; }
@@ -693,19 +754,26 @@ Item {
                                 Column {
                                     width: parent.width
                                     Repeater {
-                                        model: resPanel.items
+                                        model: resModel
                                         delegate: Item {
                                             id: rr
-                                            required property var modelData
                                             required property int index
-                                            readonly property string ico: (modelData && modelData.icon) ? String(modelData.icon) : ""
-                                            readonly property bool twoLine: !!(modelData && modelData.path)
+                                            required property string rowTitle
+                                            required property string rowSub
+                                            required property string rowIcon
+                                            required property string rowGlyph
+                                            required property bool rowTwoLine
+                                            required property bool rowConfirm
+                                            required property string rowPreview
+                                            readonly property var modelData: (index >= 0 && index < resPanel.items.length) ? resPanel.items[index] : null
+                                            readonly property string ico: rowIcon
+                                            readonly property bool twoLine: rowTwoLine
                                             readonly property bool sel: index === Math.min(uiCtx.spSel, resPanel.items.length - 1)
-                                            readonly property bool armedNow: modelData.confirm === true && uiCtx.armed === modelData.title
+                                            readonly property bool armedNow: rowConfirm && uiCtx.armed === rowTitle
                                             width: parent.width
                                             height: 46
-                                            // Entrance: fade + rise 4 px, 16 ms stagger. Delegates are rebuilt on every keystroke, so this only
-                                            // plays while the results panel itself is still (almost) invisible, i.e. when results first appear.
+                                            // Entrance: fade + rise 4 px, 16 ms stagger. Plays only while the results panel itself is still
+                                            // (almost) invisible, i.e. when results first appear.
                                             property real enterY: 0
                                             transform: Translate { y: rr.enterY }
                                             Component.onCompleted: {
@@ -736,7 +804,7 @@ Item {
                                                     visible: rr.ico === ""
                                                     anchors.centerIn: parent
                                                     width: 20; height: 20
-                                                    kind: (rr.modelData && rr.modelData.glyph) ? rr.modelData.glyph : ""
+                                                    kind: rr.rowGlyph
                                                     color: rr.sel ? "white" : panelPalCtx.fg
                                                 }
                                             }
@@ -748,7 +816,7 @@ Item {
                                                        : parent.width - 50 - 16 - Math.min(rowSub.implicitWidth, parent.width * 0.4) - 12
                                                 elide: Text.ElideRight
                                                 textFormat: Text.PlainText
-                                                text: rr.armedNow ? I18n.tr("Press Return again to confirm") : (rr.modelData ? rr.modelData.title : "")
+                                                text: rr.armedNow ? I18n.tr("Press Return again to confirm") : rr.rowTitle
                                                 color: rr.sel ? "white" : panelPalCtx.fg
                                                 font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 14
                                             }
@@ -761,7 +829,7 @@ Item {
                                                 width: rr.twoLine ? parent.width - 50 - 16 : Math.min(implicitWidth, parent.width * 0.4)
                                                 elide: rr.twoLine ? Text.ElideMiddle : Text.ElideRight
                                                 textFormat: Text.PlainText
-                                                text: rr.modelData ? rr.modelData.sub : ""
+                                                text: rr.rowSub
                                                 color: rr.sel ? Qt.rgba(1, 1, 1, 0.8) : panelPalCtx.fg2
                                                 font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: rr.twoLine ? 11 : 12
                                             }
@@ -976,9 +1044,10 @@ Item {
                                             }
                                             onReleased: mouse => {
                                                 if (!dragged) return;
-                                                var p = mapToItem(spotRoot, mouse.x, mouse.y);
+                                                // BUG-151: map into spot's local coords so uiS scaling and transformOrigin are handled accurately.
+                                                var s = mapToItem(spot, mouse.x, mouse.y);
                                                 // outside Spotlight = on the desktop → open it; inside → it flies back
-                                                var out = p.x < spot.x || p.x > spot.x + spot.width || p.y < spot.y || p.y > spot.y + spot.height;
+                                                var out = s.x < 0 || s.x > spot.width || s.y < 0 || s.y > spot.height;
                                                 clipGhost.drop(out);
                                             }
                                             // the row vanished mid-drag (list refilled, Spotlight closed): stop the ghost's infinite wiggle

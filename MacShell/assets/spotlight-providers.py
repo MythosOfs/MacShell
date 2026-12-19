@@ -9,19 +9,15 @@ killed on exit, so nothing keeps running after the answer is printed.
 
 from __future__ import annotations
 
-import json
-import math
 import os
-import re
-import signal
+import select
 import stat
-import subprocess
 import sys
 import threading
 import time
 
-# One start per Spotlight keystroke: sqlite3, socket and urllib.parse load inside the providers that need them
-# (no Helium profile, no tab bridge: never), and `which` below replaces the shutil import.
+# One start per Spotlight keystroke: json, math, sqlite3, socket and urllib.parse load only inside providers that
+# actually run, and os.posix_spawn + select.poll replace subprocess/shutil/re (removing ~14 ms of start-up).
 
 PROVIDER_BUDGET = 0.15          # seconds per provider (they run in parallel)
 CHILD_TIMEOUT = 0.13            # child processes must end before the budget so none outlives the script
@@ -30,60 +26,125 @@ MAX_TOTAL = 8
 CONTENT_EXTS = ("md", "markdown", "txt", "org", "rst", "tex")
 DEFAULT_CONTENT_DIRS = ("~/Documents", "~/Notes")
 
-_children: set[subprocess.Popen] = set()
+_WORD_SEPS = frozenset(" \t\r\n/._-:|·—")
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+_INST_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
+
+_children: set[int] = set()
 _children_lock = threading.Lock()
 
 
-def _kill_tree(proc: subprocess.Popen) -> bytes:
-    """Kill the whole process group (a shell wrapper may have spawned the real tool), reap it, return output."""
+def _kill_pg(pid: int) -> None:
+    """Kill the whole process group (a shell wrapper may have spawned the real tool)."""
     try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    except (OSError, ProcessLookupError):
+        os.killpg(pid, 9)
+    except OSError:
         try:
-            proc.kill()
+            os.kill(pid, 9)
         except OSError:
             pass
-    try:
-        out, _ = proc.communicate(timeout=1)
-        return out or b""
-    except (subprocess.TimeoutExpired, OSError, ValueError):
-        return b""
 
 
 def which(name: str) -> str:
     """Full path of a command on PATH, or ''."""
     for d in (os.environ.get("PATH") or os.defpath).split(os.pathsep):
+        if not d:
+            continue
         p = os.path.join(d, name)
-        if d and os.path.isfile(p) and os.access(p, os.X_OK):
+        if os.path.isfile(p) and os.access(p, os.X_OK):
             return p
     return ""
 
 
+def _spawn_capture(argv: list[str]) -> tuple[int, int] | None:
+    r_fd, w_fd = os.pipe()
+    devnull = -1
+    try:
+        devnull = os.open(os.devnull, os.O_RDWR)
+        file_actions = [
+            (os.POSIX_SPAWN_DUP2, devnull, 0),
+            (os.POSIX_SPAWN_DUP2, w_fd, 1),
+            (os.POSIX_SPAWN_DUP2, devnull, 2),
+        ]
+        for fd in (r_fd, w_fd, devnull):
+            if fd > 2:
+                file_actions.append((os.POSIX_SPAWN_CLOSE, fd))
+        os.set_blocking(r_fd, False)
+        # Own session: killing the child group also stops anything it forked (`exec sleep 30`, wrappers).
+        pid = os.posix_spawn(argv[0], argv, os.environ, file_actions=file_actions, setsid=True)
+        os.close(w_fd)
+        os.close(devnull)
+        return pid, r_fd
+    except OSError:
+        for fd in (r_fd, w_fd, devnull):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        return None
+
+
 def run_child(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> str:
     """Run cmd, return stdout (partial output on timeout). Never raises."""
-    try:
-        # Own session: killing the child also stops anything it forked (`exec sleep 30`, wrappers).
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
-    except OSError:
+    proc = _spawn_capture(cmd)
+    if proc is None:
         return ""
+    pid, r_fd = proc
     with _children_lock:
-        _children.add(proc)
+        _children.add(pid)
+    chunks: list[bytes] = []
+    deadline = time.monotonic() + max(0.0, timeout)
     try:
-        out, _ = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        out = _kill_tree(proc)
+        poller = select.poll()
+        poller.register(r_fd, select.POLLIN)
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                _kill_pg(pid)
+                break
+            ev = poller.poll(int(rem * 1000) + 1)
+            if not ev:
+                _kill_pg(pid)
+                break
+            try:
+                data = os.read(r_fd, 65536)
+            except BlockingIOError:
+                continue
+            except OSError:
+                break
+            if not data:
+                break
+            chunks.append(data)
     finally:
+        try:
+            os.close(r_fd)
+        except OSError:
+            pass
         with _children_lock:
-            _children.discard(proc)
-    return (out or b"").decode("utf-8", errors="replace")
+            _children.discard(pid)
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+    return b"".join(chunks).decode("utf-8", errors="replace")
 
 
 def kill_children() -> None:
     with _children_lock:
-        procs = list(_children)
-    for proc in procs:
-        _kill_tree(proc)
+        for pid in list(_children):
+            _kill_pg(pid)
+
+
+def _has_word_match(q: str, s: str) -> bool:
+    start = 0
+    while True:
+        idx = s.find(q, start)
+        if idx < 0:
+            return False
+        if idx == 0 or s[idx - 1] in _WORD_SEPS or s[idx - 1].isspace():
+            return True
+        start = idx + 1
 
 
 def match_score(query: str, *fields: str) -> int:
@@ -100,7 +161,7 @@ def match_score(query: str, *fields: str) -> int:
             return 100
         if s.startswith(q):
             best = max(best, 90)
-        elif re.search(r"(^|[\s/._\-:|·—])" + re.escape(q), s):
+        elif _has_word_match(q, s):
             best = max(best, 75)
         elif q in s:
             best = max(best, 55)
@@ -140,6 +201,7 @@ def provide_bookmarks(query: str, deadline: float) -> list[dict]:
     try:
         if os.stat(path).st_size > 32 * 1024 * 1024:
             return []
+        import json
         with open(path, encoding="utf-8") as f:
             data = json.loads(f.read())
     except (OSError, ValueError):
@@ -177,6 +239,7 @@ def provide_history(query: str, deadline: float) -> list[dict]:
     q = query.strip()
     if len(q) < 2:
         return []
+    import math
     import sqlite3
     from urllib.parse import urlsplit
     like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -208,14 +271,14 @@ def provide_history(query: str, deadline: float) -> list[dict]:
     return hits
 
 
-def _unix_peer_ok(sock: socket.socket) -> bool:
+def _unix_peer_ok(sock) -> bool:
     """Only talk to a same-uid peer (SO_PEERCRED), so a foreign socket cannot feed us fake tabs/actions."""
     import socket
     import struct
     if not hasattr(socket, "SO_PEERCRED"):
         return True
     try:
-        pid, uid, _gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        _pid, uid, _gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     except (OSError, struct.error):
         return False
     return uid == os.getuid()
@@ -233,6 +296,7 @@ def provide_tabs(query: str, deadline: float) -> list[dict]:
         return []
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
         return []
+    import json
     import socket
     buf = b""
     try:
@@ -269,8 +333,12 @@ def provide_windows(query: str, deadline: float) -> list[dict]:
     hyprctl = which("hyprctl")
     if not hyprctl:
         return []
+    raw = run_child([hyprctl, "-j", "clients"], max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
+    if not raw:
+        return []
+    import json
     try:
-        clients = json.loads(run_child([hyprctl, "-j", "clients"]) or "[]")
+        clients = json.loads(raw)
     except ValueError:
         return []
     hits = []
@@ -279,7 +347,7 @@ def provide_windows(query: str, deadline: float) -> list[dict]:
             continue
         title, cls = str(c.get("title") or ""), str(c.get("class") or "")
         addr = str(c.get("address") or "")
-        if not re.fullmatch(r"0x[0-9a-fA-F]+", addr):
+        if len(addr) <= 2 or addr[:2] != "0x" or not all(ch in _HEX_CHARS for ch in addr[2:]):
             continue
         ws = c.get("workspace") if isinstance(c.get("workspace"), dict) else {}
         ws_id = ws.get("id") if isinstance(ws.get("id"), int) else 0
@@ -300,7 +368,10 @@ def provide_media(query: str, deadline: float) -> list[dict]:
     if not playerctl:
         return []
     out = run_child([playerctl, "-a", "metadata", "--format",
-                     "{{playerName}}\t{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{playerInstance}}"])
+                     "{{playerName}}\t{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{playerInstance}}"],
+                    max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
+    if not out:
+        return []
     q = query.strip().lower()
     hits = []
     for line in out.splitlines():
@@ -308,7 +379,7 @@ def provide_media(query: str, deadline: float) -> list[dict]:
         if len(parts) < 5:
             continue
         name, status, title, artist, inst = (p.strip() for p in parts[:5])
-        if not re.fullmatch(r"[A-Za-z0-9_.\-]{1,96}", inst or ""):
+        if not (1 <= len(inst) <= 96 and all(ch in _INST_CHARS for ch in inst)):
             continue
         sc = match_score(q, title, artist, name)
         if not sc and any(q == w or (len(q) >= 3 and w.startswith(q)) for w in MEDIA_WORDS):
@@ -326,9 +397,12 @@ def provide_media(query: str, deadline: float) -> list[dict]:
 
 def configured_dirs() -> list[str]:
     """contentDirs from ~/.config/macbar/spotlight-content.json (written by shell-ai.py config-set)."""
+    cfg_path = os.path.join(config_home(), "macbar", "spotlight-content.json")
     try:
-        with open(os.path.join(config_home(), "macbar", "spotlight-content.json"), encoding="utf-8") as f:
-            dirs = json.loads(f.read()).get("contentDirs")
+        with open(cfg_path, encoding="utf-8") as f:
+            raw = f.read()
+        import json
+        dirs = json.loads(raw).get("contentDirs")
     except (OSError, ValueError, AttributeError):
         return []
     return [d for d in dirs if isinstance(d, str)] if isinstance(dirs, list) else []
@@ -349,9 +423,13 @@ def content_dirs() -> list[str]:
 
 def provide_content(query: str, deadline: float) -> list[dict]:
     q = query.strip()
+    if len(q) < 3:
+        return []
     rg = which("rg")
+    if not rg:
+        return []
     dirs = content_dirs()
-    if not rg or not dirs or len(q) < 3:
+    if not dirs:
         return []
     cmd = [rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case", "--fixed-strings", "--null",
            "--max-count", "1", "--max-filesize", "1M", "--max-depth", "6", "--max-columns", "300", "--max-columns-preview",
@@ -359,15 +437,19 @@ def provide_content(query: str, deadline: float) -> list[dict]:
     for ext in CONTENT_EXTS:
         cmd += ["-g", "*." + ext]
     cmd += ["--", q] + dirs
-    timeout = max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.01))
+    # BUG-127: honour the caller's budget (e.g. shell_ai_core passes budget=1.0), leaving 20 ms for teardown.
+    # For Spotlight's default PROVIDER_BUDGET=0.15 this stays <= 0.13 s.
+    timeout = max(0.01, deadline - time.monotonic() - 0.02)
     home = os.path.expanduser("~")
     hits = []
-    for line in run_child(cmd, timeout).splitlines()[:40]:
+    for line in run_child(cmd, timeout).split("\n")[:40]:
+        if not line:
+            continue
         # --null puts a NUL between the file name and "line:text", so a path containing a colon still parses.
         if "\0" in line:
             path, rest = line.split("\0", 1)
-            lineno, _, text = rest.partition(":")
-            if not lineno.isdigit():
+            lineno, sep, text = rest.partition(":")
+            if not sep or not lineno.isdigit():
                 continue
         else:
             parts = line.split(":", 2)
@@ -446,7 +528,11 @@ def main(argv: list[str]) -> int:
             out = search(argv[2][:200])
         finally:
             kill_children()
-        sys.stdout.write(json.dumps(out, separators=(",", ":")))
+        if out:
+            import json
+            sys.stdout.write(json.dumps(out, separators=(",", ":")))
+        else:
+            sys.stdout.write("[]")
         sys.stdout.flush()
         os._exit(0)                     # do not wait for a provider thread that missed its deadline
     sys.stdout.write("[]")

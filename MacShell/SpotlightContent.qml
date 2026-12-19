@@ -19,11 +19,13 @@ Scope {
     property string resultsFor: ""    // query the hits belong to
     property var hits: []
     property var rows: []             // hits formatted once when the result stream finishes, not per items() binding evaluation
+    property bool providerFailed: false
 
     function request(q) {
         q = String(q || "").trim();
         if (q === query) return;
         query = q;
+        providerFailed = false;
         if (q.length < 2) { hits = []; rows = []; resultsFor = q; debounce.stop(); return; }
         debounce.restart();
     }
@@ -37,7 +39,7 @@ Scope {
         command: ["python3", "-S", "-I", sc.providerScript, "search", sc.runFor]
         stdout: StdioCollector { onStreamFinished: {
             var a = [];
-            try { a = JSON.parse(text); } catch (e) { a = []; }
+            try { a = JSON.parse(text); sc.providerFailed = false; } catch (e) { a = []; sc.providerFailed = true; }
             sc.hits = Array.isArray(a) ? a : [];
             var rows = [];
             for (var i = 0; i < sc.hits.length; i++) {
@@ -55,7 +57,12 @@ Scope {
             sc.rows = rows;
             sc.resultsFor = sc.runFor;
         } }
-        onExited: if (sc.query.length >= 2 && sc.runFor !== sc.query) debounce.restart()      // the user typed on: latest query wins
+        onExited: (exitCode, exitStatus) => {
+            var crashed = exitCode !== 0 || exitStatus !== Process.NormalExit || sc.providerFailed;
+            sc.providerFailed = false;
+            if (sc.query.length >= 2 && sc.runFor !== sc.query) { debounce.restart(); return; }      // the user typed on: latest query wins
+            if (crashed && sc.runFor === sc.query) sc.query = "";      // BUG-148: allow retyping/re-requesting to retry after a crash
+        }
     }
 
     readonly property var kindLabel: ({ bookmark: "Bookmark", history: "History", tab: "Tab", window: "Window", media: "Media", content: "File Content" })
@@ -97,6 +104,10 @@ Scope {
         Qt.callLater(sc.request, String(q || ""));      // not inside the caller's binding: it would loop on `query`
         var s = String(q || "").trim();
         if (s.length < 2) return [];
+        // BUG-147: kick off semantic search in parallel before the stale-provider early return
+        if (typeof sc.semanticWanted === "function" && typeof sc.semanticQueryOf === "function"
+                && typeof sc.requestSemantic === "function" && sc.semanticWanted(s))
+            Qt.callLater(sc.requestSemantic, sc.semanticQueryOf(s));
         if (resultsFor !== s) {
             var sl = s.toLowerCase(), rl = resultsFor.toLowerCase();
             if (rl === "" || (sl.indexOf(rl) !== 0 && rl.indexOf(sl) !== 0)) return [];
@@ -461,7 +472,14 @@ Scope {
             return "✓ " + I18n.tr("Wi-Fi") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off"));
         case "set_dnd":
             if (typeof g.on !== "boolean") return "";
-            bar.setFocusMode(g.on ? "dnd" : "", false);
+            // BUG-149: turning DND off must not cancel a non-DND focus mode (Work, Sleep, etc.).
+            if (g.on) {
+                bar.setFocusMode("dnd", false);
+            } else if (!bar.focusActiveId || bar.focusActiveId === "dnd") {
+                bar.setFocusMode("", false);
+            } else {
+                return I18n.tr("Focus is active") + " (" + bar.focusActiveId + ")";
+            }
             return "✓ " + I18n.tr("Do Not Disturb") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off"));
         case "set_appearance":
             if (g.mode !== "dark" && g.mode !== "light") return "";
@@ -517,6 +535,12 @@ Scope {
             sc.models = Array.isArray(c.models) ? c.models : [];
         } }
     }
+    // BUG-150: split on newlines only so folders containing ',' or ':' stay intact.
+    function parseContentDirs(value) {
+        if (Array.isArray(value))
+            return value.map(function (d) { return String(d).trim(); }).filter(function (d) { return d !== ""; });
+        return String(value == null ? "" : value).split(/\r?\n/).map(function (d) { return d.trim(); }).filter(function (d) { return d !== ""; });
+    }
     property var cfgQueue: []
     function setConfig(key, value) {
         if (key === "aiEnabled") aiEnabled = value === true;
@@ -526,9 +550,10 @@ Scope {
         else if (key === "aiVisionModel") aiVisionModel = String(value);
         else if (key === "aiVisionMmproj") aiVisionMmproj = String(value);
         else if (key === "aiVisionEndpoint") aiVisionEndpoint = String(value);
-        else if (key === "contentDirs") contentDirs = String(value).split(/[,:\n]/).map(function (d) { return d.trim(); }).filter(function (d) { return d !== ""; });
+        else if (key === "contentDirs") contentDirs = parseContentDirs(value);
         else return;
-        var stored = (key === "aiEnabled" || key === "aiVisionEnabled") ? String(value === true) : String(value);
+        var stored = (key === "aiEnabled" || key === "aiVisionEnabled") ? String(value === true)
+                   : (key === "contentDirs" ? contentDirs.join("\n") : String(value));
         cfgQueue = cfgQueue.concat([[key, stored]]);
         if (!cfgSet.running) cfgNext();
         if (key === "aiEnabled" && value !== true) {

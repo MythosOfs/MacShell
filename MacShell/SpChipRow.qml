@@ -16,13 +16,20 @@ Flickable {
         interactive: contentWidth > width
         clip: true
         onCurrentChanged: {
+            if (current === "" || current === (chips.length > 0 ? chips[0].id : "")) {
+                contentX = 0;
+                return;
+            }
+            // BUG-222: read cr.chips[i].id instead of delegate c.on (bindings may not have updated yet)
             for (var i = 0; i < crRep.count; i++) {
+                var chip = i < chips.length ? chips[i] : null;
+                if (!chip || chip.id !== current) continue;
                 var c = repItem(crRep, i);
-                if (!c || !c.on) continue;
+                if (!c) continue;
                 if (c.x < contentX) contentX = c.x;
                 else if (c.x + c.width > contentX + width) contentX = c.x + c.width - width;
+                break;
             }
-            if (current === "" || current === (chips.length > 0 ? chips[0].id : "")) contentX = 0;
         }
         Row {
             id: crRow
