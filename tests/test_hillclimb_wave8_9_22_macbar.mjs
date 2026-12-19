@@ -138,8 +138,8 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     // both glass windows register a probe on their backdrop's texture
     const probes = bar.match(/ToneProbe \{[^}]*Component\.onCompleted: root\.toneProbeAdd\(this\)[^}]*Component\.onDestruction: root\.toneProbeDrop\(this\)/g) || [];
     assert.equal(probes.length, 2, "ui + Spotlight ToneProbe");
-    has(bar, /tex: glassBackdrop\.item \? glassBackdrop\.item\.texture : null/);
-    has(bar, /tex: spotBackdrop\.item \? spotBackdrop\.item\.texture : null/);
+    has(bar, /tex: \(glassBackdrop\.item as Backdrop\) \? \(glassBackdrop\.item as Backdrop\)\.texture : null/);
+    has(bar, /tex: \(spotBackdrop\.item as Backdrop\) \? \(spotBackdrop\.item as Backdrop\)\.texture : null/);
     has(read("../MacShell/assets/tone.sh"), /grim/, "tone.sh stays as the fallback");
 }
 

@@ -166,7 +166,7 @@ class DesktopWave5HeadlessTests(unittest.TestCase):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and not (logs / "gio.log").exists():
             time.sleep(0.05)
-        self.assertEqual((logs / "gio.log").read_text().splitlines(), [f"launch {desk / 'ok.desktop'}"])
+        self.assertEqual((logs / "gio.log").read_text().splitlines(), [f"launch -- {desk / 'ok.desktop'}"])
         self.assertIn(str(desk / "ok.desktop"), (logs / "zenity.log").read_text())
         for launcher in ("dex", "gtk-launch", "xdg-open"):
             self.assertFalse((logs / f"{launcher}.log").exists(), f"{launcher} ran a launcher directly")

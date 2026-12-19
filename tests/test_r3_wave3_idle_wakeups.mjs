@@ -195,8 +195,9 @@ for (const [name, src] of [
         1,
         "MissionControl must have exactly 1 standalone Hyprland fallback for configreloaded",
     );
-    // Keep the overlay-open listener gated on shown && !warmHold
-    assert.match(mcSrc, /Connections\s*\{\s*\n\s*target:\s*Hyprland\s*\n\s*enabled:\s*root\.shown && !root\.warmHold/);
+    // Keep the merged listeners gated on shown && !warmHold for window events (configreloaded is always handled)
+    assert.match(mcSrc, /function onHyprRawEvent\(name, data\)\s*\{\s*root\.handleConfigReloadEvent\(name\);\s*if \(root\.shown && !root\.warmHold\) root\.handleWindowEvent\(name, data\);\s*\}/);
+    assert.match(mcSrc, /function onRawEvent\(event\)\s*\{\s*if \(!event \|\| event\.name === "screencast" \|\| event\.name === "screencastv2"\) return;\s*root\.handleConfigReloadEvent\(event\.name\);\s*if \(root\.shown && !root\.warmHold\) root\.handleWindowEvent\(event\.name, event\.data\);\s*\}/);
 
     const shellRaw = extractFn(shellSrc, "onRawEvent");
     const mcSpec = extractFn(mcSrc, "handleConfigReloadEvent");

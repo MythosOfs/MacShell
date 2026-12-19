@@ -382,7 +382,7 @@ const Gate = loadJs(gateJsSrc);
     }
     assert.deepEqual(fails, []);
     // the QML wires exactly these: event -> dirty/stale, read start -> its event number, close -> unverified scopes stale, card -> no opaque landing
-    assert.match(mcQml, /var sc = WM\.mcEventScopes\(en, event\.data, root\.wsNameOf\);\s*root\.evSeq\+\+;\s*if \(sc\.length\) root\.dirtyWs = WM\.mcMark\(root\.dirtyWs, sc, root\.evSeq\);/);
+    assert.match(mcQml, /var sc = WM\.mcEventScopes\(en, data, root\.wsNameOf\);\s*root\.evSeq\+\+;\s*if \(sc\.length\) root\.dirtyWs = WM\.mcMark\(root\.dirtyWs, sc, root\.evSeq\);/);
     assert.match(mcQml, /if \(sc\.length\) root\.staleWs = WM\.mcMark\(root\.staleWs, sc, true\);/);
     assert.match(mcQml, /function geoRead\(\) \{\s*geoQ\.push\(evSeq\);\s*if \(geoBatchBroken\) geoProcLegacy\.running = true;\s*else geoProc\.running = true;\s*\}/);
     assert.equal((mcQml.match(/var s = root\.geoQ\.shift\(\);/g) || []).length, 2, "both geoProc and geoProcLegacy shift geoQ");

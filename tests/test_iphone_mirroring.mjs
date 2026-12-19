@@ -39,7 +39,9 @@ assert.ok(keys.includes("iphoneMirroring") && keys.includes("iphoneMirroringName
     const scope = { settingKeys: ["iphoneMirroring", "iphoneMirroringName"], root: src, lastSavedSettings: "", store: { setText: (t) => { saved = t; } } };
     fn(bar, "saveSettings", scope)();
     const back = { iphoneMirroring: false, iphoneMirroringName: "" };
-    fn(bar, "applySettings", { root: back })(JSON.parse(saved), scope.settingKeys);
+    const applyScope = { root: back };
+    Object.defineProperty(back, "setSettingKey", { value: fn(bar, "setSettingKey", applyScope), enumerable: false });
+    fn(bar, "applySettings", applyScope)(JSON.parse(saved), scope.settingKeys);
     assert.deepEqual(back, { iphoneMirroring: true, iphoneMirroringName: "Leon's Mac" });
 }
 

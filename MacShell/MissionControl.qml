@@ -259,15 +259,20 @@ Scope {
     function handleConfigReloadEvent(en) {
         if (en === "configreloaded") ruleReload.restart();
     }
+    // R5-WAVE9C: one sharedHub listener for both configreloaded and window events (window events only while shown/!warmHold)
     Connections {
         target: root.hasHyprHub ? root.hub : null
-        function onHyprRawEvent(name, data) { root.handleConfigReloadEvent(name); }
+        function onHyprRawEvent(name, data) {
+            root.handleConfigReloadEvent(name);
+            if (root.shown && !root.warmHold) root.handleWindowEvent(name, data);
+        }
     }
     Connections {
         target: root.hasHyprHub ? null : Hyprland
         function onRawEvent(event) {
             if (!event || event.name === "screencast" || event.name === "screencastv2") return;
             root.handleConfigReloadEvent(event.name);
+            if (root.shown && !root.warmHold) root.handleWindowEvent(event.name, event.data);
         }
     }
 
@@ -587,17 +592,6 @@ Scope {
         // the cards fly frozen: a window that may have changed fades its workspace's cards now, not after the re-read
         if (sc.length) root.staleWs = WM.mcMark(root.staleWs, sc, true);
         root.refreshNow();
-    }
-    Connections {
-        target: root.hasHyprHub ? root.hub : null
-        enabled: root.shown && !root.warmHold
-        function onHyprRawEvent(name, data) { root.handleWindowEvent(name, data); }
-    }
-    Connections {
-        // fallback: no hub (standalone / test harness) — listen to Hyprland directly as before
-        target: root.hasHyprHub ? null : Hyprland
-        enabled: root.shown && !root.warmHold     // also while closing: a window that closes or re-tiles mid-flight fades instead of landing on its old place
-        function onRawEvent(event) { root.handleWindowEvent(event.name, event.data); }
     }
 
     // The whole overlay (windows, captures) exists only while Mission Control / App Exposé is shown

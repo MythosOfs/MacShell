@@ -424,7 +424,7 @@ function extractBlock(src, header) {
     assert.doesNotMatch(dockCode, /\bSettingsWindow\s*\{/, "MacDock.qml must not reference SettingsWindow type inline (eager compile)");
     const loaderBlock = extractBlock(dockQml, "LazyLoader {\n        id: prefsLoader");
     assert.doesNotMatch(loaderBlock, /source:|component:/, "prefsLoader must start without source or inline component");
-    assert.match(dockQml, /readonly property var prefsWindow:\s*prefsLoader\.item \? prefsLoader\.item\.window : null/);
+    assert.match(dockQml, /readonly property var prefsWindow:\s*\(prefsLoader\.item as SettingsWindowHost\) \? \(prefsLoader\.item as SettingsWindowHost\)\.window : null/);
 
     // SettingsWindowHost.qml contract
     assert.match(hostQml, /\bScope\s*\{/);
@@ -478,7 +478,9 @@ function extractBlock(src, header) {
             if (v && this.source && !this.item) this.item = hostCtx;
         },
     });
-    vm.runInContext(openPrefsSrc + "\n" + togglePrefsSrc, dockCtx);
+    // QML-style `as Type` casts are not valid JS in the vm harness; strip them for the extracted function body
+    const stripCasts = (src) => src.replace(/\(\s*([^()]+?)\s+as\s+[A-Za-z_][\w.]*\s*\)/g, "($1)");
+    vm.runInContext(stripCasts(openPrefsSrc) + "\n" + stripCasts(togglePrefsSrc), dockCtx);
 
     assert.equal(prefsLoader.source, "", "source is empty before first open");
     assert.equal(createdCount, 0, "SettingsWindow is not instantiated at startup");
