@@ -29,26 +29,12 @@ function parseOnOff(tok) {
     return null;
 }
 
-function parseTimerDuration(raw) {
-    var s = String(raw || "").trim();
-    if (!s) return null;
-    // Named German/English idioms at the start
-    var idiom = /^(?:(anderthalb|eineinhalb)\s+(?:stunden?|std\.?)|(eine\s+)?halbe\s+stunde|half\s+an?\s+hour|(eine|ein|an?)\s+(stunde|hour|minute|min)|(\d+(?:[.,]\d+)?)\s*(?:h|hr|hrs|std\.?|stunden?|hours?)\s+(?:und|and)\s+(\d+(?:[.,]\d+)?)\s*(?:m|min\.?|mins|minuten?|minutes?))(?:\s+(.*))?$/i.exec(s);
-    if (idiom) {
-        var mins = 0;
-        if (idiom[1]) mins = 90;
-        else if (/halbe\s+stunde|half\s+an?\s+hour/i.test(idiom[0])) mins = 30;
-        else if (idiom[4]) mins = /^(?:stunde|hour)$/i.test(idiom[4]) ? 60 : 1;
-        else if (idiom[5] && idiom[6]) {
-            mins = parseFloat(idiom[5].replace(",", ".")) * 60 + parseFloat(idiom[6].replace(",", "."));
-        }
-        return { minutes: mins, rest: String(idiom[7] || "").trim() };
-    }
-
-    // One or more numeric duration chunks at the start: e.g. "5 min", "1h 30m", "90 sekunden", "1.5 std"
-    var rest = s;
-    var totalMin = 0;
+function parseDurationChunks(raw, initialMin) {
+    var rest = String(raw || "").trim();
+    var totalMin = Number(initialMin) || 0;
     var matched = false;
+    // after a leading idiom ("eine stunde und 30 minuten"), consume one joining "und/and"
+    rest = rest.replace(/^(?:und|and)\s+(?=\d)/i, "").trim();
     var chunkRe = /^(\d+(?:[.,]\d+)?)\s*(h|hr|hrs|std\.?|stunde|stunden|hour|hours|m|min\.?|mins|minute|minuten|minutes|s|sec\.?|secs|sek\.?|sekunde|sekunden|second|seconds)(?=$|\s)(?:\s+(?:und|and)\s+(?=\d))?/i;
     while (true) {
         var m = chunkRe.exec(rest);
@@ -66,8 +52,33 @@ function parseTimerDuration(raw) {
         matched = true;
         rest = rest.slice(m[0].length).trim();
     }
-    if (!matched) return null;
-    return { minutes: totalMin, rest: rest };
+    return { minutes: totalMin, rest: rest, matched: matched };
+}
+
+function parseTimerDuration(raw) {
+    var s = String(raw || "").trim();
+    if (!s) return null;
+    // Named German/English idioms at the start
+    var idiom = /^(?:(anderthalb|eineinhalb)\s+(?:stunden?|std\.?)|(eine\s+)?halbe\s+stunde|half\s+an?\s+hour|(eine|ein|an?)\s+(stunde|hour|minute|min)|(\d+(?:[.,]\d+)?)\s*(?:h|hr|hrs|std\.?|stunden?|hours?)\s+(?:und|and)\s+(\d+(?:[.,]\d+)?)\s*(?:m|min\.?|mins|minuten?|minutes?))(?:\s+(.*))?$/i.exec(s);
+    if (idiom) {
+        var mins = 0;
+        if (idiom[1]) mins = 90;
+        else if (/halbe\s+stunde|half\s+an?\s+hour/i.test(idiom[0])) mins = 30;
+        else if (idiom[4]) mins = /^(?:stunde|hour)$/i.test(idiom[4]) ? 60 : 1;
+        else if (idiom[5] && idiom[6]) {
+            mins = parseFloat(idiom[5].replace(",", ".")) * 60 + parseFloat(idiom[6].replace(",", "."));
+        }
+        // BUG-193: duration chunks after the idiom ("eine stunde 30 minuten", "eine stunde und 30 minuten")
+        var tail = String(idiom[7] || "").trim();
+        var extra = parseDurationChunks(tail, mins);
+        if (!extra) return null;
+        return { minutes: extra.minutes, rest: extra.rest };
+    }
+
+    // One or more numeric duration chunks at the start: e.g. "5 min", "1h 30m", "90 sekunden", "1.5 std"
+    var chunks = parseDurationChunks(s, 0);
+    if (!chunks || !chunks.matched) return null;
+    return { minutes: chunks.minutes, rest: chunks.rest };
 }
 
 function cleanTimerLabel(rest) {
@@ -75,6 +86,7 @@ function cleanTimerLabel(rest) {
     l = l.replace(/^(?:für|for|namens|mit\s+label|label|called)\s+/i, "").trim();
     l = l.replace(/\s+(?:stellen|starten|setzen|bitte|please)$/i, "").trim();
     if (!l) return "";
+    if (/^\d/.test(l)) return null; // numeric / duration-looking leftovers belong to the timer, not a label
     if (l.length > 40 || l.split(/\s+/).length > 4) return null; // looks like a complex sentence -> LLM
     if (/\b(?:und|and)\b/i.test(l)) return null;
     return l;

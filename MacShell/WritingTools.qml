@@ -52,11 +52,24 @@ Scope {
     property string selectionSource: ""
     property bool busy: false
     property bool showDiff: false
+    property var openScreen: null
+    property int instrFocusRequest: 0
 
     readonly property bool hasResult: resultText.length > 0
     readonly property bool richPreview: !busy && hasResult && showDiff
     readonly property string previewPlain: (busy && streamText.length > 0) ? streamText : (hasResult ? resultText : sourceText)
-    readonly property string previewHtml: hasResult ? Diff.diffHtml(sourceText, resultText) : sourceText
+    // Only build the diff HTML while the Diff view is actually showing (PERF-101).
+    readonly property string previewHtml: (showDiff && hasResult) ? Diff.diffHtml(sourceText, resultText) : sourceText
+
+    function focusedScreen() {
+        var fm = Hyprland.focusedMonitor;
+        if (fm) {
+            for (var i = 0; i < Quickshell.screens.length; i++)
+                if (Quickshell.screens[i].name === fm.name) return Quickshell.screens[i];
+        }
+        return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
+    }
+    function focusInstruction() { instrFocusRequest++; }
 
     function reset() {
         sourceText = "";
@@ -75,6 +88,7 @@ Scope {
     function openPanel() {
         if (open) return;
         reset();
+        openScreen = focusedScreen();
         open = true;
         ensureClient();
     }
@@ -172,7 +186,7 @@ Scope {
         if (id === "custom" && instruction.trim().length === 0) {
             busy = false;
             statusText = I18n.tr("Anweisung eingeben und Enter drücken.");
-            instrField.forceActiveFocus();
+            focusInstruction();
             return;
         }
         startRewrite();
@@ -182,7 +196,7 @@ Scope {
         if (!sourceText) { errorText = I18n.tr("Markiere zuerst Text in einer App."); return; }
         if (mode === "custom" && instruction.trim().length === 0) {
             errorText = I18n.tr("Bitte eine Anweisung eingeben.");
-            instrField.forceActiveFocus();
+            focusInstruction();
             return;
         }
         activeId = ++reqSeq;
@@ -237,14 +251,7 @@ Scope {
         sourceComponent: PanelWindow {
             id: wtWin
             visible: root.open
-            screen: {
-                var fm = Hyprland.focusedMonitor;
-                if (fm) {
-                    for (var i = 0; i < Quickshell.screens.length; i++)
-                        if (Quickshell.screens[i].name === fm.name) return Quickshell.screens[i];
-                }
-                return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
-            }
+            screen: root.openScreen
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
@@ -410,6 +417,17 @@ Scope {
                                     onTextChanged: root.instruction = text
                                     Keys.onReturnPressed: root.startRewrite()
                                     Keys.onEnterPressed: root.startRewrite()
+                                    // instrField lives in the Loader's inline component and is not visible to root
+                                    // functions (BUG-167): focus from inside this scope when asked.
+                                    Connections {
+                                        target: root
+                                        function onInstrFocusRequestChanged() {
+                                            if (root.open && root.mode === "custom") instrField.forceActiveFocus();
+                                        }
+                                    }
+                                    Component.onCompleted: {
+                                        if (root.instrFocusRequest > 0 && root.open && root.mode === "custom") instrField.forceActiveFocus();
+                                    }
                                 }
                                 Text {
                                     anchors.left: parent.left; anchors.leftMargin: 11

@@ -27,6 +27,46 @@ Scope {
     property var previewData: null
     property bool loading: false
     property string previewError: ""
+    property var openScreen: null
+    property int qlToken: 0
+    property var qlProc: null
+
+    function focusedScreen() {
+        var fm = Hyprland.focusedMonitor;
+        if (fm) {
+            for (var i = 0; i < Quickshell.screens.length; i++)
+                if (Quickshell.screens[i].name === fm.name) return Quickshell.screens[i];
+        }
+        return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
+    }
+    function stopQl() {
+        qlToken++;
+        if (qlProc) {
+            try { qlProc.running = false; } catch (e) {}
+            try { qlProc.destroy(); } catch (e2) {}
+            qlProc = null;
+        }
+    }
+    function startQl(path) {
+        stopQl();
+        var job = qlRunComp.createObject(root, { token: qlToken, targetPath: path });
+        qlProc = job;
+        if (job) job.running = true;
+    }
+    function handleQlStream(token, text) {
+        if (token !== root.qlToken) return;       // a stopped/older job's partial stream is ignored (BUG-190)
+        root.loading = false;
+        try {
+            var o = JSON.parse(text);
+            root.previewData = o;
+            root.previewError = "";
+            if (o && o.kind === "dir") root.fileKind = "dir";
+            if (o && o.ok === false) root.previewError = String(o.error || I18n.tr("Preview failed"));
+        } catch (e) {
+            root.previewData = null;
+            root.previewError = I18n.tr("Preview failed") + (String(text).trim() !== "" ? ": " + String(e.message || e) : "");
+        }
+    }
 
     function openPath(path) {
         var p = String(path || "").trim();
@@ -41,15 +81,15 @@ Scope {
         fileKind = Spotlight.fileKindFromPath(p, false);
         previewData = null;
         previewError = "";
+        openScreen = focusedScreen();
         open = true;
         if (fileKind === "image") {
+            stopQl();
             loading = false;
             return;
         }
         loading = true;
-        qlProc.running = false;
-        qlProc.targetPath = p;
-        qlProc.running = true;
+        startQl(p);
     }
 
     function togglePath(path) {
@@ -63,7 +103,7 @@ Scope {
     function close() {
         open = false;
         loading = false;
-        qlProc.running = false;
+        stopQl();
     }
     // Return opens the file in its default app. Also wired to the preview TextArea, whose focus otherwise swallows the keys.
     function activate() {
@@ -72,25 +112,18 @@ Scope {
         if (p) Quickshell.execDetached(["xdg-open", p]);
     }
 
-    Process {
-        id: qlProc
-        property string targetPath: ""
-        command: ["python3", "-S", "-B", root.previewScript, "preview", targetPath]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                root.loading = false;
-                try {
-                    var o = JSON.parse(text);
-                    root.previewData = o;
-                    if (o && o.kind === "dir") root.fileKind = "dir";
-                    if (o && o.ok === false) root.previewError = String(o.error || I18n.tr("Preview failed"));
-                } catch (e) {
-                    root.previewData = null;
-                    root.previewError = I18n.tr("Preview failed") + (String(text).trim() !== "" ? ": " + String(e.message || e) : "");
-                }
+    Component {
+        id: qlRunComp
+        Process {
+            id: qlJob
+            property int token: 0
+            property string targetPath: ""
+            command: ["python3", "-S", "-B", root.previewScript, "preview", targetPath]
+            stdout: StdioCollector {
+                onStreamFinished: root.handleQlStream(qlJob.token, text)
             }
+            onExited: if (qlJob.token === root.qlToken) root.loading = false
         }
-        onExited: root.loading = false
     }
 
     Loader {
@@ -99,14 +132,7 @@ Scope {
         sourceComponent: PanelWindow {
             id: qlWin
             visible: root.open
-            screen: {
-                var fm = Hyprland.focusedMonitor;
-                if (fm) {
-                    for (var i = 0; i < Quickshell.screens.length; i++)
-                        if (Quickshell.screens[i].name === fm.name) return Quickshell.screens[i];
-                }
-                return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
-            }
+            screen: root.openScreen
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"

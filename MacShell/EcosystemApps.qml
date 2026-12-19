@@ -32,9 +32,10 @@ Scope {
 
     // ═════════════ 1. CONTINUITY / AIRDROP / PHONE MIRRORING ═════════════
     property bool continuityOpen: false
+    property var contScreen: null
     property var kdeDevices: []
     property string continuityNotice: ""
-    function openContinuity() { continuityOpen = true; continuityNotice = ""; if (!kdeProc.running) kdeProc.running = true; }
+    function openContinuity() { contScreen = focusedScreen(); continuityOpen = true; continuityNotice = ""; if (!kdeProc.running) kdeProc.running = true; }
     function closeContinuity() { continuityOpen = false; }
     // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
     onContinuityOpenChanged: if (!continuityOpen) contKeep.restart()
@@ -76,7 +77,7 @@ Scope {
         sourceComponent: PanelWindow {
             id: contWin
             visible: root.continuityOpen
-            screen: root.focusedScreen()
+            screen: root.contScreen
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
@@ -187,39 +188,86 @@ Scope {
 
     // ═════════════ 2. TIME MACHINE UI (Btrfs + Snapper / Timeshift) ═════════════
     property bool timeMachineOpen: false
+    property var tmScreen: null
     property var tmSnapshots: []
     property int tmSelected: 0
     property string tmSubPath: home.indexOf("/") === 0 ? home.substring(1) : "home"
     property var tmFiles: []
     property string tmStatus: ""
+    property bool tmStatusOk: true
+    property string tmConfig: ""
+    property var tmListProc: null
+    property var tmDirProc: null
+    property int tmListToken: 0
+    property int tmDirToken: 0
+    property string tmRestoreFinal: ""
+    function stopProc(job) {
+        if (!job) return;
+        try { job.running = false; } catch (e) {}
+        try { job.destroy(); } catch (e2) {}
+    }
     function openTimeMachine() {
+        tmScreen = focusedScreen();
         timeMachineOpen = true;
         tmStatus = "";
+        tmStatusOk = true;
         tmSelected = 0;
-        if (!tmListProc.running) tmListProc.running = true;
+        tmSnapshots = [];
+        tmFiles = [];
+        tmListToken++;
+        stopProc(tmListProc);
+        var job = tmListComp.createObject(root, { runToken: tmListToken });
+        tmListProc = job;
+        if (job) job.running = true;
     }
     function closeTimeMachine() { timeMachineOpen = false; }
     onTimeMachineOpenChanged: if (!timeMachineOpen) tmKeep.restart()
     Timer { id: tmKeep; interval: 400 }
     function toggleTimeMachine() { if (timeMachineOpen) closeTimeMachine(); else openTimeMachine(); }
+    function applyTmListing(token, text) {
+        if (token !== root.tmListToken) return;
+        var r = Eco.parseTimeMachineOutput(text, root.home);
+        root.tmConfig = r.config;
+        root.tmSubPath = r.subPath;
+        root.tmSnapshots = r.snapshots;
+        if (r.error !== "") {
+            root.tmStatus = r.error;
+            root.tmStatusOk = false;
+        }
+        root.tmBrowseCurrent();
+    }
+    function startTmDir(full) {
+        root.tmDirToken++;
+        root.stopProc(root.tmDirProc);
+        var job = tmDirComp.createObject(root, { runToken: root.tmDirToken, targetPath: full });
+        root.tmDirProc = job;
+        if (job) job.running = true;
+    }
+    function finishTmDir(token, path, text) {
+        if (token !== root.tmDirToken) return;
+        root.tmFiles = DockLogic.parseFolderListing(text, path);
+    }
     function tmBrowseCurrent() {
         if (tmSnapshots.length === 0) { tmFiles = []; return; }
         var snap = tmSnapshots[Math.max(0, Math.min(tmSelected, tmSnapshots.length - 1))];
         if (!snap) return;
         var full = snap.path + (tmSubPath ? ("/" + tmSubPath) : "");
-        tmDirProc.running = false;
-        tmDirProc.targetPath = full;
-        tmDirProc.running = true;
+        startTmDir(full);
     }
     Process {
         id: tmRestoreProc
         property string destPath: ""
+        property string finalPath: ""
+        stdout: StdioCollector { onStreamFinished: { root.tmRestoreFinal = text.trim(); tmRestoreProc.finalPath = root.tmRestoreFinal; } }
         onExited: (code, status) => {
+            var shown = finalPath || root.tmRestoreFinal || destPath;
             if (code === 0) {
-                root.tmStatus = I18n.tr("Restored copy to ") + destPath;
-                Quickshell.execDetached(["notify-send", "-a", "macbar", "Time Machine", "Restored to " + destPath]);
+                root.tmStatusOk = true;
+                root.tmStatus = I18n.tr("Restored copy to ") + shown;
+                Quickshell.execDetached(["notify-send", "-a", "macbar", "Time Machine", "Restored to " + shown]);
             } else {
-                root.tmStatus = I18n.tr("Restore failed for ") + destPath;
+                root.tmStatusOk = false;
+                root.tmStatus = I18n.tr("Restore failed for ") + shown;
             }
         }
     }
@@ -227,28 +275,55 @@ Scope {
         if (tmRestoreProc.running) return;
         var dest = root.home + "/Desktop/" + fileName + ".restored";
         tmRestoreProc.destPath = dest;
-        tmRestoreProc.command = ["sh", "-c", "mkdir -p \"$(dirname \"$2\")\" && cp -a -- \"$1\" \"$2\"", "sh", snapFilePath, dest];
+        tmRestoreProc.finalPath = "";
+        root.tmRestoreFinal = "";
+        root.tmStatusOk = true;
+        // Unique, never overwriting target (BUG-165): cp -a sees a missing target, so a directory is not nested.
+        tmRestoreProc.command = ["sh", "-c",
+            "base=\"$2\"; dest=\"$base\"; n=1; while [ -e \"$dest\" ] || [ -L \"$dest\" ]; do dest=\"$base-$n\"; n=$((n+1)); done; " +
+            "mkdir -p \"$(dirname \"$dest\")\" && cp -a -- \"$1\" \"$dest\" && printf '%s' \"$dest\"",
+            "sh", snapFilePath, dest];
         tmRestoreProc.running = true;
     }
-    Process {
-        id: tmListProc
-        command: ["sh", "-c",
-            "if command -v snapper >/dev/null 2>&1; then snapper --csvout list 2>/dev/null || snapper list 2>/dev/null; " +
-            "elif [ -d /run/timeshift/backup/timeshift-btrfs/snapshots ]; then echo 'TIMESHIFT'; ls -1r /run/timeshift/backup/timeshift-btrfs/snapshots 2>/dev/null; fi"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var raw = text.trim();
-                if (raw.indexOf("TIMESHIFT") === 0) root.tmSnapshots = Eco.parseTimeshiftList(raw.substring(9));
-                else root.tmSnapshots = Eco.parseSnapperList(raw);
-                root.tmBrowseCurrent();
-            }
+    Component {
+        id: tmListComp
+        Process {
+            id: tmListJob
+            property int runToken: 0
+            command: ["sh", "-c",
+                "home=\"${HOME%/}\"; " +
+                "if command -v snapper >/dev/null 2>&1; then " +
+                "  cfg=\"\"; " +
+                "  for c in home root; do " +
+                "    if snapper -c \"$c\" list >/dev/null 2>&1 || [ -f \"/etc/snapper/configs/$c\" ]; then cfg=\"$c\"; break; fi; " +
+                "  done; " +
+                "  if [ -z \"$cfg\" ]; then " +
+                "    for f in /etc/snapper/configs/*; do [ -f \"$f\" ] || continue; " +
+                "      sv=$(sed -n 's/^SUBVOLUME=\"//; s/\"$//p' \"$f\" 2>/dev/null | head -n1); [ -n \"$sv\" ] || continue; " +
+                "      case \"$home/\" in \"$sv\"/*) cfg=$(basename \"$f\"); break;; esac; " +
+                "    done; " +
+                "  fi; " +
+                "  [ -n \"$cfg\" ] || cfg=root; " +
+                "  out=$(snapper -c \"$cfg\" --csvout list 2>&1); rc=$?; " +
+                "  if [ \"$rc\" -ne 0 ]; then printf 'TM_ERROR:%s\\n%s\\n' \"$cfg\" \"$out\"; " +
+                "  else printf 'TM_CONFIG:%s\\n%s\\n' \"$cfg\" \"$out\"; fi; " +
+                "else " +
+                "  b=\"\"; for d in /run/timeshift/*/backup /run/timeshift/backup; do [ -d \"$d/timeshift-btrfs/snapshots\" ] && b=\"$d\" && break; done; " +
+                "  if [ -n \"$b\" ]; then printf 'TM_TIMESHIFT:%s\\n' \"$b\"; ls -1r \"$b/timeshift-btrfs/snapshots\" 2>/dev/null; " +
+                "  else echo 'TM_ERROR:No Snapper or Timeshift snapshots found.'; fi; " +
+                "fi"]
+            stdout: StdioCollector { onStreamFinished: root.applyTmListing(tmListJob.runToken, text) }
         }
     }
-    Process {
-        id: tmDirProc
-        property string targetPath: ""
-        command: ["sh", "-c", "cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -printf '%T@\\t%y\\t%f\\n' 2>/dev/null | sort -rn | head -n 60", "sh", targetPath]
-        stdout: StdioCollector { onStreamFinished: root.tmFiles = DockLogic.parseFolderListing(text, tmDirProc.targetPath) }
+    Component {
+        id: tmDirComp
+        Process {
+            id: tmDirJob
+            property int runToken: 0
+            property string targetPath: ""
+            command: ["sh", "-c", "cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -printf '%T@\\t%Y\\t%f\\n' 2>/dev/null | sort -rn | head -n 60", "sh", targetPath]
+            stdout: StdioCollector { onStreamFinished: root.finishTmDir(tmDirJob.runToken, tmDirJob.targetPath, text) }
+        }
     }
 
     Loader {
@@ -257,7 +332,7 @@ Scope {
         sourceComponent: PanelWindow {
             id: tmWin
             visible: root.timeMachineOpen
-            screen: root.focusedScreen()
+            screen: root.tmScreen
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
@@ -319,7 +394,7 @@ Scope {
                                 Text {
                                     visible: root.tmSnapshots.length === 0
                                     anchors.centerIn: parent; width: parent.width - 24; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter
-                                    text: I18n.tr("No Snapper or Timeshift snapshots found.")
+                                    text: root.tmStatus !== "" ? root.tmStatus : I18n.tr("No Snapper or Timeshift snapshots found.")
                                     color: "#8E8E93"; font.pixelSize: 12
                                 }
                             }
@@ -389,7 +464,7 @@ Scope {
                                 }
                             }
                         }
-                        Text { visible: root.tmStatus !== ""; text: root.tmStatus; color: "#30D158"; font.pixelSize: 12 }
+                        Text { visible: root.tmStatus !== ""; text: root.tmStatus; color: root.tmStatusOk ? "#30D158" : "#FF453A"; font.pixelSize: 12 }
                     }
                 }
             }
@@ -398,6 +473,7 @@ Scope {
 
     // ═════════════ 3. FINDER COMPANION (Miller Column View + Color Tags + Inspector) ═════════════
     property bool finderOpen: false
+    property var finderScreen: null
     property string finderDir: home
     property string finderParentDir: Eco.parentDir(home)
     property var finderParentItems: []
@@ -406,32 +482,62 @@ Scope {
     property var finderTags: ({})
     property string finderTagFilter: ""
     property bool finderParentVisible: false   // Miller column 1 is only laid out at >= 540 px (#263)
+    property var fnCurProc: null
+    property var fnParProc: null
+    property int fnCurToken: 0
+    property int fnParToken: 0
 
     FileView {
         id: finderTagsStore
         path: root.home + "/.config/macshell/finder-tags.json"
         printErrors: false
+        atomicWrites: true
         onLoaded: { try { root.finderTags = JSON.parse(text()); } catch (e) { root.finderTags = ({}); } }
     }
     function saveFinderTags() {
-        Quickshell.execDetached(["sh", "-c", "d=\"$HOME/.config/macshell\"; mkdir -p \"$d\" && t=$(mktemp \"$d/finder-tags.XXXXXX\") && printf '%s' \"$1\" > \"$t\" && mv -f \"$t\" \"$d/finder-tags.json\"", "sh", JSON.stringify(finderTags, null, 2)]);
+        // FileView.setText with atomicWrites writes a unique temp file and renames it: no argv size limit and
+        // rapid tag toggles never race each other (BUG-163).
+        finderTagsStore.setText(JSON.stringify(finderTags, null, 2) + "\n");
     }
     function toggleFinderTag(path, tagId) {
         finderTags = Eco.toggleFileTag(finderTags, path, tagId);
         saveFinderTags();
     }
     function openFinder(dirPath) {
+        finderScreen = focusedScreen();
         finderOpen = true;
         finderTagFilter = "";
         finderNavigate(dirPath || home);
     }
     function closeFinder() { finderOpen = false; }
     function toggleFinder(dirPath) { if (finderOpen) closeFinder(); else openFinder(dirPath); }
+    function startFinderCur(path) {
+        root.fnCurToken++;
+        root.stopProc(root.fnCurProc);
+        var job = fnCurComp.createObject(root, { runToken: root.fnCurToken, targetPath: path });
+        root.fnCurProc = job;
+        if (job) job.running = true;
+    }
+    function startFinderPar(path) {
+        root.fnParToken++;
+        root.stopProc(root.fnParProc);
+        var job = fnParComp.createObject(root, { runToken: root.fnParToken, targetPath: path });
+        root.fnParProc = job;
+        if (job) job.running = true;
+    }
+    function finishFinderCur(token, path, text) {
+        if (token !== root.fnCurToken) return;
+        root.finderCurItems = DockLogic.parseFolderListing(text, path);
+    }
+    function finishFinderPar(token, path, text) {
+        if (token !== root.fnParToken) return;
+        root.finderParentItems = DockLogic.parseFolderListing(text, path);
+    }
     function finderRefreshParent() {
         // Only scan the parent folder when its Miller column is actually laid out. A narrow Finder window
         // hides column 1, so the old unconditional second `find` was pure work with no visible result (#263).
         if (!finderParentVisible) return;
-        fnParProc.running = false; fnParProc.targetPath = finderParentDir; fnParProc.running = true;
+        startFinderPar(finderParentDir);
     }
     function finderNavigate(dirPath) {
         var clean = String(dirPath || home).replace(/\/+$/, "") || "/";
@@ -439,20 +545,29 @@ Scope {
         finderParentDir = Eco.parentDir(clean);
         finderSelected = null;
         finderTagFilter = "";
-        fnCurProc.running = false; fnCurProc.targetPath = finderDir; fnCurProc.running = true;
+        startFinderCur(finderDir);
         finderRefreshParent();
     }
-    Process {
-        id: fnCurProc
-        property string targetPath: ""
-        command: ["sh", "-c", "cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -printf '%T@\\t%y\\t%f\\n' 2>/dev/null | sort -t\"$(printf '\\t')\" -k2,2 -k3,3f | head -n 120", "sh", targetPath]
-        stdout: StdioCollector { onStreamFinished: root.finderCurItems = DockLogic.parseFolderListing(text, fnCurProc.targetPath) }
+    Component {
+        id: fnCurComp
+        Process {
+            id: fnCurJob
+            property int runToken: 0
+            property string targetPath: ""
+            // %Y (not %y) reports the type of a symlink target, so symlinked folders stay folders (BUG-192).
+            command: ["sh", "-c", "cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -printf '%T@\\t%Y\\t%f\\n' 2>/dev/null | sort -t\"$(printf '\\t')\" -k2,2 -k3,3f | head -n 120", "sh", targetPath]
+            stdout: StdioCollector { onStreamFinished: root.finishFinderCur(fnCurJob.runToken, fnCurJob.targetPath, text) }
+        }
     }
-    Process {
-        id: fnParProc
-        property string targetPath: ""
-        command: ["sh", "-c", "cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -type d -printf '%T@\\t%y\\t%f\\n' 2>/dev/null | sort -t\"$(printf '\\t')\" -k3,3f | head -n 80", "sh", targetPath]
-        stdout: StdioCollector { onStreamFinished: root.finderParentItems = DockLogic.parseFolderListing(text, fnParProc.targetPath) }
+    Component {
+        id: fnParComp
+        Process {
+            id: fnParJob
+            property int runToken: 0
+            property string targetPath: ""
+            command: ["sh", "-c", "cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -xtype d -printf '%T@\\t%Y\\t%f\\n' 2>/dev/null | sort -t\"$(printf '\\t')\" -k3,3f | head -n 80", "sh", targetPath]
+            stdout: StdioCollector { onStreamFinished: root.finishFinderPar(fnParJob.runToken, fnParJob.targetPath, text) }
+        }
     }
 
     Loader {
@@ -460,7 +575,7 @@ Scope {
         active: root.finderOpen
         sourceComponent: PanelWindow {
             id: fnWin
-            screen: root.focusedScreen()
+            screen: root.finderScreen
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"

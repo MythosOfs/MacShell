@@ -16,9 +16,15 @@ Scope {
     readonly property bool darkMode: dock ? dock.darkMode : true
     readonly property color accent: dock ? dock.accent : "#0A84FF"
     readonly property string fam: dock ? dock.fontFamily : "Open Runde"
+    readonly property string dimsScript: decodeURIComponent(String(Qt.resolvedUrl("assets/image-dims.py")).replace(/^file:\/\//, ""))
 
     // ── Capture Toolbar state ──
     property bool toolbarOpen: false
+    property var toolbarScreen: null
+    property var thumbScreen: null
+    property var markupScreen: null
+    property int markupSrcW: 0
+    property int markupSrcH: 0
     property int delaySecs: 0          // 0 | 5 | 10
     property int countdown: 0
     property string pendingMode: ""    // "screen" | "sel" | "window" | "record"
@@ -39,7 +45,7 @@ Scope {
     property string markupText: "Note"
     property var markupShapes: []         // [{ tool, color, x0, y0, x1, y1, pts, text }]
 
-    function openToolbar() { toolbarOpen = true; }
+    function openToolbar() { toolbarScreen = focusedScreen(); toolbarOpen = true; }
     function closeToolbar() { toolbarOpen = false; optionsOpen = false; countdown = 0; delayTimer.stop(); }
     function cancelCountdown() { countdown = 0; pendingMode = ""; delayTimer.stop(); }
     function toggleOptions() {
@@ -83,11 +89,26 @@ Scope {
         command: ["pactl", "-f", "json", "list", "sources"]
         stdout: StdioCollector { onStreamFinished: root.micSources = root.parseMicSources(text) }
     }
+    Process {
+        id: imgDimsProc
+        property string imgPath: ""
+        command: ["python3", "-S", "-B", root.dimsScript, imgPath]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var m = /^(\d+)x(\d+)$/.exec(String(text).trim());
+                if (m && imgDimsProc.imgPath === root.markupPath) {
+                    root.markupSrcW = parseInt(m[1], 10);
+                    root.markupSrcH = parseInt(m[2], 10);
+                }
+            }
+        }
+    }
     function toggleToolbar() { if (toolbarOpen) closeToolbar(); else openToolbar(); }
 
     function showThumbnail(path) {
         var p = String(path || "").trim();
         if (!p) return;
+        thumbScreen = focusedScreen();
         thumbPath = p;
         thumbOpen = true;
         thumbAutoHide.restart();
@@ -101,8 +122,14 @@ Scope {
         if (!p) return;
         dismissThumbnail();
         closeToolbar();
+        markupScreen = focusedScreen();
         markupPath = p;
         markupShapes = [];
+        markupSrcW = 0;
+        markupSrcH = 0;
+        imgDimsProc.running = false;
+        imgDimsProc.imgPath = p;
+        imgDimsProc.running = true;
         markupOpen = true;
     }
     // Save & Copy writes "<name>-markup.png" next to the screenshot; the original file stays untouched
@@ -110,8 +137,22 @@ Scope {
     function closeMarkup() {
         markupOpen = false;
         markupShapes = [];
+        imgDimsProc.running = false;
     }
 
+    // BUG-174: hide the pill/toolbar first, wait one event-loop turn (a frame) plus 50 ms before shooting so the
+    // compositor has dropped the overlay from the captured frame.
+    Timer {
+        id: captureDefer
+        interval: 50
+        repeat: false
+        property string mode: ""
+        onTriggered: {
+            var m = mode;
+            mode = "";
+            root.executeCaptureNow(m);
+        }
+    }
     function runCapture(mode) {
         toolbarOpen = false;
         optionsOpen = false;
@@ -124,6 +165,14 @@ Scope {
         executeCapture(mode);
     }
     function executeCapture(mode) {
+        toolbarOpen = false;
+        optionsOpen = false;
+        countdown = 0;
+        pendingMode = "";
+        captureDefer.mode = mode;
+        Qt.callLater(function () { captureDefer.restart(); });
+    }
+    function executeCaptureNow(mode) {
         if (!bar) return;
         if (mode === "record") bar.toggleRecording();
         else if (mode === "window") bar.shotWindow(bar.activeWin);
@@ -164,20 +213,26 @@ Scope {
         id: toolbarLoader
         active: root.toolbarOpen || root.countdown > 0
         sourceComponent: PanelWindow {
-            screen: root.focusedScreen()
+            screen: root.toolbarScreen
             anchors { bottom: true; left: true; right: true }
             id: tbWin
             // grows only while the Options menu is open, so the empty strip above the toolbar does not eat clicks
             implicitHeight: root.optionsOpen ? Math.max(190, optMenu.height + 8 + tbPill.height + tbPill.anchors.bottomMargin + 12) : 190
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
+            // BUG-175: input mask follows the visible pill/menu only, and the timer takes no keyboard focus.
+            mask: Region {
+                Region { x: root.countdown > 0 ? countdownPill.x : 0; y: root.countdown > 0 ? countdownPill.y : 0; width: root.countdown > 0 ? countdownPill.width : 0; height: root.countdown > 0 ? countdownPill.height : 0 }
+                Region { x: root.toolbarOpen ? tbPill.x : 0; y: root.toolbarOpen ? tbPill.y : 0; width: root.toolbarOpen ? tbPill.width : 0; height: root.toolbarOpen ? tbPill.height : 0 }
+                Region { x: root.optionsOpen ? optMenu.x : 0; y: root.optionsOpen ? optMenu.y : 0; width: root.optionsOpen ? optMenu.width : 0; height: root.optionsOpen ? optMenu.height : 0 }
+            }
             WlrLayershell.namespace: "maccapturebar"
             WlrLayershell.layer: WlrLayer.Overlay
-            WlrLayershell.keyboardFocus: (root.toolbarOpen || root.countdown > 0) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+            WlrLayershell.keyboardFocus: root.toolbarOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
             Item {
                 anchors.fill: parent
-                focus: root.toolbarOpen || root.countdown > 0
+                focus: root.toolbarOpen
                 Keys.onEscapePressed: {
                     if (root.countdown > 0) root.cancelCountdown();
                     else if (root.optionsOpen) root.optionsOpen = false;
@@ -188,6 +243,7 @@ Scope {
 
                 // Countdown pill
                 Rectangle {
+                    id: countdownPill
                     visible: root.countdown > 0
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom; anchors.bottomMargin: 36
@@ -345,7 +401,7 @@ Scope {
         id: thumbLoader
         active: root.thumbOpen && root.thumbPath !== ""
         sourceComponent: PanelWindow {
-            screen: root.focusedScreen()
+            screen: root.thumbScreen
             anchors { bottom: true; right: true }
             implicitWidth: 220; implicitHeight: 230
             exclusionMode: ExclusionMode.Ignore
@@ -421,7 +477,7 @@ Scope {
         active: root.markupOpen && root.markupPath !== ""
         sourceComponent: PanelWindow {
             id: mkWin
-            screen: root.focusedScreen()
+            screen: root.markupScreen
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
@@ -514,14 +570,20 @@ Scope {
                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     var outPath = root.markupOutPath(root.markupPath);
-                                    mkShot.grabToImage(function (res) {
+                                    var onGrabbed = function (res) {
                                         if (!res || !res.saveToFile(outPath)) {   // keep the editor (and the drawing) open
                                             Quickshell.execDetached(["notify-send", "-a", "macbar", "-u", "critical", "Markup Not Saved", "Could not write " + outPath]);
                                             return;
                                         }
                                         Quickshell.execDetached(["sh", "-c", "wl-copy < \"$1\" 2>/dev/null; notify-send -a macbar 'Markup Saved' \"$1\"", "sh", outPath]);
                                         root.closeMarkup();
-                                    });
+                                    };
+                                    // BUG-176: render at the source image size, not the stage's fitted size (a 4K shot
+                                    // was saved downscaled ~4x). Target size is known from the header probe.
+                                    if (root.markupSrcW > 0 && root.markupSrcH > 0)
+                                        mkShot.grabToImage(onGrabbed, Qt.size(root.markupSrcW, root.markupSrcH));
+                                    else
+                                        mkShot.grabToImage(onGrabbed);
                                 }
                             }
                         }

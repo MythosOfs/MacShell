@@ -81,20 +81,31 @@ function fitCenteredScale(baseScale, width, height, centerY, viewW, viewH) {
     return clamp(Math.min(base, maxW, maxH), POPUP_SCALE_MIN, base);
 }
 
-function normalizeSaved(saved) {
+// Snapshots returned by normalizeSaved() came from persisted settings (MacBar calls it on load); a snapshot created
+// by enter() is a live one. A persisted snapshot loaded while tvMode is false is stale (BUG-196): dropping it on the
+// next enter() makes TV mode apply its TV scale and Dock size instead of returning only { tvMode: true }.
+// WeakSet keeps this bookkeeping invisible to deepEqual/JSON.
+var LOADED_SAVED = (typeof WeakSet === "function") ? new WeakSet() : null;
+
+function normalizeSaved(saved, tvMode) {
+    if (tvMode === false) return null;
     if (!saved || typeof saved !== "object" || Array.isArray(saved)) return null;
     var barHeight = Number(saved.barHeight);
     var uiScaleManual = Number(saved.uiScaleManual);
     var dockIconSize = Number(saved.dockIconSize);
     if (!isFinite(barHeight) || !isFinite(uiScaleManual) || !isFinite(dockIconSize)) return null;
     if (typeof saved.uiScaleAuto !== "boolean") return null;
-    return {
+    var out = {
         barHeight: Math.max(14, Math.min(128, Math.round(barHeight))),
         uiScaleAuto: saved.uiScaleAuto,
         uiScaleManual: clamp(uiScaleManual, UI_SCALE_MIN, UI_SCALE_MAX),
         dockIconSize: Math.max(TV_DOCK_MIN, Math.min(TV_DOCK_MAX, Math.round(dockIconSize)))
     };
+    if (LOADED_SAVED) LOADED_SAVED.add(out);
+    return out;
 }
+
+function savedForLoad(tvMode, saved) { return tvMode ? normalizeSaved(saved) : null; }
 
 function snapshot(current) {
     var cur = current || {};
@@ -111,6 +122,7 @@ function snapshot(current) {
 
 function enter(saved, current, scale, tvDockIconSize) {
     var prev = normalizeSaved(saved);
+    if (prev && LOADED_SAVED && LOADED_SAVED.has(saved)) prev = null;   // stale on-disk snapshot while tvMode=false
     if (prev) return { tvMode: true, tvModeSavedDesktop: prev };
     var snap = snapshot(current);
     return {

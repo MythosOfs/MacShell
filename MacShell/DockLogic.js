@@ -61,6 +61,17 @@ function updateRecentApps(prevRecent, closedKeys, pinnedSet, runningSet, maxCoun
     return out.slice(0, limit);
 }
 
+function badgeNameMatch(candidate, key) {
+    if (candidate === key) return true;
+    // BUG-183: only whole-word prefixes/continuations count, never substrings ("obs" in Obsidian, "mail" in
+    // "Thunderbird Mail"), and a partial name must be at least 4 characters long.
+    if (candidate.length < 4 || key.length < 4) return false;
+    var sep = /[^a-z0-9\u00c0-\u024f]/;
+    if (key.indexOf(candidate) === 0 && (key.length === candidate.length || sep.test(key.charAt(candidate.length)))) return true;
+    if (candidate.indexOf(key) === 0 && (candidate.length === key.length || sep.test(candidate.charAt(key.length)))) return true;
+    return false;
+}
+
 function badgeCountFor(item, notifCounts, overrides) {
     if (!item || item.kind !== "app" || item.special) return 0;
     var candidates = [];
@@ -82,7 +93,7 @@ function badgeCountFor(item, notifCounts, overrides) {
                     if (val > maxExact) maxExact = val;
                     break;
                 }
-                if (c.indexOf(lk) >= 0 || lk.indexOf(c) >= 0) {
+                if (badgeNameMatch(c, lk)) {
                     if (val > maxPartial) maxPartial = val;
                 }
             }
@@ -129,23 +140,53 @@ function normalizeLocalPaths(paths) {
 // command: the entry's Exec as an argv (Quickshell's DesktopEntry.command, quoting already resolved). It runs as it is,
 // never through a shell: a file field code (%f %F %u %U) is replaced by the paths, other field codes are dropped, and
 // without a file code the paths are appended.
-function buildOpenFilesArgs(command, paths) {
-    var cleanPaths = normalizeLocalPaths(paths);
-    if (cleanPaths.length === 0) return null;
+// %F/%U take the whole list in one invocation. %f/%u are single-file codes (BUG-184): one invocation per path, so
+// buildOpenFilesArgs returns an array of argv arrays whenever %f/%u is present. buildOpenFilesInvocations always
+// returns the list of invocations (also for the single list-invocation case).
+function buildOneOpenInvocation(command, paths, singlePath) {
     var out = [], placed = false;
     if (Array.isArray(command)) {
         for (var j = 0; j < command.length; j++) {
             var a = String(command[j]);
-            if (/^%[fFuU]$/.test(a)) {
-                if (!placed) out = out.concat(cleanPaths);
+            if (a === "%f" || a === "%u") {
+                out.push(singlePath);
+                placed = true;
+            } else if (a === "%F" || a === "%U") {
+                if (!placed) out = out.concat(paths);
                 placed = true;
             } else if (!/^%[dDnNickvm]$/.test(a)) {
                 out.push(a);
             }
         }
     }
-    if (out.length === 0) return ["xdg-open", cleanPaths[0]];
-    return placed ? out : out.concat(cleanPaths);
+    if (out.length === 0) return ["xdg-open", paths[0]];
+    return placed ? out : out.concat(paths);
+}
+
+function buildOpenFilesInvocations(command, paths) {
+    var cleanPaths = normalizeLocalPaths(paths);
+    if (cleanPaths.length === 0) return [];
+    var single = false;
+    if (Array.isArray(command)) {
+        for (var i = 0; i < command.length; i++) {
+            var a = String(command[i]);
+            if (a === "%f" || a === "%u") { single = true; break; }
+        }
+    }
+    if (!single) return [buildOneOpenInvocation(command, cleanPaths, "")];
+    var plan = [];
+    for (var p = 0; p < cleanPaths.length; p++) {
+        plan.push(buildOneOpenInvocation(command, [cleanPaths[p]], cleanPaths[p]));
+    }
+    return plan;
+}
+
+function buildOpenFilesArgs(command, paths) {
+    var cleanPaths = normalizeLocalPaths(paths);
+    if (cleanPaths.length === 0) return null;
+    var plan = buildOpenFilesInvocations(command, cleanPaths);
+    if (plan.length === 0) return null;
+    return plan.length === 1 ? plan[0] : plan;
 }
 
 function parseFolderListing(stdoutText, folderPath) {

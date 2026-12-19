@@ -27,39 +27,113 @@ function parseKdeConnectDevices(text) {
     return out;
 }
 
+// Minimal RFC 4180 CSV reader: quoted fields keep commas, quotes ("") and newlines (BUG-166).
+function parseCsv(text) {
+    var rows = [], row = [], field = "", inQuote = false, s = String(text || "");
+    for (var i = 0; i < s.length; i++) {
+        var ch = s.charAt(i);
+        if (inQuote) {
+            if (ch === '"') {
+                if (s.charAt(i + 1) === '"') { field += '"'; i++; }
+                else inQuote = false;
+            } else field += ch;
+        } else if (ch === '"') inQuote = true;
+        else if (ch === ",") { row.push(field); field = ""; }
+        else if (ch === "\n") { row.push(field); field = ""; rows.push(row); row = []; }
+        else if (ch !== "\r") field += ch;
+    }
+    if (field !== "" || row.length > 0) { row.push(field); rows.push(row); }
+    return rows;
+}
+
+function headerIndex(header, names) {
+    for (var n = 0; n < names.length; n++) {
+        for (var i = 0; i < header.length; i++) {
+            var h = String(header[i] || "").toLowerCase().replace(/[^a-z0-9#]+/g, " ").trim();
+            if (h === names[n] || h.indexOf(names[n]) === 0) return i;
+        }
+    }
+    return -1;
+}
+
 function parseSnapperList(text, rootPrefix) {
-    var out = [], lines = String(text || "").trim().split("\n");
+    var raw = String(text || "");
     var base = rootPrefix || "/.snapshots";
-    for (var i = 0; i < lines.length; i++) {
-        var line = lines[i].trim();
-        if (!line || line.indexOf("─") >= 0 || line.indexOf("#") === 0 || line.indexOf("Type") === 0) continue;
-        // snapper --csvout list: config,subvolume,number,default,active,type,pre-number,date,user,used-space,cleanup,description,userdata
-        var cols = line.split(",");
-        if (cols.length >= 12 && /^\d+$/.test(cols[2])) {
-            var num = parseInt(cols[2], 10);
+    var out = [];
+    // snapper --csvout list: header names columns (config,subvolume,number,...,date,...,description,...)
+    if (/(?:^|\n)\s*config\s*,\s*subvolume\s*,\s*number\b/i.test(raw)) {
+        var rows = parseCsv(raw), cols = null;
+        var iNum = 2, iDate = 7, iDesc = 11, iType = 5;
+        for (var r = 0; r < rows.length; r++) {
+            var cells = rows[r];
+            if (!cols) {
+                var first = String(cells[0] || "").trim().toLowerCase();
+                if (first === "config") {
+                    cols = cells;
+                    iNum = headerIndex(cols, ["number"]);
+                    iDate = headerIndex(cols, ["date"]);
+                    iDesc = headerIndex(cols, ["description", "desc"]);
+                    iType = headerIndex(cols, ["type"]);
+                    if (iNum < 0) iNum = 2;
+                    if (iDate < 0) iDate = 7;
+                    if (iDesc < 0) iDesc = 11;
+                    continue;
+                }
+                if (iNum >= cells.length) continue;
+            }
+            if (cells.length <= iNum) continue;
+            var numTxt = String(cells[iNum] || "").trim();
+            if (!/^\d+$/.test(numTxt)) continue;
+            var num = parseInt(numTxt, 10);
             if (num <= 0) continue;
+            var desc = iDesc >= 0 && iDesc < cells.length ? String(cells[iDesc] || "").trim() : "";
+            if (!desc && iType >= 0 && iType < cells.length) desc = String(cells[iType] || "").trim();
             out.push({
                 id: String(num),
                 backend: "snapper",
-                date: cols[7] || "",
-                desc: cols[11] || cols[5] || ("Snapshot #" + num),
+                date: iDate >= 0 && iDate < cells.length ? String(cells[iDate] || "").trim() : "",
+                desc: desc || ("Snapshot #" + num),
                 path: base + "/" + num + "/snapshot"
+            });
+        }
+        out.reverse();
+        return out;
+    }
+    // Default snapper table is pipe-delimited; locate Date/Description from its header (BUG-166: old p[6] was
+    // "Cleanup" on newer snapper versions).
+    var lines = raw.split("\n"), hdr = null, colDate = 3, colDesc = 5, colNum = 0;
+    for (var li = 0; li < lines.length; li++) {
+        var line = lines[li].trim();
+        if (!line) continue;
+        if (line.charAt(0) === "#" && line.indexOf("|") < 0) continue;
+        if (line.indexOf("─") >= 0) continue;
+        if (line.indexOf("|") >= 0) {
+            var parts = line.split("|");
+            if (!hdr && /description/i.test(line) && /date/i.test(line)) {
+                hdr = parts;
+                var dn = headerIndex(hdr, ["date"]), dd = headerIndex(hdr, ["description", "desc"]);
+                var nn = headerIndex(hdr, ["#", "number", "id"]);
+                if (dn >= 0) colDate = dn;
+                if (dd >= 0) colDesc = dd;
+                if (nn >= 0) colNum = nn;
+                continue;
+            }
+            if (/^[\s+\-|]+$/.test(line)) continue;
+            if (parts.length < 6) continue;
+            var pnum = parseInt(String(parts[colNum] || "").replace(/[^\d]/g, ""), 10);
+            if (isNaN(pnum) || pnum <= 0) continue;
+            var pdesc = String(parts[colDesc] || "").trim();
+            if (!pdesc) pdesc = String(parts[Math.min(parts.length - 1, colDesc + 1)] || "").trim();
+            out.push({
+                id: String(pnum),
+                backend: "snapper",
+                date: String(parts[colDate] || "").trim(),
+                desc: pdesc || ("Snapshot #" + pnum),
+                path: base + "/" + pnum + "/snapshot"
             });
             continue;
         }
-        // Pipe-delimited default snapper list
-        var p = line.split("|");
-        if (p.length >= 6) {
-            var num2 = parseInt(p[0].replace(/[^\d]/g, ""), 10);
-            if (isNaN(num2) || num2 <= 0) continue;
-            out.push({
-                id: String(num2),
-                backend: "snapper",
-                date: (p[3] || "").trim(),
-                desc: (p[6] || p[5] || ("Snapshot #" + num2)).trim(),
-                path: base + "/" + num2 + "/snapshot"
-            });
-        }
+        if (line.indexOf("Type") === 0) continue;
     }
     out.reverse();
     return out;
@@ -80,6 +154,48 @@ function parseTimeshiftList(text, rootPrefix) {
         });
     }
     return out;
+}
+
+// Parse the tagged output of EcosystemApps' Time Machine probe (BUG-110). Snapper errors (e.g. missing ALLOW_USERS
+// permission) are carried back instead of being discarded; the selected config decides the snapshot sub-path:
+// the "home" config snapshots the @home subvolume, so files live at snapshot/<basename HOME>, not home/<user>.
+function parseTimeMachineOutput(text, home) {
+    var raw = String(text || ""), lines = raw.split("\n");
+    var h = String(home || "").replace(/\/+$/, "");
+    var baseName = h.substring(h.lastIndexOf("/") + 1);
+    var first = lines.length ? lines[0].trim() : "";
+    var res = { backend: "", config: "", snapshots: [], error: "", subPath: "" };
+    if (first.indexOf("TM_CONFIG:") === 0) {
+        res.backend = "snapper";
+        res.config = first.substring(10).trim();
+        res.snapshots = parseSnapperList(lines.slice(1).join("\n"), "/.snapshots");
+        res.subPath = res.config === "root"
+            ? (h.indexOf("/") === 0 ? h.substring(1) : h)
+            : baseName;
+        return res;
+    }
+    if (first.indexOf("TM_ERROR:") === 0) {
+        res.backend = "snapper";
+        res.config = first.substring(9).trim();
+        res.error = lines.slice(1).join("\n").trim() || "snapper list failed";
+        return res;
+    }
+    if (first.indexOf("TM_TIMESHIFT:") === 0) {
+        var tsBase = first.substring(13).trim();
+        res.backend = "timeshift";
+        res.snapshots = parseTimeshiftList(lines.slice(1).join("\n"), tsBase + "/timeshift-btrfs/snapshots");
+        res.subPath = "@home/" + baseName;
+        return res;
+    }
+    if (first.indexOf("TIMESHIFT") === 0) {
+        // legacy marker still understood by older callers/tests
+        res.backend = "timeshift";
+        res.snapshots = parseTimeshiftList(lines.slice(1).join("\n"));
+        res.subPath = "@home/" + baseName;
+        return res;
+    }
+    res.error = "No Snapper or Timeshift snapshots found.";
+    return res;
 }
 
 function toggleFileTag(tagMap, path, tagId) {
