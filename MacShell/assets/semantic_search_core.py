@@ -606,18 +606,21 @@ def materialize(docs: list[dict], force: bool = False) -> dict:
     state_changed = new_state != state
     if state_changed:
         _atomic_write(state_path(), _json().dumps(new_state, ensure_ascii=False, separators=(",", ":")))
-    snapshot = {"version": 1, "docs": [{k: d.get(k) for k in ("id", "kind", "title", "text", "path", "mtime")}
-                                        for d in docs]}
+    docs_proj = [{k: d.get(k) for k in ("id", "kind", "title", "text", "path", "mtime")} for d in docs]
+    snapshot = {"version": 1, "docs": docs_proj}
     snap_text = _json().dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
-    try:
-        old_snap = snapshot_path().read_text(encoding="utf-8")
-    except OSError:
-        old_snap = ""
-    if force or snap_text != old_snap:
+    old_docs = list(load_snapshot().values())
+    snapshot_changed = force or old_docs != docs_proj or not snapshot_path().is_file()
+    if snapshot_changed:
         _atomic_write(snapshot_path(), snap_text)
-        _write_search_db(snapshot["docs"])
-    elif _search_db_stamp() != _snapshot_stamp():
-        _write_search_db(snapshot["docs"])      # no db yet (first run after an update) or a failed earlier write
+        _write_search_db(docs_proj, force=force)
+    else:
+        try:
+            stamp_ok = _search_db_stamp() == _snapshot_stamp()
+        except OSError:
+            stamp_ok = False
+        if not stamp_ok:
+            _write_search_db(docs_proj)         # no db yet (first run after an update) or a failed earlier write
     return {"docs": len(docs), "changed": changed, "state_written": state_changed,
             "by_file": by_file, "by_id": {d["id"]: d for d in docs}}
 
@@ -665,41 +668,129 @@ def _search_db_stamp():
         return None
 
 
-def _write_search_db(docs: list) -> None:
+def _search_doc_values(d: dict):
+    title = str(d.get("title") or "")
+    text = str(d.get("text") or "")
+    return (d.get("id"), d.get("kind", "file"), title, text, d.get("path", ""),
+            (title + "\n" + text).lower())
+
+
+def _write_search_db(docs: list, force: bool = False) -> None:
     """The snapshot as SQLite for fallback_search: an FTS5 trigram index over the lowercased haystack finds the
     candidate documents, so a query no longer parses the whole snapshot.json (1500 docs x 4000 chars).
-    Same documents in the same order as load_snapshot(); stamped with the snapshot it was built from."""
+    Incrementally diffs existing rows (upsert/delete only changed docs) with meta.snapshot updated in the same
+    transaction; a full atomic rebuild is only used on first run / schema mismatch / corruption."""
     sqlite3 = _sqlite3()
     target = search_db_path()
-    fd, tmp = _tempfile().mkstemp(prefix=target.name + ".", suffix=".tmp", dir=str(target.parent))
-    os.close(fd)
-    os.chmod(tmp, 0o600)
     try:
-        by_id = {d["id"]: d for d in docs if isinstance(d, dict) and isinstance(d.get("id"), str)}
-        with _lazy("contextlib").closing(sqlite3.connect(tmp)) as db:
-            db.execute("PRAGMA journal_mode=OFF")
-            db.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
-            db.execute("CREATE TABLE docs(pos INTEGER PRIMARY KEY, id TEXT, kind TEXT, title TEXT, text TEXT,"
-                       " path TEXT, hay TEXT)")
-            db.execute("CREATE VIRTUAL TABLE fts USING fts5(hay, content='docs', content_rowid='pos',"
-                       " tokenize='trigram case_sensitive 1')")
-            db.execute("CREATE VIRTUAL TABLE fts_tok USING fts5(hay, content='docs', content_rowid='pos',"
-                       " tokenize=\"unicode61 tokenchars '_-'\")")
-            db.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?,?)", (
-                (pos, d.get("id"), d.get("kind", "file"), str(d.get("title") or ""), str(d.get("text") or ""),
-                 d.get("path", ""), (str(d.get("title") or "") + "\n" + str(d.get("text") or "")).lower())
-                for pos, d in enumerate(by_id.values())))
-            db.execute("INSERT INTO fts(fts) VALUES('rebuild')")
-            db.execute("INSERT INTO fts_tok(fts_tok) VALUES('rebuild')")
-            db.execute("INSERT INTO meta VALUES('snapshot', ?)", (_snapshot_stamp(),))
-            db.commit()
-        os.replace(tmp, target)
-    except (OSError, UnicodeError, sqlite3.Error):
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        stamp = _snapshot_stamp()
+    except OSError:
+        stamp = ""
+    by_id = {d["id"]: d for d in docs if isinstance(d, dict) and isinstance(d.get("id"), str)}
+    desired: dict[str, tuple] = {}
+    for pos, (ident, d) in enumerate(by_id.items()):
+        vals = _search_doc_values(d)
+        desired[str(ident)] = (pos, vals[0], vals[1], vals[2], vals[3], vals[4], vals[5])
 
+    def _full_rebuild() -> None:
+        fd, tmp = _tempfile().mkstemp(prefix=target.name + ".", suffix=".tmp", dir=str(target.parent))
+        os.close(fd)
+        os.chmod(tmp, 0o600)
+        try:
+            with _lazy("contextlib").closing(sqlite3.connect(tmp)) as db:
+                db.execute("PRAGMA journal_mode=OFF")
+                db.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
+                db.execute("CREATE TABLE docs(pos INTEGER PRIMARY KEY, id TEXT, kind TEXT, title TEXT, text TEXT,"
+                           " path TEXT, hay TEXT)")
+                db.execute("CREATE VIRTUAL TABLE fts USING fts5(hay, content='docs', content_rowid='pos',"
+                           " tokenize='trigram case_sensitive 1')")
+                db.execute("CREATE VIRTUAL TABLE fts_tok USING fts5(hay, content='docs', content_rowid='pos',"
+                           " tokenize=\"unicode61 tokenchars '_-'\")")
+                db.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?,?)",
+                               (desired[k] for k in by_id))
+                db.execute("INSERT INTO fts(fts) VALUES('rebuild')")
+                db.execute("INSERT INTO fts_tok(fts_tok) VALUES('rebuild')")
+                db.execute("INSERT INTO meta VALUES('snapshot', ?)", (stamp,))
+                db.commit()
+            os.replace(tmp, target)
+        except (OSError, UnicodeError, sqlite3.Error):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    if not force and os.path.isfile(target):
+        db = None
+        try:
+            db = sqlite3.connect(str(target), timeout=5)
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if {"meta", "docs", "fts", "fts_tok"} <= tables:
+                existing = {}
+                for row in db.execute("SELECT pos,id,kind,title,text,path,hay FROM docs ORDER BY pos"):
+                    existing[str(row[1])] = row
+                desired_order = list(desired.keys())
+                common_order = [ident for ident in existing if ident in desired]
+                resulting_order = common_order + [ident for ident in desired_order if ident not in existing]
+                if resulting_order != desired_order:
+                    db.close()                 # doc order changed: rebuild atomically to preserve snapshot order
+                    _full_rebuild()
+                    return
+                deletes = [ident for ident in existing if ident not in desired]
+                updates = []
+                inserts = []
+                next_pos = max((int(row[0]) for row in existing.values()), default=-1) + 1
+                for ident, want in desired.items():
+                    old = existing.get(ident)
+                    if old is None:
+                        inserts.append((next_pos, *want[1:]))
+                        next_pos += 1
+                    elif (str(old[1]), old[2], old[3], old[4], old[5], old[6]) != want[1:]:
+                        updates.append((int(old[0]), ident, want))
+                meta_row = None
+                try:
+                    meta_row = db.execute("SELECT v FROM meta WHERE k='snapshot'").fetchone()
+                except sqlite3.Error:
+                    meta_row = None
+                meta_changed = (meta_row is None or meta_row[0] != stamp)
+                if not deletes and not updates and not inserts and not meta_changed:
+                    db.close()
+                    return
+                try:
+                    db.execute("PRAGMA journal_mode=DELETE")   # atomic transaction for meta.snapshot swap
+                except sqlite3.Error:
+                    pass
+                with db:
+                    for ident in deletes:
+                        old = existing[ident]
+                        pos, old_hay = int(old[0]), old[6]
+                        db.execute("INSERT INTO fts(fts, rowid, hay) VALUES('delete', ?, ?)", (pos, old_hay))
+                        db.execute("INSERT INTO fts_tok(fts_tok, rowid, hay) VALUES('delete', ?, ?)", (pos, old_hay))
+                        db.execute("DELETE FROM docs WHERE pos=?", (pos,))
+                    for pos, ident, want in updates:
+                        old_hay = existing[ident][6]
+                        db.execute("INSERT INTO fts(fts, rowid, hay) VALUES('delete', ?, ?)", (pos, old_hay))
+                        db.execute("INSERT INTO fts_tok(fts_tok, rowid, hay) VALUES('delete', ?, ?)", (pos, old_hay))
+                        db.execute("UPDATE docs SET kind=?, title=?, text=?, path=?, hay=? WHERE pos=?",
+                                   (want[2], want[3], want[4], want[5], want[6], pos))
+                        db.execute("INSERT INTO fts(rowid, hay) VALUES(?, ?)", (pos, want[6]))
+                        db.execute("INSERT INTO fts_tok(rowid, hay) VALUES(?, ?)", (pos, want[6]))
+                    for pos, ident, kind, title, text, path, hay in inserts:
+                        db.execute("INSERT INTO docs VALUES (?,?,?,?,?,?,?)",
+                                   (pos, ident, kind, title, text, path, hay))
+                        db.execute("INSERT INTO fts(rowid, hay) VALUES(?, ?)", (pos, hay))
+                        db.execute("INSERT INTO fts_tok(rowid, hay) VALUES(?, ?)", (pos, hay))
+                    db.execute("DELETE FROM meta WHERE k='snapshot'")
+                    db.execute("INSERT INTO meta VALUES('snapshot', ?)", (stamp,))
+                db.close()
+                return
+            db.close()
+        except (OSError, UnicodeError, sqlite3.Error):
+            if db is not None:
+                try:
+                    db.close()
+                except Exception:
+                    pass
+    _full_rebuild()
 
 _DB_CACHE = {"key": None, "conn": None, "stamp": None, "has_fts_tok": False, "lock": threading.Lock()}
 
@@ -761,6 +852,11 @@ def _db_search(q: str, terms: list[str], limit: int):
                     match = " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
                     rows = db.execute(sel + " JOIN fts ON fts.rowid = d.pos WHERE fts MATCH ? ORDER BY d.pos",
                                       (q, *terms, match)).fetchall()
+                elif cache["has_fts_tok"]:
+                    # AI6-Wave 2: 2-char terms use the unicode61 fts_tok BM25 table instead of a full table scan.
+                    match = " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
+                    rows = db.execute(sel + " JOIN fts_tok ON fts_tok.rowid = d.pos WHERE fts_tok MATCH ? "
+                                           "ORDER BY d.pos", (q, *terms, match)).fetchall()
                 else:
                     rows = db.execute(sel + " ORDER BY d.pos", (q, *terms)).fetchall()
                 scored = []
@@ -1343,9 +1439,12 @@ def _start_local_embedding_locked() -> str:
         except OSError:
             key_ino = None
     argv = _h("_embed_server_argv")(prefix, model, flags, port, key_file)
+    ai = _ai_core()
+    preexec = ai.set_pdeathsig if ai is not None and hasattr(ai, "set_pdeathsig") else None
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, env=env, start_new_session=True, close_fds=True)
+                                stderr=subprocess.DEVNULL, env=env, start_new_session=True, close_fds=True,
+                                preexec_fn=preexec)
     except OSError:
         return ""
     url = f"http://127.0.0.1:{port}/v1/embeddings"
@@ -1412,6 +1511,25 @@ def embedding_url(start_local: bool = True) -> tuple[str, str]:
         return (url, _EMBED["key"]) if url else ("", "")
 
 
+_EMBED_HTTP = threading.local()
+
+
+def _embed_http_close() -> None:
+    conn = getattr(_EMBED_HTTP, "conn", None)
+    key = getattr(_EMBED_HTTP, "key", None)
+    try:
+        _EMBED_HTTP.conn = None
+        _EMBED_HTTP.key = None
+    except AttributeError:
+        pass
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    del key
+
+
 def _embed_post(url: str, texts: list[str], timeout: float = 30.0) -> list[list[float]] | None:
     safe_url = _loopback_endpoint(url)
     if not safe_url:
@@ -1427,13 +1545,39 @@ def _embed_post(url: str, texts: list[str], timeout: float = 30.0) -> list[list[
             headers["Authorization"] = "Bearer " + api_key
     try:
         http = _lazy("http.client")
-        with _lazy("contextlib").closing(http.HTTPConnection(hostport, timeout=timeout)) as conn:
-            conn.request("POST", path, body, headers)
-            response = conn.getresponse()
-            raw = response.read(32 * 1024 * 1024)
-            if response.status != 200:
-                return None
-            data = _json().loads(raw)
+        key = (hostport, path)
+        conn = getattr(_EMBED_HTTP, "conn", None) if getattr(_EMBED_HTTP, "key", None) == key else None
+        data = None
+        for attempt in range(2):
+            fresh = conn is None
+            if fresh:
+                conn = http.HTTPConnection(hostport, timeout=timeout)
+            try:
+                conn.timeout = timeout
+                conn.request("POST", path, body, headers)
+                response = conn.getresponse()
+                raw = response.read(32 * 1024 * 1024)
+                if response.status != 200:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    return None
+                data = _json().loads(raw)
+                _EMBED_HTTP.conn = conn
+                _EMBED_HTTP.key = key
+                break
+            except (OSError, ValueError, http.HTTPException):
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if getattr(_EMBED_HTTP, "key", None) == key:
+                    _EMBED_HTTP.conn = None
+                    _EMBED_HTTP.key = None
+                conn = None
+                if fresh or attempt == 1:
+                    return None
     except (OSError, ValueError, _lazy("http.client").HTTPException):
         return None
     rows = data.get("data") if isinstance(data, dict) else None
@@ -1454,7 +1598,7 @@ def _embed_post(url: str, texts: list[str], timeout: float = 30.0) -> list[list[
         # AI5-BUG-007: reject any NaN/Inf component or overflowed norm so inf/inf -> NaN never enters SQLite.
         if not all(isfinite(x) for x in floats):
             return None
-        norm_sq = sum(x * x for x in floats)
+        norm_sq = _lazy("math").sumprod(floats, floats)
         if not isfinite(norm_sq) or norm_sq <= 0.0:
             return None
         norm = norm_sq ** 0.5
@@ -1626,6 +1770,19 @@ def vec_accel_path() -> str:
     return accel["path"] if accel else ""
 
 
+def vec_accel_status() -> dict:
+    """Explicit status for the optional native helper; exposes the fallback reason instead of a silent fallback."""
+    accel = _vec_accel()
+    if accel and accel.get("lib") is not None:
+        return {"vecAccel": True, "vecAccelPath": str(accel.get("path") or ""), "vecAccelReason": ""}
+    existing = [p for p in vec_accel_candidates() if os.path.isfile(p)]
+    if not existing:
+        reason = "libvec_accel.so not found"
+    else:
+        reason = "libvec_accel.so failed to load (dot_f32_batch missing or invalid ELF)"
+    return {"vecAccel": False, "vecAccelPath": "", "vecAccelReason": reason, "vecAccelFallback": reason}
+
+
 def vec_accel_abi_version() -> int:
     accel = _vec_accel()
     return int(accel.get("abi_version") or 0) if accel else 0
@@ -1721,25 +1878,18 @@ def _quantize_f32_chunk_into(raws: list[bytes], dim: int, i8_dst: bytearray, dst
         accel = _vec_accel()
     if accel and accel.get("quantize_f32_to_i8_batch"):
         ctypes = _lazy("ctypes")
-        array = _lazy("array")
         row_bytes = dim * 4
-        stage = bytearray(count * row_bytes)
-        pos = 0
-        for raw in raws:
-            stage[pos:pos + row_bytes] = raw
-            pos += row_bytes
-        i8_chunk = bytearray(count * dim)
-        sc_chunk = array.array("f", [0.0]) * count
+        stage = bytearray().join(raws)
         f_ptr, k1 = _f32_pointer(stage, ctypes)
-        i_ptr, k2 = _f32_pointer(i8_chunk, ctypes)
-        s_ptr, k3 = _f32_pointer(sc_chunk, ctypes)
+        i_base, k2 = _f32_pointer(i8_dst, ctypes)
+        s_base, k3 = _f32_pointer(scales_dst, ctypes)
+        i_ptr = ctypes.c_void_p(int(i_base.value) + dst_offset)
+        s_ptr = ctypes.c_void_p(int(s_base.value) + scale_offset * 4)
         try:
             accel["quantize_f32_to_i8_batch"](f_ptr, count, dim, i_ptr, s_ptr)
         finally:
-            del k1, k2, k3
-        i8_dst[dst_offset:dst_offset + count * dim] = i8_chunk
-        for idx in range(count):
-            scales_dst[scale_offset + idx] = sc_chunk[idx]
+            del k1, k2, k3, i_base, s_base
+        del row_bytes
         return
     array = _lazy("array")
     pos = dst_offset
@@ -1814,7 +1964,7 @@ class _PackedVectors:
     """AI5-PERF-001: compact Int8 cosine matrix + float32 row scales (-91.6 % RAM) with incremental upsert,
     fused C99 AVX2 Top-K, Top-32 FP32 rerank and lazy Python fallback (only allocated if no .so is loaded)."""
 
-    __slots__ = ("ids", "row_of", "n", "dim", "i8_buf", "scales",
+    __slots__ = ("ids", "row_of", "n", "dim", "i8_buf", "scales", "_i8_cap",
                  "_f32_buf", "_rows", "_ctypes_i8", "_i8_ptr",
                  "_ctypes_scales", "_scales_ptr", "_ctypes_mat", "_mat_ptr")
 
@@ -1825,6 +1975,7 @@ class _PackedVectors:
         self.n = 0
         self.dim = 0
         self.i8_buf = bytearray()
+        self._i8_cap = 0
         self.scales = array.array("f")
         self._f32_buf: bytearray | None = bytearray() if keep_f32 else None
         self._rows: list | None = None
@@ -1863,6 +2014,7 @@ class _PackedVectors:
         self.n = len(ids)
         self.dim = dim
         self.i8_buf = bytearray(self.n * dim)
+        self._i8_cap = len(self.i8_buf)
         self.scales = array.array("f", [0.0]) * self.n
         accel = _vec_accel()
         chunk_size = 256
@@ -1887,6 +2039,7 @@ class _PackedVectors:
         obj.n = len(obj.ids)
         obj.dim = int(dim)
         obj.i8_buf = i8_buf if isinstance(i8_buf, bytearray) else bytearray(i8_buf)
+        obj._i8_cap = len(obj.i8_buf)
         obj.scales = scales if isinstance(scales, array.array) and scales.typecode == "f" else array.array("f", scales)
         return obj
 
@@ -1902,6 +2055,7 @@ class _PackedVectors:
         """Incremental O(1)-amortized append/update of float32 rows into the Int8 matrix (no O(N^2) rebuild)."""
         if not rows:
             return
+        self._invalidate_ptrs()
         accel = _vec_accel()
         array = _lazy("array")
         new_ids: list[str] = []
@@ -1947,8 +2101,14 @@ class _PackedVectors:
             add_n = len(new_ids)
             self.ids.extend(new_ids)
             self.n = old_n + add_n
-            self.i8_buf.extend(bytearray(add_n * self.dim))
-            self.scales.extend([0.0] * add_n)
+            need = (old_n + add_n) * self.dim
+            if len(self.i8_buf) < need or self._i8_cap < need:
+                new_cap = max(need, max(self._i8_cap * 2, self.dim * 64))
+                self.i8_buf.extend(bytes(new_cap - len(self.i8_buf)))
+                self._i8_cap = new_cap
+            if len(self.scales) < self.n:
+                grow = max(self.n - len(self.scales), len(self.scales) // 2 + 8)
+                self.scales.extend([0.0] * grow)
             chunk_size = 256
             for start in range(0, add_n, chunk_size):
                 batch = new_raws[start:start + chunk_size]
@@ -1959,6 +2119,38 @@ class _PackedVectors:
                     self._f32_buf.extend(raw_b)
             self._rows = None
             self._invalidate_ptrs()
+
+    def remove_ids(self, ids) -> None:
+        """Remove deleted documents from the packed Int8 matrix (used by the delete/digest purge)."""
+        drop = {str(ident) for ident in ids}
+        if not drop or not self.ids:
+            return
+        keep = [idx for idx, ident in enumerate(self.ids) if ident not in drop]
+        if len(keep) == len(self.ids):
+            return
+        self._invalidate_ptrs()
+        array = _lazy("array")
+        dim = self.dim
+        new_i8 = bytearray(len(keep) * dim)
+        new_scales = array.array("f", [0.0]) * len(keep)
+        has_f32 = self._f32_buf is not None
+        new_f32 = bytearray(len(keep) * dim * 4) if has_f32 else None
+        step4 = dim * 4
+        for dst, src in enumerate(keep):
+            new_i8[dst * dim:(dst + 1) * dim] = self.i8_buf[src * dim:(src + 1) * dim]
+            new_scales[dst] = self.scales[src]
+            if new_f32 is not None:
+                new_f32[dst * step4:(dst + 1) * step4] = self._f32_buf[src * step4:(src + 1) * step4]
+        self.ids = [self.ids[idx] for idx in keep]
+        self.row_of = {ident: idx for idx, ident in enumerate(self.ids)}
+        self.n = len(self.ids)
+        self.i8_buf = new_i8
+        self._i8_cap = len(new_i8)
+        self.scales = new_scales
+        if new_f32 is not None:
+            self._f32_buf = new_f32
+        self._rows = None
+        self._invalidate_ptrs()
 
     @property
     def buf(self) -> bytearray:
@@ -2027,9 +2219,9 @@ class _PackedVectors:
 
     def ram_bytes(self) -> int:
         """Measured payload footprint of the packed matrix buffers in bytes."""
-        total = len(self.i8_buf) + len(self.scales) * self.scales.itemsize
+        total = self.n * self.dim + self.n * self.scales.itemsize
         if self._f32_buf is not None:
-            total += len(self._f32_buf)
+            total += self.n * self.dim * 4
         if self._rows is not None:
             total += len(self._rows) * self.dim * 4
         return total
@@ -2176,7 +2368,8 @@ class _PackedVectors:
 
 
 # Compact Int8 vectors and query vectors in RAM: a warm search does 0 full-table SQLite reads and 0 SHA-256 calls.
-_VECTORS = {"key": None, "vectors": {}, "digests": {}, "queries": {}, "packed": None, "lock": threading.Lock()}
+_VECTORS = {"key": None, "vectors": {}, "digests": {}, "queries": {}, "packed": None,
+            "reconciled": {}, "lock": threading.Lock()}
 _EMBED_RO_CACHE = {"key": None, "conn": None, "lock": threading.Lock()}
 _STATE = {"daemon": False, "bg": None, "bg_lock": threading.Lock()}
 # Online queries win over the background embedding: the daemon yields between batches while a search is running.
@@ -2289,8 +2482,9 @@ def _ensure_vectors_loaded_locked(key: str) -> None:
         cache["key"] = key
         cache["vectors"] = {}
         cache["digests"] = digests
-        cache["queries"] = {}
+        cache["queries"] = _lazy("collections").OrderedDict()
         cache["packed"] = packed
+        cache["reconciled"] = {}
 
 
 def _vectors(key: str) -> dict[str, str]:
@@ -2308,31 +2502,52 @@ def _packed_vectors(key: str) -> _PackedVectors:
         return cache["packed"]
 
 
-def _store_vectors(key: str, rows: list[tuple[str, str, bytes]]) -> None:
+_EMBED_SCHEMA = ("CREATE TABLE IF NOT EXISTS embeddings("
+                 "id TEXT NOT NULL, model TEXT NOT NULL, digest TEXT NOT NULL, vec BLOB NOT NULL, "
+                 "PRIMARY KEY(id, model))")
+
+
+def _embed_writer_connection():
+    """Persistent embeddings.sqlite3 writer connection (WAL pragma + schema applied exactly once)."""
+    sqlite3 = _sqlite3()
+    path = _embed_cache_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    db = sqlite3.connect(str(path), timeout=5)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute(_EMBED_SCHEMA)
+    db.commit()
+    return db
+
+
+def _store_vectors(key: str, rows: list[tuple[str, str, bytes]], conn=None) -> None:
     """Persist new vectors in embeddings.sqlite3 (0600) and incrementally append them into _PackedVectors."""
     if not rows:
         return
     _daemon_results_clear()
     sqlite3 = _sqlite3()
     path = _embed_cache_path()
+    db = conn
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if db is None:
+            db = _embed_writer_connection()
+            close_db = True
+        else:
+            close_db = False
         try:
-            os.chmod(path.parent, 0o700)
-        except OSError:
-            pass
-        with _lazy("contextlib").closing(sqlite3.connect(str(path), timeout=5)) as db:
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("CREATE TABLE IF NOT EXISTS embeddings("
-                       "id TEXT NOT NULL, model TEXT NOT NULL, digest TEXT NOT NULL, vec BLOB NOT NULL, "
-                       "PRIMARY KEY(id, model))")
             db.executemany("INSERT OR REPLACE INTO embeddings(id, model, digest, vec) VALUES (?,?,?,?)",
                            [(ident, key, digest, raw) for ident, digest, raw in rows])
             db.commit()
+        finally:
+            if close_db:
+                db.close()
     except (OSError, sqlite3.Error):
         pass
     with _VECTORS["lock"]:
@@ -2344,24 +2559,79 @@ def _store_vectors(key: str, rows: list[tuple[str, str, bytes]]) -> None:
                 packed.upsert_f32_rows(rows)
 
 
+def _purge_vectors(key: str, ids, conn=None) -> None:
+    """Delete stale/deleted document vectors from embeddings.sqlite3 and the in-RAM _PackedVectors."""
+    stale = [str(ident) for ident in ids if str(ident)]
+    if not stale:
+        return
+    _daemon_results_clear()
+    sqlite3 = _sqlite3()
+    path = _embed_cache_path()
+    db = conn
+    close_db = False
+    try:
+        if os.path.isfile(path):
+            if db is None:
+                db = sqlite3.connect(str(path), timeout=5)
+                close_db = True
+            try:
+                for start in range(0, len(stale), 500):
+                    chunk = stale[start:start + 500]
+                    placeholders = ",".join("?" * len(chunk))
+                    db.execute(f"DELETE FROM embeddings WHERE model=? AND id IN ({placeholders})",
+                               (key, *chunk))
+                db.commit()
+            finally:
+                if close_db:
+                    db.close()
+    except (OSError, sqlite3.Error):
+        pass
+    with _VECTORS["lock"]:
+        if _VECTORS["key"] == key:
+            for ident in stale:
+                _VECTORS["digests"].pop(ident, None)
+                _VECTORS["vectors"].pop(ident, None)
+            packed = _VECTORS["packed"]
+            if packed is not None:
+                packed.remove_ids(stale)
+
+
 def _query_vector(endpoint: str, query: str) -> list[float] | None:
     """The query embedding; inside the daemon a small LRU keeps repeat searches at 0 HTTP round trips."""
     cache = _VECTORS
+    key = (endpoint, query)
     if _STATE["daemon"]:
         with cache["lock"]:
-            hit = cache["queries"].get((endpoint, query))
-        if hit is not None:
-            return hit
+            queries = cache["queries"]
+            hit = queries.get(key)
+            if hit is not None:
+                queries.move_to_end(key)
+                return hit
     qvecs = _embed_post(endpoint, [query], timeout=10.0)
     if not qvecs:
         return None
     qvec = qvecs[0]
     if _STATE["daemon"]:
+        OrderedDict = _lazy("collections").OrderedDict
         with cache["lock"]:
-            if len(cache["queries"]) >= 256:
-                cache["queries"].clear()
-            cache["queries"][(endpoint, query)] = qvec
+            queries = cache["queries"]
+            if not isinstance(queries, OrderedDict):
+                queries = cache["queries"] = OrderedDict()
+            queries[key] = qvec
+            queries.move_to_end(key)
+            while len(queries) > 256:
+                queries.popitem(last=False)
     return qvec
+
+
+def _embed_batch_size() -> int:
+    loaded = _h("_embedding_runtime")()
+    if loaded:
+        try:
+            return max(1, int(loaded[0].embedding_batch()))
+        except Exception:
+            pass
+    return 32
 
 
 def _background_enabled() -> bool:
@@ -2407,7 +2677,8 @@ def _schedule_background_embed() -> bool:
 
 
 def _background_embed_loop() -> None:
-    """Embed the missing documents in throttled 8-document batches until every document has a vector (AI2-BUG-004)."""
+    """Embed the missing/stale documents in AI_RUNTIME.embedding_batch() batches using one queue build,
+    one persistent writer connection and no repeated snapshot scans."""
     try:
         budget = float(os.environ.get("MACSHELL_SEMANTIC_EMBED_BUDGET") or 300.0)
     except ValueError:
@@ -2417,32 +2688,53 @@ def _background_embed_loop() -> None:
         if not endpoint:
             return
         deadline = time.monotonic() + max(5.0, budget)
-        limit = _max_docs()
-        while time.monotonic() < deadline:
-            snapshot = load_snapshot()
-            if not snapshot:
-                return
-            vectors = _vectors(key)
-            missing = [doc for doc in snapshot.values() if str(doc.get("id") or "") not in vectors]
-            if not missing:
-                return
-            batch = missing[:min(8, limit)]
-            got = _embed_post(endpoint, [_doc_input(doc) for doc in batch], timeout=60.0)
-            if not got:
-                return
-            rows = [(str(doc.get("id") or ""), _digest(_doc_content(doc)),
-                     _lazy("array").array("f", vec).tobytes()) for doc, vec in zip(batch, got)]
-            _store_vectors(key, rows)
-            while time.monotonic() < deadline:
-                with _QUERIES["lock"]:
-                    busy = _QUERIES["active"] > 0
-                if not busy:
-                    break
-                time.sleep(0.01)
+        snapshot = load_snapshot()
+        if not snapshot:
+            return
+        digests = _vectors(key)
+        packed = _packed_vectors(key)
+        stale = []
+        for ident in list(digests.keys()):
+            doc = snapshot.get(ident)
+            if doc is None or digests.get(ident) != _digest(_doc_content(doc)):
+                stale.append(ident)
+        writer = _embed_writer_connection()
+        try:
+            if stale:
+                _purge_vectors(key, stale, conn=writer)
+            known = packed.row_of if packed is not None else {}
+            pending = []
+            for ident, doc in snapshot.items():
+                s_id = str(doc.get("id") or "")
+                if s_id and s_id not in known:
+                    pending.append((s_id, doc))
+            batch_size = _embed_batch_size()
+            index = 0
+            while index < len(pending) and time.monotonic() < deadline:
+                batch = pending[index:index + batch_size]
+                got = _embed_post(endpoint, [_doc_input(doc) for _s_id, doc in batch], timeout=60.0)
+                if not got:
+                    return
+                rows = [(s_id, _digest(_doc_content(doc)),
+                         _lazy("array").array("f", vec).tobytes())
+                        for (s_id, doc), vec in zip(batch, got)]
+                _store_vectors(key, rows, conn=writer)
+                index += len(batch)
+                while time.monotonic() < deadline:
+                    with _QUERIES["lock"]:
+                        busy = _QUERIES["active"] > 0
+                    if not busy:
+                        break
+                    time.sleep(0.01)
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
     finally:
+        _embed_http_close()
         if not _STATE["daemon"]:
             _stop_local_embedding()
-
 
 def _hybrid_search_packed(query: str, limit: int, qvec, packed: _PackedVectors,
                           snapshot: dict, key: str = "",
@@ -2510,14 +2802,35 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
     snapshot = load_snapshot()
     if not snapshot:
         return None
+    try:
+        snap_stamp = _snapshot_stamp()
+    except OSError:
+        snap_stamp = ""
     packed = _packed_vectors(key)
     known = packed.row_of
-    if len(known) < len(snapshot):
+    reconcile_key = (snap_stamp, len(snapshot))
+    with _VECTORS["lock"]:
+        need_reconcile = _VECTORS["reconciled"].get(key) != reconcile_key
+    if need_reconcile:
+        digests = _vectors(key)
+        stale = []
+        for ident in list(digests.keys()):
+            doc = snapshot.get(ident)
+            if doc is None or digests.get(ident) != _digest(_doc_content(doc)):
+                stale.append(ident)
+        if stale:
+            _purge_vectors(key, stale)
+            packed = _packed_vectors(key)
+            known = packed.row_of
+        with _VECTORS["lock"]:
+            _VECTORS["reconciled"][key] = reconcile_key
+    if len(known) < len(snapshot) or need_reconcile:
         docs = _ranked_docs(snapshot, query)
         missing = [doc for doc in docs if str(doc.get("id") or "") not in known]
         if missing and len(missing) <= _embed_sync_max():
+            batch_size = _embed_batch_size()
             while missing:
-                batch = missing[:32]
+                batch = missing[:batch_size]
                 got = _embed_post(endpoint, [_doc_input(doc) for doc in batch], timeout=60.0)
                 if not got:
                     break
@@ -2600,8 +2913,10 @@ def status() -> dict:
     kinds: dict[str, int] = {}
     for doc in snap.values():
         kinds[doc.get("kind", "?")] = kinds.get(doc.get("kind", "?"), 0) + 1
-    return {"docs": len(snap), "kinds": kinds, "xerj": _h("xerj_available")(), "prefix": PREFIX,
-            "docs_dir": str(docs_dir())}
+    out = {"docs": len(snap), "kinds": kinds, "xerj": _h("xerj_available")(), "prefix": PREFIX,
+           "docs_dir": str(docs_dir())}
+    out.update(vec_accel_status())
+    return out
 
 
 # ── persistent query daemon (AI-PERF-008) ───────────────────────────────────
@@ -2973,7 +3288,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                     return
                 try:
                     conn.settimeout(remain)
-                    chunk = conn.recv(2097152)
+                    chunk = conn.recv(65536)
                 except socket.timeout:
                     return                  # AI5-BUG-008: close Slowloris socket on deadline; never continue
                 except OSError:
@@ -2983,6 +3298,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                 buf += chunk
                 if len(buf) > max_buffer:
                     try:
+                        conn.settimeout(5.0)
                         conn.sendall(b'{"ok":false,"error":"request too large"}\n')
                     except OSError:
                         pass
@@ -3006,13 +3322,14 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                         else:
                             try:
                                 resp = _daemon_dispatch(req)
-                            except Exception as error:
-                                resp = {"ok": False, "error": str(error)}
+                            except Exception:
+                                resp = {"ok": False, "error": "internal error"}
                     try:
                         wire = _json().dumps(resp, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
                     except (TypeError, ValueError):
                         wire = b'{"ok":false,"error":"non-finite response"}\n'
                     try:
+                        conn.settimeout(5.0)
                         conn.sendall(wire)
                     except OSError:
                         return
@@ -3080,6 +3397,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
             break
         if not conn_sem.acquire(blocking=False):
             try:
+                conn.settimeout(5.0)
                 conn.sendall(b'{"ok":false,"error":"server busy"}\n')
             except OSError:
                 pass

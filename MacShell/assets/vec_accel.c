@@ -7,6 +7,7 @@
  * stay strictly conformant.
  */
 
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stddef.h>
@@ -270,6 +271,168 @@ static inline void heap_sift_down(float *scores, int32_t *indices, size_t size, 
  * Any row containing NaN/Inf is quarantined with out_scales[i] = NAN and zeroed bytes so
  * dot_i8_scaled_topk() discards it cleanly.
  */
+#ifndef __AVX2__
+static void quantize_row_scalar(const float *row, int8_t *dst, size_t dim, float *scale_out) {
+    float max_abs = 0.0f;
+    for (size_t j = 0; j < dim; ++j) {
+        float v = row[j];
+        if (!isfinite(v)) {
+            *scale_out = (float)NAN;
+            for (size_t j2 = 0; j2 < dim; ++j2) {
+                dst[j2] = 0;
+            }
+            return;
+        }
+        float a = v < 0.0f ? -v : v;
+        if (a > max_abs) {
+            max_abs = a;
+        }
+    }
+    if (max_abs == 0.0f) {
+        *scale_out = 0.0f;
+        for (size_t j = 0; j < dim; ++j) {
+            dst[j] = 0;
+        }
+        return;
+    }
+    float inv = 127.0f / max_abs;
+    *scale_out = max_abs / 127.0f;
+    for (size_t j = 0; j < dim; ++j) {
+        float scaled = row[j] * inv;
+        int q = (int)(scaled >= 0.0f ? (scaled + 0.5f) : (scaled - 0.5f));
+        if (q > 127) {
+            q = 127;
+        } else if (q < -127) {
+            q = -127;
+        }
+        dst[j] = (int8_t)q;
+    }
+}
+#endif
+
+#ifdef __AVX2__
+static float max_abs_row_avx2(const float *row, size_t dim, int *nonfinite) {
+    const __m256 sign_mask = _mm256_set1_ps(-0.0f);
+    const __m256 limit = _mm256_set1_ps(FLT_MAX);
+    __m256 vmax = _mm256_setzero_ps();
+    __m256 bad = _mm256_setzero_ps();
+    size_t j = 0;
+    for (; j + 8 <= dim; j += 8) {
+        __m256 v = _mm256_loadu_ps(row + j);
+        __m256 a = _mm256_andnot_ps(sign_mask, v);
+        /* _CMP_NLE_UQ is true for NaN or values > FLT_MAX (incl. +/-Inf). */
+        bad = _mm256_or_ps(bad, _mm256_cmp_ps(a, limit, _CMP_NLE_UQ));
+        vmax = _mm256_max_ps(vmax, a);
+    }
+    __m128 lo = _mm256_castps256_ps128(vmax);
+    __m128 hi = _mm256_extractf128_ps(vmax, 1);
+    __m128 mx = _mm_max_ps(lo, hi);
+    mx = _mm_max_ps(mx, _mm_movehl_ps(mx, mx));
+    mx = _mm_max_ss(mx, _mm_shuffle_ps(mx, mx, 1));
+    float max_abs = _mm_cvtss_f32(mx);
+    int bad_bits = _mm256_movemask_ps(bad);
+    for (; j < dim; ++j) {
+        float v = row[j];
+        if (!isfinite(v)) {
+            *nonfinite = 1;
+            return 0.0f;
+        }
+        float a = v < 0.0f ? -v : v;
+        if (a > max_abs) {
+            max_abs = a;
+        }
+    }
+    if (bad_bits) {
+        *nonfinite = 1;
+        return 0.0f;
+    }
+    return max_abs;
+}
+
+static inline __m256i quantize8_avx2(__m256 v, __m256 vinv, __m256 half, __m256 sign_mask,
+                                     __m256i vmin, __m256i vmax) {
+    __m256 scaled = _mm256_mul_ps(v, vinv);
+    __m256 sign = _mm256_and_ps(scaled, sign_mask);
+    __m256 adj = _mm256_or_ps(half, sign);
+    __m256i qi = _mm256_cvttps_epi32(_mm256_add_ps(scaled, adj));
+    return _mm256_min_epi32(_mm256_max_epi32(qi, vmin), vmax);
+}
+
+static inline void pack32_avx2(__m256i q0, __m256i q1, __m256i q2, __m256i q3,
+                               __m256i perm, int8_t *dst) {
+    __m256i p01 = _mm256_packs_epi32(q0, q1);
+    __m256i p23 = _mm256_packs_epi32(q2, q3);
+    __m256i packed = _mm256_packs_epi16(p01, p23);
+    packed = _mm256_permutevar8x32_epi32(packed, perm);
+    _mm256_storeu_si256((__m256i *)dst, packed);
+}
+
+static void quantize_row_avx2(const float *row, int8_t *dst, size_t dim, float *scale_out) {
+    int nonfinite = 0;
+    float max_abs = max_abs_row_avx2(row, dim, &nonfinite);
+    if (nonfinite) {
+        *scale_out = (float)NAN;
+        for (size_t j = 0; j < dim; ++j) {
+            dst[j] = 0;
+        }
+        return;
+    }
+    if (max_abs == 0.0f) {
+        *scale_out = 0.0f;
+        for (size_t j = 0; j < dim; ++j) {
+            dst[j] = 0;
+        }
+        return;
+    }
+    float inv = 127.0f / max_abs;
+    *scale_out = max_abs / 127.0f;
+    const __m256 vinv = _mm256_set1_ps(inv);
+    const __m256 half = _mm256_set1_ps(0.5f);
+    const __m256 sign_mask = _mm256_set1_ps(-0.0f);
+    const __m256i vmax = _mm256_set1_epi32(127);
+    const __m256i vmin = _mm256_set1_epi32(-127);
+    const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+    size_t j = 0;
+    for (; j + 64 <= dim; j += 64) {
+        __m256i q0 = quantize8_avx2(_mm256_loadu_ps(row + j), vinv, half, sign_mask, vmin, vmax);
+        __m256i q1 = quantize8_avx2(_mm256_loadu_ps(row + j + 8), vinv, half, sign_mask, vmin, vmax);
+        __m256i q2 = quantize8_avx2(_mm256_loadu_ps(row + j + 16), vinv, half, sign_mask, vmin, vmax);
+        __m256i q3 = quantize8_avx2(_mm256_loadu_ps(row + j + 24), vinv, half, sign_mask, vmin, vmax);
+        pack32_avx2(q0, q1, q2, q3, perm, dst + j);
+        __m256i q4 = quantize8_avx2(_mm256_loadu_ps(row + j + 32), vinv, half, sign_mask, vmin, vmax);
+        __m256i q5 = quantize8_avx2(_mm256_loadu_ps(row + j + 40), vinv, half, sign_mask, vmin, vmax);
+        __m256i q6 = quantize8_avx2(_mm256_loadu_ps(row + j + 48), vinv, half, sign_mask, vmin, vmax);
+        __m256i q7 = quantize8_avx2(_mm256_loadu_ps(row + j + 56), vinv, half, sign_mask, vmin, vmax);
+        pack32_avx2(q4, q5, q6, q7, perm, dst + j + 32);
+    }
+    for (; j + 32 <= dim; j += 32) {
+        __m256i q0 = quantize8_avx2(_mm256_loadu_ps(row + j), vinv, half, sign_mask, vmin, vmax);
+        __m256i q1 = quantize8_avx2(_mm256_loadu_ps(row + j + 8), vinv, half, sign_mask, vmin, vmax);
+        __m256i q2 = quantize8_avx2(_mm256_loadu_ps(row + j + 16), vinv, half, sign_mask, vmin, vmax);
+        __m256i q3 = quantize8_avx2(_mm256_loadu_ps(row + j + 24), vinv, half, sign_mask, vmin, vmax);
+        pack32_avx2(q0, q1, q2, q3, perm, dst + j);
+    }
+    for (; j + 8 <= dim; j += 8) {
+        __m256i qi = quantize8_avx2(_mm256_loadu_ps(row + j), vinv, half, sign_mask, vmin, vmax);
+        __m128i lo = _mm256_castsi256_si128(qi);
+        __m128i hi = _mm256_extracti128_si256(qi, 1);
+        __m128i p16 = _mm_packs_epi32(lo, hi);
+        __m128i p8 = _mm_packs_epi16(p16, p16);
+        _mm_storel_epi64((__m128i *)(dst + j), p8);
+    }
+    for (; j < dim; ++j) {
+        float scaled = row[j] * inv;
+        int qv = (int)(scaled >= 0.0f ? (scaled + 0.5f) : (scaled - 0.5f));
+        if (qv > 127) {
+            qv = 127;
+        } else if (qv < -127) {
+            qv = -127;
+        }
+        dst[j] = (int8_t)qv;
+    }
+}
+#endif
+
 void quantize_f32_to_i8_batch(const float *mat,
                               size_t n,
                               size_t dim,
@@ -282,48 +445,11 @@ void quantize_f32_to_i8_batch(const float *mat,
         return;
     }
     for (size_t i = 0; i < n; ++i) {
-        const float *row = mat + i * dim;
-        int8_t *dst = out_i8 + i * dim;
-        float max_abs = 0.0f;
-        int finite_ok = 1;
-        for (size_t j = 0; j < dim; ++j) {
-            float v = row[j];
-            if (!isfinite(v)) {
-                finite_ok = 0;
-                break;
-            }
-            float a = v < 0.0f ? -v : v;
-            if (a > max_abs) {
-                max_abs = a;
-            }
-        }
-        if (!finite_ok) {
-            out_scales[i] = (float)NAN;
-            for (size_t j = 0; j < dim; ++j) {
-                dst[j] = 0;
-            }
-            continue;
-        }
-        if (max_abs == 0.0f) {
-            out_scales[i] = 0.0f;
-            for (size_t j = 0; j < dim; ++j) {
-                dst[j] = 0;
-            }
-            continue;
-        }
-        float scale = max_abs / 127.0f;
-        float inv = 127.0f / max_abs;
-        out_scales[i] = scale;
-        for (size_t j = 0; j < dim; ++j) {
-            float scaled = row[j] * inv;
-            int q = (int)(scaled >= 0.0f ? (scaled + 0.5f) : (scaled - 0.5f));
-            if (q > 127) {
-                q = 127;
-            } else if (q < -127) {
-                q = -127;
-            }
-            dst[j] = (int8_t)q;
-        }
+#ifdef __AVX2__
+        quantize_row_avx2(mat + i * dim, out_i8 + i * dim, dim, &out_scales[i]);
+#else
+        quantize_row_scalar(mat + i * dim, out_i8 + i * dim, dim, &out_scales[i]);
+#endif
     }
 }
 
