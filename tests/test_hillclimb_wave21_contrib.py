@@ -1,4 +1,6 @@
 """Wave 21 regression tests for contrib/** (PERF-105, PERF-123, BUG-217, BUG-220, install-native-host)."""
+import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -13,6 +15,54 @@ ROOT = Path(__file__).resolve().parents[1]
 TERMGLASS_DIR = ROOT / "contrib" / "hypr-terminal-glass"
 GENIE = ROOT / "contrib" / "genie" / "macshell-genie"
 INSTALL_NATIVE_HOST = ROOT / "contrib" / "helium-tab-mixer" / "install-native-host.sh"
+
+
+def _wave21_cache_root() -> Path:
+    base = os.environ.get("MACSHELL_CACHE_DIR") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+        "macshell-check",
+    )
+    return Path(base) / "wave21-contrib"
+
+
+def _termglass_source_hash() -> str:
+    h = hashlib.sha256()
+    h.update(b"wave21-termglass-v1\0")
+    source_files: list[Path] = []
+    cmake_file = TERMGLASS_DIR / "CMakeLists.txt"
+    if cmake_file.is_file():
+        source_files.append(cmake_file)
+    src_dir = TERMGLASS_DIR / "src"
+    if src_dir.is_dir():
+        for p in sorted(src_dir.rglob("*")):
+            if p.is_file():
+                source_files.append(p)
+    for p in sorted(TERMGLASS_DIR.glob("*.cmake")):
+        if p.is_file():
+            source_files.append(p)
+    for p in sorted(set(source_files)):
+        rel = p.relative_to(TERMGLASS_DIR).as_posix()
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(p.read_bytes())
+        h.update(b"\0")
+    cxx = os.environ.get("CXX") or shutil.which("c++") or shutil.which("g++") or ""
+    for cmd in (
+        [cxx, "--version"] if cxx else [],
+        ["cmake", "--version"],
+        ["pkg-config", "--modversion", "hyprland"],
+        ["pkg-config", "--cflags", "--libs", "hyprland"],
+    ):
+        if not cmd:
+            continue
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        h.update(repr(cmd).encode("utf-8"))
+        h.update(b"\0")
+        h.update(str(r.returncode).encode("ascii"))
+        h.update(b"\0")
+        h.update(r.stdout.encode("utf-8", "replace"))
+        h.update(b"\0")
+    return h.hexdigest()
 
 
 CPP_HARNESS = r"""
@@ -359,24 +409,58 @@ class TermglassWave21Test(unittest.TestCase):
             self.skipTest("cmake or pkg-config not installed")
         if subprocess.run(["pkg-config", "--exists", "hyprland"]).returncode != 0:
             self.skipTest("Hyprland dev headers not installed")
-        with tempfile.TemporaryDirectory() as td:
-            r1 = subprocess.run(
-                ["cmake", "-S", str(TERMGLASS_DIR), "-B", td, "-DCMAKE_BUILD_TYPE=Release"],
-                capture_output=True, text=True, timeout=60,
-            )
-            self.assertEqual(r1.returncode, 0, r1.stderr)
-            r2 = subprocess.run(
-                ["cmake", "--build", td, "-j4"],
-                capture_output=True, text=True, timeout=120,
-            )
-            self.assertEqual(r2.returncode, 0, f"plugin build failed:\n{r2.stdout}\n{r2.stderr}")
-            so = Path(td) / "termglass.so"
+
+        def verify_plugin(so: Path) -> None:
             self.assertTrue(so.is_file() and so.stat().st_size > 0)
             if shutil.which("nm"):
                 syms = subprocess.run(["nm", "-D", str(so)], capture_output=True, text=True, timeout=10).stdout
                 for sym in ("pluginAPIVersion", "pluginInit", "pluginExit",
                             "glDeleteProgram", "glDeleteVertexArrays", "glDeleteTextures", "glDeleteFramebuffers"):
                     self.assertIn(sym, syms)
+
+        def build_into(build_dir: str) -> Path:
+            r1 = subprocess.run(
+                ["cmake", "-S", str(TERMGLASS_DIR), "-B", build_dir, "-DCMAKE_BUILD_TYPE=Release"],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            r2 = subprocess.run(
+                ["cmake", "--build", build_dir, "-j4"],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(r2.returncode, 0, f"plugin build failed:\n{r2.stdout}\n{r2.stderr}")
+            return Path(build_dir) / "termglass.so"
+
+        if os.environ.get("MACSHELL_CHECK_NOCACHE") == "1":
+            with tempfile.TemporaryDirectory() as td:
+                so = build_into(td)
+                verify_plugin(so)
+            return
+
+        cache_root = _wave21_cache_root()
+        cache_root.mkdir(parents=True, exist_ok=True)
+        key = _termglass_source_hash()
+        entry_dir = cache_root / key
+        cached_so = entry_dir / "termglass.so"
+        lock_path = cache_root / f"{key}.lock"
+        with open(lock_path, "a+") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            if not (cached_so.is_file() and cached_so.stat().st_size > 0):
+                tmp_build = tempfile.mkdtemp(prefix=f".tmp-build-{key[:12]}-", dir=cache_root)
+                tmp_stage = cache_root / f".tmp-stage-{key[:12]}-{os.getpid()}"
+                try:
+                    built_so = build_into(tmp_build)
+                    self.assertTrue(built_so.is_file() and built_so.stat().st_size > 0)
+                    tmp_stage.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(built_so, tmp_stage / "termglass.so")
+                    if entry_dir.exists():
+                        os.replace(tmp_stage / "termglass.so", cached_so)
+                    else:
+                        os.replace(tmp_stage, entry_dir)
+                finally:
+                    shutil.rmtree(tmp_build, ignore_errors=True)
+                    shutil.rmtree(tmp_stage, ignore_errors=True)
+        verify_plugin(cached_so)
 
     def test_bug217_plugin_exit_frees_gl_resources_and_decorations(self):
         src = (TERMGLASS_DIR / "src" / "main.cpp").read_text()

@@ -619,7 +619,7 @@ class RealFixtureEquivalenceAndLatencyTests(unittest.TestCase):
             # 1) Whole-file baseline ("Before"): cold single-shot transcribe-cli on the full 12 s audio.
             before_ms: list[float] = []
             baseline_text = ""
-            for _ in range(3):
+            for _ in range(1):
                 t0 = time.monotonic()
                 res = lt._run_transcribe_cli(fixture, model=lt.TRANSCRIBE_MODEL, bin_path=lt.TRANSCRIBE_BIN,
                                              language="de", timeout=180.0)

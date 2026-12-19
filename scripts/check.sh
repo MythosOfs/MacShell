@@ -23,6 +23,8 @@ done
 # (tests/test_wpclip_qt6.py, the opt-in E2E suites), so the live display/compositor handles are dropped for every step.
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
 export MACSHELL_GATE=1
+export PYTHONDONTWRITEBYTECODE=1
+cache_base="${MACSHELL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/macshell-check}"
 step() { printf '\n== %s\n' "$1"; }
 run() { "$@" || { echo "FAILED: $*"; fail=1; }; }
 # A missing tool is a visible local skip, but a hard failure under --strict.
@@ -96,6 +98,7 @@ split_mods="test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillcl
 is_quiet_job() {
     case "$1" in
         node-test_hillclimb_wave16_eco_writing.mjs|\
+        py-test_ai3_wave6_qml_e2e_latency.py|\
         pym-test_ai3_wave1_zerofork_search.WarmLatencyBenchmarkTests|\
         pym-test_ai3_wave1_zerofork_search.HyprlandSocketAndSwrTests|\
         py-test_ai3_wave1_zerofork_search.py) return 0 ;;
@@ -271,31 +274,127 @@ try:
 except BaseException:
     print("py-" + mod + ".py")' "$@" 2>/dev/null
 }
+job_cache_policy() {
+    case "$1" in
+        py-test_check_isolation.py|\
+        py-test_check_gate.py|\
+        py-test_r3_wave5_check_cache.py)
+            echo "never" ;;
+        pym-test_repo_invariants.*|\
+        pyb-test_repo_invariants-*|\
+        py-test_repo_invariants.py|\
+        py-test_r2_wave10_allowlist_mutations.py)
+            echo "tree" ;;
+        *)
+            echo "auto" ;;
+    esac
+}
 run_one_job() {
-    local name=$1 slot=$2
+    local name=$1 slot=$2 policy
+    policy=$(job_cache_policy "$name")
     mkdir "$work/$slot"
     setsid bash -c '
-        name=$1; work=$2; slot=$3
+        name=$1; work=$2; slot=$3; policy=$4
         start=${EPOCHREALTIME/[!0-9]/}
-        case "$name" in
-            node-*) TMPDIR="$work/$slot" timeout 300 node -- "tests/${name#node-}" ;;
-            py-*) TMPDIR="$work/$slot" python3 -B -m unittest discover -s tests -p "${name#py-}" -v ;;
-            pym-*) TMPDIR="$work/$slot" PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python3 -B -m unittest -v "${name#pym-}" ;;
-            pyb-*)
-                mapfile -t ids < "$work/args/$name"
-                TMPDIR="$work/$slot" PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python3 -B -m unittest -v "${ids[@]}"
-                ;;
-        esac
+        if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ] || [ "$policy" = "never" ]; then
+            case "$name" in
+                node-*) TMPDIR="$work/$slot" timeout 300 node -- "tests/${name#node-}" ;;
+                nodeb-*)
+                    mapfile -t files < "$work/args/$name"
+                    TMPDIR="$work/$slot" timeout 300 node tests/run-all.mjs -- "${files[@]}"
+                    ;;
+                py-*) TMPDIR="$work/$slot" python3 -B -m unittest discover -s tests -p "${name#py-}" -v ;;
+                pym-*) TMPDIR="$work/$slot" PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python3 -B -m unittest -v "${name#pym-}" ;;
+                pyb-*)
+                    mapfile -t ids < "$work/args/$name"
+                    TMPDIR="$work/$slot" PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python3 -B -m unittest -v "${ids[@]}"
+                    ;;
+            esac
+        else
+            case "$name" in
+                node-*)
+                    TMPDIR="$work/$slot" timeout 300 python3 -B scripts/check-cache.py run-node \
+                        --repo . --job-id "$name" --kind node --cache-policy "$policy" --skip-lookup \
+                        -- -- "tests/${name#node-}"
+                    ;;
+                nodeb-*)
+                    mapfile -t files < "$work/args/$name"
+                    TMPDIR="$work/$slot" timeout 300 python3 -B scripts/check-cache.py run-node \
+                        --repo . --job-id "$name" --kind node-batch --cache-policy "$policy" --skip-lookup \
+                        -- tests/run-all.mjs -- "${files[@]}"
+                    ;;
+                py-*)
+                    TMPDIR="$work/$slot" python3 -B scripts/check-cache.py run-py \
+                        --repo . --job-id "$name" --cache-policy "$policy" --skip-lookup \
+                        -- discover -s tests -p "${name#py-}" -v
+                    ;;
+                pym-*)
+                    TMPDIR="$work/$slot" PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python3 -B scripts/check-cache.py run-py \
+                        --repo . --job-id "$name" --cache-policy "$policy" --skip-lookup \
+                        -- -v "${name#pym-}"
+                    ;;
+                pyb-*)
+                    mapfile -t ids < "$work/args/$name"
+                    TMPDIR="$work/$slot" PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python3 -B scripts/check-cache.py run-py \
+                        --repo . --job-id "$name" --cache-policy "$policy" --skip-lookup \
+                        -- -v "${ids[@]}"
+                    ;;
+            esac
+        fi
         rc=$?
         echo "$rc" > "$work/jobs/$name.rc"
         echo "$start ${EPOCHREALTIME/[!0-9]/} $name" > "$work/jobs/$name.time"
         exit "$rc"
-    ' _ "$name" "$work" "$slot" > "$work/jobs/$name.log" 2>&1 &
+    ' _ "$name" "$work" "$slot" "$policy" > "$work/jobs/$name.log" 2>&1 &
     printf '%s\n' "$!" >> "$work/jobpids"
     last_job_pid=$!
 }
 {
-    command -v node >/dev/null && for t in "${node_tests[@]}"; do echo "node-${t##*/}"; done
+    if command -v node >/dev/null; then
+        # Keep heavy/quiet/process.exit/node:test/globalThis/worker_threads files as solo LPT jobs;
+        # pack the remaining small *.mjs files into deterministic alphabetical batches for tests/run-all.mjs.
+        python3 -B -c 'import os, re, sys
+args_dir = sys.argv[1]
+files = sorted(sys.argv[2:])
+FORCE_SOLO = {
+    "test_hillclimb_wave5_desktop.mjs",
+    "test_hillclimb_wave2_shell.mjs",
+    "test_desktop_layout_equiv.mjs",
+    "test_hillclimb_wave16_eco_writing.mjs",
+}
+SOLO_RE = re.compile(r"\b(?:process\.exit|globalThis\b|worker_threads)\b|[\"'\'']node:test[\"'\'']")
+solo, small = [], []
+for f in files:
+    bn = os.path.basename(f)
+    if bn in FORCE_SOLO:
+        solo.append(f)
+        continue
+    try:
+        src = open(f, encoding="utf-8", errors="replace").read()
+    except OSError:
+        solo.append(f)
+        continue
+    if SOLO_RE.search(src):
+        solo.append(f)
+    else:
+        small.append(f)
+for f in solo:
+    print("node-" + os.path.basename(f))
+if small:
+    nb = 6 if len(small) >= 12 else 1
+    size = (len(small) + nb - 1) // nb
+    idx = 0
+    for start in range(0, len(small), size):
+        chunk = small[start:start + size]
+        if not chunk:
+            continue
+        idx += 1
+        name = f"nodeb-{idx}"
+        with open(os.path.join(args_dir, name), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(chunk) + "\n")
+        print(name)
+' "$work/args" "${node_tests[@]}"
+    fi
     for m in "${py_mods[@]}"; do
         m=${m##*/}
         case " $split_mods " in *" ${m%.py} "*) continue ;; esac
@@ -307,12 +406,68 @@ run_one_job() {
     wait
     cat "$work"/split/*
 } | LC_ALL=C sort > "$work/joblist"
-# Partition into main parallel pool, low-CPU sleep-bound jobs (when njobs > 1), STT drain job, and micro-latency quiet tail.
+# Single-process input-hash cache preflight: validates all cached jobs once with shared file/tree hash memos.
+if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ]; then
+    : > "$work/cache_hits"
+    cp "$work/joblist" "$work/cache_misses"
+else
+    python3 -B -c 'import json, os, sys
+joblist_p, args_dir, out_p = sys.argv[1], sys.argv[2], sys.argv[3]
+cur_pyp = os.environ.get("PYTHONPATH", "")
+tests_pyp = f"tests:{cur_pyp}" if cur_pyp else "tests"
+NEVER = {"py-test_check_isolation.py", "py-test_check_gate.py", "py-test_r3_wave5_check_cache.py"}
+TREE = {"py-test_repo_invariants.py", "py-test_r2_wave10_allowlist_mutations.py"}
+specs = []
+for line in open(joblist_p, encoding="utf-8"):
+    name = line.strip()
+    if not name:
+        continue
+    if name in NEVER:
+        policy = "never"
+    elif name in TREE or name.startswith(("pym-test_repo_invariants.", "pyb-test_repo_invariants-")):
+        policy = "tree"
+    else:
+        policy = "auto"
+    env = None
+    if name.startswith("node-"):
+        kind = "node"
+        cmd = ["node", "--", f"tests/{name[5:]}"]
+    elif name.startswith("nodeb-"):
+        kind = "node-batch"
+        files = [x.strip() for x in open(os.path.join(args_dir, name), encoding="utf-8") if x.strip()]
+        cmd = ["node", "tests/run-all.mjs", "--", *files]
+    elif name.startswith("py-"):
+        kind = "python"
+        cmd = ["unittest", "discover", "-s", "tests", "-p", name[3:], "-v"]
+    elif name.startswith("pym-"):
+        kind = "python"
+        cmd = ["unittest", "-v", name[4:]]
+        env = {"PYTHONPATH": tests_pyp}
+    elif name.startswith("pyb-"):
+        kind = "python"
+        ids = [x.strip() for x in open(os.path.join(args_dir, name), encoding="utf-8") if x.strip()]
+        cmd = ["unittest", "-v", *ids]
+        env = {"PYTHONPATH": tests_pyp}
+    else:
+        continue
+    spec = {"job_id": name, "kind": kind, "cmd": cmd, "cache_policy": policy}
+    if env is not None:
+        spec["env"] = env
+    specs.append(spec)
+with open(out_p, "w", encoding="utf-8") as fh:
+    json.dump(specs, fh)
+' "$work/joblist" "$work/args" "$work/job_specs.json"
+    python3 -B scripts/check-cache.py preflight \
+        --repo . --specs "$work/job_specs.json" --jobs-dir "$work/jobs" \
+        --hits-out "$work/cache_hits" --misses-out "$work/cache_misses"
+fi
+# Partition ONLY cache-miss jobs into main parallel pool, low-CPU sleep-bound jobs (when njobs > 1), STT drain job, and micro-latency quiet tail.
 : > "$work/main_list"
 : > "$work/quiet_order"
 : > "$work/stt_order"
 : > "$work/low_order"
 while IFS= read -r name; do
+    [ -n "$name" ] || continue
     if is_quiet_job "$name"; then
         printf '%s\n' "$name" >> "$work/quiet_order"
     elif is_stt_job "$name"; then
@@ -322,10 +477,35 @@ while IFS= read -r name; do
     else
         printf '%s\n' "$name" >> "$work/main_list"
     fi
-done < "$work/joblist"
-# Jobs without a recorded time (new ones) count as slowest.
-awk 'NR == FNR { t[$2] = $1; next } { print (($0 in t) ? t[$0] : 1e9), $0 }' \
-    "${times_file:-/dev/null}" "$work/main_list" 2>/dev/null | sort -s -k1,1gr | cut -d' ' -f2- > "$work/order"
+done < "$work/cache_misses"
+# LPT ordering at t=0: longest recorded jobs (>5s) start first; built-in heavy-job weights cover cold runs with no times file.
+lpt_times=/dev/null
+[ -n "$times_file" ] && [ -r "$times_file" ] && lpt_times=$times_file
+LC_ALL=C awk '
+    BEGIN {
+        d["pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated"] = 21.0
+        d["node-test_hillclimb_wave2_shell.mjs"] = 14.0
+        d["py-test_ai4_wave2_spotlight_scale.py"] = 12.2
+        d["pym-test_shell_hardening.TerminalGlassInstallTest"] = 12.0
+        d["py-test_r3_wave1_wall_gaming.py"] = 11.2
+        d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cmake_plugin_build_when_hyprland_headers_present"] = 11.0
+        d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenTest"] = 10.0
+        d["pym-test_repo_invariants.RepoInvariantsTest.test_qml_isolation_counterexample_corpus_and_positive_rule"] = 10.0
+        d["py-test_r2_wave10_allowlist_mutations.py"] = 8.5
+        d["pyb-test_screenshot_search-s2"] = 7.5
+        d["pym-test_hillclimb_wave19_glass_shaders.GlassRenderTests"] = 7.0
+        d["node-test_hillclimb_wave5_desktop.mjs"] = 6.0
+        d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cpp_damage_pixel_identity_and_regex_cache"] = 5.6
+        d["py-test_r2_wave6_termglass.py"] = 5.2
+        d["pyb-test_screenshot_search-s1"] = 5.0
+        d["node-test_desktop_layout_equiv.mjs"] = 5.0
+    }
+    NR == FNR { t[$2] = $1; next }
+    {
+        w = ($0 in t) ? t[$0] : (($0 in d) ? d[$0] : 4.0)
+        print w, $0
+    }
+' "$lpt_times" "$work/main_list" 2>/dev/null | LC_ALL=C sort -s -k1,1gr | cut -d' ' -f2- > "$work/order"
 [ -s "$work/order" ] || cp "$work/main_list" "$work/order"
 # Start near-zero-CPU timer sleepers at t=0 so their wall clocks overlap the main pool and quiet tail.
 ln=0
@@ -373,24 +553,94 @@ if command -v shellcheck >/dev/null; then
     # The excludes are pre-existing W-level findings in Batch-1/2 files (installer/update, assets, greeter, lock,
     # setwall); fixing them belongs to those batches so they are pinned here instead of failing every gate run.
     # New W-level findings in any other code already fail.
-    # Round-robin shard across up to 4 workers when njobs >= 4 so shellcheck finishes in ~2.5 s instead of ~7.4 s.
-    local sc_dir="$work/bg/sc" k=1 i=0 s
+    # Per-file content-hash cache (R3-PERF-004) + LPT sharding with install.sh isolated in its own shard on cold runs.
+    local sc_dir="$work/bg/sc" sc_cache_dir="$cache_base/shellcheck" k=1 s
     mkdir -p "$sc_dir"
-    [ "$njobs" -ge 4 ] && k=4
     local sc_all=()
     # shellcheck disable=SC2206 # sh_files is an intentional glob list
     sc_all=($sh_files)
-    if [ "$k" -eq 1 ] || [ "${#sc_all[@]}" -lt "$k" ]; then
-        run shellcheck -S warning \
-            --exclude=SC2010,SC2034,SC2046,SC2088,SC2115,SC2164,SC2174,SC2336,SC2337 \
-            -- "${sc_all[@]}"
+    local sc_excl="SC2010,SC2034,SC2046,SC2088,SC2115,SC2164,SC2174,SC2336,SC2337"
+    local sc_ver sc_key_base sc_hits=0
+    sc_ver=$(shellcheck --version 2>/dev/null | tr '\n' ' ')
+    sc_key_base=$(printf '%s\n-S warning --exclude=%s\n' "$sc_ver" "$sc_excl" | sha256sum | awk '{print $1}')
+    declare -A sc_hash_by_file=()
+    local sc_miss=()
+    if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ]; then
+        sc_miss=("${sc_all[@]}")
     else
+        mkdir -p "$sc_cache_dir"
+        local fh fp
+        while IFS= read -r line; do
+            fh=${line%% *}
+            fp=${line#*  }
+            sc_hash_by_file["$fp"]=$fh
+            if [ -f "$sc_cache_dir/${sc_key_base}-${fh}.ok" ]; then
+                sc_hits=$((sc_hits + 1))
+            else
+                sc_miss+=("$fp")
+            fi
+        done < <(sha256sum -- "${sc_all[@]}")
+    fi
+    if [ "${#sc_miss[@]}" -eq 0 ]; then
+        rm -f -- "$work/bg/shellcheck.run"
+        echo "shellcheck: 0 ran, $sc_hits cached"
+        return 0
+    fi
+    [ "$njobs" -ge 4 ] && k=4
+    [ "$njobs" -ge 6 ] && [ "${#sc_miss[@]}" -ge 6 ] && k=5
+    [ "${#sc_miss[@]}" -lt "$k" ] && k=${#sc_miss[@]}
+    if [ "$k" -le 1 ]; then
+        if run shellcheck -S warning \
+            --exclude=SC2010,SC2034,SC2046,SC2088,SC2115,SC2164,SC2174,SC2336,SC2337 \
+            -- "${sc_miss[@]}"; then
+            if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
+                local f fh tmp_c
+                for f in "${sc_miss[@]}"; do
+                    fh=${sc_hash_by_file["$f"]:-}
+                    [ -n "$fh" ] || continue
+                    tmp_c="$sc_cache_dir/.tmp-${sc_key_base}-${fh}.$$"
+                    : > "$tmp_c" && mv -f -- "$tmp_c" "$sc_cache_dir/${sc_key_base}-${fh}.ok"
+                done
+            fi
+        fi
+        echo "shellcheck: ${#sc_miss[@]} ran, $sc_hits cached"
+    else
+        # LPT bin-packing by file size with install.sh isolated in shard 0 so it never shares a shard with other big scripts.
+        local sc_sorted=()
+        mapfile -t sc_sorted < <(stat -c '%s %n' -- "${sc_miss[@]}" 2>/dev/null | sort -rn)
+        local has_install=0
+        local f
+        for f in "${sc_miss[@]}"; do
+            [ "$f" = "install.sh" ] && has_install=1 && break
+        done
+        local shard_weights=()
+        for ((s = 0; s < k; s++)); do
+            : > "$sc_dir/shard.$s"
+            shard_weights[s]=0
+        done
+        local entry sz fn start_s=0 best_s
+        if [ "$has_install" -eq 1 ]; then
+            printf '%s\n' "install.sh" >> "$sc_dir/shard.0"
+            start_s=1
+        fi
+        for entry in "${sc_sorted[@]}"; do
+            sz=${entry%% *}
+            fn=${entry#* }
+            [ "$has_install" -eq 1 ] && [ "$fn" = "install.sh" ] && continue
+            best_s=$start_s
+            for ((s = start_s + 1; s < k; s++)); do
+                if [ "${shard_weights[s]}" -lt "${shard_weights[best_s]}" ]; then
+                    best_s=$s
+                fi
+            done
+            printf '%s\n' "$fn" >> "$sc_dir/shard.$best_s"
+            shard_weights[best_s]=$((shard_weights[best_s] + sz))
+        done
         local sc_pids=()
         for ((s = 0; s < k; s++)); do
+            [ -s "$sc_dir/shard.$s" ] || { sc_pids[s]=""; continue; }
             local chunk=()
-            for ((i = s; i < ${#sc_all[@]}; i += k)); do
-                chunk+=("${sc_all[i]}")
-            done
+            mapfile -t chunk < "$sc_dir/shard.$s"
             : > "$work/bg/sc.$s.run"
             (
                 shellcheck -S warning \
@@ -400,18 +650,29 @@ if command -v shellcheck >/dev/null; then
                 rm -f -- "$work/bg/sc.$s.run"
                 exit "$rc"
             ) > "$sc_dir/out.$s" 2>&1 &
-            sc_pids+=("$!")
+            sc_pids[s]=$!
         done
         rm -f -- "$work/bg/shellcheck.run"
         for ((s = 0; s < k; s++)); do
+            [ -n "${sc_pids[s]}" ] || continue
             if ! wait "${sc_pids[s]}"; then
                 cat -- "$sc_dir/out.$s"
                 echo "FAILED: shellcheck shard $s"
                 fail=1
             else
                 [ -s "$sc_dir/out.$s" ] && cat -- "$sc_dir/out.$s"
+                if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
+                    local fh tmp_c
+                    while IFS= read -r f; do
+                        fh=${sc_hash_by_file["$f"]:-}
+                        [ -n "$fh" ] || continue
+                        tmp_c="$sc_cache_dir/.tmp-${sc_key_base}-${fh}.$$.$s"
+                        : > "$tmp_c" && mv -f -- "$tmp_c" "$sc_cache_dir/${sc_key_base}-${fh}.ok"
+                    done < "$sc_dir/shard.$s"
+                fi
             fi
         done
+        echo "shellcheck: ${#sc_miss[@]} ran, $sc_hits cached"
     fi
 else
     require_tool shellcheck
@@ -434,57 +695,93 @@ if [ -n "$qmllint" ]; then
                     fail=1
                 fi
             done
-            # Type categories are reported instead of disabled (missing-property/incompatible-type used to slip through
-            # silently). Remaining hits are listed; hard errors and id-shadows-member still fail the gate.
-            # Sort QML files largest-first (MacBar.qml, MacDock.qml, ...) and deal round-robin across shards for balance.
-            local ql_dir="$work/bg/ql" k=1 s i rc=0 out=""
-            mkdir -p "$ql_dir"
-            [ "$njobs" -ge 6 ] && [ "${#qml_files[@]}" -ge 6 ] && k=6
-            [ "$k" -eq 1 ] && [ "$njobs" -ge 4 ] && [ "${#qml_files[@]}" -ge 4 ] && k=4
-            local qml_sorted=()
-            mapfile -t qml_sorted < <(stat -c '%s %n' -- "${qml_files[@]}" 2>/dev/null | sort -rn | cut -d' ' -f2-)
-            [ "${#qml_sorted[@]}" -eq "${#qml_files[@]}" ] || qml_sorted=("${qml_files[@]}")
-            local ql_pids=()
-            for ((s = 0; s < k; s++)); do
-                local chunk=()
-                for ((i = s; i < ${#qml_sorted[@]}; i += k)); do
-                    chunk+=("${qml_sorted[i]}")
-                done
-                : > "$work/bg/ql.$s.run"
-                (
-                    "$qmllint" -I /usr/lib/qt6/qml --unqualified disable --missing-property warning \
-                        --missing-type warning --import disable --unused-imports disable \
-                        --attached-property-reuse disable --unresolved-type warning \
-                        --block-scope-var-declaration disable --incompatible-type warning \
-                        -- "${chunk[@]}"
-                    rc=$?
-                    rm -f -- "$work/bg/ql.$s.run"
-                    exit "$rc"
-                ) > "$ql_dir/out.$s" 2>&1 &
-                ql_pids+=("$!")
-            done
-            rm -f -- "$work/bg/qmllint.run"
-            for ((s = 0; s < k; s++)); do
-                if ! wait "${ql_pids[s]}"; then
-                    rc=$?
+            # Whole-tree cache for qmllint when 0 QML files changed (respects MACSHELL_CHECK_NOCACHE=1).
+            local ql_cache_dir="$cache_base/qmllint" ql_key="" ql_hit=0
+            if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
+                mkdir -p "$ql_cache_dir"
+                local ql_ver
+                ql_ver=$("$qmllint" --version 2>/dev/null | tr '\n' ' ')
+                ql_key=$(
+                    {
+                        printf 'v1\n%s\n' "$ql_ver"
+                        sha256sum -- "${qml_files[@]}"
+                    } | sha256sum | awk '{print $1}'
+                )
+                if [ -f "$ql_cache_dir/${ql_key}.ok" ]; then
+                    rm -f -- "$work/bg/qmllint.run"
+                    [ -s "$ql_cache_dir/${ql_key}.ok" ] && cat -- "$ql_cache_dir/${ql_key}.ok"
+                    echo "qmllint: 0 ran, ${#qml_files[@]} cached"
+                    ql_hit=1
                 fi
-            done
-            out=$(cat -- "$ql_dir"/out.*)
-            if [ "$rc" -ne 0 ]; then
-                printf '%s\n' "$out"
-                echo "FAILED: qmllint exited with $rc"
-                fail=1
-            elif printf '%s\n' "$out" | grep -qE '^Error:|Failed to open file|Could not open|No such file or directory|Unknown option'; then
-                printf '%s\n' "$out" | grep -E -A3 '^Error:|Failed to open file|Could not open|No such file or directory|Unknown option'
-                fail=1
             fi
-            # Plan 002 fixed the only id-shadows-member; keep it locked out.
-            if printf '%s\n' "$out" | grep -q '\[id-shadows-member\]'; then
-                printf '%s\n' "$out" | grep -B2 -A3 '\[id-shadows-member\]'
-                fail=1
+            if [ "$ql_hit" -eq 0 ]; then
+                # Type categories are reported instead of disabled (missing-property/incompatible-type used to slip through
+                # silently). Remaining hits are listed; hard errors and id-shadows-member still fail the gate.
+                # Sort QML files largest-first (MacBar.qml, MacDock.qml, ...) and deal round-robin across shards for balance.
+                local ql_dir="$work/bg/ql" k=1 s i rc=0 out=""
+                mkdir -p "$ql_dir"
+                [ "$njobs" -ge 6 ] && [ "${#qml_files[@]}" -ge 6 ] && k=6
+                [ "$k" -eq 1 ] && [ "$njobs" -ge 4 ] && [ "${#qml_files[@]}" -ge 4 ] && k=4
+                local qml_sorted=()
+                mapfile -t qml_sorted < <(stat -c '%s %n' -- "${qml_files[@]}" 2>/dev/null | sort -rn | cut -d' ' -f2-)
+                [ "${#qml_sorted[@]}" -eq "${#qml_files[@]}" ] || qml_sorted=("${qml_files[@]}")
+                local ql_pids=()
+                for ((s = 0; s < k; s++)); do
+                    local chunk=()
+                    for ((i = s; i < ${#qml_sorted[@]}; i += k)); do
+                        chunk+=("${qml_sorted[i]}")
+                    done
+                    : > "$work/bg/ql.$s.run"
+                    (
+                        "$qmllint" -I /usr/lib/qt6/qml --unqualified disable --missing-property warning \
+                            --missing-type warning --import disable --unused-imports disable \
+                            --attached-property-reuse disable --unresolved-type warning \
+                            --block-scope-var-declaration disable --incompatible-type warning \
+                            -- "${chunk[@]}"
+                        rc=$?
+                        rm -f -- "$work/bg/ql.$s.run"
+                        exit "$rc"
+                    ) > "$ql_dir/out.$s" 2>&1 &
+                    ql_pids+=("$!")
+                done
+                rm -f -- "$work/bg/qmllint.run"
+                for ((s = 0; s < k; s++)); do
+                    if ! wait "${ql_pids[s]}"; then
+                        rc=$?
+                    fi
+                done
+                out=$(cat -- "$ql_dir"/out.*)
+                local ql_ok=1
+                if [ "$rc" -ne 0 ]; then
+                    printf '%s\n' "$out"
+                    echo "FAILED: qmllint exited with $rc"
+                    fail=1
+                    ql_ok=0
+                elif printf '%s\n' "$out" | grep -qE '^Error:|Failed to open file|Could not open|No such file or directory|Unknown option'; then
+                    printf '%s\n' "$out" | grep -E -A3 '^Error:|Failed to open file|Could not open|No such file or directory|Unknown option'
+                    fail=1
+                    ql_ok=0
+                fi
+                # Plan 002 fixed the only id-shadows-member; keep it locked out.
+                if printf '%s\n' "$out" | grep -q '\[id-shadows-member\]'; then
+                    printf '%s\n' "$out" | grep -B2 -A3 '\[id-shadows-member\]'
+                    fail=1
+                    ql_ok=0
+                fi
+                types=$(printf '%s\n' "$out" | grep -oE '\[(missing-property|missing-type|unresolved-type|incompatible-type)\]' | sort | uniq -c | tr '\n' ' ')
+                if [ -n "$types" ]; then
+                    echo "reported (non-fatal, file-level qmllint disable is the follow-up): $types"
+                fi
+                if [ "$ql_ok" -eq 1 ] && [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ] && [ -n "$ql_key" ]; then
+                    local tmp_ql="$ql_cache_dir/.tmp-${ql_key}.$$"
+                    if [ -n "$types" ]; then
+                        printf 'reported (non-fatal, file-level qmllint disable is the follow-up): %s\n' "$types" > "$tmp_ql"
+                    else
+                        : > "$tmp_ql"
+                    fi
+                    mv -f -- "$tmp_ql" "$ql_cache_dir/${ql_key}.ok"
+                fi
             fi
-            types=$(printf '%s\n' "$out" | grep -oE '\[(missing-property|missing-type|unresolved-type|incompatible-type)\]' | sort | uniq -c | tr '\n' ' ')
-            [ -n "$types" ] && echo "reported (non-fatal, file-level qmllint disable is the follow-up): $types"
         fi
     fi
 else
@@ -536,11 +833,11 @@ bg_start qmllint
 bg_start smoke
 bg_start js
 # Main parallel test pool with CPU-budget reservation:
-# - While sharded static checks (qmllint x4, shellcheck x4, smoke, js) run (~3-4 s), main pool caps to stt_allow
-#   (njobs - 10 = 6 on 16-thread hosts) so static checks + top 6 longest jobs fill all 16 threads without oversubscribing.
-# - On >=12-thread hosts, the instant static checks finish, the 10-thread STT suite launches right alongside those
-#   stt_allow (6) jobs (10 + 6 = 16 == njobs, exact thread-budget match), then expands to full njobs once STT finishes.
-# - On smaller hosts (<12 threads), STT runs strictly alone after the main pool drains.
+# - While sharded static checks run (~2-3 s), keep at least 4 main-pool slots (when njobs >= 8) so heavy LPT jobs
+#   start immediately at t=0 without waiting for static checks to drain.
+# - On >=8-thread hosts, reserve realistic 6 threads (or min(6, njobs-2)) for STT (measured avg ~5.7 cores) instead
+#   of 10, so the rest of the pool keeps moving without CPU thrashing, then expand to full njobs once STT finishes.
+# - On smaller hosts (<8 threads), STT runs strictly alone after the main pool drains.
 (
     bg_live() {
         local c=0 f
@@ -548,8 +845,10 @@ bg_start js
         echo "$c"
     }
     stt_allow=0
-    if [ "$njobs" -ge 12 ]; then
-        stt_allow=$((njobs - 10))
+    if [ "$njobs" -ge 8 ]; then
+        stt_reserve=6
+        [ "$stt_reserve" -gt $((njobs - 2)) ] && stt_reserve=$((njobs - 2))
+        stt_allow=$((njobs - stt_reserve))
         [ "$stt_allow" -lt 2 ] && stt_allow=2
     fi
     stt_started=0
@@ -582,7 +881,11 @@ bg_start js
         bgl=$(bg_live)
         if [ "$bgl" -gt 0 ]; then
             local b=$((njobs - bgl))
-            [ "$b" -lt 1 ] && b=1
+            if [ "$njobs" -ge 8 ] && [ "$b" -lt 4 ]; then
+                b=4
+            elif [ "$b" -lt 1 ]; then
+                b=1
+            fi
             echo "$b"
         elif [ "$stt_allow" -gt 0 ] && [ "$stt_done" = 0 ]; then
             echo "$stt_allow"
@@ -600,7 +903,7 @@ bg_start js
             [ "$stt_started" = 1 ] && [ "$stt_done" = 0 ] && cur=$((cur - 1))
             cap=$(cap_now)
             [ "$cur" -lt "$cap" ] && break
-            if [ "$stt_started" = 0 ] && [ "$stt_allow" -gt 0 ]; then
+            if [ "$stt_started" = 0 ] && [ "$stt_done" = 0 ] && [ "$stt_allow" -gt 0 ]; then
                 sleep 0.1
             elif [ "$(jobs -rp | wc -l)" -gt 0 ]; then
                 wait -n
@@ -800,14 +1103,62 @@ wait "$sched"
 for pid in "${low_pids[@]}"; do
     wait "$pid" || true
 done
-[ -n "$times_file" ] && cat "$work"/jobs/*.time 2>/dev/null | awk '{ printf "%.1f %s\n", ($2 - $1) / 1e6, $3 }' > "$times_file.tmp" &&
-    mv -f -- "$times_file.tmp" "$times_file"
+if [ -n "$times_file" ]; then
+    python3 -B -c 'import glob, os, sys
+tf, jobs_dir = sys.argv[1], sys.argv[2]
+prev = {}
+if os.path.isfile(tf):
+    for line in open(tf, encoding="utf-8", errors="replace"):
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2:
+            prev[parts[1]] = parts[0]
+for p in glob.glob(os.path.join(jobs_dir, "*.time")):
+    parts = open(p, encoding="utf-8", errors="replace").read().strip().split()
+    if len(parts) >= 3:
+        prev[parts[2]] = f"{(int(parts[1]) - int(parts[0])) / 1e6:.1f}"
+tmp = tf + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    for k in sorted(prev):
+        fh.write(f"{prev[k]} {k}\n")
+os.replace(tmp, tf)' "$times_file" "$work/jobs"
+fi
 
 step "node tests"
+node_ran=0
+node_jobs=0
+node_cached_jobs=0
+node_ran_jobs=0
 if command -v node >/dev/null; then
-    for t in "${node_tests[@]}"; do
-        show_job "node-${t##*/}" "timeout 300 node -- $t"
-    done
+    while IFS= read -r name; do
+        case "$name" in
+            node-*)
+                node_jobs=$((node_jobs + 1))
+                show_job "$name" "timeout 300 node -- tests/${name#node-}"
+                node_ran=$((node_ran + 1))
+                if [ -f "$work/jobs/$name.cached" ]; then
+                    node_cached_jobs=$((node_cached_jobs + 1))
+                else
+                    node_ran_jobs=$((node_ran_jobs + 1))
+                fi
+                ;;
+            nodeb-*)
+                node_jobs=$((node_jobs + 1))
+                show_job "$name" "node batch: $name"
+                batch_n=$(awk '/^NODE_BATCH_RAN [0-9]+ files$/ { n = $2 } END { print n + 0 }' "$work/jobs/$name.log")
+                node_ran=$((node_ran + batch_n))
+                if [ -f "$work/jobs/$name.cached" ]; then
+                    node_cached_jobs=$((node_cached_jobs + 1))
+                else
+                    node_ran_jobs=$((node_ran_jobs + 1))
+                fi
+                ;;
+        esac
+    done < "$work/joblist"
+    echo "node tests: ran $node_ran files in $node_jobs jobs ($node_ran_jobs ran, $node_cached_jobs cached; expected ${#node_tests[@]})"
+    if [ "$node_ran" != "${#node_tests[@]}" ]; then
+        echo "FAILED: node test file count mismatch (ran $node_ran, expected ${#node_tests[@]})"
+        fail=1
+    fi
 else
     require_tool node
 fi
@@ -815,12 +1166,19 @@ fi
 step "python tests"
 py_ran=0
 py_jobs=0
+py_cached_jobs=0
+py_ran_jobs=0
 py_logs=()
 while IFS= read -r name; do
     case "$name" in py-* | pym-* | pyb-*) ;; *) continue ;; esac
     py_jobs=$((py_jobs + 1))
     show_job "$name" "python tests: ${name#py*-}"
     py_logs+=("$work/jobs/$name.log")
+    if [ -f "$work/jobs/$name.cached" ]; then
+        py_cached_jobs=$((py_cached_jobs + 1))
+    else
+        py_ran_jobs=$((py_ran_jobs + 1))
+    fi
 done < "$work/joblist"
 if [ "${#py_logs[@]}" -gt 0 ]; then
     py_ran=$(awk '
@@ -829,11 +1187,12 @@ if [ "${#py_logs[@]}" -gt 0 ]; then
         END { print sum + last }
     ' "${py_logs[@]}")
 fi
-echo "python tests: ran $py_ran tests in $py_jobs jobs (discover loads $py_expected)"
+echo "python tests: ran $py_ran tests in $py_jobs jobs ($py_ran_jobs ran, $py_cached_jobs cached; discover loads $py_expected)"
 if [ "$py_ran" != "$py_expected" ]; then
     echo "FAILED: python test count mismatch (ran $py_ran, expected $py_expected)"
     fail=1
 fi
+echo "cache summary: $((node_ran_jobs + py_ran_jobs)) ran, $((node_cached_jobs + py_cached_jobs)) cached (MACSHELL_CHECK_NOCACHE=${MACSHELL_CHECK_NOCACHE:-0})"
 
 step "e2e (compositor)"
 # The compositor suites need gpu-job and a private display, so they stay opt-in locally but are never a silent skip:

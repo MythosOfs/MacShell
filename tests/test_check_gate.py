@@ -61,6 +61,14 @@ class CheckGateWiringTest(unittest.TestCase):
         # Already wired as its own rendered step; running it twice would double GPU work.
         self.assertIn("tests/e2e/settings-scroll.sh) continue", CHECK)
 
+    def test_result_and_shellcheck_caches_respect_nocache_and_verify_counts(self):
+        self.assertIn("MACSHELL_CHECK_NOCACHE", CHECK)
+        self.assertIn("scripts/check-cache.py", CHECK)
+        self.assertIn("tests/run-all.mjs", CHECK)
+        self.assertIn("node test file count mismatch", CHECK)
+        self.assertIn("python test count mismatch", CHECK)
+        self.assertIn("cache summary:", CHECK)
+
 
 if __name__ == "__main__":
     unittest.main()

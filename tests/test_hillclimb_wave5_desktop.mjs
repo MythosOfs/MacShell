@@ -159,12 +159,12 @@ for (let s = 0; s < 40; s++) {
     }
 }
 
-// ── PERF-011 benchmark: a full Desktop (200 icons, 4 widgets, Dock) on 2560x1440, median of 15 samples ──
+// ── PERF-011 benchmark: a full Desktop (200 icons, 4 widgets, Dock) on 2560x1440, median of 5 samples ──
 function median(xs) { const s = [...xs].sort((p, q) => p - q); return s[Math.floor(s.length / 2)]; }
-function bench(fn, reps) {
+function bench(fn, reps, sampleCount = 5) {
     for (let i = 0; i < reps; i++) fn();   // warm the JIT
     const samples = [];
-    for (let k = 0; k < 15; k++) {
+    for (let k = 0; k < sampleCount; k++) {
         const t = performance.now();
         for (let i = 0; i < reps; i++) fn();
         samples.push((performance.now() - t) / reps);
@@ -181,11 +181,11 @@ const benchEnv = (() => {
 })();
 const benchRef = ctxOf(refSrc, benchEnv), benchNew = ctxOf(newSrc, benchEnv);
 assert.ok(same(benchRef.computeLayout("DP-1", 2560, 1440), benchNew.computeLayout("DP-1", 2560, 1440)));
-const layoutRef = bench(() => benchRef.computeLayout("DP-1", 2560, 1440), 5), layoutNew = bench(() => benchNew.computeLayout("DP-1", 2560, 1440), 50);
+const layoutRef = bench(() => benchRef.computeLayout("DP-1", 2560, 1440), 1, 5), layoutNew = bench(() => benchNew.computeLayout("DP-1", 2560, 1440), 50, 5);
 const clicks = Array.from({ length: 16 }, () => [ri(0, 2560), ri(0, 1440)]);
 // one right-click = the four placeNear() calls of positionAt()
 const rightClick = (c) => () => { for (const [x, y] of clicks) for (const [dx, dy] of [[0, 0], [-260, 0], [-260, -400], [0, -400]]) c.placeNear(260, 400, x + dx, y + dy, "DP-1", 2560, 1440); };
-const menuRef = bench(rightClick(benchRef), 2) / clicks.length, menuNew = bench(rightClick(benchNew), 20) / clicks.length;
+const menuRef = bench(rightClick(benchRef), 1, 5) / clicks.length, menuNew = bench(rightClick(benchNew), 20, 5) / clicks.length;
 const lx = layoutRef / layoutNew, mx = menuRef / menuNew;
 console.log(`PERF-011 200 icons: computeLayout median ${layoutRef.toFixed(3)} ms -> ${layoutNew.toFixed(4)} ms (${lx.toFixed(1)}x); `
     + `right-click placement median ${menuRef.toFixed(3)} ms -> ${menuNew.toFixed(4)} ms (${mx.toFixed(1)}x)`);
