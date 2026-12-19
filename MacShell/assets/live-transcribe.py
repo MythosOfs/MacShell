@@ -70,13 +70,30 @@ DAEMON_IDLE_TIMEOUT = float(os.environ.get("MACSHELL_TRANSCRIBE_IDLE", "600") or
 SHELL_AI_SOCKET_PATH = os.environ.get("MACSHELL_SHELL_AI_SOCKET", "")
 SUMMARY_ENDPOINT = os.environ.get("MACSHELL_SUMMARY_ENDPOINT", "")
 
-STREAM_MIN_CHUNK_S = 2.5
-STREAM_MAX_CHUNK_S = 7.0
+def _env_float(name: str, default: float, lo: float, hi: float) -> float:
+    """Parse a float env var and clamp it into [lo, hi]; invalid/empty falls back to default."""
+    raw = os.environ.get(name, "")
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if val != val:  # NaN
+        return default
+    return max(lo, min(hi, val))
+
+
+# AI3-PERF-004: tighter VAD windows keep the final Stop-to-Text tail short (< 150 ms in-process).
+STREAM_MIN_CHUNK_S = _env_float("MACSHELL_STT_STREAM_MIN_CHUNK_S", 1.6, 0.3, 10.0)
+STREAM_MAX_CHUNK_S = _env_float("MACSHELL_STT_STREAM_MAX_CHUNK_S", 5.5, 1.0, 30.0)
+if STREAM_MAX_CHUNK_S < STREAM_MIN_CHUNK_S:
+    STREAM_MAX_CHUNK_S = STREAM_MIN_CHUNK_S
 STREAM_OVERLAP_S = 0.45
 STREAM_VAD_FRAME_MS = 30
 STREAM_VAD_SILENCE_MS = 240
 STREAM_VAD_RMS_THRESHOLD = 350.0
-STREAM_POLL_INTERVAL_S = 0.25
+STREAM_POLL_INTERVAL_S = _env_float("MACSHELL_STT_STREAM_POLL_S", 0.10, 0.02, 2.0)
 _L = {}
 
 
@@ -150,13 +167,21 @@ def _env_or(name: str, default: str) -> str:
     return value if value else default
 
 
-TRANSCRIBE_BIN = _env_or(
-    "MACSHELL_TRANSCRIBE_BIN",
-    _first_existing(
-        os.path.join(HOME, "models", "macshell-ai-bench", "tools", "transcribe.cpp", "build", "bin", "transcribe-cli"),
+def _discover_transcribe_bin(home: str | None = None, env: dict | None = None) -> str:
+    """Resolve transcribe-cli: explicit env > r3 fast build > stock build > PATH (AI3-PERF-004)."""
+    e = os.environ if env is None else env
+    h = HOME if home is None else home
+    override = e.get("MACSHELL_TRANSCRIBE_BIN", "")
+    if override:
+        return override
+    return _first_existing(
+        os.path.join(h, "models", "macshell-ai-bench", "r3", "builds", "transcribe-fast", "bin", "transcribe-cli"),
+        os.path.join(h, "models", "macshell-ai-bench", "tools", "transcribe.cpp", "build", "bin", "transcribe-cli"),
         _which("transcribe-cli"),
-    ),
-)
+    )
+
+
+TRANSCRIBE_BIN = _discover_transcribe_bin()
 TRANSCRIBE_MODEL = _env_or(
     "MACSHELL_TRANSCRIBE_MODEL",
     os.path.join(HOME, "models", AI_RUNTIME.DEFAULT_MODELS["stt"]),
@@ -440,6 +465,60 @@ def _shell_ai_socket_path(override: str | None = None) -> str:
     if SHELL_AI_SOCKET_PATH:
         return SHELL_AI_SOCKET_PATH
     return os.path.join(_load("ai_core").runtime_dir(), "macshell-shell-ai.sock")
+
+
+PREWARM_MIN_VRAM_BYTES = 6 * 1024 ** 3
+
+
+def _prewarm_summary_once() -> bool:
+    """Non-blocking recording prewarm ping to shell-ai (AI3-PERF-005); never starts a server or gpu-job."""
+    if os.environ.get("MACSHELL_SUMMARY_RESIDENT", "1") == "0":
+        return False
+    if os.environ.get("MACSHELL_STT_PREWARM_SUMMARY", "1") == "0":
+        return False
+    try:
+        core = _shared_core()
+        free = core.vram_free_bytes()
+    except (OSError, ValueError, RuntimeError, AttributeError):
+        return False
+    if free is None or int(free) < PREWARM_MIN_VRAM_BYTES:
+        return False
+    sock = _shell_ai_socket_path()
+    if not sock or not os.path.exists(sock):
+        return False
+    try:
+        s = _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM)
+        try:
+            s.settimeout(0.75)
+            s.connect(sock)
+            # shell_ai_core supports op="prewarm" (a "warm" alias is not part of its protocol).
+            s.sendall((_json().dumps({"op": "prewarm", "source": "live-transcribe"}) + "\n").encode())
+        finally:
+            s.close()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _prewarm_summary_worker() -> None:
+    try:
+        _prewarm_summary_once()
+    except Exception:  # noqa: BLE001 - prewarm is best-effort and must never surface
+        pass
+
+
+def _spawn_summary_prewarm() -> Any:
+    """Start one short-lived daemon thread for recording prewarm; errors are silently ignored."""
+    if os.environ.get("MACSHELL_SUMMARY_RESIDENT", "1") == "0":
+        return None
+    if os.environ.get("MACSHELL_STT_PREWARM_SUMMARY", "1") == "0":
+        return None
+    try:
+        th = _threading().Thread(target=_prewarm_summary_worker, name="stt-summary-prewarm", daemon=True)
+        th.start()
+        return th
+    except (OSError, RuntimeError):
+        return None
 
 
 def summarize_via_resident_server(
@@ -855,15 +934,22 @@ _NATIVE_LIBS: dict = {}
 
 
 def discover_transcribe_lib(bin_path: str = "") -> str:
-    """Find libtranscribe.so ONLY via explicit env, beside the used transcribe-cli, or system paths.
+    """Find libtranscribe.so ONLY via explicit env, MacShell's CPU-only prefix, transcribe-fast, or system paths.
 
+    AI3-BUG-010: precedence MACSHELL_TRANSCRIBE_LIB > ~/.local/lib/macshell-stt > transcribe-fast > stock.
     Never scans third-party application bundles (e.g. OpenKodo's cpu-vulkan package): loading a foreign
     Vulkan-enabled build outside gpu-job is forbidden.
     """
     env = os.environ.get("MACSHELL_TRANSCRIBE_LIB", "")
     if env:
-        return env if os.path.isfile(env) else ""
-    cands: list[str] = []
+        return os.path.realpath(env) if os.path.isfile(env) else ""
+    bench = os.path.join(HOME, "models", "macshell-ai-bench")
+    transcribe_src = os.path.join(bench, "tools", "transcribe.cpp")
+    cands: list[str] = [
+        os.path.join(HOME, ".local", "lib", "macshell-stt", "libtranscribe.so"),
+        os.path.join(bench, "r3", "builds", "transcribe-fast", "lib", "libtranscribe.so"),
+        os.path.join(bench, "r3", "builds", "transcribe-fast", "lib64", "libtranscribe.so"),
+    ]
     if bin_path:
         bdir = os.path.dirname(os.path.abspath(bin_path))
         cands.extend([
@@ -872,6 +958,11 @@ def discover_transcribe_lib(bin_path: str = "") -> str:
             os.path.join(bdir, "..", "lib64", "libtranscribe.so"),
         ])
     cands.extend([
+        os.path.join(transcribe_src, "build-shared", "lib", "libtranscribe.so"),
+        os.path.join(transcribe_src, "build-shared", "src", "libtranscribe.so"),
+        os.path.join(transcribe_src, "build", "lib", "libtranscribe.so"),
+        os.path.join(transcribe_src, "build", "src", "libtranscribe.so"),
+        os.path.join(transcribe_src, "src", "libtranscribe.so"),
         "/usr/lib/libtranscribe.so",
         "/usr/lib64/libtranscribe.so",
         "/usr/local/lib/libtranscribe.so",
@@ -938,6 +1029,27 @@ def _native_ctypes(lib_path: str):
         ]
 
     loaded = c.CDLL(lib_path)
+    # AI3-BUG-010: verify the library's public struct sizes BEFORE any *_init() call can write into our buffers.
+    try:
+        abi_size = loaded.transcribe_abi_struct_size
+    except AttributeError as err:
+        raise OSError("libtranscribe.so lacks transcribe_abi_struct_size ABI guard") from err
+    abi_size.restype = c.c_size_t
+    abi_size.argtypes = [c.c_int]
+    for which, struct_cls, label in (
+        (0, ModelLoadParams, "ModelLoadParams"),
+        (1, SessionParams, "SessionParams"),
+        (2, RunParams, "RunParams"),
+    ):
+        try:
+            got = int(abi_size(which))
+        except (TypeError, ValueError, OverflowError) as err:
+            raise OSError(f"libtranscribe ABI query failed for {label}: {err}") from err
+        want = int(c.sizeof(struct_cls))
+        if got == 0 or got != want:
+            raise OSError(
+                f"libtranscribe ABI size mismatch for {label}: library={got} binding={want}"
+            )
     loaded.transcribe_model_load_file.restype = c.c_int
     loaded.transcribe_model_load_file.argtypes = [c.c_char_p, c.POINTER(ModelLoadParams), c.POINTER(c.c_void_p)]
     loaded.transcribe_model_load_params_init.restype = None
@@ -2050,6 +2162,7 @@ class Daemon:
                 )
                 self.streamer = streamer
                 streamer.start()
+            _spawn_summary_prewarm()
             self._notify_event()
             return self.status()
 
@@ -2519,8 +2632,19 @@ def _client_with_daemon(req: dict[str, Any], timeout: float) -> dict[str, Any]:
         return {"ok": False, "error": "no-daemon"}
 
 
+def _safe_req_id(val: Any) -> int | str | None:
+    """AI3-BUG-011: mirror only int (not bool) or short str request ids; reject list/dict/etc."""
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        return val[:64]
+    return None
+
+
 def _client_request(req: dict[str, Any], client: Any) -> None:
-    req_id = req.get("id", req.get("reqId", 0))
+    req_id = _safe_req_id(req.get("id", req.get("reqId", 0)))
     cmd = str(req.get("cmd") or req.get("op") or "")
     ac = _load("ai_core")
     if cmd == "subscribe":
