@@ -1,9 +1,13 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Effects
 import "shared/LiquidGlass.js" as LiquidGlass
 
 Item {
     property var barCtx: null
+    // false: the backdrop is static (still wallpaper/menu bar) — scheduleUpdate() refreshes the capture
+    // explicitly, so no per-frame GPU re-renders are needed. Default true keeps existing callers unchanged.
+    property bool liveBackdrop: true
         id: g
         property Item backdrop: null
         property url shaderUrl: ""
@@ -82,7 +86,7 @@ Item {
                     id: bsrc
                     sourceItem: lg.glassFlip ? null : g.backdrop
                     hideSource: true
-                    live: true
+                    live: g.liveBackdrop
                     visible: false
                     // screen region behind the (possibly scaled) slab: scaled about the slab's top-left corner (= bx, by)
                     sourceRect: Qt.rect(g.bx - (lg.p + lg.m) * g.capScale, g.by - (lg.p + lg.m) * g.capScale,
@@ -105,7 +109,7 @@ Item {
                 ShaderEffectSource {
                     id: bblur
                     sourceItem: bblurFx
-                    live: true
+                    live: g.liveBackdrop
                     mipmap: true
                     visible: false
                 }

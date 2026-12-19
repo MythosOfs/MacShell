@@ -276,6 +276,19 @@ for (const [name, src] of [
     assert.equal(evalRunning({ visible: true }, null), false);
     assert.equal(evalRunning({ visible: true }, { reduceMotion: true, earbudsState: { connected: true } }), false);
     assert.equal(evalRunning({ visible: false }, { reduceMotion: false, earbudsState: { connected: true } }), false);
+
+    // R6-WAVE4: re-opening resets the phase delta so the first frame has no clamped 100 ms jump
+    assert.match(waveBlock, /onRunningChanged:\s*if\s*\(running\)\s*budsStage\.lastWaveMs\s*=\s*0/,
+        "waveTimer must reset lastWaveMs when it (re)starts");
+}
+
+// ── 3b. R6-WAVE4: LockScreen pointer light has no idle 12.5 Hz wakeup ──
+{
+    const lockSrc = read("MacLock/LockScreen.qml");
+    assert.match(lockSrc, /HoverHandler\s*\{\s*id:\s*lightHover[\s\S]{0,220}?onPointChanged:/,
+        "LockScreen lightHover must update on point changes only");
+    assert.doesNotMatch(lockSrc, /Timer\s*\{\s*interval:\s*80;\s*repeat:\s*true;\s*running:\s*lightHover/,
+        "no periodic 80 ms lightHover timer may remain");
 }
 
 // ── 4. R3-PERF-012: MacGreeter/shell.qml updates gs.now only on minute change ──

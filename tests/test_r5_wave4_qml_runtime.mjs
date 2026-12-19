@@ -59,8 +59,42 @@ test("R5-WAVE4 ClockWidget: 1 Hz timer, minuteKey-driven displayTime, Behavior o
 
     // ticks glide on the render thread instead of being re-evaluated 30x per second
     const ticks = src.slice(src.indexOf("model: 60"));
-    assert.match(ticks, /Behavior on opacity\s*\{\s*NumberAnimation\s*\{\s*duration:\s*950;\s*easing\.type:\s*Easing\.Linear\s*\}\s*\}/,
-        "tick delegates must interpolate opacity with a 950 ms linear NumberAnimation");
+    assert.match(ticks, /Behavior on opacity\s*\{\s*enabled:\s*!w\.wrapReset && !w\.preview && w\.visible && !w\.occluded\s*;?\s*NumberAnimation\s*\{\s*duration:\s*950;\s*easing\.type:\s*Easing\.Linear\s*\}\s*\}/,
+        "tick delegates must interpolate opacity with a 950 ms linear NumberAnimation gated off on wrap/preview/hidden/occluded");
+
+    // R6-WAVE4 wrap guard: wrapReset must be set when secs decrease (59 -> 0) so the 60 ticks jump instead
+    // of fading backwards, and it must clear again on the next normal tick.
+    assert.match(src, /property bool wrapReset:\s*false/, "ClockWidget must declare wrapReset");
+    assert.match(src, /onTriggered:\s*w\.applyNow\(new Date\(\)\)/, "timer must update via applyNow()");
+    const fnMatch = src.match(/function applyNow\(d\)\s*\{([\s\S]*?)\n    \}/);
+    assert.ok(fnMatch, "ClockWidget must declare applyNow()");
+    const applyNow = new Function("w", "d", fnMatch[1]);
+    const fake = { wrapReset: false, prevSecs: 59.4, now: null };
+    applyNow(fake, new Date(2026, 0, 1, 12, 0, 0, 200));
+    assert.equal(fake.wrapReset, true, "59 -> 0 must set wrapReset and disable the opacity Behavior");
+    assert.equal(fake.prevSecs, 0.2);
+    applyNow(fake, new Date(2026, 0, 1, 12, 0, 1, 200));
+    assert.equal(fake.wrapReset, false, "normal 0 -> 1 tick must clear wrapReset so steps fade again");
+    assert.equal(fake.prevSecs, 1.2);
+    applyNow(fake, new Date(2026, 0, 1, 12, 0, 2, 200));
+    assert.equal(fake.wrapReset, false, "normal 1 -> 2 tick must keep the Behavior enabled");
+});
+
+// ── 1b. R6-WAVE4 LGlass: liveBackdrop opt-out gates the live FBO capture ──
+test("R6-WAVE4 LGlass: liveBackdrop gates bsrc.live and bblur.live", () => {
+    const src = read("MacShell/LGlass.qml");
+    assert.match(src, /property bool liveBackdrop:\s*true/,
+        "LGlass must declare liveBackdrop with default true (preserves existing callers)");
+    const bsrcIdx = src.indexOf("id: bsrc");
+    assert.ok(bsrcIdx >= 0, "bsrc ShaderEffectSource must exist");
+    const bsrcBody = block(src, src.lastIndexOf("{", bsrcIdx));
+    assert.match(bsrcBody, /\blive:\s*[^\n]*liveBackdrop/,
+        "bsrc.live must be bound to liveBackdrop so static backdrops do not re-render every frame");
+    const bblurIdx = src.indexOf("id: bblur\n");
+    assert.ok(bblurIdx >= 0, "bblur ShaderEffectSource must exist");
+    const bblurBody = block(src, src.lastIndexOf("{", bblurIdx));
+    assert.match(bblurBody, /\blive:\s*[^\n]*liveBackdrop/,
+        "bblur.live must be bound to liveBackdrop");
 });
 
 // ── 2. MacWidgets: both writing FileViews are atomic ──

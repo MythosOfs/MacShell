@@ -2,6 +2,7 @@
  // styles: "light" | "dark" | "liquid"
  // sizes: Small 168x168 · Medium 358x168 · Large 358x354
 
+pragma ComponentBehavior: Bound
 import QtQuick
 import "shared/Fonts.js" as Fonts
 import "shared"
@@ -74,6 +75,16 @@ Item {
     height: (isLarge ? 354 : 168) * scaleF
 
     property var now: new Date()
+    property real prevSecs: -1
+    // true on the tick that wraps the minute (59 -> 0): all 60 tick targets jump at once, so the
+    // opacity Behavior must be disabled for that tick instead of fading every tick backwards.
+    property bool wrapReset: false
+    function applyNow(d) {
+        var nextSecs = d.getSeconds() + d.getMilliseconds() / 1000
+        w.wrapReset = w.prevSecs >= 0 && nextSecs < w.prevSecs
+        w.prevSecs = nextSecs
+        w.now = d
+    }
 
     // R5-WAVE4: 1 Hz instead of 33 ms. The dial ticks are interpolated on the render thread by a
     // `Behavior on opacity` (see the Repeater delegate below), so the JS engine wakes up once a second
@@ -83,10 +94,10 @@ Item {
         interval: 1000
         repeat: true
         running: !w.preview && w.visible && !w.occluded
-        onTriggered: w.now = new Date()
+        onTriggered: w.applyNow(new Date())
     }
-    onOccludedChanged: if (!occluded && !preview) now = new Date()
-    onVisibleChanged: if (visible && !preview) now = new Date()
+    onOccludedChanged: if (!occluded && !preview) applyNow(new Date())
+    onVisibleChanged: if (visible && !preview) applyNow(new Date())
 
     // The minute is all `displayTime` depends on, so it is extracted into its own key: the text only
     // re-evaluates when the minute actually changed (once a minute), not on every 1 Hz tick.
@@ -108,7 +119,10 @@ Item {
             liveTime = t
     }
     onMinuteKeyChanged: w.syncMinute()
-    Component.onCompleted: w.syncMinute()
+    Component.onCompleted: {
+        w.prevSecs = w.now.getSeconds() + w.now.getMilliseconds() / 1000
+        w.syncMinute()
+    }
 
     readonly property string displayTime:
         preview ? previewTime : w.liveTime
@@ -257,7 +271,10 @@ Item {
             opacity: (w.dark ? 0.9 : 1.0) * (ahead + (past - ahead) * frac)
             // R5-WAVE4: the 1 Hz tick only sets the target opacity; the render thread glides between
             // the two values (950 of 1000 ms, linear), so the sweep stays smooth without JS wakeups.
-            Behavior on opacity { NumberAnimation { duration: 950; easing.type: Easing.Linear } }
+            Behavior on opacity {
+                enabled: !w.wrapReset && !w.preview && w.visible && !w.occluded
+                NumberAnimation { duration: 950; easing.type: Easing.Linear }
+            }
         }
     }
 

@@ -213,9 +213,18 @@ function extractTimer(src, id) {
 // ── PERF-023: 83/50/250 ms timers only run while visible and (where relevant) animating ──
 {
     assert.match(screen, /readonly property bool onScreen: ls\.visible && ls\.isPrimary && ls\.shown && !ls\.leaving/);
-    const t83 = screen.slice(screen.indexOf("interval: 83") - 60, screen.indexOf("interval: 83") + 260);
-    assert.match(t83, /running: ls\.onScreen && \(wallVideo\.active \|\| canvasBgLoader\.active\)/,
-        "83 ms glass refresh timer gated on onScreen + active video");
+    const t83 = screen.slice(screen.indexOf("interval: 83") - 60, screen.indexOf("interval: 83") + 400);
+    assert.match(t83, /running: ls\.onScreen && \(wallVideo\.active \|\| canvasBgLoader\.active\) && ls\.glassChainActive && !ls\.leaving/,
+        "83 ms glass refresh timer gated on onScreen + active video + glass chain + not leaving");
+
+    // R6-WAVE4: pointer light no longer polls clock.mapToItem at 12.5 Hz while the cursor is idle
+    assert.match(screen, /HoverHandler\s*\{\s*id:\s*lightHover[\s\S]{0,220}?onPointChanged:\s*ls\.updateLight\(\)/,
+        "lightHover must react to onPointChanged instead of a periodic timer");
+    assert.doesNotMatch(screen, /interval:\s*80;\s*repeat:\s*true;\s*running:\s*lightHover/,
+        "no 80 ms lightHover timer may remain (idle wakeup over the clock)");
+    const lightFn = extractFunction(screen, "updateLight");
+    assert.match(lightFn, /clock\.mapToItem\(ls,/,
+        "updateLight must compute the clock position from the cached handler point on change only");
     assert.match(screen, /interval: 250; repeat: true; running: ls\.onScreen && ls\.liveKind !== ""/,
         "250 ms live timer must stop while hidden/leaving");
     assert.match(screen, /running: \(ls\.lyricsMode \|\| ls\.lyrT > 0\.01\) && ls\.posPlaying && ls\.onScreen && ls\.lyrStatus === "synced"/,

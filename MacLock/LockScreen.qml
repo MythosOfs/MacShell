@@ -213,7 +213,7 @@ Item {
     }
     Timer {
         interval: 83; repeat: true
-        running: ls.onScreen && (wallVideo.active || canvasBgLoader.active)
+        running: ls.onScreen && (wallVideo.active || canvasBgLoader.active) && ls.glassChainActive && !ls.leaving
         onTriggered: { sceneTex.scheduleUpdate(); glassTex.scheduleUpdate(); }
     }
     MultiEffect {
@@ -821,21 +821,23 @@ Item {
     readonly property color ckTint: (typeof ckCfg.c === "string" && ckCfg.c !== "") ? ckCfg.c : "#FFFFFF"
     readonly property bool ckLiquid: ckGlass && ckIntensity < 0.35
     // the light on the glass follows the pointer (tilting a phone); rests at the top-left
-    HoverHandler { id: lightHover }
+    HoverHandler {
+        id: lightHover
+        onPointChanged: ls.updateLight()
+        onHoveredChanged: if (hovered) ls.updateLight()
+    }
+    function updateLight() {
+        if (!(lightHover.hovered && ls.ckGlass && ls.isPrimary)) return;
+        var c = clock.mapToItem(ls, clock.width / 2, clock.height / 2);
+        var dx = c.x - lightHover.point.position.x, dy = c.y - lightHover.point.position.y;   // light comes from the pointer
+        var l = Math.sqrt(dx * dx + dy * dy) || 1;
+        // never straight from below: the glass reads best lit from above
+        ls.lightX = -dx / l; ls.lightY = Math.min(-0.25, -dy / l);
+    }
     property real lightX: -0.6
     property real lightY: -0.8
     Behavior on lightX { NumberAnimation { duration: 900; easing.type: Easing.OutCubic } }
     Behavior on lightY { NumberAnimation { duration: 900; easing.type: Easing.OutCubic } }
-    Timer {
-        interval: 80; repeat: true; running: lightHover.hovered && ls.ckGlass && ls.isPrimary
-        onTriggered: {
-            var c = clock.mapToItem(ls, clock.width / 2, clock.height / 2);
-            var dx = c.x - lightHover.point.position.x, dy = c.y - lightHover.point.position.y;   // light comes from the pointer
-            var l = Math.sqrt(dx * dx + dy * dy) || 1;
-            // never straight from below: the glass reads best lit from above
-            ls.lightX = -dx / l; ls.lightY = Math.min(-0.25, -dy / l);
-        }
-    }
     readonly property bool ckShortDate: ckCfg.d === "short"
     // "Show large clock": both (screen saver and lock screen, default) | lock (hidden while the Aerial screen saver
     // runs, i.e. before the lock is engaged) | never (only the small time in the date line)
