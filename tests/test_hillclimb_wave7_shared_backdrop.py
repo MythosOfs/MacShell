@@ -180,13 +180,13 @@ Item {
                 top.out("a2caps", { n: held.length });
                 if (held.length > 1) held[1].held = ({ frame: 1 });
                 bar.glassClients = [top.win("a1", 0, 103, 100, 800, 600), top.win("b1", 1, 2000, 50, 500, 400)];
-                top.waitUntil = Date.now() + 760;
+                top.waitUntil = Date.now() + 1000;
                 break;
             case 3:
                 top.snapshot("heldAfterSweep");
                 var h2 = top.capsFor("a2");
                 for (var j = 0; j < h2.length; j++) h2[j].held = null;
-                top.waitUntil = Date.now() + 760;
+                top.waitUntil = Date.now() + 1000;
                 break;
             case 4:
                 top.snapshot("released");

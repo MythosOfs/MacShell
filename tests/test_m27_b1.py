@@ -104,7 +104,7 @@ Item {
                                       darkAlpha: rtTint(true, 0.42), lightAlpha: rtTint(false, 0.42) * 0.55 }; }
     property int step: 0
     Timer {
-        interval: 500; repeat: true; running: true; triggeredOnStart: true
+        interval: 600; repeat: true; running: true; triggeredOnStart: true
         onTriggered: {
             if (step === 0) { snap("off"); reduceTransparency = true; snap("onNow"); step = 1; }
             else {
