@@ -104,12 +104,13 @@ Item {
                                       darkAlpha: rtTint(true, 0.42), lightAlpha: rtTint(false, 0.42) * 0.55 }; }
     property int step: 0
     Timer {
-        interval: 600; repeat: true; running: true
+        interval: 500; repeat: true; running: true; triggeredOnStart: true
         onTriggered: {
-            if (step === 0) { snap("off"); reduceTransparency = true; snap("onNow"); }
-            else if (step === 1) { snap("on"); barBgOpacity = 0.95; snap("onHighFill"); reduceTransparency = false; }
-            else { snap("offAgain"); console.log("RESULT " + JSON.stringify(res)); Qt.quit(); }
-            step++;
+            if (step === 0) { snap("off"); reduceTransparency = true; snap("onNow"); step = 1; }
+            else {
+                snap("on"); barBgOpacity = 0.95; snap("onHighFill"); reduceTransparency = false;
+                snap("offAgain"); stop(); console.log("RESULT " + JSON.stringify(res)); Qt.quit();
+            }
         }
     }
 }

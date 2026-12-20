@@ -5,6 +5,7 @@ Runs completely isolated (no live Wayland/Hyprland/qs session).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -262,26 +263,76 @@ class LiveTranscribePushClientTests(unittest.TestCase):
 
 
 class QmlLintZeroNewWarningsTest(unittest.TestCase):
+    @staticmethod
+    def _file_sha256(path: pathlib.Path) -> str:
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    @classmethod
+    def _shared_sha256(cls) -> str:
+        root = ROOT / "shared"
+        h = hashlib.sha256()
+        for p in sorted(root.rglob("*")):
+            if not (p.is_file() or p.is_symlink()):
+                continue
+            h.update(p.relative_to(root).as_posix().encode("utf-8"))
+            h.update(b"\0")
+            h.update(cls._file_sha256(p).encode("ascii"))
+        return h.hexdigest()
+
     def test_qmllint_zero_new_warnings_in_wave6_files(self):
         qmllint = "/usr/lib/qt6/bin/qmllint"
         if not os.access(qmllint, os.X_OK):
             qmllint = shutil.which("qmllint") or ""
         if not qmllint:
             self.skipTest("qmllint missing")
-        r = subprocess.run(
-            [
-                qmllint, "-I", "/usr/lib/qt6/qml",
-                "--unqualified", "disable", "--missing-property", "warning",
-                "--missing-type", "warning", "--import", "disable",
-                "--unused-imports", "disable", "--attached-property-reuse", "disable",
-                "--unresolved-type", "warning", "--block-scope-var-declaration", "disable",
-                "--incompatible-type", "warning",
-                "--", str(MACBAR_QML), str(TXPOP_QML),
-            ],
-            capture_output=True, text=True, env=_clean_env(), timeout=60,
+        flags = [
+            "-I", "/usr/lib/qt6/qml",
+            "--unqualified", "disable", "--missing-property", "warning",
+            "--missing-type", "warning", "--import", "disable",
+            "--unused-imports", "disable", "--attached-property-reuse", "disable",
+            "--unresolved-type", "warning", "--block-scope-var-declaration", "disable",
+            "--incompatible-type", "warning",
+        ]
+        ver = subprocess.run([qmllint, "--version"], capture_output=True, text=True, env=_clean_env(), timeout=20)
+        version = (ver.stdout + ver.stderr).strip()
+        key = hashlib.sha256(
+            "\0".join([
+                "ai2-wave6-qmllint-v1",
+                version,
+                " ".join(flags),
+                self._file_sha256(MACBAR_QML),
+                self._file_sha256(TXPOP_QML),
+                self._shared_sha256(),
+            ]).encode("utf-8")
+        ).hexdigest()
+        nocache = os.environ.get("MACSHELL_CHECK_NOCACHE", "").strip() == "1"
+        check_cache = os.environ.get("MACSHELL_CHECK_CACHE", "").strip()
+        cache_root = (
+            pathlib.Path(check_cache)
+            if check_cache
+            else pathlib.Path(
+                os.environ.get("MACSHELL_CACHE_DIR", "").strip()
+                or (pathlib.Path(os.environ.get("XDG_CACHE_HOME", "").strip() or pathlib.Path.home() / ".cache") / "macshell-check")
+            )
         )
-        out = r.stdout + r.stderr
-        self.assertEqual(r.returncode, 0, out)
+        cache_dir = cache_root / "qmllint"
+        cache_file = cache_dir / f"wave6-macbar-{key}.ok"
+        fresh = nocache or not cache_file.is_file()
+        if fresh:
+            r = subprocess.run(
+                [qmllint, *flags, "--", str(MACBAR_QML), str(TXPOP_QML)],
+                capture_output=True, text=True, env=_clean_env(), timeout=60,
+            )
+            out = r.stdout + r.stderr
+            returncode = r.returncode
+        else:
+            out = cache_file.read_text(encoding="utf-8")
+            returncode = 0
+        self.assertEqual(returncode, 0, out)
         self.assertNotIn("[id-shadows-member]", out)
         # LiveTranscribePopover.qml must have 0 warnings total
         self.assertNotIn("LiveTranscribePopover.qml", out, out)
@@ -293,6 +344,17 @@ class QmlLintZeroNewWarningsTest(unittest.TestCase):
         for m in re.finditer(r"Warning: .*MacBar\.qml:(\d+):", out):
             ln = int(m.group(1))
             self.assertFalse(start_line <= ln <= end_line, f"New qmllint warning at MacBar.qml:{ln}:\n{out}")
+        if fresh and not nocache:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=cache_dir, prefix=".tmp-", delete=False)
+            try:
+                tmp.write(out)
+                tmp.close()
+                os.replace(tmp.name, cache_file)
+            except BaseException:
+                tmp.close()
+                pathlib.Path(tmp.name).unlink(missing_ok=True)
+                raise
 
 
 if __name__ == "__main__":

@@ -144,26 +144,25 @@ def _copy_tree(src: Path, dst: Path, keep_suffixes: tuple[str, ...] | None = Non
     if dst.exists():
         shutil.rmtree(dst)
     keep_files = set(keep_rel)
+    skip_files = set(skip)
 
-    def ignore(dirpath: str, names: list[str]) -> set[str]:
-        ignored: set[str] = set()
-        for name in names:
-            p = Path(dirpath) / name
-            rel = p.relative_to(src).as_posix()
-            if rel in skip:
-                ignored.add(name)
-            elif keep_suffixes is not None and p.is_file() and not p.is_symlink() and p.suffix not in keep_suffixes and rel not in keep_files:
-                ignored.add(name)
-        return ignored
+    def copy_dir(sdir: Path, ddir: Path) -> None:
+        ddir.mkdir(parents=True, exist_ok=True)
+        with os.scandir(sdir) as entries:
+            for entry in entries:
+                rel = (sdir / entry.name).relative_to(src).as_posix()
+                if rel in skip_files:
+                    continue
+                src_path = Path(entry.path)
+                dst_path = ddir / entry.name
+                if entry.is_symlink():
+                    dst_path.symlink_to((src_path.parent / os.readlink(src_path)).resolve())
+                elif entry.is_dir(follow_symlinks=False):
+                    copy_dir(src_path, dst_path)
+                elif keep_suffixes is None or src_path.suffix in keep_suffixes or rel in keep_files:
+                    shutil.copy2(src_path, dst_path, follow_symlinks=False)
 
-    shutil.copytree(src, dst, symlinks=True, ignore=ignore, ignore_dangling_symlinks=False)
-    for child in src.iterdir():
-        if child.is_symlink():
-            target = (src / os.readlink(child)).resolve()
-            dst_child = dst / child.name
-            if dst_child.is_symlink() or dst_child.exists():
-                dst_child.unlink()
-            dst_child.symlink_to(target)
+    copy_dir(src, dst)
 
 
 def _filter_qml_warnings(output: str) -> list[str]:
@@ -226,8 +225,8 @@ def _wait_pid_gone(pid: int, timeout: float = 2.0) -> bool:
     return False
 
 
-class HeadlessE2ESuite(unittest.TestCase):
-    """Tests A, A2, B, C from Item 552 round 4 audit."""
+class MacLockHeadlessE2E(unittest.TestCase):
+    """Tests A and A2 from Item 552 round 4 audit."""
 
     def setUp(self) -> None:
         self.assertTrue(HAS_QS, "qs (Quickshell) not installed")
@@ -323,6 +322,13 @@ class HeadlessE2ESuite(unittest.TestCase):
 
         elapsed = time.monotonic() - t0
         self.assertLess(elapsed, 6.0, f"Test A2 took {elapsed:.2f}s (limit 6.0s)")
+
+
+class MacShellHeadlessE2E(unittest.TestCase):
+    """Tests B and C from Item 552 round 4 audit."""
+
+    def setUp(self) -> None:
+        self.assertTrue(HAS_QS, "qs (Quickshell) not installed")
 
     def test_b_qml_runtime_probe_100x_open_close(self) -> None:
         """B: ClockApp + QuickLook + AboutApp + CaptureSuite, 100x QuickLook/AboutApp open/close -> 0 QML warnings."""

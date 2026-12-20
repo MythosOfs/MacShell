@@ -1,6 +1,7 @@
 """Black-box check of the decode size of three transient images: the Finder inspector preview (EcosystemApps.qml), the
 Markup stage (CaptureSuite.qml) and the Spotlight clipboard drag ghost (MacBar.qml). Cuts each Image block verbatim out of
 the QML, runs it in Qt's offscreen platform at DPR 1 and 2 and reads every decode from the qt.quick.image log."""
+import concurrent.futures
 import json
 import os
 import re
@@ -79,8 +80,10 @@ Window {
                 width: 216
 %(INSPECTOR)s
             }
-            Timer { interval: 50; running: true; onTriggered: root.finderSelected = { isImage: true, path: insp.modelData } }
+            Timer { interval: 50; running: true; onTriggered: { root.finderSelected = { isImage: true, path: insp.modelData }; insp.selSet = true; } }
             function result() { return rect(findImg(col), col.children[0]); }
+            function ready() { var im = findImg(col); return selSet && im && im.status === Image.Ready; }
+            property bool selSet: false
             Component.onCompleted: hw.cases.push(["inspector", modelData, insp])
         }
     }
@@ -97,15 +100,17 @@ Window {
 %(MARKUP)s
             }
             Timer { interval: 50; running: true; onTriggered: { mkStage.width = 932; } }
-            Timer { interval: 100; running: true; onTriggered: { mkStage.height = 578; } }
+            Timer { interval: 100; running: true; onTriggered: { mkStage.height = 578; mk.stageSized = true; } }
+            property bool stageSized: false
             function result() { return rect(mkImg, mkStage); }
+            function ready() { return stageSized && mkImg.status === Image.Ready; }
             Component.onCompleted: hw.cases.push(["markup", modelData, mk])
         }
     }
     Item {
         id: gh
         // the Spotlight clipboard row thumbnail (MacBar.qml) is loaded before the ghost appears
-        Image { source: hw.images.length ? "file://" + hw.images[0] : ""; sourceSize: Qt.size(72, 72); fillMode: Image.PreserveAspectCrop; asynchronous: true }
+        Image { id: rowThumb; source: hw.images.length ? "file://" + hw.images[0] : ""; sourceSize: Qt.size(72, 72); fillMode: Image.PreserveAspectCrop; asynchronous: true }
         Item { id: spotWin; readonly property real devicePixelRatio: Screen.devicePixelRatio }
         Item {
             id: clipGhost
@@ -113,14 +118,21 @@ Window {
             property var en: null
 %(GHOST)s
         }
-        Timer { interval: 400; running: true; onTriggered: clipGhost.en = { kind: "image", thumb: "file://" + hw.images[0] } }
+        Timer { interval: 400; running: true; onTriggered: { clipGhost.en = { kind: "image", thumb: "file://" + hw.images[0] }; gh.ghostSet = true; } }
+        property bool ghostSet: false
         function result() { return rect(findImg(clipGhost), clipGhost); }
+        function ready() { var im = clipGhost.en ? findImg(clipGhost) : null; return ghostSet && im && im.status === Image.Ready && rowThumb.status === Image.Ready; }
         Component.onCompleted: hw.cases.push(["ghost", hw.images[0], gh])
     }
     property var cases: []
+    property double startedAt: Date.now()
     Timer {
-        interval: 1500; running: true
+        interval: 20; repeat: true; running: true
         onTriggered: {
+            var allReady = true;
+            for (var i = 0; i < cases.length; i++) if (!cases[i][2].ready()) { allReady = false; break; }
+            if (!allReady && Date.now() - startedAt < 5000) return;
+            stop();
             var out = cases.map(function (c) { var r = c[2].result(); r.site = c[0]; r.image = c[1]; return r; });
             console.log("RESULT " + JSON.stringify({ dpr: Screen.devicePixelRatio, cases: out }));
             Qt.quit();
@@ -136,7 +148,6 @@ class TransientImageDecode(unittest.TestCase):
     def setUpClass(cls):
         eco = (MACSHELL / "EcosystemApps.qml").read_text()
         cap = (MACSHELL / "CaptureSuite.qml").read_text()
-        bar = (MACSHELL / "MacBar.qml").read_text()
         spot = (MACSHELL / "SpotlightPanel.qml").read_text()
         blocks = {
             "INSPECTOR": block(eco, "visible: !!(root.finderSelected && root.finderSelected.isImage)"),
@@ -151,7 +162,7 @@ class TransientImageDecode(unittest.TestCase):
                 png(paths[name], w, h)
             f = Path(d) / "t.qml"
             f.write_text(HARNESS % dict(blocks, FILEURL=FILEURL_JS.as_posix(), IMAGES=json.dumps([str(paths[n]) for n in IMAGES])))
-            for dpr in (1, 2):
+            def probe(dpr):
                 env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR=str(dpr),
                            QT_FORCE_STDERR_LOGGING="1", QT_LOGGING_RULES="qml.debug=true;qt.quick.image.debug=true")
                 out = subprocess.run([str(QML) if QML.exists() else "qml", str(f)], env=env, capture_output=True, text=True, timeout=60)
@@ -163,7 +174,11 @@ class TransientImageDecode(unittest.TestCase):
                 for m in re.finditer(r'QUrl\("file://([^"]+)"\).*-> scSize QSize\((-?\d+), (-?\d+)\)', log):
                     decodes.setdefault(Path(m.group(1)).stem, []).append((int(m.group(2)), int(m.group(3))))
                 cases = {(c["site"], Path(c["image"]).stem): c for c in res["cases"]}
-                cls.runs[dpr] = (res["dpr"], cases, decodes)
+                return dpr, (res["dpr"], cases, decodes)
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                for dpr, result in pool.map(probe, (1, 2)):
+                    cls.runs[dpr] = result
 
     def fit(self, name, bw, bh):
         w, h = IMAGES[name]

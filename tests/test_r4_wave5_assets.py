@@ -210,8 +210,13 @@ printf '%s\\n' "$$" >> "$LOG/wf-recorder.log"
         p2 = subprocess.Popen(["/bin/sh", str(RECORD), str(self.tmp / "b.mp4"), "", "", "0"],
                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            time.sleep(1.0)
             log = self.logs / "wf-recorder.log"
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                count = len(log.read_text().splitlines()) if log.exists() else 0
+                if count >= 1 and (p1.poll() is not None or p2.poll() is not None):
+                    break
+                time.sleep(0.02)
             count = len(log.read_text().splitlines()) if log.exists() else 0
             self.assertEqual(count, 1, f"expected exactly one recorder, got {count}")
         finally:

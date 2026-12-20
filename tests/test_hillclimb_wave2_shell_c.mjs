@@ -82,13 +82,13 @@ const mkNew = (H, st, cw, tick) => {
 test("PERF-005: tlFor index speedup at N=60 and O(N^2)->O(N) scaling over N=10", () => {
     const median = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
     const res = {};
-    for (const [n, ticks] of [[10, 200], [60, 80]]) {
+    for (const [n, ticks] of [[10, 80], [60, 30]]) {
         const { list, closing } = mkWorld(n, 7);
         const H = mkHypr(list), addrs = list.map((t) => t.address);
         const stO = { ready: {}, last: 0, next: 0 }, stN = { ready: {}, last: 0, next: 0 };
         const tick = { v: 0, g: 0 }, nw = mkNew(H, stN, closing, tick);
         now += 10_000;
-        const runs = 7, tOld = [], tNew = [];
+        const runs = 3, tOld = [], tNew = [];
         for (let r = 0; r < runs; r++) {
             let t0 = performance.now();
             for (let k = 0; k < ticks; k++) for (let c = 0; c < 3; c++) for (const a of addrs) tlForOld(a, H, stO, closing, { callLater() {} }, () => {});

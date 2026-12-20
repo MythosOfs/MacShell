@@ -92,7 +92,7 @@ def read_until(pred, timeout=5.0):
     return None, seen
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-rev = {"v": 1, "label": "_Initial", "about_called": False, "about_delay": 0.45}
+rev = {"v": 1, "label": "_Initial", "about_called": False, "about_calls": 0, "about_completed": False, "release_about": False}
 
 def make_layout():
     root = (0, {}, [
@@ -115,12 +115,16 @@ def on_call(conn, sender, path, iface, method, params, inv):
         inv.return_value(make_layout())
     elif method == "AboutToShow":
         rev["about_called"] = True
+        rev["about_calls"] += 1
         def reply():
+            if not rev["release_about"]:
+                return True
             rev["v"] += 1
             rev["label"] = "_FromAbout"
+            rev["about_completed"] = True
             inv.return_value(GLib.Variant("(b)", (True,)))
             return False
-        GLib.timeout_add(int(rev["about_delay"] * 1000), reply)
+        GLib.timeout_add(5, reply)
     elif method == "Event":
         inv.return_value(None)
 
@@ -172,20 +176,25 @@ try:
     iu, seen = read_until(lambda o: o.get("type") == "itemsUpdated")
     assert iu is not None, f"missing itemsUpdated: {seen}"
 
-    # Async non-blocking check: slow AboutToShow (450 ms) followed immediately by query for unknown pid
-    t0 = time.monotonic()
+    # Async non-blocking check: an unreleased AboutToShow must not stop the stdin loop from answering a fast query
     proc.stdin.write(json.dumps({"cmd": "aboutToShow", "service": svc, "path": "/com/example/menu", "id": 1}) + "\n")
+    proc.stdin.flush()
+    wait_about = time.monotonic() + 2.0
+    while not rev["about_called"] and time.monotonic() < wait_about:
+        time.sleep(0.005)
+    assert rev["about_called"] is True, "AboutToShow never reached the exporter"
     proc.stdin.write(json.dumps({"cmd": "query", "pid": 999999}) + "\n")
     proc.stdin.flush()
     fast_reply, seen = read_until(lambda o: o.get("type") == "menu" and o.get("pid") == 999999)
-    elapsed = time.monotonic() - t0
     assert fast_reply is not None, f"fast query missing: {seen}"
-    assert elapsed < 0.30, f"slow AboutToShow blocked stdin loop for {elapsed:.3f}s"
+    assert rev["about_calls"] == 1, f"AboutToShow dispatched {rev['about_calls']} times"
+    assert rev["about_completed"] is False, "fast query was not served while AboutToShow was still pending"
+    rev["release_about"] = True
 
-    # Wait for AboutToShow(needUpdate=True) to trigger refreshed menu
+    # Release AboutToShow(needUpdate=True) -> refreshed menu
     menu3, seen = read_until(lambda o: o.get("type") == "menu" and o.get("menus") and o["menus"][0]["items"][0]["label"] == "FromAbout")
     assert menu3 is not None, f"menu did not refresh after AboutToShow: {seen}"
-    assert rev["about_called"] is True
+    assert rev["about_completed"] is True
     print("OK")
 finally:
     loop.quit()

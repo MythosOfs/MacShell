@@ -43,7 +43,7 @@ def _extract_qml_block(src: str, anchor: str) -> str:
     raise AssertionError(f"unbalanced braces after {anchor!r}")
 
 
-class TestR3Wave2QmlRefactors(unittest.TestCase):
+class TestR3Wave2QmlSourceChecks(unittest.TestCase):
     def test_r3_bug004_video_to_video_resets_wallpaused_and_restarts_cover_delay(self) -> None:
         bar = (ROOT / "MacShell" / "MacBar.qml").read_text(encoding="utf-8")
         m = re.search(r"^\s*onWallpaperVideoChanged:\s*\{([^\n]+)\}", bar, re.MULTILINE)
@@ -180,6 +180,8 @@ for (const ev of ["workspacev2", "activewindowv2", "activespecialv2"]) {{
             self.assertLessEqual(len(added), len(allowed_renames), f"unexpected extra renames: {added}")
             self.assertGreaterEqual(len(base_entries) - len(entries), 21, f"expected >= 21 removed (116-> <=75), removed={len(removed)}")
 
+
+class TestR3Wave2QmlAuditBinary(unittest.TestCase):
     def test_pathsvg_path_mutation_counterexamples_stay_red(self) -> None:
         with tempfile.TemporaryDirectory(prefix="r3-w2-pathsvg-") as td_s:
             td = Path(td_s)

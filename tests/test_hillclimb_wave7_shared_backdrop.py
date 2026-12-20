@@ -157,9 +157,11 @@ Item {
     }
 
     property int step: 0
+    property double waitUntil: 0
     Timer {
-        interval: 250; repeat: true; running: true
+        interval: 50; repeat: true; running: true
         onTriggered: {
+            if (Date.now() < top.waitUntil) return;
             switch (top.step++) {
             case 0:
                 top.snapshot("start");
@@ -178,37 +180,37 @@ Item {
                 top.out("a2caps", { n: held.length });
                 if (held.length > 1) held[1].held = ({ frame: 1 });
                 bar.glassClients = [top.win("a1", 0, 103, 100, 800, 600), top.win("b1", 1, 2000, 50, 500, 400)];
+                top.waitUntil = Date.now() + 760;
                 break;
-            case 3: case 4: case 5: case 6:
-                break;          // > 700 ms sweep with the capture still held
-            case 7:
+            case 3:
                 top.snapshot("heldAfterSweep");
                 var h2 = top.capsFor("a2");
                 for (var j = 0; j < h2.length; j++) h2[j].held = null;
+                top.waitUntil = Date.now() + 760;
                 break;
-            case 8: case 9: case 10: case 11:
-                break;
-            case 12:
+            case 4:
                 top.snapshot("released");
                 bar.barRelayout();
+                top.waitUntil = Date.now() + 150;
                 break;
-            case 13:
+            case 5:
                 top.snapshot("relayout");
                 // unplug the second screen: its views (bar window) and its pool go
                 top.viewSpecs = [top.viewSpecs[0], top.viewSpecs[1], top.viewSpecs[2]];
                 top.screens = [top.scr1];
+                top.waitUntil = Date.now() + 200;
                 break;
-            case 14: case 15:
-                break;
-            case 16:
+            case 6:
                 top.snapshot("unplugged");
                 // the bar's own view goes (e.g. its Loader unloads): the pool must not keep a dangling texture
                 top.viewSpecs = [top.viewSpecs[1], top.viewSpecs[2]];
+                top.waitUntil = Date.now() + 200;
                 break;
-            case 17: case 18:
-                break;
-            case 19:
+            case 7:
                 top.snapshot("primaryGone");
+                Qt.quit();
+                break;
+            default:
                 Qt.quit();
                 break;
             }
