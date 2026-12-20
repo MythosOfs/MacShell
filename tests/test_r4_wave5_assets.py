@@ -173,7 +173,7 @@ echo '[{"name":"DP-1","width":1920,"height":1080,"transform":0}]'
         r = subprocess.run(["/bin/sh", str(SETWALL), "--prepare", str(video)],
                            env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
-        frames = self.home / ".cache" / "macshell" / "frames"
+        frames = pathlib.Path(env["XDG_CACHE_HOME"]) / "macshell" / "frames"
         leftovers = [p for p in frames.iterdir()] if frames.exists() else []
         self.assertEqual(leftovers, [], f"partial thumbnail leaked: {leftovers}")
 

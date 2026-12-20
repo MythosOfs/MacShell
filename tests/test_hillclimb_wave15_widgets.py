@@ -499,6 +499,10 @@ Scope {{
             env["PATH"] = f"{bin_dir}:{env.get('PATH', '/usr/bin:/bin')}"
             env["HOME"] = str(d)
             env["XDG_CONFIG_HOME"] = str(d / ".config")
+            env["XDG_CACHE_HOME"] = str(d / ".cache")
+            # Exercise the BUG-221 fallback watcher: force the daemon to answer watch_fallback
+            # instead of confirming a push watch, which would (correctly) keep inotifywait off.
+            env["MACSHELL_SCREENSHOT_PUSH_INOTIFY"] = "0"
             subprocess.run([qs_runtime(), "-p", str(shell_qml)], cwd=d, env=env, capture_output=True, text=True, timeout=20)
             self.assertTrue(log_file.exists(), "fake inotifywait was never started")
             lines = [ln for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
