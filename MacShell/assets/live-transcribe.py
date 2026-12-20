@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Local live transcription and audio summaries for MacShell: thin bootstrap, lazy core.
-
-`status`/`stop` answer from the socket path alone, `client` loads only ndjson_client.py until a request
-arrives, and live_transcribe_core.py, ai_core.py, ai_runtime.py and json load lazily after that.
-"""
+"""Local live transcription and audio summaries for MacShell: thin bootstrap, lazy core."""
 
 import os
 import sys
@@ -11,8 +7,6 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 _CORE_LOADED = False
 SOCKET_NAME = "live-transcribe.sock"
-# Idle `status` prints availability() from the core; these three rel paths mirror ai_runtime.DEFAULT_MODELS
-# (text/stt/stt_speed) so the no-daemon path never compiles ai_runtime.py for three string lookups.
 DEFAULT_MODELS = {
     "text": "macshell-ai-bench/r2/text/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
     "stt": "macshell-ai-bench/stt/cohere-transcribe-2.0-Q4_K_M.gguf",
@@ -28,7 +22,6 @@ def _load_module(name, path, filename):
 
 
 def _broken_pipe_exit() -> int:
-    """A closed consumer pipe is a normal EOF for a helper, not an error (silence shutdown flush too)."""
     try:
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
@@ -43,7 +36,6 @@ def _home() -> str:
 
 
 def _runtime_dir() -> str:
-    """ai_core.runtime_dir() without compiling ai_core, so an idle `status` stays a socket lookup."""
     rd = os.environ.get("XDG_RUNTIME_DIR")
     if rd:
         return rd
@@ -61,10 +53,10 @@ def _runtime_dir() -> str:
 
 
 def _socket_path() -> str:
-    return os.environ.get(
-        "MACSHELL_TRANSCRIBE_SOCKET",
-        os.path.join(os.environ.get("XDG_RUNTIME_DIR") or _runtime_dir(), "macshell", SOCKET_NAME),
-    )
+    path = os.environ.get("MACSHELL_TRANSCRIBE_SOCKET")
+    if path is None:
+        path = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or _runtime_dir(), "macshell", SOCKET_NAME)
+    return path
 
 
 def _which(name: str) -> str:
@@ -141,7 +133,6 @@ def _stt_profile() -> str:
 
 
 def _idle_status() -> dict:
-    """live_transcribe_core.idle_status() + {"running": False} for a socket that does not exist."""
     home = _home()
     bench = os.path.join(home, "models", "macshell-ai-bench")
     transcribe_bin = _env_or("MACSHELL_TRANSCRIBE_BIN", "") or _first_existing(
@@ -194,7 +185,6 @@ def _idle_status() -> dict:
 
 
 def _print_idle_status() -> None:
-    """json.dumps(payload, ensure_ascii=False) without importing json unless a value needs escaping."""
     payload = _idle_status()
     simple = all(v is True or v is False or isinstance(v, int)
                  or (isinstance(v, str) and v.isprintable() and '"' not in v and "\\" not in v)
@@ -214,11 +204,6 @@ def _print_idle_status() -> None:
 
 
 def _stdin_waiting() -> bool:
-    """True when stdin holds bytes to serve, False when a readable stdin is simply at EOF.
-
-    FIONREAD (Linux TIOCINQ) is the only way to tell the two apart without consuming a request that the
-    client loop below has to read from this same fd.
-    """
     import fcntl
     try:
         pending = fcntl.ioctl(0, 0x541B, b"\0\0\0\0")

@@ -6,12 +6,10 @@ answered here, and heavy indexing, schema migration, FTS5 search, and daemon log
 screenshot_search_core.py.
 """
 
-import posix  # the cold paths use posix (a builtin module): importing os costs ~1.7 ms here
+import posix
 import sys
 
 _CORE = None
-# --help and tag are answered here with the exact argparse text and the core's tagging logic, so a
-# popover launch never compiles the 141 KiB module; everything else falls through to it.
 _HELP_BODY = (
     "Index saved screenshots and serve ranked Spotlight results as JSON. Thin\n"
     "entry-point (<10 ms NDJSON client cold-start); --help, tag and the client\n"
@@ -53,7 +51,6 @@ def __getattr__(name: str):
 
 
 def _help_text():
-    """argparse's `--help` for the default 80 columns, or None when the core has to wrap it."""
     if sys.stdout.isatty():
         return None
     try:
@@ -69,13 +66,11 @@ def _clean(value, limit=240):
 
 
 def _child_env():
-    """posix.environ is the live environment with bytes keys; posix_spawnp wants str keys."""
     return {(k.decode("utf-8", "surrogateescape")): (v or b"").decode("utf-8", "surrogateescape")
             for k, v in posix.environ.items()}
 
 
 def _hyprctl(command):
-    """screenshot_search_core.hyprctl_json() using posix_spawn: importing subprocess costs 8 ms here."""
     import select
     import time
     out_r, out_w = posix.pipe()
@@ -222,7 +217,6 @@ def _resolve(mode, arg1="", arg2="", arg3=""):
 
 
 def _tag_arguments():
-    """`tag [--] path mode [arg1] [arg2] [arg3]` as argparse would accept it, else None for the core."""
     tokens = sys.argv[2:]
     if tokens and tokens[0] == "--":
         tokens = tokens[1:]
@@ -235,7 +229,6 @@ def _tag_arguments():
 
 
 def _positional_token(token) -> bool:
-    """argparse's _parse_optional() is None: not an option token (negative numbers/spaces count)."""
     if not token or token[0] != "-" or len(token) == 1:
         return True
     if " " in token:
@@ -247,7 +240,6 @@ def _positional_token(token) -> bool:
 
 
 def _fast_path():
-    """Exit code for `--help`/`tag`, or None when the core has to answer."""
     if len(sys.argv) < 2:
         return None
     command = sys.argv[1]
@@ -282,11 +274,6 @@ def _fast_path():
 
 
 def _stdin_waiting() -> bool:
-    """True when stdin holds bytes to serve, False when a readable stdin is simply at EOF.
-
-    FIONREAD (Linux TIOCINQ) is the only way to tell the two apart without consuming a request that the
-    client loop below has to read from this same fd.
-    """
     import fcntl
     try:
         pending = fcntl.ioctl(0, 0x541B, b"\0\0\0\0")
@@ -296,7 +283,6 @@ def _stdin_waiting() -> bool:
 
 
 def _client_fast_entry() -> int:
-    # Emit ready before importing select/json/core so cold-start stays ~5-7 ms.
     try:
         sys.stdout.write('{"type":"ready"}\n')
         sys.stdout.flush()
