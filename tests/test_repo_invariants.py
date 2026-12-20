@@ -4670,6 +4670,68 @@ class RepoInvariantsTest(unittest.TestCase):
             finally:
                 os.close(fd)
 
+    def test_single_canonical_parse_sse_line(self):
+        """SSE line parsing must have one canonical `def parse_sse_line` in MacShell/assets/ai_core.py.
+
+        shell_ai_core.py and writing_tools_core.py previously maintained separate copies amid recurring
+        SSE fixes (77ee7f0, c908054); both must delegate to ai_core.parse_sse_line.
+        """
+        canonical_rel = "MacShell/assets/ai_core.py"
+        canonical_path = ROOT / canonical_rel
+        self.assertTrue(canonical_path.is_file(), f"canonical module {canonical_rel} must exist")
+
+        canonical_lines: list[int] = []
+        offenders: list[str] = []
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell/assets",
+        ):
+            if not rel.endswith(".py"):
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "parse_sse_line":
+                    if rel == canonical_rel:
+                        canonical_lines.append(node.lineno)
+                    else:
+                        offenders.append(
+                            f"{rel}:{node.lineno}: duplicate `def parse_sse_line` (use {canonical_rel})"
+                        )
+        self.assertEqual(
+            offenders,
+            [],
+            f"Duplicate `def parse_sse_line` definitions outside {canonical_rel}:\n" + "\n".join(offenders),
+        )
+        self.assertEqual(
+            len(canonical_lines),
+            1,
+            f"expected exactly 1 `def parse_sse_line` in {canonical_rel}, found {canonical_lines}",
+        )
+
+        # Behavioral check on canonical ai_core.parse_sse_line
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("test_canonical_ai_core_sse", canonical_path)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        ai_core = importlib.util.module_from_spec(spec)
+        old_dbc = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(ai_core)
+        finally:
+            sys.dont_write_bytecode = old_dbc
+        self.assertEqual(ai_core.parse_sse_line(""), ("skip", None))
+        self.assertEqual(ai_core.parse_sse_line(": keepalive"), ("skip", None))
+        self.assertEqual(ai_core.parse_sse_line("event: message"), ("skip", None))
+        self.assertEqual(ai_core.parse_sse_line("data: [DONE]"), ("done", None))
+        self.assertEqual(ai_core.parse_sse_line('data: {"a": 1}'), ("data", {"a": 1}))
+        self.assertEqual(ai_core.parse_sse_line('  data:  {"ok": true}  \n'), ("data", {"ok": True}))
+        self.assertEqual(ai_core.parse_sse_line("data: [1, 2]"), ("skip", None))
+        self.assertEqual(ai_core.parse_sse_line("data: {broken"), ("skip", None))
+
     def test_no_bytecode_or_archives(self):
         top_dirs = (
             "MacShell", "MacLock", "MacGreeter", "MacInstaller", "shared", "compat",

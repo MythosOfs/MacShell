@@ -1135,3 +1135,18 @@ def stream_guard(sock, cancel, deadline: float):
 
     threading.Thread(target=watch, daemon=True).start()
     return done
+
+
+def parse_sse_line(line: str) -> tuple[str, dict | None]:
+    """Parse one SSE line -> ('done', None) | ('data', obj) | ('skip', None)."""
+    s = line.strip()
+    if not s or not s.startswith("data:"):
+        return ("skip", None)
+    payload = s[5:].strip()
+    if payload == "[DONE]":
+        return ("done", None)
+    try:
+        obj = lazy("json").loads(payload)
+    except (ValueError, RecursionError):
+        return ("skip", None)
+    return ("data", obj) if isinstance(obj, dict) else ("skip", None)

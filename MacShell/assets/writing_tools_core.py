@@ -344,18 +344,7 @@ def parse_reply(data: dict) -> str:
     return clean_output(content)
 
 
-def parse_sse_line(line: str) -> tuple[str, dict | None]:
-    s = line.strip()
-    if not s or not s.startswith("data:"):
-        return ("skip", None)
-    payload = s[5:].strip()
-    if payload == "[DONE]":
-        return ("done", None)
-    try:
-        obj = _json().loads(payload)
-    except (ValueError, RecursionError):
-        return ("skip", None)
-    return ("data", obj) if isinstance(obj, dict) else ("skip", None)
+parse_sse_line = _core.parse_sse_line
 
 
 def sse_content(obj: dict) -> str:
