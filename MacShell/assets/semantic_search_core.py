@@ -187,7 +187,7 @@ def _run_text(cmd: list[str], timeout: float = 2.0) -> str:
     return proc.stdout if proc.returncode == 0 else ""
 
 
-# ── AI5-PERF-002: Linux inotify wrapper (stdlib ctypes; 0 external deps) ────────────────────────────────────
+# ── Linux inotify wrapper (stdlib ctypes; 0 external deps) ────────────────────────────────────
 
 _IN_MODIFY = 0x00000002
 _IN_ATTRIB = 0x00000004
@@ -284,7 +284,7 @@ def _file_doc_cache_reset() -> None:
 
 
 def _read_regular_file_doc(key: str, name: str, st) -> dict | None:
-    """AI5-BUG-009: strictly regular file (lstat + S_ISREG + O_NOFOLLOW) with bounded MAX_TEXT*2 read."""
+    """strictly regular file (lstat + S_ISREG + O_NOFOLLOW) with bounded MAX_TEXT*2 read."""
     stat_mod = _lazy("stat")
     if not stat_mod.S_ISREG(st.st_mode):
         return None
@@ -459,7 +459,7 @@ def screenshot_documents(limit: int = 500) -> list[dict]:
                 db.execute("PRAGMA mmap_size=268435456")
             except sqlite3.Error:
                 pass
-            # AI5-BUG-009: query B-Tree indexed shots_meta first, falling back to legacy shots table.
+            # query B-Tree indexed shots_meta first, falling back to legacy shots table.
             try:
                 rows = db.execute("SELECT path, title, description, tags, ocr, modified FROM shots_meta "
                                   "ORDER BY modified DESC LIMIT ?", (limit,)).fetchall()
@@ -630,8 +630,8 @@ def materialize(docs: list[dict], force: bool = False) -> dict:
 
 
 # The snapshot is read once per (inode, size, mtime) and kept as plain dicts in RAM: a 2,4 MB snapshot.json used
-# to be parsed on every query (AI2-PERF-005). materialize() replaces the file atomically, so the stamp is reliable.
-_SNAPSHOT_CACHE = {"key": None, "docs": None, "lock": threading.Lock()}
+# to be parsed on every query. materialize() replaces the file atomically, so the stamp is reliable.
+_SNAPSHOT_CACHE = {"entry": None}
 
 
 def load_snapshot() -> dict:
@@ -642,8 +642,9 @@ def load_snapshot() -> dict:
         return {}
     key = (str(path), st.st_ino, st.st_size, st.st_mtime_ns)
     cache = _SNAPSHOT_CACHE
-    if cache["key"] == key and cache["docs"] is not None:
-        return cache["docs"]
+    entry = cache["entry"]
+    if entry is not None and entry[0] == key:
+        return entry[1]
     try:
         raw = _json().loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -652,8 +653,7 @@ def load_snapshot() -> dict:
     if not isinstance(docs, list):
         return {}
     loaded = {d["id"]: d for d in docs if isinstance(d, dict) and isinstance(d.get("id"), str)}
-    with cache["lock"]:
-        cache["key"], cache["docs"] = key, loaded
+    cache["entry"] = (key, loaded)
     return loaded
 
 
@@ -855,15 +855,13 @@ def _db_search(q: str, terms: list[str], limit: int):
     """fallback_search over the search db; None when the db is missing or older than snapshot.json."""
     sqlite3 = _sqlite3()
     try:
-        stamp = _snapshot_stamp()
         db_path = search_db_path()
         cache = _DB_CACHE
         with cache["lock"]:
             db, key = _db_connection(db_path)
+            if cache["stamp"] is None or cache["stamp"] != f"{key[4]}:{key[5]}:{key[6]}":
+                return None
             try:
-                row = db.execute("SELECT v FROM meta WHERE k='snapshot'").fetchone()
-                if not row or row[0] != stamp:
-                    return None
                 # Python's `term in hay` per term (duplicates count, as before) and the phrase bonus, in SQL.
                 cols = " + ".join("(instr(d.hay, ?) > 0)" for _ in terms)
                 sel = f"SELECT d.pos, instr(d.hay, ?) > 0, {cols} FROM docs d"
@@ -877,7 +875,7 @@ def _db_search(q: str, terms: list[str], limit: int):
                     rows = db.execute(sel + " JOIN fts ON fts.rowid = d.pos WHERE fts MATCH ? ORDER BY d.pos",
                                       (q, *terms, _quoted(terms))).fetchall()
                 elif short_terms and len(short_terms) == len(terms) - len(long_terms) and cache["has_fts_bi"]:
-                    # AI6-Wave 2 B2: exact substring semantics for 2-char terms via the bigram FTS index;
+                    # exact substring semantics for 2-char terms via the bigram FTS index;
                     # longer terms use the trigram index. Candidate union keeps recall identical to Python.
                     sub_parts, sub_params = [], []
                     if long_terms:
@@ -921,7 +919,7 @@ def _db_search(q: str, terms: list[str], limit: int):
 
 
 def _fts5_bm25_ids(query: str, limit: int = 32) -> list[str]:
-    """AI5-PERF-002: sub-0.1 ms FTS5 BM25 candidate lookup over snapshot.db for Hybrid RRF."""
+    """sub-0.1 ms FTS5 BM25 candidate lookup over snapshot.db for Hybrid RRF."""
     q = str(query or "").strip().lower()
     if not q:
         return []
@@ -972,7 +970,7 @@ def rrf_fuse(sem_ranked: list[tuple[str, float]],
              fts_ids: list[str],
              k: int = 60,
              limit: int = 8) -> list[tuple[str, float]]:
-    """AI5-PERF-002: Reciprocal Rank Fusion (k=60) combining Semantic Int8 Top-K and FTS5 BM25 hits.
+    """Reciprocal Rank Fusion (k=60) combining Semantic Int8 Top-K and FTS5 BM25 hits.
 
     Returns up to `limit` `(doc_id, fused_score)` pairs sorted deterministically descending.
     Weak semantic noise (cosine < 0.25) is smoothly attenuated so an exact FTS5 identifier hit
@@ -1200,7 +1198,7 @@ _AI_CORE = {"mod": None}
 
 
 def _ai_core():
-    """ai_core.py, loaded lazily: cpu_llama_prefix keeps the gpu-job PATH wrapper out (AI2-BUG-001), plus
+    """ai_core.py, loaded lazily: cpu_llama_prefix keeps the gpu-job PATH wrapper out, plus
     terminate_group() and port_owned_by_process_group() for the CPU-only embedding server."""
     if _AI_CORE["mod"] is None:
         try:
@@ -1250,7 +1248,7 @@ def _embed_server_argv(prefix, model, flags, port, key_file) -> list[str]:
     return argv
 
 
-# AI3-BUG-012 / AI3-PERF-006: the bearer token of the auto-started embedding server is read from disk once and then
+# the bearer token of the auto-started embedding server is read from disk once and then
 # held in RAM, keyed on the file's identity. `_embed_post()` / `_embed_health()` run on every query, so a stat() is
 # all they cost while the file is unchanged; a rotated/replaced key (new inode, mtime, size, mode or owner) reloads.
 _EMBED_KEY_CACHE: dict = {"sig": None, "token": ""}
@@ -1353,7 +1351,7 @@ def _embed_health(port: int, timeout: float) -> bool:
 def _drop_embed_api_key(expected_path: str | None = None,
                         expected_ino: int | None = None,
                         expected_pid: int | None = None) -> None:
-    """AI5-BUG-008: PID/inode-bound keyfile cleanup; only unlinks our own keyfile after proc termination."""
+    """PID/inode-bound keyfile cleanup; only unlinks our own keyfile after proc termination."""
     _EMBED_KEY_CACHE.update(sig=None, token="")
     if expected_pid is not None and expected_pid != os.getpid():
         return
@@ -1394,7 +1392,7 @@ def _stop_local_embedding_locked() -> None:
                     proc.wait(timeout=3)
                 except Exception:
                     pass
-    # AI5-BUG-008: unlink the PID/inode-bound keyfile strictly AFTER terminate_group(proc).
+    # unlink the PID/inode-bound keyfile strictly AFTER terminate_group(proc).
     if proc is not None:
         _drop_embed_api_key(expected_path=key_path or None, expected_ino=key_ino, expected_pid=key_pid)
 
@@ -1666,7 +1664,7 @@ def _embed_post(url: str, texts: list[str], timeout: float = 30.0) -> list[list[
             floats = [float(x) for x in vec]
         except (TypeError, ValueError):
             return None
-        # AI5-BUG-007: reject any NaN/Inf component or overflowed norm so inf/inf -> NaN never enters SQLite.
+        # reject any NaN/Inf component or overflowed norm so inf/inf -> NaN never enters SQLite.
         if not all(isfinite(x) for x in floats):
             return None
         norm_sq = _lazy("math").sumprod(floats, floats)
@@ -1721,7 +1719,7 @@ def _ranked_docs(snapshot: dict, query: str) -> list[dict]:
     return sorted(docs, key=priority)[:limit]
 
 
-# ── AI5-PERF-001: CPU-only AVX2 Int8+TopK vector engine (libvec_accel.so via stdlib ctypes; 0 external deps) ─
+# ── CPU-only AVX2 Int8+TopK vector engine (libvec_accel.so via stdlib ctypes; 0 external deps) ─
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VEC_ACCEL_LIB_ENV = "MACSHELL_VEC_ACCEL_LIB"
@@ -2095,7 +2093,7 @@ def _dot_i8_batch_simd(mat, qvec, n: int, dim: int, accel=None):
 
 
 def _dot_f32_batch_python(rows, qvec):
-    """Pure-stdlib fallback: math.sumprod with non-finite clamp to -2.0 (AI5-BUG-007)."""
+    """Pure-stdlib fallback: math.sumprod with non-finite clamp to -2.0."""
     math_mod = _lazy("math")
     isfinite = math_mod.isfinite
     sumprod = math_mod.sumprod
@@ -2106,6 +2104,43 @@ def _dot_f32_batch_python(rows, qvec):
         val = sumprod(row, qvec)
         out.append(val if isfinite(val) else -2.0)
     return out
+
+
+def _rerank_candidates_f32(q_arr, candidates: list[tuple[int, float]], ident_by_idx: dict,
+                           raw_by_id: dict[str, bytes] | None, dim: int,
+                           limit: int | None = None) -> list[tuple[int, float]]:
+    """Exact FP32 math.sumprod rerank over candidate rows; pure CPU work that never takes packed._lock."""
+    math_mod = _lazy("math")
+    isfinite = math_mod.isfinite
+    if raw_by_id is None:
+        out = [(idx, float(sc)) for idx, sc in candidates if isfinite(sc)]
+        return out[:limit] if limit is not None else out
+    sumprod = math_mod.sumprod
+    array = _lazy("array")
+    step = dim * 4
+    reranked: list[tuple[float, int, float]] = []
+    for idx, approx_score in candidates:
+        raw = raw_by_id.get(ident_by_idx[idx])
+        if raw is not None and len(raw) == step:
+            val = None
+            if sys.byteorder == "little":
+                try:
+                    row_view = memoryview(raw).cast("f")
+                    val = float(sumprod(row_view, q_arr))
+                except (TypeError, ValueError):
+                    val = None
+            if val is None:
+                row = array.array("f")
+                row.frombytes(raw)
+                val = float(sumprod(row, q_arr))
+            if not isfinite(val):
+                continue
+            reranked.append((-val, idx, val))
+        elif isfinite(approx_score):
+            reranked.append((-float(approx_score), idx, float(approx_score)))
+    reranked.sort()
+    out = [(idx, val) for _neg, idx, val in reranked]
+    return out[:limit] if limit is not None else out
 
 
 def _synchronized(method):
@@ -2119,7 +2154,7 @@ def _synchronized(method):
 
 
 class _PackedVectors:
-    """AI5-PERF-001: compact Int8 cosine matrix + float32 row scales (-91.6 % RAM) with incremental upsert,
+    """compact Int8 cosine matrix + float32 row scales (-91.6 % RAM) with incremental upsert,
     fused C99 AVX2 Top-K, Top-32 FP32 rerank and lazy Python fallback (only allocated if no .so is loaded)."""
 
     __slots__ = ("ids", "row_of", "n", "dim", "i8_buf", "scales", "_i8_cap",
@@ -2262,10 +2297,15 @@ class _PackedVectors:
             self.ids.extend(new_ids)
             self.n = old_n + add_n
             need = (old_n + add_n) * self.dim
-            if len(self.i8_buf) < need or self._i8_cap < need:
-                new_cap = max(need, max(self._i8_cap * 2, self.dim * 64))
-                self.i8_buf.extend(bytes(new_cap - len(self.i8_buf)))
-                self._i8_cap = new_cap
+            if len(self.i8_buf) < need:
+                cap_target = max(need, min(self._i8_cap * 2, need + need // 4))
+                grow = cap_target - len(self.i8_buf)
+                block = bytearray(min(grow, 1 << 22))
+                while grow > 0:
+                    take = min(grow, len(block))
+                    self.i8_buf.extend(block if take == len(block) else block[:take])
+                    grow -= take
+                self._i8_cap = len(self.i8_buf)
             if len(self.scales) < self.n:
                 grow = max(self.n - len(self.scales), len(self.scales) // 2 + 8)
                 self.scales.extend([0.0] * grow)
@@ -2419,8 +2459,8 @@ class _PackedVectors:
 
     @_synchronized
     def ram_bytes(self) -> int:
-        """Measured payload footprint of the packed matrix buffers in bytes."""
-        total = self.n * self.dim + self.n * self.scales.itemsize
+        """Measured payload footprint of the packed matrix buffers in bytes (true allocated length)."""
+        total = len(self.i8_buf) + len(self.scales) * self.scales.itemsize
         if self._f32_buf is not None:
             total += self.n * self.dim * 4
         if self._rows is not None:
@@ -2479,44 +2519,20 @@ class _PackedVectors:
         """Exact FP32 reranking of Top-K Int8 candidates (guarantees 10/10 Recall@10 even at 50k)."""
         if not candidates:
             return []
-        math_mod = _lazy("math")
-        isfinite = math_mod.isfinite
+        isfinite = _lazy("math").isfinite
         if raw_by_id is None and self._f32_buf is None:
             out = [(idx, float(sc)) for idx, sc in candidates if isfinite(sc)]
             return out[:limit] if limit is not None else out
-        sumprod = math_mod.sumprod
         q_arr = _f32_query_array(qvec)
         if not all(isfinite(x) for x in q_arr):
             return []
-        array = _lazy("array")
-        step = self.dim * 4
-        reranked: list[tuple[float, int, float]] = []
-        for idx, approx_score in candidates:
-            raw = None
-            if raw_by_id is not None:
-                raw = raw_by_id.get(self.ids[idx])
-            elif self._f32_buf is not None:
-                raw = self._f32_buf[idx * step:(idx + 1) * step]
-            if raw is not None and len(raw) == step:
-                val = None
-                if sys.byteorder == "little":
-                    try:
-                        row_view = memoryview(raw).cast("f")
-                        val = float(sumprod(row_view, q_arr))
-                    except (TypeError, ValueError):
-                        val = None
-                if val is None:
-                    row = array.array("f")
-                    row.frombytes(raw)
-                    val = float(sumprod(row, q_arr))
-                if not isfinite(val):
-                    continue
-                reranked.append((-val, idx, val))
-            elif isfinite(approx_score):
-                reranked.append((-float(approx_score), idx, float(approx_score)))
-        reranked.sort()
-        out = [(idx, val) for _neg, idx, val in reranked]
-        return out[:limit] if limit is not None else out
+        ident_by_idx = {idx: self.ids[idx] for idx, _sc in candidates}
+        raw_map = raw_by_id
+        if raw_map is None:
+            step = self.dim * 4
+            raw_map = {ident_by_idx[idx]: self._f32_buf[idx * step:(idx + 1) * step]
+                       for idx, _sc in candidates}
+        return _rerank_candidates_f32(q_arr, candidates, ident_by_idx, raw_map, self.dim, limit)
 
     @_synchronized
     def dot_simd(self, qvec):
@@ -2675,32 +2691,47 @@ def _read_vectors(key: str) -> dict[str, tuple[str, bytes]]:
 
 
 def _load_packed_from_db(key: str) -> tuple[dict[str, str], _PackedVectors]:
-    """Stream SQLite embeddings in 256-row chunks directly into Int8 _PackedVectors (never buffers all FP32 in RAM)."""
+    """Stream SQLite embeddings in 256-row chunks into an exactly pre-sized Int8 _PackedVectors
+    (len(i8_buf) == n * dim, zero slack, and never all FP32 rows buffered in RAM)."""
     sqlite3 = _sqlite3()
     path = _embed_cache_path()
     digests: dict[str, str] = {}
-    packed = _PackedVectors()
     if not os.path.isfile(path):
-        return digests, packed
+        return digests, _PackedVectors()
+    ids: list[str] = []
     try:
         with _lazy("contextlib").closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
             db.execute("PRAGMA mmap_size=268435456")
-            cur = db.execute("SELECT id, digest, vec FROM embeddings WHERE model=?", (key,))
+            head = db.execute(
+                "SELECT COUNT(*), MIN(length(vec)) FROM embeddings WHERE model=? AND typeof(vec)='blob'",
+                (key,)).fetchone()
+            total = int(head[0] or 0) if head else 0
+            dim = int(head[1] or 0) // 4 if head else 0
+            if total <= 0 or dim <= 0:
+                return digests, _PackedVectors()
+            i8_buf = bytearray(total * dim)
+            scales = _lazy("array").array("f", [0.0]) * total
+            accel = _vec_accel()
+            cur = db.execute(
+                "SELECT id, digest, vec FROM embeddings "
+                "WHERE model=? AND typeof(vec)='blob' AND length(vec)=?", (key, dim * 4))
             while True:
                 batch = cur.fetchmany(256)
                 if not batch:
                     break
-                chunk = []
-                for ident, digest, raw in batch:
-                    if isinstance(raw, (bytes, bytearray)) and len(raw) >= 4 and len(raw) % 4 == 0:
-                        s_id = str(ident)
-                        digests[s_id] = str(digest)
-                        chunk.append((s_id, bytes(raw)))
-                if chunk:
-                    packed.upsert_f32_rows(chunk)
+                id_col, digest_col, raw_col = zip(*batch)
+                _quantize_f32_chunk_into(raw_col, dim, i8_buf, len(ids) * dim, scales, len(ids),
+                                         accel=accel)
+                digests.update(zip(map(str, id_col), map(str, digest_col)))
+                ids.extend(map(str, id_col))
     except (sqlite3.Error, OSError):
         return {}, _PackedVectors()
-    return digests, packed
+    if not ids:
+        return {}, _PackedVectors()
+    if len(ids) < total:
+        del i8_buf[len(ids) * dim:]
+        del scales[len(ids):]
+    return digests, _PackedVectors.from_i8(ids, i8_buf, scales, dim)
 
 
 def _ensure_vectors_loaded_locked(key: str) -> None:
@@ -2720,6 +2751,15 @@ def _vectors(key: str) -> dict[str, str]:
     with cache["lock"]:
         _ensure_vectors_loaded_locked(key)
         return cache["digests"]
+
+
+def _row_ids_snapshot(packed) -> frozenset:
+    """Copy the packed row ids while holding the matrix lock so a concurrent upsert cannot tear the read."""
+    lock = getattr(packed, "_lock", None)
+    if lock is None:
+        return frozenset(packed.row_of)
+    with lock:
+        return frozenset(packed.row_of)
 
 
 def _packed_vectors(key: str) -> _PackedVectors:
@@ -2885,7 +2925,7 @@ def _embedding_possible() -> bool:
 
 
 def _schedule_background_embed() -> bool:
-    """Warm the missing document vectors on a daemon thread, never on the request path (AI2-BUG-004).
+    """Warm the missing document vectors on a daemon thread, never on the request path.
 
     A one-shot CLI process has no lifetime to warm anything up and must not spawn a model server of its own, so only
     the persistent daemon (which the QML client talks to) does the embedding; `embed-bg` is the explicit manual run.
@@ -2919,8 +2959,9 @@ def _background_embed_loop() -> None:
         snapshot = load_snapshot()
         if not snapshot:
             return
-        digests = _vectors(key)
         packed = _packed_vectors(key)
+        with _VECTORS["lock"]:
+            digests = dict(_VECTORS["digests"])
         stale = []
         for ident in list(digests.keys()):
             doc = snapshot.get(ident)
@@ -2930,7 +2971,7 @@ def _background_embed_loop() -> None:
         try:
             if stale:
                 _purge_vectors(key, stale, conn=writer)
-            known = packed.row_of if packed is not None else {}
+            known = _row_ids_snapshot(packed)
             pending = []
             for ident, doc in snapshot.items():
                 s_id = str(doc.get("id") or "")
@@ -2968,35 +3009,50 @@ def _hybrid_search_packed(query: str, limit: int, qvec, packed: _PackedVectors,
                           snapshot: dict, key: str = "",
                           rerank_raw: dict[str, bytes] | None = None,
                           fts_ids: list[str] | None = None) -> list[dict]:
-    """AI5-PERF-001/002: Fused C99 Int8 Top-K + optional Top-32 FP32 rerank + Hybrid RRF (k=60).
+    """Fused C99 Int8 Top-K + optional Top-32 FP32 rerank + Hybrid RRF (k=60).
 
     Constructs Python result dicts and runs _clean(title/snippet) ONLY for the final `limit` winners.
     """
     isfinite = _lazy("math").isfinite
     cand_k = max(int(limit) * 4, 32)
     sem_ranked: list[tuple[str, float]] = []
+    q_arr = None
+    cands: list[tuple[int, float]] = []
+    top_slice: list[tuple[int, float]] = []
+    ident_by_idx: dict[int, str] = {}
+    slice_raw: dict[str, bytes] | None = None
+    dim = 0
     with packed._lock:
         if packed.n and packed.dim == len(qvec):
+            dim = packed.dim
             q_arr = _f32_query_array(qvec)
             cands = packed.dot_i8_topk(q_arr, k=cand_k)
             if cands:
                 top_slice = cands[:32]
-                raw_map = rerank_raw
-                if raw_map is None and key and packed._f32_buf is None:
-                    raw_map = _read_vectors_subset(key, [packed.ids[idx] for idx, _ in top_slice])
-                if raw_map or packed._f32_buf is not None:
-                    reranked = packed.rerank_top_f32(q_arr, top_slice, raw_by_id=raw_map)
-                    if len(cands) > 32:
-                        seen_idx = {idx for idx, _ in reranked}
-                        for idx, sc in cands[32:]:
-                            if idx not in seen_idx and isfinite(sc):
-                                reranked.append((idx, sc))
-                else:
-                    reranked = cands
-                for idx, sc in reranked:
-                    ident = packed.ids[idx]
-                    if ident in snapshot and isfinite(sc):
-                        sem_ranked.append((ident, float(sc)))
+                for idx, _score in cands:
+                    ident_by_idx[idx] = packed.ids[idx]
+                if packed._f32_buf is not None:
+                    step = packed.dim * 4
+                    slice_raw = {ident_by_idx[idx]: packed._f32_buf[idx * step:(idx + 1) * step]
+                                 for idx, _score in top_slice}
+
+    if cands:
+        raw_map = rerank_raw if rerank_raw is not None else slice_raw
+        if raw_map is None and key:
+            raw_map = _read_vectors_subset(key, [ident_by_idx[idx] for idx, _score in top_slice])
+        if raw_map:
+            reranked = _rerank_candidates_f32(q_arr, top_slice, ident_by_idx, raw_map, dim)
+            if len(cands) > 32:
+                seen_idx = {idx for idx, _sc in reranked}
+                for idx, sc in cands[32:]:
+                    if idx not in seen_idx and isfinite(sc):
+                        reranked.append((idx, sc))
+        else:
+            reranked = cands
+        for idx, sc in reranked:
+            ident = ident_by_idx.get(idx)
+            if ident is not None and ident in snapshot and isfinite(sc):
+                sem_ranked.append((ident, float(sc)))
 
     if fts_ids is None:
         fts_ids = _fts5_bm25_ids(query, limit=cand_k)
@@ -3036,12 +3092,13 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
     except OSError:
         snap_stamp = ""
     packed = _packed_vectors(key)
-    known = packed.row_of
+    known = _row_ids_snapshot(packed)
     reconcile_key = (snap_stamp, len(snapshot))
     with _VECTORS["lock"]:
         need_reconcile = _VECTORS["reconciled"].get(key) != reconcile_key
     if need_reconcile:
-        digests = _vectors(key)
+        with _VECTORS["lock"]:
+            digests = dict(_VECTORS["digests"])
         stale = []
         for ident in list(digests.keys()):
             doc = snapshot.get(ident)
@@ -3050,7 +3107,7 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
         if stale:
             _purge_vectors(key, stale)
             packed = _packed_vectors(key)
-            known = packed.row_of
+            known = _row_ids_snapshot(packed)
         with _VECTORS["lock"]:
             _VECTORS["reconciled"][key] = reconcile_key
     if len(known) < len(snapshot) or need_reconcile:
@@ -3068,7 +3125,7 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
                                       _lazy("array").array("f", vec).tobytes()) for doc, vec in zip(batch, got)])
                 missing = missing[len(batch):]
             packed = _packed_vectors(key)
-            known = packed.row_of
+            known = _row_ids_snapshot(packed)
             missing = [doc for doc in docs if str(doc.get("id") or "") not in known]
         if missing:
             _schedule_background_embed()      # never time out on a cold embedding index: FTS5 answers meanwhile
@@ -3270,7 +3327,7 @@ def _daemon_call(req: dict, timeout: float = 30.0):
             last_error = error
         finally:
             try:
-                conn.close()          # AI4-BUG-004: 0 FD leaks on success and on failure
+                conn.close()          # 0 FD leaks on success and on failure
             except OSError:
                 pass
     raise OSError(f"semantic daemon unavailable: {last_error}")
@@ -3420,7 +3477,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
     old_umask = os.umask(0o177)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     tmp_path = f"{path}.{os.getpid()}.tmp"
-    if len(tmp_path.encode("utf-8")) > 100:      # AF_UNIX sun_path guard (AI4-BUG-005)
+    if len(tmp_path.encode("utf-8")) > 100:      # AF_UNIX sun_path guard
         os.umask(old_umask)
         srv.close()
         return 1
@@ -3446,7 +3503,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
             pass
         return 1
     try:
-        wake_r, wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)   # AI4-PERF-006: no polling timer
+        wake_r, wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)   # no polling timer
     except (AttributeError, OSError):
         wake_r, wake_w = os.pipe()
         os.set_blocking(wake_r, False)
@@ -3463,7 +3520,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
     last = [time.monotonic()]
     workers = []
     try:
-        # AI5-BUG-008: watch socket parent dir via inotify for instant orphan exit at 0 Hz idle CPU.
+        # watch socket parent dir via inotify for instant orphan exit at 0 Hz idle CPU.
         sock_ino_fd = _inotify_open()
         if sock_ino_fd >= 0:
             if _inotify_watch(sock_ino_fd, os.path.dirname(path) or ".", _IN_SOCK_MASK) < 0:
@@ -3492,7 +3549,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
 
         _STATE["daemon"] = True
         idle = _daemon_idle()
-        read_timeout = 5.0                      # AI5-BUG-008: hard 5.0 s monotonic read deadline
+        read_timeout = 5.0                      # hard 5.0 s monotonic read deadline
 
         def on_signal(_sig, _frame):
             stop.set()
@@ -3501,7 +3558,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
         signal.signal(signal.SIGTERM, on_signal)
         signal.signal(signal.SIGINT, on_signal)
 
-        max_buffer = 4 * 1024 * 1024            # AI4-BUG-011: bounded daemon NDJSON buffer
+        max_buffer = 4 * 1024 * 1024            # bounded daemon NDJSON buffer
 
         def handle(conn) -> None:
             try:
@@ -3512,7 +3569,8 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                     return
                 if uid != os.getuid():
                     return
-                buf = b""
+                buf = bytearray()
+                start = 0
                 req_deadline = time.monotonic() + read_timeout
                 while not stop.is_set():
                     remain = req_deadline - time.monotonic()
@@ -3522,21 +3580,25 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                         conn.settimeout(remain)
                         chunk = conn.recv(65536)
                     except socket.timeout:
-                        return                  # AI5-BUG-008: close Slowloris socket on deadline; never continue
+                        return                  # close Slowloris socket on deadline; never continue
                     except OSError:
                         break
                     if not chunk:
                         break
-                    buf += chunk
-                    if len(buf) > max_buffer:
+                    buf.extend(chunk)
+                    if len(buf) - start > max_buffer:
                         try:
                             conn.settimeout(5.0)
                             conn.sendall(b'{"ok":false,"error":"request too large"}\n')
                         except OSError:
                             pass
                         return
-                    while b"\n" in buf:
-                        line, buf = buf.split(b"\n", 1)
+                    while True:
+                        nl = buf.find(b"\n", start)
+                        if nl < 0:
+                            break
+                        line = buf[start:nl]
+                        start = nl + 1
                         if not line.strip():
                             req_deadline = time.monotonic() + read_timeout
                             continue
@@ -3572,6 +3634,9 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                             stop.set()      # only after the reply is on the wire, otherwise the client sees EOF
                             wake()
                             return
+                    if start:
+                        del buf[:start]
+                        start = 0
             finally:
                 with active_lock:
                     active_conns.discard(conn)
@@ -3612,7 +3677,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                         pass
                 except (BlockingIOError, OSError):
                     pass
-                workers[:] = [w for w in workers if w.is_alive()]   # AI4-BUG-005: prune finished workers
+                workers[:] = [w for w in workers if w.is_alive()]   # prune finished workers
             if stop.is_set():
                 break
             if not ready:
@@ -3723,7 +3788,7 @@ def _daemon_stop() -> None:
 
 
 def _safe_req_id(val):
-    """AI3-BUG-011: only an int (never bool) or a short str may be mirrored back as NDJSON `id`; never a list/dict."""
+    """only an int (never bool) or a short str may be mirrored back as NDJSON `id`; never a list/dict."""
     if isinstance(val, bool):
         return None
     if isinstance(val, int):

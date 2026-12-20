@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI5-PERF-001 / AI5-BUG-006: build the CPU-only C99 AVX2 vector helper libvec_accel.so
+# Build the CPU-only C99 AVX2 vector helper libvec_accel.so
 # (with atomic compat symlink libvec_dot.so -> libvec_accel.so).
 # 0 external dependencies beyond libc/compiler runtime, 0 GPU libraries (verified with ldd).
 set -euo pipefail
@@ -81,7 +81,7 @@ cleanup() {
     if [[ "$AUTO_BUILD_DIR" -eq 1 && -n "${BUILD_DIR:-}" && -d "${BUILD_DIR:-}" ]]; then
         rm -rf "$BUILD_DIR" 2>/dev/null || true
     fi
-    # AI5-BUG-006: never unlink LOCK_FILE while/after holding flock(9) (avoids inode unlink race).
+    # Never unlink LOCK_FILE while/after holding flock(9) (avoids inode unlink race).
     return "$rc"
 }
 trap cleanup EXIT

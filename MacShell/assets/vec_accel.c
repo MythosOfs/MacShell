@@ -1,5 +1,5 @@
 /*
- * AI5-PERF-001 / AI5-BUG-006: CPU-only C99 vector engine for semantic-search.
+ * CPU-only C99 vector engine for semantic-search.
  *
  * Built by scripts/build-vec-accel.sh into libvec_accel.so (with libvec_dot.so symlink) and loaded
  * via stdlib ctypes so it runs under `python3 -S -I -B` with zero external dependencies.
@@ -191,7 +191,23 @@ static void dot_i8_4rows_vnni(const int8_t *r0, const int8_t *r1,
     __m256i a1 = _mm256_setzero_si256();
     __m256i a2 = _mm256_setzero_si256();
     __m256i a3 = _mm256_setzero_si256();
+    __m256i b0 = _mm256_setzero_si256();
+    __m256i b1 = _mm256_setzero_si256();
+    __m256i b2 = _mm256_setzero_si256();
+    __m256i b3 = _mm256_setzero_si256();
     size_t j = 0;
+    for (; j + 64 <= dim; j += 64) {
+        __m256i qv0 = _mm256_loadu_si256((const __m256i *)(q + j));
+        __m256i qv1 = _mm256_loadu_si256((const __m256i *)(q + j + 32));
+        a0 = dot32_vnni_step(a0, r0 + j, qv0, flip);
+        a1 = dot32_vnni_step(a1, r1 + j, qv0, flip);
+        a2 = dot32_vnni_step(a2, r2 + j, qv0, flip);
+        a3 = dot32_vnni_step(a3, r3 + j, qv0, flip);
+        b0 = dot32_vnni_step(b0, r0 + j + 32, qv1, flip);
+        b1 = dot32_vnni_step(b1, r1 + j + 32, qv1, flip);
+        b2 = dot32_vnni_step(b2, r2 + j + 32, qv1, flip);
+        b3 = dot32_vnni_step(b3, r3 + j + 32, qv1, flip);
+    }
     for (; j + 32 <= dim; j += 32) {
         __m256i qv = _mm256_loadu_si256((const __m256i *)(q + j));
         a0 = dot32_vnni_step(a0, r0 + j, qv, flip);
@@ -199,10 +215,10 @@ static void dot_i8_4rows_vnni(const int8_t *r0, const int8_t *r1,
         a2 = dot32_vnni_step(a2, r2 + j, qv, flip);
         a3 = dot32_vnni_step(a3, r3 + j, qv, flip);
     }
-    int64_t t0 = (int64_t)hsum256_epi32(a0) - correction;
-    int64_t t1 = (int64_t)hsum256_epi32(a1) - correction;
-    int64_t t2 = (int64_t)hsum256_epi32(a2) - correction;
-    int64_t t3 = (int64_t)hsum256_epi32(a3) - correction;
+    int64_t t0 = (int64_t)hsum256_epi32(_mm256_add_epi32(a0, b0)) - correction;
+    int64_t t1 = (int64_t)hsum256_epi32(_mm256_add_epi32(a1, b1)) - correction;
+    int64_t t2 = (int64_t)hsum256_epi32(_mm256_add_epi32(a2, b2)) - correction;
+    int64_t t3 = (int64_t)hsum256_epi32(_mm256_add_epi32(a3, b3)) - correction;
     for (; j < dim; ++j) {
         int32_t qj = (int32_t)q[j];
         t0 += (int32_t)r0[j] * qj;
@@ -253,6 +269,74 @@ static int query_has_min128(const int8_t *q, size_t dim) {
 }
 #endif
 
+#ifdef __AVX2__
+/* 4-row register tiling: one query load serves four matrix rows; per-row lanes keep the scalar tail exact. */
+static void dot_f32_4rows_avx2(const float *r0, const float *r1, const float *r2, const float *r3,
+                               const float *q, size_t dim, float *out) {
+    __m256 a0 = _mm256_setzero_ps();
+    __m256 a1 = _mm256_setzero_ps();
+    __m256 b0 = _mm256_setzero_ps();
+    __m256 b1 = _mm256_setzero_ps();
+    __m256 c0 = _mm256_setzero_ps();
+    __m256 c1 = _mm256_setzero_ps();
+    __m256 d0 = _mm256_setzero_ps();
+    __m256 d1 = _mm256_setzero_ps();
+    size_t j = 0;
+    for (; j + 16 <= dim; j += 16) {
+        __m256 q0 = _mm256_loadu_ps(q + j);
+        __m256 q1 = _mm256_loadu_ps(q + j + 8);
+#ifdef __FMA__
+        a0 = _mm256_fmadd_ps(_mm256_loadu_ps(r0 + j), q0, a0);
+        a1 = _mm256_fmadd_ps(_mm256_loadu_ps(r0 + j + 8), q1, a1);
+        b0 = _mm256_fmadd_ps(_mm256_loadu_ps(r1 + j), q0, b0);
+        b1 = _mm256_fmadd_ps(_mm256_loadu_ps(r1 + j + 8), q1, b1);
+        c0 = _mm256_fmadd_ps(_mm256_loadu_ps(r2 + j), q0, c0);
+        c1 = _mm256_fmadd_ps(_mm256_loadu_ps(r2 + j + 8), q1, c1);
+        d0 = _mm256_fmadd_ps(_mm256_loadu_ps(r3 + j), q0, d0);
+        d1 = _mm256_fmadd_ps(_mm256_loadu_ps(r3 + j + 8), q1, d1);
+#else
+        a0 = _mm256_add_ps(a0, _mm256_mul_ps(_mm256_loadu_ps(r0 + j), q0));
+        a1 = _mm256_add_ps(a1, _mm256_mul_ps(_mm256_loadu_ps(r0 + j + 8), q1));
+        b0 = _mm256_add_ps(b0, _mm256_mul_ps(_mm256_loadu_ps(r1 + j), q0));
+        b1 = _mm256_add_ps(b1, _mm256_mul_ps(_mm256_loadu_ps(r1 + j + 8), q1));
+        c0 = _mm256_add_ps(c0, _mm256_mul_ps(_mm256_loadu_ps(r2 + j), q0));
+        c1 = _mm256_add_ps(c1, _mm256_mul_ps(_mm256_loadu_ps(r2 + j + 8), q1));
+        d0 = _mm256_add_ps(d0, _mm256_mul_ps(_mm256_loadu_ps(r3 + j), q0));
+        d1 = _mm256_add_ps(d1, _mm256_mul_ps(_mm256_loadu_ps(r3 + j + 8), q1));
+#endif
+    }
+    for (; j + 8 <= dim; j += 8) {
+        __m256 q0 = _mm256_loadu_ps(q + j);
+#ifdef __FMA__
+        a0 = _mm256_fmadd_ps(_mm256_loadu_ps(r0 + j), q0, a0);
+        b0 = _mm256_fmadd_ps(_mm256_loadu_ps(r1 + j), q0, b0);
+        c0 = _mm256_fmadd_ps(_mm256_loadu_ps(r2 + j), q0, c0);
+        d0 = _mm256_fmadd_ps(_mm256_loadu_ps(r3 + j), q0, d0);
+#else
+        a0 = _mm256_add_ps(a0, _mm256_mul_ps(_mm256_loadu_ps(r0 + j), q0));
+        b0 = _mm256_add_ps(b0, _mm256_mul_ps(_mm256_loadu_ps(r1 + j), q0));
+        c0 = _mm256_add_ps(c0, _mm256_mul_ps(_mm256_loadu_ps(r2 + j), q0));
+        d0 = _mm256_add_ps(d0, _mm256_mul_ps(_mm256_loadu_ps(r3 + j), q0));
+#endif
+    }
+    float t0 = hsum256_ps(_mm256_add_ps(a0, a1));
+    float t1 = hsum256_ps(_mm256_add_ps(b0, b1));
+    float t2 = hsum256_ps(_mm256_add_ps(c0, c1));
+    float t3 = hsum256_ps(_mm256_add_ps(d0, d1));
+    for (; j < dim; ++j) {
+        float qj = q[j];
+        t0 += r0[j] * qj;
+        t1 += r1[j] * qj;
+        t2 += r2[j] * qj;
+        t3 += r3[j] * qj;
+    }
+    out[0] = isfinite(t0) ? t0 : -2.0f;
+    out[1] = isfinite(t1) ? t1 : -2.0f;
+    out[2] = isfinite(t2) ? t2 : -2.0f;
+    out[3] = isfinite(t3) ? t3 : -2.0f;
+}
+#endif
+
 void dot_f32_batch(const float *mat, const float *q, int n, int dim, float *out) {
     if (!mat || !q || !out || n <= 0 || dim <= 0) {
         return;
@@ -270,7 +354,14 @@ void dot_f32_batch(const float *mat, const float *q, int n, int dim, float *out)
             return;
         }
     }
-    for (size_t i = 0; i < sn; ++i) {
+    size_t i = 0;
+#ifdef __AVX2__
+    for (; i + 4 <= sn; i += 4) {
+        const float *base = mat + i * sdim;
+        dot_f32_4rows_avx2(base, base + sdim, base + 2 * sdim, base + 3 * sdim, q, sdim, out + i);
+    }
+#endif
+    for (; i < sn; ++i) {
         const float *row = mat + i * sdim;
         float acc = 0.0f;
 #ifdef __AVX2__
@@ -490,6 +581,20 @@ void s16le_to_f32(const int16_t *src, size_t n, float *dst) {
     size_t j = 0;
 #ifdef __AVX2__
     const __m256 vinv = _mm256_set1_ps(inv_scale);
+    for (; j + 32 <= n; j += 32) {
+        __m256 f0 = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(
+            _mm_loadu_si128((const __m128i *)(src + j)))), vinv);
+        __m256 f1 = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(
+            _mm_loadu_si128((const __m128i *)(src + j + 8)))), vinv);
+        __m256 f2 = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(
+            _mm_loadu_si128((const __m128i *)(src + j + 16)))), vinv);
+        __m256 f3 = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(
+            _mm_loadu_si128((const __m128i *)(src + j + 24)))), vinv);
+        _mm256_storeu_ps(dst + j, f0);
+        _mm256_storeu_ps(dst + j + 8, f1);
+        _mm256_storeu_ps(dst + j + 16, f2);
+        _mm256_storeu_ps(dst + j + 24, f3);
+    }
     for (; j + 8 <= n; j += 8) {
         __m128i v16 = _mm_loadu_si128((const __m128i *)(src + j));
         __m256i v32 = _mm256_cvtepi16_epi32(v16);
@@ -763,6 +868,18 @@ static inline void topk_push(float *out_scores, int32_t *out_idx, size_t eff_k, 
  * Writes up to `k` finite results in descending score order (ascending row index on ties)
  * into `out_idx` and `out_scores`, returning the number of written entries.
  */
+#ifdef __AVX2__
+/* Bounded-stride lookahead: warm the next rows while the 4-row kernel runs. */
+static inline void prefetch_i8_rows(const int8_t *mat, size_t n, size_t dim, size_t i) {
+    for (size_t ahead = 4; ahead < 8; ++ahead) {
+        if (i + ahead >= n) {
+            return;
+        }
+        _mm_prefetch((const char *)(mat + (i + ahead) * dim), _MM_HINT_T0);
+    }
+}
+#endif
+
 size_t dot_i8_scaled_topk(const int8_t *mat,
                           const float *row_scales,
                           const int8_t *q,
@@ -792,9 +909,7 @@ size_t dot_i8_scaled_topk(const int8_t *mat,
         int64_t corr = vnni_correction(q, dim);
         size_t i = 0;
         for (; i + 4 <= n; i += 4) {
-            if (i + 4 < n) {
-                _mm_prefetch((const char *)(mat + (i + 4) * dim), _MM_HINT_T0);
-            }
+            prefetch_i8_rows(mat, n, dim, i);
             int32_t dots[4];
             const int8_t *base = mat + i * dim;
             dot_i8_4rows_vnni(base, base + dim, base + 2 * dim, base + 3 * dim, q, dim, corr, dots);
@@ -821,9 +936,7 @@ size_t dot_i8_scaled_topk(const int8_t *mat,
     if (!query_has_min128(q, dim)) {
         size_t i = 0;
         for (; i + 4 <= n; i += 4) {
-            if (i + 4 < n) {
-                _mm_prefetch((const char *)(mat + (i + 4) * dim), _MM_HINT_T0);
-            }
+            prefetch_i8_rows(mat, n, dim, i);
             int32_t dots[4];
             const int8_t *base = mat + i * dim;
             dot_i8_4rows_avx2_no_min128(base, base + dim, base + 2 * dim, base + 3 * dim,
