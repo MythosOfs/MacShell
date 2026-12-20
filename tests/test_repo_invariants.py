@@ -5932,6 +5932,110 @@ class RepoInvariantsTest(unittest.TestCase):
             sig_mod=types.SimpleNamespace(SIGTERM=15, SIGINT=2, SIG_IGN=1, signal=raising_signal)
         )
 
+    def test_single_canonical_shared_lease_cache(self):
+        """Shared-lease caching must live exclusively in MacShell/assets/ai_core.py:SharedLeaseCache.
+
+        notif_ai_core.py and writing_tools_core.py previously duplicated LEASE_CACHE_TTL, _lease_key,
+        _cached_lease, and _drop_lease_cache 1:1. Thin single-statement delegators on daemon classes
+        are allowed for test/caller compatibility, but no duplicate cache/TTL/stat implementation.
+        """
+        canonical_rel = "MacShell/assets/ai_core.py"
+        canonical_path = ROOT / canonical_rel
+        self.assertTrue(canonical_path.is_file(), f"canonical module {canonical_rel} must exist")
+
+        canonical_cls: list[int] = []
+        offenders: list[str] = []
+
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell/assets",
+        ):
+            if not rel.endswith(".py"):
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            tree = ast.parse(_read_repo_text(path), filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef) and node.name == "SharedLeaseCache":
+                    if rel == canonical_rel:
+                        canonical_cls.append(node.lineno)
+                    else:
+                        offenders.append(f"{rel}:{node.lineno}: duplicate `class SharedLeaseCache` (use {canonical_rel})")
+                elif rel != canonical_rel and isinstance(node, ast.Assign):
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name) and tgt.id == "LEASE_CACHE_TTL":
+                            if isinstance(node.value, ast.Constant):
+                                offenders.append(
+                                    f"{rel}:{node.lineno}: duplicate literal `LEASE_CACHE_TTL` (re-export from {canonical_rel})"
+                                )
+                elif rel != canonical_rel and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if node.name in ("_lease_key", "_cached_lease", "_drop_lease_cache"):
+                        body = [
+                            st for st in node.body
+                            if not (isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant) and isinstance(st.value.value, str))
+                        ]
+                        is_thin = len(body) == 1 and isinstance(body[0], (ast.Return, ast.Expr))
+                        has_dup_logic = any(
+                            isinstance(sub, ast.Attribute) and sub.attr in ("stat", "monotonic")
+                            for sub in ast.walk(node)
+                        )
+                        if not is_thin or has_dup_logic:
+                            offenders.append(
+                                f"{rel}:{node.lineno}: duplicate `{node.name}()` implementation (delegate to {canonical_rel}:SharedLeaseCache)"
+                            )
+
+        self.assertEqual(
+            offenders,
+            [],
+            f"Duplicate shared lease cache code outside {canonical_rel}:\n" + "\n".join(offenders),
+        )
+        self.assertEqual(len(canonical_cls), 1, f"expected 1 SharedLeaseCache in {canonical_rel}")
+
+        # Behavioral checks on canonical ai_core.SharedLeaseCache
+        import importlib.util
+        import time as time_mod
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("test_canonical_ai_lease_cache", canonical_path)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        ai_core = importlib.util.module_from_spec(spec)
+        old_dbc = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(ai_core)
+        finally:
+            sys.dont_write_bytecode = old_dbc
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "spotlight-content.json"
+            cfg.write_text('{"a":1}', encoding="utf-8")
+            cache = ai_core.SharedLeaseCache(config_path_fn=lambda: str(cfg))
+            calls = []
+            clock = [100.0]
+
+            def fetch():
+                calls.append(len(calls) + 1)
+                return ("127.0.0.1", 8080, "k", len(calls))
+
+            with mock.patch.object(time_mod, "monotonic", lambda: clock[0]):
+                v1 = cache.get_or_fetch("m.gguf", fetch)
+                v2 = cache.get_or_fetch("m.gguf", fetch)
+                self.assertEqual(v1, v2)
+                self.assertEqual(len(calls), 1)
+                clock[0] += ai_core.LEASE_CACHE_TTL + 0.5
+                v3 = cache.get_or_fetch("m.gguf", fetch)
+                self.assertEqual(len(calls), 2)
+                self.assertNotEqual(v1, v3)
+                cfg.write_text('{"a":123456}', encoding="utf-8")
+                cache.get_or_fetch("m.gguf", fetch)
+                self.assertEqual(len(calls), 3)
+                cache.drop()
+                self.assertIsNone(cache.entry)
+                cache.get_or_fetch("m.gguf", fetch)
+                self.assertEqual(len(calls), 4)
+
     def test_single_canonical_vec_accel_candidates(self):
         """libvec_accel.so path discovery (MACSHELL_VEC_ACCEL_LIB + candidate list) must live in ai_core.py.
 

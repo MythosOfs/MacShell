@@ -1481,6 +1481,42 @@ def enqueue_job(jobs, job) -> bool:
         return False
 
 
+LEASE_CACHE_TTL = 15.0          # a proven shared lease is reused this long instead of asking the shell daemon again
+
+
+class SharedLeaseCache:
+    """TTL + shell-config-stamp cache for proven shared GPU server leases."""
+
+    def __init__(self, ttl: float = LEASE_CACHE_TTL, config_path_fn=None) -> None:
+        self.ttl = float(ttl)
+        self._config_path_fn = config_path_fn
+        self.entry = None       # (key, lease, monotonic_ts) | None
+
+    def key(self, model: str):
+        """Cache key of a shared lease: the model plus the shell config's identity."""
+        path_fn = self._config_path_fn or shell_config_path
+        try:
+            st = os.stat(path_fn())
+            stamp = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            stamp = None
+        return (model, stamp)
+
+    def get_or_fetch(self, model: str, fetch, *, key_fn=None):
+        """Return a cached lease when still fresh for the same key, else fetch and store."""
+        key = key_fn(model) if key_fn is not None else self.key(model)
+        now = time.monotonic()
+        cached = self.entry
+        if cached is not None and cached[0] == key and now - cached[2] < self.ttl:
+            return cached[1]
+        lease = fetch()
+        self.entry = (key, lease, now)
+        return lease
+
+    def drop(self) -> None:
+        self.entry = None
+
+
 VEC_ACCEL_LIB_ENV = "MACSHELL_VEC_ACCEL_LIB"
 
 

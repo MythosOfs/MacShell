@@ -60,7 +60,7 @@ ASK_TIMEOUT = 60.0
 # must wake the connection thread with an error instead of hanging it for the life of the daemon.
 WAIT_TIMEOUT = START_TIMEOUT + ASK_TIMEOUT + 10.0
 HEALTH_POLL_SEC = 0.02
-LEASE_CACHE_TTL = 15.0          # a proven shared lease is reused this long instead of asking the shell daemon again
+LEASE_CACHE_TTL = _core.LEASE_CACHE_TTL
 SOCK_NAME = "macshell-notif-ai.sock"
 LOCK_NAME = "macshell-notif-ai.lock"
 KEY_NAME = "macshell-notif-ai.key"
@@ -349,7 +349,7 @@ class NotifDaemon:
         self.last = time.monotonic()
         self._stop = False
         self._stopping = False      # set in serve()'s cleanup: no new llama-server may start after stop_llama()
-        self._lease_cache = None    # (config stamp + model, lease, monotonic time) of the last proven lease
+        self._lease_cache_obj = _core.SharedLeaseCache()
         self._model_jobs = None     # queue of the model thread while serve() runs
         self._wake_r = self._wake_w = -1
         self._wake_lock = _lazy("threading").RLock()
@@ -561,28 +561,31 @@ class NotifDaemon:
                 return r.status, {}
         raise last_error[0]
 
+    def _lease_cache_holder(self):
+        holder = getattr(self, "_lease_cache_obj", None)
+        if holder is None:
+            holder = _core.SharedLeaseCache()
+            self._lease_cache_obj = holder
+        return holder
+
+    @property
+    def _lease_cache(self):
+        return self._lease_cache_holder().entry
+
+    @_lease_cache.setter
+    def _lease_cache(self, value) -> None:
+        self._lease_cache_holder().entry = value
+
     def _lease_key(self, model: str):
-        """Cache key of a shared lease: the model plus the shell config's identity, so a settings change re-proves it."""
-        try:
-            st = os.stat(_core.shell_config_path())
-            stamp = (st.st_ino, st.st_size, st.st_mtime_ns)
-        except OSError:
-            stamp = None
-        return (model, stamp)
+        return self._lease_cache_holder().key(model)
 
     def _cached_lease(self, core, model: str):
-        """The shared lease re-proven at most every LEASE_CACHE_TTL instead of on every notification."""
-        cached = getattr(self, "_lease_cache", None)
-        key = self._lease_key(model)
-        now = time.monotonic()
-        if cached is not None and cached[0] == key and now - cached[2] < LEASE_CACHE_TTL:
-            return cached[1]
-        lease = _lease_shared(core, model)  # Shell AI's GPU server, same GGUF
-        self._lease_cache = (key, lease, now)
-        return lease
+        return self._lease_cache_holder().get_or_fetch(
+            model, lambda: _lease_shared(core, model), key_fn=self._lease_key
+        )
 
     def _drop_lease_cache(self) -> None:
-        self._lease_cache = None
+        self._lease_cache_holder().drop()
 
     def _complete(self, model: str, body: dict):
         core = _shared_core()

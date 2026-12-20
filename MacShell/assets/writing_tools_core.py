@@ -90,7 +90,7 @@ MAX_INSTRUCTION = 500
 START_TIMEOUT = 120.0
 REWRITE_TIMEOUT = 180.0
 HEALTH_POLL_SEC = 0.05
-LEASE_CACHE_TTL = 15.0          # a proven shared lease is reused this long instead of asking the shell daemon again
+LEASE_CACHE_TTL = _core.LEASE_CACHE_TTL
 SSE_LINE_MAX = 1024 * 1024        # one SSE `data:` line (a JSON chunk) may exceed 64 KiB; cap it explicitly
 SSE_TOTAL_MAX = 8 * 1024 * 1024   # hard cap on the whole event stream: past it the answer is unusable
 DEFAULT_MODEL_REL = AI_RUNTIME.DEFAULT_MODELS["text"]
@@ -634,7 +634,7 @@ class Daemon:
         self._cancel = self._gate.event
         self._gen_lock = _lazy("threading").Lock()
         self._wake_lock = _lazy("threading").RLock()
-        self._lease_cache = None    # (config stamp + model, lease, monotonic time) of the last proven lease
+        self._lease_cache_obj = _core.SharedLeaseCache()
         self._jobs: _lazy("queue").Queue = _lazy("queue").Queue(maxsize=MAX_QUEUED_JOBS)
         self._ka = _core.KeepAlive(http_factory=lambda: _http())
         self._wake_r = self._wake_w = -1
@@ -764,28 +764,31 @@ class Daemon:
         self._verified = status == 200
         return self._verified
 
+    def _lease_cache_holder(self):
+        holder = getattr(self, "_lease_cache_obj", None)
+        if holder is None:
+            holder = _core.SharedLeaseCache()
+            self._lease_cache_obj = holder
+        return holder
+
+    @property
+    def _lease_cache(self):
+        return self._lease_cache_holder().entry
+
+    @_lease_cache.setter
+    def _lease_cache(self, value) -> None:
+        self._lease_cache_holder().entry = value
+
     def _lease_key(self, model: str):
-        """Cache key of a shared lease: the model plus the shell config's identity, so a settings change re-proves it."""
-        try:
-            st = os.stat(_core.shell_config_path())
-            stamp = (st.st_ino, st.st_size, st.st_mtime_ns)
-        except OSError:
-            stamp = None
-        return (model, stamp)
+        return self._lease_cache_holder().key(model)
 
     def _cached_lease(self, model: str):
-        """The shared lease re-proven at most every LEASE_CACHE_TTL instead of on every rewrite."""
-        cached = getattr(self, "_lease_cache", None)
-        key = self._lease_key(model)
-        now = time.monotonic()
-        if cached is not None and cached[0] == key and now - cached[2] < LEASE_CACHE_TTL:
-            return cached[1]
-        lease = _lease_shared(_shared_core(), model)
-        self._lease_cache = (key, lease, now)
-        return lease
+        return self._lease_cache_holder().get_or_fetch(
+            model, lambda: _lease_shared(_shared_core(), model), key_fn=self._lease_key
+        )
 
     def _drop_lease_cache(self) -> None:
-        self._lease_cache = None
+        self._lease_cache_holder().drop()
 
     def backend(self):
         cfg = load_config()
