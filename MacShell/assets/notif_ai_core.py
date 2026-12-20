@@ -459,24 +459,11 @@ class NotifDaemon:
 
     def _warm_up(self) -> None:
         """One 1-token completion in the background so the first real request does not pay prefill/graph setup."""
-        with self._proc_guard():
-            proc, port, key = self.proc, self.port, self.key
-            if proc is None or self._stopping or getattr(self, "_warm_key", None) == (proc, port):
-                return
-            self._warm_key = (proc, port)
         body = {"model": "macshell-notif-ai", "temperature": 0.0, "max_tokens": 1, "cache_prompt": True,
                 "stream": False, "messages": [{"role": "system", "content": COMMON_SYSTEM},
                                               {"role": "user", "content": "."}],
                 "chat_template_kwargs": {"enable_thinking": False}}
-
-        def run() -> None:
-            if self.proc is not proc or self._stopping:
-                return
-            try:
-                _core.http_json("127.0.0.1", port, "POST", "/v1/chat/completions", body, key, 30.0)
-            except Exception:
-                pass
-        _lazy("threading").Thread(target=run, name="notif-ai-warmup", daemon=True).start()
+        _core.start_llama_warmup(self, self._proc_guard(), body, thread_name="notif-ai-warmup")
 
     def _chat(self, messages: list[dict], max_tokens: int):
         cfg = config()

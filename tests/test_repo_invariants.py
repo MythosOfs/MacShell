@@ -7027,6 +7027,177 @@ class RepoInvariantsTest(unittest.TestCase):
         )
         self.assertEqual(bad, [], "disallowed bytecode/archive artifacts:\n" + "\n".join(bad))
 
+    def test_single_canonical_llama_warmup(self):
+        """Llama background warm-up dedup + lock-guarded thread must live canonically in ai_core.py."""
+        ai_core_rel = "MacShell/assets/ai_core.py"
+        ai_core_tree = ast.parse(_read_repo_text(ROOT / ai_core_rel), filename=ai_core_rel)
+        canonical_fn = next(
+            (
+                node
+                for node in ai_core_tree.body
+                if isinstance(node, ast.FunctionDef) and node.name == "start_llama_warmup"
+            ),
+            None,
+        )
+        self.assertIsNotNone(
+            canonical_fn,
+            f"{ai_core_rel} must define canonical top-level start_llama_warmup()",
+        )
+        outer_with = any(isinstance(n, ast.With) for n in canonical_fn.body)
+        nested_fns = [n for n in canonical_fn.body if isinstance(n, ast.FunctionDef)]
+        self.assertTrue(outer_with, f"{ai_core_rel}:start_llama_warmup must guard state under a with-lock")
+        self.assertTrue(nested_fns, f"{ai_core_rel}:start_llama_warmup must define its background worker function")
+        self.assertTrue(
+            any(isinstance(n, ast.With) for fn in nested_fns for n in ast.walk(fn)),
+            f"{ai_core_rel}:start_llama_warmup background worker must also re-check proc/_stopping under lock",
+        )
+
+        offenders: list[str] = []
+        consumers_seen: set[str] = set()
+        expected_consumers = {
+            "MacShell/assets/notif_ai_core.py",
+            "MacShell/assets/writing_tools_core.py",
+        }
+        for rel in sorted(git_paths("ls-files", "-z", "--", "MacShell/assets/*.py")):
+            if rel == ai_core_rel:
+                continue
+            tree = ast.parse(_read_repo_text(ROOT / rel), filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name == "_warm_up":
+                    calls_canonical = False
+                    for sub in ast.walk(node):
+                        if isinstance(sub, ast.Call):
+                            fn = sub.func
+                            if (isinstance(fn, ast.Attribute) and fn.attr == "start_llama_warmup") or (
+                                isinstance(fn, ast.Name) and fn.id == "start_llama_warmup"
+                            ):
+                                calls_canonical = True
+                            if isinstance(fn, ast.Attribute) and fn.attr == "Thread":
+                                offenders.append(
+                                    f"{rel}:{sub.lineno}: _warm_up spawns Thread directly instead of ai_core.start_llama_warmup"
+                                )
+                            if isinstance(fn, ast.Attribute) and fn.attr == "http_json":
+                                offenders.append(
+                                    f"{rel}:{sub.lineno}: _warm_up calls http_json directly instead of ai_core.start_llama_warmup"
+                                )
+                        if isinstance(sub, ast.Constant) and sub.value == "_warm_key":
+                            offenders.append(
+                                f"{rel}:{sub.lineno}: _warm_up manages _warm_key locally instead of ai_core.start_llama_warmup"
+                            )
+                        if isinstance(sub, ast.Attribute) and sub.attr == "_warm_key":
+                            offenders.append(
+                                f"{rel}:{sub.lineno}: _warm_up manages _warm_key locally instead of ai_core.start_llama_warmup"
+                            )
+                    if calls_canonical:
+                        consumers_seen.add(rel)
+                    else:
+                        offenders.append(
+                            f"{rel}:{node.lineno}: _warm_up must delegate to ai_core.start_llama_warmup"
+                        )
+                elif isinstance(node, ast.Assign):
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Attribute) and tgt.attr == "_warm_key":
+                            if not (isinstance(node.value, ast.Constant) and node.value.value is None):
+                                offenders.append(
+                                    f"{rel}:{node.lineno}: non-None _warm_key assignment outside ai_core.py"
+                                )
+
+        self.assertEqual(offenders, [], "Duplicated llama warm-up logic:\n" + "\n".join(offenders))
+        self.assertEqual(
+            consumers_seen,
+            expected_consumers,
+            f"Expected {sorted(expected_consumers)} to delegate _warm_up to ai_core.start_llama_warmup, got {sorted(consumers_seen)}",
+        )
+
+        # Behavioral lock-discipline & dedup test on ai_core.start_llama_warmup
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("ai_core_warmup_inv", ROOT / ai_core_rel)
+        ai_core = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ai_core)
+
+        class RecordingLock:
+            def __init__(self):
+                self._lock = threading.RLock()
+                self._tls = threading.local()
+                self.acquires = 0
+
+            def __enter__(self):
+                self._lock.acquire()
+                self._tls.depth = getattr(self._tls, "depth", 0) + 1
+                self.acquires += 1
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                self._tls.depth -= 1
+                self._lock.release()
+
+            @property
+            def held(self) -> bool:
+                return getattr(self._tls, "depth", 0) > 0
+
+        class GuardedOwner:
+            def __init__(self, lock):
+                self._lock = lock
+                self._proc = object()
+                self._stop = False
+                self.port = 12345
+                self.key = "secret"
+                self._warm_key = None
+                self.unlocked_reads: list[str] = []
+
+            @property
+            def proc(self):
+                if not self._lock.held:
+                    self.unlocked_reads.append("proc")
+                return self._proc
+
+            @property
+            def _stopping(self):
+                if not self._lock.held:
+                    self.unlocked_reads.append("_stopping")
+                return self._stop
+
+        lock = RecordingLock()
+        owner = GuardedOwner(lock)
+        posted: list[tuple] = []
+        done = threading.Event()
+
+        def fake_http(host, port, method, path, body, key, timeout):
+            posted.append((host, port, method, path, body, key, timeout))
+            done.set()
+            return 200, {}
+
+        self.assertTrue(
+            ai_core.start_llama_warmup(owner, lock, {"max_tokens": 1}, thread_name="inv-warmup", http_fn=fake_http)
+        )
+        self.assertTrue(done.wait(3.0), "warm-up worker thread did not run")
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0][2:4], ("POST", "/v1/chat/completions"))
+        self.assertEqual(owner.unlocked_reads, [], f"unlocked proc/_stopping reads: {owner.unlocked_reads}")
+        self.assertGreaterEqual(lock.acquires, 2, "lock must be acquired in both caller and worker thread")
+
+        # Dedup for same (proc, port)
+        self.assertFalse(
+            ai_core.start_llama_warmup(owner, lock, {"max_tokens": 1}, thread_name="inv-warmup", http_fn=fake_http)
+        )
+
+        # Worker skips POST if _stopping flips before worker acquires lock
+        lock2 = RecordingLock()
+        owner2 = GuardedOwner(lock2)
+        posted2: list[tuple] = []
+        with lock2:
+            started = ai_core.start_llama_warmup(
+                owner2, lock2, {"max_tokens": 1}, thread_name="inv-warmup-stop", http_fn=lambda *a: posted2.append(a)
+            )
+            self.assertTrue(started)
+            owner2._stop = True
+        # Give worker thread a moment to run and exit cleanly
+        deadline = threading.Event()
+        deadline.wait(0.15)
+        self.assertEqual(posted2, [], "worker must skip POST when _stopping flipped before lock re-check")
+        self.assertEqual(owner2.unlocked_reads, [])
+
 
 if __name__ == "__main__":
     unittest.main()

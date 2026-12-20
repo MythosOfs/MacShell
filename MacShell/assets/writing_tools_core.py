@@ -731,23 +731,12 @@ class Daemon:
 
     def _warm_up(self) -> None:
         """One 1-token completion in the background so the first real rewrite does not pay prefill/graph setup."""
-        with self._proc_lock:
-            proc, port, key = self.proc, self.port, self.key
-            if proc is None or self._stopping or getattr(self, "_warm_key", None) == (proc, port):
-                return
-            self._warm_key = (proc, port)
         body = {**build_chat_body([{"role": "system", "content": COMMON_SYSTEM},
                                    {"role": "user", "content": "Text:\n."}], False), "max_tokens": 1}
-
-        def run() -> None:
-            with self._proc_lock:
-                if self.proc is not proc or self._stopping:
-                    return
-            try:
-                _core.http_json("127.0.0.1", port, "POST", "/v1/chat/completions", body, key, 30.0)
-            except Exception:
-                pass
-        _lazy("threading").Thread(target=run, name="writing-tools-warmup", daemon=True).start()
+        lock = getattr(self, "_proc_lock", None)
+        if lock is None:
+            lock = self._proc_lock = _lazy("threading").RLock()
+        _core.start_llama_warmup(self, lock, body, thread_name="writing-tools-warmup")
 
     def _ours(self) -> bool:
         """/health carries the Bearer key and every rewrite the selected text, so the listener must be ours:

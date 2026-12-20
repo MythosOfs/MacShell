@@ -1669,3 +1669,37 @@ def load_vec_accel_symbol(
     raw.argtypes = argtypes_fn(ctypes)
     raw.restype = restype_fn(ctypes)
     return raw, ctypes, lib
+
+
+def start_llama_warmup(
+    owner,
+    lock,
+    body: dict,
+    *,
+    thread_name: str = "llama-warmup",
+    host: str = "127.0.0.1",
+    timeout: float = 30.0,
+    http_fn=None,
+) -> bool:
+    """Fire one deduplicated, lock-guarded 1-token background warm-up per `(proc, port)`."""
+    with lock:
+        proc = getattr(owner, "proc", None)
+        port = getattr(owner, "port", 0)
+        key = getattr(owner, "key", "")
+        if proc is None or getattr(owner, "_stopping", False) or getattr(owner, "_warm_key", None) == (proc, port):
+            return False
+        owner._warm_key = (proc, port)
+
+    post = http_json if http_fn is None else http_fn
+
+    def _run() -> None:
+        with lock:
+            if getattr(owner, "proc", None) is not proc or getattr(owner, "_stopping", False):
+                return
+        try:
+            post(host, port, "POST", "/v1/chat/completions", body, key, timeout)
+        except Exception:
+            pass
+
+    lazy("threading").Thread(target=_run, name=thread_name, daemon=True).start()
+    return True
