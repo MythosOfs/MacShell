@@ -120,16 +120,63 @@ def _bi_token_re():
     return pat
 
 
+_BIGRAM_C_CACHE = {"raw": None, "fn": None}
+
+
+def _bigram_tokens_c(hay: str):
+    accel = _vec_accel()
+    lib = accel.get("lib") if accel else None
+    if lib is None:
+        return None
+    raw = getattr(lib, "bigram_tokens_ascii", None)
+    if raw is None:
+        return None
+    ctypes = _lazy("ctypes")
+    cache = _BIGRAM_C_CACHE
+    if cache["raw"] is not raw:
+        try:
+            raw.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+            raw.restype = ctypes.c_size_t
+        except (AttributeError, TypeError):
+            return None
+        cache["raw"] = raw
+        cache["fn"] = raw
+    data = hay.encode("ascii")
+    cap = len(data) * 3 + 1
+    out = ctypes.create_string_buffer(cap)
+    try:
+        n = int(cache["fn"](data, len(data), ctypes.addressof(out), cap))
+    except Exception:
+        return None
+    if n >= cap:
+        cap = n + 1
+        out = ctypes.create_string_buffer(cap)
+        try:
+            n = int(cache["fn"](data, len(data), ctypes.addressof(out), cap))
+        except Exception:
+            return None
+        if n >= cap:
+            return None
+    if n == 0:
+        return ""
+    try:
+        return out.raw[:n].decode("ascii")
+    except UnicodeDecodeError:
+        return None
+
+
 def _bigram_tokens(hay: str) -> str:
     """Space-separated unique adjacent bigrams of every token-like run: exact 2-char substring index."""
     if len(hay) < 2:
         return ""
-    add = _lazy("operator").add
-    grams: set[str] = set()
-    for run in _bi_token_re().findall(hay):
-        if len(run) >= 2:
-            grams.update(map(add, run, run[1:]))
-    return " ".join(grams)
+    if hay.isascii():
+        accel = _vec_accel()
+        if accel and accel.get("lib") is not None:
+            tokens = _bigram_tokens_c(hay)
+            if tokens is not None:
+                return tokens
+    return " ".join({run[i:i + 2] for run in _bi_token_re().findall(hay)
+                     for i in range(len(run) - 1)})
 
 
 def _xdg(name: str, fallback: Path) -> Path:
@@ -847,10 +894,16 @@ def _write_search_db(docs: list, force: bool = False) -> None:
                     db.close()
                     return
                 old_rows: dict[str, tuple[int, str, str]] = {}
-                for ident in deletes + updates:
-                    row = db.execute("SELECT pos, hay, bi FROM docs WHERE id=?", (ident,)).fetchone()
-                    if row is not None:
-                        old_rows[ident] = (int(row[0]), row[1], row[2])
+                changed = deletes + updates
+                by_pos = {existing[ident][0]: ident for ident in changed if ident in existing}
+                positions = list(by_pos)
+                for start in range(0, len(positions), 500):
+                    chunk = positions[start:start + 500]
+                    sql = "SELECT pos, hay, bi FROM docs WHERE pos IN (" + ",".join("?" * len(chunk)) + ")"
+                    for pos, hay, bi in db.execute(sql, chunk):
+                        ident = by_pos.get(int(pos))
+                        if ident is not None:
+                            old_rows[ident] = (int(pos), hay, bi)
                 try:
                     db.execute("PRAGMA journal_mode=DELETE")   # atomic transaction for meta.snapshot swap
                 except sqlite3.Error:
@@ -962,16 +1015,17 @@ def _db_search(q: str, terms: list[str], limit: int):
             try:
                 # Python's `term in hay` per term (duplicates count, as before) and the phrase bonus, in SQL.
                 cols = " + ".join("(instr(d.hay, ?) > 0)" for _ in terms)
-                sel = f"SELECT d.pos, instr(d.hay, ?) > 0, {cols} FROM docs d"
+                sel = f"SELECT d.pos AS pos, instr(d.hay, ?) > 0 AS phrase, {cols} AS matched FROM docs d"
                 def _quoted(items):
                     return " OR ".join('"' + t.replace('"', '""') + '"' for t in items)
 
                 long_terms = [t for t in terms if len(t) >= 3]
                 short_terms = [t for t in terms if 2 <= len(t) < 3]
+                n_terms = max(len(terms), 1)
                 if len(long_terms) == len(terms):
                     # trigram: a quoted string matches exactly the documents that contain it as a substring
-                    rows = db.execute(sel + " JOIN fts ON fts.rowid = d.pos WHERE fts MATCH ? ORDER BY d.pos",
-                                      (q, *terms, _quoted(terms))).fetchall()
+                    inner = sel + " JOIN fts ON fts.rowid = d.pos WHERE fts MATCH ?"
+                    inner_params = (q, *terms, _quoted(terms))
                 elif short_terms and len(short_terms) == len(terms) - len(long_terms) and cache["has_fts_bi"]:
                     # exact substring semantics for 2-char terms via the bigram FTS index;
                     # longer terms use the trigram index. Candidate union keeps recall identical to Python.
@@ -981,18 +1035,22 @@ def _db_search(q: str, terms: list[str], limit: int):
                         sub_params.append(_quoted(long_terms))
                     sub_parts.append("SELECT rowid FROM fts_bi WHERE fts_bi MATCH ?")
                     sub_params.append(_quoted(short_terms))
-                    rows = db.execute(sel + " WHERE d.pos IN (" + " UNION ".join(sub_parts) +
-                                      ") ORDER BY d.pos", (q, *terms, *sub_params)).fetchall()
+                    inner = sel + " WHERE d.pos IN (" + " UNION ".join(sub_parts) + ")"
+                    inner_params = (q, *terms, *sub_params)
                 else:
-                    rows = db.execute(sel + " ORDER BY d.pos", (q, *terms)).fetchall()
-                scored = []
+                    inner = sel
+                    inner_params = (q, *terms)
+                # score * n_terms = phrase * 20 * n_terms + matched * (6 * n_terms + 8), exact integer order;
+                # ties keep the original stable d.pos ascending order.
+                rows = db.execute(
+                    "SELECT pos, phrase, matched FROM (" + inner + ") WHERE matched > 0 "
+                    "ORDER BY phrase * ? + matched * ? DESC, pos ASC LIMIT ?",
+                    (*inner_params, 20 * n_terms, 6 * n_terms + 8, int(limit)),
+                ).fetchall()
+                top = []
                 for pos, phrase, matched in rows:
-                    if not matched:
-                        continue
-                    score = (20.0 if phrase else 0.0) + matched * 6.0 + min(len(terms), matched) / max(len(terms), 1) * 8.0
-                    scored.append((pos, round(score, 2)))
-                scored.sort(key=lambda r: -r[1])
-                top = scored[:limit]
+                    score = (20.0 if phrase else 0.0) + matched * 6.0 + min(n_terms, matched) / n_terms * 8.0
+                    top.append((pos, round(score, 2)))
                 if not top:
                     return []
                 info = {r[0]: r[1:] for r in db.execute(
