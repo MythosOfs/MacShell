@@ -196,4 +196,10 @@ const spot = read("MacShell/SpotlightContent.qml");
     }
 }
 
+{
+    const noComments = spot.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    assert.match(noComments, /^\s*property\s+string\s+streamBodyText\s*:/m,
+        "streamBodyText must be declared as a real QML property outside comments");
+}
+
 console.log("test_ai8_wave6_qml_clients: ok");

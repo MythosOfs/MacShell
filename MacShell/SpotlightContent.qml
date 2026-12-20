@@ -484,7 +484,8 @@ Scope {
     property string askContext: ""    // "" | "screen" | "sel"
     property string askFor: ""        // question the answer belongs to
     property bool asking: false
-    property var streamChunks: [] // incremental tokens while asking, joined only on 33 ms coalesced flush     property string streamBodyText: ""// directly bound by SpotlightPanel preview pane (0/s spResults rebuilds!)
+    property var streamChunks: [] // incremental tokens while asking, joined only on 33 ms coalesced flush
+    property string streamBodyText: "" // directly bound by SpotlightPanel preview pane (0/s spResults rebuilds!)
     property string streamFirstLine: ""// directly bound by SpotlightPanel live AI row title
     property bool streamFirstLineDone: false
     property bool streamActive: false // flips 0->1 once on first token so askItems() transitions without per-token rebuilds
