@@ -135,7 +135,7 @@ def state_lock_path():
 def _state_lock():
     lock_path = state_lock_path()
     os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    fd = _inotify_core().open_lock_fd(lock_path)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:
@@ -655,8 +655,7 @@ def run_daemon():
         sys.exit(1)
 
     os.makedirs(RUNTIME_DIR, mode=0o700, exist_ok=True)
-    lock_fd = os.open(os.path.join(RUNTIME_DIR, "mac-earbuds.lock"),
-                      os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    lock_fd = _inotify_core().open_lock_fd(os.path.join(RUNTIME_DIR, "mac-earbuds.lock"))
     try:
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

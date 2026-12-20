@@ -96,7 +96,15 @@ do_load() {
 }
 
 # one build or load at a time (autostart and a manual run must not write the same build tree)
-lock() { mkdir -p "$HOME_DIR"; exec 9>"$HOME_DIR/.lock"; flock -w 300 9 || { say "another macshell-glass-plugin run holds the lock"; exit 1; }; }
+lock() {
+    mkdir -p "$HOME_DIR"
+    if [ -L "$HOME_DIR/.lock" ]; then
+        say "refusing symlinked lock: $HOME_DIR/.lock"
+        exit 1
+    fi
+    exec 9>"$HOME_DIR/.lock"
+    flock -w 300 9 || { say "another macshell-glass-plugin run holds the lock"; exit 1; }
+}
 
 case "${1:-}" in
     build) lock; do_build ;;

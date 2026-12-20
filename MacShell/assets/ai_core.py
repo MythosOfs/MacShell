@@ -98,7 +98,7 @@ def ensure_runtime_dir(path=None) -> str:
 
 def open_secure_file(path, flags: int, mode: int = 0o600) -> int:
     stat = lazy("stat")
-    fd = os.open(os.fspath(path), flags | os.O_NOFOLLOW, mode)
+    fd = os.open(os.fspath(path), flags | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), mode)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
@@ -109,6 +109,16 @@ def open_secure_file(path, flags: int, mode: int = 0o600) -> int:
     except Exception:
         os.close(fd)
         raise
+
+
+def open_lock_fd(path, mode: int = 0o600) -> int:
+    """Open or create a symlink-safe 0600 lock file fd (re-exported from inotify_core)."""
+    return _inotify_core().open_lock_fd(path, mode=mode)
+
+
+def open_lock_file(path, file_mode: str = "a+", mode: int = 0o600):
+    """Open or create a symlink-safe 0600 lock file handle (re-exported from inotify_core)."""
+    return _inotify_core().open_lock_file(path, file_mode=file_mode, mode=mode)
 
 
 def request_read_deadline(default: float = 5.0) -> float:

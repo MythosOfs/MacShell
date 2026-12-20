@@ -2318,7 +2318,7 @@ def _spawned_daemons_lock():
 
 
 def _open_lock_fd(path: str) -> int:
-    return os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    return _inotify_core().open_lock_fd(path)
 
 
 def _reap_spawned_daemons() -> None:

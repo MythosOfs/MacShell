@@ -6169,6 +6169,195 @@ class RepoInvariantsTest(unittest.TestCase):
         err2 = ino.spawn_detached(["missing"], procs, lock, popen=failing_popen)
         self.assertIsInstance(err2, FileNotFoundError)
 
+    def test_symlink_safe_lock_opening(self):
+        """Item 588 #6: every .lock open must be symlink-safe (O_NOFOLLOW + O_CLOEXEC + 0600) or shell -L guarded.
+
+        `ai_core.open_secure_file` and `inotify_core.open_lock_fd`/`open_lock_file` are the canonical
+        Python lock openers. Standalone zero-dep scripts (`screenshot-index-check.py`,
+        `contrib/genie/macshell-genie`) may call `os.open` directly only with O_NOFOLLOW, O_CLOEXEC,
+        0o600, and fstat S_ISREG + uid verification. Shell scripts opening a lock fd must reject
+        symlinks (`-L`) first.
+        """
+        import errno
+        import fcntl
+        import importlib.util
+        import stat
+        import tempfile
+
+        def _expr_has_lock(node: ast.AST) -> bool:
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and ".lock" in sub.value:
+                    return True
+                if isinstance(sub, ast.Name) and "lock" in sub.id.lower():
+                    return True
+            return False
+
+        offenders: list[str] = []
+
+        # 1. ai_core.open_secure_file must include both O_NOFOLLOW and O_CLOEXEC.
+        ai_core_path = ROOT / "MacShell" / "assets" / "ai_core.py"
+        ai_core_src = _read_repo_text(ai_core_path)
+        ai_tree = ast.parse(ai_core_src, filename=str(ai_core_path))
+        osf_fn = next(
+            (n for n in ai_tree.body if isinstance(n, ast.FunctionDef) and n.name == "open_secure_file"),
+            None,
+        )
+        self.assertIsNotNone(osf_fn, "ai_core.py must define open_secure_file")
+        osf_src = ast.get_source_segment(ai_core_src, osf_fn) or ""
+        if "O_NOFOLLOW" not in osf_src or "O_CLOEXEC" not in osf_src:
+            offenders.append("MacShell/assets/ai_core.py: open_secure_file must pass both O_NOFOLLOW and O_CLOEXEC")
+
+        # 2. Scan Python files in MacShell/assets and contrib for unprotected open() or duplicate os.open() on locks.
+        py_canon = {"MacShell/assets/inotify_core.py", "MacShell/assets/ai_core.py"}
+        py_standalone_ok = {
+            "MacShell/assets/screenshot-index-check.py",
+            "contrib/genie/macshell-genie",
+        }
+        py_files = [
+            rel
+            for rel in git_paths(
+                "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                "--", "MacShell/assets", "contrib",
+            )
+            if (ROOT / rel).is_file()
+            and not (ROOT / rel).is_symlink()
+            and (rel.endswith(".py") or _read_repo_bytes(ROOT / rel).startswith(b"#!/usr/bin/env python"))
+        ]
+        for rel in py_files:
+            src = _read_repo_text(ROOT / rel)
+            try:
+                tree = ast.parse(src, filename=rel)
+            except SyntaxError:
+                continue
+            for fn_node in [tree, *[n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]]:
+                fn_is_lock = isinstance(fn_node, ast.FunctionDef) and "lock" in fn_node.name.lower()
+                stmts = fn_node.body if hasattr(fn_node, "body") else []
+                for stmt in stmts:
+                    for node in ast.walk(stmt):
+                        if not isinstance(node, ast.Call):
+                            continue
+                        if isinstance(node.func, ast.Name) and node.func.id == "open" and node.args:
+                            if _expr_has_lock(node.args[0]) or fn_is_lock:
+                                msg = f"{rel}:{node.lineno}: unprotected open() on lock path"
+                                if msg not in offenders:
+                                    offenders.append(msg)
+                        elif (
+                            isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "open"
+                            and isinstance(node.func.value, ast.Name)
+                            and node.func.value.id == "os"
+                            and node.args
+                            and (_expr_has_lock(node.args[0]) or fn_is_lock)
+                        ):
+                            if rel in py_canon:
+                                continue
+                            if rel in py_standalone_ok:
+                                for req in ("O_NOFOLLOW", "O_CLOEXEC", "0o600", "S_ISREG", "st_uid"):
+                                    if req not in src:
+                                        msg = f"{rel}:{node.lineno}: standalone lock open missing {req}"
+                                        if msg not in offenders:
+                                            offenders.append(msg)
+                            else:
+                                msg = (
+                                    f"{rel}:{node.lineno}: raw os.open() on lock path "
+                                    "(use inotify_core.open_lock_fd / open_lock_file or ai_core.open_secure_file)"
+                                )
+                                if msg not in offenders:
+                                    offenders.append(msg)
+
+        # 3. Shell scripts opening a lock file on an fd must check -L before opening it.
+        shell_shebang_re = re.compile(rb"^#!\s*/(?:usr/)?bin/(?:env\s+)?(?:ba)?sh\b")
+        lock_redir_re = re.compile(r"(?i)(?:exec\s+)?\d+>\s*[\"']?([^\"'\s;&|]*lock[^\"'\s;&|]*)[\"']?")
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "scripts", "contrib", "hypr-macshell/scripts", "MacShell/assets",
+        ):
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            raw = _read_repo_bytes(path)
+            if not (rel.endswith(".sh") or shell_shebang_re.match(raw[:80])):
+                continue
+            lines = raw.decode("utf-8", errors="replace").splitlines()
+            for idx, line in enumerate(lines, 1):
+                stripped = line.strip()
+                if stripped.startswith("#"):
+                    continue
+                m = lock_redir_re.search(line)
+                if not m:
+                    continue
+                window = "\n".join(lines[max(0, idx - 18):idx])
+                if "-L " not in window and "prepare_dir" not in window:
+                    offenders.append(
+                        f"{rel}:{idx}: shell lock redirect {m.group(0)!r} has no preceding -L symlink check"
+                    )
+
+        self.assertEqual(
+            offenders,
+            [],
+            f"Found {len(offenders)} lock-opening security/duplication issue(s):\n" + "\n".join(offenders),
+        )
+
+        # 4. Behavioral checks: FD_CLOEXEC, 0o600, and symlink refusal.
+        def _load_mod(name: str, path: Path):
+            spec = importlib.util.spec_from_file_location(name, str(path))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+        ino = _load_mod("_inv_ino_lock", ROOT / "MacShell" / "assets" / "inotify_core.py")
+        ai = _load_mod("_inv_ai_lock", ROOT / "MacShell" / "assets" / "ai_core.py")
+        self.assertTrue(hasattr(ino, "open_lock_fd"), "inotify_core must export open_lock_fd")
+        self.assertTrue(hasattr(ino, "open_lock_file"), "inotify_core must export open_lock_file")
+        self.assertTrue(hasattr(ai, "open_lock_fd"), "ai_core must re-export open_lock_fd")
+        self.assertTrue(hasattr(ai, "open_lock_file"), "ai_core must re-export open_lock_file")
+
+        with tempfile.TemporaryDirectory(prefix="inv-lock-") as td:
+            tdp = Path(td)
+            f1 = tdp / "a.lock"
+            fd1 = ino.open_lock_fd(str(f1))
+            try:
+                self.assertTrue(bool(fcntl.fcntl(fd1, fcntl.F_GETFD) & fcntl.FD_CLOEXEC))
+                st = os.fstat(fd1)
+                self.assertTrue(stat.S_ISREG(st.st_mode))
+                self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
+            finally:
+                os.close(fd1)
+
+            f2 = tdp / "b.lock"
+            fd2 = ai.open_secure_file(str(f2), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                self.assertTrue(bool(fcntl.fcntl(fd2, fcntl.F_GETFD) & fcntl.FD_CLOEXEC))
+            finally:
+                os.close(fd2)
+
+            victim = tdp / "victim.txt"
+            victim.write_text("untouched", encoding="utf-8")
+            link = tdp / "sym.lock"
+            os.symlink(victim, link)
+            with self.assertRaises(OSError) as cm:
+                ino.open_lock_fd(str(link))
+            self.assertEqual(cm.exception.errno, errno.ELOOP)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "untouched")
+
+            # Verify screenshot-index-check.py refuses symlinked index.lock without touching target.
+            home = tdp / "home"
+            (home / "Pictures" / "Screenshots").mkdir(parents=True)
+            (home / "Desktop").mkdir(parents=True)
+            cache = tdp / "cache"
+            lock_dir = cache / "macbar" / "screenshot-search"
+            lock_dir.mkdir(parents=True)
+            gate_victim = tdp / "gate-victim.txt"
+            gate_victim.write_text("keep-gate", encoding="utf-8")
+            os.symlink(gate_victim, lock_dir / "index.lock")
+            env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(cache))
+            res = subprocess.run(
+                [sys.executable, "-S", "-I", "-B", str(ROOT / "MacShell" / "assets" / "screenshot-index-check.py"), "index"],
+                env=env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertNotEqual(res.returncode, 0, "screenshot-index-check.py must refuse symlinked index.lock")
+            self.assertEqual(gate_victim.read_text(encoding="utf-8"), "keep-gate")
+
     def test_single_canonical_vec_accel_candidates(self):
         """libvec_accel.so path discovery (MACSHELL_VEC_ACCEL_LIB + candidate list) must live in ai_core.py.
 

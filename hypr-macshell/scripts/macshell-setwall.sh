@@ -101,6 +101,10 @@ anim_for() {
     out="$cache/anim/$k-$tw.mp4"
     if [ ! -s "$out" ]; then
         lock="$cache/anim/$k-$tw.lock"
+        if [ -L "$lock" ]; then
+            printf '%s' "$1"
+            return
+        fi
         (
             flock 9
             [ -s "$out" ] && exit 0
@@ -198,6 +202,10 @@ wall_lock() {
     else
         _lr="${XDG_STATE_HOME:-$HOME/.local/state}/macshell"
         mkdir -p "$_lr" && chmod 700 "$_lr" || return 0
+    fi
+    if [ -L "$_lr/macshell-setwall.lock" ]; then
+        echo "refusing symlinked lock: $_lr/macshell-setwall.lock" >&2
+        exit 1
     fi
     exec 9>"$_lr/macshell-setwall.lock" && flock 9
 }

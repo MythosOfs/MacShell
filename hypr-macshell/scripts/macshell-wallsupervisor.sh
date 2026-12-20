@@ -11,6 +11,9 @@ state_ok() { cur=""; IFS= read -r cur 2>/dev/null < "$state"; [ "$cur" = "$src" 
 # only if this wallpaper is still the chosen one: a late supervisor of an older pick must never overwrite the pidfile
 # of the newer one. The lock fd is closed before any player is spawned, so players never inherit it.
 if command -v flock >/dev/null 2>&1; then
+    if [ -L "$run/macshell-setwall.lock" ]; then
+        exit 1
+    fi
     exec 9>"$run/macshell-setwall.lock" && flock 9
 fi
 state_ok || exit 0

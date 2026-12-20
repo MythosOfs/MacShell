@@ -4003,9 +4003,7 @@ def _spawned_daemons_lock():
 
 def _open_lock_file(path: str):
     """A 0600 lock file opened with O_NOFOLLOW: a symlink planted in the cache dir must never be followed."""
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o600)
-    return os.fdopen(fd, "a+", encoding="utf-8")
+    return _inotify_core().open_lock_file(path)
 
 
 def _reap_spawned_daemons() -> None:

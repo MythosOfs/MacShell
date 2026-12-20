@@ -67,6 +67,10 @@ STAGE_DIR="$(mktemp -d "$PREFIX/.libtranscribe-stage.XXXXXX")"
 LOCK_FILE="${TMPDIR:-/tmp}/macshell-libtranscribe-build.lock"
 mkdir -p "$(dirname "$LOCK_FILE")"
 if command -v flock >/dev/null 2>&1; then
+    if [[ -L "$LOCK_FILE" ]]; then
+        echo "error: refusing symlinked build lock: $LOCK_FILE" >&2
+        exit 4
+    fi
     exec 9>"$LOCK_FILE"
     if ! flock -n 9; then
         echo "error: another libtranscribe build is already running ($LOCK_FILE)" >&2

@@ -39,6 +39,10 @@ cleanup() {
 trap cleanup EXIT
 
 if command -v flock >/dev/null 2>&1; then
+    if [[ -L "$lock_file" ]]; then
+        echo "error: refusing symlinked build lock: $lock_file" >&2
+        exit 4
+    fi
     exec 9>"$lock_file"
     flock 9
 fi

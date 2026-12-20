@@ -96,6 +96,10 @@ fi
 
 if command -v flock >/dev/null 2>&1; then
     mkdir -p "$(dirname "$LOCK_FILE")"
+    if [[ -L "$LOCK_FILE" ]]; then
+        echo "error: refusing symlinked build lock: $LOCK_FILE" >&2
+        exit 4
+    fi
     exec 9>"$LOCK_FILE"
     if ! flock -w 30 9; then
         echo "error: timed out waiting for build lock: $LOCK_FILE" >&2

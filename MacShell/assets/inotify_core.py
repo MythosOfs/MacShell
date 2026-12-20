@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import struct
 import threading
 
@@ -330,3 +331,32 @@ def spawn_detached(args, procs: list, lock=None, *, popen=None):
         return exc
     track_process(procs, proc, lock)
     return None
+
+
+def open_lock_fd(path, mode: int = 0o600) -> int:
+    """Open or create a 0600 regular lock file with O_NOFOLLOW | O_CLOEXEC.
+
+    Refuses symlinks (ELOOP) and non-regular or foreign-owned files (PermissionError).
+    """
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(os.fspath(path), flags, mode)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise PermissionError(f"insecure lock file: {path}")
+        if stat.S_IMODE(st.st_mode) != mode:
+            os.fchmod(fd, mode)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def open_lock_file(path, file_mode: str = "a+", mode: int = 0o600):
+    """Open a symlink-safe 0600 lock file (O_NOFOLLOW | O_CLOEXEC) and return a text handle."""
+    fd = open_lock_fd(path, mode=mode)
+    try:
+        return os.fdopen(fd, file_mode, encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise

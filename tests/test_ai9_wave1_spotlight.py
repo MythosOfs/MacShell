@@ -826,8 +826,8 @@ finally:
 
     def test_lock_no_follow_and_zombie_reaping(self):
         src = PROVIDERS_CORE.read_text(encoding="utf-8")
-        self.assertIn('os.open(path + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)', src)
-        self.assertIn('os.open(path + ".bind.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)', src)
+        self.assertIn('_inotify_core().open_lock_file(path + ".lock"', src)
+        self.assertIn('_inotify_core().open_lock_file(path + ".bind.lock"', src)
         target = self.base / "lock-target.txt"
         target.write_text("untouched", encoding="utf-8")
         os.symlink(target, self.sock_path + ".lock")

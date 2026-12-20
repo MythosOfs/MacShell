@@ -2954,12 +2954,7 @@ def _daemon_connect(timeout: float = 30.0):
     os.makedirs(directory, mode=0o700, exist_ok=True)
     import fcntl
     import subprocess
-    lock_fd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        os.fchmod(lock_fd, 0o600)
-    except OSError:
-        pass
-    with os.fdopen(lock_fd, "r+", encoding="utf-8") as lock:
+    with _inotify_core().open_lock_file(path + ".lock", "r+") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
             return connect_once()
@@ -3221,14 +3216,9 @@ def serve() -> int:
     except OSError:
         return 1
     try:
-        bind_lock_fd = os.open(path + ".bind.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        bind_lock = _inotify_core().open_lock_file(path + ".bind.lock", "r+")
     except OSError:
         return 1
-    try:
-        os.fchmod(bind_lock_fd, 0o600)
-    except OSError:
-        pass
-    bind_lock = os.fdopen(bind_lock_fd, "r+", encoding="utf-8")
     srv = None
     bound_inode = None
     tmp_path = None

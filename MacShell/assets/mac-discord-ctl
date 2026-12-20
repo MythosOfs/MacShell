@@ -145,7 +145,7 @@ def _state_lock():
     lock_path = STATE_FILE + ".lock"
     d = os.path.dirname(lock_path) or "."
     os.makedirs(d, mode=0o700, exist_ok=True)
-    fd = os.open(lock_path, os.O_NOFOLLOW | os.O_CLOEXEC | os.O_CREAT | os.O_RDWR, 0o600)
+    fd = _inotify_core().open_lock_fd(lock_path)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:

@@ -119,10 +119,29 @@ def main(argv):
     home = os.environ.get("HOME") or os.path.expanduser("~")
     cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")
     directory = os.path.join(cache, "macbar", "screenshot-search")
+    lock_path = os.path.join(directory, "index.lock")
     try:
         os.makedirs(directory, mode=0o700, exist_ok=True)
-        lock = open(os.path.join(directory, "index.lock"), "a")
-    except OSError:
+        lock_fd = os.open(
+            lock_path,
+            os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            0o600,
+        )
+        try:
+            lock_st = os.fstat(lock_fd)
+            if not stat.S_ISREG(lock_st.st_mode) or lock_st.st_uid != os.getuid():
+                raise PermissionError(f"insecure lock file: {lock_path}")
+            if stat.S_IMODE(lock_st.st_mode) != 0o600:
+                os.fchmod(lock_fd, 0o600)
+            lock = os.fdopen(lock_fd, "a", encoding="utf-8")
+        except BaseException:
+            os.close(lock_fd)
+            raise
+    except OSError as exc:
+        import errno
+        if isinstance(exc, PermissionError) or exc.errno == errno.ELOOP:
+            sys.stderr.write(f"screenshot-index-check: refusing unsafe lock file {lock_path}: {exc}\n")
+            return 1
         os.execve(sys.executable, [sys.executable, "-S", "-I", "-B", FULL] + argv[1:], os.environ)
     try:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
