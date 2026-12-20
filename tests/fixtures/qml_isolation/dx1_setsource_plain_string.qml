@@ -1,2 +1,2 @@
 import QtQuick
-Item { Loader { id: dxl } Component.onCompleted: dxl.setSource("../Glass.qml") }
+Loader { id: dxl; Component.onCompleted: dxl.setSource("../Glass.qml") }

@@ -1,2 +1,2 @@
 import QtQuick
-Item { property string u: "../Glass.qml"; Loader { id: dxl } Component.onCompleted: dxl.setSource(Qt.resolvedUrl(u), {}) }
+Loader { id: dxl; property string u: "../Glass.qml"; Component.onCompleted: dxl.setSource(Qt.resolvedUrl(u), {}) }

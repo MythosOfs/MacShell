@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -131,11 +133,83 @@ class LazyWiringTests(unittest.TestCase):
         self.assertRegex(dock, r"id: bblur2[\s\S]*?live: dg\.bn > 1\.0 && dg\.fboLive")
         self.assertRegex(dock, r"id: flatSrc[\s\S]*?live: false")
 
+    def test_idle_dock_glass_repaints_on_wallpaper_swap(self):
+        self.assertRegex(read("MacDock"), r"id: wpShown\n[^}]*?onSourceChanged: ui\.pokeGlass\(\)")
+
     def test_live_activity_wave_bars_contrast_with_pill(self):
         bar = read("MacBarScreen")
         m = re.search(r"id: actWaveBar\n[\s\S]*?\n\s*color: ([^\n]+)", bar)
         self.assertIsNotNone(m)
         self.assertTrue(m.group(1).startswith("barBpal.fg"), m.group(1))
+
+
+QML_TOOL = Path("/usr/lib/qt6/bin/qml")
+GLASS_HARNESS = """import QtQml
+import QtQml.Models
+QtObject {
+    id: root
+    property QtObject ui: QtObject { property int glassWindows: 0 }
+    property ListModel wm: ListModel {}
+    property Instantiator inst: Instantiator {
+        model: root.wm
+        delegate: QtObject {
+            required property bool ov
+            property bool overlap: ov
+            property bool visible: true
+            property bool near: false
+            readonly property bool nearNow: false
+            readonly property QtObject ui: root.ui
+%s
+        }
+    }
+    Component.onCompleted: {
+        var seen = [];
+        wm.append({ ov: true }); wm.append({ ov: true }); wm.append({ ov: false });
+        seen.push(ui.glassWindows);
+        wm.setProperty(0, "ov", false);
+        seen.push(ui.glassWindows);
+        wm.setProperty(2, "ov", true);
+        seen.push(ui.glassWindows);
+        wm.clear();
+        seen.push(ui.glassWindows);
+        console.log("GLASS " + seen.join(" "));
+        Qt.quit();
+    }
+}
+"""
+
+
+def glass_counts(dock_src: str) -> list[int]:
+    """Run the Dock window delegate's glass-count lines in a QtQml-only (QCoreApplication) engine."""
+    m = re.search(r"^([ \t]*)readonly property bool reachesGlass:.*?^\1Component\.onDestruction:[^\n]*\n", dock_src, re.S | re.M)
+    if not m:
+        raise AssertionError("window delegate glass-count block not found in MacDock.qml")
+    with tempfile.TemporaryDirectory() as td:
+        qml = Path(td) / "glass.qml"
+        qml.write_text(GLASS_HARNESS % m.group(0), encoding="utf-8")
+        env = {"PATH": "/usr/bin:/bin", "HOME": td, "QT_QPA_PLATFORM": "offscreen", "QML_DISABLE_DISK_CACHE": "1",
+               "QT_FORCE_STDERR_LOGGING": "1"}
+        r = subprocess.run([str(QML_TOOL), "-a", "core", str(qml)], capture_output=True, text=True, timeout=60, env=env)
+    found = re.search(r"GLASS ([\d ]+)", r.stderr)
+    if not found:
+        raise AssertionError(f"harness printed no counts (rc={r.returncode}): {r.stderr[-2000:]}")
+    return [int(x) for x in found.group(1).split()]
+
+
+class DockGlassCountTests(unittest.TestCase):
+    # three windows (two over the Dock) -> one leaves -> the third moves over -> all close
+    EXPECTED = [2, 1, 2, 0]
+
+    def test_glass_window_count_matches_windows_over_the_dock(self):
+        self.assertEqual(glass_counts(read("MacDock")), self.EXPECTED)
+
+    def test_harness_catches_double_count_on_creation(self):
+        # the unguarded counter: the first binding pass and onCompleted both count a window created over the Dock
+        unguarded = ("readonly property bool reachesGlass: overlap && visible\n"
+                     "onReachesGlassChanged: ui.glassWindows += reachesGlass ? 1 : -1\n"
+                     "Component.onCompleted: { near = nearNow; if (reachesGlass) ui.glassWindows++; }\n"
+                     "Component.onDestruction: if (reachesGlass) ui.glassWindows--\n")
+        self.assertNotEqual(glass_counts(unguarded), self.EXPECTED)
 
 
 if __name__ == "__main__":

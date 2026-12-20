@@ -641,6 +641,47 @@ static QString resolveType(const std::map<QString, QString> &localRoots, const Q
     return it != localRoots.end() ? it->second : shortTy;
 }
 
+// Per-file pre-pass: any declaration named `Qt` (var/let/const, parameter, function, property, signal, id, import
+// qualifier, component) would stand in for the global `Qt.resolvedUrl`, and any one named `setSource` for
+// Loader.setSource (an override in a Loader subclass); both are rejected wherever they appear.
+class ReservedDeclCollector : public Visitor {
+public:
+    std::vector<std::pair<QString, Node *>> found;
+    void throwRecursionDepthError() override {}
+    void check(QStringView name, Node *n) {
+        if (name == QLatin1String("Qt") || name == QLatin1String("setSource")) found.emplace_back(name.toString(), n);
+    }
+    bool visit(PatternElement *n) override { check(n->bindingIdentifier, n); return true; }
+    bool visit(PatternProperty *n) override { check(n->bindingIdentifier, n); return true; }
+    bool visit(FunctionExpression *n) override { check(n->name, n); return true; }
+    bool visit(FunctionDeclaration *n) override { check(n->name, n); return true; }
+    bool visit(ClassExpression *n) override { check(n->name, n); return true; }
+    bool visit(ClassDeclaration *n) override { check(n->name, n); return true; }
+    bool visit(UiPublicMember *n) override { check(n->name, n); return true; }
+    bool visit(UiParameterList *n) override { check(n->name, n); return true; }
+    bool visit(UiImport *n) override { check(n->importId, n); return true; }
+    bool visit(UiInlineComponent *n) override { check(n->name, n); return true; }
+    bool visit(UiEnumDeclaration *n) override { check(n->name, n); return true; }
+    bool visit(UiScriptBinding *n) override {
+        if (qualifiedName(n->qualifiedId) == QLatin1String("id"))
+            if (auto *es = cast<ExpressionStatement *>(n->statement))
+                if (auto *id = cast<IdentifierExpression *>(unwrapExpr(es->expression))) check(id->name, n);
+        return true;
+    }
+};
+
+// Any object or array literal in a setSource() initial-properties value outside a function body: Qt applies a nested
+// object to a grouped property, so `{ cfg: { source: x } }` would reach a URL sink past the top-level key check.
+class AggregateLiteralFinder : public Visitor {
+public:
+    bool found = false;
+    void throwRecursionDepthError() override { found = true; }
+    bool visit(ObjectPattern *) override { found = true; return false; }
+    bool visit(ArrayPattern *) override { found = true; return false; }
+    bool visit(FunctionExpression *) override { return false; }
+    bool visit(FunctionDeclaration *) override { return false; }
+};
+
 // Per-file pre-pass: collect QML object ids (with transitive resolved root type!) and QML property declarations
 class FileMetaCollector : public Visitor {
 public:
@@ -1006,6 +1047,8 @@ public:
     std::set<QString> jsTopLevelVars;
     std::set<Node *> allowedObjectAssignFields;
     std::set<Node *> allowedSetSourceFields;
+    std::vector<QString> objIdStack;  // `id:` of each enclosing QML object, innermost last ("" when it has none)
+    bool reservedDeclared = false;
     std::vector<QString> violations;
 
     QString currentType() const {
@@ -1036,6 +1079,14 @@ public:
                 return it->plainLocalMaps.count(varName) > 0;
         }
         return false;
+    }
+
+    static QString objectIdOf(UiObjectInitializer *init) {
+        for (auto *m = init ? init->members : nullptr; m; m = m->next)
+            if (auto *sb = cast<UiScriptBinding *>(m->member); sb && qualifiedName(sb->qualifiedId) == QLatin1String("id"))
+                if (auto *es = cast<ExpressionStatement *>(sb->statement))
+                    if (auto *id = cast<IdentifierExpression *>(unwrapExpr(es->expression))) return id->name.toString();
+        return QString();
     }
 
     void collectObjPropTypes(UiObjectInitializer *init, std::map<QString, QString> &out) const {
@@ -1711,7 +1762,8 @@ public:
                 continue;
             }
             QString key = pp->name->asString();
-            if (isUrlSinkProp(key)) {
+            // a dotted key ("img.source") sets that nested property, so its last segment is checked too
+            if (isUrlSinkProp(key) || isUrlSinkProp(key.section(QLatin1Char('.'), -1))) {
                 checkPureLiteralSink(pp, pp->initializer, ctx + QStringLiteral(" { ") + key + QStringLiteral(": ... }"), key == QLatin1String("initialItem"));
             }
         }
@@ -1867,13 +1919,17 @@ public:
         return asRecv || n == QLatin1String("parent");
     }
 
-    // receiver is a plain (unshadowed) local Loader id, the call is `.setSource` (no bracket), 1-2 args, the first is
-    // `Qt.resolvedUrl(<pure string literal>)` and the optional second an object literal with named keys only
+    // The receiver is the id of the innermost enclosing QML object, and that object is a Loader: its own id resolves in
+    // its own context ahead of any scope-object property, so a same-named property, an id in another component or a
+    // non-Loader object cannot stand in for it (a Loader subclass overriding setSource is a reserved declaration).
+    // The call is `.setSource` (no bracket), 1-2 args, the first `Qt.resolvedUrl(<pure string literal>)` with `Qt`
+    // undeclared in the file, the optional second an object literal with plain identifier keys and no nested literal.
     bool isLiteralLoaderSetSource(IdentifierExpression *recvId, Node *baseFieldNode, const std::vector<ExpressionNode *> &args) {
-        if (!recvId || !cast<FieldMemberExpression *>(baseFieldNode) || isShadowedLocalVar(recvId->name.toString()))
+        if (!recvId || !cast<FieldMemberExpression *>(baseFieldNode) || objIdStack.empty())
             return false;
-        auto ty = idTypes.find(recvId->name.toString());
-        if (ty == idTypes.end() || ty->second != QLatin1String("Loader"))
+        const QString recv = recvId->name.toString();
+        if (objIdStack.back() != recv || currentType() != QLatin1String("Loader") || isShadowedName(recv)
+            || reservedDeclared)
             return false;
         if (args.empty() || args.size() > 2)
             return false;
@@ -1892,7 +1948,11 @@ public:
                 return false;
             for (auto *pl = op->properties; pl; pl = pl->next) {
                 PatternProperty *pp = pl->property;
-                if (!pp || !pp->name || pp->type != PatternElement::Literal || cast<ComputedPropertyName *>(pp->name))
+                if (!pp || !cast<IdentifierPropertyName *>(pp->name) || pp->type != PatternElement::Literal)
+                    return false;
+                AggregateLiteralFinder agg;
+                Node::accept(pp->initializer, &agg);
+                if (agg.found)
                     return false;
             }
         }
@@ -2113,6 +2173,7 @@ public:
         QString shortName = shortTypeName(qualifiedName(node->qualifiedTypeNameId));
         QString resolved = localRoots ? resolveType(*localRoots, shortName) : shortName;
         typeStack.push_back(resolved);
+        objIdStack.push_back(objectIdOf(node->initializer));
         std::map<QString, QString> pmap;
         collectObjPropTypes(node->initializer, pmap);
         objPropTypesStack.push_back(std::move(pmap));
@@ -2123,12 +2184,14 @@ public:
     void endVisit(UiObjectDefinition *) override {
         if (!objPropTypesStack.empty()) objPropTypesStack.pop_back();
         if (!typeStack.empty()) typeStack.pop_back();
+        if (!objIdStack.empty()) objIdStack.pop_back();
     }
 
     bool visit(UiObjectBinding *node) override {
         QString shortName = shortTypeName(qualifiedName(node->qualifiedTypeNameId));
         QString resolved = localRoots ? resolveType(*localRoots, shortName) : shortName;
         typeStack.push_back(resolved);
+        objIdStack.push_back(objectIdOf(node->initializer));
         std::map<QString, QString> pmap;
         collectObjPropTypes(node->initializer, pmap);
         objPropTypesStack.push_back(std::move(pmap));
@@ -2142,6 +2205,7 @@ public:
     void endVisit(UiObjectBinding *) override {
         if (!objPropTypesStack.empty()) objPropTypesStack.pop_back();
         if (!typeStack.empty()) typeStack.pop_back();
+        if (!objIdStack.empty()) objIdStack.pop_back();
     }
 
     bool visit(UiScriptBinding *node) override {
@@ -2583,6 +2647,13 @@ static int runAstMode(int argc, char **argv, bool dumpAllowlist, bool batchMode)
         auditor.localFileUrlWrapperSafe = meta.localFileUrlDecls == 1
             && meta.localFileUrlSafeDecls == 1 && !meta.rootHasLocalFileUrlProperty;
         auditor.rootId = meta.rootId;
+        ReservedDeclCollector reserved;
+        Node::accept(parser.rootNode(), &reserved);
+        auditor.reservedDeclared = !reserved.found.empty() || localRoots.count(QStringLiteral("Qt")) > 0;
+        for (const auto &d : reserved.found)
+            auditor.addViolation(d.second, QStringLiteral("declaration of reserved name '") + d.first + QStringLiteral("' rejected (deny-by-default)"));
+        if (localRoots.count(QStringLiteral("Qt")))
+            auditor.addViolation(nullptr, QStringLiteral("local QML type named 'Qt' rejected (deny-by-default)"));
         Node::accept(parser.rootNode(), &auditor);
 
         for (const QString &v : auditor.violations) {
@@ -2768,37 +2839,46 @@ def _qml_block_top_level(src: str, open_brace: int) -> str | None:
 
 
 def _declares_loader_source(top: str) -> bool:
-    return bool(re.search(r"\bsourceComponent\s*:", top) or re.search(r"\bsource\s*:", top) or re.search(r"\bsetSource\s*\(", top))
+    if re.search(r"\bsourceComponent\s*:", top) or re.search(r"\bsource\s*:", top):
+        return True
+    # setSource( stores the source for the first activation; only a call on this Loader's own id counts
+    own = re.search(r"\bid\s*:\s*(\w+)", top)
+    return bool(own and re.search(r"(?<![\w.])" + re.escape(own.group(1)) + r"\s*\.\s*setSource\s*\(", top))
 
 
 def loader_without_source_violations(src: str) -> list[int]:
     """Return 1-based line numbers of `Loader` blocks with `active: false` but
-    no `sourceComponent:`/`source:` (or a `setSource(` call, which stores the source for the first activation)
+    no `sourceComponent:`/`source:` (or a `<own id>.setSource(` call, which stores the source for the first activation)
     at their own property level.
 
-    An inline `component X: Loader { active: false ... }` without a source of its own is checked per use instead:
-    every `X { ... }` in the same file must declare one.
+    An inline `component X: Loader { ... }` without a source of its own is checked per use instead: every `X { ... }`
+    in the same file that is inactive (its own `active: false`, or the component's when the use sets no `active:`)
+    must declare one.
 
     `src` must already have comments and string literals stripped (see
     strip_qml_comments_and_strings) so braces inside them cannot confuse the
     block scan. Only the Loader's own body is inspected: nested brace blocks
     are blanked out, so a child's `active`/`source` never counts.
     """
+    inactive_re = re.compile(r"\bactive\s*:\s*false\b")
     violations: list[int] = []
-    sourceless_components: list[str] = []
+    sourceless_components: dict[str, bool] = {}  # inline Loader component without a source -> inactive by default
     for match in re.finditer(r"\bLoader\s*\{", src):
         top = _qml_block_top_level(src, src.index("{", match.start()))
-        if top is None or not re.search(r"\bactive\s*:\s*false\b", top) or _declares_loader_source(top):
+        if top is None or _declares_loader_source(top):
             continue
         comp = re.search(r"\bcomponent\s+(\w+)\s*:\s*$", src[: match.start()])
         if comp:
-            sourceless_components.append(comp.group(1))
-            continue
-        violations.append(src.count("\n", 0, match.start()) + 1)
-    for name in sourceless_components:
+            sourceless_components[comp.group(1)] = bool(inactive_re.search(top))
+        elif inactive_re.search(top):
+            violations.append(src.count("\n", 0, match.start()) + 1)
+    for name, inactive_by_default in sourceless_components.items():
         for use in re.finditer(r"(?<![\w.:])" + re.escape(name) + r"\s*\{", src):
             top = _qml_block_top_level(src, src.index("{", use.start()))
-            if top is not None and not _declares_loader_source(top):
+            if top is None or _declares_loader_source(top):
+                continue
+            inactive = bool(inactive_re.search(top)) if re.search(r"\bactive\s*:", top) else inactive_by_default
+            if inactive:
                 violations.append(src.count("\n", 0, use.start()) + 1)
     return sorted(violations)
 
@@ -4327,6 +4407,16 @@ class RepoInvariantsTest(unittest.TestCase):
             "dx1_setsource_bare.qml": "forbidden identifier 'setSource' rejected",
             "dx1_setsource_bracket.qml": "setSource() rejected (deny-by-default)",
             "dx1_setsource_two_url_args.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_outer_receiver.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_shadowed_qt_var.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_shadowed_qt_param.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_property_shadow.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_dup_id_component.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_subclass_override.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_props_nested.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_props_nested_cond.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_props_dotted_key.qml": "setSource() rejected (deny-by-default)",
+            "dx1_qt_shadow_source_assign.qml": "declaration of reserved name 'Qt' rejected",
         }
         """Regression corpus of every R3-R10 counterexample fixture + positive-list proof on generated unknown forms."""
         self.assertTrue(FIXTURES_DIR.is_dir(), f"missing fixture corpus dir {FIXTURES_DIR}")
@@ -5136,6 +5226,19 @@ class RepoInvariantsTest(unittest.TestCase):
             "Loader with `active: false` but no sourceComponent:/source: "
             "(its .item would always be null):\n" + "\n".join(offenders),
         )
+
+    def test_lazy_loader_source_check_counterexamples(self):
+        def lines(qml: str) -> list[int]:
+            return loader_without_source_violations(strip_qml_comments_and_strings(qml))
+
+        self.assertEqual(lines("Item {\nLoader { id: a; active: false; Component.onCompleted: a.setSource(\"A.qml\", {}) }\n}"), [])
+        self.assertEqual(lines("Item {\nLoader { id: a; active: false }\nLoader { id: b; active: false; Component.onCompleted: a.setSource(\"A.qml\") }\n}"), [2, 3])
+        self.assertEqual(lines("Item {\nLoader { active: false; Component.onCompleted: setSource(\"A.qml\") }\n}"), [2])
+        # inline Loader components are checked at each inactive use
+        self.assertEqual(lines("Item {\ncomponent M: Loader { active: false }\nM { id: m; Component.onCompleted: m.setSource(\"A.qml\") }\nM { id: n }\n}"), [4])
+        self.assertEqual(lines("Item {\ncomponent A: Loader { active: true }\nA { id: x; active: false }\nA { id: y }\n}"), [3])
+        self.assertEqual(lines("Item {\ncomponent A: Loader { active: false }\nA { id: x; active: true }\n}"), [])
+        self.assertEqual(lines("Item {\ncomponent A: Loader { id: a; Component.onCompleted: a.setSource(\"A.qml\") }\nA { active: false }\n}"), [])
 
     def test_single_canonical_inotify_ctypes_wrapper(self):
         """Linux ctypes inotify bindings must live exclusively in MacShell/assets/inotify_core.py.

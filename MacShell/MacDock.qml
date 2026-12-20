@@ -2558,6 +2558,7 @@ Scope {
                             smooth: true
                             source: FileUrl.fromPath(bd.shownPath)
                             onStatusChanged: ui.pokeGlass()     // the glass FBOs hold their last frame while idle
+                            onSourceChanged: ui.pokeGlass()     // a pre-decoded wallpaper can swap in without a status change
                         }
                         Image {
                             id: wpNext
@@ -2619,10 +2620,17 @@ Scope {
                                 property bool near: false
                                 onNearNowChanged: { if (nearNow) { nearHold.stop(); near = true; } else nearHold.restart(); }
                                 // windows reaching the glass keep its FBO chain live (their captures stream or take idle snaps)
+                                // countedGlass: whether this delegate is in ui.glassWindows, so the first binding pass (a change
+                                // signal before onCompleted) and the destruction each count it at most once
                                 readonly property bool reachesGlass: overlap && visible
-                                onReachesGlassChanged: ui.glassWindows += reachesGlass ? 1 : -1
-                                Component.onCompleted: { near = nearNow; if (reachesGlass) ui.glassWindows++; }
-                                Component.onDestruction: if (reachesGlass) ui.glassWindows--
+                                property bool countedGlass: false
+                                function syncGlassCount() {
+                                    if (reachesGlass && !countedGlass) { countedGlass = true; ui.glassWindows += 1; }
+                                    else if (!reachesGlass && countedGlass) { countedGlass = false; ui.glassWindows = Math.max(0, ui.glassWindows - 1); }
+                                }
+                                onReachesGlassChanged: syncGlassCount()
+                                Component.onCompleted: { near = nearNow; syncGlassCount(); }
+                                Component.onDestruction: if (countedGlass) { countedGlass = false; ui.glassWindows = Math.max(0, ui.glassWindows - 1); }
                                 Timer { id: nearHold; interval: 2500; onTriggered: gw.near = gw.nearNow }
                                 // SafeCapture (not a Loader + bare ScreencopyView): a capture is never destroyed while a frame is in flight.
                                 // `want` going null stops the stream at once but keeps the source for a moment (see SafeCapture.qml); that is
