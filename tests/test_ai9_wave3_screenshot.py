@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import socket
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
-from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "MacShell" / "assets"
@@ -204,13 +207,17 @@ class VisionGateTest(Base):
         stamp.write_text(before + "\nclean\n" + json.dumps({"ocr": False, "vision": "off", "pending": False}) + "\n")
 
         command = [sys.executable, "-S", "-I", "-B", str(GATE), "index"]
-        started = time.perf_counter()
-        first = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertIn('"vision": "off"', first.stdout)
-        self.assertLess(elapsed_ms, 25.0, f"offline gate clean path took {elapsed_ms:.2f}ms")
-        print(f"\n[VisionGate] offline_second_call={elapsed_ms:.2f}ms")
+        timings = []
+        first = None
+        for _ in range(3):
+            started = time.perf_counter()
+            first = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+            timings.append((time.perf_counter() - started) * 1000.0)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIn('"vision": "off"', first.stdout)
+        elapsed_ms = statistics.median(timings)
+        self.assertLess(elapsed_ms, 25.0, f"offline gate clean path median took {elapsed_ms:.2f}ms: {timings}")
+        print(f"\n[VisionGate] offline_clean_median={elapsed_ms:.2f}ms min={min(timings):.2f}ms")
 
         probe.listen(1)
         self.addCleanup(probe.close)
@@ -307,7 +314,7 @@ class PortOwnershipTest(Base):
 
 
 class SearchCoalescingTest(Base):
-    def test_buffered_searches_run_once_and_preserve_ids(self):
+    def test_consecutive_buffered_searches_run_once_and_preserve_ids(self):
         mod = _load("w3_coalesce")
         self.addCleanup(mod._close_db_cache)
         calls = []
@@ -318,8 +325,8 @@ class SearchCoalescingTest(Base):
 
         payload = (
             b'{"id":1,"op":"search","query":"old"}\n'
-            b'{"id":2,"op":"ping"}\n'
-            b'{"id":3,"op":"search","query":"new"}\n'
+            b'{"id":2,"op":"search","query":"new"}\n'
+            b'{"id":3,"op":"ping"}\n'
         )
         out = io.StringIO()
         env = {**self.env, "MACSHELL_SCREENSHOT_CLIENT_IDLE": "0.05"}
@@ -332,9 +339,246 @@ class SearchCoalescingTest(Base):
         responses = {line.get("id"): line for line in lines if "id" in line}
         self.assertEqual(calls, [("new", 60)])
         self.assertEqual(responses[1]["result"][0]["title"], "new")
-        self.assertEqual(responses[2]["result"], {"pong": True})
-        self.assertEqual(responses[3]["result"][0]["title"], "new")
+        self.assertEqual(responses[2]["result"][0]["title"], "new")
+        self.assertEqual(responses[3]["result"], {"pong": True})
         self.assertTrue(all(responses[i]["ok"] for i in (1, 2, 3)))
+
+    def test_mixed_ops_are_never_reordered_or_coalesced_across_them(self):
+        mod = _load("w3_coalesce_mixed")
+        self.addCleanup(mod._close_db_cache)
+        calls = []
+        order = []
+
+        def fake_search(query, limit=60):
+            calls.append((query, limit))
+            order.append(query)
+            return [{"path": f"/{query}.png", "title": query, "description": "", "tags": []}]
+
+        payload = (
+            b'{"id":1,"op":"search","query":"one"}\n'
+            b'{"id":2,"op":"ping"}\n'
+            b'{"id":3,"op":"search","query":"two"}\n'
+            b'{"id":4,"op":"search","query":"three"}\n'
+        )
+        out = io.StringIO()
+        env = {**self.env, "MACSHELL_SCREENSHOT_CLIENT_IDLE": "0.05"}
+        with unittest.mock.patch.dict(os.environ, env, clear=False), \
+                unittest.mock.patch.object(mod, "_daemon_connect", side_effect=OSError("daemon down")), \
+                unittest.mock.patch.dict(mod.__dict__, {"search": fake_search}), \
+                redirect_stdout(out):
+            mod.client_loop(ready_emitted=True, initial_data=payload)
+        lines = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+        self.assertEqual([line.get("id") for line in lines], [1, 2, 3, 4])
+        self.assertEqual(order, ["one", "three"])
+        responses = {line.get("id"): line for line in lines}
+        self.assertEqual(responses[1]["result"][0]["title"], "one")
+        self.assertEqual(responses[2]["result"], {"pong": True})
+        self.assertEqual(responses[3]["result"][0]["title"], "three")
+        self.assertEqual(responses[4]["result"][0]["title"], "three")
+
+
+class VisionFastPathTest(Base):
+    def _serve_vision(self, port, state):
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length))
+                state["posts"].append(payload)
+                body = json.dumps({"choices": [{"message": {"content": json.dumps({
+                    "title": "Recovered Vision", "description": "vision online", "tags": ["vision"],
+                })}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", port), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def test_fast_path_sees_vision_server_started_later(self):
+        mod = _load("w3_vision_late")
+        core = mod._core()
+        self.addCleanup(mod._close_db_cache)
+        self.addCleanup(mod._close_all_inotify_states)
+        placeholder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        placeholder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        placeholder.bind(("127.0.0.1", 0))
+        port = placeholder.getsockname()[1]
+        placeholder.close()
+
+        shot = self.folder / "Screenshot-2027-01-01_000001.png"
+        shot.write_bytes(b"\x89PNG\r\n\x1a\nbody")
+        real_which = mod.shutil.which
+        state = {"posts": []}
+
+        def fake_which(name):
+            if name in ("magick", "tesseract"):
+                return None
+            return real_which(name)
+
+        with unittest.mock.patch.dict(os.environ, self.env, clear=False), \
+                unittest.mock.patch.dict(mod.__dict__, {
+                    "desktop_folder": lambda: Path(self.desktop),
+                }), \
+                unittest.mock.patch.object(mod.shutil, "which", side_effect=fake_which):
+            with closing(mod.open_index_db(self.db_path())) as db:
+                first = core.index(db, str(self.folder), port, 0)
+                self.assertEqual(first["vision"], "unavailable")
+                self.assertEqual(first["described"], 0)
+                self.assertEqual(state["posts"], [])
+
+                self._serve_vision(port, state)
+                second = core.index(db, str(self.folder), port, 0)
+                self.assertEqual(second["vision"], "on")
+                self.assertEqual(second["described"], 1)
+                self.assertEqual(len(state["posts"]), 1)
+                row = db.execute("SELECT title, vision_done FROM shots_meta WHERE path=?", (str(shot),)).fetchone()
+                self.assertEqual(row, ("Recovered Vision", 1))
+
+
+class DaemonAsyncIndexTest(Base):
+    def _start_daemon(self, mod):
+        self.sock_path = str(self.t / "daemon.sock")
+        env = {**self.env, "MACSHELL_SCREENSHOT_DAEMON_SOCKET": self.sock_path,
+               "MACSHELL_SCREENSHOT_DAEMON_IDLE": "5", "MACSHELL_SCREENSHOT_PUSH_DEBOUNCE_MS": "20"}
+        patcher = unittest.mock.patch.dict(os.environ, env, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        signal_patch = unittest.mock.patch.object(signal, "signal")
+        signal_patch.start()
+        self.addCleanup(signal_patch.stop)
+        wakeup_patch = unittest.mock.patch.object(signal, "set_wakeup_fd", return_value=-1)
+        wakeup_patch.start()
+        self.addCleanup(wakeup_patch.stop)
+        errors = []
+
+        def run():
+            try:
+                mod.serve()
+            except BaseException as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                probe.settimeout(0.2)
+                probe.connect(self.sock_path)
+                probe.sendall(b'{"op":"ping"}\n')
+                reply = b""
+                while b"\n" not in reply:
+                    chunk = probe.recv(4096)
+                    if not chunk:
+                        break
+                    reply += chunk
+                if json.loads(reply.split(b"\n", 1)[0].decode("utf-8")).get("ok"):
+                    break
+            except (OSError, ValueError, IndexError):
+                time.sleep(0.01)
+            finally:
+                probe.close()
+        else:
+            self.fail("daemon did not start")
+        self.addCleanup(thread.join, 5.0)
+        self.addCleanup(self._stop_daemon)
+        self.assertEqual(errors, [])
+        return thread
+
+    def _stop_daemon(self):
+        try:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(0.5)
+            sock.connect(self.sock_path)
+            sock.sendall(b'{"op":"stop"}\n')
+            sock.recv(4096)
+            sock.close()
+        except OSError:
+            pass
+        try:
+            os.unlink(self.sock_path)
+        except OSError:
+            pass
+
+    def test_async_index_queues_worker_without_blocking_lookup_socket(self):
+        mod = _load("w3_daemon_async")
+        self.addCleanup(mod._close_db_cache)
+        self.addCleanup(mod._close_all_inotify_states)
+        self._start_daemon(mod)
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+        lock = threading.Lock()
+
+        def slow_index(req):
+            with lock:
+                calls.append(dict(req))
+            started.set()
+            release.wait(2.0)
+            return {"ok": True, "result": {"ocr": False, "vision": "off", "pending": False}}
+
+        env = {**self.env, "MACSHELL_SCREENSHOT_DAEMON_SOCKET": self.sock_path,
+               "MACSHELL_SCREENSHOT_CLIENT_IDLE": "1"}
+        with unittest.mock.patch.dict(mod.__dict__, {"_daemon_index_request": slow_index}), \
+                unittest.mock.patch.dict(os.environ, env, clear=False):
+            proc = subprocess.Popen(
+                [sys.executable, "-B", SHOT, "client"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, env=env)
+            try:
+                ready = proc.stdout.readline()
+                self.assertEqual(json.loads(ready).get("type"), "ready")
+                payload = (
+                    '{"id":0,"op":"index","async":true,"folder":"%s","rename_since_ms":0,"port":0}\n'
+                    '{"id":5,"op":"search","query":"x"}\n'
+                ) % str(self.folder).replace("\\", "\\\\").replace('"', '\\"')
+                started_at = time.perf_counter()
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+                replies = []
+                deadline = started_at + 1.0
+                while time.monotonic() < deadline and len(replies) < 2:
+                    ready_fds, _, _ = select.select([proc.stdout], [], [], deadline - time.monotonic())
+                    if not ready_fds:
+                        break
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    replies.append(json.loads(line))
+                elapsed = time.perf_counter() - started_at
+                self.assertTrue(started.wait(1.0), "background worker must receive the async index job")
+                self.assertLess(elapsed, 0.5, f"lookup socket blocked for {elapsed:.2f}s")
+                by_id = {reply.get("id"): reply for reply in replies}
+                self.assertEqual(by_id.get(0), {"id": 0, "ok": True, "queued": True})
+                self.assertTrue(by_id.get(5, {}).get("ok"))
+                self.assertEqual(len(calls), 1)
+            finally:
+                release.set()
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3.0)
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    try:
+                        stream.close()
+                    except (OSError, AttributeError):
+                        pass
 
 
 class QmlContractTest(unittest.TestCase):
@@ -344,8 +588,9 @@ class QmlContractTest(unittest.TestCase):
         self.assertRegex(src, r"interval: 300000[\s\S]{0,200}onTriggered: root\.runSafetyIndex\(\)")
         self.assertRegex(src, r"function runSafetyIndex\(\)\s*\{[\s\S]{0,400}"
                           r"root\.pushActive && lookup\.running && root\.clientReady")
-        self.assertIn('lookup.write(\'{"id":0,"op":"index"}\\n\')', src)
-        self.assertRegex(src, r"if \(msg\.id === 0\) return;")
+        self.assertIn('lookup.write(\'{"id":0,"op":"index","async":true}\\n\')', src)
+        self.assertRegex(src, r"if \(msg\.id === 0\) \{[\s\S]{0,160}root\.pushActive\) root\.runIndex\(\);")
+        self.assertRegex(src, r"function runSafetyIndex\(\)[\s\S]{0,500}root\.runIndex\(\);")
         gate_src = GATE.read_text(encoding="utf-8")
         exec_lines = [line for line in gate_src.splitlines() if "os.execve(" in line]
         self.assertTrue(exec_lines)

@@ -85,7 +85,7 @@ Scope {
     function runSafetyIndex() {
         if (root.pushActive && lookup.running && root.clientReady) {
             try {
-                lookup.write('{"id":0,"op":"index"}\n');
+                lookup.write('{"id":0,"op":"index","async":true}\n');
                 return;
             } catch (e) {}
         }
@@ -273,7 +273,10 @@ Scope {
             if (root.enabled && !root.paused && root.request !== "") debounce.restart();
             return;
         }
-        if (msg.id === 0) return;
+        if (msg.id === 0) {
+            if (msg.ok === false && root.pushActive) root.runIndex();
+            return;
+        }
         if (msg.id !== undefined && Number(msg.id) !== root.activeReqId) return;
         // Latest-query-wins immediately over persistent stdin (no 180 ms double-debounce).
         if (lookup.forRequest !== root.request) {

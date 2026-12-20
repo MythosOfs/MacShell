@@ -1916,10 +1916,13 @@ def index(db, folder, port, rename_since_ms):
                     # No-op fast path: zero events + unchanged dirs -> skip 10k lstat/FTS scan.
                     old_languages = state.get("languages", "")
                     languages = old_languages or _h("_refresh_languages_if_due")(db, state)
+                    stale_vision = (
+                        (state.get("last_result") or {}).get("vision") == "unavailable"
+                        and port > 0 and _h("_listener_present")(port))
                     if (state.get("languages_known") and state.get("last_port") == port
                             and state.get("last_rename_since_ms") == rename_since_ms
                             and not state.get("pending") and state.get("last_result") is not None
-                            and not (languages and not old_languages)):
+                            and not (languages and not old_languages) and not stale_vision):
                         return dict(state["last_result"])
                     vision, pending, progress = _unpack_media_result(
                         _process_media(db, port, rename_since_ms, languages, state))
@@ -2662,20 +2665,26 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
             emit_search(req_id, ok, out)
         elif op == "index":
             target = watch_target or {}
+            asynchronous = req.get("async") is True
             payload = {
                 "op": "index",
                 "folder": str(req.get("folder", target.get("folder", "")) or "")[:4096],
                 "rename_since_ms": req.get("rename_since_ms", target.get("rename_since_ms", 0)),
                 "port": req.get("port", target.get("port", os.environ.get("MACSHELL_SCREENSHOT_VISION_PORT", "0"))),
             }
+            if asynchronous:
+                payload["async"] = True
             try:
                 resp = daemon_request(payload, timeout=min(30.0, max(1.0, idle)))
             except Exception:
                 emit({"id": req_id, "ok": False, "error": "index failed"})
                 return
             if isinstance(resp, dict) and resp.get("ok"):
-                emit({"id": req_id, "ok": True,
-                      "result": resp.get("result") if isinstance(resp.get("result"), dict) else {}})
+                if asynchronous:
+                    emit({"id": req_id, "ok": True, "queued": resp.get("queued") is True})
+                else:
+                    emit({"id": req_id, "ok": True,
+                          "result": resp.get("result") if isinstance(resp.get("result"), dict) else {}})
             else:
                 error = resp.get("error") if isinstance(resp, dict) else "index failed"
                 emit({"id": req_id, "ok": False, "error": str(error or "index failed")[:200]})
@@ -2709,20 +2718,27 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
             req = parse_line(line)
             if req is not None:
                 parsed.append(req)
-        search_indexes = [i for i, req in enumerate(parsed)
-                          if (req.get("op") or req.get("cmd")) == "search"]
-        if len(search_indexes) > 1:
-            last = parsed[search_indexes[-1]]
-            ok, out = execute_search(str(last.get("query") or "")[:400], _safe_limit(last.get("limit", 60)))
-            for req in parsed:
-                if (req.get("op") or req.get("cmd")) == "search":
-                    req_id = _safe_req_id(req["id"]) if "id" in req else 0
-                    emit_search(req_id, ok, out)
-                else:
-                    handle_req(req)
-        else:
-            for req in parsed:
+        index = 0
+        while index < len(parsed):
+            req = parsed[index]
+            if (req.get("op") or req.get("cmd")) != "search":
                 handle_req(req)
+                index += 1
+                continue
+            end = index + 1
+            while end < len(parsed) and (parsed[end].get("op") or parsed[end].get("cmd")) == "search":
+                end += 1
+            run = parsed[index:end]
+            if len(run) == 1:
+                handle_req(run[0])
+            else:
+                last = run[-1]
+                ok, out = execute_search(str(last.get("query") or "")[:400],
+                                         _safe_limit(last.get("limit", 60)))
+                for search_req in run:
+                    req_id = _safe_req_id(search_req["id"]) if "id" in search_req else 0
+                    emit_search(req_id, ok, out)
+            index = end
         tail = parts[-1]
         if len(tail) > CLIENT_MAX_LINE_BYTES:
             pending = b""
@@ -3092,6 +3108,36 @@ def serve() -> int:
             last[0] = time.monotonic()
         index_wake.set()
 
+    def trigger_index_async(conn, req) -> dict:
+        with active_lock:
+            sub = watch_subs.get(conn)
+        try:
+            raw_port = req.get("port", sub["port"] if sub else os.environ.get("MACSHELL_SCREENSHOT_VISION_PORT", "0"))
+            if isinstance(raw_port, bool):
+                raise ValueError("invalid port")
+            port = int(raw_port)
+            if not 0 <= port <= 65535:
+                raise ValueError("invalid port")
+            folder = str(req.get("folder", sub["folder"] if sub else "") or "")[:4096]
+            raw_rename = req.get("rename_since_ms", sub["rename_since_ms"] if sub else 0)
+            rename_since_ms = _h("_rename_since_ms")(raw_rename or 0)
+            if rename_since_ms is None:
+                raise ValueError("invalid rename_since_ms")
+        except (TypeError, ValueError, OverflowError):
+            return {"ok": False, "error": "invalid request"}
+        queued_now = False
+        with active_lock:
+            if index_job[0] is None:
+                index_job[0] = (folder, rename_since_ms, port)
+                queued_now = True
+            elif sub is not None:
+                sub["due"] = time.monotonic()
+            last[0] = time.monotonic()
+        index_wake.set()
+        if not queued_now and sub is not None:
+            wake()
+        return {"ok": True, "queued": True}
+
     def index_worker() -> None:
         """One worker: run a debounced index pass and push it to the subscribers of that folder."""
         while not stop.is_set():
@@ -3237,7 +3283,10 @@ def serve() -> int:
                                 except Exception:
                                     resp = {"ok": False, "error": "search failed"}
                             elif op == "index":
-                                resp = _h("_daemon_index_request")(req)
+                                if req.get("async") is True:
+                                    resp = trigger_index_async(conn, req)
+                                else:
+                                    resp = _h("_daemon_index_request")(req)
                             else:
                                 resp = {"ok": False, "error": "unsupported request"}
                         # Send reply before stop.set() so stop callers never hit EOF / JSONDecodeError.
