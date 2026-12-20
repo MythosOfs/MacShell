@@ -4022,115 +4022,88 @@ class _SimpleArgs:
     pass
 
 
+# Single-source CLI option schema shared by `_parse_fast_cli` (zero-argparse hot path)
+# and `_build_parser` (full argparse path). Entries: (flag, dest, kind, default, required).
+_FAST_CLI_SPECS = {
+    "preflight": (
+        ("--repo", "repo", "str", ".", False),
+        ("--specs", "specs", "str", None, True),
+        ("--jobs-dir", "jobs_dir", "str", None, True),
+        ("--hits-out", "hits_out", "str", None, True),
+        ("--misses-out", "misses_out", "str", None, True),
+        ("--explain-dot-roots", "explain_dot_roots", "bool", False, False),
+    ),
+    "prepare": (
+        ("--repo", "repo", "str", ".", False),
+        ("--args-dir", "args_dir", "str", None, True),
+        ("--cache-dir", "cache_dir", "str", "", False),
+        ("--nocache", "nocache", "str", "0", False),
+        ("--planner-src", "planner_src", "str", None, True),
+        ("--joblist-out", "joblist_out", "str", None, True),
+        ("--specs-out", "specs_out", "str", None, True),
+        ("--jobs-dir", "jobs_dir", "str", None, True),
+        ("--hits-out", "hits_out", "str", None, True),
+        ("--misses-out", "misses_out", "str", None, True),
+        ("--node-tests", "node_tests", "multi", (), False),
+        ("--py-mods", "py_mods", "multi", (), False),
+        ("--split-mods", "split_mods", "str", "", False),
+        ("--never", "never", "str", "", False),
+        ("--tree", "tree", "str", "", False),
+        ("--scoped-tree", "scoped_tree", "str", "", False),
+        ("--tree-prefixes", "tree_prefixes", "str", "", False),
+    ),
+}
+
+
 def _parse_fast_cli(argv: list[str]):
-    if not argv or argv[0] not in ("prepare", "preflight"):
+    if not argv or argv[0] not in _FAST_CLI_SPECS:
         return None
     sub = argv[0]
     if any(a in ("-h", "--help") for a in argv[1:]):
         return None
-    if sub == "prepare":
-        vals = {
-            "--repo": ".",
-            "--args-dir": "",
-            "--cache-dir": "",
-            "--nocache": "0",
-            "--planner-src": "",
-            "--joblist-out": "",
-            "--specs-out": "",
-            "--jobs-dir": "",
-            "--hits-out": "",
-            "--misses-out": "",
-            "--split-mods": "",
-            "--never": "",
-            "--tree": "",
-            "--scoped-tree": "",
-            "--tree-prefixes": "",
-        }
-        multis = {"--node-tests": [], "--py-mods": []}
-        required = (
-            "--args-dir", "--planner-src", "--joblist-out", "--specs-out",
-            "--jobs-dir", "--hits-out", "--misses-out",
-        )
-        i = 1
-        while i < len(argv):
-            a = argv[i]
-            if a in multis:
-                items = []
-                i += 1
-                while i < len(argv) and not argv[i].startswith("--"):
-                    items.append(argv[i])
-                    i += 1
-                multis[a] = items
-                continue
-            if a in vals:
-                if i + 1 >= len(argv):
-                    return None
-                vals[a] = argv[i + 1]
-                i += 2
-                continue
-            return None
-        if any(not vals[k] for k in required):
-            return None
-        args = _SimpleArgs()
-        args.repo = vals["--repo"]
-        args.args_dir = vals["--args-dir"]
-        args.cache_dir = vals["--cache-dir"]
-        args.nocache = vals["--nocache"]
-        args.planner_src = vals["--planner-src"]
-        args.joblist_out = vals["--joblist-out"]
-        args.specs_out = vals["--specs-out"]
-        args.jobs_dir = vals["--jobs-dir"]
-        args.hits_out = vals["--hits-out"]
-        args.misses_out = vals["--misses-out"]
-        args.node_tests = multis["--node-tests"]
-        args.py_mods = multis["--py-mods"]
-        args.split_mods = vals["--split-mods"]
-        args.never = vals["--never"]
-        args.tree = vals["--tree"]
-        args.scoped_tree = vals["--scoped-tree"]
-        args.tree_prefixes = vals["--tree-prefixes"]
-        return args
-    vals = {
-        "--repo": ".",
-        "--specs": "",
-        "--jobs-dir": "",
-        "--hits-out": "",
-        "--misses-out": "",
+    spec = _FAST_CLI_SPECS[sub]
+    by_flag = {flag: (dest, kind) for flag, dest, kind, _default, _req in spec}
+    required = [flag for flag, _dest, _kind, _default, req in spec if req]
+    values = {
+        dest: (list(default) if kind == "multi" else default)
+        for _flag, dest, kind, default, _req in spec
     }
-    explain = False
+    seen: set[str] = set()
     i = 1
     while i < len(argv):
         a = argv[i]
-        if a == "--explain-dot-roots":
-            explain = True
+        entry = by_flag.get(a)
+        if entry is None:
+            return None
+        dest, kind = entry
+        seen.add(a)
+        if kind == "bool":
+            values[dest] = True
             i += 1
-            continue
-        if a in vals:
-            if i + 1 >= len(argv):
+        elif kind == "multi":
+            items = []
+            i += 1
+            while i < len(argv) and not argv[i].startswith("-"):
+                items.append(argv[i])
+                i += 1
+            if not items:
                 return None
-            vals[a] = argv[i + 1]
+            values[dest] = items
+        else:
+            if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
+                return None
+            values[dest] = argv[i + 1]
             i += 2
-            continue
-        return None
-    if not (vals["--specs"] and vals["--jobs-dir"] and vals["--hits-out"] and vals["--misses-out"]):
+    if any(flag not in seen for flag in required):
         return None
     args = _SimpleArgs()
-    args.repo = vals["--repo"]
-    args.specs = vals["--specs"]
-    args.jobs_dir = vals["--jobs-dir"]
-    args.hits_out = vals["--hits-out"]
-    args.misses_out = vals["--misses-out"]
-    args.explain_dot_roots = explain
+    args.subcmd = sub
+    for dest, val in values.items():
+        setattr(args, dest, val)
     return args
 
 
-def main(argv: list[str] | None = None) -> int:
-    raw_argv = sys.argv[1:] if argv is None else list(argv)
-    fast = _parse_fast_cli(raw_argv)
-    if fast is not None:
-        if raw_argv[0] == "prepare":
-            return cmd_prepare(fast)
-        return cmd_preflight(fast)
+def _build_parser():
     import argparse
 
     parser = argparse.ArgumentParser(description="MacShell check.sh input-hash result cache")
@@ -4143,32 +4116,17 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.add_argument("--planner-src", required=True)
     p_plan.add_argument("mods", nargs="+")
 
-    p_pre = sub.add_parser("preflight")
-    p_pre.add_argument("--repo", default=".")
-    p_pre.add_argument("--specs", required=True)
-    p_pre.add_argument("--jobs-dir", required=True)
-    p_pre.add_argument("--hits-out", required=True)
-    p_pre.add_argument("--misses-out", required=True)
-    p_pre.add_argument("--explain-dot-roots", action="store_true")
-
-    p_prepare = sub.add_parser("prepare")
-    p_prepare.add_argument("--repo", default=".")
-    p_prepare.add_argument("--args-dir", required=True)
-    p_prepare.add_argument("--cache-dir", default="")
-    p_prepare.add_argument("--nocache", default="0")
-    p_prepare.add_argument("--planner-src", required=True)
-    p_prepare.add_argument("--joblist-out", required=True)
-    p_prepare.add_argument("--specs-out", required=True)
-    p_prepare.add_argument("--jobs-dir", required=True)
-    p_prepare.add_argument("--hits-out", required=True)
-    p_prepare.add_argument("--misses-out", required=True)
-    p_prepare.add_argument("--node-tests", nargs="+", default=[])
-    p_prepare.add_argument("--py-mods", nargs="+", default=[])
-    p_prepare.add_argument("--split-mods", default="")
-    p_prepare.add_argument("--never", default="")
-    p_prepare.add_argument("--tree", default="")
-    p_prepare.add_argument("--scoped-tree", default="")
-    p_prepare.add_argument("--tree-prefixes", default="")
+    for sub_name, spec in _FAST_CLI_SPECS.items():
+        p_sub = sub.add_parser(sub_name)
+        for flag, _dest, kind, default, req in spec:
+            if kind == "bool":
+                p_sub.add_argument(flag, action="store_true")
+            elif kind == "multi":
+                p_sub.add_argument(flag, nargs="+", default=list(default))
+            elif req:
+                p_sub.add_argument(flag, required=True)
+            else:
+                p_sub.add_argument(flag, default=default)
 
     p_py = sub.add_parser("run-py")
     p_py.add_argument("--repo", default=".")
@@ -4190,7 +4148,17 @@ def main(argv: list[str] | None = None) -> int:
     p_node.add_argument("--hit-marker", default="")
     p_node.add_argument("cmd", nargs=argparse.REMAINDER)
 
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    fast = _parse_fast_cli(raw_argv)
+    if fast is not None:
+        if raw_argv[0] == "prepare":
+            return cmd_prepare(fast)
+        return cmd_preflight(fast)
+    args = _build_parser().parse_args(argv)
     if args.subcmd == "plan-splits":
         return cmd_plan_splits(args)
     if args.subcmd == "preflight":

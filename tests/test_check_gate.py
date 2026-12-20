@@ -1072,6 +1072,166 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             self.assertEqual(rec[64:66], b"  ")
             self.assertEqual(rec[66:].decode("utf-8"), str(f))
 
+    def test_fast_cli_parser_parity_with_argparse(self):
+        """`_parse_fast_cli` in scripts/check-cache.py must match `_build_parser()` for prepare and preflight."""
+        import argparse
+        from contextlib import redirect_stderr
+
+        mod = _load_check_cache()
+        self.assertTrue(
+            callable(getattr(mod, "_build_parser", None)),
+            "scripts/check-cache.py must expose canonical _build_parser() factory",
+        )
+        parser = mod._build_parser()
+        sub_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+
+        def parse_argparse(argv: list[str]):
+            err = io.StringIO()
+            with redirect_stderr(err):
+                return parser.parse_args(argv)
+
+        for sub_name in ("prepare", "preflight"):
+            sub_parser = sub_action.choices[sub_name]
+            actions = [a for a in sub_parser._actions if not isinstance(a, argparse._HelpAction)]
+            self.assertTrue(actions, f"{sub_name}: expected actions on subparser")
+
+            req_actions = [a for a in actions if a.required]
+            opt_single = [
+                a for a in actions
+                if not a.required and a.nargs is None and not isinstance(a, argparse._StoreTrueAction)
+            ]
+            multi_actions = [a for a in actions if a.nargs == "+"]
+            bool_actions = [a for a in actions if isinstance(a, argparse._StoreTrueAction)]
+            single_actions = [
+                a for a in actions
+                if a.nargs is None and not isinstance(a, argparse._StoreTrueAction)
+            ]
+            accounted = set(req_actions) | set(opt_single) | set(multi_actions) | set(bool_actions)
+            self.assertEqual(
+                len(accounted),
+                len(actions),
+                f"{sub_name}: unhandled argparse action type(s) in parity test",
+            )
+
+            def req_argv() -> list[str]:
+                out = [sub_name]
+                for a in req_actions:
+                    out.extend([a.option_strings[0], f"val_{a.dest}"])
+                return out
+
+            # 1. Minimal required args: every default, dest, and subcmd must match argparse.
+            min_argv = req_argv()
+            fast_min = mod._parse_fast_cli(min_argv)
+            self.assertIsNotNone(fast_min, f"{sub_name}: fast parser rejected minimal required argv")
+            self.assertEqual(vars(fast_min), vars(parse_argparse(min_argv)))
+
+            # 2. All flags set (required + optional + multi-value + boolean flags).
+            full_argv = req_argv()
+            for a in opt_single:
+                full_argv.extend([a.option_strings[0], f"opt_{a.dest}"])
+            for a in multi_actions:
+                full_argv.extend([a.option_strings[0], f"m1_{a.dest}", f"m2_{a.dest}"])
+            for a in bool_actions:
+                full_argv.append(a.option_strings[0])
+            fast_full = mod._parse_fast_cli(full_argv)
+            self.assertIsNotNone(fast_full, f"{sub_name}: fast parser rejected full argv")
+            self.assertEqual(vars(fast_full), vars(parse_argparse(full_argv)))
+
+            # 3. Empty string "" values for required and optional single-value flags.
+            empty_argv = [sub_name]
+            for a in req_actions:
+                empty_argv.extend([a.option_strings[0], ""])
+            for a in opt_single:
+                empty_argv.extend([a.option_strings[0], ""])
+            fast_empty = mod._parse_fast_cli(empty_argv)
+            self.assertIsNotNone(fast_empty, f"{sub_name}: fast parser rejected empty-string option values")
+            self.assertEqual(vars(fast_empty), vars(parse_argparse(empty_argv)))
+
+            # 4. Omitting any required flag must be rejected by both fast parser (None) and argparse (SystemExit).
+            for missing in req_actions:
+                bad_argv = [sub_name]
+                for a in req_actions:
+                    if a is not missing:
+                        bad_argv.extend([a.option_strings[0], f"val_{a.dest}"])
+                with self.subTest(sub=sub_name, missing=missing.option_strings[0]):
+                    self.assertIsNone(mod._parse_fast_cli(bad_argv))
+                    with self.assertRaises(SystemExit):
+                        parse_argparse(bad_argv)
+
+            # 5. Multi-value (nargs='+') flags with 0 values (trailing or followed by another flag) must be rejected.
+            for multi in multi_actions:
+                flag = multi.option_strings[0]
+                other_flag = req_actions[0].option_strings[0]
+                for bad_argv in (
+                    req_argv() + [flag],
+                    [sub_name, flag] + req_argv()[1:],
+                    req_argv() + [flag, "-x"],
+                ):
+                    with self.subTest(sub=sub_name, empty_multi=flag, argv=bad_argv):
+                        self.assertIsNone(
+                            mod._parse_fast_cli(bad_argv),
+                            f"_parse_fast_cli must not accept nargs='+' flag {flag} with 0 values",
+                        )
+                        with self.assertRaises(SystemExit):
+                            parse_argparse(bad_argv)
+                # Followed by another valid flag after >=1 item still works.
+                valid_multi = [sub_name, flag, "item1", "item2"] + req_argv()[1:]
+                fast_m = mod._parse_fast_cli(valid_multi)
+                self.assertIsNotNone(fast_m)
+                self.assertEqual(vars(fast_m), vars(parse_argparse(valid_multi)))
+                # Ensure other_flag isn't unused
+                self.assertTrue(other_flag.startswith("--"))
+
+            # 6. Single-value flags missing their value or given another flag as value must return None.
+            for single in single_actions:
+                flag = single.option_strings[0]
+                for bad_argv in (
+                    req_argv() + [flag],
+                    req_argv() + [flag, "--bogus-next-flag"],
+                ):
+                    with self.subTest(sub=sub_name, bad_single=flag, argv=bad_argv):
+                        self.assertIsNone(mod._parse_fast_cli(bad_argv))
+                        with self.assertRaises(SystemExit):
+                            parse_argparse(bad_argv)
+
+            # 7. Boolean store_true flags default False, flip True when passed, reject stray value.
+            for bflag in bool_actions:
+                flag = bflag.option_strings[0]
+                self.assertFalse(getattr(fast_min, bflag.dest))
+                self.assertTrue(getattr(fast_full, bflag.dest))
+                stray_argv = req_argv() + [flag, "stray"]
+                self.assertIsNone(mod._parse_fast_cli(stray_argv))
+                with self.assertRaises(SystemExit):
+                    parse_argparse(stray_argv)
+
+            # 8. Unknown flags, help flags, and --flag=value fallback behavior.
+            for fallback_argv in (
+                req_argv() + ["--unknown-flag"],
+                req_argv() + ["--help"],
+                req_argv() + ["-h"],
+            ):
+                self.assertIsNone(mod._parse_fast_cli(fallback_argv))
+
+        # 9. Non-fast subcommands return None and fast path avoids importing argparse.
+        self.assertIsNone(mod._parse_fast_cli(["plan-splits"]))
+        self.assertIsNone(mod._parse_fast_cli([]))
+        probe = (
+            "import importlib.util, sys; "
+            f"spec = importlib.util.spec_from_file_location('cc_probe', {str(ROOT / 'scripts' / 'check-cache.py')!r}); "
+            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+            "res = mod._parse_fast_cli(['preflight', '--specs', 's', '--jobs-dir', 'j', '--hits-out', 'h', '--misses-out', 'm']); "
+            "assert res is not None and res.subcmd == 'preflight'; "
+            "assert 'argparse' not in sys.modules, 'fast CLI path must not import argparse'"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-S", "-I", "-B", "-c", probe],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 
     def test_parallel_suite_keeps_global_mutating_tests_serial(self):
@@ -1092,6 +1252,7 @@ _PARALLEL_SAFE_TESTS = frozenset({
     "test_cold_lpt_orders_heavy_jobs_without_times_file",
     "test_e2e_is_visible_and_runs_every_script_when_enabled",
     "test_early_never_cache_jobs_are_reaped_before_quiet_tail_and_results",
+    "test_fast_cli_parser_parity_with_argparse",
     "test_js_syntax_gate_strips_qml_pragma",
     "test_nul_safe_hash_empty_argument_list_returns_immediately",
     "test_nul_safe_hash_handles_backslash_filename",
