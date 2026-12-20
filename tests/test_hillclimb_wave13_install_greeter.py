@@ -111,6 +111,9 @@ class Sandbox(unittest.TestCase):
             "LANG": "C",
             "LC_ALL": "C",
             "TERM": "dumb",
+            # the production waits (0.5 s verify poll, 5 s wallpaper poll) would make this file run for half a minute
+            "MACSHELL_VERIFY_STEP_S": "0.05",
+            "MACSHELL_WALLSUP_POLL_S": "0.05",
         }
         env.update(extra or {})
         return env
@@ -1028,7 +1031,7 @@ class WallSupervisorEventTest(Sandbox):
         conn, _ = server.accept()
         self.addCleanup(conn.close)
         self.assertEqual(self._wait(1), 1, "the first monitor list was not read")
-        time.sleep(3.0)
+        time.sleep(1.0)
         self.assertEqual(self._count(), 1, "the supervisor still polls `hyprctl -j monitors` while nothing happens")
 
         began = time.monotonic()

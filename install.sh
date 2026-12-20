@@ -1234,7 +1234,11 @@ verify_log_mark() {
 
 start_and_verify() {
     have qs || return 1
-    local log before=0 _ up=0 gone=0 t="" bad=0 size=0
+    local log before=0 _ up=0 gone=0 t="" bad=0 size=0 step
+    # Poll interval of the wait below; only a positive number is accepted, everything else keeps the 0.5 s default.
+    step=${MACSHELL_VERIFY_STEP_S:-0.5}
+    case $step in '' | .* | *. | *[!0-9.]* | *.*.*) step=0.5 ;; esac
+    case $step in *[1-9]*) ;; *) step=0.5 ;; esac
     log=$(start_log); mkdir -p "$(dirname "$log")" 2>/dev/null || true
     if [ -n "$VERIFY_LOG_BASE" ]; then before="$VERIFY_LOG_BASE"; else before=$(log_bytes "$log"); fi
     VERIFY_LOG_BASE=""
@@ -1248,7 +1252,7 @@ start_and_verify() {
     if [ "$NO_VERIFY" = 1 ]; then ok "started"; return 0; fi
     say "  starting MacShell (waiting a few seconds to see that it stays up) ..."
     for _ in $(seq 1 50); do
-        sleep 0.5
+        sleep "$step"
         size=$(log_bytes "$log")
         [ "$size" -ge "$before" ] || before=0
         # What the reload wrote since we started decides first: a qs that is still running the previous generation

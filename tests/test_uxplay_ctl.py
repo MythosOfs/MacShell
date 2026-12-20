@@ -33,7 +33,7 @@ class UxplayCtl(unittest.TestCase):
         self.calls = root / "calls"
         self.calls.write_text("")
         self.env = {"PATH": str(self.bin), "XDG_RUNTIME_DIR": str(self.run_dir),
-                    "MOCK_CALLS": str(self.calls), "HOME": str(root)}
+                    "MOCK_CALLS": str(self.calls), "HOME": str(root), "MACSHELL_LOCK_TIMEOUT": "0.2"}
         self.pidf = self.run_dir / "macshell-uxplay" / "uxplay.pid"
 
     def tearDown(self):

@@ -62,5 +62,15 @@ export MACGREETER_STATE="$STATE"
 # Make sure the log directory exists and the log is not world-readable (it may quote session
 # details); umask 077 above keeps a freshly created log at 0600.
 mkdir -p "$STATE/state" 2>/dev/null || true
-[ -f "$STATE/state/hyprland.log" ] && chmod 640 "$STATE/state/hyprland.log" 2>/dev/null || true
-exec Hyprland -c "$CONF" >>"$STATE/state/hyprland.log" 2>&1
+log="$STATE/state/hyprland.log"
+# A planted symlink must never redirect the greeter log onto another file: remove the link itself, not its target.
+if [ -L "$log" ]; then rm -f "$log"; fi
+if [ -f "$log" ]; then
+    chmod 640 "$log" 2>/dev/null || true
+    # keep the log bounded (a greeter start appends, so an old crash loop would grow it without limit)
+    if [ "$(wc -c < "$log" 2>/dev/null || echo 0)" -gt 65536 ]; then
+        _lt="$log.tmp.$$"
+        tail -c 65536 "$log" > "$_lt" && mv -f "$_lt" "$log" || rm -f "$_lt"
+    fi
+fi
+exec Hyprland -c "$CONF" >>"$log" 2>&1

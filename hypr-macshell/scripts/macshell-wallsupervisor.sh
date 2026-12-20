@@ -241,8 +241,11 @@ if [ -n "$sock2" ] && { command -v socat >/dev/null 2>&1 || command -v python3 >
     fi
 fi
 # no event socket (or neither socat nor python3): fall back to polling, slower than before because it is only
-# the fallback
+# the fallback. MACSHELL_WALLSUP_POLL_S shortens the interval (tests); only a positive number is accepted.
+poll=${MACSHELL_WALLSUP_POLL_S:-5}
+case $poll in '' | .* | *. | *[!0-9.]* | *.*.*) poll=5 ;; esac
+case $poll in *[1-9]*) ;; *) poll=5 ;; esac
 while state_ok; do
-    sleep 5
+    sleep "$poll"
     reconcile
 done

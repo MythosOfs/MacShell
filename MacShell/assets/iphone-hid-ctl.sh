@@ -127,7 +127,12 @@ esac
 if [ -z "${XDG_RUNTIME_DIR:-}" ]; then mkdir -p "$run" && "$chmod_bin" 700 "$run" || exit 1; fi
 prepare_dir || { echo "unsafe lock directory: $dir" >&2; exit 1; }
 exec 9>"$dir/lock"
-flock -w 10 9 || { echo "busy" >&2; status; exit 1; }
+# Wait for the lock for at most MACSHELL_LOCK_TIMEOUT seconds (tests shorten it; anything but a positive
+# number falls back to the 10 s default, so the value can never reach the shell as code).
+lock_to=${MACSHELL_LOCK_TIMEOUT:-10}
+case $lock_to in '' | .* | *. | *[!0-9.]* | *.*.*) lock_to=10 ;; esac
+case $lock_to in *[1-9]*) ;; *) lock_to=10 ;; esac
+flock -w "$lock_to" 9 || { echo "busy" >&2; status; exit 1; }
 rc=0
 case $cmd in
     start) start "${2:-}" || rc=1 ;;

@@ -67,7 +67,7 @@ class IphoneHidCtl(unittest.TestCase):
         self.calls = root / "calls"
         self.calls.write_text("")
         self.env = {"PATH": str(self.bin), "XDG_RUNTIME_DIR": str(self.run_dir), "MOCK_CALLS": str(self.calls),
-                    "HOME": str(root)}
+                    "HOME": str(root), "MACSHELL_LOCK_TIMEOUT": "0.2"}
         self.dir = self.run_dir / "macshell-iphone-hid"
         self.pidf = self.dir / "bridge.pid"
 
