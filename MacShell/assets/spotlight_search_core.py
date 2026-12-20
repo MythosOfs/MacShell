@@ -13,6 +13,7 @@ import hashlib
 import heapq
 import math
 import os
+from operator import itemgetter
 import select
 import stat
 import struct
@@ -567,6 +568,8 @@ _SNAP_HEADER = struct.Struct("<8sIIQ")
 _SNAP_U32 = struct.Struct("<I")
 _SNAP_I64 = struct.Struct("<q")
 _SNAP_F64 = struct.Struct("<d")
+_SNAP_ENTRY_TYPES = ({str}, {bool}, {int}, {int, float}, {int}, {str})
+_SNAP_TEXT_TYPES = ({str}, {int}, {int, float}, {int}, {str}, {int})
 
 
 def _snapshot_cache_dir() -> str | None:
@@ -745,48 +748,71 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
                 if not isinstance(d, str) or not isinstance(old_mt, int) or isinstance(old_mt, bool):
                     raise ValueError("snapshot dir_mtimes invalid")
             entries_list = list(entries)
-            for item in entries_list:
-                if item is None:
-                    continue
-                if not isinstance(item, tuple) or len(item) != 6:
+            live_entries = [item for item in entries_list if item is not None]
+            if live_entries:
+                if not set(map(type, live_entries)) <= {tuple}:
                     raise ValueError("snapshot entry tuple length invalid")
-                pstr, is_dir, esz, emt, emns, nlow = item
-                if not isinstance(pstr, str) or not isinstance(is_dir, bool) or not isinstance(nlow, str):
-                    raise ValueError("snapshot entry types invalid")
-                if not isinstance(esz, int) or isinstance(esz, bool) or not isinstance(emns, int) or isinstance(emns, bool):
-                    raise ValueError("snapshot entry ints invalid")
-                if not isinstance(emt, (int, float)) or isinstance(emt, bool):
-                    raise ValueError("snapshot entry mtime invalid")
+                if set(map(len, live_entries)) != {6}:
+                    raise ValueError("snapshot entry tuple length invalid")
+                for j, allowed in enumerate(_SNAP_ENTRY_TYPES):
+                    if not set(map(type, map(itemgetter(j), live_entries))) <= allowed:
+                        raise ValueError("snapshot entry types invalid")
             text_list = list(text_files)
-            for item in text_list:
-                if item is None:
-                    continue
-                if not isinstance(item, tuple) or len(item) != 6:
+            live_text = [item for item in text_list if item is not None]
+            if live_text:
+                if not set(map(type, live_text)) <= {tuple}:
                     raise ValueError("snapshot text tuple length invalid")
-                pstr, tsz, tmt, tmns, text, cost = item
-                if not isinstance(pstr, str) or not isinstance(text, str):
-                    raise ValueError("snapshot text types invalid")
-                if any(not isinstance(v, int) or isinstance(v, bool) for v in (tsz, tmns, cost)):
-                    raise ValueError("snapshot text ints invalid")
-                if not isinstance(tmt, (int, float)) or isinstance(tmt, bool):
-                    raise ValueError("snapshot text mtime invalid")
+                if set(map(len, live_text)) != {6}:
+                    raise ValueError("snapshot text tuple length invalid")
+                for j, allowed in enumerate(_SNAP_TEXT_TYPES):
+                    if not set(map(type, map(itemgetter(j), live_text))) <= allowed:
+                        raise ValueError("snapshot text types invalid")
             n_text = len(text_list)
             trigrams: dict[str, array] = {}
             little = sys.byteorder == "little"
+            # SWAR bounds check on little-endian uint32 buckets: valid posting
+            # indices are < n_text (n_text <= 4096 for persisted snapshots), so
+            # high 16 bits must be zero and adding (2**16 - n_text) per 32-bit
+            # lane sets bit 16 exactly when a lane is >= n_text. Uses C big-int
+            # arithmetic over the raw bytes instead of boxing every posting.
+            swar_ok = 0 < n_text <= 0x10000
+            swar_cache: dict[int, tuple[int, int, int]] = {}
+            if swar_ok:
+                c_const = 0x10000 - n_text
+                high_pat = b"\x00\x00\xff\xff"
+                bit16_pat = b"\x00\x00\x01\x00"
+                add_pat = bytes((c_const & 0xFF, (c_const >> 8) & 0xFF, 0, 0))
             for entry in stored_trigrams:
-                if not isinstance(entry, tuple) or len(entry) != 2:
+                if type(entry) is not tuple or len(entry) != 2:
                     raise ValueError("snapshot trigram entry invalid")
                 key, raw_bucket = entry
-                if not isinstance(key, str) or not isinstance(raw_bucket, (bytes, bytearray, memoryview)):
+                if type(key) is not str or not isinstance(raw_bucket, (bytes, bytearray, memoryview)):
                     raise ValueError("snapshot trigram types invalid")
-                if len(raw_bucket) % 4 != 0:
+                blen = len(raw_bucket)
+                if blen & 3:
                     raise ValueError("snapshot trigram bucket unaligned")
                 bucket = array("I")
-                bucket.frombytes(raw_bucket)
-                if not little:
-                    bucket.byteswap()
-                for tidx in bucket:
-                    if tidx >= n_text:
+                if blen:
+                    if n_text <= 0:
+                        raise IndexError("snapshot posting index out of bounds")
+                    if swar_ok:
+                        masks = swar_cache.get(blen)
+                        if masks is None:
+                            words = blen >> 2
+                            masks = (
+                                int.from_bytes(high_pat * words, "little"),
+                                int.from_bytes(bit16_pat * words, "little"),
+                                int.from_bytes(add_pat * words, "little"),
+                            )
+                            swar_cache[blen] = masks
+                        high_mask, bit16_mask, add_mask = masks
+                        x = int.from_bytes(raw_bucket, "little")
+                        if (x & high_mask) or ((x + add_mask) & bit16_mask):
+                            raise IndexError("snapshot posting index out of bounds")
+                    bucket.frombytes(raw_bucket)
+                    if not little:
+                        bucket.byteswap()
+                    if not swar_ok and max(bucket) >= n_text:
                         raise IndexError("snapshot posting index out of bounds")
                 trigrams[key] = bucket
         except (ValueError, TypeError, EOFError, MemoryError, RecursionError,
