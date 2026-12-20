@@ -90,10 +90,6 @@ cleanup() {
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
-python3 -B -c 'import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1]).countTestCases())' tests > "$work/py_expected" 2>&1 &
-py_expected_pid=$!
-bg_pids+=("$py_expected_pid")
-
 # Node tests and python test modules run as parallel jobs from the start, next to the static checks below; their logs
 # are printed in a fixed order in the "node tests" / "python tests" steps. Each job gets its own short TMPDIR (tests put
 # Wayland sockets below it; test_desktop_watch's sway stack fails from ~50 chars on). MACSHELL_TEST_JOBS caps the
@@ -101,6 +97,40 @@ bg_pids+=("$py_expected_pid")
 njobs=${MACSHELL_TEST_JOBS:-$(nproc)}
 case "$njobs" in '' | *[!0-9]* | 0*) echo "MACSHELL_TEST_JOBS must be a positive integer" >&2; exit 2 ;; esac
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+# Count the expected unittest total in parallel shards (same loader/discover root); summed below.
+py_expected_files=(tests/test*.py)
+py_count_k=$njobs
+[ "$py_count_k" -gt 8 ] && py_count_k=8
+[ "$py_count_k" -gt "${#py_expected_files[@]}" ] && py_count_k=${#py_expected_files[@]}
+py_expected_pids=()
+py_shard_mods=()
+for ((py_s = 0; py_s < py_count_k; py_s++)); do
+    py_shard_mods[py_s]=""
+done
+py_i=0
+for py_f in "${py_expected_files[@]}"; do
+    py_i=$((py_i + 1))
+    py_s=$((py_i % py_count_k))
+    py_shard_mods[py_s]="${py_shard_mods[py_s]}${py_shard_mods[py_s]:+ }${py_f##*/}"
+done
+for ((py_s = 0; py_s < py_count_k; py_s++)); do
+    [ -n "${py_shard_mods[py_s]}" ] || continue
+    py_mods_for_shard=()
+    for py_m in ${py_shard_mods[py_s]}; do
+        py_mods_for_shard+=("${py_m%.py}")
+    done
+    python3 -B -c 'import sys, unittest
+sys.path.insert(0, "tests")
+total = 0
+for mod in sys.argv[2:]:
+    try:
+        total += unittest.defaultTestLoader.loadTestsFromName(mod).countTestCases()
+    except Exception:
+        total += 1
+print(total)' shard "${py_mods_for_shard[@]}" > "$work/py_expected.$py_s" 2>/dev/null &
+    py_expected_pids+=("$!")
+    bg_pids+=("$!")
+done
 node_tests=(tests/test_*.mjs)
 py_mods=(tests/test*.py)
 times_file=$(git rev-parse --git-path macshell-check-times 2>/dev/null)
@@ -111,17 +141,13 @@ mkdir "$work/jobs" "$work/args"
 # Each job runs in its own session (`setsid`) and its PID is recorded, so a signal can reap the whole job tree without
 # touching the caller's process group. Every test still runs exactly once: the summed "Ran N" is checked against one
 # discover below. A module that cannot be listed falls back to one whole-module job.
-split_mods="test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillclimb_wave10_clock_polkit test_hillclimb_wave11_ai_daemons test_hillclimb_wave13_install_greeter test_ai_wave6_stt test_ai3_wave1_zerofork_search test_live_transcribe test_item523_ai_daemons test_hillclimb_wave8_9_22_macbar test_ai_wave7_search_ocr test_hillclimb_wave15_widgets test_ai_wave345_gpu_server test_desktop_watch test_quickshell_capture_fix test_glass_keep test_iphone_hid_ctl test_hillclimb_wave21_contrib test_uxplay_ctl test_repo_invariants test_screenshot_search test_ai4_wave2_spotlight_scale"
+split_mods="test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillclimb_wave10_clock_polkit test_hillclimb_wave11_ai_daemons test_hillclimb_wave13_install_greeter test_ai_wave6_stt test_ai3_wave1_zerofork_search test_live_transcribe test_item523_ai_daemons test_hillclimb_wave8_9_22_macbar test_ai_wave7_search_ocr test_hillclimb_wave15_widgets test_ai_wave345_gpu_server test_desktop_watch test_quickshell_capture_fix test_glass_keep test_iphone_hid_ctl test_hillclimb_wave21_contrib test_uxplay_ctl test_repo_invariants test_screenshot_search test_ai4_wave2_spotlight_scale test_ai5_wave1_ipc_llm_chaos test_ai5_wave3_spotlight_snapshot_chaos test_ai6_wave1_notif_fifo test_ai5_wave2_semantic_simd_rrf test_ai2_wave6_macbar_zerofork test_ai2_wave1_semantic test_ai2_wave5_qml_zerofork test_ai4_wave4_screenshot_scale test_ai2_wave2_shell_ai test_ai6_wave3_shell_ai test_r5_wave7_scripts_net test_r3_wave1_wall_gaming"
 # Micro-latency-sensitive tests (including the 10-thread STT latency suite) run strictly alone (1 job at a time)
 # AFTER all static checks and the main pool have finished, so CPU contention never causes timing flakes without relaxing any threshold.
 is_quiet_job() {
     case "$1" in
         node-test_ai6_wave8_qml_clients.mjs|\
         node-test_hillclimb_wave16_eco_writing.mjs|\
-        py-test_ai2_wave1_semantic.py|\
-        py-test_ai2_wave2_shell_ai.py|\
-        py-test_ai2_wave5_qml_zerofork.py|\
-        py-test_ai2_wave6_macbar_zerofork.py|\
         py-test_ai3_wave6_qml_e2e_latency.py|\
         pym-test_ai3_wave1_zerofork_search.WarmLatencyBenchmarkTests|\
         pym-test_ai3_wave1_zerofork_search.HyprlandSocketAndSwrTests|\
@@ -129,21 +155,29 @@ is_quiet_job() {
         pym-test_ai4_wave2_spotlight_scale.InotifyFallbackRateLimitTests|\
         pym-test_ai4_wave2_spotlight_scale.ThinClientColdStartTests|\
         py-test_ai4_wave2_spotlight_scale.py|\
-        py-test_ai4_wave4_screenshot_scale.py|\
         py-test_ai4_wave5_stt_dual_model.py|\
-        py-test_ai5_wave1_ipc_llm_chaos.py|\
-        py-test_ai5_wave2_semantic_simd_rrf.py|\
-        py-test_ai5_wave3_spotlight_snapshot_chaos.py|\
         py-test_ai5_wave4_screenshot_inotify_chaos.py|\
         pym-test_ai_wave6_stt.RealFixtureEquivalenceAndLatencyTests|\
         py-test_ai_wave6_stt.py|\
         py-test_ai5_wave7_qml_e2e_full.py|\
         py-test_ai6_wave1_notif_fifo.py|\
-        py-test_ai6_wave3_shell_ai.py|\
         py-test_ai6_wave7_spotlight_perf.py|\
         py-test_ai8_wave2_semantic_simd.py|\
         py-test_ai8_wave3_spotlight_perf_safety.py|\
-        py-test_r4_e2e_headless.py) return 0 ;;
+        py-test_r4_e2e_headless.py|\
+        pym-test_ai2_wave1_semantic.ClientNdjson|\
+        pym-test_ai2_wave1_semantic.ColdSearchAndBackgroundVectors|\
+        pym-test_ai2_wave2_shell_ai.ServerFastPathTests|\
+        pym-test_ai2_wave5_qml_zerofork.ZeroForkClientLatencyTest|\
+        pym-test_ai2_wave6_macbar_zerofork.SpotlightSearchClientTests|\
+        pym-test_ai4_wave4_screenshot_scale.ScreenshotScale10kTest|\
+        pym-test_ai4_wave4_screenshot_scale.ThinClientColdStartTest|\
+        pym-test_ai5_wave1_ipc_llm_chaos.ColdStart|\
+        pym-test_ai5_wave2_semantic_simd_rrf.HybridRrfAndDocuments|\
+        pym-test_ai5_wave2_semantic_simd_rrf.ScaleInt8TopKBenchmarks|\
+        pym-test_ai5_wave3_spotlight_snapshot_chaos.SnapshotPerfTests|\
+        pym-test_ai6_wave1_notif_fifo.AcceptLoopStarvationTests|\
+        pym-test_ai6_wave3_shell_ai.ProcLeaseCacheTests) return 0 ;;
     esac
     return 1
 }
@@ -174,13 +208,68 @@ is_low_cpu_job() {
         py-test_writing_tools.py|\
         py-test_transient_image_decode.py|\
         py-test_hillclimb_wave14_spotlight.py|\
-        py-test_ai2_wave3_transcribe.py) return 0 ;;
+        py-test_ai2_wave3_transcribe.py|\
+        pym-test_ai5_wave1_ipc_llm_chaos.SlowlorisDeadlinesAndCleanShutdown|\
+        pym-test_ai5_wave3_spotlight_snapshot_chaos.ProviderDaemonChaosTests|\
+        pym-test_ai4_wave4_screenshot_scale.BoundedBufferAndZeroHzIdleTest) return 0 ;;
     esac
     return 1
 }
+# Multi-thread STT latency jobs still run strictly alone after the single-thread quiet tail.
+is_stt_job() {
+    case "$1" in
+        pym-test_ai_wave6_stt.RealFixtureEquivalenceAndLatencyTests|        py-test_ai_wave6_stt.py|        py-test_ai4_wave5_stt_dual_model.py) return 0 ;;
+    esac
+    return 1
+}
+quiet_cap_single() {
+    local c=$(($1 / 4))
+    [ "$c" -lt 1 ] && c=1
+    [ "$c" -gt 4 ] && c=4
+    echo "$c"
+}
+run_quiet_tail() {
+    local qcap_single qcap=1 qn=0 name
+    local -a quiet_jobs=() stt_jobs=()
+    qcap_single=$(quiet_cap_single "$njobs")
+    mapfile -t quiet_jobs < "$work/quiet_order"
+    for name in "${quiet_jobs[@]}"; do
+        [ -n "$name" ] || continue
+        while [ "$(jobs -rp | wc -l)" -ge "$qcap_single" ]; do wait -n || true; done
+        qn=$((qn + 1))
+        run_one_job "$name" "q$qn"
+    done
+    wait || true
+    mapfile -t stt_jobs < "$work/quiet_stt_order"
+    for name in "${stt_jobs[@]}"; do
+        [ -n "$name" ] || continue
+        while [ "$(jobs -rp | wc -l)" -ge "$qcap" ]; do wait -n || true; done
+        qn=$((qn + 1))
+        run_one_job "$name" "q$qn"
+    done
+    wait || true
+}
 # Plan same-module splits into individual slow/pinned jobs + batched fast remainders (zero cross-module mixing).
 plan_split() {
-    PYTHONPATH=tests python3 -B -c 'import os, sys, unittest
+    local args_dir=$1 mod=$2 cache_dir="$cache_base/split-plan" nocache="${MACSHELL_CHECK_NOCACHE:-0}"
+    local cache_file="" cache_args="" mod_hash tmp_plan=""
+    if [ "$nocache" != 1 ]; then
+        mkdir -p "$cache_dir" || true
+        mod_hash=$(sha256sum -- "tests/$mod.py" 2>/dev/null) || mod_hash=""
+        mod_hash=${mod_hash%% *}
+        if [ -n "$mod_hash" ]; then
+            cache_file="$cache_dir/v2-${mod}-${mod_hash}.plan"
+            cache_args="$cache_dir/v2-${mod}-${mod_hash}.args"
+            if [ -r "$cache_file" ]; then
+                cat -- "$cache_file"
+                if [ -d "$cache_args" ]; then
+                    cp -f -- "$cache_args"/* "$args_dir/" 2>/dev/null || true
+                fi
+                return 0
+            fi
+        fi
+    fi
+    local plan_py='import os, sys, unittest
 def flat(s):
     for t in s:
         if isinstance(t, unittest.TestSuite):
@@ -256,11 +345,59 @@ PINNED_CLASSES = {
         "test_ai4_wave2_spotlight_scale.OverCapCleanupTests",
         "test_ai4_wave2_spotlight_scale.ThinClientColdStartTests",
     },
+    "test_ai5_wave1_ipc_llm_chaos": {
+        "test_ai5_wave1_ipc_llm_chaos.SlowlorisDeadlinesAndCleanShutdown",
+    },
+    "test_ai5_wave3_spotlight_snapshot_chaos": {
+        "test_ai5_wave3_spotlight_snapshot_chaos.ProviderDaemonChaosTests",
+    },
+    "test_ai4_wave4_screenshot_scale": {
+        "test_ai4_wave4_screenshot_scale.BoundedBufferAndZeroHzIdleTest",
+    },
+    "test_screenshot_search": {
+        "test_screenshot_search.ShotFinishScriptTest",
+    },
+    "test_r5_wave7_scripts_net": {
+        "test_r5_wave7_scripts_net.BrightnessCacheTests",
+    },
 }
 QUIET_CLASSES = {
     "test_ai3_wave1_zerofork_search": {
         "test_ai3_wave1_zerofork_search.HyprlandSocketAndSwrTests",
         "test_ai3_wave1_zerofork_search.WarmLatencyBenchmarkTests",
+    },
+    "test_ai5_wave1_ipc_llm_chaos": {
+        "test_ai5_wave1_ipc_llm_chaos.ColdStart",
+    },
+    "test_ai5_wave3_spotlight_snapshot_chaos": {
+        "test_ai5_wave3_spotlight_snapshot_chaos.SnapshotPerfTests",
+    },
+    "test_ai6_wave1_notif_fifo": {
+        "test_ai6_wave1_notif_fifo.AcceptLoopStarvationTests",
+    },
+    "test_ai5_wave2_semantic_simd_rrf": {
+        "test_ai5_wave2_semantic_simd_rrf.HybridRrfAndDocuments",
+        "test_ai5_wave2_semantic_simd_rrf.ScaleInt8TopKBenchmarks",
+    },
+    "test_ai2_wave6_macbar_zerofork": {
+        "test_ai2_wave6_macbar_zerofork.SpotlightSearchClientTests",
+    },
+    "test_ai2_wave1_semantic": {
+        "test_ai2_wave1_semantic.ClientNdjson",
+        "test_ai2_wave1_semantic.ColdSearchAndBackgroundVectors",
+    },
+    "test_ai2_wave5_qml_zerofork": {
+        "test_ai2_wave5_qml_zerofork.ZeroForkClientLatencyTest",
+    },
+    "test_ai4_wave4_screenshot_scale": {
+        "test_ai4_wave4_screenshot_scale.ScreenshotScale10kTest",
+        "test_ai4_wave4_screenshot_scale.ThinClientColdStartTest",
+    },
+    "test_ai2_wave2_shell_ai": {
+        "test_ai2_wave2_shell_ai.ServerFastPathTests",
+    },
+    "test_ai6_wave3_shell_ai": {
+        "test_ai6_wave3_shell_ai.ProcLeaseCacheTests",
     },
 }
 SHARD_COUNT = {
@@ -269,6 +406,7 @@ SHARD_COUNT = {
     "test_ai_wave7_search_ocr": (2, False),
     "test_hillclimb_wave15_widgets": (2, False),
     "test_ai_wave345_gpu_server": (2, False),
+    "test_r3_wave1_wall_gaming": (5, False),
 }
 def emit_batch(label, items):
     if not items:
@@ -284,6 +422,7 @@ try:
     ids = [t.id() for t in flat(unittest.defaultTestLoader.loadTestsFromName(mod))]
     if not ids or any(i.startswith("unittest.loader.") for i in ids):
         raise ImportError(mod)
+    classes = list(dict.fromkeys(i.rsplit(".", 1)[0] for i in ids))
     if mod in PINNED_METHODS:
         pinned = PINNED_METHODS[mod]
         rest = []
@@ -293,33 +432,142 @@ try:
             else:
                 rest.append(i)
         emit_batch(mod + "-rest", rest)
-    elif mod in QUIET_CLASSES:
-        qset = QUIET_CLASSES[mod]
-        classes = list(dict.fromkeys(i.rsplit(".", 1)[0] for i in ids))
+    elif mod in SHARD_COUNT:
+        k, by_method = SHARD_COUNT[mod]
+        pset = PINNED_CLASSES.get(mod, set())
+        rest_ids = ids
+        rest_classes = classes
+        if pset:
+            for c in classes:
+                if c in pset:
+                    print("pym-" + c)
+            rest_ids = [i for i in ids if i.rsplit(".", 1)[0] not in pset]
+            rest_classes = [c for c in classes if c not in pset]
+        units = rest_ids if (by_method or len(rest_classes) < k) else rest_classes
+        for s in range(k):
+            emit_batch(f"{mod}-s{s+1}", units[s::k])
+    elif mod in QUIET_CLASSES or mod in PINNED_CLASSES:
+        qset = QUIET_CLASSES.get(mod, set())
+        pset = PINNED_CLASSES.get(mod, set())
         for c in classes:
             if c in qset:
                 print("pym-" + c)
-        emit_batch(mod + "-rest", [c for c in classes if c not in qset])
-    elif mod in PINNED_CLASSES:
-        pset = PINNED_CLASSES[mod]
-        classes = list(dict.fromkeys(i.rsplit(".", 1)[0] for i in ids))
-        rest = []
         for c in classes:
-            if c in pset:
+            if c not in qset and c in pset:
                 print("pym-" + c)
-            else:
-                rest.append(c)
-        emit_batch(mod + "-rest", rest)
-    elif mod in SHARD_COUNT:
-        k, by_method = SHARD_COUNT[mod]
-        classes = list(dict.fromkeys(i.rsplit(".", 1)[0] for i in ids))
-        units = ids if (by_method or len(classes) < k) else classes
-        for s in range(k):
-            emit_batch(f"{mod}-s{s+1}", units[s::k])
+        emit_batch(mod + "-rest", [c for c in classes if c not in qset and c not in pset])
     else:
         print("py-" + mod + ".py")
 except BaseException:
-    print("py-" + mod + ".py")' "$@" 2>/dev/null
+    print("py-" + mod + ".py")'
+    if [ -n "$cache_file" ]; then
+        tmp_plan="$cache_dir/.tmp-$$-${mod}-${mod_hash}"
+        if PYTHONPATH=tests python3 -B -c "$plan_py" "$args_dir" "$mod" > "$tmp_plan" 2>/dev/null; then
+            cat -- "$tmp_plan"
+            if [ -s "$tmp_plan" ]; then
+                local tmp_args="$cache_dir/.tmp-args-$$-${mod}-${mod_hash}" job
+                rm -rf -- "$tmp_args"
+                mkdir -p "$tmp_args"
+                while IFS= read -r job; do
+                    case "$job" in
+                        pyb-*) cp -- "$args_dir/$job" "$tmp_args/$job" 2>/dev/null || true ;;
+                    esac
+                done < "$tmp_plan"
+                rm -rf -- "$cache_args"
+                mv -- "$tmp_args" "$cache_args"
+                mv -f -- "$tmp_plan" "$cache_file"
+            else
+                rm -f -- "$tmp_plan"
+            fi
+        else
+            rm -f -- "$tmp_plan"
+            PYTHONPATH=tests python3 -B -c "$plan_py" "$args_dir" "$mod" 2>/dev/null
+        fi
+    else
+        PYTHONPATH=tests python3 -B -c "$plan_py" "$args_dir" "$mod" 2>/dev/null
+    fi
+}
+python_syntax_check() {
+    local cache_dir="$cache_base/py-syntax" nocache="${MACSHELL_CHECK_NOCACHE:-0}"
+    run python3 -B -c 'import ast, hashlib, os, sys
+list_path, cache_dir, nocache = sys.argv[1], sys.argv[2], sys.argv[3]
+key_base = hashlib.sha256(("v1\n%s\n" % sys.version).encode("utf-8")).hexdigest()
+files = open(list_path, "rb").read().decode("utf-8", "surrogateescape").split("\0")
+bad = 0
+ran = 0
+cached = 0
+if nocache != "1":
+    os.makedirs(cache_dir, exist_ok=True)
+for f in files:
+    if not f:
+        continue
+    if not f.endswith(".py"):
+        if "." in os.path.basename(f) or not os.path.isfile(f):
+            continue
+        try:
+            with open(f, "rb") as fh:
+                first = fh.readline().decode("utf-8", "replace")
+        except OSError:
+            continue
+        if "python" not in first:
+            continue
+    try:
+        with open(f, "rb") as fh:
+            data = fh.read()
+    except OSError as e:
+        print("%s: %s" % (f, e))
+        bad = 1
+        continue
+    fh_hex = hashlib.sha256(data).hexdigest()
+    ok_path = os.path.join(cache_dir, "%s-%s.ok" % (key_base, fh_hex)) if nocache != "1" else ""
+    if ok_path and os.path.isfile(ok_path):
+        cached += 1
+        continue
+    ran += 1
+    try:
+        ast.parse(data.decode("utf-8"), f)
+    except (SyntaxError, ValueError, UnicodeDecodeError, OSError) as e:
+        print("%s: %s" % (f, e))
+        bad = 1
+        continue
+    if ok_path:
+        tmp = "%s.tmp.%d" % (ok_path, os.getpid())
+        try:
+            with open(tmp, "wb") as out:
+                out.write(b"ok\n")
+            os.replace(tmp, ok_path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+print("python syntax: %d ran, %d cached" % (ran, cached))
+sys.exit(bad)' "$list_file" "$cache_dir" "$nocache"
+}
+shell_syntax_check() {
+    local bash_batch="$work/sh_syntax.bash" sh_batch="$work/sh_syntax.sh"
+    if run python3 -B -c 'import sys
+bash_out, sh_out = sys.argv[1], sys.argv[2]
+failed = False
+with open(bash_out, "wb") as bf, open(sh_out, "wb") as sf:
+    for f in sys.argv[3:]:
+        try:
+            with open(f, "rb") as fh:
+                data = fh.read()
+        except OSError as e:
+            print("%s: %s" % (f, e), file=sys.stderr)
+            failed = True
+            continue
+        first = data.split(b"\n", 1)[0]
+        out = sf if first.startswith(b"#!/bin/sh") else bf
+        out.write(b"# file: " + f.encode("utf-8", "surrogateescape") + b"\n")
+        out.write(data)
+        if not data.endswith(b"\n"):
+            out.write(b"\n")
+sys.exit(1 if failed else 0)' "$bash_batch" "$sh_batch" $sh_files; then
+        [ -s "$bash_batch" ] && run bash -n -- "$bash_batch"
+        [ -s "$sh_batch" ] && run sh -n -- "$sh_batch"
+    fi
 }
 # Single source of truth for cache policy exceptions.
 CACHE_NEVER_JOBS=(
@@ -438,6 +686,10 @@ FORCE_SOLO = {
     "test_desktop_layout_equiv.mjs",
     "test_hillclimb_wave16_eco_writing.mjs",
     "test_ai6_wave8_qml_clients.mjs",
+    "test_delusional_shared_sync.mjs",
+    "test_perf_budgets_465.mjs",
+    "test_macos_parity.mjs",
+    "test_capture_safety.mjs",
 }
 SOLO_RE = re.compile(r"\b(?:process\.exit|globalThis\b|worker_threads)\b|[\"'\'']node:test[\"'\'']")
 solo, small = [], []
@@ -560,11 +812,16 @@ fi
 # Partition ONLY cache-miss jobs into main parallel pool, low-CPU sleep-bound jobs (when njobs > 1), and micro-latency quiet tail.
 : > "$work/main_list"
 : > "$work/quiet_order"
+: > "$work/quiet_stt_order"
 : > "$work/low_order"
 while IFS= read -r name; do
     [ -n "$name" ] || continue
     if is_quiet_job "$name"; then
-        printf '%s\n' "$name" >> "$work/quiet_order"
+        if is_stt_job "$name"; then
+            printf '%s\n' "$name" >> "$work/quiet_stt_order"
+        else
+            printf '%s\n' "$name" >> "$work/quiet_order"
+        fi
     elif [ "$njobs" -gt 1 ] && is_low_cpu_job "$name"; then
         printf '%s\n' "$name" >> "$work/low_order"
     else
@@ -582,18 +839,67 @@ lpt_order_jobs() {
             d["py-test_ai4_wave2_spotlight_scale.py"] = 12.2
             d["pym-test_shell_hardening.TerminalGlassInstallTest"] = 12.0
             d["py-test_r3_wave1_wall_gaming.py"] = 11.2
-            d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cmake_plugin_build_when_hyprland_headers_present"] = 11.0
+            d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cmake_plugin_build_when_hyprland_headers_present"] = 13.7
             d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenTest"] = 10.0
             d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenSecondHalfTest"] = 10.0
             d["pym-test_repo_invariants.RepoInvariantsTest.test_qml_isolation_counterexample_corpus_and_positive_rule"] = 10.0
-            d["py-test_r2_wave10_allowlist_mutations.py"] = 8.5
-            d["pyb-test_screenshot_search-s2"] = 7.5
-            d["pym-test_hillclimb_wave19_glass_shaders.GlassRenderTests"] = 7.0
-            d["node-test_hillclimb_wave5_desktop.mjs"] = 6.0
+            d["py-test_r2_wave10_allowlist_mutations.py"] = 11.0
+            d["pym-test_screenshot_search.ShotFinishScriptTest"] = 7.5
+            d["pyb-test_screenshot_search-s2"] = 6.7
+            d["pyb-test_screenshot_search-s1"] = 5.5
+            d["pyb-test_r3_wave1_wall_gaming-s1"] = 3.0
+            d["pyb-test_r3_wave1_wall_gaming-s2"] = 3.0
+            d["pyb-test_r3_wave1_wall_gaming-s3"] = 3.0
+            d["pyb-test_r3_wave1_wall_gaming-s4"] = 3.0
+            d["pyb-test_r3_wave1_wall_gaming-s5"] = 3.0
+            d["pym-test_hillclimb_wave19_glass_shaders.GlassRenderTests"] = 8.5
+            d["node-test_hillclimb_wave5_desktop.mjs"] = 10.5
             d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cpp_damage_pixel_identity_and_regex_cache"] = 5.6
             d["py-test_r2_wave6_termglass.py"] = 5.2
-            d["pyb-test_screenshot_search-s1"] = 5.0
+            d["pyb-test_screenshot_search-s1"] = 5.5
             d["node-test_desktop_layout_equiv.mjs"] = 5.0
+            d["py-test_ai8_wave4_screenshot_sqlite_push.py"] = 11.9
+            d["py-test_ai7_wave2_screenshot_push.py"] = 10.6
+            d["py-test_ai8_wave6_llm_daemons.py"] = 9.9
+            d["py-test_ai4_wave1_core_clients.py"] = 7.2
+            d["py-test_ai6_wave2_semantic.py"] = 6.7
+            d["py-test_r4_wave1_cache_soundness.py"] = 6.5
+            d["py-test_greeter_owner_guards.py"] = 6.5
+            d["pym-test_ai4_wave2_spotlight_scale.CompactTrigramScaleTests"] = 6.2
+            d["pyb-test_ai_wave7_search_ocr-s2"] = 6.2
+            d["pym-test_r3_wave1_wall_gaming.SupervisorTests"] = 6.1
+            d["pyb-test_ai_wave345_gpu_server-s1"] = 6.1
+            d["py-test_ai7_wave5_llm_daemons.py"] = 6.0
+            d["pyb-test_hillclimb_wave11_ai_daemons-rest"] = 5.8
+            d["py-test_ai4_wave3_semantic_scale.py"] = 5.7
+            d["pyb-test_ai2_wave6_macbar_zerofork-rest"] = 5.6
+            d["py-test_r3_wave5_check_cache.py"] = 5.6
+            d["node-test_hillclimb_wave2_shell_c.mjs"] = 5.6
+            d["pyb-test_hillclimb_wave15_widgets-s2"] = 5.5
+            d["pyb-test_hillclimb_wave15_widgets-s1"] = 5.5
+            d["py-test_shell_ai.py"] = 5.5
+            d["nodeb-1"] = 5.5
+            d["pyb-test_ai6_wave1_notif_fifo-rest"] = 5.3
+            d["py-test_shell_ai_tiny.py"] = 5.2
+            d["pyb-test_ai2_wave2_shell_ai-rest"] = 5.1
+            d["pyb-test_uxplay_ctl-rest"] = 5.0
+            d["pyb-test_ai_wave7_search_ocr-s1"] = 5.0
+            d["pym-test_ai_wave6_stt.RealFixtureEquivalenceAndLatencyTests"] = 9.8
+            d["py-test_r4_e2e_headless.py"] = 5.7
+            d["py-test_ai8_wave2_semantic_simd.py"] = 5.7
+            d["py-test_ai5_wave4_screenshot_inotify_chaos.py"] = 5.0
+            d["pym-test_ai5_wave3_spotlight_snapshot_chaos.SnapshotPerfTests"] = 4.2
+            d["py-test_ai5_wave7_qml_e2e_full.py"] = 2.4
+            d["pym-test_ai2_wave1_semantic.ColdSearchAndBackgroundVectors"] = 2.2
+            d["py-test_ai8_wave3_spotlight_perf_safety.py"] = 2.2
+            d["pym-test_ai5_wave2_semantic_simd_rrf.ScaleInt8TopKBenchmarks"] = 1.8
+            d["pym-test_ai4_wave2_spotlight_scale.ThinClientColdStartTests"] = 1.8
+            d["py-test_ai4_wave5_stt_dual_model.py"] = 1.7
+            d["py-test_ai3_wave6_qml_e2e_latency.py"] = 1.7
+            d["pym-test_ai3_wave1_zerofork_search.WarmLatencyBenchmarkTests"] = 1.5
+            d["pym-test_ai2_wave5_qml_zerofork.ZeroForkClientLatencyTest"] = 1.5
+            d["pym-test_ai5_wave2_semantic_simd_rrf.HybridRrfAndDocuments"] = 1.3
+            d["pym-test_ai2_wave1_semantic.ClientNdjson"] = 1.3
             if (times != "") {
                 while ((getline line < times) > 0) {
                     n = split(line, f)
@@ -1258,45 +1564,18 @@ sched=$!
 job_pids=("$sched")
 
 step "python syntax"
-# Tracked + untracked *.py, plus extensionless helpers that carry a python shebang (e.g. mac-*-ctl),
+# Tracked + untracked *.py, plus extensionless helpers that carry a *python*) shebang (e.g. mac-*-ctl),
 # so a new helper is never silently exempt from the syntax gate.
-# One python process parses every file (a fork per file was ~120 interpreter starts). Extensionless helpers are
-# picked by their shebang line, the same test as `case $first in *python*)` had.
+# One python process parses every cache-miss file; extensionless helpers are picked by their shebang line.
 if git ls-files -z --cached --others --exclude-standard > "$list_file"; then
-    run python3 -B -c 'import ast, os, sys
-bad = 0
-for f in open(sys.argv[1], "rb").read().decode("utf-8", "surrogateescape").split("\0"):
-    if not f:
-        continue
-    if not f.endswith(".py"):
-        if "." in os.path.basename(f) or not os.path.isfile(f):
-            continue
-        try:
-            with open(f, "rb") as fh:
-                first = fh.readline().decode("utf-8", "replace")
-        except OSError:
-            continue
-        if "python" not in first:
-            continue
-    try:
-        with open(f, encoding="utf-8") as fh:
-            ast.parse(fh.read(), f)
-    except (SyntaxError, ValueError, UnicodeDecodeError, OSError) as e:
-        print("%s: %s" % (f, e))
-        bad = 1
-sys.exit(bad)' "$list_file"
+    python_syntax_check
 else
     echo "FAILED: git ls-files"
     fail=1
 fi
 
 step "shell syntax"
-for f in $sh_files; do
-    case $(head -n 1 -- "$f") in
-        '#!/bin/sh'*) run sh -n -- "$f" ;;
-        *) run bash -n -- "$f" ;;
-    esac
-done
+shell_syntax_check
 
 step "shellcheck (warnings and above)"
 bg_show shellcheck
@@ -1462,24 +1741,20 @@ step "js syntax"
 bg_show js
 
 # The summed "Ran N" of all modules must equal what one discover loads, so no test is lost by the split.
-wait "$py_expected_pid" || true
-py_expected=$(cat "$work/py_expected")
+py_expected=0
+for py_ep in "${py_expected_pids[@]}"; do
+    wait "$py_ep" || true
+done
+for ((py_s = 0; py_s < py_count_k; py_s++)); do
+    [ -r "$work/py_expected.$py_s" ] || continue
+    py_expected=$((py_expected + $(cat "$work/py_expected.$py_s")))
+done
 wait "$sched" || true
 # Quiet tail: all static checks (qmllint, shellcheck, smoke, js, qsb) and the heavy parallel pool have finished;
-# run micro-latency-sensitive (and 10-thread STT) jobs strictly one at a time on an otherwise idle CPU.
-(
-    qcap=1
-    qn=0
-    quiet_jobs=()
-    mapfile -t quiet_jobs < "$work/quiet_order"
-    for name in "${quiet_jobs[@]}"; do
-        [ -n "$name" ] || continue
-        while [ "$(jobs -rp | wc -l)" -ge "$qcap" ]; do wait -n || true; done
-        qn=$((qn + 1))
-        run_one_job "$name" "q$qn"
-    done
-    wait || true
-)
+# single-thread latency jobs run with a bounded cap, then multi-thread STT jobs strictly one at a time.
+lpt_order_jobs "$times_file" "$work/quiet_order" "$work/quiet_lpt"
+mv -- "$work/quiet_lpt" "$work/quiet_order"
+( run_quiet_tail )
 for pid in "${low_pids[@]}"; do
     wait "$pid" || true
 done
