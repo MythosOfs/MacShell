@@ -988,11 +988,22 @@ def pcm_frame_rms(pcm_bytes: bytes, frame_samples: int = 480) -> list[float]:
     n_bytes = (len(pcm_bytes) // 2) * 2
     if n_bytes < frame_samples * 2 or frame_samples <= 0:
         return []
-    array = _lazy("array")
-    samples = array.array("h")
-    samples.frombytes(pcm_bytes[:n_bytes])
-    if sys.byteorder != "little":
-        samples.byteswap()
+    samples: Any = None
+    if sys.byteorder == "little":
+        # Zero-copy lane view: no 1.92 MiB array copy per 60 s chunk.
+        try:
+            mv = pcm_bytes if isinstance(pcm_bytes, memoryview) else memoryview(pcm_bytes)
+            if mv.format != "B":
+                mv = mv.cast("B")
+            samples = mv[:n_bytes].cast("h")
+        except (TypeError, ValueError):
+            samples = None
+    if samples is None:
+        array = _lazy("array")
+        samples = array.array("h")
+        samples.frombytes(bytes(memoryview(pcm_bytes)[:n_bytes]))
+        if sys.byteorder != "little":
+            samples.byteswap()
     return frames_rms(samples, frame_samples)
 
 
@@ -1096,11 +1107,18 @@ def merge_transcript_chunks(prev: str, nxt: str, had_overlap: bool = False) -> s
         return right
     if not right:
         return left
-    pw = left.split()
+    # Only the trailing window can match, so the prefix is never tokenized (O(1) in the accumulated text).
+    tail = left.rsplit(None, 24)
+    if len(tail) > 24:
+        pw_tail = tail[1:]
+        pw_len = 24
+    else:
+        pw_tail = tail
+        pw_len = len(tail)
     nw = right.split()
-    pn = [_norm_word(w) for w in pw]
-    nn = [_norm_word(w) for w in nw]
-    max_k = min(len(pw), len(nw), 12)
+    pn = [_norm_word(w) for w in pw_tail[-12:]]
+    nn = [_norm_word(w) for w in nw[:12]]
+    max_k = min(pw_len, len(nw), 12)
     best_k = 0
     for k in range(max_k, 0, -1):
         if pn[-k:] == nn[:k] and all(pn[-k:]):
@@ -1373,17 +1391,41 @@ def _s16le_to_f32_accel() -> Any:
 
             def _call(src: Any, n: int, dst: Any, _raw: Any = raw, _c: Any = c) -> None:
                 # A sliced memoryview must reach the bound of the slice, never its base object.
-                if isinstance(src, memoryview):
-                    if src.readonly:
-                        _raw(_c.c_char_p(src.tobytes()), n, dst)
+                proto = _buffer_protocol(_c)
+                view = None
+                try:
+                    payload: Any = src
+                    if isinstance(payload, memoryview):
+                        try:
+                            if payload.format != "B":
+                                payload = payload.cast("B")
+                            if not payload.c_contiguous:
+                                payload = None
+                        except (TypeError, ValueError):
+                            payload = None
+                    if isinstance(payload, bytes) or isinstance(payload, memoryview):
+                        # Read-only buffers go through PyObject_GetBuffer: the pointer is the address of
+                        # the live bytes, so no 1.92 MiB copy per 60 s chunk.
+                        if proto is not None:
+                            candidate = proto[0]()
+                            acquired = False
+                            try:
+                                acquired = proto[1](payload, _c.byref(candidate), 0) == 0
+                            except BufferError:
+                                acquired = False
+                            if acquired:
+                                view = candidate
+                                _raw(_c.c_void_p(view.buf), n, dst)
+                                return
+                        data = payload if isinstance(payload, bytes) else payload.tobytes()
+                        _raw(_c.c_char_p(data), n, dst)
                         return
-                    anchor = _c.c_char.from_buffer(src)
-                elif isinstance(src, bytes):
-                    _raw(_c.c_char_p(src), n, dst)
-                    return
-                else:
-                    anchor = _c.c_char.from_buffer(src)
-                _raw(_c.addressof(anchor), n, dst)
+                    payload = payload if payload is not None else src
+                    anchor = _c.c_char.from_buffer(payload)
+                    _raw(_c.addressof(anchor), n, dst)
+                finally:
+                    if view is not None and proto is not None:
+                        proto[2](_c.byref(view))
 
             fn = _call
             break
@@ -1427,30 +1469,33 @@ def _pcm_s16le_to_f32(frames: bytes, c: Any) -> tuple[Any, int]:
     n = len(frames) // 2
     if n <= 0:
         return (c.c_float * 0)(), 0
-    buf = frames[: n * 2] if len(frames) != n * 2 else frames
+    if len(frames) != n * 2:
+        frames = frames[: n * 2]
     array = _lazy("array")
+    ints: Any = None
     if sys.byteorder == "little":
-        ints: Any = memoryview(buf).cast("h")
-    else:
+        try:
+            mv = frames if isinstance(frames, memoryview) else memoryview(frames)
+            if mv.format != "B":
+                mv = mv.cast("B")
+            ints = mv.cast("h")
+        except (TypeError, ValueError):
+            ints = None
+    if ints is None:
         s_ints = array.array("h")
-        s_ints.frombytes(buf)
-        s_ints.byteswap()
+        s_ints.frombytes(bytes(memoryview(frames)) if isinstance(frames, memoryview) else frames)
+        if sys.byteorder != "little":
+            s_ints.byteswap()
         ints = s_ints
     inv = 1.0 / 32768.0
     accel = _s16le_to_f32_accel()
-    if accel is not None and sys.byteorder == "little" and isinstance(buf, (bytes, bytearray, memoryview)):
-        if isinstance(buf, memoryview) and buf.format != "B":
-            try:
-                buf = buf.cast("B")
-            except (TypeError, ValueError):
-                buf = None
-        if buf is not None and len(buf) == n * 2:
-            dst = (c.c_float * n)()
-            try:
-                accel(buf, n, dst)
-                return dst, n
-            except (OSError, TypeError, ValueError):
-                pass
+    if accel is not None and sys.byteorder == "little" and isinstance(frames, (bytes, bytearray, memoryview)):
+        dst = (c.c_float * n)()
+        try:
+            accel(frames, n, dst)
+            return dst, n
+        except (OSError, TypeError, ValueError):
+            pass
     # One C-level array construction from a map iterator: no intermediate float list (0 MB temp alloc).
     floats = array.array("f", map(inv.__mul__, ints))
     return (c.c_float * n).from_buffer(floats), n
