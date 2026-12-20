@@ -714,11 +714,28 @@ class Daemon:
                     self.stop_llama()
                     return "the local model port was taken by another process"
                 if self._healthy():
+                    self._warm_up()
                     return ""
             time.sleep(delay)
             delay = _core.health_backoff_next(delay)
         self.stop_llama()
         return "the model did not start in time"
+
+    def _warm_up(self) -> None:
+        """One 1-token completion in the background so the first real rewrite does not pay prefill/graph setup."""
+        port, key = self.port, self.key
+        if getattr(self, "_warmed_port", None) == port:
+            return
+        self._warmed_port = port
+        body = {**build_chat_body([{"role": "system", "content": COMMON_SYSTEM},
+                                   {"role": "user", "content": "Text:\n."}], False), "max_tokens": 1}
+
+        def run() -> None:
+            try:
+                _core.http_json("127.0.0.1", port, "POST", "/v1/chat/completions", body, key, 30.0)
+            except Exception:
+                pass
+        _lazy("threading").Thread(target=run, name="writing-tools-warmup", daemon=True).start()
 
     def _ours(self) -> bool:
         """/health carries the Bearer key and every rewrite the selected text, so the listener must be ours:

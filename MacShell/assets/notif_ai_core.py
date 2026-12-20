@@ -438,6 +438,7 @@ class NotifDaemon:
                         status, _ = _core.http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                         if status == 200:
                             self._verified = True
+                            self._warm_up()
                             return ""
                     except Exception:
                         pass
@@ -445,6 +446,23 @@ class NotifDaemon:
                 delay = _core.health_backoff_next(delay)
             self.stop_llama()
             return "the model did not start in time"
+
+    def _warm_up(self) -> None:
+        """One 1-token completion in the background so the first real request does not pay prefill/graph setup."""
+        port, key = self.port, self.key
+        if getattr(self, "_warmed_port", None) == port:
+            return
+        self._warmed_port = port
+        body = {"model": "macshell-notif-ai", "temperature": 0.0, "max_tokens": 1, "cache_prompt": True,
+                "stream": False, "messages": [{"role": "system", "content": COMMON_SYSTEM},
+                                              {"role": "user", "content": "."}]}
+
+        def run() -> None:
+            try:
+                _core.http_json("127.0.0.1", port, "POST", "/v1/chat/completions", body, key, 30.0)
+            except Exception:
+                pass
+        _lazy("threading").Thread(target=run, name="notif-ai-warmup", daemon=True).start()
 
     def _chat(self, messages: list[dict], max_tokens: int):
         cfg = config()
