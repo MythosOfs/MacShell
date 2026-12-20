@@ -2742,6 +2742,8 @@ def serve() -> int:
             try:
                 os.write(wake_w, b"\x01")
             except OSError:
+                # EAGAIN only means the (non-blocking) pipe is already full, so wake_r stays readable
+                # and the main loop cannot miss the wake; a closed pipe only happens after the loop.
                 pass
 
     # AI6-Wave5: watch the socket's directory so an external unlink/replace ends the daemon promptly.
@@ -2795,14 +2797,18 @@ def serve() -> int:
                 return False
 
     def retire_fds(fds) -> None:
+        # AI7-Wave2/R6-Wave9B: queue and wake in one critical section. The main loop drains
+        # retired_fds, rebuilds its fd set and enters select() while holding active_lock, so a retire
+        # that becomes visible to it always has a wake byte in the pipe (or a full pipe, which is
+        # readable) before it can block. A wake queued after that drain is therefore never lost.
         queued = False
         with active_lock:
             for fd in fds:
                 if fd is not None and fd >= 0:
                     retired_fds.append(fd)
                     queued = True
-        if queued:
-            wake()
+            if queued:
+                wake()
 
     def drain_retired_fds() -> None:
         """Main loop only: close the inotify fds of unregistered watches outside select()."""
@@ -3130,7 +3136,9 @@ def serve() -> int:
                         break
             for fd in ready:
                 owner = fd_owner.get(fd)
-                if owner is None:
+                # AI7-Wave2/R6-Wave9B: the snapshot may still name an fd whose subscription was
+                # retired while select() was blocked; never drain/push for an unregistered watch.
+                if owner is None or owner not in watch_subs:
                     continue
                 events = _h("_inotify_drain")(fd)
                 if events is None:
@@ -3144,6 +3152,9 @@ def serve() -> int:
                         if sub is not None and sub.get("due") is None:
                             sub["due"] = time.monotonic() + push_debounce
             watch_schedule_due()
+            # Retired fds are closed here too (after the ready snapshot is fully processed, so no
+            # closed fd can be drained), which keeps retire latency independent of the next iteration.
+            drain_retired_fds()
             if srv not in ready:
                 continue
             try:

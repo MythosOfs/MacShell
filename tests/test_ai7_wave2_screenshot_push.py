@@ -863,16 +863,30 @@ class DaemonWatchRoutingTest(IsolatedBase):
 
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
+        # AI7-Wave2/R6-Wave9B: a bare connect() only proves bind()+listen(); serve() creates the
+        # daemon's own socket-directory inotify fd *after* that and before entering its select loop.
+        # Answering a ping proves the main loop is running, so every fd the daemon opens at startup is
+        # already visible and a baseline measured afterwards is stable.
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
+            probe = None
             try:
                 probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                probe.settimeout(0.1)
+                probe.settimeout(0.2)
                 probe.connect(self.sock_path)
+                probe.sendall(b'{"op":"ping"}\n')
+                reply = b""
+                while b"\n" not in reply:
+                    chunk = probe.recv(4096)
+                    if not chunk:
+                        break
+                    reply += chunk
                 probe.close()
-                break
-            except OSError:
-                probe.close()
+                if json.loads(reply.split(b"\n", 1)[0].decode("utf-8")).get("ok"):
+                    break
+            except (OSError, ValueError, IndexError):
+                if probe is not None:
+                    probe.close()
                 time.sleep(0.01)
         self.addCleanup(thread.join, 5.0)
         self.addCleanup(self._stop)
@@ -915,6 +929,9 @@ class DaemonWatchRoutingTest(IsolatedBase):
             self.assertIsNone(b.read(1.0), "a subscriber of another folder must not receive that push")
 
     def test_watch_fds_are_released_by_the_main_loop(self):
+        # This test measures inotify fds for the whole process, so the daemon must not idle out and
+        # close its own socket-directory watch while the retired-watch drain is still being asserted.
+        os.environ["MACSHELL_SCREENSHOT_DAEMON_IDLE"] = "60"
         self._daemon()
 
         def inotify_fds() -> int:
@@ -932,7 +949,15 @@ class DaemonWatchRoutingTest(IsolatedBase):
             return {"ok": True, "result": {"ocr": False, "vision": "off", "pending": False}}
 
         with unittest.mock.patch.dict(self.mod.__dict__, {"_daemon_index_request": fast_index}):
+            # The daemon answered a ping in _daemon(), so its startup fds (incl. the socket-dir
+            # inotify watch) already exist; settle any other async startup fd before the baseline.
             baseline = inotify_fds()
+            settle = time.monotonic() + 1.0
+            while time.monotonic() < settle:
+                time.sleep(0.05)
+                if inotify_fds() == baseline:
+                    break
+                baseline = inotify_fds()
             for _ in range(12):
                 conn = RawSock(self.sock_path)
                 try:
@@ -944,9 +969,14 @@ class DaemonWatchRoutingTest(IsolatedBase):
                     self.assertTrue(conn.read(3.0))
                 finally:
                     conn.close()
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline and inotify_fds() > baseline:
-                time.sleep(0.05)
+            # Poll until the daemon main loop has drained every retired fd (CI runs this under heavy
+            # parallel load, so the wake -> drain -> close round trip is not instantaneous), but keep
+            # the equality assertion strict: any fd still open after the deadline is a real leak.
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                if inotify_fds() == baseline:
+                    break
+                time.sleep(0.02)
             self.assertEqual(inotify_fds(), baseline,
                              "every retired watch fd must be closed by the daemon main loop")
 
