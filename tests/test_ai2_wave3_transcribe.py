@@ -553,7 +553,8 @@ class DaemonSafetyAndPushTests(unittest.TestCase):
             fake_bin = bin_dir / "transcribe-cli"
             gate = Path(d) / "release-transcribe"
             fake_bin.write_text(
-                f"#!/bin/sh\nwhile [ ! -e '{gate}' ]; do sleep 0.02; done\necho 'text: Hallo Push'\n",
+                f"#!/bin/sh\ni=0\nwhile [ ! -e '{gate}' ] && [ \"$i\" -lt 1500 ]; do sleep 0.02; i=$((i+1)); done\n"
+                "echo 'text: Hallo Push'\n",
                 encoding="utf-8",
             )
             fake_bin.chmod(0o755)
@@ -650,6 +651,10 @@ class DaemonSafetyAndPushTests(unittest.TestCase):
                 _socket_request(sock, {"cmd": "shutdown"}, 10.0)
                 proc.wait(timeout=15.0)
             finally:
+                try:
+                    gate.touch()
+                except OSError:
+                    pass
                 try:
                     cli.stdin.close()
                 except OSError:
