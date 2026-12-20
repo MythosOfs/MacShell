@@ -1922,15 +1922,20 @@ def _vec_accel_autobuild() -> bool:
     target = _vec_accel_auto_target()
     if not target or _vec_accel_target_in_repo(target):
         return False
-    cc = (os.environ.get("CC") or "").strip()
-    if not cc:
+    raw_cc = (os.environ.get("CC") or "").strip()
+    if raw_cc:
+        cc = _shutil().which(raw_cc)
+        if not cc:
+            return False
+    else:
+        cc = ""
         for candidate in ("cc", "gcc", "clang"):
             found = _shutil().which(candidate)
             if found:
                 cc = found
                 break
-    if not cc:
-        return False
+        if not cc:
+            return False
     sig = (target, source, st.st_mtime_ns, st.st_size, cc, os.environ.get("PATH") or "")
     state = _VEC_ACCEL_AUTOBUILD
     if state.get("sig") == sig:
@@ -1939,6 +1944,7 @@ def _vec_accel_autobuild() -> bool:
     try:
         parent = os.path.dirname(target)
         os.makedirs(parent, mode=0o700, exist_ok=True)
+        os.chmod(parent, 0o700)
         fd, tmp = _tempfile().mkstemp(prefix=".libvec_accel.so.", suffix=".tmp", dir=parent)
         with os.fdopen(fd, "wb"):
             pass
@@ -1952,6 +1958,15 @@ def _vec_accel_autobuild() -> bool:
             if res.returncode == 0:
                 ok = True
                 break
+        if ok:
+            try:
+                st_tmp = os.stat(tmp)
+                with open(tmp, "rb") as probe:
+                    magic = probe.read(4)
+            except OSError:
+                ok = False
+            else:
+                ok = bool(os.path.isfile(tmp) and st_tmp.st_size > 0 and magic == b"\x7fELF")
         if not ok:
             state.update(sig=sig, result=False)
             return False
@@ -2799,9 +2814,10 @@ class _PackedVectors:
 _VECTORS = {"key": None, "vectors": {}, "digests": {}, "queries": {}, "packed": None,
             "reconciled": {}, "lock": threading.Lock(), "vectors_gen": 0, "all_embedded": None,
             "sidecar_dirty": False, "sidecar_gen": 0, "sidecar_docs": 0,
-            "sidecar_last_ts": 0.0, "sidecar_flushed": False, "sidecar_key": None}
+            "sidecar_last_ts": 0.0, "sidecar_flushed": False, "sidecar_key": None,
+            "sidecar_io_inflight": 0}
 _EMBED_RO_CACHE = {"key": None, "conn": None, "lock": threading.Lock()}
-_STATE = {"daemon": False, "bg": None, "bg_lock": threading.Lock()}
+_STATE = {"daemon": False, "bg": None, "bg_stop": threading.Event(), "bg_lock": threading.Lock()}
 # Online queries win over the background embedding: the daemon yields between batches while a search is running.
 _QUERIES = {"active": 0, "lock": threading.Lock()}
 
@@ -2909,18 +2925,11 @@ def _drop_i8_sidecar() -> None:
         pass
 
 
-def _write_i8_sidecar(key: str, packed, digests: dict[str, str]) -> bool:
-    """Stream the quantized sidecar with zero matrix copies using memoryview writes + incremental blake2b."""
-    lock = getattr(packed, "_lock", None)
-    if lock is not None:
-        with lock:
-            return _write_i8_sidecar_stream(key, packed, digests)
-    return _write_i8_sidecar_stream(key, packed, digests)
-
-
-def _write_i8_sidecar_stream(key: str, packed, digests: dict[str, str]) -> bool:
+def _write_i8_sidecar_temp(key: str, packed, digests: dict[str, str], db_sig: str):
     if packed is None or not packed.n or not packed.dim:
-        return False
+        return None
+    tmp = ""
+    fd = -1
     try:
         n = int(packed.n)
         dim = int(packed.dim)
@@ -2930,76 +2939,120 @@ def _write_i8_sidecar_stream(key: str, packed, digests: dict[str, str]) -> bool:
         path = _i8_sidecar_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = _tempfile().mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-        try:
-            os.fchmod(fd, 0o600)
-            hasher = _hashlib().blake2b(digest_size=_I8_SIDECAR_TAG)
-            prefix_len = len(_I8_SIDECAR_MAGIC) + 4
-            with os.fdopen(fd, "wb") as f:
-                f.write(b"\x00" * prefix_len)
-                head_len = 0
+        os.fchmod(fd, 0o600)
+        hasher = _hashlib().blake2b(digest_size=_I8_SIDECAR_TAG)
+        prefix_len = len(_I8_SIDECAR_MAGIC) + 4
+        with os.fdopen(fd, "wb") as f:
+            fd = -1
+            f.write(b"\x00" * prefix_len)
+            head_len = 0
 
-                def emit(data: bytes) -> None:
-                    nonlocal head_len
-                    f.write(data)
-                    hasher.update(data)
-                    head_len += len(data)
+            def emit(data: bytes) -> None:
+                nonlocal head_len
+                f.write(data)
+                hasher.update(data)
+                head_len += len(data)
 
-                emit(("{\"v\":1,\"key\":" + json_mod.dumps(key, ensure_ascii=False)
-                      + ",\"n\":" + str(n) + ",\"dim\":" + str(dim) + ",\"db\":"
-                      + json_mod.dumps(_embed_db_signature(), ensure_ascii=False)
-                      + ",\"ids\":[").encode("utf-8"))
-                for start in range(0, n, 256):
-                    part = json_mod.dumps(ids[start:start + 256], ensure_ascii=False, separators=(",", ":"))
-                    emit((("," if start else "") + part[1:-1]).encode("utf-8"))
-                emit(b'],"digests":[')
-                for start in range(0, n, 256):
-                    part = json_mod.dumps(digest_vals[start:start + 256], ensure_ascii=False,
-                                          separators=(",", ":"))
-                    emit((("," if start else "") + part[1:-1]).encode("utf-8"))
-                emit(b"]}")
-                matrix_view = memoryview(packed.i8_buf)
+            emit(("{\"v\":1,\"key\":" + json_mod.dumps(key, ensure_ascii=False)
+                  + ",\"n\":" + str(n) + ",\"dim\":" + str(dim) + ",\"db\":"
+                  + json_mod.dumps(db_sig, ensure_ascii=False)
+                  + ",\"ids\":[").encode("utf-8"))
+            for start in range(0, n, 256):
+                part = json_mod.dumps(ids[start:start + 256], ensure_ascii=False, separators=(",", ":"))
+                emit((("," if start else "") + part[1:-1]).encode("utf-8"))
+            emit(b'],"digests":[')
+            for start in range(0, n, 256):
+                part = json_mod.dumps(digest_vals[start:start + 256], ensure_ascii=False,
+                                      separators=(",", ":"))
+                emit((("," if start else "") + part[1:-1]).encode("utf-8"))
+            emit(b"]}")
+            matrix_view = memoryview(packed.i8_buf)
+            try:
+                matrix = matrix_view[:n * dim]
                 try:
-                    matrix = matrix_view[:n * dim]
-                    try:
-                        f.write(matrix)
-                        hasher.update(matrix)
-                    finally:
-                        matrix.release()
+                    f.write(matrix)
+                    hasher.update(matrix)
                 finally:
-                    matrix_view.release()
-                array = _lazy("array")
-                scales = packed.scales
-                if isinstance(scales, array.array) and scales.typecode == "f":
-                    scales_view = memoryview(scales)
+                    matrix.release()
+            finally:
+                matrix_view.release()
+            array = _lazy("array")
+            scales = packed.scales
+            if isinstance(scales, array.array) and scales.typecode == "f":
+                scales_view = memoryview(scales)
+                try:
+                    scales_bytes = scales_view[:n].cast("B")
                     try:
-                        scales_bytes = scales_view[:n].cast("B")
-                        try:
-                            f.write(scales_bytes)
-                            hasher.update(scales_bytes)
-                        finally:
-                            scales_bytes.release()
+                        f.write(scales_bytes)
+                        hasher.update(scales_bytes)
                     finally:
-                        scales_view.release()
-                else:
-                    raw_scales = array.array("f", scales[:n]).tobytes()
-                    f.write(raw_scales)
-                    hasher.update(raw_scales)
-                f.write(hasher.digest())
-                f.seek(0)
-                f.write(_I8_SIDECAR_MAGIC + _lazy("struct").pack("<I", head_len))
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
-        except Exception:
+                        scales_bytes.release()
+                finally:
+                    scales_view.release()
+            else:
+                raw_scales = array.array("f", scales[:n]).tobytes()
+                f.write(raw_scales)
+                hasher.update(raw_scales)
+            f.write(hasher.digest())
+            f.seek(0)
+            f.write(_I8_SIDECAR_MAGIC + _lazy("struct").pack("<I", head_len))
+            f.flush()
+            os.fsync(f.fileno())
+        return tmp, path
+    except Exception as exc:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp:
             try:
                 os.unlink(tmp)
             except OSError:
                 pass
-            raise
+        if isinstance(exc, (OSError, ValueError, TypeError)):
+            return None
+        raise
+
+
+def _write_i8_sidecar(key: str, packed, digests: dict[str, str]) -> bool:
+    """Stream the quantized sidecar with zero matrix copies; publish only when the snapshot generation still holds."""
+    ctx = getattr(_I8_SIDECAR_FLUSH_STATE, "ctx", None)
+    if ctx is not None and ctx.get("key") != key:
+        ctx = None
+    db_sig = ctx["db_sig"] if ctx is not None else _embed_db_signature()
+    lock = getattr(packed, "_lock", None)
+    if lock is not None:
+        with lock:
+            made = _write_i8_sidecar_temp(key, packed, digests, db_sig)
+    else:
+        made = _write_i8_sidecar_temp(key, packed, digests, db_sig)
+    if not made:
+        return False
+    tmp, path = made
+    try:
+        if ctx is not None:
+            cache = _VECTORS
+            with cache["lock"]:
+                if (int(cache.get("sidecar_gen") or 0) != int(ctx["gen"])
+                        or cache.get("sidecar_key") != key
+                        or int(cache.get("sidecar_io_inflight") or 0) != 0
+                        or _embed_db_signature() != ctx["db_sig"]):
+                    return False
+                os.replace(tmp, path)
+                tmp = ""
+            return True
+        os.replace(tmp, path)
+        tmp = ""
         return True
     except (OSError, ValueError, TypeError):
         return False
-
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 def _read_exact_into(handle, view) -> bool:
     offset = 0
@@ -3193,6 +3246,7 @@ def _ensure_vectors_loaded_locked(key: str) -> None:
 
 
 _I8_SIDECAR_FLUSH_LOCK = threading.Lock()
+_I8_SIDECAR_FLUSH_STATE = threading.local()
 _I8_SIDECAR_MAX_DOCS = 4096
 _I8_SIDECAR_INTERVAL = 2.0
 
@@ -3207,39 +3261,64 @@ def _mark_sidecar_dirty_locked(key: str, docs: int = 0) -> None:
     cache["all_embedded"] = None
 
 
+def _sidecar_io_begin() -> None:
+    cache = _VECTORS
+    with cache["lock"]:
+        cache["sidecar_io_inflight"] = int(cache.get("sidecar_io_inflight") or 0) + 1
+
+
+def _sidecar_io_end() -> None:
+    cache = _VECTORS
+    with cache["lock"]:
+        remaining = int(cache.get("sidecar_io_inflight") or 0) - 1
+        cache["sidecar_io_inflight"] = remaining if remaining > 0 else 0
+
+
 def _flush_i8_sidecar(force: bool = False) -> bool:
     """Flush the dirty Int8 sidecar outside _VECTORS["lock"] (periodic or forced final snapshot)."""
     cache = _VECTORS
     with _I8_SIDECAR_FLUSH_LOCK:
-        with cache["lock"]:
-            if not cache.get("sidecar_dirty"):
-                return False
-            key = cache.get("sidecar_key") or cache.get("key")
-            if not key:
-                return False
-            packed = cache.get("packed")
-            if packed is None or not getattr(packed, "n", 0) or not getattr(packed, "dim", 0):
-                return False
-            now = time.monotonic()
-            first = not bool(cache.get("sidecar_flushed") or False)
-            docs = int(cache.get("sidecar_docs") or 0)
-            last = float(cache.get("sidecar_last_ts") or 0.0)
-            if not (force or first or docs > _I8_SIDECAR_MAX_DOCS or (now - last) >= _I8_SIDECAR_INTERVAL):
-                return False
-            gen = int(cache.get("sidecar_gen") or 0)
-            digests = dict(cache.get("digests") or {})
-            cache["sidecar_last_ts"] = now
-        ok = _write_i8_sidecar(key, packed, digests)
-        with cache["lock"]:
-            if ok:
-                cache["sidecar_flushed"] = True
-            if int(cache.get("sidecar_gen") or 0) == gen and cache.get("sidecar_key") == key:
-                if ok:
+        attempts = 3 if force else 1
+        last_ok = False
+        for _attempt in range(attempts):
+            with cache["lock"]:
+                if not cache.get("sidecar_dirty"):
+                    return last_ok
+                key = cache.get("sidecar_key") or cache.get("key")
+                if not key:
+                    return False
+                packed = cache.get("packed")
+                if packed is None or not getattr(packed, "n", 0) or not getattr(packed, "dim", 0):
+                    return False
+                now = time.monotonic()
+                first = not bool(cache.get("sidecar_flushed") or False)
+                docs = int(cache.get("sidecar_docs") or 0)
+                last = float(cache.get("sidecar_last_ts") or 0.0)
+                if not (force or first or docs > _I8_SIDECAR_MAX_DOCS or (now - last) >= _I8_SIDECAR_INTERVAL):
+                    return False
+                gen = int(cache.get("sidecar_gen") or 0)
+                digests = dict(cache.get("digests") or {})
+                db_sig = _embed_db_signature()
+                ctx = {"key": key, "gen": gen, "db_sig": db_sig}
+            _I8_SIDECAR_FLUSH_STATE.ctx = ctx
+            try:
+                ok = _write_i8_sidecar(key, packed, digests)
+            finally:
+                _I8_SIDECAR_FLUSH_STATE.ctx = None
+            with cache["lock"]:
+                changed = (int(cache.get("sidecar_gen") or 0) != gen
+                           or cache.get("sidecar_key") != key)
+                if ok and not changed:
+                    cache["sidecar_flushed"] = True
                     cache["sidecar_dirty"] = False
                     cache["sidecar_docs"] = 0
                     cache["sidecar_last_ts"] = time.monotonic()
-        return bool(ok)
-
+                    last_ok = True
+                if not changed:
+                    return bool(ok)
+                cache["sidecar_dirty"] = True
+                last_ok = False
+        return last_ok
 
 def _vectors(key: str) -> dict[str, str]:
     cache = _VECTORS
@@ -3298,29 +3377,33 @@ def _store_vectors(key: str, rows: list[tuple[str, str, bytes]], conn=None) -> N
     sqlite3 = _sqlite3()
     path = _embed_cache_path()
     db = conn
+    _sidecar_io_begin()
     try:
-        if db is None:
-            db = _embed_writer_connection()
-            close_db = True
-        else:
-            close_db = False
         try:
-            db.executemany("INSERT OR REPLACE INTO embeddings(id, model, digest, vec) VALUES (?,?,?,?)",
-                           [(ident, key, digest, raw) for ident, digest, raw in rows])
-            db.commit()
-        finally:
-            if close_db:
-                db.close()
-    except (OSError, sqlite3.Error):
-        pass
-    with _VECTORS["lock"]:
-        if _VECTORS["key"] == key:
-            for ident, digest, _raw in rows:
-                _VECTORS["digests"][str(ident)] = str(digest)
-            packed = _VECTORS["packed"]
-            if packed is not None:
-                packed.upsert_f32_rows(rows)
-                _mark_sidecar_dirty_locked(key, len(rows))
+            if db is None:
+                db = _embed_writer_connection()
+                close_db = True
+            else:
+                close_db = False
+            try:
+                db.executemany("INSERT OR REPLACE INTO embeddings(id, model, digest, vec) VALUES (?,?,?,?)",
+                               [(ident, key, digest, raw) for ident, digest, raw in rows])
+                db.commit()
+            finally:
+                if close_db:
+                    db.close()
+        except (OSError, sqlite3.Error):
+            pass
+        with _VECTORS["lock"]:
+            if _VECTORS["key"] == key:
+                for ident, digest, _raw in rows:
+                    _VECTORS["digests"][str(ident)] = str(digest)
+                packed = _VECTORS["packed"]
+                if packed is not None:
+                    packed.upsert_f32_rows(rows)
+                    _mark_sidecar_dirty_locked(key, len(rows))
+    finally:
+        _sidecar_io_end()
     _flush_i8_sidecar()
 
 
@@ -3334,32 +3417,36 @@ def _purge_vectors(key: str, ids, conn=None) -> None:
     path = _embed_cache_path()
     db = conn
     close_db = False
+    _sidecar_io_begin()
     try:
-        if os.path.isfile(path):
-            if db is None:
-                db = sqlite3.connect(str(path), timeout=5)
-                close_db = True
-            try:
-                for start in range(0, len(stale), 500):
-                    chunk = stale[start:start + 500]
-                    placeholders = ",".join("?" * len(chunk))
-                    db.execute(f"DELETE FROM embeddings WHERE model=? AND id IN ({placeholders})",
-                               (key, *chunk))
-                db.commit()
-            finally:
-                if close_db:
-                    db.close()
-    except (OSError, sqlite3.Error):
-        pass
-    with _VECTORS["lock"]:
-        if _VECTORS["key"] == key:
-            for ident in stale:
-                _VECTORS["digests"].pop(ident, None)
-                _VECTORS["vectors"].pop(ident, None)
-            packed = _VECTORS["packed"]
-            if packed is not None:
-                packed.remove_ids(stale)
-                _mark_sidecar_dirty_locked(key)
+        try:
+            if os.path.isfile(path):
+                if db is None:
+                    db = sqlite3.connect(str(path), timeout=5)
+                    close_db = True
+                try:
+                    for start in range(0, len(stale), 500):
+                        chunk = stale[start:start + 500]
+                        placeholders = ",".join("?" * len(chunk))
+                        db.execute(f"DELETE FROM embeddings WHERE model=? AND id IN ({placeholders})",
+                                   (key, *chunk))
+                    db.commit()
+                finally:
+                    if close_db:
+                        db.close()
+        except (OSError, sqlite3.Error):
+            pass
+        with _VECTORS["lock"]:
+            if _VECTORS["key"] == key:
+                for ident in stale:
+                    _VECTORS["digests"].pop(ident, None)
+                    _VECTORS["vectors"].pop(ident, None)
+                packed = _VECTORS["packed"]
+                if packed is not None:
+                    packed.remove_ids(stale)
+                    _mark_sidecar_dirty_locked(key)
+    finally:
+        _sidecar_io_end()
     _flush_i8_sidecar(force=True)
 
 
@@ -3437,6 +3524,7 @@ def _schedule_background_embed() -> bool:
         thread = _STATE["bg"]
         if thread is not None and thread.is_alive():
             return False
+        _STATE["bg_stop"] = threading.Event()
         thread = threading.Thread(target=_background_embed_loop, name="semantic-embed", daemon=True)
         _STATE["bg"] = thread
         thread.start()
@@ -3446,6 +3534,11 @@ def _schedule_background_embed() -> bool:
 def _background_embed_loop() -> None:
     """Embed the missing/stale documents in AI_RUNTIME.embedding_batch() batches using one queue build,
     one persistent writer connection and no repeated snapshot scans."""
+    stop = _STATE.get("bg_stop")
+
+    def stopping() -> bool:
+        return stop is not None and stop.is_set()
+
     try:
         budget = float(os.environ.get("MACSHELL_SEMANTIC_EMBED_BUDGET") or 300.0)
     except ValueError:
@@ -3478,7 +3571,7 @@ def _background_embed_loop() -> None:
                     pending.append((s_id, doc))
             batch_size = _embed_batch_size()
             index = 0
-            while index < len(pending) and time.monotonic() < deadline:
+            while index < len(pending) and time.monotonic() < deadline and not stopping():
                 batch = pending[index:index + batch_size]
                 got = _embed_post(endpoint, [_doc_input(doc) for _s_id, doc in batch], timeout=60.0)
                 if not got:
@@ -3488,7 +3581,7 @@ def _background_embed_loop() -> None:
                         for (s_id, doc), vec in zip(batch, got)]
                 _store_vectors(key, rows, conn=writer)
                 index += len(batch)
-                while time.monotonic() < deadline:
+                while time.monotonic() < deadline and not stopping():
                     with _QUERIES["lock"]:
                         busy = _QUERIES["active"] > 0
                     if not busy:
@@ -3620,12 +3713,15 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
             _VECTORS["reconciled"][key] = reconcile_key
         all_embedded = False
     if not all_embedded:
-        known = _row_ids_snapshot(packed)
+        with _VECTORS["lock"]:
+            pre_key = _all_embedded_key()
+            known = _row_ids_snapshot(packed)
         if known and len(known) >= len(snapshot) and known.issuperset(snapshot):
             with _VECTORS["lock"]:
-                _VECTORS["all_embedded"] = _all_embedded_key()
-            all_embedded = True
-        else:
+                if _all_embedded_key() == pre_key:
+                    _VECTORS["all_embedded"] = pre_key
+                    all_embedded = True
+        if not all_embedded:
             docs = _ranked_docs(snapshot, query)
             if known and len(snapshot) > max_docs:
                 # steady state on a big corpus: the query path answers hybrid RRF from the vectors it already has and never
@@ -4305,6 +4401,9 @@ def _serve_bound(path: str, select, signal, socket) -> int:
 
     finally:
         stop.set()
+        bg_stop = _STATE.get("bg_stop")
+        if bg_stop is not None:
+            bg_stop.set()
         # Ignore further signals and restore the previous wakeup fd BEFORE the wake pipe is closed: a SIGTERM landing
         # on a half-closed pipe would raise OSError inside the interpreter's C-level signal forwarding.
         for _sig in (signal.SIGTERM, signal.SIGINT):
@@ -4333,6 +4432,9 @@ def _serve_bound(path: str, select, signal, socket) -> int:
             if remain <= 0:
                 break
             worker.join(timeout=remain)
+        bg_thread = _STATE.get("bg")
+        if bg_thread is not None and bg_thread is not threading.current_thread():
+            bg_thread.join(timeout=2.0)
         try:
             _flush_i8_sidecar(force=True)
         except Exception:

@@ -2,11 +2,13 @@
 import array
 import ctypes
 import importlib.util
+import json
 import math
 import os
 import pathlib
 import random
 import socket
+import struct
 import sys
 import tempfile
 import threading
@@ -130,8 +132,14 @@ class DeferredSidecarFlush(unittest.TestCase):
                     core._store_vectors(key, _rows(1, prefix="first"))
                     self.assertEqual(core._load_i8_sidecar(key)[1].n, 1)
                     core._store_vectors(key, _rows(1, prefix="second"))
-                    self.assertIsNotNone(core._VECTORS.get("sidecar_dirty"),
-                                         "second store must be deferred, not written under the lock")
+                    self.assertTrue(core._VECTORS.get("sidecar_dirty"),
+                                    "second store must be deferred, not written under the lock")
+                    raw = core._i8_sidecar_path().read_bytes()
+                    magic_len = len(core._I8_SIDECAR_MAGIC)
+                    head_len = struct.unpack("<I", raw[magic_len:magic_len + 4])[0]
+                    header = json.loads(raw[magic_len + 4:magic_len + 4 + head_len].decode("utf-8"))
+                    self.assertEqual(header["n"], 1,
+                                     "deferred second store must not be on disk before the final flush")
 
                     class ExplodingSelect:
                         @staticmethod
@@ -258,6 +266,55 @@ class O1BackfillBypass(unittest.TestCase):
                 self.assertLess(min(samples), 1.0,
                                 f"O(1) bypass query took {min(samples):.3f} ms at {n} docs")
 
+    def test_purge_between_known_snapshot_and_publication_does_not_poison_all_embedded_cache(self):
+        with tempfile.TemporaryDirectory(prefix="ai10-bypass-race-") as td:
+            with mock.patch.dict(os.environ, _env(pathlib.Path(td)), clear=False):
+                sem = _load_sem("ai10_bypass_race")
+                core = sem._get_core()
+                key = "bypass-race-key"
+                snapshot = {
+                    "file:/race/a.md": {"id": "file:/race/a.md", "kind": "file", "title": "a.md",
+                                        "text": "alpha", "path": "/race/a.md", "mtime": 2.0,
+                                        "digest": "dga"},
+                    "file:/race/b.md": {"id": "file:/race/b.md", "kind": "file", "title": "b.md",
+                                        "text": "beta", "path": "/race/b.md", "mtime": 1.0,
+                                        "digest": "dgb"},
+                }
+                packaged = types.SimpleNamespace(row_of={ident: i for i, ident in enumerate(snapshot)},
+                                                 _lock=threading.RLock(), n=len(snapshot))
+                state = {"key": key, "vectors": {}, "queries": {}, "digests": {},
+                         "packed": packaged, "reconciled": {key: ("stamp", len(snapshot))}, "lock": threading.RLock(),
+                         "vectors_gen": 0, "all_embedded": None}
+                real_known = core._row_ids_snapshot
+                ranked_calls = []
+
+                def known_then_purge(packed):
+                    known = real_known(packed)
+                    # A concurrent purge removes a row and bumps the generation after the known snapshot.
+                    state["vectors_gen"] += 1
+                    state["all_embedded"] = None
+                    return known
+
+                def ranked(*args, **kwargs):
+                    ranked_calls.append(1)
+                    return list(snapshot.values())
+
+                with mock.patch.object(core, "load_snapshot", return_value=snapshot), \
+                        mock.patch.object(core, "_snapshot_stamp", return_value="stamp"), \
+                        mock.patch.object(core, "_packed_vectors", return_value=packaged), \
+                        mock.patch.object(core, "_row_ids_snapshot", side_effect=known_then_purge), \
+                        mock.patch.object(core, "_ranked_docs", side_effect=ranked), \
+                        mock.patch.object(core, "_schedule_background_embed",
+                                          side_effect=AssertionError("no backfill for this race")), \
+                        mock.patch.object(core, "_query_vector", return_value=[1.0, 0.0]), \
+                        mock.patch.object(core, "_hybrid_search_packed", return_value=[{"id": "hit"}]), \
+                        mock.patch.object(core, "_VECTORS", state):
+                    self.assertEqual(core._embed_search("query", 8, "http://127.0.0.1:9", key),
+                                     [{"id": "hit"}])
+                    self.assertIsNone(core._VECTORS.get("all_embedded"),
+                                      "a stale pre-purge known set must not poison the all-embedded cache")
+                self.assertEqual(len(ranked_calls), 1)
+
 
 class SimdAvailability(unittest.TestCase):
     def test_missing_cc_gracefully_falls_back_without_repo_writes(self):
@@ -269,8 +326,10 @@ class SimdAvailability(unittest.TestCase):
             empty_bin.mkdir()
             env = _env(t, PATH=str(empty_bin))
             env.pop("MACSHELL_VEC_ACCEL_LIB", None)
+            env.pop("CC", None)
             with mock.patch.dict(os.environ, env, clear=False):
                 os.environ.pop("MACSHELL_VEC_ACCEL_LIB", None)
+                os.environ.pop("CC", None)
                 core = _load_sem("ai10_nocc")._get_core()
                 core._vec_accel_reset()
                 self.assertIsNone(core._vec_accel())
@@ -282,6 +341,31 @@ class SimdAvailability(unittest.TestCase):
                 dot = core._PackedVectors.from_i8(["a"], bytearray([1] * 8), array.array("f", [0.5]), 8)
                 top = dot.dot_i8_topk([1.0] * 8, k=1)
                 self.assertEqual(len(top), 1)
+
+    def test_zero_byte_cc_stub_cannot_poison_target_and_cleans_temp_files(self):
+        with tempfile.TemporaryDirectory(prefix="ai10-cczero-") as td:
+            t = pathlib.Path(td)
+            stub = t / "cc-zero"
+            stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            stub.chmod(0o755)
+            env = _env(t)
+            env.pop("MACSHELL_VEC_ACCEL_LIB", None)
+            env.pop("CC", None)
+            env["CC"] = str(stub)
+            with mock.patch.dict(os.environ, env, clear=False):
+                os.environ.pop("MACSHELL_VEC_ACCEL_LIB", None)
+                os.environ["CC"] = str(stub)
+                core = _load_sem("ai10_cczero")._get_core()
+                core._vec_accel_reset()
+                self.assertIsNone(core._vec_accel())
+                status = core.vec_accel_status()
+                self.assertFalse(status["vecAccel"])
+                target_dir = t / "home" / ".local" / "lib" / "macshell-ai"
+                target = target_dir / "libvec_accel.so"
+                self.assertFalse(target.exists(), "a zero-byte compiler output must never be published")
+                self.assertEqual(list(target_dir.glob(".libvec_accel.so.*.tmp")), [])
+                self.assertEqual(target_dir.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(core._vec_accel_auto_target(), str(target))
 
     def test_user_dir_autobuild_is_atomic_0600_cached_and_abi3_parity(self):
         with tempfile.TemporaryDirectory(prefix="ai10-build-") as td:
