@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2004,SC2030,SC2031,SC2181,SC2329
 # Read-only verification gate for MacShell. Run from anywhere: bash scripts/check.sh [--strict]
 # --strict (or MACSHELL_STRICT=1) turns "tool not installed" skips into failures, for CI.
 cd "$(dirname "$0")/.." || exit 1
@@ -1174,8 +1173,7 @@ bg_start() {
 }
 bg_show() {
     local v="bg_pid_$1"
-    wait "${!v}"
-    [ "$?" = 0 ] || fail=1
+    wait "${!v}" || fail=1
     cat -- "$work/bg/$1.out"
 }
 bg_shellcheck() {

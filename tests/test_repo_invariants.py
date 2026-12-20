@@ -5827,9 +5827,11 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(len(cands), len(set(cands)))
 
     def test_no_unmotivated_noqa_or_posix_bashism_suppression(self):
-        """Every `# noqa` in shipped MacShell/assets/*.py must state why, and #!/bin/sh scripts must not suppress SC3xxx.
+        """Every `# noqa` in shipped MacShell/assets/*.py and every `# shellcheck disable=` in shell scripts
+        must state why; file-wide `# shellcheck disable=` headers and `#!/bin/sh` SC3xxx suppressions are banned.
 
-        Unexplained `# noqa: BLE001` hides overly broad exception catches, and `# shellcheck disable=SC3067`
+        Unexplained `# noqa: BLE001` hides overly broad exception catches, file-wide or unexplained
+        `# shellcheck disable=` directives hide real shell defects, and `# shellcheck disable=SC3067`
         inside a `#!/bin/sh` script breaks on non-bash POSIX shells (e.g. dash).
         """
         import io
@@ -5839,7 +5841,12 @@ class RepoInvariantsTest(unittest.TestCase):
         explained_noqa_re = re.compile(
             r"(?i)^#\s*noqa:\s*[A-Z0-9]+(?:\s*,\s*[A-Z0-9]+)*\s*(?:-|—|:|\(|#)\s*\S"
         )
+        sc_disable_re = re.compile(r"#\s*shellcheck\s+disable=")
+        explained_sc_disable_re = re.compile(
+            r"^#\s*shellcheck\s+disable=SC\d{4}(?:\s*,\s*SC\d{4})*\s+#\s*\S"
+        )
         sc3_re = re.compile(r"#\s*shellcheck\s+disable=[^\n]*\bSC3\d{3}\b")
+        shell_shebang_re = re.compile(rb"^#!\s*/(?:usr/)?bin/(?:env\s+)?(?:ba)?sh\b")
 
         offenders: list[str] = []
         for rel in git_paths(
@@ -5862,7 +5869,7 @@ class RepoInvariantsTest(unittest.TestCase):
 
         for rel in git_paths(
             "ls-files", "-z", "--cached", "--others", "--exclude-standard",
-            "--", "hypr-macshell/scripts", "MacShell", "MacLock", "MacGreeter", "scripts",
+            "--", "install.sh", "hypr-macshell/scripts", "MacShell", "MacLock", "MacGreeter", "scripts", "contrib", "tests",
         ):
             path = ROOT / rel
             if path.is_symlink() or not path.is_file():
@@ -5871,13 +5878,28 @@ class RepoInvariantsTest(unittest.TestCase):
                 raw = _read_repo_bytes(path)
             except OSError:
                 continue
-            if not raw.startswith(b"#!/bin/sh"):
+            is_posix_sh = raw.startswith(b"#!/bin/sh")
+            is_shell = rel.endswith(".sh") or bool(shell_shebang_re.match(raw[:80]))
+            if not is_shell:
                 continue
+            seen_code = False
             for no, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
-                if sc3_re.search(line):
+                stripped = line.strip()
+                if is_posix_sh and sc3_re.search(line):
                     offenders.append(
-                        f"{rel}:{no}: #!/bin/sh script suppresses POSIX bashism warning (use POSIX sh instead): {line.strip()}"
+                        f"{rel}:{no}: #!/bin/sh script suppresses POSIX bashism warning (use POSIX sh instead): {stripped}"
                     )
+                if sc_disable_re.search(stripped):
+                    if not seen_code:
+                        offenders.append(
+                            f"{rel}:{no}: file-wide shellcheck disable header (fix warnings or scope inline with `# <why>`): {stripped}"
+                        )
+                    elif not explained_sc_disable_re.match(stripped):
+                        offenders.append(
+                            f"{rel}:{no}: unexplained shellcheck disable (add `# <why>`): {stripped}"
+                        )
+                if stripped and not stripped.startswith("#"):
+                    seen_code = True
 
         self.assertEqual(
             offenders,
