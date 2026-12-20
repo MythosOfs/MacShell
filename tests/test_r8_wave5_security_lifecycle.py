@@ -305,9 +305,14 @@ exit 0
                         encoding="utf-8")
         return path
 
-    def test_dash_folder_gio_launch_gets_double_dash(self):
-        folder = self.tmp / "-flag"
-        folder.mkdir()
+    def assert_runs_without_dash_option(self, payload, dash_folder, suffix):
+        self.assertNotIn(" -- ", payload, "launchers must not receive an unsupported -- separator")
+        self.assertFalse(payload.endswith(" -flag"), f"dash folder leaked as option: {payload}")
+        self.assertTrue(payload.endswith(f" {dash_folder}"), f"folder must be normalized, got: {payload}")
+
+    def test_dash_folder_gio_launch_uses_normalized_absolute_path(self):
+        dash_folder = self.tmp / "-flag"
+        dash_folder.mkdir()
         desktop = self.add_desktop(self.data_home, "fm.desktop")
         self.write_tool("xdg-mime", "#!/bin/sh\nprintf 'fm.desktop\\n'\n")
         self.write_tool("gio", """#!/bin/sh
@@ -316,11 +321,13 @@ exit 0
 """)
         r = self.run_script("-flag", self.empty_data)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((self.logs / "gio.log").read_text(encoding="utf-8").strip(),
-                         f"gio launch -- {desktop} -flag")
+        log = (self.logs / "gio.log").read_text(encoding="utf-8").strip()
+        self.assertEqual(log, f"gio launch {desktop} {dash_folder}")
+        self.assert_runs_without_dash_option(log, dash_folder, "gio")
 
-    def test_dash_folder_gtk_launch_fallback_gets_double_dash(self):
-        (self.tmp / "-flag").mkdir()
+    def test_dash_folder_gtk_launch_fallback_uses_normalized_absolute_path(self):
+        dash_folder = self.tmp / "-flag"
+        dash_folder.mkdir()
         self.add_desktop(self.data_home, "fm.desktop")
         self.write_tool("xdg-mime", "#!/bin/sh\nprintf 'fm.desktop\\n'\n")
         self.write_tool("gio", "#!/bin/sh\nexit 1\n")
@@ -330,11 +337,13 @@ exit 0
 """)
         r = self.run_script("-flag", self.empty_data)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((self.logs / "gtk-launch.log").read_text(encoding="utf-8").strip(),
-                         "gtk-launch -- fm -flag")
+        log = (self.logs / "gtk-launch.log").read_text(encoding="utf-8").strip()
+        self.assertEqual(log, f"gtk-launch fm {dash_folder}")
+        self.assert_runs_without_dash_option(log, dash_folder, "gtk-launch")
 
-    def test_dash_folder_setsid_and_xdg_open_get_double_dash(self):
-        (self.tmp / "-flag").mkdir()
+    def test_dash_folder_setsid_and_xdg_open_use_normalized_absolute_path(self):
+        dash_folder = self.tmp / "-flag"
+        dash_folder.mkdir()
         self.write_tool("setsid", """#!/bin/sh
 printf 'setsid %s\\n' "$*" >> "$LOG/setsid.log"
 exit 0
@@ -342,14 +351,16 @@ exit 0
         self.write_tool("nautilus", "#!/bin/sh\nexit 0\n")
         r = self.run_script("-flag", self.empty_data)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((self.logs / "setsid.log").read_text(encoding="utf-8").strip(),
-                         "setsid -f -- nautilus -flag")
+        log = (self.logs / "setsid.log").read_text(encoding="utf-8").strip()
+        self.assertEqual(log, f"setsid -f nautilus {dash_folder}")
+        self.assert_runs_without_dash_option(log, dash_folder, "setsid")
 
         (self.bin / "nautilus").unlink()
         r = self.run_script("-flag", self.empty_data)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((self.logs / "xdg-open.log").read_text(encoding="utf-8").strip(),
-                         "xdg-open -- -flag")
+        log = (self.logs / "xdg-open.log").read_text(encoding="utf-8").strip()
+        self.assertEqual(log, f"xdg-open {dash_folder}")
+        self.assert_runs_without_dash_option(log, dash_folder, "xdg-open")
 
     def test_xdg_data_dirs_globs_are_not_expanded(self):
         (self.tmp / "folder").mkdir()
@@ -366,7 +377,7 @@ exit 0
         self.assertFalse((self.logs / "gio.log").exists(),
                          "glob characters in XDG_DATA_DIRS must not expand to another directory")
         self.assertEqual((self.logs / "xdg-open.log").read_text(encoding="utf-8").strip(),
-                         "xdg-open -- folder")
+                         f"xdg-open {self.tmp / 'folder'}")
 
     def test_literal_glob_directory_in_xdg_data_dirs_is_still_usable(self):
         (self.tmp / "-flag").mkdir()
@@ -379,8 +390,9 @@ exit 0
 """)
         r = self.run_script("-flag", literal_dir)
         self.assertEqual(r.returncode, 0, r.stderr)
+        dash_folder = self.tmp / "-flag"
         self.assertEqual((self.logs / "gio.log").read_text(encoding="utf-8").strip(),
-                         f"gio launch -- {desktop} -flag")
+                         f"gio launch {desktop} {dash_folder}")
 
 
 if __name__ == "__main__":
