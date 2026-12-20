@@ -93,6 +93,7 @@ STREAM_OVERLAP_S = 0.45
 STREAM_VAD_FRAME_MS = 30
 STREAM_VAD_SILENCE_MS = 240
 STREAM_VAD_RMS_THRESHOLD = 350.0
+FINAL_VOICED_PAD_MS = 150
 STREAM_POLL_INTERVAL_S = _env_float("MACSHELL_STT_STREAM_POLL_S", 0.10, 0.02, 2.0)
 _L = {}
 
@@ -1310,7 +1311,7 @@ def _pcm_s16le_to_f32(frames: bytes, c: Any) -> tuple[Any, int]:
     n = len(frames) // 2
     if n <= 0:
         return (c.c_float * 0)(), 0
-    buf = frames if len(frames) == n * 2 else frames[: n * 2]
+    buf = frames[: n * 2] if len(frames) != n * 2 else frames
     array = _lazy("array")
     if sys.byteorder == "little":
         ints: Any = memoryview(buf).cast("h")
@@ -1321,13 +1322,19 @@ def _pcm_s16le_to_f32(frames: bytes, c: Any) -> tuple[Any, int]:
         ints = s_ints
     inv = 1.0 / 32768.0
     accel = _s16le_to_f32_accel()
-    if accel is not None and sys.byteorder == "little" and len(frames) == n * 2 and isinstance(buf, (bytes, bytearray)):
-        dst = (c.c_float * n)()
-        try:
-            accel(buf, n, dst)
-            return dst, n
-        except (OSError, TypeError, ValueError):
-            pass
+    if accel is not None and sys.byteorder == "little" and isinstance(buf, (bytes, bytearray, memoryview)):
+        if isinstance(buf, memoryview) and buf.format != "B":
+            try:
+                buf = buf.cast("B")
+            except (TypeError, ValueError):
+                buf = None
+        if buf is not None and len(buf) == n * 2:
+            dst = (c.c_float * n)()
+            try:
+                accel(buf, n, dst)
+                return dst, n
+            except (OSError, TypeError, ValueError):
+                pass
     # One C-level array construction from a map iterator: no intermediate float list (0 MB temp alloc).
     floats = array.array("f", map(inv.__mul__, ints))
     return (c.c_float * n).from_buffer(floats), n
@@ -1831,7 +1838,9 @@ class SttWorker:
                 return {"ok": False, "error": _text(err), "loadCount": self.session.load_count}, False
         if cmd == "transcribe":
             wav_path = str(req.get("wavPath", ""))
-            pcm = _decode_pcm_b64(req.get("pcmB64"))
+            pcm = req.get("_pcm")
+            if pcm is None:
+                pcm = _decode_pcm_b64(req.get("pcmB64"))
             if not wav_path and pcm is None:
                 return {"ok": False, "error": "missing wavPath"}, False
             try:
@@ -1943,26 +1952,29 @@ def worker_serve(
         except (OSError, RuntimeError, ValueError):
             pass
         close_client_sockets()
-        try:
-            server.close()
-        except OSError:
-            pass
+        if server is not None:
+            try:
+                server.close()
+            except OSError:
+                pass
         _unlink_socket_if_inode(sock_path, bound_inode)
         close_ino()
         close_wake()
 
-    atexit = _lazy("atexit")
-    atexit.register(cleanup)
-
-    def on_signal(_signum: int, _frame: Any) -> None:
-        stop_event.set()
-        wake()
-
-    if _threading().current_thread() is _threading().main_thread():
-        _signal().signal(_signal().SIGTERM, on_signal)
-        _signal().signal(_signal().SIGINT, on_signal)
+    signalled = [False]
+    sig_mod = _signal()
+    is_main = _threading().current_thread() is _threading().main_thread()
+    old_wfd = -1
+    if is_main:
+        def _on_signal(_signum: int, _frame: Any) -> None:
+            signalled[0] = True
+        old_wfd = sig_mod.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+        sig_mod.signal(sig_mod.SIGTERM, _on_signal)
+        sig_mod.signal(sig_mod.SIGINT, _on_signal)
 
     server, bound_inode = _bind_daemon_socket(sock_path)
+    atexit = _lazy("atexit")
+    atexit.register(cleanup)
     server.setblocking(False)
     ino_fd = ac.inotify_watch_dir(os.path.dirname(sock_path) or ".")
     ino_ref[0] = int(ino_fd)
@@ -1972,27 +1984,56 @@ def worker_serve(
     my_uid = os.getuid()
     active_lock = _threading().Lock()
     active = [0]
+    busy = [0]
 
     def handle_conn(conn: Any) -> None:
         try:
             try:
-                conn.settimeout(5.0)
                 uid = struct.unpack("3i", conn.getsockopt(_socket().SOL_SOCKET, _socket().SO_PEERCRED, 12))[1]
                 if uid != my_uid:
                     return
-                raw = _recv_line(conn, limit=MAX_DAEMON_LINE)
-                req = _json().loads(raw) if raw else {}
-                if not isinstance(req, dict):
-                    req = {}
-                resp, should_stop = w.handle(req)
-                conn.sendall((_json().dumps(resp, ensure_ascii=False, allow_nan=False) + "\n").encode())
-                if should_stop:
-                    stop_event.set()
-                    wake()
-            except (OSError, ValueError, RecursionError, struct.error) as err:
+                reader = _LineReader(limit=MAX_DAEMON_LINE, read_timeout=None)
+                while not stop_event.is_set():
+                    raw = reader.read_line(conn)
+                    if not raw:
+                        break
+                    try:
+                        req = _json().loads(raw)
+                    except (ValueError, RecursionError) as err:
+                        conn.sendall((_json().dumps({"ok": False, "error": str(err)}, allow_nan=False) + "\n").encode())
+                        continue
+                    if not isinstance(req, dict):
+                        req = {}
+                    if str(req.get("cmd", "")) == "transcribe" and req.get("pcmLen") is not None:
+                        pcm_len = req.get("pcmLen")
+                        if isinstance(pcm_len, bool) or not isinstance(pcm_len, int) or pcm_len < 0 or pcm_len > MAX_WORKER_PCM_BYTES:
+                            conn.sendall((_json().dumps({"ok": False, "error": "invalid pcmLen"}, allow_nan=False) + "\n").encode())
+                            break
+                        with active_lock:
+                            busy[0] += 1
+                        try:
+                            req["_pcm"] = reader.read_exact(conn, pcm_len)
+                        finally:
+                            with active_lock:
+                                busy[0] -= 1
+                            wake()
+                    with active_lock:
+                        busy[0] += 1
+                    try:
+                        resp, should_stop = w.handle(req)
+                        conn.sendall((_json().dumps(resp, ensure_ascii=False, allow_nan=False) + "\n").encode())
+                    finally:
+                        with active_lock:
+                            busy[0] -= 1
+                        wake()
+                    if should_stop:
+                        stop_event.set()
+                        wake()
+                        break
+            except (OSError, EOFError, ValueError, RecursionError, struct.error) as err:
                 try:
                     conn.sendall((_json().dumps({"ok": False, "error": str(err)}, allow_nan=False) + "\n").encode())
-                except (OSError, ValueError, RecursionError):
+                except (OSError, EOFError, ValueError, RecursionError):
                     pass
         finally:
             with conns_lock:
@@ -2003,22 +2044,19 @@ def worker_serve(
                 pass
             with active_lock:
                 active[0] -= 1
-                became_idle = (active[0] == 0)
-            if became_idle:
-                wake()
             try:
                 conn_sem.release()
             except ValueError:
                 pass
 
     try:
-        while not stop_event.is_set():
+        while not stop_event.is_set() and not signalled[0]:
             if _socket_inode(sock_path) != bound_inode:
                 stop_event.set()  # socket was unlinked/replaced externally: exit cleanly
                 break
             with active_lock:
-                n_active = active[0]
-            if n_active == 0:
+                n_busy = busy[0]
+            if n_busy == 0:
                 remaining = (w.last_activity + w.idle_timeout) - time.monotonic()
                 if remaining <= 0:
                     break
@@ -2031,6 +2069,9 @@ def worker_serve(
             except InterruptedError:
                 continue
             except (OSError, ValueError):
+                break
+            if signalled[0]:
+                stop_event.set()
                 break
             if wake_r in ready:
                 ac.drain_nonblocking(wake_r)
@@ -2078,16 +2119,27 @@ def worker_serve(
                 except ValueError:
                     pass
     finally:
+        if is_main:
+            try:
+                sig_mod.signal(sig_mod.SIGTERM, sig_mod.SIG_IGN)
+                sig_mod.signal(sig_mod.SIGINT, sig_mod.SIG_IGN)
+            except (OSError, ValueError):
+                pass
+            try:
+                sig_mod.set_wakeup_fd(old_wfd)
+            except (OSError, ValueError):
+                pass
         stop_event.set()
         try:
             w.cleanup()
         except (OSError, RuntimeError, ValueError):
             pass
         close_client_sockets()
-        try:
-            server.close()
-        except OSError:
-            pass
+        if server is not None:
+            try:
+                server.close()
+            except OSError:
+                pass
         _join_threads_bounded(workers, 1.0)
         _unlink_socket_if_inode(sock_path, bound_inode)
         close_ino()
@@ -2111,21 +2163,75 @@ class SttWorkerClient:
         self.idle_timeout = _resolve_worker_idle(idle_timeout)
         self.spawned = False
         self._proc: Any = None
+        self._sock: Any = None
+        self._lock = _threading().Lock()
 
-    def request(self, payload: dict[str, Any], timeout: float = 5.0) -> dict[str, Any] | None:
-        if not self.socket_path or not os.path.exists(self.socket_path):
-            return None
+    def _close_sock(self) -> None:
+        sock, self._sock = self._sock, None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def _exchange(self, sock: Any, payload: dict[str, Any], timeout: float, raw: bytes | None) -> str:
+        sock.settimeout(timeout)
+        sock.sendall((_json().dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode())
+        if raw:
+            sock.sendall(raw)
+        line = _recv_line(sock)
+        if not line:
+            raise ConnectionError("worker closed connection")
+        return line
+
+    def _persistent_exchange(self, payload: dict[str, Any], timeout: float, raw: bytes | None) -> str | None:
+        for attempt in range(2):
+            try:
+                if self._sock is None:
+                    sock = _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM)
+                    try:
+                        sock.settimeout(timeout)
+                        sock.connect(str(self.socket_path))
+                    except OSError:
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+                        raise
+                    self._sock = sock
+                return self._exchange(self._sock, payload, timeout, raw)
+            except OSError:
+                self._close_sock()
+                if attempt:
+                    return None
+        return None
+
+    def _ephemeral_exchange(self, payload: dict[str, Any], timeout: float, raw: bytes | None) -> str | None:
         try:
             with _socket().socket(_socket().AF_UNIX, _socket().SOCK_STREAM) as sock:
                 sock.settimeout(timeout)
                 sock.connect(str(self.socket_path))
-                sock.sendall((_json().dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode())
-                raw = _recv_line(sock)
-            if not raw:
-                return None
-            data = _json().loads(raw)
+                return self._exchange(sock, payload, timeout, raw)
+        except OSError:
+            return None
+
+    def request(self, payload: dict[str, Any], timeout: float = 5.0,
+                raw: bytes | None = None) -> dict[str, Any] | None:
+        if not self.socket_path or not os.path.exists(self.socket_path):
+            return None
+        if self._lock.acquire(blocking=False):
+            try:
+                line = self._persistent_exchange(payload, timeout, raw)
+            finally:
+                self._lock.release()
+        else:
+            line = self._ephemeral_exchange(payload, timeout, raw)
+        if line is None:
+            return None
+        try:
+            data = _json().loads(line)
             return data if isinstance(data, dict) else None
-        except (OSError, ValueError, RecursionError):
+        except (ValueError, RecursionError):
             return None
 
     def ping(self, timeout: float = 0.4) -> dict[str, Any] | None:
@@ -2194,11 +2300,21 @@ class SttWorkerClient:
             "timeout": float(timeout),
             "allowEmpty": bool(allow_empty),
         }
+        raw_pcm: bytes | None = None
         if pcm is not None and not wav_path:
-            payload["pcmB64"] = _encode_pcm_b64(pcm)
+            raw_pcm = bytes(pcm)
+            payload["pcmLen"] = len(raw_pcm)
         else:
             payload["wavPath"] = str(wav_path)
-        resp = self.request(payload, timeout=timeout + 5.0)
+        if raw_pcm is None:
+            resp = self.request(payload, timeout=timeout + 5.0)
+        else:
+            try:
+                resp = self.request(payload, timeout=timeout + 5.0, raw=raw_pcm)
+            except TypeError:
+                payload.pop("pcmLen", None)
+                payload["pcmB64"] = _encode_pcm_b64(raw_pcm)
+                resp = self.request(payload, timeout=timeout + 5.0)
         if resp is None:
             return None
         if not resp.get("ok"):
@@ -2206,7 +2322,10 @@ class SttWorkerClient:
         return resp
 
     def shutdown(self, timeout: float = 3.0) -> dict[str, Any] | None:
-        resp = self.request({"cmd": "shutdown"}, timeout=timeout)
+        try:
+            resp = self.request({"cmd": "shutdown"}, timeout=timeout)
+        finally:
+            self._close_sock()
         if self._proc is not None:
             try:
                 self._proc.wait(timeout=timeout)
@@ -2282,6 +2401,9 @@ class StreamingTranscriber:
         self._vad_rms: list[float] = []
         self._pcm_reads = 0     # diagnostics: number of PCM bytes read from disk (O(T), never O(T²))
         self._wav_fd = -1       # persistent read-only WAV fd: os.pread() instead of open/seek/read per tick
+        self._final_pcm = bytearray()
+        self._final_pcm_end = 0
+        self._prewarm_thread: Any = None
 
     def start(self) -> None:
         self._thread = _threading().Thread(target=self._run, daemon=True)
@@ -2320,6 +2442,7 @@ class StreamingTranscriber:
         *,
         model: str | None = None,
         nano: bool | None = None,
+        pcm: bytes | None = None,
     ) -> dict[str, Any]:
         use_model = self.partial_model if model is None else model
         use_nano = self.partial_nano if nano is None else bool(nano)
@@ -2333,6 +2456,7 @@ class StreamingTranscriber:
                         language=self.language,
                         nano=use_nano,
                         allow_empty=allow_empty,
+                        pcm=pcm,
                     )
                     if res is not None:
                         return res
@@ -2345,10 +2469,15 @@ class StreamingTranscriber:
             "language": self.language,
             "allow_empty": allow_empty,
         }
+        if pcm is not None:
+            kwargs["pcm"] = pcm
         try:
             return self.transcribe_fn(wav_path, **kwargs)
         except TypeError as err:
-            if "allow_empty" not in _text(err):
+            message = _text(err)
+            if "pcm" in kwargs and "pcm" in message:
+                raise
+            if "allow_empty" not in message:
                 raise
             kwargs.pop("allow_empty", None)
             return self.transcribe_fn(wav_path, **kwargs)
@@ -2416,6 +2545,39 @@ class StreamingTranscriber:
         """Full unprocessed tail from the cursor (used by finalize; the poll loop stays incremental)."""
         self._append_new_pcm()
         return bytes(self._vad_buf)
+
+    def _collect_voiced_span(self, start_rel: int, end_rel: int) -> None:
+        if not self._ensure_header():
+            return
+        fd = self._wav_read_fd()
+        if fd < 0:
+            return
+        pad = int((FINAL_VOICED_PAD_MS / 1000.0) * self._sample_rate) * 2
+        start_abs = max(self._data_offset, self._data_offset + start_rel - pad)
+        end_abs = self._data_offset + end_rel + pad
+        try:
+            size = os.fstat(fd).st_size
+        except OSError:
+            return
+        avail = ((max(0, size - self._data_offset)) // 2) * 2
+        end_abs = min(end_abs, self._data_offset + avail)
+        start_abs = max(start_abs, self._final_pcm_end)
+        if start_abs & 1:
+            start_abs += 1
+        if end_abs & 1:
+            end_abs -= 1
+        if end_abs <= start_abs:
+            return
+        try:
+            data = os.pread(fd, end_abs - start_abs, start_abs)
+        except OSError:
+            return
+        if len(data) & 1:
+            data = data[:-1]
+        if not data:
+            return
+        self._final_pcm.extend(data)
+        self._final_pcm_end = start_abs + len(data)
 
     def _extend_vad_buf(self, data: bytes) -> None:
         """Append PCM without tripping over a live memoryview export of the tail buffer.
@@ -2515,6 +2677,7 @@ class StreamingTranscriber:
                 self._prev_overlap = need_overlap
                 self._chunk_retries = 0
                 continue
+            self._collect_voiced_span(self._cursor, self._cursor + cut_bytes)
             try:
                 self._transcribe_pcm_chunk(chunk_pcm, had_overlap=had_ov, allow_empty=True)
             except (OSError, RuntimeError, ValueError) as err:
@@ -2532,6 +2695,14 @@ class StreamingTranscriber:
             self._advance_cursor(advance)
             self._prev_overlap = need_overlap
 
+    def _prewarm_final_model(self) -> None:
+        if self.worker_client is None:
+            return
+        try:
+            self.worker_client.warmup(model=self.final_model, nano=self.final_nano)
+        except (OSError, RuntimeError, ValueError):
+            pass
+
     def _run(self) -> None:
         # Warm the persistent STT worker in parallel with the start of recording (hidden off Stop->Text).
         if self.worker_client is not None and not self._stop_event.is_set():
@@ -2542,6 +2713,11 @@ class StreamingTranscriber:
                         bin_path=self.bin_path,
                         nano=self.partial_nano,
                     )
+                    if self.hybrid and not self._stop_event.is_set():
+                        self._prewarm_thread = _threading().Thread(
+                            target=self._prewarm_final_model, daemon=True
+                        )
+                        self._prewarm_thread.start()
             except (OSError, RuntimeError, ValueError):
                 pass
         while not self._stop_event.is_set():
@@ -2563,12 +2739,36 @@ class StreamingTranscriber:
         t0 = time.monotonic()
         if self.hybrid:
             # Hybrid dual-model: Nano Q8 gave <50 ms live partials; Q4 renders the authoritative final text.
-            res = self._call_stt(
-                self.wav_path,
-                allow_empty=False,
-                model=self.final_model,
-                nano=self.final_nano,
-            )
+            if self.failed_chunks == 0:
+                tail = self._read_available_pcm()
+                if tail and pcm_has_speech(tail, sample_rate=self._sample_rate, rms=self._vad_rms):
+                    self._collect_voiced_span(self._cursor, self._cursor + len(tail))
+            voiced_pcm = bytes(self._final_pcm) if self.failed_chunks == 0 else b""
+            if voiced_pcm:
+                try:
+                    res = self._call_stt(
+                        "",
+                        allow_empty=False,
+                        model=self.final_model,
+                        nano=self.final_nano,
+                        pcm=voiced_pcm,
+                    )
+                except TypeError as err:
+                    if "pcm" not in _text(err):
+                        raise
+                    res = self._call_stt(
+                        self.wav_path,
+                        allow_empty=False,
+                        model=self.final_model,
+                        nano=self.final_nano,
+                    )
+            else:
+                res = self._call_stt(
+                    self.wav_path,
+                    allow_empty=False,
+                    model=self.final_model,
+                    nano=self.final_nano,
+                )
             text = res.get("text", res if isinstance(res, str) else "") if isinstance(res, dict) else str(res or "")
             return {
                 "text": str(text).strip(),
@@ -2676,6 +2876,30 @@ class Recorder:
             except OSError:
                 pass
         _shutil().rmtree(self.tmpdir, ignore_errors=True)
+
+
+def idle_status() -> dict[str, Any]:
+    """Lightweight status payload for a not-running daemon without locks, conditions, or worker clients."""
+    out = {
+        "ok": True,
+        "state": "idle",
+        "recording": False,
+        "seconds": 0,
+        "transcript": "",
+        "summary": "",
+        "file": "",
+        "source": "mic",
+        "mode": "note",
+        "language": "auto",
+        "nano": False,
+        "sttProfile": AI_RUNTIME.stt_profile(),
+        "hybrid": False,
+        "autoPaste": False,
+        "error": "",
+        "dir": str(TRANSCRIPT_DIR),
+    }
+    out.update(availability())
+    return out
 
 
 class Daemon:
@@ -2996,6 +3220,7 @@ class Daemon:
 
 MAX_CLIENT_LINE = 1 << 20   # 1 MiB hard cap
 MAX_DAEMON_LINE = 4 << 20   # 4 MiB hard cap
+MAX_WORKER_PCM_BYTES = 64 << 20   # 64 MiB hard cap for binary PCM framing
 REQUEST_READ_TIMEOUT = 5.0  # monotonic request-read deadline (subscribe streams stay persistent)
 ACCEPT_BACKLOG = 64         # listen backlog (was 8/16)
 MAX_CONCURRENT_CONNS = 32   # bounded connection worker pool
@@ -3127,6 +3352,46 @@ class _LineReader:
                 if len(self._buf) > self.limit and b"\n" not in part:
                     self._buf.clear()
                     raise ValueError("line exceeds maximum length")
+        finally:
+            try:
+                sock.settimeout(orig_timeout)
+            except (AttributeError, OSError):
+                pass
+
+
+    def read_exact(self, sock: Any, n: int, read_timeout: float | None = None) -> bytes:
+        if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+            raise ValueError("invalid byte count")
+        timeout = self.read_timeout if read_timeout is None else read_timeout
+        deadline = (time.monotonic() + max(0.001, float(timeout))) if timeout is not None else None
+        try:
+            orig_timeout = sock.gettimeout()
+        except (AttributeError, OSError):
+            orig_timeout = None
+        try:
+            out = bytearray()
+            if self._buf and n > 0:
+                take = min(n, len(self._buf))
+                out.extend(self._buf[:take])
+                del self._buf[:take]
+                n -= take
+            while n > 0:
+                if deadline is not None:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise TimeoutError("binary payload read deadline exceeded")
+                    if orig_timeout is not None and orig_timeout > 0:
+                        left = min(left, orig_timeout)
+                    try:
+                        sock.settimeout(left)
+                    except (AttributeError, OSError):
+                        pass
+                part = sock.recv(min(65536, n))
+                if not part:
+                    raise EOFError("unexpected EOF while reading binary payload")
+                out.extend(part)
+                n -= len(part)
+            return bytes(out)
         finally:
             try:
                 sock.settimeout(orig_timeout)
@@ -3349,16 +3614,14 @@ def serve() -> int:
         except (OSError, RuntimeError, ValueError):
             pass
         close_client_sockets()
-        try:
-            server.close()
-        except OSError:
-            pass
+        if server is not None:
+            try:
+                server.close()
+            except OSError:
+                pass
         _unlink_socket_if_inode(sock_path, bound_inode)
         close_ino()
         close_wake()
-
-    atexit = _lazy("atexit")
-    atexit.register(cleanup)
 
     def wake() -> None:
         with wake_lock:
@@ -3376,15 +3639,20 @@ def serve() -> int:
 
     daemon._wake = wake
 
-    def on_signal(_signum: int, _frame: Any) -> None:
-        stop_event.set()
-        wake()
-
-    if _threading().current_thread() is _threading().main_thread():
-        _signal().signal(_signal().SIGTERM, on_signal)
-        _signal().signal(_signal().SIGINT, on_signal)
+    signalled = [False]
+    sig_mod = _signal()
+    is_main = _threading().current_thread() is _threading().main_thread()
+    old_wfd = -1
+    if is_main:
+        def _on_signal(_signum: int, _frame: Any) -> None:
+            signalled[0] = True
+        old_wfd = sig_mod.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+        sig_mod.signal(sig_mod.SIGTERM, _on_signal)
+        sig_mod.signal(sig_mod.SIGINT, _on_signal)
 
     server, bound_inode = _bind_daemon_socket(sock_path)
+    atexit = _lazy("atexit")
+    atexit.register(cleanup)
     server.setblocking(False)
     ino_fd = ac.inotify_watch_dir(os.path.dirname(sock_path) or ".")
     ino_ref[0] = int(ino_fd)
@@ -3395,22 +3663,36 @@ def serve() -> int:
     def push_events(conn: Any, sub_lock: Any) -> None:
         """Push status events over one long-lived connection (0-Hz idle wait, instant shutdown wake)."""
         last_seq = -1
+        last_state = "idle"
+        last_seconds = -1
         ev_r, ev_w = _make_wake_pipe()
         daemon._add_sub_wake(ev_w)
         try:
             while not stop_event.is_set():
-                st = daemon.status()
                 with daemon._event_cond:
                     seq = daemon.event_seq
-                if seq != last_seq or st.get("state") == "recording":
+                if seq != last_seq:
+                    st = daemon.status()
                     with sub_lock:
                         if stop_event.is_set():
                             break
                         send_line(conn, {"type": "event", **st})
                     last_seq = seq
+                    last_state = str(st.get("state", "idle"))
+                    last_seconds = int(st.get("seconds", 0) or 0)
+                elif last_state == "recording":
+                    with daemon.lock:
+                        state = daemon.state
+                        secs = daemon.recorder.seconds() if daemon.recorder else daemon.seconds
+                    if state == "recording" and int(secs) != last_seconds:
+                        with sub_lock:
+                            if stop_event.is_set():
+                                break
+                            send_line(conn, {"type": "tick", "seconds": int(secs)})
+                        last_seconds = int(secs)
                 if stop_event.is_set():
                     break
-                wait_timeout: float | None = 1.0 if st.get("state") == "recording" else None
+                wait_timeout: float | None = 1.0 if last_state == "recording" else None
                 try:
                     readable, _, _ = select.select([conn, ev_r], [], [], wait_timeout)
                 except InterruptedError:
@@ -3514,7 +3796,7 @@ def serve() -> int:
     last_activity = [time.monotonic()]
     last_state = ["idle"]
     try:
-        while not stop_event.is_set():
+        while not stop_event.is_set() and not signalled[0]:
             if _socket_inode(sock_path) != bound_inode:
                 stop_event.set()  # socket was unlinked/replaced externally: exit cleanly
                 break
@@ -3540,6 +3822,9 @@ def serve() -> int:
             except InterruptedError:
                 continue
             except (OSError, ValueError):
+                break
+            if signalled[0]:
+                stop_event.set()
                 break
             if wake_r in ready:
                 ac.drain_nonblocking(wake_r)
@@ -3583,6 +3868,16 @@ def serve() -> int:
             if stop_event.is_set():
                 break
     finally:
+        if is_main:
+            try:
+                sig_mod.signal(sig_mod.SIGTERM, sig_mod.SIG_IGN)
+                sig_mod.signal(sig_mod.SIGINT, sig_mod.SIG_IGN)
+            except (OSError, ValueError):
+                pass
+            try:
+                sig_mod.set_wakeup_fd(old_wfd)
+            except (OSError, ValueError):
+                pass
         stop_event.set()
         if idle_shutdown[0]:
             announce_idle_shutdown()
@@ -3596,10 +3891,11 @@ def serve() -> int:
             pass
         close_client_sockets()
         _unlink_socket_if_inode(sock_path, bound_inode)   # unlink before close: no orphan socket path
-        try:
-            server.close()
-        except OSError:
-            pass
+        if server is not None:
+            try:
+                server.close()
+            except OSError:
+                pass
         _join_threads_bounded(workers, 1.0)
         close_ino()
         close_wake()
@@ -3687,7 +3983,7 @@ def _client_request(req: dict[str, Any], client: Any) -> None:
         )
         return
     if cmd == "status" and not os.path.exists(SOCKET_PATH):
-        idle = Daemon().status()
+        idle = idle_status()
         idle.update({"ok": True, "running": False})
         client.write({"type": "done", "id": req_id, **idle})
         return
@@ -3837,7 +4133,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "status":
         resp = request({"cmd": "status"})
         if resp is None:
-            idle = Daemon().status()
+            idle = idle_status()
             idle.update({"ok": True, "running": False})
             _print(idle)
         else:

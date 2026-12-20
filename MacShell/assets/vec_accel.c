@@ -21,7 +21,7 @@
 #define VEC_ACCEL_HAS_VNNI 1
 #endif
 
-#define VEC_ACCEL_ABI_VERSION 3u
+#define VEC_ACCEL_ABI_VERSION 4u
 
 uint32_t vec_accel_abi_version(void) {
     return VEC_ACCEL_ABI_VERSION;
@@ -605,6 +605,44 @@ void s16le_to_f32(const int16_t *src, size_t n, float *dst) {
     for (; j < n; ++j) {
         dst[j] = (float)src[j] * inv_scale;
     }
+}
+
+size_t frames_rms_s16le(const int16_t *samples, size_t n_samples, size_t frame_samples, float *out_rms) {
+    if (!samples || !out_rms || frame_samples == 0 || n_samples < frame_samples) {
+        return 0;
+    }
+    if (frame_samples > (size_t)(UINT64_MAX / 1073741824ULL)) {
+        return 0;
+    }
+    size_t n_frames = n_samples / frame_samples;
+    for (size_t f = 0; f < n_frames; ++f) {
+        const int16_t *seg = samples + f * frame_samples;
+        uint64_t acc = 0;
+        size_t j = 0;
+#ifdef __AVX2__
+        __m256i a0 = _mm256_setzero_si256();
+        __m256i a1 = _mm256_setzero_si256();
+        for (; j + 16 <= frame_samples; j += 16) {
+            __m256i x0 = _mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i *)(seg + j)));
+            __m256i x1 = _mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i *)(seg + j + 8)));
+            a0 = _mm256_add_epi64(a0, _mm256_mul_epi32(x0, x0));
+            a1 = _mm256_add_epi64(a1, _mm256_mul_epi32(x1, x1));
+            __m256i x0h = _mm256_srli_epi64(x0, 32);
+            __m256i x1h = _mm256_srli_epi64(x1, 32);
+            a0 = _mm256_add_epi64(a0, _mm256_mul_epi32(x0h, x0h));
+            a1 = _mm256_add_epi64(a1, _mm256_mul_epi32(x1h, x1h));
+        }
+        uint64_t lanes[4];
+        _mm256_storeu_si256((__m256i *)lanes, _mm256_add_epi64(a0, a1));
+        acc = lanes[0] + lanes[1] + lanes[2] + lanes[3];
+#endif
+        for (; j < frame_samples; ++j) {
+            int64_t v = (int64_t)seg[j];
+            acc += (uint64_t)(v * v);
+        }
+        out_rms[f] = (float)sqrt((double)acc / (double)frame_samples);
+    }
+    return n_frames;
 }
 
 /* Min-heap order: root holds the worst entry currently kept (lowest score, or larger index on ties). */
