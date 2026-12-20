@@ -111,7 +111,7 @@ function qmlFunction(src, name) {
 
 // ── BUG-150: contentDirs splits on commas and newlines (NOT ':'), preserving colon paths and SettingsWindow input ──
 {
-    const parseContentDirs = new Function(`return (${qmlFunction(content, "parseContentDirs")});`)();
+    const parseContentDirs = new Function("reDirsSplit", `return (${qmlFunction(content, "parseContentDirs")});`)(new Function(`return ${content.match(/readonly property var reDirsSplit: (\/.+\/)\s*$/m)[1]};`)());
     assert.deepEqual(parseContentDirs("~/Documents, ~/Notes, ~/Work"), ["~/Documents", "~/Notes", "~/Work"]);
     assert.deepEqual(parseContentDirs("~/2026:Notes"), ["~/2026:Notes"]);
     assert.deepEqual(parseContentDirs("~/2026:Notes, ~/Work:A\n~/Docs\r\n  \n~/Journal"), ["~/2026:Notes", "~/Work:A", "~/Docs", "~/Journal"]);

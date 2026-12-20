@@ -322,8 +322,8 @@ class NotifPromptsAndBatch(unittest.TestCase):
                 d = notif.NotifDaemon()
                 fake = FakeShared(slot)
                 with mock.patch.object(notif, "_shared_core", lambda f=fake: f), \
-                        mock.patch.object(notif._core, "http_json",
-                                          lambda h, p, m, path, body, key, t: seen.append(body) or (200, {})):
+                        mock.patch.object(d, "_post_model",
+                                          lambda h, p, k, body: seen.append(body) or (200, {})):
                     out = d._complete("m.gguf", {"messages": []})
                 self.assertEqual(out, (200, {}))
                 self.assertEqual(fake.role, "notif")
@@ -346,8 +346,8 @@ class NotifPromptsAndBatch(unittest.TestCase):
         d = notif.NotifDaemon()
         fake = LegacyShared()
         with mock.patch.object(notif, "_shared_core", lambda: fake), \
-                mock.patch.object(notif._core, "http_json",
-                                  lambda h, p, m, path, body, key, t: seen.append(body) or (200, {})):
+                mock.patch.object(d, "_post_model",
+                                  lambda h, p, k, body: seen.append(body) or (200, {})):
             out = d._complete("m.gguf", {"messages": []})
         self.assertEqual(out, (200, {}))
         self.assertEqual(fake.calls, 1)
@@ -429,7 +429,7 @@ class TransparentCpuFallback(unittest.TestCase):
                 fake = self.FakeShared()
                 calls = []
 
-                def http_json(h, p, method, path, body, key, timeout):
+                def post_model(h, p, key, body):
                     calls.append((h, p, body))
                     if len(calls) == 1:
                         if first == "conn":
@@ -442,7 +442,7 @@ class TransparentCpuFallback(unittest.TestCase):
                     return ""
 
                 with mock.patch.object(notif, "_shared_core", lambda: fake), \
-                        mock.patch.object(notif._core, "http_json", http_json), \
+                        mock.patch.object(d, "_post_model", post_model), \
                         mock.patch.object(d, "ensure_llama", ensure):
                     out = d._complete("m.gguf", {"messages": [{"role": "user", "content": "x"}]})
                 self.assertEqual(out, (200, {"choices": [{"message": {"content": "ok"}}]}))
