@@ -91,10 +91,33 @@ Item {
     Timer { id: stockTimer; interval: 10 * 60 * 1000; repeat: true; running: root.wantsStocks && !root.asleep; onTriggered: root.refreshStocks() }
 
     // notes + reminders (plain files you can edit anywhere)
-    FileView { id: notesFile; path: root.cfgDir + "/notes.md"; watchChanges: true; printErrors: false; onFileChanged: reload()
-               onLoadFailed: setText("# Notes\n\nWrite anything here — it shows up on the desktop.\nOpen this file from the Notes widget.\n") }
-    FileView { id: remFile; path: root.cfgDir + "/reminders.md"; atomicWrites: true; blockWrites: true; watchChanges: true; printErrors: false; onFileChanged: reload()
-               onLoadFailed: { setText("- [ ] Try the new widgets\n- [x] Install MacShell\n- [ ] Click a circle to tick it off\n"); reload(); } }
+    property bool _writingNotes: false
+    property bool _writingRem: false
+    property bool _notesSeeded: false
+    property bool _remSeeded: false
+    function seedNotes() {
+        if (_notesSeeded || _writingNotes) return;
+        _notesSeeded = true;
+        _writingNotes = true;
+        notesFile.setText("# Notes\n\nWrite anything here — it shows up on the desktop.\nOpen this file from the Notes widget.\n");
+    }
+    function seedReminders() {
+        if (_remSeeded || _writingRem) return;
+        _remSeeded = true;
+        _writingRem = true;
+        remFile.setText("- [ ] Try the new widgets\n- [x] Install MacShell\n- [ ] Click a circle to tick it off\n");
+    }
+    function writeReminders(t) { _writingRem = true; remFile.setText(t); }
+    FileView { id: notesFile; path: root.cfgDir + "/notes.md"; watchChanges: true; printErrors: false
+               onFileChanged: { if (!root._writingNotes) reload(); }
+               onLoadFailed: Qt.callLater(root.seedNotes)
+               onSaved: { var seeded = root._writingNotes && !loaded; root._writingNotes = false; if (seeded) Qt.callLater(reload); }
+               onSaveFailed: root._writingNotes = false }
+    FileView { id: remFile; path: root.cfgDir + "/reminders.md"; atomicWrites: true; blockWrites: true; watchChanges: true; printErrors: false
+               onFileChanged: { if (!root._writingRem) reload(); }
+               onLoadFailed: Qt.callLater(root.seedReminders)
+               onSaved: { var seeded = root._writingRem && !loaded; root._writingRem = false; if (seeded) Qt.callLater(reload); }
+               onSaveFailed: root._writingRem = false }
     readonly property string notesText: notesFile.loaded ? notesFile.text() : ""
     readonly property var reminders: {
         var t = remFile.loaded ? remFile.text() : "", out = [], l = t.split("\n");
@@ -136,8 +159,7 @@ Item {
         // BUG-161: toggle only the leading markdown checkbox prefix, preserving any "[ ]" in the reminder text.
         var updated = DesktopWidgets.toggleReminderText(remFile.text(), lineNo);
         if (updated === null) return;
-        remFile.setText(updated);
-        remFile.reload();
+        root.writeReminders(updated);
         root.syncReminders();
         if (bar) bar.playSound("tink", 0.6);
     }
@@ -148,8 +170,7 @@ Item {
         if (t === "") return;
         var cur = remFile.loaded ? remFile.text() : "";
         if (cur !== "" && cur.charAt(cur.length - 1) !== "\n") cur += "\n";
-        remFile.setText(cur + "- [ ] " + t + "\n");
-        remFile.reload();
+        root.writeReminders(cur + "- [ ] " + t + "\n");
         root.syncReminders();
         if (bar) bar.playSound("pop", 0.5);
     }
@@ -160,8 +181,7 @@ Item {
         var t = String(text || "").trim();
         if (t === "") { deleteReminder(lineNo); return; }
         l.splice(lineNo, 1, l[lineNo].replace(/^(\s*[-*]\s*\[( |x|X)\]\s*).*$/, "$1" + t.replace(/\$/g, "$$$$")));
-        remFile.setText(l.join("\n"));
-        remFile.reload();
+        root.writeReminders(l.join("\n"));
         root.syncReminders();
     }
     function deleteReminder(lineNo) {
@@ -169,8 +189,7 @@ Item {
         var l = remFile.text().split("\n");
         if (lineNo < 0 || lineNo >= l.length) return;
         l.splice(lineNo, 1);
-        remFile.setText(l.join("\n"));
-        remFile.reload();
+        root.writeReminders(l.join("\n"));
         root.syncReminders();
         if (bar) bar.playSound("tink", 0.4);
     }

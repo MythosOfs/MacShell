@@ -54,7 +54,11 @@ ENV_NOISE_WARN_RE = re.compile(
     r"(?:(?:org\.freedesktop\.)?(?:UPower|NetworkManager)|org\.bluez|\b(?:UPower|BlueZ|bluez|NetworkManager)\b)"
     r".*(?:bus|service|unavail|failed|error|not provided|could not|cannot|unable|missing|offline|timeout|denied|unreachable|no such)"
     r"|(?:quickshell\.(?:services\.upower|bluetooth|networking)).*(?:bus|service|unavail|failed|error|unreachable|not running)"
-    r"|org\.freedesktop\.DBus\.Error\.ServiceUnknown.*(?:UPower|bluez|NetworkManager)",
+    r"|org\.freedesktop\.DBus\.Error\.ServiceUnknown.*(?:UPower|bluez|NetworkManager)"
+    r"|quickshell\.service\.pipewire\.loop: Failed to connect pipewire context"
+    r"|quickshell\.network: Network will not work\. Could not find an available backend"
+    r"|quickshell\.service\.powerprofiles: Could not start PowerProfilesDaemon"
+    r"|qt\.qpa\.services: Failed to register with host portal.*org\.freedesktop\.portal\.Desktop",
     re.I,
 )
 PAUSE_ANIM_WARN_RE = re.compile(r"PauseAnimation.*(?:negative|duration)|negative.*duration.*PauseAnimation", re.I)

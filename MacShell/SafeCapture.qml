@@ -61,7 +61,18 @@ ScreencopyView {
     function log(m) { if (dbg) console.log("[capture " + (tag ? tag + " " : "") + (held ? "held" : "free") + " " + Math.round(width) + "x" + Math.round(height) + "] " + m + " t=" + Date.now()); }
 
     captureSource: held
-    live: (wantLive || pulse) && !reviving && !dead && !hold && want !== null && held === want
+    live: (wantLive || pulse) && !reviving && !dead && !hold && !gone && want !== null && held === want
+
+    // The target is unmapped or went fullscreen: the compositor aborts any frame in flight for it, so the stream stops at once,
+    // the source is released after the grace period, and a fresh capture is attached again once the target is back (debounced).
+    readonly property bool gone: want !== null && (!alive(want) || want.fullscreen === true)
+    onGoneChanged: {
+        if (gone) { attachT.stop(); goneT.restart(); return; }
+        goneT.stop();
+        if (want !== null && held === null && !reviving && !hold && !dead) rejoinT.restart();
+    }
+    Timer { id: goneT; interval: sc.graceMs; onTriggered: { if (sc.gone) sc.held = null; } }
+    Timer { id: rejoinT; interval: 150; onTriggered: { if (!sc.gone && sc.held === null && !sc.reviving && !sc.hold) sc.attach(); } }
 
     // one frame, only when it is safe. Never calls captureFrame() directly, so it can never warn.
     function snap() {
@@ -175,14 +186,14 @@ ScreencopyView {
     // A capture context is created through attach(): globally at most one every few ms (CaptureGate.slotDelay), so a workspace switch,
     // a batch of new windows or the shell's own start never creates dozens of contexts in the same instant.
     function attach() {
-        if (want === null || !alive(want)) return;
+        if (want === null || gone || !alive(want)) return;
         var d = stagger || tries > 0 ? Gate.slotDelay() : 0;
         if (held !== null && held !== want && !ended) d = Math.max(d, graceMs);
         if (d <= 0) { held = want; return; }
         attachT.interval = d;
         attachT.restart();
     }
-    Timer { id: attachT; onTriggered: { if (sc.want !== null && sc.alive(sc.want) && !sc.hold) sc.held = sc.want; } }
+    Timer { id: attachT; onTriggered: { if (sc.want !== null && !sc.gone && sc.alive(sc.want) && !sc.hold) sc.held = sc.want; } }
 
     onWantChanged: {
         tries = 0; missTicks = 0; dead = false;
