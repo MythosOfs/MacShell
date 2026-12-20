@@ -376,20 +376,22 @@ class PackedMatrixZeroSlack(unittest.TestCase):
         self.assertEqual(packed.ram_bytes(), 6 * 8 + 6 * 4)
 
     def test_rows_above_the_sizing_estimate_grow_buffers_instead_of_overrunning(self):
-        real_mod = self.sem._sqlite3()
+        core = self.sem._get_core()
+        real_mod = core._sqlite3()
         real_connect = real_mod.connect
-        stated = {"dim": 8}
+        calls = {"connect": 0, "count": 0}
 
         class _UnderstatedCursor:
             def fetchone(self):
-                return (stated["dim"] * 4, 1)
+                return (1,)
 
         class _UnderstatingConn:
             def __init__(self, conn):
                 self._conn = conn
 
             def execute(self, sql, params=()):
-                if "GROUP BY length(vec)" in sql:
+                if sql.startswith("SELECT COUNT(*) FROM embeddings"):
+                    calls["count"] += 1
                     return _UnderstatedCursor()
                 return self._conn.execute(sql, params)
 
@@ -401,16 +403,35 @@ class PackedMatrixZeroSlack(unittest.TestCase):
 
             @staticmethod
             def connect(*args, **kwargs):
+                calls["connect"] += 1
                 return _UnderstatingConn(real_connect(*args, **kwargs))
 
-        with mock.patch.object(self.sem, "_sqlite3", return_value=_Sqlite3Double):
+        real_quantize = core._quantize_f32_chunk_into
+        buf_at_quantize = []
+
+        def spy_quantize(raw_col, dim, i8_buf, *args, **kwargs):
+            buf_at_quantize.append(len(i8_buf))
+            return real_quantize(raw_col, dim, i8_buf, *args, **kwargs)
+
+        with mock.patch.object(core, "_sqlite3", return_value=_Sqlite3Double), \
+                mock.patch.object(core, "_quantize_f32_chunk_into", side_effect=spy_quantize):
             digests, packed = self.sem._load_packed_from_db("growth-model")
-        self.assertEqual(packed.n, 5, "every row beyond the underestimated capacity must load")
+        self.assertGreaterEqual(calls["connect"], 1, "the sqlite3 double was never used")
+        self.assertGreaterEqual(calls["count"], 1, "the COUNT(*) sizing query was never intercepted")
+        self.assertTrue(buf_at_quantize and min(buf_at_quantize) >= 5 * 8,
+                        f"buffer was not grown past the 1-row estimate before quantizing: {buf_at_quantize}")
+        ids = [f"growth:{i}" for i in range(5)]
+        self.assertEqual(sorted(packed.ids), sorted(ids), "every row beyond the 1-row estimate must load")
+        self.assertEqual(digests, {f"growth:{i}": f"gr{i}" for i in range(5)})
+        self.assertEqual(packed.n, 5)
         self.assertEqual(packed.dim, 8)
-        self.assertEqual(len(digests), 5)
         self.assertEqual(len(packed.i8_buf), 5 * 8)
         self.assertEqual(len(packed.scales), 5)
         self.assertEqual(packed.ram_bytes(), 5 * 8 + 5 * 4)
+        for i, ident in enumerate(ids):
+            row = packed.row_of[ident]
+            self.assertEqual(bytes(packed.i8_buf[row * 8:(row + 1) * 8]), bytes([127]) * 8)
+            self.assertAlmostEqual(packed.scales[row], 0.5 * (i + 1) / 127, places=6)
 
 
 class LockFreeRerankIO(unittest.TestCase):
