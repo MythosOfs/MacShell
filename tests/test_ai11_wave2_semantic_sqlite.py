@@ -77,12 +77,24 @@ def _tokens(text: str) -> list[str]:
     return sorted(text.split())
 
 
+def _close_db_cache(core) -> None:
+    conn = core._DB_CACHE.get("conn")
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        core._DB_CACHE.update({"conn": None, "key": None, "stamp": None,
+                               "has_fts_tok": False, "has_fts_bi": False})
+
+
 class IncrementalPkLookup(unittest.TestCase):
     def test_explain_query_plan_uses_integer_primary_key_without_docs_scan(self):
         with tempfile.TemporaryDirectory(prefix="ai11w2-plan-") as td:
             with mock.patch.dict(os.environ, _base_env(pathlib.Path(td)), clear=False):
                 sem = _load_sem("ai11w2_plan")
                 core = sem._get_core()
+                self.addCleanup(_close_db_cache, core)
                 docs = _docs(650)
                 sem.materialize(docs, force=True)
                 db = sqlite3.connect(f"file:{core.search_db_path()}?mode=ro", uri=True)
@@ -101,6 +113,7 @@ class IncrementalPkLookup(unittest.TestCase):
             with mock.patch.dict(os.environ, _base_env(pathlib.Path(td)), clear=False):
                 sem = _load_sem("ai11w2_chunk")
                 core = sem._get_core()
+                self.addCleanup(_close_db_cache, core)
                 docs = _docs(640, lambda i: f"alpha beta oldtoken{i} entry {i}")
                 sem.materialize(docs, force=True)
                 db_path = core.search_db_path()
@@ -136,6 +149,7 @@ class IncrementalPkLookup(unittest.TestCase):
             with mock.patch.dict(os.environ, _base_env(pathlib.Path(td)), clear=False):
                 sem = _load_sem("ai11w2_bench")
                 core = sem._get_core()
+                self.addCleanup(_close_db_cache, core)
                 n = 10_000
                 base = _docs(n)
                 core._atomic_write(core.snapshot_path(), json.dumps({"version": 1, "docs": base},
@@ -210,8 +224,8 @@ class BigramTokens(unittest.TestCase):
                 def __call__(self, data, length, out_addr, cap):
                     calls.append(bytes(data))
                     text = bytes(data)[:length].decode("ascii")
-                    out = _reference_bigrams(text).encode("ascii")
-                    if len(out) >= cap:
+                    out = " ".join(_tokens(_reference_bigrams(text))).encode("ascii")
+                    if len(out) > cap:
                         return len(out)
                     if out:
                         ctypes.memmove(out_addr, out, len(out))
@@ -229,6 +243,43 @@ class BigramTokens(unittest.TestCase):
                                  _tokens(_reference_bigrams(non_ascii)))
                 self.assertEqual(len(calls), before, "non-ASCII input must not call the ASCII C symbol")
                 self.assertGreater(before, 0, "ASCII input should exercise the C symbol")
+
+    def test_c_hook_falls_back_on_negative_huge_overflow_and_exceptions(self):
+        with tempfile.TemporaryDirectory(prefix="ai11w2-bigram-bad-") as td:
+            core = self._load(td)
+            hay = "alpha beta gamma delta"
+
+            class FakeCSymbol:
+                def __init__(self, results):
+                    self.results = list(results)
+                    self.calls = 0
+
+                def __call__(self, data, length, out_addr, cap):
+                    result = self.results[min(self.calls, len(self.results) - 1)]
+                    self.calls += 1
+                    if isinstance(result, BaseException):
+                        raise result
+                    return result
+
+            cases = [
+                ("negative", [-1]),
+                ("size_max", [sys.maxsize * 2 + 1]),
+                ("over_max", [core.MAX_BIGRAM_BUF + 1]),
+                ("overflow_after_retry", [len(hay) * 3 + 2, len(hay) * 3 + 3]),
+                ("huge_after_retry", [len(hay) * 3 + 2, core.MAX_BIGRAM_BUF + 1]),
+                ("value_error", [ValueError("bad")]),
+                ("overflow_error", [OverflowError("bad")]),
+                ("memory_error", [MemoryError("bad")]),
+                ("os_error", [OSError("bad")]),
+            ]
+            expected = _tokens(_reference_bigrams(hay))
+            for name, results in cases:
+                with self.subTest(name=name):
+                    fake = FakeCSymbol(results)
+                    lib = types.SimpleNamespace(bigram_tokens_ascii=fake)
+                    with mock.patch.object(core, "_vec_accel", return_value={"lib": lib}):
+                        self.assertEqual(_tokens(core._bigram_tokens(hay)), expected)
+                    self.assertGreater(fake.calls, 0)
 
 
 class DbSearchTopKPushdown(unittest.TestCase):
@@ -252,6 +303,7 @@ class DbSearchTopKPushdown(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ai11w2-db-") as td:
             with mock.patch.dict(os.environ, _base_env(pathlib.Path(td)), clear=False):
                 sem, core, _docs_list = self._setup(td)
+                self.addCleanup(_close_db_cache, core)
                 snap = sem.load_snapshot()
                 queries = [
                     ("alpha", 8), ("alpha", 50), ("alpha beta", 8), ("al", 12),
@@ -267,15 +319,13 @@ class DbSearchTopKPushdown(unittest.TestCase):
                 self.assertEqual(all_hits, sem.fallback_search("general", 400, snapshot=snap))
                 self.assertGreater(len(all_hits), 150)
                 self.assertEqual(len(sem.fallback_search("general", 8)), 8)
-                conn = core._DB_CACHE.get("conn")
-                if conn is not None:
-                    conn.close()
-                    core._DB_CACHE.update({"conn": None, "key": None, "stamp": None})
 
     def test_tie_breaking_keeps_document_order(self):
         with tempfile.TemporaryDirectory(prefix="ai11w2-tie-") as td:
             with mock.patch.dict(os.environ, _base_env(pathlib.Path(td)), clear=False):
                 sem = _load_sem("ai11w2_tie")
+                core = sem._get_core()
+                self.addCleanup(_close_db_cache, core)
                 docs = [{"id": f"file:/t/{i}.md", "kind": "file", "title": "same",
                          "text": "alpha identical payload", "path": f"/t/{i}.md", "mtime": 0.0}
                         for i in range(40)]

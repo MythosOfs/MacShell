@@ -121,9 +121,12 @@ def _bi_token_re():
 
 
 _BIGRAM_C_CACHE = {"raw": None, "fn": None}
+MAX_BIGRAM_BUF = 16384
 
 
 def _bigram_tokens_c(hay: str):
+    """Optional C ABI: size_t bigram_tokens_ascii(const char *data, size_t len, char *out, size_t cap);
+    returns the needed length and writes sorted space-separated ASCII bigrams when cap >= needed."""
     accel = _vec_accel()
     lib = accel.get("lib") if accel else None
     if lib is None:
@@ -133,35 +136,30 @@ def _bigram_tokens_c(hay: str):
         return None
     ctypes = _lazy("ctypes")
     cache = _BIGRAM_C_CACHE
-    if cache["raw"] is not raw:
-        try:
+    try:
+        if cache["raw"] is not raw:
             raw.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
             raw.restype = ctypes.c_size_t
-        except (AttributeError, TypeError):
-            return None
-        cache["raw"] = raw
-        cache["fn"] = raw
-    data = hay.encode("ascii")
-    cap = len(data) * 3 + 1
-    out = ctypes.create_string_buffer(cap)
-    try:
-        n = int(cache["fn"](data, len(data), ctypes.addressof(out), cap))
-    except Exception:
-        return None
-    if n >= cap:
-        cap = n + 1
+            cache["raw"] = raw
+            cache["fn"] = raw
+        data = hay.encode("ascii")
+        cap = min(len(data) * 3 + 1, MAX_BIGRAM_BUF)
         out = ctypes.create_string_buffer(cap)
-        try:
-            n = int(cache["fn"](data, len(data), ctypes.addressof(out), cap))
-        except Exception:
+        n = int(cache["fn"](data, len(data), ctypes.addressof(out), cap))
+        if n < 0 or n > MAX_BIGRAM_BUF:
             return None
         if n >= cap:
-            return None
-    if n == 0:
-        return ""
-    try:
+            cap = n + 1
+            out = ctypes.create_string_buffer(cap)
+            n = int(cache["fn"](data, len(data), ctypes.addressof(out), cap))
+            if n < 0 or n > MAX_BIGRAM_BUF or n >= cap:
+                return None
+        if n == 0:
+            return ""
         return out.raw[:n].decode("ascii")
-    except UnicodeDecodeError:
+    except (AttributeError, TypeError, OverflowError, MemoryError, ValueError, OSError, UnicodeError):
+        return None
+    except Exception:
         return None
 
 
