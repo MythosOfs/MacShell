@@ -2885,6 +2885,9 @@ def cmd_run_py(args: argparse.Namespace) -> int:
                     deptrace_dir,
                     preserve_nested_dir=True,
                 )
+                if not mirror_nested_active:
+                    nested_deptrace_seen = True
+                    return nested_env
                 merged_env, overflow = _append_deptrace_mirror_dir(nested_env, deptrace_dir)
                 if overflow:
                     nested_deptrace_seen = True

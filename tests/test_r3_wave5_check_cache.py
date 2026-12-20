@@ -446,10 +446,11 @@ class CheckCachePythonMutationTests(unittest.TestCase):
             files = list((cache_dir / "results-v1").glob("*.json"))
             self.assertEqual(len(files), 1)
             data = json.loads(files[0].read_text(encoding="utf-8"))
-            self.assertEqual(len(data.get("entries") or []), 4)
+            self.assertNotIn("entries", data)
+            self.assertEqual(len(data.get("history") or []), 3)
 
-            # Backwards compatibility: a legacy single-slot file without 'entries' still hits cleanly.
-            legacy = {k: v for k, v in data.items() if k != "entries"}
+            # Backwards compatibility: a legacy single-slot file without history still hits cleanly.
+            legacy = {k: v for k, v in data.items() if k not in ("entries", "history")}
             files[0].write_text(json.dumps(legacy), encoding="utf-8")
             m_leg = base / "hit_legacy"
             r_leg = self._run_py(repo, cache_dir, "py-test_lru.py", uargs, hit_marker=m_leg, extra_env=extra)

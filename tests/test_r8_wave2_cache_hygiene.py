@@ -132,6 +132,96 @@ class MultiLevelMirrorTests(unittest.TestCase):
                 self.assertTrue(lines & expected, f"missing read in {d}: {sorted(lines)}")
                 self.assertFalse(any(ln.startswith("E nested-deptrace") for ln in lines), lines)
 
+    def test_nested_overflow_without_opt_in_notifies_all_mirrors(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="macshell-r8-m5-") as td:
+            tdp = Path(td)
+            l0, l1 = tdp / "l0", tdp / "l1"
+            l0.mkdir()
+            l1.mkdir()
+            mirrors = [tdp / f"m{i}" for i in range(5)]
+            for d in mirrors:
+                d.mkdir()
+            env = _clean_env(tdp / "unused", self.so)
+            env["LD_PRELOAD"] = self.so
+            env["MACSHELL_DEPTRACE_DIR"] = str(l0)
+            env["MACSHELL_DEPTRACE_MIRROR_DIR"] = ":".join(str(d) for d in mirrors)
+            script = f"MACSHELL_DEPTRACE_DIR={l1} sh -c 'true'"
+            self._run_chain(script, env, tdp)
+            self.assertTrue(any(ln == "E nested-deptrace" for ln in _collect_log_lines(l0)))
+            for d in mirrors[:4]:
+                lines = _collect_log_lines(d)
+                self.assertTrue(
+                    any(ln == "E nested-deptrace" for ln in lines),
+                    f"overflow E missing in mirror {d}: {lines}",
+                )
+
+    def test_mirror_overflow_after_trace_only_not_dedup_suppressed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="macshell-r8-mdedup-") as td:
+            tdp = Path(td)
+            l0, l1, l2 = tdp / "l0", tdp / "l1", tdp / "l2"
+            for d in (l0, l1, l2):
+                d.mkdir()
+            mirrors = [tdp / f"m{i}" for i in range(4)]
+            for d in mirrors:
+                d.mkdir()
+            env = _clean_env(tdp / "unused", self.so)
+            env["LD_PRELOAD"] = self.so
+            env["MACSHELL_DEPTRACE_DIR"] = str(l0)
+            env["MACSHELL_DEPTRACE_MIRROR_DIR"] = ":".join(str(d) for d in mirrors)
+            script = (
+                f"MACSHELL_DEPTRACE_DIR={l1} sh -c 'true'\n"
+                f"MACSHELL_DEPTRACE_DIR={l2} MACSHELL_DEPTRACE_MIRROR_NESTED=1 sh -c 'true'"
+            )
+            self._run_chain(script, env, tdp)
+            for d in [l0, *mirrors]:
+                lines = _collect_log_lines(d)
+                self.assertTrue(
+                    any(ln == "E nested-deptrace" for ln in lines),
+                    f"mirror_all E suppressed or missing in {d}: {lines}",
+                )
+
+    def test_non_nested_child_merges_existing_and_parent_mirrors(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="macshell-r8-mmerge-") as td:
+            tdp = Path(td)
+            l0, m0, m1 = tdp / "l0", tdp / "m0", tdp / "m1"
+            for d in (l0, m0, m1):
+                d.mkdir()
+            data = tdp / "x.txt"
+            data.write_text("x-v1\n", encoding="utf-8")
+            env = _clean_env(tdp / "unused", self.so)
+            env["LD_PRELOAD"] = self.so
+            env["MACSHELL_DEPTRACE_DIR"] = str(l0)
+            env["MACSHELL_DEPTRACE_MIRROR_DIR"] = str(m0)
+            script = f"MACSHELL_DEPTRACE_MIRROR_DIR=:{m1} sh -c 'cat {data}'"
+            self._run_chain(script, env, tdp)
+            expected = {f"R {data}", f"R {os.path.realpath(data)}"}
+            for d in (l0, m0, m1):
+                lines = set(_collect_log_lines(d))
+                self.assertTrue(lines & expected, f"missing read in {d}: {sorted(lines)}")
+
+    def test_non_nested_mirror_merge_overflow_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="macshell-r8-mov-") as td:
+            tdp = Path(td)
+            l0 = tdp / "l0"
+            l0.mkdir()
+            mirrors = [tdp / f"m{i}" for i in range(4)]
+            for d in mirrors:
+                d.mkdir()
+            extra = tdp / "mx"
+            extra.mkdir()
+            env = _clean_env(tdp / "unused", self.so)
+            env["LD_PRELOAD"] = self.so
+            env["MACSHELL_DEPTRACE_DIR"] = str(l0)
+            env["MACSHELL_DEPTRACE_MIRROR_DIR"] = ":".join(str(d) for d in mirrors)
+            script = f"MACSHELL_DEPTRACE_MIRROR_DIR={extra} sh -c 'true'"
+            self._run_chain(script, env, tdp)
+            for d in [l0, *mirrors]:
+                lines = _collect_log_lines(d)
+                self.assertTrue(
+                    any(ln == "E nested-deptrace" for ln in lines),
+                    f"merge overflow E missing in {d}: {lines}",
+                )
+
     def test_overflow_above_four_mirrors_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="macshell-r8-m4-") as td:
             tdp = Path(td)
@@ -249,6 +339,40 @@ class CheckCacheMultiLevelTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r = self._run_py(repo, cache, "py-test_overflow.py", "test_overflow.py")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            entry = self._load_single_entry(cache)
+            self.assertIn(".", entry.get("tree_roots") or [])
+            self.assertIn("nested-deptrace", entry.get("deptrace_force_dot_reasons") or [])
+
+    def test_nested_without_mirror_nested_opt_in_stays_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="macshell-r8-pyguard-") as td:
+            tdp = Path(td)
+            repo = tdp / "repo"
+            cache = tdp / "cache"
+            prev_outer = tdp / "prev_outer"
+            prev_outer.mkdir()
+            nested_trace = tdp / "nested_trace"
+            nested_trace.mkdir()
+            (repo / "tests").mkdir(parents=True)
+            (repo / "tests" / "test_guard.py").write_text(
+                "import os, subprocess, unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_spawn(self):\n"
+                "        env = dict(os.environ)\n"
+                f"        env['MACSHELL_DEPTRACE_DIR'] = {str(nested_trace)!r}\n"
+                "        subprocess.run(['true'], env=env, capture_output=True, check=True)\n",
+                encoding="utf-8",
+            )
+            env = _clean_env(cache, self.so)
+            env["MACSHELL_DEPTRACE_DIR"] = str(prev_outer)
+            cmd = [
+                sys.executable, "-B", str(CHECK_CACHE), "run-py",
+                "--repo", str(repo),
+                "--job-id", "py-test_guard.py",
+                "--cache-policy", "auto",
+                "--", "discover", "-s", "tests", "-p", "test_guard.py", "-v",
+            ]
+            r = subprocess.run(cmd, cwd=str(repo), env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             entry = self._load_single_entry(cache)
             self.assertIn(".", entry.get("tree_roots") or [])
