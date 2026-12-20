@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 TRIGGER_PATHS = frozenset({
+    "shared/FeatherBlur.qml",
     "MacShell/FeatherBlur.qml",
     "MacInstaller/FeatherBlur.qml",
     "MacShell/SettingsWindow.qml",

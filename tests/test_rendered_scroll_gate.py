@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -127,10 +128,96 @@ class WatcherRetryGates(unittest.TestCase):
 
 
 class RenderedScrollGateWiringTests(unittest.TestCase):
+    _CASE_BLOCK_RE = re.compile(
+        r'(case "\$sr_path" in\s*\n\s*([^\n]+?)\)\s*\n\s*sr_need_py=1\s*\n\s*break\s*\n\s*;;\s*\n\s*esac)',
+        re.MULTILINE,
+    )
+
+    @classmethod
+    def _extract_scroll_case(cls, src: str) -> tuple[str, set[str]]:
+        m = cls._CASE_BLOCK_RE.search(src)
+        assert m is not None, "Could not locate rendered-scroll `case \"$sr_path\"` prefilter block in scripts/check.sh"
+        case_block = m.group(1)
+        patterns = {p.strip() for p in m.group(2).split("|") if p.strip()}
+        return case_block, patterns
+
+    @staticmethod
+    def _eval_scroll_case(case_block: str, rel_path: str) -> bool:
+        # Remove `break` (only valid inside the enclosing `while` loop in check.sh) to execute standalone.
+        standalone = re.sub(r"^\s*break\s*$", "", case_block, flags=re.MULTILINE)
+        script = f'sr_path="$1"\nsr_need_py=0\n{standalone}\nprintf "%s" "$sr_need_py"\n'
+        res = subprocess.run(
+            ["bash", "-c", script, "_", rel_path],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+        return res.stdout.strip() == "1"
+
     def test_check_sh_wires_rendered_scroll_gate(self):
         src = CHECK_SCRIPT.read_text(encoding="utf-8")
         self.assertIn("scripts/rendered-scroll-trigger.py", src)
         self.assertIn("gpu-job --shared tests/e2e/settings-scroll.sh", src)
+
+    def test_tracked_featherblur_covered_by_trigger_paths(self):
+        tracked = subprocess.run(
+            ["git", "ls-files", "*FeatherBlur.qml"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+        self.assertTrue(tracked, "expected at least one tracked *FeatherBlur.qml in repo")
+        for rel in tracked:
+            self.assertIn(
+                rel,
+                trigger_mod.TRIGGER_PATHS,
+                f"tracked {rel} must be listed in scripts/rendered-scroll-trigger.py:TRIGGER_PATHS",
+            )
+        # Behavioral proof: editing shared/FeatherBlur.qml without mentioning FeatherBlur/ShaderEffectSource still triggers.
+        with tempfile.TemporaryDirectory() as td:
+            repo = _init_repo(Path(td))
+            (repo / "shared").mkdir()
+            fb = repo / "shared" / "FeatherBlur.qml"
+            fb.write_text("Item { property bool active: true }\n", encoding="utf-8")
+            subprocess.run(["git", "add", "shared/FeatherBlur.qml"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add shared featherblur"], cwd=repo, check=True, capture_output=True)
+            fb.write_text("Item { property bool active: false }\n", encoding="utf-8")
+            reason = trigger_mod.detect_trigger_reason(repo)
+            self.assertIsNotNone(reason)
+            self.assertIn("shared/FeatherBlur.qml", reason)
+
+    def test_check_sh_prefilter_parity_with_trigger_paths(self):
+        src = CHECK_SCRIPT.read_text(encoding="utf-8")
+        case_block, patterns = self._extract_scroll_case(src)
+        expected = set(trigger_mod.TRIGGER_PATHS) | {"*.qml"}
+        self.assertEqual(
+            patterns,
+            expected,
+            f"scripts/check.sh scroll prefilter drifted from TRIGGER_PATHS | {{'*.qml'}}:\n"
+            f"  missing in check.sh: {sorted(expected - patterns)}\n"
+            f"  extra in check.sh:   {sorted(patterns - expected)}",
+        )
+
+        # Execute the real extracted Bash case block against every TRIGGER_PATH, *.qml, and negatives.
+        for path in sorted(trigger_mod.TRIGGER_PATHS):
+            with self.subTest(trigger_path=path):
+                self.assertTrue(self._eval_scroll_case(case_block, path))
+        for qml_path in ("MacShell/Widget.qml", "shared/NewGlass.qml", "MacLock/Overlay.qml"):
+            with self.subTest(qml_path=qml_path):
+                self.assertTrue(self._eval_scroll_case(case_block, qml_path))
+        for non_path in ("helper.py", "scripts/check.sh", "README.md", "tests/e2e/other.sh", "MacShell/Widget.qml.bak"):
+            with self.subTest(non_trigger_path=non_path):
+                self.assertFalse(self._eval_scroll_case(case_block, non_path))
+
+        # Counterexample verification: dropping a non-QML TRIGGER_PATH from the Bash case block is caught.
+        dropped = "tests/e2e/settings-scroll.sh"
+        self.assertIn(dropped, trigger_mod.TRIGGER_PATHS)
+        mutated = case_block.replace(f"|{dropped}", "").replace(f"{dropped}|", "")
+        _mut_block, mut_patterns = self._extract_scroll_case(mutated)
+        self.assertNotEqual(mut_patterns, expected)
+        self.assertFalse(self._eval_scroll_case(mutated, dropped))
 
     def test_settings_scroll_uses_sigkill_teardown_only(self):
         src = E2E_SCRIPT.read_text(encoding="utf-8")

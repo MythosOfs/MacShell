@@ -2633,7 +2633,7 @@ else
             git ls-files --others --exclude-standard >> "$work/scroll_paths" 2>/dev/null; then
             while IFS= read -r sr_path; do
                 case "$sr_path" in
-                    MacShell/FeatherBlur.qml|MacInstaller/FeatherBlur.qml|MacShell/SettingsWindow.qml|tests/e2e/settings-scroll.sh|*.qml)
+                    shared/FeatherBlur.qml|MacShell/FeatherBlur.qml|MacInstaller/FeatherBlur.qml|MacShell/SettingsWindow.qml|tests/e2e/settings-scroll.sh|*.qml)
                         sr_need_py=1
                         break
                         ;;
