@@ -1005,6 +1005,7 @@ public:
     std::set<Node *> allowedStackViewViewNodes;
     std::set<QString> jsTopLevelVars;
     std::set<Node *> allowedObjectAssignFields;
+    std::set<Node *> allowedSetSourceFields;
     std::vector<QString> violations;
 
     QString currentType() const {
@@ -1866,6 +1867,38 @@ public:
         return asRecv || n == QLatin1String("parent");
     }
 
+    // receiver is a plain (unshadowed) local Loader id, the call is `.setSource` (no bracket), 1-2 args, the first is
+    // `Qt.resolvedUrl(<pure string literal>)` and the optional second an object literal with named keys only
+    bool isLiteralLoaderSetSource(IdentifierExpression *recvId, Node *baseFieldNode, const std::vector<ExpressionNode *> &args) {
+        if (!recvId || !cast<FieldMemberExpression *>(baseFieldNode) || isShadowedLocalVar(recvId->name.toString()))
+            return false;
+        auto ty = idTypes.find(recvId->name.toString());
+        if (ty == idTypes.end() || ty->second != QLatin1String("Loader"))
+            return false;
+        if (args.empty() || args.size() > 2)
+            return false;
+        auto *uc = cast<CallExpression *>(unwrapExpr(args[0]));
+        auto *ufm = uc ? cast<FieldMemberExpression *>(unwrapExpr(uc->base)) : nullptr;
+        auto *uq = ufm ? cast<IdentifierExpression *>(unwrapExpr(ufm->base)) : nullptr;
+        if (!uq || uq->name != QLatin1String("Qt") || ufm->name != QLatin1String("resolvedUrl")
+            || !uc->arguments || uc->arguments->next)
+            return false;
+        QString lit;
+        if (!evalPureStringLiteral(uc->arguments->expression, lit))
+            return false;
+        if (args.size() == 2) {
+            auto *op = cast<ObjectPattern *>(unwrapExpr(args[1]));
+            if (!op)
+                return false;
+            for (auto *pl = op->properties; pl; pl = pl->next) {
+                PatternProperty *pp = pl->property;
+                if (!pp || !pp->name || pp->type != PatternElement::Literal || cast<ComputedPropertyName *>(pp->name))
+                    return false;
+            }
+        }
+        return true;
+    }
+
     void checkNamedMethodCall(CallExpression *node, ExpressionNode *recvExpr, Node *baseFieldNode, const QString &mname, const std::vector<ExpressionNode *> &args) {
         ExpressionNode *arg0 = args.empty() ? nullptr : args[0];
         auto *recvId = cast<IdentifierExpression *>(unwrapExpr(recvExpr));
@@ -1905,6 +1938,20 @@ public:
                         inspectObjectLiteralProps(args[k], QStringLiteral("Object.assign()"));
                 }
             }
+            return;
+        }
+
+        // The one accepted setSource shape: `<Loader id>.setSource(Qt.resolvedUrl("<in-config literal>")[, { ... }])`,
+        // with the same URL check as `source: Qt.resolvedUrl(...)` and named-key-only initial properties.
+        if (mname == QLatin1String("setSource") && isLiteralLoaderSetSource(recvId, baseFieldNode, args)) {
+            QString lit;
+            evalPureStringLiteral(cast<CallExpression *>(unwrapExpr(arg0))->arguments->expression, lit);
+            QString err = checkUrlInModule(filePath, lit, cfgDir);
+            if (!err.isEmpty())
+                addViolation(node, QStringLiteral("setSource(): ") + err);
+            if (args.size() == 2)
+                inspectObjectLiteralProps(args[1], QStringLiteral("setSource()"));
+            allowedSetSourceFields.insert(baseFieldNode);
             return;
         }
 
@@ -2311,7 +2358,7 @@ public:
                     allowedStackViewIdentifiers.insert(id);
             }
         }
-        if (mname == QLatin1String("setSource") || mname == QLatin1String("incubateObject")) {
+        if ((mname == QLatin1String("setSource") && !allowedSetSourceFields.count(node)) || mname == QLatin1String("incubateObject")) {
             addViolation(node, QStringLiteral(".") + mname + QStringLiteral(" rejected (deny-by-default)"));
         }
         return true;
@@ -2693,9 +2740,44 @@ def strip_qml_comments_and_strings(src: str) -> str:
     )
 
 
+def _qml_block_top_level(src: str, open_brace: int) -> str | None:
+    """Text of the brace block opening at `open_brace` with every nested brace block blanked out (None if unclosed)."""
+    depth = 1
+    i = open_brace + 1
+    while i < len(src) and depth:
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+        i += 1
+    if depth:
+        return None
+    body = src[open_brace + 1 : i - 1]
+    flat = list(body)
+    inner = 0
+    for idx, ch in enumerate(body):
+        if ch == "{":
+            inner += 1
+            flat[idx] = " "
+        elif ch == "}":
+            inner -= 1
+            flat[idx] = " "
+        elif inner > 0:
+            flat[idx] = " "
+    return "".join(flat)
+
+
+def _declares_loader_source(top: str) -> bool:
+    return bool(re.search(r"\bsourceComponent\s*:", top) or re.search(r"\bsource\s*:", top) or re.search(r"\bsetSource\s*\(", top))
+
+
 def loader_without_source_violations(src: str) -> list[int]:
     """Return 1-based line numbers of `Loader` blocks with `active: false` but
-    no `sourceComponent:`/`source:` at their own property level.
+    no `sourceComponent:`/`source:` (or a `setSource(` call, which stores the source for the first activation)
+    at their own property level.
+
+    An inline `component X: Loader { active: false ... }` without a source of its own is checked per use instead:
+    every `X { ... }` in the same file must declare one.
 
     `src` must already have comments and string literals stripped (see
     strip_qml_comments_and_strings) so braces inside them cannot confuse the
@@ -2703,37 +2785,22 @@ def loader_without_source_violations(src: str) -> list[int]:
     are blanked out, so a child's `active`/`source` never counts.
     """
     violations: list[int] = []
+    sourceless_components: list[str] = []
     for match in re.finditer(r"\bLoader\s*\{", src):
-        open_brace = src.index("{", match.start())
-        depth = 1
-        i = open_brace + 1
-        while i < len(src) and depth:
-            if src[i] == "{":
-                depth += 1
-            elif src[i] == "}":
-                depth -= 1
-            i += 1
-        if depth:
+        top = _qml_block_top_level(src, src.index("{", match.start()))
+        if top is None or not re.search(r"\bactive\s*:\s*false\b", top) or _declares_loader_source(top):
             continue
-        body = src[open_brace + 1 : i - 1]
-        flat = list(body)
-        inner = 0
-        for idx, ch in enumerate(body):
-            if ch == "{":
-                inner += 1
-                flat[idx] = " "
-            elif ch == "}":
-                inner -= 1
-                flat[idx] = " "
-            elif inner > 0:
-                flat[idx] = " "
-        top = "".join(flat)
-        if not re.search(r"\bactive\s*:\s*false\b", top):
-            continue
-        if re.search(r"\bsourceComponent\s*:", top) or re.search(r"\bsource\s*:", top):
+        comp = re.search(r"\bcomponent\s+(\w+)\s*:\s*$", src[: match.start()])
+        if comp:
+            sourceless_components.append(comp.group(1))
             continue
         violations.append(src.count("\n", 0, match.start()) + 1)
-    return violations
+    for name in sourceless_components:
+        for use in re.finditer(r"(?<![\w.:])" + re.escape(name) + r"\s*\{", src):
+            top = _qml_block_top_level(src, src.index("{", use.start()))
+            if top is not None and not _declares_loader_source(top):
+                violations.append(src.count("\n", 0, use.start()) + 1)
+    return sorted(violations)
 
 
 _QML_MODULE_EXPORTS_CACHE: dict[str, frozenset[str]] = {}
@@ -4245,6 +4312,21 @@ class RepoInvariantsTest(unittest.TestCase):
             "r12_probe_parent_push.qml": "r12_probe_parent_push.qml:4: StackView.push(): non-literal expression rejected (deny-by-default): page",
             "r12_probe_unqualified_push.qml": "r12_probe_unqualified_push.qml:4: StackView.push(): non-literal expression rejected (deny-by-default): page",
             "r12_probe_view_alias.qml": "r12_probe_view_alias.qml:4: aliased/non-allowlisted use of StackView.view rejected",
+            # setSource is accepted only as `<Loader id>.setSource(Qt.resolvedUrl("<in-config literal>")[, { key: ... }])`
+            "dx1_setsource_variable_url.qml": "setSource() rejected (deny-by-default): dxl.setSource(Qt.resolvedUrl(u), {})",
+            "dx1_setsource_cross_config.qml": "dx1_setsource_cross_config.qml:2: setSource(): ",
+            "dx1_setsource_plain_string.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_three_args.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_props_variable.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_props_method.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_props_computed_key.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_props_getter.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_props_url_sink.qml": "setSource() { source: ... }: non-literal expression rejected",
+            "dx1_setsource_non_loader.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_shadowed_id.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_bare.qml": "forbidden identifier 'setSource' rejected",
+            "dx1_setsource_bracket.qml": "setSource() rejected (deny-by-default)",
+            "dx1_setsource_two_url_args.qml": "setSource() rejected (deny-by-default)",
         }
         """Regression corpus of every R3-R10 counterexample fixture + positive-list proof on generated unknown forms."""
         self.assertTrue(FIXTURES_DIR.is_dir(), f"missing fixture corpus dir {FIXTURES_DIR}")
@@ -4296,6 +4378,7 @@ class RepoInvariantsTest(unittest.TestCase):
             "ctrl_qrc.qml",
             "r11_ctrl_stackview_nav.qml",  # normal StackView navigation (R11)
             "r12_ctrl_local_receivers.qml",  # local arrays/strings next to a StackView are no sink (R12)
+            "dx1_ctrl_setsource_literal.qml",  # Loader / derived Loader setSource with a literal in-config URL
         ]
 
         generated_unknown_exprs = [

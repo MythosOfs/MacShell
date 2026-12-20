@@ -107,6 +107,26 @@ Scope {
         }
         Component.onDestruction: if (item) barRef.toneProbeDrop(item);
     }
+    // The popovers and panels below load their file by URL (setSource in Component.onCompleted), so each file is compiled
+    // on first use instead of at startup.
+    // popover: built on its first open, dropped again 45 s after it closed (cancelled by reopening)
+    component PopLoader: Loader {
+        id: popLoader
+        property bool open: false
+        z: 10
+        active: false
+        onOpenChanged: if (open) { popIdleT.stop(); active = true; } else popIdleT.restart()
+        Timer { id: popIdleT; interval: 45000; onTriggered: if (!popLoader.open) popLoader.active = false }
+    }
+    // geometry of a PopLoader's popover under the id NotificationPopups looks up (menuPop, cal, trayPop, kbPop)
+    component PopGeom: QtObject {
+        property var it: null
+        readonly property bool visible: !!it && it.visible
+        readonly property real x: it ? it.x : 0
+        readonly property real y: it ? it.y : 0
+        readonly property real width: it ? it.width : 0
+        readonly property real height: it ? it.height : 0
+    }
 
         Variants {
             model: (barRef && barRef.settingsReady && barRef.barLayerNeeded) ? Quickshell.screens : []
@@ -687,7 +707,7 @@ Scope {
                     }
                     // bounding box of all glass that is on screen right now (popovers, notification popups) + a refraction margin
                     readonly property rect glassRect: {
-                        var items = [menuPop, ccL.item, cal, wifiPopL.item, btPopL.item, trayPop, overflowPop, notifPopL.item, toastArea, volPopL.item, batPopL.item, wxPopL.item, kbPop, hubPopL.item, sysPop], x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
+                        var items = [menuPopL, ccL, calL, wifiPopL, btPopL, trayPopL, overflowPopL, notifPopL, volPopL, batPopL, wxPopL, kbPopL, hubPopL, sysPopL].map(function (l) { return l.item; }).concat([toastArea]), x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
                         for (var i = 0; i < items.length; i++) {
                             var it = items[i];
                             if (!it || (!it.visible && !(it === hubPopL.item && ui.pop === "hub") && !(it === ccL.item && ui.pop === "cc"))) continue;
@@ -698,7 +718,7 @@ Scope {
                     }
                     readonly property bool isMenu: barRef.isMenuPopId(pop)
                     // Every real menu/popover (not the auto-appearing toast banners) that must close on an outside click.
-                    readonly property bool modalVisible: menuPop.visible || !!barRef.loaderProp(ccL, "visible") || cal.visible || !!barRef.loaderProp(wifiPopL, "visible") || !!barRef.loaderProp(btPopL, "visible") || trayPop.visible || overflowPop.visible || !!barRef.loaderProp(notifPopL, "visible") || !!barRef.loaderProp(volPopL, "visible") || !!barRef.loaderProp(batPopL, "visible") || !!barRef.loaderProp(wxPopL, "visible") || kbPop.visible || !!barRef.loaderProp(hubPopL, "visible") || sysPop.visible || txPop.visible
+                    readonly property bool modalVisible: [menuPopL, ccL, calL, wifiPopL, btPopL, trayPopL, overflowPopL, notifPopL, volPopL, batPopL, wxPopL, kbPopL, hubPopL, sysPopL, txPopL].some(function (l) { return !!barRef.loaderProp(l, "visible"); })
                     readonly property bool anyVisible: modalVisible || toastArea.visible
                     readonly property bool modalOpen: (pop !== "" && pop !== "spot") || modalVisible
                     onModalOpenChanged: if (modalOpen) win.cancelPointerRefocusPostCommit()
@@ -722,8 +742,8 @@ Scope {
                         if (pop !== "cc") ccEdit = false;
                         if (pop !== "cc") ccPage = "";
                         ccKbId = "";
-                        // lazy popover trees (R3-K1): build on the first open on this screen, keep afterwards
-                        var lazyPop = { hub: hubPopL, vol: volPopL, bat: batPopL, weather: wxPopL, notif: notifPopL, wifi: wifiPopL, bt: btPopL, cc: ccL }[pop];
+                        // the Wi-Fi and Bluetooth shells build on the first open on this screen and stay; the other popovers are PopLoaders
+                        var lazyPop = { wifi: wifiPopL, bt: btPopL }[pop];
                         if (lazyPop) lazyPop.active = true;
                         // Notification Center is a per-screen popover, but notifOpen is global: only the owning
                         // screen may open or close it, so a closing popover on screen B cannot clear screen A's state.
@@ -811,7 +831,7 @@ Scope {
                     // Right enters a submenu or moves to the next menu title, Left goes back or to the previous title
                     Keys.onPressed: ev => popKey(ev)
                     onWifiPromptChanged: if (wifiPrompt === "" && pop !== "" && pop !== "spot" && pop !== "help") forceActiveFocus()
-                    function menuStep(d) { menuKbIdx = MenuBar.nextMenuRow(menuPop.activeItems, menuKbIdx, d); }
+                    function menuStep(d) { menuKbIdx = MenuBar.nextMenuRow(barRef.loaderProp(menuPopL, "activeItems"), menuKbIdx, d); }
                     function trayEntries() { return trayOpener.children ? trayOpener.children.values : []; }
                     function trayStep(d) {
                         trayKbIdx = MenuBar.nextMenuRow(trayEntries().map(function (e) { return { kind: e.isSeparator ? "sep" : "", disabled: !e.enabled }; }), trayKbIdx, d);
@@ -832,7 +852,7 @@ Scope {
                         ccKbId = it[at < 0 ? (d > 0 ? 0 : it.length - 1) : ((at + d) % it.length + it.length) % it.length].id;
                     }
                     function menuActivate() {
-                        var m = (menuPop.activeItems || [])[menuKbIdx];
+                        var m = (barRef.loaderProp(menuPopL, "activeItems") || [])[menuKbIdx];
                         if (!m || m.kind === "sep" || m.disabled === true) return;
                         if (Array.isArray(m.children) && m.children.length > 0) {
                             menuSubStack = menuSubStack.concat([{ title: m.label, items: m.children }]);
@@ -886,12 +906,12 @@ Scope {
                             else if (k === Qt.Key_Backtab) ccStep(-1);
                             else if ((k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) && ccKbId !== "") ccKbFire++;
                             else return;
-                        } else if (!isMenu || menuPop.showingHelpSearch) return;
+                        } else if (!isMenu || barRef.loaderProp(menuPopL, "showingHelpSearch")) return;
                         else if (k === Qt.Key_Down) menuStep(1);
                         else if (k === Qt.Key_Up) menuStep(-1);
                         else if (k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) menuActivate();
                         else if (k === Qt.Key_Right) {
-                            var m = (menuPop.activeItems || [])[menuKbIdx];
+                            var m = (barRef.loaderProp(menuPopL, "activeItems") || [])[menuKbIdx];
                             if (m && Array.isArray(m.children) && m.children.length > 0) menuActivate();
                             else menuSwitch(1);
                         } else if (k === Qt.Key_Left) {
@@ -1531,7 +1551,7 @@ Scope {
                                 Glyph { anchors.centerIn: parent; width: 16; height: 16; kind: "chevrons"; level: 1; color: barBpal.fg2 }
                                 MouseArea {
                                     anchors.fill: parent
-                                    onClicked: { overflowPop.ax = overChev.mapToItem(ui, 0, 0).x; ui.openPop("overflow", overflowPop.ax); }
+                                    onClicked: { overflowPopL.ax = overChev.mapToItem(ui, 0, 0).x; ui.openPop("overflow", overflowPopL.ax); }
                                 }
                             }
 
@@ -1668,7 +1688,7 @@ Scope {
                                             required property string actStop
                                             // Only animate while this pill is actually visible on screen (not hidden,
                                             // not auto-hidden, not tucked in a closed overflow shelf, not in Game Mode).
-                                            readonly property bool animActive: visible && liveActBtn.visible && win.visible && win.barShown && (!rightRow.over.liveActivity || overflowPop.shown) && actPulse && !barRef.reduceMotion && !barRef.gaming
+                                            readonly property bool animActive: visible && liveActBtn.visible && win.visible && win.barShown && (!rightRow.over.liveActivity || ui.pop === "overflow") && actPulse && !barRef.reduceMotion && !barRef.gaming
                                             height: 20; radius: 10
                                             width: actContent.implicitWidth + 14
                                             color: Qt.rgba(Qt.color(actColor).r, Qt.color(actColor).g, Qt.color(actColor).b, 0.24)
@@ -1692,7 +1712,7 @@ Scope {
                                                             width: 2; radius: 1
                                                             height: modelData
                                                             anchors.verticalCenter: parent.verticalCenter
-                                                            color: actPill.actColor
+                                                            color: barBpal.fg       // the pill is already tinted in actColor; bars in it would vanish
                                                             SequentialAnimation on height {
                                                                 running: actWaveBar.visible && actWaveRow.visible && actPill.animActive
                                                                 loops: Animation.Infinite
@@ -2377,22 +2397,10 @@ Scope {
                     // Built on the exact same architecture as MacShell's Control Center (`cc`):
                     // No opaque wrapper box — every tile, capsule, pill, and slider knob is its own independent piece of Liquid Glass (`CCTile` / `CCBtn` / `CCPill` / `CCSlider`)
                     // refracting the live windows + wallpaper directly beneath it, with staggered spring entrance, `MorphText`, and `ContourGlow`.
-                    Loader {
+                    PopLoader {
                         id: hubPopL
-                        z: 10
-                        // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
-                        // through hubPopL.item
-                        active: false
-                        sourceComponent: Component {
-                            MacHub {
-                                barCtx: barRef
-                                uiCtx: ui
-                                ccPalCtx: barCcPal
-                                hostLoader: hubPopL
-                                barHoverCtx: barHover
-                                screenSnapCtx: screenSnap
-                            }
-                        }
+                        open: ui.pop === "hub"
+                        Component.onCompleted: hubPopL.setSource(Qt.resolvedUrl("MacHub.qml"), { barCtx: barRef, uiCtx: ui, ccPalCtx: barCcPal, hostLoader: hubPopL, barHoverCtx: barHover, screenSnapCtx: screenSnap })
                     }
 
                     // tray hover tooltip (see ui.tipHover): a small frosted pill 6 px under the bar, centred under the icon
@@ -2423,70 +2431,36 @@ Scope {
                     }
 
                     // ═════════ battery popover (click the battery icon; macOS 27 Battery menu) ═════════
-                    Loader {
+                    PopLoader {
                         id: batPopL
-                        z: 10
-                        // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
-                        // through batPopL.item
-                        active: false
-                        sourceComponent: Component {
-                            BatteryPopover {
-                                id: batPop
-                                barRef: screenRoot.barRef
-                                uiRef: ui
-                                palRef: barPal
-                                batPopLoader: batPopL
-                            }
-                        }
+                        open: ui.pop === "bat"
+                        Component.onCompleted: batPopL.setSource(Qt.resolvedUrl("BatteryPopover.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, batPopLoader: batPopL })
                     }
 
                     // ═════════ weather popover (click the Weather item; same data as the desktop widget, no fetch of its own) ═════════
-                    Loader {
+                    PopLoader {
                         id: wxPopL
-                        z: 10
-                        // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1)
-                        active: false
-                        sourceComponent: Component {
-                            WeatherPopover {
-                                id: wxPop
-                                barRef: screenRoot.barRef
-                                uiRef: ui
-                                palRef: barPal
-                                wxPopLoader: wxPopL
-                            }
-                        }
+                        open: ui.pop === "weather"
+                        Component.onCompleted: wxPopL.setSource(Qt.resolvedUrl("WeatherPopover.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, wxPopLoader: wxPopL })
                     }
 
-                    Loader {
+                    PopLoader {
                         id: volPopL
-                        z: 10
-                        // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
-                        // through volPopL.item
-                        active: false
-                        sourceComponent: Component {
-                            VolumePopover {
-                                id: volPop
-                                barRef: screenRoot.barRef
-                                uiRef: ui
-                                palRef: barPal
-                                volPopLoader: volPopL
-                            }
-                        }
+                        open: ui.pop === "vol"
+                        Component.onCompleted: volPopL.setSource(Qt.resolvedUrl("VolumePopover.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, volPopLoader: volPopL })
                     }
 
                     // ═════════ keyboard layout popover (right-click the layout label) ═════════
-                    KeyboardLayoutPopover {
-                        id: kbPop
-                        barRef: screenRoot.barRef
-                        uiRef: ui
-                        palRef: barPal
+                    PopLoader {
+                        id: kbPopL
+                        open: ui.pop === "kb"
+                        Component.onCompleted: kbPopL.setSource(Qt.resolvedUrl("KeyboardLayoutPopover.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal })
                     }
 
-                    LiveTranscribePopover {
-                        id: txPop
-                        barRef: screenRoot.barRef
-                        uiRef: ui
-                        palRef: barPal
+                    PopLoader {
+                        id: txPopL
+                        open: ui.pop === "transcribe"
+                        Component.onCompleted: txPopL.setSource(Qt.resolvedUrl("LiveTranscribePopover.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal })
                     }
 
                     // ═════════ notification popups (top right, under the bar) ═════════
@@ -2496,6 +2470,10 @@ Scope {
                         width: ui.toastsShown ? toastArea.width : 0
                         height: ui.toastsShown ? toastArea.height : 0
                     }
+                    PopGeom { id: menuPop; it: menuPopL.item }
+                    PopGeom { id: cal; it: calL.item }
+                    PopGeom { id: trayPop; it: trayPopL.item }
+                    PopGeom { id: kbPop; it: kbPopL.item }
                     NotificationPopups {
                         id: toastArea
                         barRef: screenRoot.barRef
@@ -2510,73 +2488,61 @@ Scope {
                     }
 
                     // ═════════ notification centre (bell) r ═════════
-                    Loader {
+                    PopLoader {
                         id: notifPopL
-                        z: 10
-                        // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
-                        // through notifPopL.item
-                        active: false
-                        sourceComponent: Component {
-                            NotifCenterPanel {
-                                barCtx: barRef
-                                uiCtx: ui
-                                palCtx: barPal
-                                notifHistory: barNotifHist
-                                sysClock: barClock
-                                hostLoader: notifPopL
-                                screenModel: perScreen
-                            }
-                        }
+                        open: ui.pop === "notif"
+                        Component.onCompleted: notifPopL.setSource(Qt.resolvedUrl("NotifCenterPanel.qml"), { barCtx: barRef, uiCtx: ui, palCtx: barPal, notifHistory: barNotifHist, sysClock: barClock, hostLoader: notifPopL, screenModel: perScreen })
                     }
 
                     // ═════════ dropdown menu (Apple / app / File / Edit / … + Searchable Help + DBusMenu submenus) ═════════
                     Timer { id: helpFocusT; interval: 40; onTriggered: if (ui.pop === "help") helpSearchInput.forceActiveFocus() }
-                    AppMenuDropdown {
-                        id: menuPop
-                        barRef: screenRoot.barRef
-                        uiRef: ui
-                        panelPalRef: barPanelPal
+                    PopLoader {
+                        id: menuPopL
+                        open: ui.isMenu
+                        Component.onCompleted: menuPopL.setSource(Qt.resolvedUrl("AppMenuDropdown.qml"), { barRef: screenRoot.barRef, uiRef: ui, panelPalRef: barPanelPal })
                     }
 
                     // ═════════ system tray menu (right-click a tray icon) ═════════
-                    TrayMenuPopup {
-                        id: trayPop
-                        barRef: screenRoot.barRef
-                        uiRef: ui
-                        panelPalRef: barPanelPal
+                    PopLoader {
+                        id: trayPopL
+                        open: ui.pop === "tray"
+                        Component.onCompleted: trayPopL.setSource(Qt.resolvedUrl("TrayMenuPopup.qml"), { barRef: screenRoot.barRef, uiRef: ui, panelPalRef: barPanelPal })
                     }
 
                     // ═════════ menu bar overflow: the status items that did not fit, in a glass strip under the chevron ═════════
                     // Glass in the bar's tone (the items keep their bar colours); radius 14 like the menus = 6 (item hover) + 8 inset.
-                    MenuBarOverflow {
-                        id: overflowPop
-                        barRef: screenRoot.barRef
-                        uiRef: ui
-                        bpalRef: barBpal
-                        rightRowRef: rightRow
+                    PopLoader {
+                        id: overflowPopL
+                        property real ax: 0
+                        open: ui.pop === "overflow"
+                        Component.onCompleted: overflowPopL.setSource(Qt.resolvedUrl("MenuBarOverflow.qml"), { barRef: screenRoot.barRef, uiRef: ui, bpalRef: barBpal, rightRowRef: rightRow, ax: Qt.binding(function () { return overflowPopL.ax; }) })
                     }
                     // The overflowed items live here, not inside overflowPop: an item's "visible" includes its parents, and the bar
                     // sizes its slots from "visible", so a closed (invisible) popover would pull them back into the bar and loop.
                     Item {
                         id: overflowShelf
+                        readonly property var pop: barRef.loaderItem(overflowPopL)
                         z: 11
-                        x: overflowPop.x + 8 * overflowPop.scale
-                        y: overflowPop.y + 6 * overflowPop.scale
+                        x: pop ? pop.x + 8 * pop.scale : 0
+                        y: pop ? pop.y + 6 * pop.scale : 0
                         width: rightRow.slotX._shelf; height: 28
-                        scale: overflowPop.scale / barRef.barPopupScale * rightRow.scale
+                        scale: pop ? pop.scale / barRef.barPopupScale * rightRow.scale : 1
                         transformOrigin: Item.TopLeft
-                        opacity: overflowPop.opacity
-                        enabled: overflowPop.shown
+                        opacity: pop ? pop.opacity : 0
+                        enabled: ui.pop === "overflow"
                     }
 
                     // ═════════ Wi-Fi list (shared by the top-bar popover and the Control Center page) ═════════
                     Component {
                         id: wifiContent
-                        WifiContent {
-                            barRef: screenRoot.barRef
-                            uiRef: ui
-                            palRef: barPal
-                            wifiAfterRef: barWifiAfter
+                        // the Control Center page sets pp / showBack and listens to back() on this wrapper
+                        Loader {
+                            id: wifiC
+                            property var pp: barPal
+                            property bool showBack: false
+                            signal back()
+                            Component.onCompleted: wifiC.setSource(Qt.resolvedUrl("WifiContent.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, wifiAfterRef: barWifiAfter, pp: Qt.binding(function () { return wifiC.pp; }), showBack: Qt.binding(function () { return wifiC.showBack; }) })
+                            onLoaded: barRef.loaderItem(wifiC).back.connect(wifiC.back)
                         }
                     }
 
@@ -2667,10 +2633,14 @@ Scope {
                     // ═════════ Bluetooth list (shared by the top-bar popover and the Control Center page) ═════════
                     Component {
                         id: btContent
-                        BluetoothContent {
-                            barRef: screenRoot.barRef
-                            uiRef: ui
-                            palRef: barPal
+                        // the Control Center page sets pp / showBack and listens to back() on this wrapper
+                        Loader {
+                            id: btC
+                            property var pp: barPal
+                            property bool showBack: false
+                            signal back()
+                            Component.onCompleted: btC.setSource(Qt.resolvedUrl("BluetoothContent.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, pp: Qt.binding(function () { return btC.pp; }), showBack: Qt.binding(function () { return btC.showBack; }) })
+                            onLoaded: barRef.loaderItem(btC).back.connect(btC.back)
                         }
                     }
 
@@ -2752,42 +2722,26 @@ Scope {
                     }
 
                     // ═════════ System Monitor Popover (Activity Monitor style) ═════════
-                    SystemMonitorPopover {
-                        id: sysPop
-                        barRef: screenRoot.barRef
-                        uiRef: ui
-                        panelPalRef: barPanelPal
+                    PopLoader {
+                        id: sysPopL
+                        open: ui.pop === "sys"
+                        Component.onCompleted: sysPopL.setSource(Qt.resolvedUrl("SystemMonitorPopover.qml"), { barRef: screenRoot.barRef, uiRef: ui, panelPalRef: barPanelPal })
                     }
 
                     // ═════════ calendar ═════════
-                    CalendarPopover {
-                        id: cal
-                        barRef: screenRoot.barRef
-                        uiRef: ui
-                        palRef: barPal
-                        clockRef: barClock
+                    PopLoader {
+                        id: calL
+                        open: ui.pop === "cal"
+                        Component.onCompleted: calL.setSource(Qt.resolvedUrl("CalendarPopover.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, clockRef: barClock })
                     }
 
                     // ═════════ Control Center ═════════
                     // No panel behind it: every tile and every button is its own piece of Liquid Glass.
-                    Loader {
+                    PopLoader {
                         id: ccL
-                        z: 10
                         asynchronous: true
-                        // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
-                        // through ccL.item
-                        active: false
-                        sourceComponent: Component {
-                            ControlCenterPanel {
-                                barCtx: barRef
-                                uiCtx: ui
-                                ccPalCtx: barCcPal
-                                palCtx: barPal
-                                hostLoader: ccL
-                                wifiContentComp: wifiContent
-                                btContentComp: btContent
-                            }
-                        }
+                        open: ui.pop === "cc"
+                        Component.onCompleted: ccL.setSource(Qt.resolvedUrl("ControlCenterPanel.qml"), { barCtx: barRef, uiCtx: ui, ccPalCtx: barCcPal, palCtx: barPal, hostLoader: ccL, wifiContentComp: wifiContent, btContentComp: btContent })
                     }
                 }
             }
@@ -2799,7 +2753,8 @@ Scope {
                 sourceComponent: PanelWindow {
                 id: swWin
                 screen: perScreen.modelData
-                readonly property bool shown: (barRef.swOpen && ui.toastScreen) || swPanel.opacity > 0
+                readonly property var panel: barRef.loaderItem(swPanelL)
+                readonly property bool shown: (barRef.swOpen && ui.toastScreen) || (!!panel && panel.opacity > 0)
                 property bool countedPop: false
                 function syncPopCount() {
                     if (shown && !countedPop) { countedPop = true; barRef.popCount += 1; }
@@ -2840,17 +2795,13 @@ Scope {
                         onLoaded: { var it = barRef.loaderItem(swBackdrop); it.regionOnly = true;
                                     it.hostShown = Qt.binding(function () { return swWin.visible; });
                                     it.needed = Qt.binding(function () { return swWin.visible; });
-                                    it.region = Qt.binding(function () { return Qt.rect(swPanel.x - 96, swPanel.y - 96, swPanel.width + 192, swPanel.height + 192); }); }
+                                    it.region = Qt.binding(function () { var p = swWin.panel; return p ? Qt.rect(p.x - 96, p.y - 96, p.width + 192, p.height + 192) : Qt.rect(0, 0, 0, 0); }); }
                     }
                     MouseArea { anchors.fill: parent; onPressed: barRef.swCommit() }      // a click anywhere switches to the selected app
 
-                    WindowSwitcherPanel {
-                        id: swPanel
-                        barRef: screenRoot.barRef
-                        uiRef: ui
-                        palRef: barPal
-                        swRootRef: swRoot
-                        swBackdropRef: swBackdrop
+                    Loader {
+                        id: swPanelL
+                        Component.onCompleted: swPanelL.setSource(Qt.resolvedUrl("WindowSwitcherPanel.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, swRootRef: swRoot, swBackdropRef: swBackdrop })
                     }
                 }
                 }
@@ -3168,13 +3119,13 @@ Scope {
                                                     cache: false
                                                     playing: true
                                                 }
-                                                // live: true because the preview animates; the Loader only exists for the
-                                                // one hovered/selected tile, so this is at most one FBO at a time.
+                                                // live while the picker is on screen because the preview animates; the Loader only exists
+                                                // for the one hovered/selected tile, so this is at most one FBO at a time.
                                                 ShaderEffectSource {
                                                     id: wpTilePreviewTex
                                                     sourceItem: wpTilePreview
                                                     hideSource: true
-                                                    live: true
+                                                    live: wpWin.visible
                                                     smooth: true
                                                 }
                                                 ShaderEffect {
@@ -3534,16 +3485,7 @@ Scope {
                         id: spotUi
                         anchors.fill: parent
                         active: ui.pop === "spot" || spotWin.spotEver
-                        sourceComponent: Component {
-                            SpotlightPanel {
-                                barCtx: barRef
-                                uiCtx: ui
-                                panelPalCtx: barPanelPal
-                                palCtx: barPal
-                                spotBackdropCtx: spotBackdrop
-                                spotWinCtx: spotWin
-                            }
-                        }
+                        Component.onCompleted: spotUi.setSource(Qt.resolvedUrl("SpotlightPanel.qml"), { barCtx: barRef, uiCtx: ui, panelPalCtx: barPanelPal, palCtx: barPal, spotBackdropCtx: spotBackdrop, spotWinCtx: spotWin })
                     }
                 }
             }

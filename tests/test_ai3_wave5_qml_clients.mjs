@@ -320,7 +320,10 @@ function arrowHandler(src, id, handlerName) {
     assert.match(wt, /source:\s*Qt\.resolvedUrl\("WritingToolsWindow\.qml"\)/);
     // AI7-Wave 7: match the real code — strip // comments first, accept the typed-cast and the plain form.
     const wtNoComments = wt.replace(/\/\/[^\n]*/g, "");
-    assert.match(wtNoComments, /^\s*onLoaded:\s*if\s*\(item\)\s*(?:\(item\s+as\s+WritingToolsWindow\)|item)\.wt\s*=\s*root\b/m);
+    // the window gets `wt` through an untyped helper: an `as WritingToolsWindow` cast would compile the window at startup
+    assert.match(wtNoComments, /^\s*onLoaded:\s*root\.attachWindow\(item\)/m);
+    assert.match(wtNoComments, /function attachWindow\(win\)\s*\{\s*win\.wt\s*=\s*root;/);
+    assert.doesNotMatch(wtNoComments, /\bas\s+WritingToolsWindow\b/);
     assert.match(wtWin, /\bPanelWindow\b/);
     assert.match(wtWin, /screen:\s*root\.openScreen/);
     assert.ok(!wt.includes("Object.fromEntries") && !wtWin.includes("Object.fromEntries"), "no Object.fromEntries in Qt6 QML");

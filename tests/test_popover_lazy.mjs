@@ -35,8 +35,8 @@ function assertSealed(loader, ids) {
 const spot = loaderBlock("spotUi");
 const spotPanel = read("SpotlightPanel");
 assert.match(spot.text, /active: ui\.pop === "spot" \|\| spotWin\.spotEver/, "Spotlight is not loaded on open / kept afterwards");
-assert.match(spot.text, /sourceComponent: Component \{\s*\n\s*SpotlightPanel \{/, "Spotlight tree is not the external SpotlightPanel component");
-assert.doesNotMatch(spot.text, /createObject|setSource/, "Spotlight must use a declarative sourceComponent");
+assert.match(spot.text, /^Loader \{\n\s*id: spotUi\n[\s\S]*?Component\.onCompleted: spotUi\.setSource\(Qt\.resolvedUrl\("SpotlightPanel\.qml"\), \{/, "Spotlight tree is not the external SpotlightPanel file loaded by URL");
+assert.doesNotMatch(bar, /\bSpotlightPanel \{/, "SpotlightPanel must not be instantiated statically (compiled at startup)");
 assert.match(bar, /onOpenishChanged: \{[^}]*else spotEver = true;/, "spotEver is not latched on the first open");
 assert.match(spotPanel, /id: spotRoot/, "SpotlightPanel.qml has no spotRoot id");
 // first open: ui.onPopChanged ran before the tree existed, so the tree kicks the search focus itself
@@ -47,7 +47,7 @@ for (const fn of ["clearSearchInputs", "focusSearch", "searchTextEmpty"]) {
     assert.match(bar.slice(0, spot.open), new RegExp(`(?:spotUi\\.item|su)\\.${fn}\\(`), `${fn} is not called through spotUi.item`);
 }
 
-// ── R3-K1: Hub, Control Center and Notification Centre are external files; the smaller popovers stay inline ──
+// ── R3-K1: the popovers are external files loaded by URL on their first open (PopLoader); Wi-Fi/Bluetooth shells stay inline ──
 const EXTRACTED = {
     hubPopL: ["hub", "MacHub", "hubPop"],
     notifPopL: ["notif", "NotifCenterPanel", "notifPop"],
@@ -55,7 +55,20 @@ const EXTRACTED = {
     batPopL: ["bat", "BatteryPopover", "batPop"],
     wxPopL: ["weather", "WeatherPopover", "wxPop"],
     volPopL: ["vol", "VolumePopover", "volPop"],
+    kbPopL: ["kb", "KeyboardLayoutPopover", "kbPop"],
+    txPopL: ["transcribe", "LiveTranscribePopover", "txPop"],
+    trayPopL: ["tray", "TrayMenuPopup", "trayPop"],
+    overflowPopL: ["overflow", "MenuBarOverflow", "overflowPop"],
+    sysPopL: ["sys", "SystemMonitorPopover", "sysPop"],
+    calL: ["cal", "CalendarPopover", "cal"],
 };
+// PopLoader: inactive until opened, setSource by URL, unloaded only by its idle timer while closed (reopening cancels it)
+const popLoader = bar.match(/component PopLoader: Loader \{[\s\S]*?\n    \}/)?.[0];
+assert.ok(popLoader, "PopLoader component missing");
+assert.match(popLoader, /\n\s*active: false\n/, "popovers must start inactive");
+assert.match(popLoader, /onOpenChanged: if \(open\) \{ popIdleT\.stop\(\); active = true; \} else popIdleT\.restart\(\)/);
+assert.match(popLoader, /Timer \{ id: popIdleT; interval: 45000; onTriggered: if \(!popLoader\.open\) popLoader\.active = false \}/);
+assert.match(bar, /PopLoader \{\s*\n\s*id: menuPopL\n\s*open: ui\.isMenu\n\s*Component\.onCompleted: menuPopL\.setSource\(Qt\.resolvedUrl\("AppMenuDropdown\.qml"\), \{/);
 const INLINE = { wifiPopL: ["wifi", "wifiPop"], btPopL: ["bt", "btPop"] };
 const onPop = bar.match(/var lazyPop = \{([^}]*)\}\[pop\];\s*\n\s*if \(lazyPop\) lazyPop\.active = true;/);
 assert.ok(onPop, "ui.onPopChanged does not switch the popover Loaders on");
@@ -70,11 +83,10 @@ for (const [pidL, [name, innerId]] of Object.entries(INLINE)) {
 }
 for (const [pidL, [name, type, innerId]] of Object.entries(EXTRACTED)) {
     const l = loaderBlock(pidL);
-    assert.match(onPop[1], new RegExp(`\\b${name}: ${pidL}\\b`), `${pidL} is not activated for "${name}"`);
-    assert.match(l.text, /active: false/, `${pidL} is not initially inactive`);
-    assert.match(l.text, new RegExp(`(?:sourceComponent: Component \\{\\s*\\n\\s*)?${type} \\{`), `${pidL} is not the external ${type} component`);
-    assert.doesNotMatch(l.text, /createObject|setSource/);
-    assert.doesNotMatch(bar, new RegExp(`${pidL}\\.active = false`), `${pidL} is unloaded again`);
+    assert.ok(bar.slice(l.open - 3, l.open) === "Pop", `${pidL} is not a PopLoader`);
+    assert.match(l.text, new RegExp(`open: ui\\.pop === "${name}"\\n\\s*Component\\.onCompleted: ${pidL}\\.setSource\\(Qt\\.resolvedUrl\\("${type}\\.qml"\\), \\{`), `${pidL} does not load ${type}.qml on "${name}"`);
+    assert.doesNotMatch(bar, new RegExp(`\\b${type} \\{`), `${type} must not be instantiated statically (compiled at startup)`);
+    assert.doesNotMatch(bar, new RegExp(`${pidL}\\.active = `), `${pidL} is switched outside its PopLoader`);
     assert.match(read(type), new RegExp(`\\bid: ${innerId}\\b`), `${type}.qml has no ${innerId} id`);
     assertSealed(l, [innerId]);
 }

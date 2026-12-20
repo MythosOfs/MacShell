@@ -457,8 +457,9 @@ test("R2-PERF-004: all infinite animations in MacBar.qml and LiveTranscribePopov
         const actWaveRow = { visible: st.actKind === "wave" && st.visible };
         const actWaveBar = { visible: actWaveRow.visible };
         const actPulseDot = { visible: st.actKind !== "wave" && st.visible };
-        const animActive = new Function("visible", "actPulse", "liveActBtn", "win", "rightRow", "overflowPop", "root", "barRef",
-            `return !!(${animActiveExpr});`)(st.visible, st.actPulse, st.liveActBtn, st.win, st.rightRow, st.overflowPop, st.root, st.root);
+        const ui = { pop: st.overflowPop.shown ? "overflow" : "" };
+        const animActive = new Function("visible", "actPulse", "liveActBtn", "win", "rightRow", "overflowPop", "root", "barRef", "ui",
+            `return !!(${animActiveExpr});`)(st.visible, st.actPulse, st.liveActBtn, st.win, st.rightRow, st.overflowPop, st.root, st.root, ui);
         const actPill = { animActive };
         const wave = new Function("actWaveBar", "actWaveRow", "actPill", `return !!(${waveRunExpr});`)(actWaveBar, actWaveRow, actPill);
         const dot = new Function("actPulseDot", "actPill", `return !!(${dotRunExpr});`)(actPulseDot, actPill);

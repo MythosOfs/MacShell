@@ -87,7 +87,8 @@ function extractFn(src, name) {
 
 // ── 4. Control Center & Spotlight First-Open (no permanent preloading!) ──
 {
-    assert.match(bar, /id: ccL\s*\n\s*z: 10\s*\n\s*asynchronous: true[\s\S]*?active: false/);
+    assert.match(bar, /PopLoader \{\s*\n\s*id: ccL\s*\n\s*asynchronous: true/);
+    assert.match(bar, /component PopLoader: Loader \{[^}]*?\n\s*active: false\n/, "popover Loaders must start inactive");
     assert.match(bar, /onVisibleChanged: if \(visible\) Qt\.callLater\(function \(\) \{ if \(cc\.visible\) \{ barCtx\.refreshBrightness\(\); barCtx\.refreshKbBrightness\(\); barCtx\.refreshAirDrop\(\); \} \}\)/);
     assert.doesNotMatch(bar, /onSpotEverChanged:\s*root\.emojiEnsure\(\)/);
     assert.match(bar, /active: ui\.pop === "spot" \|\| spotWin\.spotEver/, "Spotlight must stay lazy (no eager preload)");

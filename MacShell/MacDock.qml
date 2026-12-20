@@ -484,7 +484,12 @@ Scope {
     LazyLoader {
         id: prefsLoader
     }
-    readonly property var prefsWindow: (prefsLoader.item as SettingsWindowHost) ? (prefsLoader.item as SettingsWindowHost).window : null
+    // untyped on purpose: an `as SettingsWindowHost` cast makes QML compile the host and SettingsWindow.qml at startup
+    readonly property var prefsWindow: { var host = root.loaderItem(prefsLoader); return host ? host.window : null; }
+    // a closed Settings window is destroyed 45 s later so its window, GL context and textures do not stay resident
+    readonly property bool prefsShown: !!prefsWindow && prefsWindow.visible
+    onPrefsShownChanged: if (prefsShown) prefsUnloadT.stop(); else prefsUnloadT.restart()
+    Timer { id: prefsUnloadT; interval: 45000; onTriggered: if (!root.prefsShown) prefsLoader.active = false }
 
     property string dockPosition: "bottom"     // "bottom" | "left" | "right"
     readonly property bool isVertical: DockLogic.isVerticalPosition(dockPosition)
@@ -647,7 +652,8 @@ Scope {
         root.ensureUserName();
         if (prefsLoader.source === "") prefsLoader.source = Qt.resolvedUrl("SettingsWindowHost.qml");
         prefsLoader.active = true;
-        if (prefsLoader.item as SettingsWindowHost) (prefsLoader.item as SettingsWindowHost).ensure(root);
+        var host = root.loaderItem(prefsLoader);
+        if (host) host.ensure(root);
         if (!prefsWindow) return;
         if (bar) {
             darkMode = bar.darkMode;
@@ -2412,6 +2418,7 @@ Scope {
                 Behavior on strength { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
                 property int glassBurstTick: 0
+                property int glassWindows: 0       // backdrop windows that reach the Dock glass
                 property real lastUiBurstMs: 0
                 function pokeGlass() {
                     var now = Date.now();
@@ -2515,7 +2522,7 @@ Scope {
                             id: flatSrc
                             visible: false
                             sourceItem: null
-                            live: !ui.tucked
+                            live: false
                             hideSource: false
                         }
                         // Edge padding is handled by mirrorUV() in liquidglass.frag: the shader mirror-addresses
@@ -2550,6 +2557,7 @@ Scope {
                             sourceSize.width: flatRoot.ts > 0 ? bd.width * flatRoot.ts : bd.width
                             smooth: true
                             source: FileUrl.fromPath(bd.shownPath)
+                            onStatusChanged: ui.pokeGlass()     // the glass FBOs hold their last frame while idle
                         }
                         Image {
                             id: wpNext
@@ -2610,7 +2618,11 @@ Scope {
                                 // live window captures every time a window brushes past the dock is what the compositor can choke on
                                 property bool near: false
                                 onNearNowChanged: { if (nearNow) { nearHold.stop(); near = true; } else nearHold.restart(); }
-                                Component.onCompleted: near = nearNow
+                                // windows reaching the glass keep its FBO chain live (their captures stream or take idle snaps)
+                                readonly property bool reachesGlass: overlap && visible
+                                onReachesGlassChanged: ui.glassWindows += reachesGlass ? 1 : -1
+                                Component.onCompleted: { near = nearNow; if (reachesGlass) ui.glassWindows++; }
+                                Component.onDestruction: if (reachesGlass) ui.glassWindows--
                                 Timer { id: nearHold; interval: 2500; onTriggered: gw.near = gw.nearNow }
                                 // SafeCapture (not a Loader + bare ScreencopyView): a capture is never destroyed while a frame is in flight.
                                 // `want` going null stops the stream at once but keeps the source for a moment (see SafeCapture.qml); that is
@@ -2831,11 +2843,28 @@ Scope {
                             readonly property real capY: root.isVertical
                                                          ? (ui.height - capH) / 2
                                                          : (ui.height - root.margin - dock.height + (win.modelData.height - ui.height) - padPx - margin)
+                            // The FBO chain below re-renders only while something on or behind the Dock can change: hover / magnification,
+                            // a window reaching the glass, a playing live wallpaper, or the 1.5 s after any Dock / compositor event.
+                            // At static idle it holds its last frame; a scheduleUpdate() takes the final one when it goes idle.
+                            readonly property bool fboLive: !ui.tucked && !ui.menuOpen
+                                && (ui.active || ui.strength > 0 || hh.hovered || ui.glassWindows > 0 || fboBurst.running
+                                    || (root.glassLive && !!root.bar && root.bar.glassVideo !== ""))
+                            onFboLiveChanged: if (!fboLive && !ui.tucked && !ui.menuOpen) { bsrc.scheduleUpdate(); bblur.scheduleUpdate(); if (bn > 1.0) bblur2.scheduleUpdate(); }
+                            onBnChanged: fboBurst.restart()
+                            onDsChanged: fboBurst.restart()
+                            onCapXChanged: fboBurst.restart()
+                            onCapYChanged: fboBurst.restart()
+                            onCapWChanged: fboBurst.restart()
+                            onCapHChanged: fboBurst.restart()
+                            Timer { id: fboBurst; interval: 1500; running: true }
+                            Connections { target: ui; function onGlassBurstTickChanged() { fboBurst.restart(); } }
+                            Connections { target: root; function onGlassBurstTickChanged() { fboBurst.restart(); } }
+                            Connections { target: glassBackdrop; function onLoaded() { fboBurst.restart(); } }
                             ShaderEffectSource {
                                 id: bsrc
                                 sourceItem: glassBackdrop.item
                                 hideSource: true
-                                live: !ui.tucked && !ui.menuOpen
+                                live: dg.fboLive
                                 visible: false
                                 sourceRect: Qt.rect(dg.capX, dg.capY, dg.capW, dg.capH)
                                 textureSize: Qt.size(Math.max(1, Math.round(dg.capW * dg.ds)), Math.max(1, Math.round(dg.capH * dg.ds)))
@@ -2855,7 +2884,7 @@ Scope {
                             ShaderEffectSource {
                                 id: bblur
                                 sourceItem: bblurFx
-                                live: !ui.tucked && !ui.menuOpen
+                                live: dg.fboLive
                                 visible: false
                             }
                             MultiEffect {
@@ -2873,7 +2902,7 @@ Scope {
                                 id: bblur2
                                 // the 2nd pass is a pure copy unless the blur radius exceeds one pass: skip it then (same pixels, one GPU pass less)
                                 sourceItem: dg.bn > 1.0 ? bblur2Fx : null
-                                live: !ui.tucked && !ui.menuOpen
+                                live: dg.bn > 1.0 && dg.fboLive
                                 visible: false
                             }
                             ShaderEffect {

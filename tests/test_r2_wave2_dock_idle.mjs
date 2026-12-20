@@ -424,7 +424,12 @@ function extractBlock(src, header) {
     assert.doesNotMatch(dockCode, /\bSettingsWindow\s*\{/, "MacDock.qml must not reference SettingsWindow type inline (eager compile)");
     const loaderBlock = extractBlock(dockQml, "LazyLoader {\n        id: prefsLoader");
     assert.doesNotMatch(loaderBlock, /source:|component:/, "prefsLoader must start without source or inline component");
-    assert.match(dockQml, /readonly property var prefsWindow:\s*\(prefsLoader\.item as SettingsWindowHost\) \? \(prefsLoader\.item as SettingsWindowHost\)\.window : null/);
+    // untyped access: an `as SettingsWindowHost` cast compiles the host and SettingsWindow.qml at startup
+    assert.doesNotMatch(dockCode, /\bas\s+SettingsWindowHost\b/, "MacDock.qml must not cast to SettingsWindowHost (eager compile)");
+    assert.match(dockQml, /readonly property var prefsWindow:\s*\{\s*var host = root\.loaderItem\(prefsLoader\);\s*return host \? host\.window : null;\s*\}/);
+    // a closed Settings window is unloaded after 45 s idle; reopening cancels the timer
+    assert.match(dockQml, /onPrefsShownChanged:\s*if \(prefsShown\) prefsUnloadT\.stop\(\); else prefsUnloadT\.restart\(\)/);
+    assert.match(dockQml, /Timer \{ id: prefsUnloadT; interval: 45000; onTriggered: if \(!root\.prefsShown\) prefsLoader\.active = false \}/);
 
     // SettingsWindowHost.qml contract
     assert.match(hostQml, /\bScope\s*\{/);
@@ -467,7 +472,7 @@ function extractBlock(src, header) {
         appearanceMode: "dark",
         bar: { darkMode: false, appearanceMode: "light" },
         Qt: { resolvedUrl: (u) => `file:///MacShell/${u}` },
-        root: { ensureUserName: () => {} },
+        root: { ensureUserName: () => {}, loaderItem: (ld) => ld ? ld.item : null },
         prefsLoader,
         get prefsWindow() { return prefsLoader.item ? prefsLoader.item.window : null; },
     });

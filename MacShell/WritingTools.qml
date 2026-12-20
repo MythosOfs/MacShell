@@ -335,6 +335,10 @@ Scope {
         id: winLoader
         active: root.open || keepT.running
         source: Qt.resolvedUrl("WritingToolsWindow.qml")
-        onLoaded: if (item) (item as WritingToolsWindow).wt = root
+        onLoaded: root.attachWindow(item)
+    }
+    // untyped parameter: an `as WritingToolsWindow` cast would compile the window file at startup
+    function attachWindow(win) {
+        win.wt = root;
     }
 }

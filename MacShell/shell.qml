@@ -54,19 +54,53 @@ ShellRoot {
         // the single settings window lives in MacDock.qml; everything else reaches it through here
         property var bar: macBar
         property var dock: macDock
-        property var widgets: macWidgets
-        property var desktop: desktopIcons
-        property var clock: clockApp
-        property var about: aboutApp
-        property var decor: windowDecor
-        property var minimizeFx: minimizeFxObj
-        property var wm: windowMgmt
-        property var mc: missionControl
-        property var quickLook: quickLookObj
-        property var capture: captureSuite
-        property var dialogs: systemDialogsObj
-        property var polkit: polkitAuthObj
-        property var eco: ecoApps
+        property var widgets: widgetsL.item
+        property var desktop: desktopL.item
+        property var clock: clockL.item
+        property var decor: decorL.item
+        property var wm: wmL.item
+        // on-demand modules: until the first call the hub hands out a stub that loads the module and runs the call
+        property var about: aboutL.item || ({
+            open: (...a) => shellRoot.mod(aboutL).open(...a),
+            toggle: (...a) => shellRoot.mod(aboutL).toggle(...a)
+        })
+        property var minimizeFx: minimizeL.item || ({
+            play: (...a) => shellRoot.mod(minimizeL).play(...a)
+        })
+        property var mc: mcL.item || ({
+            toggleMission: (...a) => shellRoot.mod(mcL).toggleMission(...a),
+            openMission: (...a) => shellRoot.mod(mcL).openMission(...a),
+            toggleExpose: (...a) => shellRoot.mod(mcL).toggleExpose(...a),
+            openExpose: (...a) => shellRoot.mod(mcL).openExpose(...a)
+        })
+        property var quickLook: quickLookL.item || ({
+            openPath: (...a) => shellRoot.mod(quickLookL).openPath(...a),
+            togglePath: (...a) => shellRoot.mod(quickLookL).togglePath(...a)
+        })
+        property var capture: captureL.item || ({
+            openToolbar: (...a) => shellRoot.mod(captureL).openToolbar(...a),
+            toggleToolbar: (...a) => shellRoot.mod(captureL).toggleToolbar(...a),
+            openMarkup: (...a) => shellRoot.mod(captureL).openMarkup(...a),
+            showThumbnail: (...a) => shellRoot.mod(captureL).showThumbnail(...a)
+        })
+        property var dialogs: dialogsL.item || ({
+            openActivity: (...a) => shellRoot.mod(dialogsL).openActivity(...a),
+            toggleActivity: (...a) => shellRoot.mod(dialogsL).toggleActivity(...a),
+            openForceQuit: (...a) => shellRoot.mod(dialogsL).openForceQuit(...a),
+            toggleForceQuit: (...a) => shellRoot.mod(dialogsL).toggleForceQuit(...a)
+        })
+        property var polkit: polkitL.item || ({
+            promptAction: (...a) => shellRoot.mod(polkitL).promptAction(...a)
+        })
+        property var eco: ecoL.item || ({
+            openContinuity: (...a) => shellRoot.mod(ecoL).openContinuity(...a),
+            toggleContinuity: (...a) => shellRoot.mod(ecoL).toggleContinuity(...a),
+            shareFile: (...a) => shellRoot.mod(ecoL).shareFile(...a),
+            openTimeMachine: (...a) => shellRoot.mod(ecoL).openTimeMachine(...a),
+            toggleTimeMachine: (...a) => shellRoot.mod(ecoL).toggleTimeMachine(...a),
+            openFinder: (...a) => shellRoot.mod(ecoL).openFinder(...a),
+            toggleFinder: (...a) => shellRoot.mod(ecoL).toggleFinder(...a)
+        })
         function openSettings(pane) { macDock.openPrefs(pane); }
 
         // set by MacBar / MacDock / WindowDecor / WindowMgmt (Binding elements) when they need live window geometry
@@ -904,28 +938,45 @@ ShellRoot {
 
     MacBar { id: macBar; hub: sharedHub }
     MacDock { id: macDock; hub: sharedHub; bar: macBar }
+    // Every other module is loaded by URL, so startup compiles only the bar and the Dock. Modules with background work
+    // (desktop, widgets, window decor, alarms, hot corners) load right after startup; the rest on their first call.
+    // each one sets its file with setSource(Qt.resolvedUrl("<File>.qml"), { hub: sharedHub }) in Component.onCompleted
+    component Module: Loader {
+        active: false
+    }
+    // the module, loaded on first use; the Loader is synchronous, so the caller's call runs right away
+    function mod(l) { l.active = true; return l.item; }
+    // closing or stopping something that was never loaded must not compile it
+    function loaded(l) { return l.item; }
     // Keep the desktop layer below widgets; desktop placement also reserves each widget's live footprint.
-    Desktop { id: desktopIcons; hub: sharedHub }
-    MacWidgets { id: macWidgets; hub: sharedHub }
+    Module { id: desktopL; Component.onCompleted: desktopL.setSource(Qt.resolvedUrl("Desktop.qml"), { hub: sharedHub }) }
+    Module { id: widgetsL; Component.onCompleted: widgetsL.setSource(Qt.resolvedUrl("MacWidgets.qml"), { hub: sharedHub }) }
     // The Settings toggle governs the app; a manual components.json override wins when present.
-    ClockApp { id: clockApp; hub: sharedHub; appEnabled: manualOverride ? manualVal : macBar.clockAppEnabled }
-    AboutApp { id: aboutApp; hub: sharedHub }
-    WindowDecor { id: windowDecor; hub: sharedHub }
-    MinimizeFx { id: minimizeFxObj; hub: sharedHub; effect: macDock.minimizeEffect; speed: macDock.minimizeSpeed }
-    WindowMgmt { id: windowMgmt; hub: sharedHub }
-    MissionControl { id: missionControl; hub: sharedHub }
-    QuickLook { id: quickLookObj; hub: sharedHub }
-    CaptureSuite { id: captureSuite; hub: sharedHub }
-    SystemDialogs { id: systemDialogsObj; hub: sharedHub }
-    WritingTools { id: writingTools; hub: sharedHub }
-    PolkitAuth { id: polkitAuthObj; hub: sharedHub }
-    EcosystemApps { id: ecoApps; hub: sharedHub }
+    Module {
+        id: clockL
+        Component.onCompleted: clockL.setSource(Qt.resolvedUrl("ClockApp.qml"), { hub: sharedHub })
+        onLoaded: { var c = shellRoot.mod(clockL); c.appEnabled = Qt.binding(function () { return c.manualOverride ? c.manualVal : macBar.clockAppEnabled; }); }
+    }
+    Module { id: decorL; Component.onCompleted: decorL.setSource(Qt.resolvedUrl("WindowDecor.qml"), { hub: sharedHub }) }
+    Module { id: wmL; Component.onCompleted: wmL.setSource(Qt.resolvedUrl("WindowMgmt.qml"), { hub: sharedHub }) }
+    Module {
+        id: minimizeL
+        Component.onCompleted: minimizeL.setSource(Qt.resolvedUrl("MinimizeFx.qml"), { hub: sharedHub })
+        onLoaded: { var m = shellRoot.mod(minimizeL); m.effect = Qt.binding(function () { return macDock.minimizeEffect; }); m.speed = Qt.binding(function () { return macDock.minimizeSpeed; }); }
+    }
+    Module { id: aboutL; Component.onCompleted: aboutL.setSource(Qt.resolvedUrl("AboutApp.qml"), { hub: sharedHub }) }
+    Module { id: mcL; Component.onCompleted: mcL.setSource(Qt.resolvedUrl("MissionControl.qml"), { hub: sharedHub }) }
+    Module { id: quickLookL; Component.onCompleted: quickLookL.setSource(Qt.resolvedUrl("QuickLook.qml"), { hub: sharedHub }) }
+    Module { id: captureL; Component.onCompleted: captureL.setSource(Qt.resolvedUrl("CaptureSuite.qml"), { hub: sharedHub }) }
+    Module { id: dialogsL; Component.onCompleted: dialogsL.setSource(Qt.resolvedUrl("SystemDialogs.qml"), { hub: sharedHub }) }
+    Module { id: writingL; Component.onCompleted: writingL.setSource(Qt.resolvedUrl("WritingTools.qml"), { hub: sharedHub }) }
+    Module { id: polkitL; Component.onCompleted: polkitL.setSource(Qt.resolvedUrl("PolkitAuth.qml"), { hub: sharedHub }) }
+    Module { id: ecoL; Component.onCompleted: ecoL.setSource(Qt.resolvedUrl("EcosystemApps.qml"), { hub: sharedHub }) }
 
     Component.onCompleted: {
         sharedHub.bar = macBar;
         sharedHub.dock = macDock;
-        sharedHub.widgets = macWidgets;
-        sharedHub.desktop = desktopIcons;
+        Qt.callLater(function () { [desktopL, widgetsL, clockL, decorL, wmL].forEach(function (l) { l.active = true; }); });
     }
 
     // reopen settings even when both the Dock and the Menu Bar are disabled:
@@ -940,10 +991,10 @@ ShellRoot {
     // qs -c MacShell ipc call clock open | tab alarms | stop | snooze
     IpcHandler {
         target: "clock"
-        function open(): void { clockApp.open(); }
-        function tab(name: string): void { clockApp.open(name); }
-        function stop(): void { clockApp.stopRing(); }
-        function snooze(): void { clockApp.snooze(); }
+        function open(): void { shellRoot.mod(clockL).open(); }
+        function tab(name: string): void { shellRoot.mod(clockL).open(name); }
+        function stop(): void { shellRoot.mod(clockL).stopRing(); }
+        function snooze(): void { shellRoot.mod(clockL).snooze(); }
     }
     // qs -c MacShell ipc call transcribe toggle | start | stop | summary | open
     IpcHandler {
@@ -960,9 +1011,9 @@ ShellRoot {
     // qs -c MacShell ipc call about open | close | toggle      (the Apple menu's "About This Linux")
     IpcHandler {
         target: "about"
-        function open(): void { aboutApp.open(); }
-        function close(): void { aboutApp.close(); }
-        function toggle(): void { aboutApp.toggle(); }
+        function open(): void { shellRoot.mod(aboutL).open(); }
+        function close(): void { var it = shellRoot.loaded(aboutL); if (it) it.close(); }
+        function toggle(): void { shellRoot.mod(aboutL).toggle(); }
     }
     IpcHandler {
         target: "notifications"
@@ -1000,9 +1051,9 @@ ShellRoot {
     // qs -c MacShell ipc call windecor toggle | on | off
     IpcHandler {
         target: "windecor"
-        function toggle(): void { windowDecor.enabled = !windowDecor.enabled; }
-        function on(): void { windowDecor.enabled = true; }
-        function off(): void { windowDecor.enabled = false; }
+        function toggle(): void { var d = shellRoot.mod(decorL); d.enabled = !d.enabled; }
+        function on(): void { shellRoot.mod(decorL).enabled = true; }
+        function off(): void { shellRoot.mod(decorL).enabled = false; }
     }
     // qs -c MacShell ipc call minimize active | restoreLast
     IpcHandler {
@@ -1013,55 +1064,55 @@ ShellRoot {
     // qs -c MacShell ipc call missioncontrol toggle | open | close
     IpcHandler {
         target: "missioncontrol"
-        function toggle(): void { missionControl.toggleMission(""); }
-        function open(): void { missionControl.openMission(""); }
-        function close(): void { missionControl.close(); }
+        function toggle(): void { shellRoot.mod(mcL).toggleMission(""); }
+        function open(): void { shellRoot.mod(mcL).openMission(""); }
+        function close(): void { var it = shellRoot.loaded(mcL); if (it) it.close(); }
     }
     // qs -c MacShell ipc call expose toggle | open | close | app <class>
     IpcHandler {
         target: "expose"
-        function toggle(): void { missionControl.toggleExpose("", ""); }
-        function open(): void { missionControl.openExpose("", ""); }
-        function close(): void { missionControl.close(); }
-        function app(name: string): void { missionControl.openExpose(name, ""); }
+        function toggle(): void { shellRoot.mod(mcL).toggleExpose("", ""); }
+        function open(): void { shellRoot.mod(mcL).openExpose("", ""); }
+        function close(): void { var it = shellRoot.loaded(mcL); if (it) it.close(); }
+        function app(name: string): void { shellRoot.mod(mcL).openExpose(name, ""); }
     }
     // qs -c MacShell ipc call stagemanager toggle | on | off
     IpcHandler {
         target: "stagemanager"
-        function toggle(): void { windowMgmt.stageManager = !windowMgmt.stageManager; }
-        function on(): void { windowMgmt.stageManager = true; }
-        function off(): void { windowMgmt.stageManager = false; }
+        function toggle(): void { var w = shellRoot.mod(wmL); w.stageManager = !w.stageManager; }
+        function on(): void { shellRoot.mod(wmL).stageManager = true; }
+        function off(): void { shellRoot.mod(wmL).stageManager = false; }
     }
     // qs -c MacShell ipc call tile apply <preset> | left | right | top | bottom | topLeft | topRight | bottomLeft | bottomRight | fill | center | restore | arrangeLeftRight
     IpcHandler {
         target: "tile"
-        function apply(preset: string): void { windowMgmt.tileWindow(preset, ""); }
-        function left(): void { windowMgmt.tileWindow("left", ""); }
-        function right(): void { windowMgmt.tileWindow("right", ""); }
-        function top(): void { windowMgmt.tileWindow("top", ""); }
-        function bottom(): void { windowMgmt.tileWindow("bottom", ""); }
-        function topLeft(): void { windowMgmt.tileWindow("top-left", ""); }
-        function topRight(): void { windowMgmt.tileWindow("top-right", ""); }
-        function bottomLeft(): void { windowMgmt.tileWindow("bottom-left", ""); }
-        function bottomRight(): void { windowMgmt.tileWindow("bottom-right", ""); }
-        function fill(): void { windowMgmt.tileWindow("fill", ""); }
-        function center(): void { windowMgmt.tileWindow("center", ""); }
-        function restore(): void { windowMgmt.restoreTiledWindow(""); }
-        function arrangeLeftRight(): void { windowMgmt.arrangePair("left-right"); }
+        function apply(preset: string): void { shellRoot.mod(wmL).tileWindow(preset, ""); }
+        function left(): void { shellRoot.mod(wmL).tileWindow("left", ""); }
+        function right(): void { shellRoot.mod(wmL).tileWindow("right", ""); }
+        function top(): void { shellRoot.mod(wmL).tileWindow("top", ""); }
+        function bottom(): void { shellRoot.mod(wmL).tileWindow("bottom", ""); }
+        function topLeft(): void { shellRoot.mod(wmL).tileWindow("top-left", ""); }
+        function topRight(): void { shellRoot.mod(wmL).tileWindow("top-right", ""); }
+        function bottomLeft(): void { shellRoot.mod(wmL).tileWindow("bottom-left", ""); }
+        function bottomRight(): void { shellRoot.mod(wmL).tileWindow("bottom-right", ""); }
+        function fill(): void { shellRoot.mod(wmL).tileWindow("fill", ""); }
+        function center(): void { shellRoot.mod(wmL).tileWindow("center", ""); }
+        function restore(): void { shellRoot.mod(wmL).restoreTiledWindow(""); }
+        function arrangeLeftRight(): void { shellRoot.mod(wmL).arrangePair("left-right"); }
     }
     // qs -c MacShell ipc call desktop toggle | reveal | restore
     IpcHandler {
         target: "desktop"
-        function toggle(): void { windowMgmt.toggleRevealDesktop(""); }
-        function reveal(): void { windowMgmt.revealDesktop(""); }
-        function restore(): void { windowMgmt.restoreDesktop(); }
+        function toggle(): void { shellRoot.mod(wmL).toggleRevealDesktop(""); }
+        function reveal(): void { shellRoot.mod(wmL).revealDesktop(""); }
+        function restore(): void { shellRoot.mod(wmL).restoreDesktop(); }
     }
     // qs -c MacShell ipc call quicknote toggle | open | close
     IpcHandler {
         target: "quicknote"
-        function toggle(): void { windowMgmt.toggleQuickNote(); }
-        function open(): void { windowMgmt.openQuickNote(); }
-        function close(): void { windowMgmt.closeQuickNote(); }
+        function toggle(): void { shellRoot.mod(wmL).toggleQuickNote(); }
+        function open(): void { shellRoot.mod(wmL).openQuickNote(); }
+        function close(): void { shellRoot.mod(wmL).closeQuickNote(); }
     }
     // qs -c MacShell ipc call focus toggle | on | off | set <id>
     IpcHandler {
@@ -1094,69 +1145,69 @@ ShellRoot {
     // qs -c MacShell ipc call quicklook open <path> | toggle <path> | close
     IpcHandler {
         target: "quicklook"
-        function open(path: string): void { quickLookObj.openPath(path); }
-        function toggle(path: string): void { quickLookObj.togglePath(path); }
-        function close(): void { quickLookObj.close(); }
+        function open(path: string): void { shellRoot.mod(quickLookL).openPath(path); }
+        function toggle(path: string): void { shellRoot.mod(quickLookL).togglePath(path); }
+        function close(): void { var it = shellRoot.loaded(quickLookL); if (it) it.close(); }
     }
     // qs -c MacShell ipc call capture toolbar | markup <path> | closeMarkup | thumb <path> | dismissThumb
     IpcHandler {
         target: "capture"
-        function toolbar(): void { captureSuite.toggleToolbar(); }
-        function markup(path: string): void { captureSuite.openMarkup(path); }
-        function closeMarkup(): void { captureSuite.closeMarkup(); }
-        function thumb(path: string): void { captureSuite.showThumbnail(path); }
-        function dismissThumb(): void { captureSuite.dismissThumbnail(); }
+        function toolbar(): void { shellRoot.mod(captureL).toggleToolbar(); }
+        function markup(path: string): void { shellRoot.mod(captureL).openMarkup(path); }
+        function closeMarkup(): void { var it = shellRoot.loaded(captureL); if (it) it.closeMarkup(); }
+        function thumb(path: string): void { shellRoot.mod(captureL).showThumbnail(path); }
+        function dismissThumb(): void { var it = shellRoot.loaded(captureL); if (it) it.dismissThumbnail(); }
     }
     // qs -c MacShell ipc call writingtools toggle | open | close | mode <id> | rerun
     IpcHandler {
         target: "writingtools"
-        function toggle(): void { writingTools.togglePanel(); }
-        function open(): void { writingTools.openPanel(); }
-        function close(): void { writingTools.closePanel(); }
-        function mode(id: string): void { writingTools.applyMode(id); }
-        function rerun(): void { writingTools.startRewrite(); }
+        function toggle(): void { shellRoot.mod(writingL).togglePanel(); }
+        function open(): void { shellRoot.mod(writingL).openPanel(); }
+        function close(): void { var it = shellRoot.loaded(writingL); if (it) it.closePanel(); }
+        function mode(id: string): void { shellRoot.mod(writingL).applyMode(id); }
+        function rerun(): void { shellRoot.mod(writingL).startRewrite(); }
     }
     // qs -c MacShell ipc call forcequit toggle | open | close
     IpcHandler {
         target: "forcequit"
-        function toggle(): void { systemDialogsObj.toggleForceQuit(); }
-        function open(): void { systemDialogsObj.openForceQuit(); }
-        function close(): void { systemDialogsObj.closeForceQuit(); }
+        function toggle(): void { shellRoot.mod(dialogsL).toggleForceQuit(); }
+        function open(): void { shellRoot.mod(dialogsL).openForceQuit(); }
+        function close(): void { var it = shellRoot.loaded(dialogsL); if (it) it.closeForceQuit(); }
     }
     // qs -c MacShell ipc call activity toggle | open | close
     IpcHandler {
         target: "activity"
-        function toggle(): void { systemDialogsObj.toggleActivity(); }
-        function open(): void { systemDialogsObj.openActivity(); }
-        function close(): void { systemDialogsObj.closeActivity(); }
+        function toggle(): void { shellRoot.mod(dialogsL).toggleActivity(); }
+        function open(): void { shellRoot.mod(dialogsL).openActivity(); }
+        function close(): void { var it = shellRoot.loaded(dialogsL); if (it) it.closeActivity(); }
     }
     // qs -c MacShell ipc call polkit prompt <action-id> [msg] | close
     // Only the fixed action IDs in PolkitAuth.allowedActions are accepted; the IPC surface never takes a command line.
     IpcHandler {
         target: "polkit"
-        function prompt(action: string, msg: string): void { polkitAuthObj.promptAction(action, msg); }
-        function close(): void { polkitAuthObj.close(); }
+        function prompt(action: string, msg: string): void { shellRoot.mod(polkitL).promptAction(action, msg); }
+        function close(): void { var it = shellRoot.loaded(polkitL); if (it) it.close(); }
     }
     // qs -c MacShell ipc call continuity toggle | open | close | share <path>
     IpcHandler {
         target: "continuity"
-        function toggle(): void { ecoApps.toggleContinuity(); }
-        function open(): void { ecoApps.openContinuity(); }
-        function close(): void { ecoApps.closeContinuity(); }
-        function share(path: string): void { ecoApps.shareFile(path); }
+        function toggle(): void { shellRoot.mod(ecoL).toggleContinuity(); }
+        function open(): void { shellRoot.mod(ecoL).openContinuity(); }
+        function close(): void { var it = shellRoot.loaded(ecoL); if (it) it.closeContinuity(); }
+        function share(path: string): void { shellRoot.mod(ecoL).shareFile(path); }
     }
     // qs -c MacShell ipc call timemachine toggle | open | close
     IpcHandler {
         target: "timemachine"
-        function toggle(): void { ecoApps.toggleTimeMachine(); }
-        function open(): void { ecoApps.openTimeMachine(); }
-        function close(): void { ecoApps.closeTimeMachine(); }
+        function toggle(): void { shellRoot.mod(ecoL).toggleTimeMachine(); }
+        function open(): void { shellRoot.mod(ecoL).openTimeMachine(); }
+        function close(): void { var it = shellRoot.loaded(ecoL); if (it) it.closeTimeMachine(); }
     }
     // qs -c MacShell ipc call finder toggle | open <dir> | close
     IpcHandler {
         target: "finder"
-        function toggle(): void { ecoApps.toggleFinder(""); }
-        function open(dir: string): void { ecoApps.openFinder(dir); }
-        function close(): void { ecoApps.closeFinder(); }
+        function toggle(): void { shellRoot.mod(ecoL).toggleFinder(""); }
+        function open(dir: string): void { shellRoot.mod(ecoL).openFinder(dir); }
+        function close(): void { var it = shellRoot.loaded(ecoL); if (it) it.closeFinder(); }
     }
 }

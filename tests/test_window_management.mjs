@@ -223,9 +223,10 @@ const Gate = loadJs(gateJsSrc);
 // 8. Wiring & RAM/CPU regression guards across QML files
 {
     // Roadmap Section 1 wiring
-    assert.match(shellQml, /WindowMgmt\s*\{\s*id:\s*windowMgmt;\s*hub:\s*sharedHub\s*\}/);
-    // Mission Control is lazy-loaded in a Loader/Component (Item 447); still wired to the shared hub.
-    assert.match(shellQml, /MissionControl\s*\{[^}]*hub:\s*sharedHub\s*[^}]*\}/);
+    // modules load by URL with the shared hub as initial property; Mission Control only on its first call
+    assert.match(shellQml, /component Module: Loader \{\s*active: false\s*\}/);
+    assert.match(shellQml, /Module\s*\{\s*id:\s*wmL;\s*Component\.onCompleted:\s*wmL\.setSource\(Qt\.resolvedUrl\("WindowMgmt\.qml"\),\s*\{\s*hub:\s*sharedHub\s*\}\)\s*\}/);
+    assert.match(shellQml, /Module\s*\{\s*id:\s*mcL;\s*Component\.onCompleted:\s*mcL\.setSource\(Qt\.resolvedUrl\("MissionControl\.qml"\),\s*\{\s*hub:\s*sharedHub\s*\}\)\s*\}/);
     assert.match(shellQml, /target:\s*"missioncontrol"/);
     assert.match(shellQml, /target:\s*"expose"/);
     assert.match(shellQml, /target:\s*"stagemanager"/);
@@ -262,7 +263,12 @@ const Gate = loadJs(gateJsSrc);
     assert.match(barQml, /running:\s*root\.barEnabled && !root\.gaming && root\.brightMode === "bl"/);
     assert.match(barQml, /property\s+bool\s+active:\s*barRef\.liquidActive && ui\.snapFresh && ui\.pop === ""/);
     assert.doesNotMatch(barQml, /running:\s*barRef\.liquidActive && ui\.snapFresh && ui\.pop === ""/);
-    assert.match(dockQml, /id:\s*flatSrc[\s\S]*live:\s*!ui\.tucked/);
+    // the Dock glass FBOs never run while tucked or with a menu open, and hold their last frame at static idle
+    assert.match(dockQml, /id:\s*flatSrc\s*visible:\s*false\s*sourceItem:\s*null\s*live:\s*false/);
+    assert.match(dockQml, /readonly property bool fboLive:\s*!ui\.tucked && !ui\.menuOpen\s*&&/);
+    assert.match(dockQml, /id:\s*bsrc[^}]*live:\s*dg\.fboLive/);
+    assert.match(dockQml, /id:\s*bblur\s[^}]*live:\s*dg\.fboLive/);
+    assert.match(dockQml, /id:\s*bblur2\s[^}]*live:\s*dg\.bn > 1\.0 && dg\.fboLive/);
     assert.match(dockQml, /id:\s*fillTex[\s\S]*sourceItem:\s*needed \? fillFx : null/);
     assert.match(dockQml, /id:\s*iconTex[\s\S]*sourceItem:\s*needed \? iconFx : null/);
 }

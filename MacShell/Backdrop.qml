@@ -143,14 +143,21 @@ import Quickshell
                                 x: wx; y: wy
                                 width: barRef.hub.widgets.dims(wsize)[0]
                                 height: barRef.hub.widgets.dims(wsize)[1]
-                                WidgetVisual {
+                                // by URL, created only for a placed widget: a `WidgetVisual {}` here compiles every widget file at shell startup
+                                Loader {
+                                    id: wvL
                                     anchors.fill: parent
-                                    host: barRef.hub.widgets
-                                    sharedWall: barLiveWall
-                                    glassSource: widgetGlassSource.item
-                                    wtype: mw.wtype; wstyle: mw.wstyle; wsize: mw.wsize; wmode: mw.wmode; wsrc: mw.wsrc
-                                    sx: mw.x; sy: mw.y
-                                    sname: winRef.modelData.name; sw: winRef.modelData.width; sh: winRef.modelData.height
+                                    Component.onCompleted: wvL.setSource(Qt.resolvedUrl("WidgetVisual.qml"), {
+                                        host: Qt.binding(function () { return barRef.hub.widgets; }),
+                                        sharedWall: barLiveWall,
+                                        glassSource: Qt.binding(function () { return widgetGlassSource.item; }),
+                                        wtype: Qt.binding(function () { return mw.wtype; }), wstyle: Qt.binding(function () { return mw.wstyle; }),
+                                        wsize: Qt.binding(function () { return mw.wsize; }), wmode: Qt.binding(function () { return mw.wmode; }),
+                                        wsrc: Qt.binding(function () { return mw.wsrc; }),
+                                        sx: Qt.binding(function () { return mw.x; }), sy: Qt.binding(function () { return mw.y; }),
+                                        sname: Qt.binding(function () { return winRef.modelData.name; }),
+                                        sw: Qt.binding(function () { return winRef.modelData.width; }), sh: Qt.binding(function () { return winRef.modelData.height; })
+                                    })
                                 }
                             }
                         }
@@ -158,7 +165,8 @@ import Quickshell
                         // the desktop icons (files, folders, apps), same layout as the real desktop (pool.deskLayout), so the glass shows them too
                         Repeater {
                             model: (barRef.hub && barRef.hub.desktop && barRef.hub.desktop.enabled) ? barRef.hub.desktop.items : null
-                            delegate: DesktopIcon {
+                            // by URL, created only for an existing icon, so DesktopIcon.qml is not compiled at shell startup
+                            delegate: Loader {
                                 id: di
                                 required property var modelData
                                 readonly property var place: flatRoot.pool ? flatRoot.pool.deskLayout[modelData.name] || null : null
@@ -167,10 +175,12 @@ import Quickshell
                                 x: place ? place.x : 0
                                 y: place ? place.y : 0
                                 width: barRef.hub.desktop.cellW; height: barRef.hub.desktop.cellH
-                                item: modelData
-                                fam: barRef.fontFamily
-                                iconSize: barRef.hub.desktop.iconSize
-                                iconUrl: barRef.hub.desktop.iconSourceFor(modelData)
+                                Component.onCompleted: di.setSource(Qt.resolvedUrl("DesktopIcon.qml"), {
+                                    item: Qt.binding(function () { return di.modelData; }),
+                                    fam: Qt.binding(function () { return barRef.fontFamily; }),
+                                    iconSize: Qt.binding(function () { return barRef.hub.desktop.iconSize; }),
+                                    iconUrl: Qt.binding(function () { return barRef.hub.desktop.iconSourceFor(di.modelData); })
+                                })
                             }
                         }
 

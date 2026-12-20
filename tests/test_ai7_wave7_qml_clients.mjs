@@ -45,8 +45,10 @@ const spotlightSrc = read("MacShell/Spotlight.js");
 // ── 0. AI3 follow-up: the typed cast on onLoaded is real code; only the comment workaround is gone ──
 {
     const noComments = wt.replace(/\/\/[^\n]*/g, "");
-    assert.match(noComments, /^\s*onLoaded:\s*if\s*\(item\)\s*\(item\s+as\s+WritingToolsWindow\)\.wt\s*=\s*root\b/m,
-        "onLoaded must keep the typed cast (item as WritingToolsWindow).wt = root");
+    assert.match(noComments, /^\s*onLoaded:\s*root\.attachWindow\(item\)[\s\S]*function attachWindow\(win\)\s*\{\s*win\.wt\s*=\s*root;/m,
+        "onLoaded must hand the window `wt = root` through the untyped attachWindow helper");
+    assert.doesNotMatch(noComments, /\bas\s+WritingToolsWindow\b/,
+        "an `as WritingToolsWindow` cast would compile the window file at shell startup");
     assert.doesNotMatch(noComments, /equivalent\s+to:\s*onLoaded/,
         "the qmllint workaround comment must be gone from WritingTools.qml");
 }

@@ -27,8 +27,11 @@ function extractFn(src, name) {
 }
 
 // Wiring checks across QML files
-assert.match(shellQml, /WindowDecor\s*\{\s*id:\s*windowDecor;\s*hub:\s*sharedHub\s*\}/);
-assert.match(shellQml, /MinimizeFx\s*\{\s*id:\s*minimizeFxObj;\s*hub:\s*sharedHub;\s*effect:\s*macDock\.minimizeEffect;\s*speed:\s*macDock\.minimizeSpeed\s*\}/);
+// modules load by URL with the shared hub as initial property (no static type reference from shell.qml)
+assert.match(shellQml, /component Module: Loader \{\s*active: false\s*\}/);
+assert.match(shellQml, /Module\s*\{\s*id:\s*decorL;\s*Component\.onCompleted:\s*decorL\.setSource\(Qt\.resolvedUrl\("WindowDecor\.qml"\),\s*\{\s*hub:\s*sharedHub\s*\}\)\s*\}/);
+assert.match(shellQml, /id:\s*minimizeL\s*Component\.onCompleted:\s*minimizeL\.setSource\(Qt\.resolvedUrl\("MinimizeFx\.qml"\),\s*\{\s*hub:\s*sharedHub\s*\}\)[\s\S]*?m\.effect\s*=\s*Qt\.binding\(function \(\) \{ return macDock\.minimizeEffect; \}\);\s*m\.speed\s*=\s*Qt\.binding\(function \(\) \{ return macDock\.minimizeSpeed; \}\)/);
+assert.match(shellQml, /property var minimizeFx:\s*minimizeL\.item \|\| \(\{\s*play: \(\.\.\.a\) => shellRoot\.mod\(minimizeL\)\.play\(\.\.\.a\)\s*\}\)/);
 assert.match(shellQml, /property bool decorWantsGeo:\s*false/);
 assert.match(shellQml, /target:\s*"windecor"/);
 assert.match(shellQml, /target:\s*"minimize"/);
