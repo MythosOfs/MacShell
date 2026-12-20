@@ -1220,8 +1220,33 @@ def _rel_in_repo(abs_path: str, repo_real: str) -> str | None:
     return None
 
 
+def _is_qt_qml_disk_cache_path(abs_path: str) -> bool:
+    """Return True for Qt's derived QML disk compilation cache.
+
+    Qt scans/rewrites ~/.cache/QtProject/.../qmlcache (qmlc/jsc artifacts) with
+    fresh temp-QML paths on every uncached Qt invocation. Those artifacts are
+    compiler outputs derived from tracked repo sources, not independent inputs;
+    tracking their directory listing makes every warm no-op regenerate then
+    invalidate itself. Repository source changes remain covered by repo_files
+    and tree_roots.
+    """
+    if not abs_path or not abs_path.startswith("/"):
+        return False
+    parts = abs_path.split(os.sep)
+    try:
+        qidx = next(i for i, p in enumerate(parts) if p.lower() == "qtproject")
+    except StopIteration:
+        return False
+    tail = [p.lower() for p in parts[qidx + 1:] if p]
+    if any(p == "qmlcache" or p.endswith("qmlcache") for p in tail):
+        return True
+    return bool(tail) and tail[-1].endswith((".qmlc", ".jsc"))
+
+
 def _is_ignored_external(abs_path: str, tmp_prefixes: tuple[str, ...], cache_prefix: str) -> bool:
     if not abs_path.startswith("/"):
+        return True
+    if _is_qt_qml_disk_cache_path(abs_path):
         return True
     for pref in EXTERNAL_VOLATILE_PREFIXES:
         if abs_path.startswith(pref):
@@ -1670,6 +1695,8 @@ def _is_ignored_stat_path(
     extra_ignore_prefixes: tuple[str, ...] = (),
 ) -> bool:
     if not abs_path.startswith("/"):
+        return True
+    if _is_qt_qml_disk_cache_path(abs_path):
         return True
     for pref in STAT_VOLATILE_PREFIXES:
         if abs_path.startswith(pref):

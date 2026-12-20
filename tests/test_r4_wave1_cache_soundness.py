@@ -1201,6 +1201,120 @@ class DeptraceParserHookTests(unittest.TestCase):
             self.assertNotIn("MACSHELL_DEPTRACE_MIRROR_DIR", fp)
             self.assertNotIn("MACSHELL_DEPTRACE_MIRROR_NESTED", fp)
 
+    def test_qt_qml_disk_cache_churn_is_derived_output_and_never_invalidates_warm_hit(self):
+        """R6-Wave 9A anti-regression: Qt's qmlcache dir is a derived output, not an input.
+
+        Every uncached Qt invocation compiles a fresh temp QML path into
+        ~/.cache/QtProject/.../qmlcache (new qmlc/jsc files), which previously
+        invalidated all 20-23 Qt-touching warm no-op jobs forever. The cache must
+        ignore that derived directory while still tracking real repo/source inputs
+        and unrelated external dependencies.
+        """
+        cc = _load_cache_module()
+        # Helper-level positives/negatives, including unrelated QtProject and sibling cache paths.
+        self.assertTrue(cc._is_qt_qml_disk_cache_path(
+            "/home/u/.cache/QtProject/Qml Runtime/qmlcache"))
+        self.assertTrue(cc._is_qt_qml_disk_cache_path(
+            "/home/u/.cache/QtProject/Qml Runtime/qmlcache/abc.qmlc"))
+        self.assertTrue(cc._is_qt_qml_disk_cache_path(
+            "/home/u/.cache/QtProject/Other Runtime/qmlcache/abc.jsc"))
+        self.assertFalse(cc._is_qt_qml_disk_cache_path(
+            "/home/u/.cache/QtProject/Qml Runtime/imports/App.qml"))
+        self.assertFalse(cc._is_qt_qml_disk_cache_path(
+            "/home/u/.cache/QtProject/qmlsettings.conf"))
+        self.assertFalse(cc._is_qt_qml_disk_cache_path(
+            "/home/u/.cache/other/abc.qmlc"))
+        self.assertTrue(cc._is_ignored_external(
+            "/home/u/.cache/QtProject/Qml Runtime/qmlcache", ("/tmp",), "/home/u/.cache/macshell-check"))
+        self.assertFalse(cc._is_ignored_external(
+            "/home/u/.cache/other/data.txt", ("/tmp",), "/home/u/.cache/macshell-check"))
+        self.assertTrue(cc._is_ignored_stat_path(
+            "/home/u/.cache/QtProject/Qml Runtime/qmlcache/abc.qmlc", "/home/u/.cache/macshell-check"))
+        self.assertFalse(cc._is_ignored_stat_path(
+            "/home/u/.cache/other/data.txt", "/home/u/.cache/macshell-check"))
+
+        # Integration: build a real manifest from finalize_dependencies in a fake repo.
+        # Use /var/tmp so the fixture is outside the /tmp volatile prefix and exercises
+        # actual external-path dependency recording.
+        with tempfile.TemporaryDirectory(prefix="macshell-qmlcache-", dir="/var/tmp") as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            qml = repo / "MacShell" / "App.qml"
+            qml.parent.mkdir()
+            qml.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            qcache = base / "home" / ".cache" / "QtProject" / "Qml Runtime" / "qmlcache"
+            qcache.mkdir(parents=True)
+            qfile = qcache / "a.qmlc"
+            qfile.write_text("compiled-v1\n", encoding="utf-8")
+            other_dir = base / "home" / ".cache" / "other"
+            other_dir.mkdir(parents=True)
+            other_file = other_dir / "data.txt"
+            other_file.write_text("keep-me\n", encoding="utf-8")
+            jobtmp = base / "jobtmp"
+            jobtmp.mkdir()
+
+            trace = {
+                "reads": {str(qml), str(qfile), str(other_file)},
+                "listings": {str(qcache), str(other_dir)},
+                "stats": {str(qfile), str(other_file), str(qcache)},
+                "execs": set(),
+                "errors": [],
+                "force_dot": False,
+            }
+            with mock.patch.dict(os.environ, {"TMPDIR": str(jobtmp), "MACSHELL_CACHE_DIR": str(base / "cache")}):
+                deps = cc.finalize_dependencies(repo, set(), set(), [], deptrace_trace=trace)
+            self.assertNotIn(str(qcache), deps.get("external_dirs") or {})
+            self.assertNotIn(str(qfile), deps.get("external_files") or {})
+            self.assertNotIn(str(qfile), deps.get("external_stat_deps") or {})
+            # Unrelated external inputs outside the Qt qmlcache stay tracked (fail-closed).
+            self.assertIn(str(other_dir), deps.get("external_dirs") or {})
+            self.assertIn(str(other_file), deps.get("external_files") or {})
+            self.assertIn(str(other_file), deps.get("external_stat_deps") or {})
+
+            job_id = "py-test_qtcache.py"
+            cmd = ["unittest", "discover", "-s", "tests", "-p", "test_qtcache.py", "-v"]
+            entry = {
+                "version": cc.CACHE_VERSION,
+                "job_id": job_id,
+                "kind": "python",
+                "cmd": cmd,
+                "tool_fingerprint": cc.tool_fingerprint("python", repo),
+                "env_fingerprint": cc.env_fingerprint("python"),
+                "stdout_stderr": "Ran 1 test in 0.0s\n",
+                "ran_count": 1,
+                "exit_code": 0,
+                **deps,
+            }
+            with mock.patch.dict(os.environ, {"MACSHELL_CACHE_DIR": str(base / "cache")}):
+                cpath = cc.results_cache_dir() / f"{cc.job_cache_key(job_id, 'python', cmd)}.json"
+                cc.write_result_entry(cpath, entry)
+
+            def validate() -> bool:
+                fm, sm, dm, tm, toolm, sdm, ghm = {}, {}, {}, {}, {}, {}, {}
+                with mock.patch.dict(os.environ, {"MACSHELL_CACHE_DIR": str(base / "cache")}):
+                    entries = cc.load_cache_entries(cpath)
+                    return cc.find_valid_entry(
+                        entries, repo, job_id, "python", cmd, "auto",
+                        fm, sm, dm, tm, toolm, stat_dep_memo=sdm, git_head_memo=ghm,
+                    ) is not None
+
+            self.assertTrue(validate(), "baseline entry must validate")
+            # Mutate the derived Qt qmlcache (new file + rewritten content + different listing):
+            # warm no-op must still HIT because none of it is recorded as an input.
+            (qcache / "b.qmlc").write_text("compiled-v2\n", encoding="utf-8")
+            qfile.write_text("compiled-changed\n", encoding="utf-8")
+            (qcache / "sub").mkdir()
+            self.assertTrue(validate(), "Qt qmlcache churn must not invalidate a warm cache hit")
+
+            # Soundness stays fail-closed: a real repo source edit invalidates.
+            qml.write_text("import QtQuick\nItem { changed: true }\n", encoding="utf-8")
+            self.assertFalse(validate(), "repo source mutation must invalidate the cache entry")
+
+            # And an unrelated external input mutation still invalidates.
+            other_file.write_text("changed\n", encoding="utf-8")
+            qml.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            self.assertFalse(validate(), "unrelated external input mutation must invalidate the cache entry")
+
 
 if __name__ == "__main__":
     unittest.main()
