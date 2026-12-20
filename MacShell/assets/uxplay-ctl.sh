@@ -102,7 +102,7 @@ exec 9>"$dir/lock"
 lock_to=${MACSHELL_LOCK_TIMEOUT:-10}
 case $lock_to in '' | .* | *. | *[!0-9.]* | *.*.*) lock_to=10 ;; esac
 case $lock_to in *[1-9]*) ;; *) lock_to=10 ;; esac
-flock -w "$lock_to" 9 || { echo "busy" >&2; status; exit 1; }
+LC_ALL=C LC_NUMERIC=C flock -w "$lock_to" 9 || { echo "busy" >&2; status; exit 1; }
 rc=0
 case $cmd in
     start) start "${2:-}" || rc=1 ;;

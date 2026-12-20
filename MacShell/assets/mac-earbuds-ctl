@@ -490,6 +490,8 @@ def send_samsung_spp_async(mac: str, msg_id: int, payload: bytes, preferred_ch: 
             os._exit(0)
     except Exception:
         os._exit(0)
+
+    try:
         # Manager registration handshake (MsgId 0x88 = 136): ClientType=1 (Wearable App), IsSamsung=1, SdkVer=34 (0x22)
         handshake_pkt = build_samsung_spp_packet(0x88, bytes([0x01, 0x01, 0x22]))
         pkt = build_samsung_spp_packet(msg_id, payload)

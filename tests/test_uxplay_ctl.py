@@ -137,6 +137,14 @@ class UxplayCtl(unittest.TestCase):
             os.killpg(holder.pid, signal.SIGKILL)   # flock and its sleep, which holds the lock fd
             holder.wait()
 
+    def test_decimal_lock_timeout_parses_under_a_comma_locale(self):
+        """flock reads -w with the locale's decimal separator: 0.2 must not become exit 64 under de_DE."""
+        if "de_DE" not in subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout:
+            self.skipTest("de_DE locale not installed")
+        rc, _out, err = self.ctl("stop", LC_ALL="de_DE.UTF-8")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("busy", err)
+
     def test_waylandsink_chosen_under_wayland(self):
         self.install_mock()
         gst = self.bin / "gst-inspect-1.0"

@@ -69,8 +69,10 @@ if [ -f "$log" ]; then
     chmod 640 "$log" 2>/dev/null || true
     # keep the log bounded (a greeter start appends, so an old crash loop would grow it without limit)
     if [ "$(wc -c < "$log" 2>/dev/null || echo 0)" -gt 65536 ]; then
-        _lt="$log.tmp.$$"
-        tail -c 65536 "$log" > "$_lt" && mv -f "$_lt" "$log" || rm -f "$_lt"
+        _lt=$(mktemp "$log.XXXXXX") || _lt=""
+        if [ -n "$_lt" ]; then
+            tail -c 65536 "$log" > "$_lt" && mv -f "$_lt" "$log" || rm -f "$_lt"
+        fi
     fi
 fi
 exec Hyprland -c "$CONF" >>"$log" 2>&1

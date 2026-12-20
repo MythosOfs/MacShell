@@ -176,6 +176,14 @@ class IphoneHidCtl(unittest.TestCase):
             os.killpg(holder.pid, signal.SIGKILL)
             holder.wait()
 
+    def test_decimal_lock_timeout_parses_under_a_comma_locale(self):
+        """flock reads -w with the locale's decimal separator: 0.2 must not become exit 64 under de_DE."""
+        if "de_DE" not in subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout:
+            self.skipTest("de_DE locale not installed")
+        rc, _out, err = self.ctl("stop", LC_ALL="de_DE.UTF-8")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("busy", err)
+
     def test_unknown_command(self):
         self.assertEqual(self.ctl("frobnicate")[0], 2)
 

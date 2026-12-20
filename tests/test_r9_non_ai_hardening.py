@@ -249,18 +249,25 @@ class EarbudsHardeningTests(unittest.TestCase):
         earbuds._reap_detached()
         self.assertEqual(earbuds._detached_procs, [])
 
-    def test_samsung_spp_send_leaves_no_zombie_behind(self):
-        """The async sender runs in a daemon that lives for days: every packet must be reaped, not collected."""
+    def test_samsung_spp_send_runs_in_the_detached_child_and_leaves_no_zombie(self):
+        """The grandchild must really send, and the long-lived caller must reap the intermediate child."""
         if not hasattr(socket, "AF_BLUETOOTH"):
             self.skipTest("python built without AF_BLUETOOTH")
         real_socket = socket.socket
+        marker = self.tmp / "sent"
+        expected = (earbuds.build_samsung_spp_packet(0x88, bytes([0x01, 0x01, 0x22]))
+                    + earbuds.build_samsung_spp_packet(0x60, b"\x01\x02\x03"))
 
         class FakeBt:
             def settimeout(self, _timeout):
                 pass
 
             def connect(self, _address):
-                raise OSError("no link")
+                pass
+
+            def sendall(self, data):
+                with open(marker, "ab") as fh:
+                    fh.write(data)
 
             def close(self):
                 pass
@@ -273,6 +280,14 @@ class EarbudsHardeningTests(unittest.TestCase):
         with mock.patch.object(earbuds, "bt_hardware_ready", return_value=True), \
                 mock.patch.object(earbuds.socket, "socket", new=fake_socket):
             earbuds.send_samsung_spp_async("AA:BB:CC:DD:EE:FF", 0x60, b"\x01\x02\x03")
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if marker.exists() and len(marker.read_bytes()) >= len(expected):
+                break
+            time.sleep(0.01)
+        self.assertTrue(marker.exists(), "the detached child exited before it sent a packet")
+        self.assertEqual(marker.read_bytes(), expected, "handshake and command packet were not transmitted")
 
         def zombie_children():
             zombies = []
@@ -287,7 +302,8 @@ class EarbudsHardeningTests(unittest.TestCase):
                     zombies.append(entry.name)
             return zombies
 
-        deadline = time.monotonic() + 5.0
+        # only a short window: the send already happened, so a zombie would be visible right away
+        deadline = time.monotonic() + 0.5
         zombies = zombie_children()
         while not zombies and time.monotonic() < deadline:
             time.sleep(0.02)
