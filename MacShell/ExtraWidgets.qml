@@ -121,13 +121,12 @@ Item {
         notesFile.setText(_notesSeed);
     }
     function seedReminders() {
-        if (!_needSeedRem || _remSeeded) return;
-        if (_writingRem || _reloadingRem) { Qt.callLater(seedReminders); return; }
+        if (!_needSeedRem || _remSeeded || _writingRem || _reloadingRem || _pendingRem !== null) return;
         _needSeedRem = false;
         _seedingRem = true;
         writeReminders(_remSeed);
     }
-    function reloadNotes() { if (_writingNotes || _reloadingNotes || notesCool.running) return; _reloadingNotes = true; notesFile.reload(); }
+    function reloadNotes() { if (_writingNotes || _reloadingNotes) return; _reloadingNotes = true; notesFile.reload(); }
     function reloadRem() { if (_writingRem || _reloadingRem) return; _reloadingRem = true; remFile.reload(); }
     function writeReminders(t) {
         if (_writingRem || _reloadingRem) { _pendingRem = t; return; }
@@ -145,7 +144,7 @@ Item {
     Timer { id: notesCool; interval: 250 }
     Timer { id: remCool; interval: 250 }
     FileView { id: notesFile; path: root.cfgDir + "/notes.md"; watchChanges: true; printErrors: false
-               onFileChanged: root.reloadNotes()
+               onFileChanged: { if (!notesCool.running) root.reloadNotes(); }
                onLoaded: root._reloadingNotes = false
                onLoadFailed: function(error) { root._reloadingNotes = false; if (error === FileViewError.FileNotFound) Qt.callLater(root.wantSeed, true); }
                onSaved: { root._writingNotes = false; notesCool.restart(); if (root._seedingNotes) { root._seedingNotes = false; root._notesSeeded = true; } Qt.callLater(root.reloadNotes); }
@@ -199,7 +198,7 @@ Item {
     function toggleReminder(lineNo) {
         if (!remFile.loaded && root._pendingRem === null) return;
         // BUG-161: toggle only the leading markdown checkbox prefix, preserving any "[ ]" in the reminder text.
-        var updated = DesktopWidgets.toggleReminderText(root.remCurrent(), lineNo);
+        var updated = root._pendingRem !== null ? DesktopWidgets.toggleReminderText(root._pendingRem, lineNo) : DesktopWidgets.toggleReminderText(remFile.text(), lineNo);
         if (updated === null) return;
         root.writeReminders(updated);
         root.syncReminders();
