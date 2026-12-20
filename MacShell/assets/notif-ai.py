@@ -12,6 +12,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SOCKET_NAME = "macshell-notif-ai.sock"
 # Runtime internals (SO_PEERCRED socket peer check, _port_accepts(self.port), SIGTERM/SIGINT handlers,
 # .lock close on flock failure, macshell-notif-ai.key cleanup, proc lock) live in notif_ai_core.py; the
 # client fast path below never compiles that module before ready.
@@ -24,11 +25,40 @@ def _load_module(name, path, filename):
     return ns
 
 
-if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "client":
+def _runtime_dir():
+    """ai_core.runtime_dir() without compiling ai_core, so `status`/`stop` stay a socket lookup."""
+    rd = os.environ.get("XDG_RUNTIME_DIR")
+    if rd:
+        return rd
+    uid = os.getuid()
+    run_user = "/run/user/%d" % uid
+    try:
+        st = os.lstat(run_user)
+        import stat
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not stat.S_IMODE(st.st_mode) & 0o077:
+            return run_user
+    except OSError:
+        pass
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.environ.get("HOME") or os.path.expanduser("~"), ".local", "state")
+    return os.path.join(state, "macshell", "run")
+
+
+def _sock_path():
+    return os.path.join(_runtime_dir(), SOCKET_NAME)
+
+
+def _load_core():
+    core_path = os.path.join(HERE, "notif_ai_core.py")
+    with open(core_path, "r", encoding="utf-8") as fh:
+        exec(compile(fh.read(), core_path, "exec"), globals())
+
+
+def _client() -> int:
     try:
         os.write(1, b'{"type":"ready"}\n')
     except OSError:
-        raise SystemExit(0)
+        return 0
     _ncl = _load_module("macshell_ndjson_client", os.path.join(HERE, "ndjson_client.py"), __file__)
     _core_mods: list = []
 
@@ -38,16 +68,16 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "client":
                                            os.path.join(HERE, "notif_ai_core.py"), __file__))
         _core_mods[0]["_client_request"](req, client)
 
-    raise SystemExit(_ncl["NdjsonClient"]().run(_handle, idle=3660.0, announce=False))
+    return _ncl["NdjsonClient"]().run(_handle, idle=3660.0, announce=False)
 
-
-def _load_core():
-    core_path = os.path.join(HERE, "notif_ai_core.py")
-    with open(core_path, "r", encoding="utf-8") as fh:
-        exec(compile(fh.read(), core_path, "exec"), globals())
-
-
-_load_core()
 
 if __name__ == "__main__":
+    if (sys.argv[1] if len(sys.argv) > 1 else "") in ("status", "stop") and not os.path.exists(_sock_path()):
+        os.write(1, b'{"ok":true,"running":false}')
+        raise SystemExit(0)
+    if len(sys.argv) > 1 and sys.argv[1] == "client":
+        raise SystemExit(_client())
+    _load_core()
     raise SystemExit(main(sys.argv))
+else:
+    _load_core()

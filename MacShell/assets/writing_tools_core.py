@@ -382,7 +382,7 @@ def _open_secure_file(path, flags: int, mode: int = 0o600) -> int:
 
 
 def sock_path():
-    return ensure_runtime_dir() / SOCKET_NAME
+    return os.path.join(_core.ensure_runtime_dir(), SOCKET_NAME)
 
 
 def set_pdeathsig() -> None:

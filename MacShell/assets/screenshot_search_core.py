@@ -3642,37 +3642,289 @@ def main(description=None) -> int:
     return main_cli(description=description)
 
 
+_CLI_ACTIONS = ("index", "search", "tag")
+_CLI_MODES = ("screen", "window", "region", "geom")
+_CLI_HELP = "show this help message and exit"
+_CLI_INDEX_OPTIONS = ("[-h]", "[--folder FOLDER]", "[--rename-since-ms RENAME_SINCE_MS]")
+_CLI_TAG_POSITIONALS = ("path", "{screen,window,region,geom}", "[arg1]", "[arg2]", "[arg3]")
+
+
+def _cli_width() -> int:
+    """argparse's HelpFormatter width: the terminal (or COLUMNS) minus two columns."""
+    try:
+        return max(int(os.environ["COLUMNS"]) - 2, 11)
+    except (KeyError, ValueError):
+        return 78
+
+
+def _cli_wrap(parts, indent, first_prefix=None) -> list:
+    """Greedy fill of the usage words, reproducing argparse's get_lines() line breaks."""
+    width = _cli_width()
+    lines, line = [], []
+    line_len = len(first_prefix) - 1 if first_prefix is not None else len(indent) - 1
+    for part in parts:
+        if line and line_len + 1 + len(part) > width:
+            lines.append(indent + " ".join(line))
+            line, line_len = [], len(indent) - 1
+        line.append(part)
+        line_len += 1 + len(part)
+    if line:
+        lines.append(indent + " ".join(line))
+    if first_prefix is not None and lines:
+        lines[0] = lines[0][len(indent):]
+    return lines
+
+
+def _cli_usage(prog, opt_parts, pos_parts) -> str:
+    prefix = "usage: "
+    width = _cli_width()
+    opt_parts, pos_parts = list(opt_parts), list(pos_parts)
+    parts = opt_parts + pos_parts
+    one = prefix + prog + ((" " + " ".join(parts)) if parts else "")
+    if len(one) <= width:
+        return one
+    if len(prefix) + len(prog) <= 0.75 * width:
+        indent = " " * (len(prefix) + len(prog) + 1)
+        if opt_parts:
+            lines = _cli_wrap([prog] + opt_parts, indent, prefix) + _cli_wrap(pos_parts, indent)
+        elif pos_parts:
+            lines = _cli_wrap([prog] + pos_parts, indent, prefix)
+        else:
+            lines = [prog]
+        return prefix + "\n".join(lines)
+    indent = " " * len(prefix)
+    lines = _cli_wrap(parts, indent)
+    if len(lines) > 1:
+        lines = _cli_wrap(opt_parts, indent) + _cli_wrap(pos_parts, indent)
+    return prefix + "\n".join([prog] + lines)
+
+
+def _cli_fill(text, width) -> list:
+    """argparse wraps help/description with textwrap.fill(text, width) after collapsing whitespace."""
+    import textwrap
+    return textwrap.fill(" ".join(text.split()), width).split("\n")
+
+
+def _cli_section(title, rows, action_max) -> str:
+    """One argparse action group: two columns, the shared help column from the longest invocation."""
+    width = _cli_width()
+    help_position = min(action_max + 2, min(24, max(width - 20, 4)))
+    help_width = max(width - help_position, 11)
+    action_width = help_position - 4
+    out = [title + ":\n"]
+    for invocation, help_text in rows:
+        if not help_text:
+            out.append("  " + invocation + "\n")
+            continue
+        if len(invocation) <= action_width:
+            out.append("  " + invocation.ljust(action_width) + "  ")
+            indent_first = 0
+        else:
+            out.append("  " + invocation + "\n")
+            indent_first = help_position
+        wrapped = _cli_fill(help_text, help_width)
+        out.append(" " * indent_first + wrapped[0] + "\n")
+        for line in wrapped[1:]:
+            out.append(" " * help_position + line + "\n")
+    return "".join(out) + "\n"
+
+
+def _cli_help(prog, action, description) -> str:
+    positionals, options, usage = [], [], ""
+    if action == "index":
+        usage = _cli_usage(prog + " index", _CLI_INDEX_OPTIONS, [])
+        options = [("-h, --help", _CLI_HELP),
+                   ("--folder FOLDER", "screenshot folder, in addition to Desktop captures"),
+                   ("--rename-since-ms RENAME_SINCE_MS", "rename new timestamped captures, 0 leaves names alone")]
+    elif action == "search":
+        usage = _cli_usage(prog + " search", ["[-h]"], ["query"])
+        positionals = [("query", None)]
+        options = [("-h, --help", _CLI_HELP)]
+    elif action == "tag":
+        usage = _cli_usage(prog + " tag", ["[-h]"], list(_CLI_TAG_POSITIONALS))
+        positionals = [("path", None), ("{screen,window,region,geom}", None),
+                       ("arg1", None), ("arg2", None), ("arg3", None)]
+        options = [("-h, --help", _CLI_HELP)]
+    else:
+        usage = _cli_usage(prog, ["[-h]"], ["{index,search,tag} ..."])
+        positionals = [("{index,search,tag}", None)]
+        options = [("-h, --help", _CLI_HELP)]
+    parts = [usage + "\n\n"]
+    if action is None and description:
+        parts.append("\n".join(_cli_fill(description, _cli_width())) + "\n\n")
+    action_max = max(2 + len(inv) for inv, _ in positionals + options)
+    if positionals:
+        parts.append(_cli_section("positional arguments", positionals, action_max))
+    parts.append(_cli_section("options", options, action_max))
+    return "".join(parts).strip("\n") + "\n"
+
+
+def _cli_error(prog, usage, message):
+    sys.stderr.write(usage + "\n")
+    sys.stderr.write("%s: error: %s\n" % (prog, message))
+    return 2, None
+
+
+def _cli_match_long(name, allowed):
+    """argparse's unambiguous prefix abbreviation of the long options."""
+    if name in allowed:
+        return name
+    hits = [option for option in allowed if option.startswith(name)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _cli_parse_index(prog, raw):
+    """`index [--folder FOLDER] [--rename-since-ms N]`: values plus everything argparse leaves over."""
+    values = {"action": "index", "folder": "", "rename_since_ms": 0}
+    extras, index, end_of_options = [], 0, False
+    usage = _cli_usage(prog + " index", _CLI_INDEX_OPTIONS, [])
+    while index < len(raw):
+        token = raw[index]
+        index += 1
+        if not end_of_options and token == "--":
+            end_of_options = True
+            continue
+        if end_of_options or len(token) <= 1 or token[0] != "-":
+            extras.append(token)
+            continue
+        name, sep, inline = token.partition("=")
+        match = _cli_match_long(name, ("--help", "--folder", "--rename-since-ms")) if name.startswith("--") else (
+            "--help" if "h" in token[1:] else None)
+        if match == "--help":
+            if sep:
+                return _cli_error(prog + " index", usage,
+                                  "argument -h/--help: ignored explicit argument '%s'" % inline)[0], None, None
+            sys.stdout.write(_cli_help(prog, "index", None))
+            return 0, None, None
+        if match is None:
+            extras.append(token)
+            continue
+        if sep:
+            value = inline
+        elif index < len(raw):
+            value = raw[index]
+            index += 1
+        else:
+            return _cli_error(prog + " index", usage,
+                              "argument %s: expected one argument" % match)[0], None, None
+        if match == "--folder":
+            values["folder"] = value
+            continue
+        try:
+            values["rename_since_ms"] = int(value)
+        except ValueError:
+            return _cli_error(prog + " index", usage,
+                              "argument --rename-since-ms: invalid int value: '%s'" % value)[0], None, None
+    return 0, values, extras
+
+
+def _cli_parse(prog, raw, description):
+    """Zero-import re-implementation of the argparse CLI: identical usage, help, messages and exit codes."""
+    extras, index = [], 0
+    action, rest = None, []
+    main_usage = _cli_usage(prog, ["[-h]"], ["{index,search,tag} ..."])
+    end_of_options = False
+    while index < len(raw):
+        token = raw[index]
+        index += 1
+        if not end_of_options and token == "--":
+            end_of_options = True
+            continue
+        if not end_of_options and len(token) > 1 and token[0] == "-":
+            name, sep, inline = token.partition("=")
+            match = _cli_match_long(name, ("--help",)) if name.startswith("--") else (
+                "--help" if "h" in token[1:] else None)
+            if match == "--help":
+                if sep:
+                    return _cli_error(prog, main_usage,
+                                      "argument -h/--help: ignored explicit argument '%s'" % inline)
+                sys.stdout.write(_cli_help(prog, None, description))
+                return 0, None
+            extras.append(token)
+            continue
+        action, rest = token, raw[index:]
+        break
+    if action is None:
+        return _cli_error(prog, main_usage, "the following arguments are required: action")
+    if action not in _CLI_ACTIONS:
+        return _cli_error(prog, main_usage, "argument action: invalid choice: %r (choose from %s)"
+                          % (action, ", ".join(repr(name) for name in _CLI_ACTIONS)))
+    if action == "index":
+        rc, values, index_extras = _cli_parse_index(prog, rest)
+        if values is None:
+            return rc, None
+        extras.extend(index_extras)
+        if extras:
+            return _cli_error(prog, main_usage, "unrecognized arguments: %s" % " ".join(extras))
+        return 0, values
+    usage = _cli_usage(prog + " " + action, ["[-h]"],
+                       ["query"] if action == "search" else list(_CLI_TAG_POSITIONALS))
+    positionals, end_of_options = [], False
+    index = 0
+    while index < len(rest):
+        token = rest[index]
+        index += 1
+        if not end_of_options and token == "--":
+            end_of_options = True
+            continue
+        if not end_of_options and len(token) > 1 and token[0] == "-":
+            name, sep, inline = token.partition("=")
+            match = _cli_match_long(name, ("--help",)) if name.startswith("--") else (
+                "--help" if "h" in token[1:] else None)
+            if match == "--help":
+                if sep:
+                    return _cli_error(prog + " " + action, usage,
+                                      "argument -h/--help: ignored explicit argument '%s'" % inline)
+                sys.stdout.write(_cli_help(prog, action, None))
+                return 0, None
+            extras.append(token)
+            continue
+        positionals.append(token)
+    if action == "search":
+        if not positionals:
+            return _cli_error(prog + " search", usage, "the following arguments are required: query")
+        extras.extend(positionals[1:])
+        if extras:
+            return _cli_error(prog, main_usage, "unrecognized arguments: %s" % " ".join(extras))
+        return 0, {"action": action, "query": positionals[0]}
+    missing = ("path", "mode")[len(positionals):]
+    if missing:
+        return _cli_error(prog + " tag", usage,
+                          "the following arguments are required: %s" % ", ".join(missing))
+    if positionals[1] not in _CLI_MODES:
+        return _cli_error(prog + " tag", usage,
+                          "argument mode: invalid choice: %r (choose from %s)"
+                          % (positionals[1], ", ".join(repr(name) for name in _CLI_MODES)))
+    extras.extend(positionals[5:])
+    if extras:
+        return _cli_error(prog, main_usage, "unrecognized arguments: %s" % " ".join(extras))
+    return 0, {"action": action, "path": positionals[0], "mode": positionals[1],
+               "arg1": positionals[2] if len(positionals) > 2 else "",
+               "arg2": positionals[3] if len(positionals) > 3 else "",
+               "arg3": positionals[4] if len(positionals) > 4 else ""}
+
+
 def main_cli(argv=None, description=None) -> int:
-    import argparse
-    parser = argparse.ArgumentParser(description=description or __doc__)
-    sub = parser.add_subparsers(dest="action", required=True)
-    scan = sub.add_parser("index")
-    scan.add_argument("--folder", default="", help="screenshot folder, in addition to Desktop captures")
-    scan.add_argument("--rename-since-ms", type=int, default=0,
-                      help="rename new timestamped captures, 0 leaves names alone")
-    find = sub.add_parser("search")
-    find.add_argument("query")
-    tag = sub.add_parser("tag")
-    tag.add_argument("path")
-    tag.add_argument("mode", choices=("screen", "window", "region", "geom"))
-    tag.add_argument("arg1", nargs="?", default="")
-    tag.add_argument("arg2", nargs="?", default="")
-    tag.add_argument("arg3", nargs="?", default="")
-    args = parser.parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    prog = os.path.basename(sys.argv[0] or "screenshot-search.py")
+    rc, args = _cli_parse(prog, raw, description or __doc__)
+    if args is None:
+        return rc
     sqlite = _mod("sqlite3")
     sub_mod = _mod("subprocess")
     json_mod = _mod("json")
     try:
-        if args.action == "search":
+        if args["action"] == "search":
             try:
-                out = _h("_daemon_call")({"op": "search", "query": args.query})
+                out = _h("_daemon_call")({"op": "search", "query": args["query"]})
             except Exception:
-                out = _h("search")(args.query)
+                out = _h("search")(args["query"])
             print(json_mod.dumps(out, allow_nan=False))
-        elif args.action == "tag":
-            window_class, window_title = _h("resolve_hyprland_window")(args.mode, args.arg1, args.arg2, args.arg3)
+        elif args["action"] == "tag":
+            window_class, window_title = _h("resolve_hyprland_window")(args["mode"], args["arg1"],
+                                                                      args["arg2"], args["arg3"])
             if window_class or window_title:
-                _h("write_window_xattrs")(args.path, window_class, window_title)
+                _h("write_window_xattrs")(args["path"], window_class, window_title)
             return 0
         else:
             port = int(os.environ.get("MACSHELL_SCREENSHOT_VISION_PORT", "0"))
@@ -3682,8 +3934,8 @@ def main_cli(argv=None, description=None) -> int:
             if _h("_daemon_socket_alive")():
                 try:
                     result = _h("_daemon_call")({
-                        "op": "index", "folder": args.folder, "port": port,
-                        "rename_since_ms": args.rename_since_ms,
+                        "op": "index", "folder": args["folder"], "port": port,
+                        "rename_since_ms": args["rename_since_ms"],
                     })
                 except Exception:
                     result = None
@@ -3699,7 +3951,7 @@ def main_cli(argv=None, description=None) -> int:
                         return 0  # Another shell instance is already updating the same index.
                     with _closing(_h("open_index_db")(directory / "index.sqlite3", timeout=2)) as db:
                         # One-shot CLI: no daemon owns the state, so never pay for a throwaway inotify watcher.
-                        result, _languages = _h("_full_index")(db, args.folder, port, args.rename_since_ms)
+                        result, _languages = _h("_full_index")(db, args["folder"], port, args["rename_since_ms"])
             directory = _h("storage")()
             # Only work this configuration will actually do counts as pending. With the vision server off,
             # vision_done stays NULL forever, and treating that as pending kept the cheap gate from ever

@@ -38,6 +38,20 @@ def __getattr__(name: str):
     return getattr(_load_core_mod(), name)
 
 
+def _stdin_waiting() -> bool:
+    """True when stdin holds bytes to serve, False when a readable stdin is simply at EOF.
+
+    FIONREAD (Linux TIOCINQ) is the only way to tell the two apart without consuming a request that the
+    client loop below has to read from this same fd.
+    """
+    import fcntl
+    try:
+        pending = fcntl.ioctl(0, 0x541B, b"\0\0\0\0")
+    except OSError:
+        return True
+    return int.from_bytes(pending, "little") > 0
+
+
 def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[1] == "client":
         try:
@@ -60,7 +74,7 @@ def main(argv: list[str]) -> int:
             ready_fds, _, _ = select.select([0], [], [], timeout)
         except (OSError, ValueError):
             return 0
-        if not ready_fds:
+        if not ready_fds or not _stdin_waiting():
             return 0
         try:
             return _load_core_mod().client_loop(already_ready=True)

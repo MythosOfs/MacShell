@@ -14,6 +14,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SOCKET_NAME = "macshell-shell-ai.sock"
 _LAZY = {}
 _MODS = {}
 
@@ -76,6 +77,29 @@ def _get(name):
     return globals()["__getattr__"](name)
 
 
+def _runtime_dir():
+    """ai_core.runtime_dir() without compiling ai_core, so `status`/`stop` stay a socket lookup."""
+    rd = os.environ.get("XDG_RUNTIME_DIR")
+    if rd:
+        return rd
+    uid = os.getuid()
+    run_user = "/run/user/%d" % uid
+    try:
+        st = os.lstat(run_user)
+        import stat
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not stat.S_IMODE(st.st_mode) & 0o077:
+            return run_user
+    except OSError:
+        pass
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.environ.get("HOME") or os.path.expanduser("~"), ".local", "state")
+    return os.path.join(state, "macshell", "run")
+
+
+def _sock_path():
+    return os.path.join(_runtime_dir(), SOCKET_NAME)
+
+
 def _ndjson_client():
     """Load the minimal NDJSON client shim without importing the core before ready."""
     path = os.path.join(HERE, "ndjson_client.py")
@@ -100,7 +124,11 @@ def client_loop() -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) > 1 and argv[1] == "client":
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd in ("status", "stop") and not os.path.exists(_sock_path()):
+        os.write(1, b'{"ok":true,"running":false}')
+        return 0
+    if cmd == "client":
         return client_loop()
     return _core().main(argv)
 
