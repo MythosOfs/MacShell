@@ -4,9 +4,10 @@ import QtQuick.Effects
 // Scroll-under feather for the top of a scroll area (Settings pages), like a macOS toolbar: content that slides up under the
 // toolbar is blurred, and the blur melts away smoothly over `topDepth` px below the toolbar.
 //
-// The scroller is drawn twice: a sharp copy and ONE blurred copy. A smooth (smoothstep) mask cross-fades between them, and the two
-// masks always add up to 1, so translucent content is never drawn twice on top of itself. Plain gradient masks are used (like the
-// lyrics feather in the Player widget). Few layers on purpose: many blur levels made visible lines out of thin separators.
+// The scroller is drawn twice: a sharp copy and ONE blurred copy, both fed by a single live capture of the target. A smooth
+// (smoothstep) mask cross-fades between them, and the two masks always add up to 1, so translucent content is never drawn
+// twice on top of itself. Plain gradient masks are used (like the lyrics feather in the Player widget). Few layers on
+// purpose: many blur levels made visible lines out of thin separators.
 //
 // Put it over the Flickable with the same x / y / width / height. It captures the Flickable (hidden, but it keeps
 // scrolling and clicking as before).
@@ -54,6 +55,7 @@ Item {
             Item {
                 id: sharpMask
                 visible: false; layer.enabled: true
+                layer.textureSize: Qt.size(1, Math.max(1, Math.ceil(height)))
                 width: fb.width; height: fb.height
                 Rectangle {
                     anchors.fill: parent
@@ -86,7 +88,7 @@ Item {
                 width: fb.width; height: fb.stripH
                 ShaderEffectSource {
                     id: src
-                    sourceItem: fb.target
+                    sourceItem: raw
                     sourceRect: Qt.rect(0, 0, part.width, part.height)
                     width: part.width; height: part.height
                     live: true; visible: false
@@ -94,6 +96,7 @@ Item {
                 Item {
                     id: blurMask
                     visible: false; layer.enabled: true
+                    layer.textureSize: Qt.size(1, Math.max(1, Math.ceil(height)))
                     width: part.width; height: part.height
                     Rectangle {
                         anchors.fill: parent

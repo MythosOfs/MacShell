@@ -446,7 +446,7 @@ ShellRoot {{
     }}
 }}
 """
-        qs = self._run_harness(qml, home, cfg)
+        qs = self._run_harness(qml, home, cfg, extra_env={"MACSHELL_WATCHER_RETRY_MS": "250"})
         lines: list[str] = []
         self.assertTrue(_read_lines_until(qs, lambda ln: "WATCH_READY:true" in ln, timeout=8.0, collected=lines),
                         "Desktop never became watch-ready:\n" + "\n".join(lines))
@@ -463,7 +463,7 @@ ShellRoot {{
         self.assertEqual(_child_inotifywait_cmds(qs.pid), [], "inotifywait should end with its folder")
 
         cmds: list[list[str]] = []
-        deadline = time.monotonic() + 20.0
+        deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and not cmds:
             cmds = _child_inotifywait_cmds(qs.pid)
             if not cmds:
@@ -507,19 +507,69 @@ ShellRoot {{
         }}
     }}
     MS.WatcherRetry {{ id: retry; active: on }}
-    Timer {{ id: turnOff; interval: 150; onTriggered: {{ on = false; console.log("OFF") }} }}
+    Timer {{ id: turnOff; interval: 150; onTriggered: {{ on = false; console.log("OFF:running=" + retry.running + ":wanted=" + retry.wanted) }} }}
+}}
+"""
+        qs = self._run_harness(qml, home, cfg, extra_env={"MACSHELL_WATCHER_RETRY_MS": "250"})
+        lines: list[str] = []
+        self.assertTrue(_read_lines_until(qs, lambda ln: "OFF:" in ln, timeout=10.0, collected=lines),
+                        "no OFF line:\n" + "\n".join(lines))
+        off = next(ln for ln in lines if "OFF:" in ln)
+        # switching off must drop the pending 2000 ms restart instead of letting it fire
+        self.assertIn("OFF:running=false:wanted=true", off, "\n".join(lines))
+        _read_lines_until(qs, lambda ln: False, timeout=0.4, collected=lines)
+        starts = [int(ln.split("START:")[1]) for ln in lines if "START:" in ln]
+        # t=0, +250 ms (the un-timed first exit resets), +500 ms (doubled after a quick exit); then OFF stops the next 1000 ms
+        self.assertEqual(len(starts), 3, "\n".join(lines))
+        gaps = [b - a for a, b in zip(starts, starts[1:])]
+        self.assertTrue(200 <= gaps[0] <= 400 and 400 <= gaps[1] <= 750, f"gaps {gaps}")
+
+    def test_watcher_retry_default_ladder_without_env(self) -> None:
+        """MAC-031: without the env override the retry ladder is exactly 5000 -> 10000 -> ... -> 300000 ms."""
+        td = pathlib.Path(tempfile.mkdtemp(prefix="macshell-retry-default-"))
+        self.addCleanup(shutil.rmtree, td, True)
+        home = td / "home"
+        cfg = home / ".config"
+        cfg.mkdir(parents=True)
+
+        qml = f"""
+import QtQuick
+import Quickshell
+import "{MACSHELL_DIR.as_uri()}" as MS
+
+ShellRoot {{
+    MS.WatcherRetry {{ id: retry }}
+    Timer {{
+        interval: 50
+        running: true
+        onTriggered: {{
+            console.log("CFG:" + retry.baseDelayMs + ":" + retry.quickExitMs + ":" + retry.maxDelayMs);
+            retry.active = true;
+            var ladder = [];
+            for (var i = 0; i < 8; i++) {{
+                retry.restartedAt = Date.now();
+                retry.wanted = true;
+                retry.exited();
+                ladder.push(retry.interval);
+            }}
+            retry.stop();
+            console.log("LADDER:" + ladder.join(","));
+            retry.restartedAt = Date.now() - 60000;
+            retry.wanted = true;
+            retry.exited();
+            retry.stop();
+            console.log("RESET:" + retry.interval + ":" + retry.backoff);
+        }}
+    }}
 }}
 """
         qs = self._run_harness(qml, home, cfg)
         lines: list[str] = []
-        self.assertTrue(_read_lines_until(qs, lambda ln: "OFF" in ln, timeout=25.0, collected=lines),
-                        "no OFF line:\n" + "\n".join(lines))
-        _read_lines_until(qs, lambda ln: False, timeout=6.0, collected=lines)
-        starts = [int(ln.split("START:")[1]) for ln in lines if "START:" in ln]
-        # t=0, +5 s, +10 s (doubled after a quick exit); the next would be +20 s, after OFF
-        self.assertEqual(len(starts), 3, "\n".join(lines))
-        gaps = [b - a for a, b in zip(starts, starts[1:])]
-        self.assertTrue(4500 <= gaps[0] <= 6500 and 9500 <= gaps[1] <= 11500, f"gaps {gaps}")
+        self.assertTrue(_read_lines_until(qs, lambda ln: "RESET:" in ln, timeout=8.0, collected=lines),
+                        "retry ladder never ran:\n" + "\n".join(lines))
+        self.assertIn("CFG:5000:30000:300000", "\n".join(lines))
+        self.assertIn("LADDER:10000,20000,40000,80000,160000,300000,300000,300000", "\n".join(lines))
+        self.assertIn("RESET:5000:5000", "\n".join(lines))
 
 
 if __name__ == "__main__":

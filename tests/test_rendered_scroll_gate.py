@@ -96,6 +96,36 @@ class RenderedScrollTriggerTests(unittest.TestCase):
             self.assertIsNone(trigger_mod.detect_trigger_reason(repo))
 
 
+class FeatherBlurRenderGates(unittest.TestCase):
+    def setUp(self):
+        self.fb = (ROOT / "shared" / "FeatherBlur.qml").read_text(encoding="utf-8")
+
+    def test_masks_are_one_pixel_wide_layers(self):
+        self.assertEqual(
+            self.fb.count("layer.textureSize: Qt.size(1, Math.max(1, Math.ceil(height)))"),
+            2,
+            "sharpMask and blurMask must render into 1xH layer textures instead of full-width FBOs",
+        )
+
+    def test_target_is_captured_once(self):
+        self.assertEqual(self.fb.count("sourceItem: fb.target"), 1, "only one live capture may read fb.target")
+        self.assertRegex(self.fb, r"id:\s*src\s*\n\s*sourceItem:\s*raw\s*\n[\s\S]*?live:\s*true")
+
+    def test_masks_are_not_toggled_in_place(self):
+        self.assertNotIn("layer.enabled: fb.active", self.fb)
+
+
+class WatcherRetryGates(unittest.TestCase):
+    def setUp(self):
+        self.src = (ROOT / "MacShell" / "WatcherRetry.qml").read_text(encoding="utf-8")
+
+    def test_ladder_derives_from_the_5000ms_default(self):
+        self.assertRegex(self.src, r"return ms >= 50 \? Math\.min\(ms, 5000\) : 5000")
+        self.assertIn("quickExitMs: retry.baseDelayMs * 6", self.src)
+        self.assertIn("maxDelayMs: retry.baseDelayMs * 60", self.src)
+        self.assertIn("property int backoff: retry.baseDelayMs", self.src)
+
+
 class RenderedScrollGateWiringTests(unittest.TestCase):
     def test_check_sh_wires_rendered_scroll_gate(self):
         src = CHECK_SCRIPT.read_text(encoding="utf-8")

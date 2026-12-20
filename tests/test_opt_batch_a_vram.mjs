@@ -54,7 +54,7 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 {
     const fb = read("shared/FeatherBlur.qml");
     assert.match(fb, /readonly property bool active:\s*fb\.visible\s*&&\s*fb\.target\s*!==\s*null\s*&&\s*fb\.topAmount\s*>\s*0\.01/);
-    assert.match(fb, /Loader\s*\{\s*id:\s*fx[\s\S]*?active:\s*fb\.active[\s\S]*?sourceComponent:\s*Item\s*\{[\s\S]*?id:\s*raw[\s\S]*?sourceItem:\s*fb\.target[\s\S]*?hideSource:\s*true[\s\S]*?live:\s*true[\s\S]*?id:\s*sharpMask[\s\S]*?layer\.enabled:\s*true[\s\S]*?id:\s*src[\s\S]*?sourceItem:\s*fb\.target[\s\S]*?live:\s*true[\s\S]*?id:\s*blurMask[\s\S]*?layer\.enabled:\s*true/);
+    assert.match(fb, /Loader\s*\{\s*id:\s*fx[\s\S]*?active:\s*fb\.active[\s\S]*?sourceComponent:\s*Item\s*\{[\s\S]*?id:\s*raw[\s\S]*?sourceItem:\s*fb\.target[\s\S]*?hideSource:\s*true[\s\S]*?live:\s*true[\s\S]*?id:\s*sharpMask[\s\S]*?layer\.enabled:\s*true[\s\S]*?id:\s*src[\s\S]*?sourceItem:\s*raw[\s\S]*?live:\s*true[\s\S]*?id:\s*blurMask[\s\S]*?layer\.enabled:\s*true/);
     assert.doesNotMatch(fb, /layer\.enabled:\s*fb\.active/, "FeatherBlur masks must not toggle layer.enabled in-place (breaks MultiEffect maskSource)");
     assert.ok(fb.length > 100, "shared/FeatherBlur.qml is the single source");
 
