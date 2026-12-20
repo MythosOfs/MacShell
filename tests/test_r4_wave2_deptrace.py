@@ -637,6 +637,35 @@ class CheckShWiringTests(unittest.TestCase):
         b_before = run_bucketer(base_files)
         self.assertEqual(len(b_before), 6, f"expected 6 nodeb batches, got {sorted(b_before)}")
 
+        mb_files = {
+            os.path.basename(p) for p in (ROOT / "tests").glob("test_*.mjs")
+            if "MacBar" in p.read_text(encoding="utf-8", errors="replace")
+        }
+        bar_buckets = set()
+        for name, files in b_before.items():
+            basenames = {os.path.basename(f) for f in files}
+            if basenames & mb_files:
+                bar_buckets.add(name)
+                self.assertLessEqual(basenames, mb_files, f"{name} mixes MacBar and non-MacBar tests")
+        self.assertEqual(bar_buckets, {"nodeb-1", "nodeb-2"})
+        batched = {os.path.basename(f) for files in b_before.values() for f in files}
+        isolated = set()
+        for p in sorted((ROOT / "tests").glob("test_*.mjs")):
+            if p.name in mb_files or p.name not in batched:
+                continue
+            src = p.read_text(encoding="utf-8", errors="replace")
+            if "shell.qml" in src or "brightness.sh" in src:
+                isolated.add(p.name)
+        self.assertEqual(
+            {os.path.basename(f) for f in b_before["nodeb-3"]},
+            isolated,
+            "shell.qml/brightness.sh tests must be grouped in their own nodeb-3 bucket",
+        )
+        for name in ("nodeb-4", "nodeb-5", "nodeb-6"):
+            basenames = {os.path.basename(f) for f in b_before[name]}
+            self.assertFalse(basenames & mb_files, f"{name} must not contain MacBar-touching tests")
+            self.assertFalse(basenames & isolated, f"{name} must not contain shell/brightness tests")
+
         with tempfile.TemporaryDirectory(prefix="macshell-w2-newmjs-") as new_td:
             new_mjs = Path(new_td) / "zz_new.mjs"
             new_mjs.write_text("console.log('ok');\n", encoding="utf-8")

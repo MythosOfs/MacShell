@@ -25,7 +25,7 @@ unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
 export MACSHELL_GATE=1
 export PYTHONDONTWRITEBYTECODE=1
 cache_base="${MACSHELL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/macshell-check}"
-# R4-PERF-003: build/reuse LD_PRELOAD dependency shim libdeptrace.so (clean fallback without shim on failure/nocache).
+# Build/reuse the LD_PRELOAD dependency shim libdeptrace.so (clean fallback without shim on failure/nocache).
 deptrace_lib=""
 if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ] && [ -x scripts/build-deptrace.sh ] && command -v gcc >/dev/null 2>&1; then
     if deptrace_out=$(bash scripts/build-deptrace.sh 2>/dev/null) && [ -n "$deptrace_out" ] && [ -f "$deptrace_out" ]; then
@@ -88,6 +88,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
+python3 -B -c 'import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1]).countTestCases())' tests > "$work/py_expected" 2>&1 &
+py_expected_pid=$!
+bg_pids+=("$py_expected_pid")
 
 # Node tests and python test modules run as parallel jobs from the start, next to the static checks below; their logs
 # are printed in a fixed order in the "node tests" / "python tests" steps. Each job gets its own short TMPDIR (tests put
@@ -314,7 +317,7 @@ try:
 except BaseException:
     print("py-" + mod + ".py")' "$@" 2>/dev/null
 }
-# Single source of truth for cache policy exceptions (R4-PERF-004, R4-PERF-005, R5-Wave 2).
+# Single source of truth for cache policy exceptions.
 CACHE_NEVER_JOBS=(
     "py-test_check_isolation.py"
     "py-test_check_gate.py"
@@ -322,7 +325,7 @@ CACHE_NEVER_JOBS=(
 CACHE_TREE_JOBS=(
     "py-test_repo_invariants.py"
 )
-QML_ISOLATION_TREE_ROOTS="MacShell,MacLock,MacGreeter,MacInstaller,shared,tests/qml_ast_allowlist.json,tests/qml_sinks_inventory.json"
+QML_ISOLATION_TREE_ROOTS="*.qml,*.js,tests/qml_ast_allowlist.json,tests/qml_sinks_inventory.json"
 CACHE_SCOPED_TREE_JOBS=(
     "pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated=$QML_ISOLATION_TREE_ROOTS"
     "py-test_r2_wave10_allowlist_mutations.py=$QML_ISOLATION_TREE_ROOTS"
@@ -420,9 +423,9 @@ run_one_job() {
 {
     if command -v node >/dev/null; then
         # Keep heavy/quiet/process.exit/node:test/globalThis/worker_threads files as solo LPT jobs;
-        # assign remaining small *.mjs files to deterministic affinity buckets (R5-Wave 2:
-        # MacBar.qml-only -> 1..2, MacBar+shell -> 3, shell.qml-only -> 4, rest -> 5..6)
-        # using sha256(basename) within multi-bucket groups so adding one new file moves <= 1 batch.
+        # assign remaining small *.mjs files to dedicated affinity buckets: MacBar -> 1..2,
+        # shell/brightness -> 3, rest -> 4..6, using sha256(basename) within groups so adding one
+        # new file moves <= 1 batch.
         python3 -B -c 'import hashlib, os, re, sys
 args_dir = sys.argv[1]
 files = sorted(sys.argv[2:])
@@ -447,24 +450,22 @@ for f in files:
     if SOLO_RE.search(src):
         solo.append(f)
     else:
-        small.append((f, "MacBar.qml" in src, "shell.qml" in src))
+        small.append((f, "MacBar" in src, "shell.qml" in src, "brightness.sh" in src))
 for f in solo:
     print("node-" + os.path.basename(f))
 if small:
     nb = 6 if len(small) >= 12 else 1
     buckets = [[] for _ in range(nb)]
-    for f, has_mb, has_sh in small:
+    for f, has_bar, has_shell, has_brightness in small:
         bn = os.path.basename(f)
         h = int.from_bytes(hashlib.sha256(bn.encode("utf-8")).digest()[:4], "big")
         if nb == 6:
-            if has_mb and has_sh:
-                bidx = 2
-            elif has_mb:
+            if has_bar:
                 bidx = h % 2
-            elif has_sh:
-                bidx = 3
+            elif has_shell or has_brightness:
+                bidx = 2
             else:
-                bidx = 4 + (h % 2)
+                bidx = 3 + (h % 3)
         else:
             bidx = h % nb
         buckets[bidx].append(f)
@@ -653,7 +654,7 @@ if command -v shellcheck >/dev/null; then
     # The excludes are pre-existing W-level findings in Batch-1/2 files (installer/update, assets, greeter, lock,
     # setwall); fixing them belongs to those batches so they are pinned here instead of failing every gate run.
     # New W-level findings in any other code already fail.
-    # Per-file content-hash cache (R3-PERF-004) + LPT sharding with install.sh isolated in its own shard on cold runs.
+    # Per-file content-hash cache + LPT sharding with install.sh isolated in its own shard on cold runs.
     local sc_dir="$work/bg/sc" sc_cache_dir="$cache_base/shellcheck" k=1 s
     mkdir -p "$sc_dir"
     local sc_all=()
@@ -1457,7 +1458,8 @@ step "js syntax"
 bg_show js
 
 # The summed "Ran N" of all modules must equal what one discover loads, so no test is lost by the split.
-py_expected=$(python3 -B -c 'import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1]).countTestCases())' tests 2>&1)
+wait "$py_expected_pid" || true
+py_expected=$(cat "$work/py_expected")
 wait "$sched" || true
 # Quiet tail: all static checks (qmllint, shellcheck, smoke, js, qsb) and the heavy parallel pool have finished;
 # run micro-latency-sensitive (and 10-thread STT) jobs strictly one at a time on an otherwise idle CPU.

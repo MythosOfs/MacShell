@@ -18,6 +18,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -1369,6 +1370,78 @@ class DeptraceParserHookTests(unittest.TestCase):
             other_file.write_text("changed\n", encoding="utf-8")
             qml.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
             self.assertFalse(validate(), "unrelated external input mutation must invalidate the cache entry")
+
+
+class QmlIsolationTreeRootsSoundnessTests(unittest.TestCase):
+    def test_qml_isolation_tree_roots_cover_qml_js_but_not_non_qml_assets(self):
+        cc = _load_cache_module()
+        check_text = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
+        m = re.search(r'^QML_ISOLATION_TREE_ROOTS="([^"]*)"', check_text, re.M)
+        self.assertIsNotNone(m, "QML_ISOLATION_TREE_ROOTS must be declared in scripts/check.sh")
+        assert m is not None
+        roots = [r for r in m.group(1).split(",") if r]
+        self.assertIn("*.qml", roots)
+        self.assertIn("*.js", roots)
+        self.assertIn("tests/qml_ast_allowlist.json", roots)
+        self.assertIn("tests/qml_sinks_inventory.json", roots)
+        for broad in ("MacShell", "MacLock", "MacGreeter", "MacInstaller", "shared"):
+            self.assertNotIn(broad, roots, f"whole directory {broad} must not be a QML isolation root")
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = _make_fake_repo(base)
+            (repo / "MacShell" / "assets").mkdir(parents=True)
+            qml_a = repo / "MacShell" / "App.qml"
+            qml_a.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            qml_b = repo / "MacLock" / "Lock.qml"
+            qml_b.parent.mkdir(parents=True)
+            qml_b.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            qml_c = repo / "shared" / "Theme.qml"
+            qml_c.parent.mkdir(parents=True)
+            qml_c.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            js_file = repo / "shared" / "Helper.js"
+            js_file.write_text(".pragma library\nfunction f() { return 1; }\n", encoding="utf-8")
+            asset = repo / "MacShell" / "assets" / "brightness.sh"
+            asset.write_text("#!/bin/sh\necho 50\n", encoding="utf-8")
+            (repo / "tests" / "qml_ast_allowlist.json").write_text("{}", encoding="utf-8")
+            (repo / "tests" / "qml_sinks_inventory.json").write_text("{}", encoding="utf-8")
+
+            clean_trace = {"reads": set(), "listings": set(), "stats": set(), "execs": set(), "errors": [], "force_dot": False}
+
+            def tree_digest() -> str:
+                return cc.compute_tree_digest(repo, roots)
+
+            def deps_digest() -> str:
+                deps = cc.finalize_dependencies(
+                    repo, set(), set(), [], cache_policy="auto",
+                    explicit_tree_roots=roots, deptrace_trace=clean_trace,
+                )
+                self.assertEqual(deps["tree_roots"], sorted(roots))
+                return deps["tree_digest"]
+
+            for mode in ("non-git", "git"):
+                if mode == "git":
+                    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=10)
+                    subprocess.run(["git", "add", "."], cwd=repo, check=True, timeout=10)
+                d0 = tree_digest()
+                self.assertEqual(deps_digest(), d0, mode)
+                asset.write_text("#!/bin/sh\necho 75\n", encoding="utf-8")
+                self.assertEqual(tree_digest(), d0, f"{mode}: non-QML asset edit must HIT cache")
+                self.assertEqual(deps_digest(), d0, f"{mode}: non-QML asset edit must HIT cache")
+                for qf in (qml_a, qml_b, qml_c):
+                    orig = qf.read_text(encoding="utf-8")
+                    qf.write_text(orig + "// changed\n", encoding="utf-8")
+                    self.assertNotEqual(tree_digest(), d0, f"{mode}: {qf.name} edit must MISS")
+                    self.assertNotEqual(deps_digest(), d0, f"{mode}: {qf.name} edit must MISS")
+                    qf.write_text(orig, encoding="utf-8")
+                new_qml = repo / "MacShell" / "NewPane.qml"
+                new_qml.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+                self.assertNotEqual(tree_digest(), d0, f"{mode}: new .qml file must MISS")
+                new_qml.unlink()
+                orig_js = js_file.read_text(encoding="utf-8")
+                js_file.write_text(orig_js + "\n// changed\n", encoding="utf-8")
+                self.assertNotEqual(tree_digest(), d0, f"{mode}: .js edit must MISS")
+                js_file.write_text(orig_js, encoding="utf-8")
 
 
 if __name__ == "__main__":

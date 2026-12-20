@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import fnmatch
 import functools
 import hashlib
 import json
@@ -1138,7 +1139,14 @@ def job_cache_key(job_id: str, kind: str, cmd: list[str]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def env_fingerprint(kind: str, env_override: dict[str, str] | None = None) -> dict[str, str]:
+def env_fingerprint(
+    kind: str,
+    env_override: dict[str, str] | None = None,
+    memo: dict[tuple[str, tuple[tuple[str, str], ...]], dict[str, str]] | None = None,
+) -> dict[str, str]:
+    memo_key = (kind, tuple(sorted((env_override or {}).items())))
+    if memo is not None and memo_key in memo:
+        return memo[memo_key]
     merged = dict(os.environ)
     if env_override:
         for k, v in env_override.items():
@@ -1159,6 +1167,8 @@ def env_fingerprint(kind: str, env_override: dict[str, str] | None = None) -> di
             fp[k] = v
         elif k.startswith("MACSHELL_") and k not in ENV_IGNORED_MACSHELL:
             fp[k] = v
+    if memo is not None:
+        memo[memo_key] = fp
     return fp
 
 
@@ -1324,6 +1334,14 @@ def compute_tree_digest(
     if not use_git:
         seen_set: set[str] = set()
         for root in roots:
+            if any(ch in root for ch in "*?["):
+                for dirpath, dirnames, filenames in os.walk(repo_real):
+                    dirnames[:] = sorted(d for d in dirnames if d != ".git")
+                    for fn in sorted(filenames):
+                        rel = os.path.relpath(os.path.join(dirpath, fn), repo_real).replace(os.sep, "/")
+                        if fnmatch.fnmatch(rel, root):
+                            seen_set.add(rel)
+                continue
             start = repo_real if root == "." else os.path.join(repo_real, root)
             if not os.path.exists(start):
                 continue
@@ -2143,8 +2161,7 @@ def finalize_dependencies(
     }
     if deptrace_force_dot_reasons:
         out["deptrace_force_dot_reasons"] = sorted(set(deptrace_force_dot_reasons))
-    if dot_root_reasons:
-        out["dot_root_reasons"] = sorted(dot_root_reasons)
+    out["dot_root_reasons"] = sorted(dot_root_reasons)
     if track_git_head:
         out["git_head"] = git_head_state(repo_real)
     return out
@@ -2165,6 +2182,7 @@ def validate_entry(
     env_override: dict[str, str] | None = None,
     stat_dep_memo: dict[tuple[str, bool], dict] | None = None,
     git_head_memo: dict[str, dict | None] | None = None,
+    env_memo: dict[tuple[str, tuple[tuple[str, str], ...]], dict[str, str]] | None = None,
 ) -> bool:
     if cache_policy == "never" or nocache_enabled():
         return False
@@ -2176,7 +2194,7 @@ def validate_entry(
         return False
     if entry.get("tool_fingerprint") != tool_fingerprint(kind, repo_root, file_memo, stat_memo, tool_memo):
         return False
-    if entry.get("env_fingerprint") != env_fingerprint(kind, env_override):
+    if entry.get("env_fingerprint") != env_fingerprint(kind, env_override, env_memo):
         return False
 
     repo_real = os.path.realpath(repo_root)
@@ -2360,6 +2378,7 @@ def find_valid_entry(
     env_override: dict[str, str] | None = None,
     stat_dep_memo: dict[tuple[str, bool], dict] | None = None,
     git_head_memo: dict[str, dict | None] | None = None,
+    env_memo: dict[tuple[str, tuple[tuple[str, str], ...]], dict[str, str]] | None = None,
 ) -> dict | None:
     for entry in entries:
         if validate_entry(
@@ -2368,6 +2387,7 @@ def find_valid_entry(
             env_override=env_override,
             stat_dep_memo=stat_dep_memo,
             git_head_memo=git_head_memo,
+            env_memo=env_memo,
         ):
             return entry
     return None
@@ -2414,6 +2434,7 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     tool_memo: dict[str, str] = {}
     stat_dep_memo: dict[tuple[str, bool], dict] = {}
     git_head_memo: dict[str, dict | None] = {}
+    env_memo: dict[tuple[str, tuple[tuple[str, str], ...]], dict[str, str]] = {}
 
     sc = _PersistentSha256Cache(enabled=True)
     prev_sc = _ACTIVE_STAT_CACHE
@@ -2435,6 +2456,7 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                 env_override=spec.get("env"),
                 stat_dep_memo=stat_dep_memo,
                 git_head_memo=git_head_memo,
+                env_memo=env_memo,
             )
             if entry is not None:
                 (jobs_dir / f"{job_id}.log").write_text(entry.get("stdout_stderr", ""), encoding="utf-8")
