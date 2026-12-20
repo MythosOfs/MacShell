@@ -352,7 +352,7 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
 // ── BUG-109, Spotlight reset, PERF-119 ──
 {
     const wd = body("id: spPreviewWatchdog");
-    has(wd, /interval: 4000/); has(wd, /running: spPreviewProc\.running/); has(wd, /spPreviewProc\.running = false;/);
+    has(wd, /interval: 4000/); has(wd, /running: fileSearchProc\.running && root\.spPreviewInFlight/); has(wd, /fileSearchProc\.running = false;/);
     has(wd, /root\.spPreviewData = \{ ok: false, text: "" \}/);
     has(body("function spResetClosed("), /spotContent\.request\(""\)/);
     // window decorations follow the title-only client list too (no full glass rebuild per title change)

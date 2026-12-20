@@ -715,18 +715,18 @@ class NotifDaemon:
                     deadline = time.monotonic() + TRIAGE_BATCH_WINDOW
                     while not self._triage_stop:
                         remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            break
-                        if len(self._triage_pending) >= MAX_TRIAGE_BATCH:
-                            # Sort only when a full batch could be dispatched: the 150 ms window usually holds 1–2
-                            # entries, and an O(n log n) sort per wakeup for them was pure overhead.
-                            ordered = sorted(self._triage_pending, key=self._triage_entry_key)
-                            # FIFO barrier: never dispatch a later accept_seq while an older one is still in flight.
-                            boundary_seq = self._triage_entry_key(ordered[MAX_TRIAGE_BATCH - 1])[0]
-                            seqs = getattr(self, "_inflight_seqs", None) or ()
-                            if not any(0 < s < boundary_seq for s in seqs):
-                                break
-                        cv.wait(remaining)
+                        if remaining > 0 and len(self._triage_pending) < MAX_TRIAGE_BATCH:
+                            cv.wait(remaining)
+                            continue
+                        self._triage_pending.sort(key=self._triage_entry_key)
+                        boundary_idx = min(len(self._triage_pending), MAX_TRIAGE_BATCH) - 1
+                        boundary_seq = self._triage_entry_key(self._triage_pending[boundary_idx])[0]
+                        seqs = getattr(self, "_inflight_seqs", None) or ()
+                        # FIFO barrier: never dispatch a later accept_seq while an older one is still in flight.
+                        if boundary_seq > 0 and any(0 < s < boundary_seq for s in seqs):
+                            cv.wait(remaining if remaining > 0 else None)
+                            continue
+                        break
                     if self._triage_stop:
                         return
                     self._triage_pending.sort(key=self._triage_entry_key)

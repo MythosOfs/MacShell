@@ -2588,10 +2588,11 @@ class Daemon(LlamaSlot):
                     except OSError:
                         pass
         finally:
+            sig_ign = getattr(_sig, "SIG_IGN", None)
             for signum in (_sig.SIGTERM, getattr(_sig, "SIGINT", None)):
-                if signum is not None:
+                if signum is not None and sig_ign is not None:
                     try:
-                        _sig.signal(signum, _sig.SIG_IGN)     # a second SIGTERM must not cut the cleanup short
+                        _sig.signal(signum, sig_ign)     # a second SIGTERM must not cut the cleanup short
                     except (OSError, ValueError):
                         pass
             if stale_fd >= 0:

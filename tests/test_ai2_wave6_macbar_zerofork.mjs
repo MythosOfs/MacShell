@@ -276,13 +276,12 @@ function bindFns(names, ctx) {
     const fileDebounce = makeTimer("fileDebounce", log);
     const fileSearchRetryTimer = makeTimer("fileSearchRetryTimer", log);
     const spotSearchIdleTimer = makeTimer("spotSearchIdleTimer", log);
-    const spPreviewProc = makeProc("spPreviewProc", log);
     const spPreviewRetryTimer = makeTimer("spPreviewRetryTimer", log);
 
     const ctx = {
         Date, Math, Number, String, JSON, Array,
         fileSearchProc, fileSearchFallbackProc, fileDebounce, fileSearchRetryTimer,
-        spotSearchIdleTimer, spPreviewProc, spPreviewRetryTimer,
+        spotSearchIdleTimer, spPreviewRetryTimer,
         fileQuery: "",
         fileSearchFor: "",
         fileHits: [],
@@ -355,21 +354,21 @@ function bindFns(names, ctx) {
     }
     assert.equal(fileSearchProc.starts, 1, "20 warm keystrokes = 0 additional forks");
 
-    // 2c. spPreviewProc persistent client + request-ID matching + zero forks
+    // 2c. shared persistent client preview + request-ID matching + zero forks
+    const previewStartWrites = fileSearchProc.writes.length;
     ctx.requestSpotPreview("/tmp/alpha.txt");
-    assert.equal(spPreviewProc.starts, 1);
+    assert.equal(fileSearchProc.starts, 1, "preview reuses the persistent search client");
     assert.equal(ctx.spPreviewInFlight, true);
-    ctx.handleSpotPreviewLine(JSON.stringify({ type: "ready" }));
-    assert.equal(spPreviewProc.writes.length, 1);
-    const pReq1 = JSON.parse(spPreviewProc.writes[0]);
+    assert.equal(fileSearchProc.writes.length, previewStartWrites + 1);
+    const pReq1 = JSON.parse(fileSearchProc.writes.at(-1));
     assert.equal(pReq1.op, "preview");
     assert.equal(pReq1.path, "/tmp/alpha.txt");
 
     // Selection moves to beta.txt before alpha reply arrives
     ctx.requestSpotPreview("/tmp/beta.txt");
-    assert.equal(spPreviewProc.starts, 1, "warm preview selection causes 0 forks");
-    assert.equal(spPreviewProc.writes.length, 2);
-    const pReq2 = JSON.parse(spPreviewProc.writes[1]);
+    assert.equal(fileSearchProc.starts, 1, "warm preview selection causes 0 forks");
+    assert.equal(fileSearchProc.writes.length, previewStartWrites + 2);
+    const pReq2 = JSON.parse(fileSearchProc.writes.at(-1));
     assert.ok(pReq2.id > pReq1.id);
 
     // Stale reply for alpha (pReq1) is ignored!
@@ -383,15 +382,14 @@ function bindFns(names, ctx) {
     assert.equal(ctx.spPreviewInFlight, false, "watchdog stops once preview reply lands");
 
     // Image path does not write to preview process
-    const prevWrites = spPreviewProc.writes.length;
+    const prevWrites = fileSearchProc.writes.length;
     ctx.requestSpotPreview("/tmp/photo.png");
-    assert.equal(spPreviewProc.writes.length, prevWrites);
+    assert.equal(fileSearchProc.writes.length, prevWrites);
     assert.equal(ctx.spPreviewData.kind, "image");
 
-    // 2d. Spotlight close cleanly stops both persistent clients with stopping=true
+    // 2d. Spotlight close cleanly stops the shared persistent client with stopping=true
     ctx.stopSpotlightSearchClients();
     assert.equal(fileSearchProc.running, false);
-    assert.equal(spPreviewProc.running, false);
     assert.equal(ctx.fileSearchStopping, true);
     assert.equal(ctx.spPreviewStopping, true);
     assert.equal(ctx.spPreviewInFlight, false);
@@ -408,8 +406,8 @@ function bindFns(names, ctx) {
     const wdIdx = bar.indexOf("id: spPreviewWatchdog");
     assert.ok(wdIdx >= 0);
     const wdBlock = extractBlock(bar.slice(bar.lastIndexOf("Timer", wdIdx)), "Timer");
-    assert.match(wdBlock, /running:\s*spPreviewProc\.running && root\.spPreviewInFlight/,
-        "spPreviewWatchdog must only run while a preview request is in flight");
+    assert.match(wdBlock, /running:\s*fileSearchProc\.running && root\.spPreviewInFlight/,
+        "spPreviewWatchdog must only run while the shared client is running and a preview request is in flight");
 }
 
 console.log("test_ai2_wave6_macbar_zerofork.mjs: ok");
