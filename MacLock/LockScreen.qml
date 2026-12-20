@@ -50,7 +50,7 @@ Item {
         Image {
             id: wall
             anchors.fill: parent
-            source: ls.st.wallpaper ? FileUrl.fromPath(ls.st.wallpaper) : ""
+            source: ls.st.wallpaper ? ls.localFileUrl(ls.st.wallpaper) : ""
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true
@@ -72,7 +72,7 @@ Item {
             sourceComponent: Item {
                 MediaPlayer {
                     id: aerialMp
-                    source: wallVideo.videoSrc ? FileUrl.fromPath(wallVideo.videoSrc) : ""
+                    source: wallVideo.videoSrc ? ls.localFileUrl(wallVideo.videoSrc) : ""
                     loops: MediaPlayer.Infinite
                     playbackRate: ls.leaving ? 0.12 : (wallVideo.isAerial ? (ls.st.aerialRate || 1.0) : 1.0)
                     Behavior on playbackRate { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
@@ -1226,6 +1226,7 @@ Item {
     readonly property string canvasMode: ls.st && ls.st.artBg && ls.st.canvasMode !== undefined ? ls.st.canvasMode : "off"
     readonly property string canvasKey: JSON.stringify([trackKey, trackArtUrl, spotifyTrackId, canvasMode])
     readonly property string canvasScript: decodeURIComponent(Qt.resolvedUrl("canvas_fetcher.py").toString().replace(/^file:\/\//, ""))
+    function localFileUrl(path) { return FileUrl.fromPath(path); }
     function clearCanvas() {
         canvasVideo = "";
         canvasSource = "";
@@ -1672,7 +1673,7 @@ Item {
             Image {
                 id: avatarImg
                 anchors.fill: parent
-                source: ls.st.avatar ? FileUrl.fromPath(ls.st.avatar) : ""
+                source: ls.st.avatar ? ls.localFileUrl(ls.st.avatar) : ""
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true; smooth: true; mipmap: true
                 sourceSize: Qt.size(256, 256)

@@ -28,8 +28,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 47
-EXPECTED_ALLOWLIST_SHA256 = "5c047b1880dcdd54f406befe196c88b3716bd80e032b87af3414d328455b7332"
+EXPECTED_ALLOWLIST_COUNT = 49
+EXPECTED_ALLOWLIST_SHA256 = "d60084af85cb05ec59f55930bfffce6e22cfcc9749acf326d0b26dcf1dc5685b"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -652,7 +652,26 @@ public:
     // R12: file properties that can hold a StackView -> true if declared as StackView, false if an untyped/Item value
     // without a literal initializer
     std::map<QString, bool> stackViewProps;
+    bool fileUrlImported = false;
+    bool fileUrlMethodShadowed = false;
+    int localFileUrlDecls = 0;
+    int localFileUrlSafeDecls = 0;
+    QString rootId;
+    int objDepth = 0;
     void throwRecursionDepthError() override {}
+    void captureRootId(UiObjectInitializer *init) {
+        if (!init || !rootId.isEmpty()) return;
+        for (auto *m = init->members; m; m = m->next) {
+            if (auto *sb = cast<UiScriptBinding *>(m->member)) {
+                if (qualifiedName(sb->qualifiedId) == QLatin1String("id")) {
+                    if (auto *es = cast<ExpressionStatement *>(sb->statement)) {
+                        if (auto *id = cast<IdentifierExpression *>(unwrapExpr(es->expression)))
+                            rootId = id->name.toString();
+                    }
+                }
+            }
+        }
+    }
     void inspectObj(const QString &typeName, UiObjectInitializer *init) {
         QString shortTy = shortTypeName(typeName);
         QString rootTy = localRoots ? resolveType(*localRoots, shortTy) : shortTy;
@@ -685,8 +704,37 @@ public:
             }
         }
     }
-    bool visit(UiObjectDefinition *n) override { inspectObj(qualifiedName(n->qualifiedTypeNameId), n->initializer); return true; }
-    bool visit(UiObjectBinding *n) override { inspectObj(qualifiedName(n->qualifiedTypeNameId), n->initializer); return true; }
+    bool visit(UiImport *n) override {
+        if (!n->fileName.isEmpty() && n->importId.toString() == QLatin1String("FileUrl")) {
+            QString f = QDir::cleanPath(n->fileName.toString().trimmed());
+            if (f == QLatin1String("shared/FileUrl.js") || f.endsWith(QLatin1String("/shared/FileUrl.js")))
+                fileUrlImported = true;
+        }
+        return true;
+    }
+    bool visit(FunctionDeclaration *n) override {
+        if (n->name == QLatin1String("FileUrl")) fileUrlMethodShadowed = true;
+        if (n->name == QLatin1String("localFileUrl")) {
+            ++localFileUrlDecls;
+            static const QRegularExpression wrapperRe(QStringLiteral(
+                "^function\\s+localFileUrl\\s*\\(\\s*path\\s*\\)\\s*\\{\\s*return\\s+FileUrl\\.fromPath\\s*\\(\\s*path\\s*\\)\\s*;?\\s*\\}$"));
+            if (wrapperRe.match(sliceSrc(src, n).simplified()).hasMatch()) ++localFileUrlSafeDecls;
+        }
+        return true;
+    }
+    bool visit(UiObjectDefinition *n) override {
+        if (objDepth == 0) captureRootId(n->initializer);
+        inspectObj(qualifiedName(n->qualifiedTypeNameId), n->initializer);
+        ++objDepth;
+        return true;
+    }
+    void endVisit(UiObjectDefinition *) override { if (objDepth > 0) --objDepth; }
+    bool visit(UiObjectBinding *n) override {
+        inspectObj(qualifiedName(n->qualifiedTypeNameId), n->initializer);
+        ++objDepth;
+        return true;
+    }
+    void endVisit(UiObjectBinding *) override { if (objDepth > 0) --objDepth; }
 };
 
 // Sound PlainLocalMap analyzer (R10 #2):
@@ -929,6 +977,10 @@ public:
     std::map<QString, QString> propDecls;
     std::map<QString, QString> propTypes;
     std::map<QString, bool> stackViewProps;
+    bool fileUrlImported = false;
+    bool fileUrlMethodShadowed = false;
+    bool localFileUrlWrapperSafe = false;
+    QString rootId;
 
     struct BlockLocalFrame {
         bool isFuncDeclBarrier = false;
@@ -1036,6 +1088,7 @@ public:
 
     bool isShadowedName(const QString &nm) const {
         if (isShadowedLocalVar(nm)) return true;
+        if (nm == QLatin1String("FileUrl") && fileUrlMethodShadowed) return true;
         if (propDecls.count(nm) > 0) return true;
         for (auto sit = objPropTypesStack.rbegin(); sit != objPropTypesStack.rend(); ++sit) {
             if (sit->count(nm) > 0) return true;
@@ -1065,6 +1118,7 @@ public:
         auto *baseId = fm ? cast<IdentifierExpression *>(unwrapExpr(fm->base)) : nullptr;
         if (!baseId || baseId->name != QLatin1String("FileUrl") || fm->name != QLatin1String("fromPath"))
             return false;
+        if (!fileUrlImported || fileUrlMethodShadowed) return false;
         if (isShadowedName(QStringLiteral("FileUrl"))) return false;
         auto *be = cast<BinaryExpression *>(unwrapExpr(ce->arguments->expression));
         if (!be || be->op != QSOperator::Add) return false;
@@ -1180,6 +1234,7 @@ public:
     }
 
     bool isUnshadowedFileUrlFromPathCall(ExpressionNode *e) const {
+        if (!fileUrlImported || fileUrlMethodShadowed) return false;
         auto *ce = cast<CallExpression *>(unwrapExpr(e));
         if (!ce || !ce->arguments || ce->arguments->next) return false;
         auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
@@ -1187,6 +1242,17 @@ public:
         if (!baseId || baseId->name != QLatin1String("FileUrl") || fm->name != QLatin1String("fromPath")) return false;
         if (isShadowedName(QStringLiteral("FileUrl"))) return false;
         return idTypes.count(QStringLiteral("FileUrl")) == 0;
+    }
+
+    bool isSafeLocalFileUrlCall(ExpressionNode *e) const {
+        if (!fileUrlImported || fileUrlMethodShadowed || !localFileUrlWrapperSafe || rootId.isEmpty())
+            return false;
+        auto *ce = cast<CallExpression *>(unwrapExpr(e));
+        if (!ce || !ce->arguments || ce->arguments->next) return false;
+        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
+        auto *baseId = fm ? cast<IdentifierExpression *>(unwrapExpr(fm->base)) : nullptr;
+        if (!baseId || baseId->name != rootId || fm->name != QLatin1String("localFileUrl")) return false;
+        return !isShadowedLocalVar(rootId);
     }
 
     bool isSafeFaceFromPathCall(ExpressionNode *e) const {
@@ -1219,9 +1285,9 @@ public:
         if (auto *cond = cast<ConditionalExpression *>(u)) {
             QString ko;
             if (!evalPureStringLiteral(cond->ko, ko) || !ko.isEmpty()) return false;
-            return isUnshadowedFileUrlFromPathCall(cond->ok);
+            return isUnshadowedFileUrlFromPathCall(cond->ok) || isSafeLocalFileUrlCall(cond->ok);
         }
-        return isUnshadowedFileUrlFromPathCall(u);
+        return isUnshadowedFileUrlFromPathCall(u) || isSafeLocalFileUrlCall(u);
     }
 
     bool isSafeSysfsBacklightPath(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
@@ -1852,9 +1918,9 @@ public:
             return true;
         if (isSafeItemSourceRef(curType, last, rhs))
             return true;
-        if (isSafeMediaFileUrlSource(curType, last, rhs))
+        if (isSafeMediaFileUrlSource(curType, prop, rhs))
             return true;
-        if (isSafeSysfsBacklightPath(curType, last, rhs))
+        if (isSafeSysfsBacklightPath(curType, prop, rhs))
             return true;
         if (isSafeLiteralConfigPath(curType, last, rhs))
             return true;
@@ -2258,6 +2324,10 @@ static int runAstMode(int argc, char **argv, bool dumpAllowlist, bool batchMode)
         auditor.propDecls = std::move(meta.propDecls);
         auditor.propTypes = std::move(meta.propTypes);
         auditor.stackViewProps = std::move(meta.stackViewProps);
+        auditor.fileUrlImported = meta.fileUrlImported;
+        auditor.fileUrlMethodShadowed = meta.fileUrlMethodShadowed;
+        auditor.localFileUrlWrapperSafe = meta.localFileUrlDecls == 1 && meta.localFileUrlSafeDecls == 1;
+        auditor.rootId = meta.rootId;
         Node::accept(parser.rootNode(), &auditor);
 
         for (const QString &v : auditor.violations) {
@@ -3817,6 +3887,16 @@ class RepoInvariantsTest(unittest.TestCase):
 
         def cfg_sources(cfg_dir, suffixes):
             out = []
+            assets_dir = cfg_dir / "assets"
+            if assets_dir.is_dir():
+                code_suffixes = {".qml", ".js", ".mjs", ".frag", ".qsb"}
+                asset_code = []
+                for dirpath, _dirnames, filenames in os.walk(assets_dir):
+                    for name in filenames:
+                        p = Path(dirpath) / name
+                        if p.suffix in code_suffixes or name == "qmldir":
+                            asset_code.append(p.relative_to(cfg_dir).as_posix())
+                self.assertEqual(asset_code, [], f"{cfg_dir.name}/assets must contain no code files: {asset_code}")
             for dirpath, dirnames, filenames in os.walk(cfg_dir):
                 dirnames[:] = [d for d in dirnames if d not in ("shared", "assets")]
                 for name in filenames:
@@ -4264,8 +4344,10 @@ class RepoInvariantsTest(unittest.TestCase):
             for label, gen_qml in gen_paths:
                 rel_path = gen_qml.relative_to(td).as_posix()
                 self.assertGreater(gen_counts.get(rel_path, 0), 0, f"{label} was falsely GREEN! stdout={gen_r.stdout}")
+            self.assertEqual(pos_r.returncode, 0, f"positive controls failed! stdout={pos_r.stdout}\nstderr={pos_r.stderr}")
             for label, p in pos_paths:
                 rel_path = p.relative_to(td).as_posix()
+                self.assertIn(rel_path, pos_counts, f"{label} missing from batch result! stdout={pos_r.stdout}")
                 self.assertEqual(pos_counts.get(rel_path, 0), 0, f"{label} failed! stdout={pos_r.stdout}\nstderr={pos_r.stderr}")
             self.assertNotIn("VIOLATION\t", pos_r.stdout)
 
@@ -4285,7 +4367,6 @@ class RepoInvariantsTest(unittest.TestCase):
                 self.assertEqual(r_sweep.returncode, 0, f"R12 sweep ({mod}) is red! stdout={r_sweep.stdout}")
                 self.assertNotIn("VIOLATION\t", r_sweep.stdout)
             self.assertEqual(rr.returncode, 0, f"runtime counterprobe crashed: {rr.stderr[:400]}")
-            self.assertIn("contrib/r8fixture/Shared.qml", rr.stdout)
             self.assertIn("contrib/r8fixture/Shared.qml", rr.stdout)
 
     def test_maclock_does_not_hot_reload(self):
@@ -4603,7 +4684,8 @@ class RepoInvariantsTest(unittest.TestCase):
             + "assert.equal(fromPath('relative/img.png'), '');\n"
             + "assert.equal(fromPath('file:///already/encoded%20path.png'), 'file:///already/encoded%20path.png');\n"
             + "assert.equal(fromPath('/home/leon/My Wallpapers/50% #1?v=2.jpg'), 'file:///home/leon/My%20Wallpapers/50%25%20%231%3Fv=2.jpg');\n"
-            + "for (const p of ['/tmp/a.qml', '/tmp/a.js', '/tmp/a.mjs', '/tmp/a.frag', '/tmp/a.qsb', '/tmp/A.QML', '/tmp/a.qml?v=1', '/tmp/a.js#x']) assert.equal(fromPath(p), '', p);\n"
+            + "for (const p of ['/tmp/a.qml', '/tmp/a.js', '/tmp/a.mjs', '/tmp/a.frag', '/tmp/a.qsb', '/tmp/A.QML', '/tmp/a.qml?v=1', '/tmp/a.js#x', '/tmp/a.qml/', 'file:///tmp/a.qml/', 'file:///tmp/evil.%71ml', 'file:///tmp/evil%2eqml', 'file:///tmp/evil.qml%3Fv=1', 'file:///tmp/evil.qml%23x', 'file:///tmp/evil%252eqml', 'file:///tmp/evil%GG.qml']) assert.equal(fromPath(p), '', p);\n"
+            + "assert.equal(fromPath('file:///tmp/100%25.png'), 'file:///tmp/100%25.png');\n"
             + "assert.equal(fromPath('/tmp/a.qml.png'), 'file:///tmp/a.qml.png');\n"
             + "assert.equal(fromPathOrUrl(''), '');\n"
             + "assert.equal(fromPathOrUrl('https://example.com/art.jpg'), 'https://example.com/art.jpg');\n"

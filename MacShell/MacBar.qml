@@ -8521,9 +8521,12 @@ Scope {
                             snap();
                             takenAt = Date.now();
                             ui.snapFresh = true;
-                            snapExpiryT.interval = Math.max(1, 3000 - (Date.now() - screenSnap.takenAt));
-                            snapExpiryT.restart();
+                            snapExpiryT.reschedule();
                         }
+                    }
+                    onTakenAtChanged: {
+                        if (screenSnap.takenAt <= 0) snapExpiryT.stop();
+                        else snapExpiryT.reschedule();
                     }
                 }
                 property bool snapFresh: false
@@ -8544,11 +8547,12 @@ Scope {
                     function onBarRelayout() {
                         screenSnap.takenAt = 0;
                         ui.snapFresh = false;
+                        snapExpiryT.stop();
                         if (ui.pop !== "" && ui.pop !== "spot") toneT.restart();
                         else if (barHover.hovered && ui.pop === "") screenSnap.grab();
                     }
                     function onGlassClientsChanged() { screenSnap.takenAt = 0; ui.snapFresh = false; }
-                    function onMonDataChanged() { screenSnap.takenAt = 0; ui.snapFresh = false; }
+                    function onMonDataChanged() { screenSnap.takenAt = 0; ui.snapFresh = false; snapExpiryT.stop(); }
                 }
                 // The live backdrop (wallpaper + desktop widgets + live window captures) is always the source, so a window dragged
                 // under an open menu keeps moving. The one-shot screen snapshot is only a fallback while the backdrop is not up.
@@ -8572,7 +8576,23 @@ Scope {
                 }
                 // refresh while the pointer rests on the bar with nothing open; a snapshot is "fresh" for 3 s
                 Timer { interval: 600; repeat: true; running: barHover.hovered && ui.pop === "" && win.barShown; onTriggered: screenSnap.grab() }
-                Timer { id: snapExpiryT; repeat: false; onTriggered: ui.snapFresh = false }
+                Timer {
+                    id: snapExpiryT
+                    repeat: false
+                    running: root.liquidActive && ui.snapFresh && ui.pop === ""
+                    function reschedule() {
+                        if (!running) return;
+                        var left = 3000 - (Date.now() - screenSnap.takenAt);
+                        if (left <= 0) {
+                            ui.snapFresh = false;
+                            return;
+                        }
+                        interval = Math.max(1, left);
+                        restart();
+                    }
+                    onRunningChanged: if (running) reschedule()
+                    onTriggered: ui.snapFresh = false
+                }
 
                 // keeps the (otherwise unseen) backdrop rendering so its window captures stay valid; draws one 1%-opaque pixel
                 ShaderEffectSource {
@@ -10699,7 +10719,7 @@ Scope {
                                             AnimatedImage {
                                                 id: wpTilePreview
                                                 anchors.fill: parent
-                                                source: FileUrl.fromPath(wc.modelData.preview)
+                                                source: root.fileUrl(wc.modelData.preview)
                                                 sourceSize.width: Math.max(1, Math.round(wcBox.width * Math.max(1, Screen.devicePixelRatio)))
                                                 fillMode: Image.PreserveAspectCrop
                                                 asynchronous: true

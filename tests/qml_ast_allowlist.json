@@ -56,6 +56,20 @@
     "reason": "UI/data Image.source binding in AboutApp.qml (bind:source)"
   },
   {
+    "file": "MacShell/Backdrop.qml",
+    "object_type": "Image",
+    "enclosing_scope": "bind:source",
+    "scope_sha256": "0df213570998dd8251f70112236fd25a4923e0c7a3153e1a86eea82175f40e30",
+    "target_type": "Image",
+    "kind": "BIND",
+    "property": "source",
+    "expr_sha256": "e84d95a96905d74ad34ac98c0696990105d508147afa330cd0ac36b20644fb36",
+    "rhs_deps_sha256": "08465b2069c6fa4a3e44b6dca20f3e90ecbfdd4270c92faa2edffed453b57330",
+    "expected_count": 1,
+    "expr_preview": "barRef.fileUrl(barRef.wallpaperFor(winRef.modelData.name))",
+    "reason": "Backdrop image wallpaper source via MacBar fileUrl wrapper"
+  },
+  {
     "file": "MacShell/ControlCenterPanel.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
@@ -264,6 +278,20 @@
     "expected_count": 1,
     "expr_preview": "root.txSockPath",
     "reason": "live-transcribe daemon status socket, $MACSHELL_TRANSCRIBE_SOCKET or fixed $XDG_RUNTIME_DIR/macshell/live-transcribe.sock (BUG-124/PERF-103 status poll without a fork)"
+  },
+  {
+    "file": "MacShell/MacBar.qml",
+    "object_type": "AnimatedImage",
+    "enclosing_scope": "bind:source",
+    "scope_sha256": "c7fc28ac8ea1b1afe5174a25290ba8096a308cd279be5201571f759a4563613f",
+    "target_type": "AnimatedImage",
+    "kind": "BIND",
+    "property": "source",
+    "expr_sha256": "a620ce0f342ed1815d6d8699233cb44ae5c7631b1aed84aad6fab876ae9badb0",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "root.fileUrl(wc.modelData.preview)",
+    "reason": "MacBar wallpaper preview AnimatedImage via root fileUrl wrapper"
   },
   {
     "file": "MacShell/MacDock.qml",

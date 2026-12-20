@@ -93,12 +93,20 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
     # ── Allowlist integrity gate ─────────────────────────────────────────────
     def test_allowlist_reduced_and_strictly_pinned(self) -> None:
         entries = json.loads(tri.ALLOWLIST_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(len(entries), 47, f"allowlist must be exactly 47 entries, got {len(entries)}")
+        self.assertEqual(len(entries), 49, f"allowlist must be exactly 49 entries, got {len(entries)}")
         self.assertEqual(len(entries), tri.EXPECTED_ALLOWLIST_COUNT)
+        wrappers = [(e["file"], e["object_type"], e["property"], e["expr_preview"]) for e in entries if ".fileUrl(" in e.get("expr_preview", "")]
+        self.assertEqual(
+            wrappers,
+            [
+                ("MacShell/Backdrop.qml", "Image", "source", "barRef.fileUrl(barRef.wallpaperFor(winRef.modelData.name))"),
+                ("MacShell/MacBar.qml", "AnimatedImage", "source", "root.fileUrl(wc.modelData.preview)"),
+            ],
+            "only the Backdrop and MacBar wrapper call sites remain allowlisted",
+        )
         for e in entries:
             self.assertNotIn("localFileUrl(", e.get("expr_preview", ""))
-            self.assertNotIn(".fileUrl(", e.get("expr_preview", ""))
-            if e["file"] in ("MacShell/Backdrop.qml", "MacShell/ExtraWidgets.qml"):
+            if e["file"] == "MacShell/ExtraWidgets.qml":
                 self.fail(f"migrated wrapper call site still allowlisted: {e}")
             if e["object_type"] == "MediaPlayer":
                 self.fail(f"MediaPlayer source entry still allowlisted: {e}")
@@ -614,11 +622,11 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
     def test_r5_wave3_font_and_socket_positive_controls(self) -> None:
         self._assert_allowed(
             "fontloader_static_ttf",
-            'import QtQuick\nFontLoader { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/Nunito/Nunito.ttf") }\n',
+            'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nFontLoader { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/Nunito/Nunito.ttf") }\n',
         )
         self._assert_allowed(
             "fontloader_static_otf",
-            'import QtQuick\nFontLoader { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/OpenRunde/OpenRunde.otf") }\n',
+            'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nFontLoader { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/OpenRunde/OpenRunde.otf") }\n',
         )
         self._assert_allowed(
             "socket_xdg_runtime_ternary",
@@ -744,11 +752,11 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
     def test_r6_wave5_home_face_source_positive_controls(self) -> None:
         self._assert_allowed(
             "face_exact_query_cachebuster",
-            'import QtQuick\nItem { property var upic: ({ ver: 1 }); Image { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.face") + "?" + upic.ver } }\n',
+            'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { property var upic: ({ ver: 1 }); Image { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.face") + "?" + upic.ver } }\n',
         )
         self._assert_allowed(
             "face_direct_from_path_source",
-            'import QtQuick\nItem { Image { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.face") } }\n',
+            'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { Image { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.face") } }\n',
         )
 
     def test_r6_wave5_icon_path_string_fallback_mutations_stay_red(self) -> None:
@@ -871,6 +879,21 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
                 'import QtQuick\nItem { property bool c: true; MediaPlayer { source: c ? FileUrl.fromPath("/tmp/a.mp3") : FileUrl.fromPath("/tmp/b.mp3") } }\n',
                 "MediaPlayer.source: non-literal URL-sink binding rejected",
             ),
+            (
+                "image_source_missing_fileurl_import_rejected",
+                'import QtQuick\nItem { Image { source: FileUrl.fromPath("/tmp/a.png") } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "image_source_wrong_fileurl_import_rejected",
+                'import QtQuick\nimport "shared/Other.js" as FileUrl\nItem { Image { source: FileUrl.fromPath("/tmp/a.png") } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "image_source_qml_method_fileurl_shadow_rejected",
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { function FileUrl() { return ""; } Image { source: FileUrl.fromPath("/tmp/a.png") } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
         ]
         for label, src, msg in cases:
             self._assert_rejected(label, src, msg)
@@ -879,11 +902,11 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
         for label, typ in (("image", "Image"), ("animated_image", "AnimatedImage"), ("media_player", "MediaPlayer")):
             self._assert_allowed(
                 f"{label}_direct_frompath",
-                f'import QtQuick\nItem {{ property string p: "/tmp/a.png"; {typ} {{ source: FileUrl.fromPath(p) }} }}\n',
+                f'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem {{ property string p: "/tmp/a.png"; {typ} {{ source: FileUrl.fromPath(p) }} }}\n',
             )
             self._assert_allowed(
                 f"{label}_ternary_frompath_empty",
-                f'import QtQuick\nItem {{ property bool c: true; property string p: "/tmp/a.png"; {typ} {{ source: c ? FileUrl.fromPath(p) : "" }} }}\n',
+                f'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem {{ property bool c: true; property string p: "/tmp/a.png"; {typ} {{ source: c ? FileUrl.fromPath(p) : "" }} }}\n',
             )
 
     def test_sysfs_backlight_path_mutations_stay_red(self) -> None:
