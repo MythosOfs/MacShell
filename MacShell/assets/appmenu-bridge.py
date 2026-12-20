@@ -195,6 +195,10 @@ def match_registration(
     return None
 
 
+def valid_pid(pid: Any) -> bool:
+    return not isinstance(pid, bool) and isinstance(pid, int) and pid > 0
+
+
 def window_owner_pid(xid: int) -> int:
     """Best-effort _NET_WM_PID of an X11 window, so a client cannot register a menu for someone else's window."""
     xprop = shutil.which("xprop")
@@ -208,7 +212,8 @@ def window_owner_pid(xid: int) -> int:
     except (OSError, subprocess.SubprocessError):
         return 0
     m = re.search(r"=\s*(\d+)", out)
-    return int(m.group(1)) if m else 0
+    pid = int(m.group(1)) if m else 0
+    return pid if valid_pid(pid) else 0
 
 
 def emit(obj: dict[str, Any]) -> None:
@@ -281,8 +286,10 @@ def run_watch() -> int:
     def sender_pid_async(sender: str, on_done) -> None:
         def finished(connection: Any, res: Any) -> None:
             try:
-                pid = int(connection.call_finish(res).unpack()[0])
+                pid = connection.call_finish(res).unpack()[0]
             except Exception:
+                pid = 0
+            if not valid_pid(pid):
                 pid = 0
             on_done(pid)
         try:

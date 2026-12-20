@@ -36,8 +36,10 @@ EOL
 fail=0
 for ds in 1 2; do
     nest_stop; hypr-test start >/dev/null || { echo "edge map: nested Hyprland did not start"; exit 1; }; sleep 3
-    export HYPRLAND_INSTANCE_SIGNATURE=$(cat "$XDG_RUNTIME_DIR/hypr-test/signature")
-    export WAYLAND_DISPLAY=$(sed -n 2p "$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/hyprland.lock")
+    HYPRLAND_INSTANCE_SIGNATURE=$(cat "$XDG_RUNTIME_DIR/hypr-test/signature")
+    export HYPRLAND_INSTANCE_SIGNATURE
+    WAYLAND_DISPLAY=$(sed -n 2p "$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/hyprland.lock")
+    export WAYLAND_DISPLAY
     cp "$SO" "$W/tg-$ds.so"; hyprctl plugin load "$W/tg-$ds.so" >/dev/null
     hyprctl eval "hl.config({ plugin = { termglass = { classes = '^(gm_term)\$', tint = 0, rim = 0, dispersion = 0, downscale = $ds } } })" >/dev/null
     hyprctl eval "hl.config({ plugin = { termglass = { blur = 0 } } })" >/dev/null || true   # frost off (a build without it rejects the key)

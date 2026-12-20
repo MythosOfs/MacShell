@@ -20,6 +20,21 @@ dir="$run/macshell-iphone-hid"
 pidf="$dir/bridge.pid"
 log="$dir/bridge.log"
 bridge="$(cd "$(dirname "$0")" && pwd)/mac-iphone-hid"
+chmod_bin=$(command -v chmod 2>/dev/null || printf '%s' /bin/chmod)
+stat_bin=$(command -v stat 2>/dev/null || printf '%s' /bin/stat)
+
+prepare_dir() {
+    mkdir -p "$dir" || return 1
+    [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+    [ "$("$stat_bin" -c '%u' -- "$dir" 2>/dev/null)" = "$(id -u)" ] || return 1
+    "$chmod_bin" 700 "$dir" || return 1
+    [ "$("$stat_bin" -c '%a' -- "$dir" 2>/dev/null)" = 700 ] || return 1
+    [ ! -L "$dir/lock" ] || return 1
+    if [ -e "$dir/lock" ]; then
+        [ -f "$dir/lock" ] || return 1
+        [ "$("$stat_bin" -c '%u' -- "$dir/lock" 2>/dev/null)" = "$(id -u)" ] || return 1
+    fi
+}
 
 ours() {   # prints the pid of the bridge we started, if it is still that process
     local pid
@@ -51,10 +66,10 @@ status() {
 }
 
 stop() {
-    local pid i
+    local pid
     if pid=$(ours); then
         kill -TERM "$pid" 2>/dev/null
-        for i in $(seq 40); do
+        for _ in $(seq 40); do
             alive "$pid" || break
             sleep 0.1
         done
@@ -65,7 +80,7 @@ stop() {
 }
 
 start() {
-    local name=$1 pid i
+    local name=$1 pid
     ours >/dev/null && return 0
     command -v python3 >/dev/null 2>&1 || { echo "python3 is not installed" >&2; return 1; }
     name=$(printf '%s' "$name" | tr -d '\000-\037\177' | cut -c1-63)
@@ -76,7 +91,7 @@ start() {
     setsid python3 "$bridge" run "$dir" "$name" </dev/null >"$log" 2>&1 9>&- &
     pid=$!
     printf '%s\n' "$pid" >"$pidf"
-    for i in $(seq 50); do   # up to 5 s for BlueZ to take the GATT app and the advertisement
+    for _ in $(seq 50); do   # up to 5 s for BlueZ to take the GATT app and the advertisement
         alive "$pid" || break
         grep -qx 'ready=1' "$dir/state" 2>/dev/null && return 0
         sleep 0.1
@@ -109,8 +124,8 @@ case $cmd in
     start | stop) ;;
     *) echo "usage: $0 status | start [NAME] | stop | capture | release | pair" >&2; exit 2 ;;
 esac
-if [ -z "${XDG_RUNTIME_DIR:-}" ]; then mkdir -p "$run" && chmod 700 "$run" || exit 1; fi
-mkdir -p -m 700 "$dir" || exit 1
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then mkdir -p "$run" && "$chmod_bin" 700 "$run" || exit 1; fi
+prepare_dir || { echo "unsafe lock directory: $dir" >&2; exit 1; }
 exec 9>"$dir/lock"
 flock -w 10 9 || { echo "busy" >&2; status; exit 1; }
 rc=0

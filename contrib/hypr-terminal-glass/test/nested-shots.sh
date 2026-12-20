@@ -36,7 +36,12 @@ hl.window_rule({ name = "g-b", match = { class = "^(gh_back)\$" }, float = true,
 hl.window_rule({ name = "g-t", match = { class = "^(gh_term)\$" }, float = true, size = {300,160} })
 dofile("$W/glass.lua")
 EOL
-nest() { export HYPRLAND_INSTANCE_SIGNATURE=$(cat "$XDG_RUNTIME_DIR/hypr-test/signature"); export WAYLAND_DISPLAY=$(sed -n 2p "$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/hyprland.lock"); }
+nest() {
+    HYPRLAND_INSTANCE_SIGNATURE=$(cat "$XDG_RUNTIME_DIR/hypr-test/signature")
+    export HYPRLAND_INSTANCE_SIGNATURE
+    WAYLAND_DISPLAY=$(sed -n 2p "$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/hyprland.lock")
+    export WAYLAND_DISPLAY
+}
 for v in basis a c; do
     variant $v
     hypr-test stop >/dev/null 2>&1; sleep 2; hypr-test start >&2; sleep 8; nest
