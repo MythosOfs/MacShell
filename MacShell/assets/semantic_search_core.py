@@ -3688,11 +3688,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                 if not socket_still_ours():
                     break
             if wake_r in ready:
-                try:
-                    while os.read(wake_r, 4096):
-                        pass
-                except (BlockingIOError, OSError):
-                    pass
+                _inotify_core().drain_nonblocking(wake_r)
                 workers[:] = [w for w in workers if w.is_alive()]   # prune finished workers
             if stop.is_set():
                 break

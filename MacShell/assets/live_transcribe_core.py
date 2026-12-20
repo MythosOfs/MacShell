@@ -1341,17 +1341,6 @@ def _pcm_s16le_to_f32(frames: bytes, c: Any) -> tuple[Any, int]:
     return (c.c_float * n).from_buffer(floats), n
 
 
-def _drain_nonblocking(fd: int) -> None:
-    """Empty one non-blocking wake pipe; an empty read is EOF and MUST end the loop."""
-    while True:
-        try:
-            chunk = os.read(fd, 4096)
-        except OSError:
-            return
-        if not chunk:
-            return
-
-
 def _make_wake_pipe() -> tuple[int, int]:
     """Create a non-blocking, close-on-exec wake pipe for 0-Hz idle select() loops."""
     if hasattr(os, "pipe2"):
@@ -2052,7 +2041,7 @@ def worker_serve(
             except (OSError, ValueError):
                 break
             if wake_r in ready:
-                _drain_nonblocking(wake_r)
+                ac.drain_nonblocking(wake_r)
             if ino_fd >= 0 and ino_fd in ready:
                 ac.drain_inotify(ino_fd)
                 if not ac.socket_matches(sock_path, bound_inode):
@@ -3437,7 +3426,7 @@ def serve() -> int:
                 except (OSError, ValueError):
                     break
                 if ev_r in readable:
-                    _drain_nonblocking(ev_r)
+                    ac.drain_nonblocking(ev_r)
                 if conn in readable:
                     try:
                         data = conn.recv(4096)
@@ -3561,7 +3550,7 @@ def serve() -> int:
             except (OSError, ValueError):
                 break
             if wake_r in ready:
-                _drain_nonblocking(wake_r)
+                ac.drain_nonblocking(wake_r)
             if ino_fd >= 0 and ino_fd in ready:
                 ac.drain_inotify(ino_fd)
                 if not ac.socket_matches(sock_path, bound_inode):

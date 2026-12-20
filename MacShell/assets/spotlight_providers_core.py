@@ -751,11 +751,7 @@ def _hypr_watcher_loop(key: tuple[str, str], stop_ev: threading.Event, ctl: dict
                         except (OSError, ValueError):
                             break
                         if wake_r in readable:
-                            try:
-                                while os.read(wake_r, 1024):
-                                    pass
-                            except (BlockingIOError, OSError):
-                                pass
+                            _inotify_core().drain_nonblocking(wake_r)
                             if stop_ev.is_set() or _CLOSING:
                                 break
                             continue
@@ -2858,11 +2854,7 @@ def serve() -> int:
             except (OSError, ValueError):
                 break
             if wake_r in ready:
-                try:
-                    while os.read(wake_r, 1024):
-                        pass
-                except (BlockingIOError, OSError):
-                    pass
+                _inotify_core().drain_nonblocking(wake_r)
                 if stop.is_set():
                     break
             if sock_inotify_fd >= 0 and sock_inotify_fd in ready:

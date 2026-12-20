@@ -129,6 +129,25 @@ def drain(fd: int) -> bool:
             return True
 
 
+def drain_nonblocking(fd: int) -> None:
+    """Drain all queued bytes from a non-blocking fd (e.g. a self-pipe wakeup).
+
+    Retries on EINTR (InterruptedError), terminates cleanly on EOF (empty read) so a closed
+    write end can never spin, and stops on BlockingIOError/OSError.
+    """
+    if fd is None or fd < 0:
+        return
+    while True:
+        try:
+            chunk = os.read(fd, 4096)
+        except InterruptedError:
+            continue
+        except (BlockingIOError, OSError):
+            return
+        if not chunk:
+            return
+
+
 def rm_watch(fd: int, wd: int) -> bool:
     """Remove watch descriptor `wd` from inotify fd; returns True when the kernel accepted it."""
     if fd is None or fd < 0 or wd is None or wd < 0:

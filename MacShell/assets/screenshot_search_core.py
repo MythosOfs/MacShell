@@ -3228,14 +3228,7 @@ def serve() -> int:
                     continue
                 break
             if wake_r in ready:
-                while True:
-                    try:
-                        if not os.read(wake_r, 4096):
-                            break
-                    except BlockingIOError:
-                        break
-                    except OSError:
-                        break
+                _inotify_core().drain_nonblocking(wake_r)
                 if stop.is_set():
                     break
             if sock_watch_fd >= 0 and sock_watch_fd in ready:

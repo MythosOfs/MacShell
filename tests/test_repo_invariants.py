@@ -4932,6 +4932,204 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertTrue(ai_core.enqueue_job(q, "a"))
         self.assertFalse(ai_core.enqueue_job(q, "b"))
 
+    def test_single_canonical_drain_nonblocking_and_no_eof_spin(self):
+        """Wake-pipe / non-blocking fd draining must use canonical drain_nonblocking (no EOF-spin or inline loops).
+
+        Commit 10577dd fixed an EOF-spin bug in live_transcribe_core.py via a local helper while 6 other
+        daemons kept 7 inline while-os.read wake-pipe drain loops. The canonical implementation lives in
+        MacShell/assets/inotify_core.py and is re-exported by MacShell/assets/ai_core.py.
+        """
+        canonical_rel = "MacShell/assets/inotify_core.py"
+        reexport_rel = "MacShell/assets/ai_core.py"
+        canonical_path = ROOT / canonical_rel
+        reexport_path = ROOT / reexport_rel
+        self.assertTrue(canonical_path.is_file(), f"canonical module {canonical_rel} must exist")
+        self.assertTrue(reexport_path.is_file(), f"re-export module {reexport_rel} must exist")
+
+        def is_os_read_call(node: ast.AST) -> bool:
+            return (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "read"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "os"
+            )
+
+        def is_wake_fd_expr(node: ast.AST) -> bool:
+            if isinstance(node, ast.Name):
+                return "wake" in node.id or node.id == "ev_r"
+            if isinstance(node, ast.Attribute):
+                return "wake" in node.attr or node.attr == "ev_r"
+            return False
+
+        def find_os_read_loop_violations(tree: ast.AST, rel: str) -> list[str]:
+            found: list[str] = []
+            for wnode in ast.walk(tree):
+                if not isinstance(wnode, ast.While):
+                    continue
+                if rel != canonical_rel:
+                    for sub in ast.walk(wnode.test):
+                        if is_os_read_call(sub):
+                            found.append(
+                                f"{rel}:{sub.lineno}: inline `while os.read(...)` drain loop (use drain_nonblocking)"
+                            )
+                for sub in ast.walk(wnode):
+                    if isinstance(sub, ast.Expr) and is_os_read_call(sub.value):
+                        found.append(
+                            f"{rel}:{sub.lineno}: discarded os.read(...) inside while loop (EOF-spin bug)"
+                        )
+                    elif rel != canonical_rel and isinstance(sub, ast.If):
+                        for tnode in ast.walk(sub.test):
+                            if is_os_read_call(tnode):
+                                found.append(
+                                    f"{rel}:{tnode.lineno}: inline `if [not] os.read(...)` drain loop (use drain_nonblocking)"
+                                )
+                    elif rel != canonical_rel and is_os_read_call(sub) and sub.args and is_wake_fd_expr(sub.args[0]):
+                        found.append(
+                            f"{rel}:{sub.lineno}: inline wake-pipe os.read(...) inside while loop (use drain_nonblocking)"
+                        )
+            return list(dict.fromkeys(found))
+
+        # Self-check the EOF-spin detector on a synthetic buggy snippet.
+        spin_tree = ast.parse("while True:\n    os.read(fd, 4096)\n", filename="<synthetic>")
+        self.assertTrue(
+            find_os_read_loop_violations(spin_tree, "MacShell/assets/synthetic.py"),
+            "EOF-spin detector failed to catch discarded os.read() in while loop",
+        )
+
+        canonical_defs: list[int] = []
+        reexport_defs: list[ast.FunctionDef] = []
+        offenders: list[str] = []
+
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell/assets",
+        ):
+            if not rel.endswith(".py"):
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            tree = ast.parse(_read_repo_text(path), filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in (
+                    "drain_nonblocking",
+                    "_drain_nonblocking",
+                ):
+                    if rel == canonical_rel and node.name == "drain_nonblocking":
+                        canonical_defs.append(node.lineno)
+                    elif rel == reexport_rel and node.name == "drain_nonblocking":
+                        reexport_defs.append(node)
+                    else:
+                        offenders.append(
+                            f"{rel}:{node.lineno}: duplicate `def {node.name}` (use {canonical_rel}/{reexport_rel})"
+                        )
+            offenders.extend(find_os_read_loop_violations(tree, rel))
+
+        self.assertEqual(
+            offenders,
+            [],
+            "Duplicate/inline wake-pipe drain loops or unchecked os.read while-loops:\n" + "\n".join(offenders),
+        )
+        self.assertEqual(
+            len(canonical_defs),
+            1,
+            f"expected exactly 1 `def drain_nonblocking` in {canonical_rel}, found {canonical_defs}",
+        )
+        self.assertEqual(
+            len(reexport_defs),
+            1,
+            f"expected exactly 1 `def drain_nonblocking` delegator in {reexport_rel}, found {len(reexport_defs)}",
+        )
+        for sub in ast.walk(reexport_defs[0]):
+            self.assertFalse(
+                is_os_read_call(sub),
+                f"{reexport_rel}:drain_nonblocking must delegate to {canonical_rel}, not duplicate os.read",
+            )
+
+        # Behavioral checks on canonical drain_nonblocking (both inotify_core and ai_core)
+        import importlib.util
+        from unittest import mock
+
+        def load_mod(mod_name: str, path: Path):
+            spec = importlib.util.spec_from_file_location(mod_name, path)
+            self.assertIsNotNone(spec)
+            self.assertIsNotNone(spec.loader)
+            mod = importlib.util.module_from_spec(spec)
+            old_dbc = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.dont_write_bytecode = old_dbc
+            return mod
+
+        ino = load_mod("test_canonical_inotify_drain_nb", canonical_path)
+        ai_core = load_mod("test_canonical_ai_core_drain_nb", reexport_path)
+
+        for label, fn in (("inotify_core", ino.drain_nonblocking), ("ai_core", ai_core.drain_nonblocking)):
+            fn(-1)  # negative fd is a safe no-op
+
+            # 1) Open non-blocking pipe: drains queued data and exits on EAGAIN
+            r_fd, w_fd = os.pipe()
+            try:
+                os.set_blocking(r_fd, False)
+                os.write(w_fd, b"wake")
+                fn(r_fd)
+                with self.assertRaises(BlockingIOError):
+                    os.read(r_fd, 16)
+            finally:
+                os.close(r_fd)
+                os.close(w_fd)
+
+            # 2) Closed write end: drains data then exits on EOF without spinning
+            r_fd, w_fd = os.pipe()
+            try:
+                os.set_blocking(r_fd, False)
+                os.write(w_fd, b"x" * 64)
+                os.close(w_fd)
+                w_fd = -1
+                reads: list[int] = []
+                orig_read = os.read
+
+                def spy(fd, n):
+                    if fd == r_fd:
+                        reads.append(n)
+                    return orig_read(fd, n)
+
+                th = threading.Thread(target=fn, args=(r_fd,), daemon=True)
+                with mock.patch.object(os, "read", spy):
+                    th.start()
+                    th.join(timeout=1.0)
+                self.assertFalse(th.is_alive(), f"{label}: drain_nonblocking spun on EOF")
+                self.assertEqual(len(reads), 2, f"{label}: expected data + EOF read, got {reads}")
+            finally:
+                os.close(r_fd)
+                if w_fd >= 0:
+                    os.close(w_fd)
+
+            # 3) InterruptedError (EINTR) is retried until drained
+            r_fd, w_fd = os.pipe()
+            try:
+                os.set_blocking(r_fd, False)
+                os.write(w_fd, b"hello")
+                orig_read = os.read
+                eintr_once = [True]
+
+                def flaky_read(fd, n):
+                    if fd == r_fd and eintr_once[0]:
+                        eintr_once[0] = False
+                        raise InterruptedError("simulated EINTR")
+                    return orig_read(fd, n)
+
+                with mock.patch.object(os, "read", flaky_read):
+                    fn(r_fd)
+                with self.assertRaises(BlockingIOError):
+                    os.read(r_fd, 16)
+            finally:
+                os.close(r_fd)
+                os.close(w_fd)
+
     def test_no_unmotivated_noqa_or_posix_bashism_suppression(self):
         """Every `# noqa` in shipped MacShell/assets/*.py must state why, and #!/bin/sh scripts must not suppress SC3xxx.
 

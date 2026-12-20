@@ -215,7 +215,7 @@ class WakePipeDrainTests(unittest.TestCase):
                 reads.append(n)
             return orig_read(fd, n)
 
-        th = threading.Thread(target=lt._drain_nonblocking, args=(r_fd,), daemon=True)
+        th = threading.Thread(target=lt._load("ai_core").drain_nonblocking, args=(r_fd,), daemon=True)
         with mock.patch.object(os, "read", spy):
             th.start()
             th.join(timeout=1.0)

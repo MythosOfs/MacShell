@@ -2504,12 +2504,7 @@ class Daemon(LlamaSlot):
                 watch_fds = [srv, self._wake_r] + ([stale_fd] if stale_fd >= 0 else [])
                 ready = _select().select(watch_fds, [], [], wait)[0]
                 if self._wake_r in ready:
-                    while True:
-                        try:
-                            if not os.read(self._wake_r, 4096):
-                                break
-                        except (BlockingIOError, OSError):
-                            break
+                    _core.drain_nonblocking(self._wake_r)
                 if stale_fd >= 0 and stale_fd in ready:
                     _core.drain_inotify(stale_fd)
                 if not _core.socket_matches(sock_path, bound_inode):

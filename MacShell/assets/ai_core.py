@@ -238,6 +238,11 @@ def drain_inotify(fd: int) -> None:
     _inotify_core().drain(fd)
 
 
+def drain_nonblocking(fd: int) -> None:
+    """Drain all queued bytes from a non-blocking fd (e.g. a self-pipe wakeup)."""
+    _inotify_core().drain_nonblocking(fd)
+
+
 def unlink_if_same_inode(path, bound_inode) -> None:
     """Unlink only our own socket: a replacement daemon's socket must survive a late cleanup."""
     try:
