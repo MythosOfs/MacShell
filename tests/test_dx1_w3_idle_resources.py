@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "MacShell"
@@ -127,6 +128,23 @@ class AppMenuBridgeIdleImports(unittest.TestCase):
         self.assertEqual(bridge.find_program("sh"), shutil.which("sh"))
         self.assertEqual(bridge.find_program("dx1w3-no-such-program"), "")
 
+    def test_find_program_never_looks_in_the_working_directory(self):
+        spec = importlib.util.spec_from_file_location("dx1w3_bridge", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as d:
+            prog = Path(d) / "dx1w3-cwd-prog"
+            prog.write_text("#!/bin/sh\n")
+            prog.chmod(0o755)
+            cwd = os.getcwd()
+            os.chdir(d)
+            self.addCleanup(os.chdir, cwd)
+            for path in ("", ":", f"/nonexistent{os.pathsep}"):
+                with self.subTest(PATH=path), mock.patch.dict(os.environ, {"PATH": path}):
+                    self.assertEqual(bridge.find_program(prog.name), "")
+            with mock.patch.dict(os.environ, {"PATH": ""}):
+                self.assertIsNone(shutil.which(prog.name))
+
     def test_cli_without_watch_prints_usage(self):
         out = subprocess.run([sys.executable, "-I", "-B", str(BRIDGE)], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 1)
@@ -188,6 +206,55 @@ class ClipboardSingleWatcher(unittest.TestCase):
         toast, stored = self.run_watcher("")
         self.assertEqual(toast, "text/plain image/png \ntext/plain image/png \n\n")
         self.assertEqual(stored, "")
+
+    def run_probe(self, d, pids):
+        """The clipProbe script against fake wl-paste/cliphist and a pgrep that lists exactly `pids`."""
+        block = MACBAR[MACBAR.index("id: clipProbe"):]
+        block = block[block.index("command: ["):block.index("stdout:")]
+        code = "\n".join(l for l in block.splitlines() if not l.lstrip().startswith("//"))
+        lits = [json.loads(p) for p in re.findall(r"\"(?:[^\"\\]|\\.)*\"", code)]
+        self.assertEqual(lits[:2], ["sh", "-c"])
+        (d / "pids").write_text("".join(f"{p}\n" for p in pids))
+        (d / "pgrep").write_text(f"#!/bin/sh\ncat '{d}/pids'\n")
+        (d / "pgrep").chmod(0o755)
+        env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "HOME": str(d)}
+        return subprocess.run(["sh", "-c", "".join(lits[2:])], env=env, capture_output=True, text=True,
+                              timeout=20).stdout.strip()
+
+    def wait_cmdline(self, pid, needle):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                if needle in Path(f"/proc/{pid}/cmdline").read_bytes():
+                    return
+            except FileNotFoundError:
+                pass
+            time.sleep(0.02)
+        self.fail(f"pid {pid} never showed {needle!r}")
+
+    def test_probe_ignores_our_own_watcher_but_sees_a_foreign_cliphist_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "wl-paste").write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+            (d / "cliphist").write_text("#!/bin/sh\n")
+            for n in ("wl-paste", "cliphist"):
+                (d / n).chmod(0o755)
+            env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}"}
+            # history switched off and on again: our watcher (with the store command) still runs while the probe looks
+            own = subprocess.Popen(["sh", "-c", qml_string("clipWatchCmd"), "sh", qml_string("clipStoreCmd")], env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(own.wait)
+            self.addCleanup(own.kill)
+            self.wait_cmdline(own.pid, b"cliphist store")
+            self.assertEqual(self.run_probe(d, [own.pid]), "ok")
+            # a cliphist watcher started by someone else (its parent is not the shell) still counts as external
+            out = subprocess.run(["sh", "-c", f"'{d}/wl-paste' --watch cliphist store >/dev/null 2>&1 & echo $!"],
+                                 capture_output=True, text=True, timeout=10)
+            foreign = int(out.stdout)
+            self.addCleanup(lambda: subprocess.run(["kill", str(foreign)], stderr=subprocess.DEVNULL))
+            self.wait_cmdline(foreign, b"cliphist")
+            self.assertEqual(self.run_probe(d, [own.pid, foreign]), "external")
+            self.assertEqual(self.run_probe(d, [own.pid + 999999]), "ok")   # a watcher that is already gone
 
     def test_store_follows_history_setting_and_probe(self):
         sync = qml_function(MACBAR, "clipWatchSync")

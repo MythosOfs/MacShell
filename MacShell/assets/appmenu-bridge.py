@@ -202,6 +202,8 @@ def valid_pid(pid: Any) -> bool:
 def find_program(name: str) -> str:
     """PATH lookup without shutil, whose import pulls in the bz2/lzma/zstd modules and their libraries for good."""
     for d in os.get_exec_path():
+        if not d:
+            continue
         path = os.path.join(d, name)
         if os.access(path, os.X_OK) and not os.path.isdir(path):
             return path

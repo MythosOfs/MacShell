@@ -4655,8 +4655,10 @@ Scope {
             "if ! command -v wl-paste >/dev/null 2>&1 || ! command -v cliphist >/dev/null 2>&1; then echo missing; exit 0; fi; "
             + "mkdir -p \"$HOME/.cache/macbar/clip\"; "
             // look at real wl-paste processes only (`pgrep -f` also matched this very shell, so it always answered "external"
-            // and the watchers below never started)
+            // and the watchers below never started); our own clipboard watcher is a sibling (same parent shell) and is skipped,
+            // it runs the store command too and would otherwise switch history off when it is turned back on
             + "ext=0; for p in $(pgrep -x wl-paste 2>/dev/null); do "
+            + "pp=; read -r _ _ _ pp _ 2>/dev/null < /proc/$p/stat; [ \"$pp\" = \"$PPID\" ] && continue; "
             + "if tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q cliphist; then ext=1; fi; done; "
             + "if [ $ext = 1 ]; then echo external; else echo ok; fi"]
         stdout: StdioCollector {
