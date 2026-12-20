@@ -62,7 +62,6 @@ never_pids=()
 low_pids=()
 bg_pids=()
 cleaned=0
-qmllint_reuse=""
 # Stop only this gate's own child jobs (never signal process group zero: it may hold the live session).
 cleanup() {
     [ "$cleaned" = 1 ] && return
@@ -88,9 +87,6 @@ cleanup() {
         kill -TERM -- "$pid" 2>/dev/null || true
     done
     wait 2>/dev/null || true
-    if [ -n "$qmllint_reuse" ]; then
-        rm -rf -- "$qmllint_reuse"
-    fi
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -112,8 +108,7 @@ py_shard_files=()
 for ((py_i = py_s; py_i < ${#py_expected_files[@]}; py_i += py_count_k)); do
 py_shard_files+=("${py_expected_files[py_i]}")
 done
-PY_COUNT_SHARD="$py_s" python3 -B -c 'import ast, hashlib, json, os, re, sys, unittest
-sys.path.insert(0, "tests")
+PY_COUNT_SHARD="$py_s" python3 -B -c 'import hashlib, json, os, sys
 _, cache_base, nocache = sys.argv[1], sys.argv[2], sys.argv[3]
 files = sys.argv[4:]
 shard = os.environ.get("PY_COUNT_SHARD", "")
@@ -167,6 +162,7 @@ def module_candidates(dotted, roots):
                     found.append(cand)
     return found
 def resolve_imports(path, out, seen):
+    import ast
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             src = fh.read()
@@ -219,6 +215,7 @@ def local_helpers(path, seen):
     resolve_imports(os.path.realpath(path), out, seen)
     return out
 def is_dynamic(src, tree):
+    import re
     if re.search(r"\bload_tests\b", src):
         return True
     for node in ast.walk(tree):
@@ -232,6 +229,7 @@ def is_dynamic(src, tree):
                 return True
     return False
 def is_dynamic_file(path):
+    import ast
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             helper_src = fh.read()
@@ -281,6 +279,7 @@ for f in files:
             if all(file_hash(hp) == hv for hp, hv in dhelpers.items()):
                 jobs.append((mod, f, fh_hex, True, {}))
                 continue
+    import ast
     try:
         tree = ast.parse(src)
     except (SyntaxError, ValueError):
@@ -302,17 +301,25 @@ for f in files:
         elif dyn_entries.pop(mod, None) is not None:
             dyn_dirty = True
     jobs.append((mod, f, fh_hex, dynamic, helpers))
+_path_added = False
+def load_count(mod):
+    global _path_added
+    if not _path_added:
+        sys.path.insert(0, "tests")
+        _path_added = True
+    import unittest
+    return unittest.defaultTestLoader.loadTestsFromName(mod).countTestCases()
 for mod, f, fh_hex, dynamic, helpers in jobs:
     if dynamic:
         try:
-            total += unittest.defaultTestLoader.loadTestsFromName(mod).countTestCases()
+            total += load_count(mod)
         except Exception:
             total += 1
         continue
     ok = True
     before_mods = set(sys.modules)
     try:
-        count = unittest.defaultTestLoader.loadTestsFromName(mod).countTestCases()
+        count = load_count(mod)
     except Exception:
         count = 1
         ok = False
@@ -1213,7 +1220,7 @@ if command -v shellcheck >/dev/null; then
     [ "$njobs" -ge 6 ] && [ "${#sc_miss[@]}" -ge 6 ] && k=5
     [ "${#sc_miss[@]}" -lt "$k" ] && k=${#sc_miss[@]}
     if [ "$k" -le 1 ]; then
-        if run shellcheck -S warning \
+        if shellcheck -S warning \
             --exclude="$sc_excl" \
             -- "${sc_miss[@]}"; then
             if [ "${MACSHELL_CHECK_NOCACHE:-0}" != 1 ]; then
@@ -1225,6 +1232,8 @@ if command -v shellcheck >/dev/null; then
                     : > "$tmp_c" && mv -f -- "$tmp_c" "$sc_cache_dir/${sc_key_base}-${fh}.ok"
                 done
             fi
+        else
+            fail=1
         fi
         echo "shellcheck: ${#sc_miss[@]} ran, $sc_hits cached"
     else
@@ -1328,7 +1337,6 @@ if [ -n "$qmllint" ]; then
             local ql_shadow_re='\[id-shadows-member\]'
             local ql_report_re='\[(missing-property|missing-type|unresolved-type|incompatible-type)\]'
             local ql_cache_dir="$cache_base/qmllint" ql_dir="$work/bg/ql"
-            local ql_reuse_dir="${CHECK_BG_QMLLINT_DIR:-}"
             mkdir -p "$ql_dir"
             local ql_ver ql_dep_list="$ql_dir/deps.z"
             local ql_ver_cache="$ql_cache_dir/version.txt" ql_ver_sig="" ql_cached_sig="" ql_cached_ver=""
@@ -1354,7 +1362,7 @@ if [ -n "$qmllint" ]; then
             [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ] || mkdir -p "$ql_cache_dir"
             local ql_plan="$ql_dir/plan.tsv"
             if ! python3 -B -c 'import hashlib, json, os, re, sys
-qml_z, dep_z, cache_dir, ql_dir, out_tsv, nocache, ver, flags, err_re, shadow_re, rep_re, reuse_dir = sys.argv[1:13]
+qml_z, dep_z, cache_dir, ql_dir, out_tsv, nocache, ver, flags, err_re, shadow_re, rep_re = sys.argv[1:12]
 def read_z(p):
     return sorted(x for x in open(p, "rb").read().decode("utf-8", "surrogateescape").split("\0") if x)
 def mod_of(p):
@@ -1530,41 +1538,31 @@ with open(out_tsv, "w", encoding="utf-8") as out:
             hit = nocache != "1" and os.path.isfile(os.path.join(cache_dir, f"mod-{key}.ok")) and os.path.isfile(os.path.join(cache_dir, f"out-{key}.ok"))
             out.write(f"{mod}\t{p}\t{key}\t{1 if hit else 0}\n")
             (hits if hit else misses).append((p, key))
-if reuse_dir:
-    os.makedirs(reuse_dir, exist_ok=True)
-    man_tmp = os.path.join(reuse_dir, f".checked.tmp.{os.getpid()}")
-    with open(man_tmp, "w", encoding="utf-8") as mfh:
-        mfh.write("\n".join(qmls) + ("\n" if qmls else ""))
-    os.replace(man_tmp, os.path.join(reuse_dir, "checked"))
-    for p, key in hits:
-        try:
-            with open(os.path.join(cache_dir, f"out-{key}.ok"), "r", encoding="utf-8", errors="replace") as ofh:
-                content = ofh.read()
-        except OSError:
-            content = ""
-        if content:
-            dest = os.path.join(reuse_dir, p + ".log")
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with open(dest, "w", encoding="utf-8") as dfh:
-                dfh.write(content)
+hit_reports = []
+for _p, key in hits:
+    try:
+        with open(os.path.join(cache_dir, f"mod-{key}.ok"), "r", encoding="utf-8", errors="replace") as ofh:
+            content = ofh.read()
+    except OSError:
+        continue
+    hit_reports.extend(line for line in content.splitlines() if line.strip())
+with open(os.path.join(ql_dir, "hit_reports.txt"), "w", encoding="utf-8") as hrf:
+    if hit_reports:
+        hrf.write("\n".join(hit_reports) + "\n")
 with open(os.path.join(ql_dir, "miss_files"), "w", encoding="utf-8") as mf:
     mf.write("\n".join(p for p, _k in misses) + ("\n" if misses else ""))
 with open(os.path.join(ql_dir, "miss_keys"), "w", encoding="utf-8") as mk:
     mk.write("\n".join(k for _p, k in misses) + ("\n" if misses else ""))
-if not misses and reuse_dir:
-    done_tmp = os.path.join(reuse_dir, f".done.tmp.{os.getpid()}")
-    with open(done_tmp, "w", encoding="utf-8") as dfh:
-        dfh.write("ok\n")
-    os.replace(done_tmp, os.path.join(reuse_dir, ".done"))
 with open(os.path.join(ql_dir, "counts"), "w", encoding="utf-8") as cf:
     cf.write(f"{len(misses)} {len(hits)}\n")' "$list_file" "$ql_dep_list" "$ql_cache_dir" "$ql_dir" "$ql_plan" "${MACSHELL_CHECK_NOCACHE:-0}" \
-                "$ql_ver" "${ql_flags[*]}" "$ql_err_re" "$ql_shadow_re" "$ql_report_re" "$ql_reuse_dir"; then
+                "$ql_ver" "${ql_flags[*]}" "$ql_err_re" "$ql_shadow_re" "$ql_report_re"; then
                 echo "FAILED: qmllint planner"
                 fail=1
             else
                 local ql_ran_n=0 ql_cached_n=0
                 [ -f "$ql_dir/counts" ] && read -r ql_ran_n ql_cached_n < "$ql_dir/counts"
                 : > "$ql_dir/all_reports.txt"
+                [ -s "$ql_dir/hit_reports.txt" ] && cat -- "$ql_dir/hit_reports.txt" >> "$ql_dir/all_reports.txt"
                 : > "$ql_dir/success.list"
                 if [ -s "$ql_dir/miss_files" ]; then
                     mapfile -t ql_miss_files < "$ql_dir/miss_files"
@@ -1623,12 +1621,8 @@ with open(os.path.join(ql_dir, "counts"), "w", encoding="utf-8") as cf:
                                 : > "$ql_cache_dir/mod-${ql_miss_keys[$i]}.ok"
                             done
                         fi
-                        if [ -n "$ql_reuse_dir" ]; then
-                            printf 'ok\n' > "$ql_reuse_dir/.done.tmp.$$"
-                            mv -f -- "$ql_reuse_dir/.done.tmp.$$" "$ql_reuse_dir/.done"
-                        fi
                     elif ! python3 -B -c 'import os, re, sys
-ql_dir, cache_dir, nocache, reuse_dir, rep_re, max_k_s = sys.argv[1:7]
+ql_dir, cache_dir, nocache, rep_re, max_k_s = sys.argv[1:6]
 max_k = int(max_k_s or "1")
 with open(os.path.join(ql_dir, "miss_files"), "r", encoding="utf-8") as fh:
     miss_files = [ln for ln in fh.read().splitlines() if ln]
@@ -1642,17 +1636,14 @@ for i, f in enumerate(miss_files):
     path_to_idx[os.path.normpath(f)] = i
 per = {i: [] for i in success}
 header_re = re.compile(r"^(?:Warning|Info|Error|Critical|Fatal): (.*?):\d+(?::\d+)?: ")
-shard_text = {}
-for i in success:
-    s = i % max_k
-    if s not in shard_text:
-        try:
-            with open(os.path.join(ql_dir, f"shard.{s}.out"), "r", encoding="utf-8", errors="replace") as ofh:
-                shard_text[s] = ofh.read()
-        except OSError:
-            shard_text[s] = ""
+for s in sorted({i % max_k for i in success}):
+    try:
+        with open(os.path.join(ql_dir, f"shard.{s}.out"), "r", encoding="utf-8", errors="replace") as ofh:
+            shard_text = ofh.read()
+    except OSError:
+        continue
     cur = None
-    for line in shard_text[s].splitlines(True):
+    for line in shard_text.splitlines(True):
         m = header_re.match(line)
         if m:
             p = m.group(1)
@@ -1676,20 +1667,7 @@ if cache_dir and nocache != "1":
             if mark_lines:
                 fh.write("\n".join(mark_lines) + "\n")
         os.replace(out_tmp, os.path.join(cache_dir, f"out-{key}.ok"))
-        os.replace(mod_tmp, os.path.join(cache_dir, f"mod-{key}.ok"))
-if reuse_dir:
-    for i in success:
-        content = contents[i]
-        if content:
-            dest = os.path.join(reuse_dir, miss_files[i] + ".log")
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with open(dest, "w", encoding="utf-8") as dfh:
-                dfh.write(content)
-    marker_tmp = os.path.join(reuse_dir, f".done.tmp.{os.getpid()}")
-    ok = len(success) == len(miss_files) and len(miss_files) > 0
-    with open(marker_tmp, "w", encoding="utf-8") as dfh:
-        dfh.write("ok\n" if ok else "fail\n")
-    os.replace(marker_tmp, os.path.join(reuse_dir, ".done"))' "$ql_dir" "$ql_cache_dir" "${MACSHELL_CHECK_NOCACHE:-0}" "$ql_reuse_dir" "$ql_report_re" "$max_k"; then
+        os.replace(mod_tmp, os.path.join(cache_dir, f"mod-{key}.ok"))' "$ql_dir" "$ql_cache_dir" "${MACSHELL_CHECK_NOCACHE:-0}" "$ql_report_re" "$max_k"; then
                         fail=1
                     fi
                 fi
@@ -2205,15 +2183,7 @@ with open(out_p, "w", encoding="utf-8") as fh:
     fi
 }
 mkdir -- "$work/bg"
-if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ]; then
-    CHECK_BG_QMLLINT_DIR="$work/bg/qmllint-files"
-else
-    mkdir -p "$cache_base"
-    CHECK_BG_QMLLINT_DIR="$cache_base/qmllint-reuse.$$"
-fi
-qmllint_reuse=$CHECK_BG_QMLLINT_DIR
-export CHECK_BG_QMLLINT_DIR
-mkdir -p "$CHECK_BG_QMLLINT_DIR"
+[ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ] || mkdir -p "$cache_base"
 bg_start shellcheck
 bg_start qmllint
 bg_start smoke
@@ -2426,6 +2396,7 @@ bg_show syntax
 
 step "shell syntax"
 [ -s "$work/shell_syntax_report" ] && cat -- "$work/shell_syntax_report"
+bg_show shellcheck
 
 step "lua syntax"
 bg_show lua

@@ -17,13 +17,18 @@ import tempfile
 import threading
 import unittest
 from contextlib import redirect_stdout
-from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
 
 
+_CHECK_CACHE_MOD = None
+
+
 def _load_check_cache():
+    global _CHECK_CACHE_MOD
+    if _CHECK_CACHE_MOD is not None:
+        return _CHECK_CACHE_MOD
     sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location(
         "macshell_gate_check_cache", ROOT / "scripts" / "check-cache.py"
@@ -31,6 +36,7 @@ def _load_check_cache():
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    _CHECK_CACHE_MOD = mod
     return mod
 
 
@@ -39,6 +45,30 @@ def _extract_bash_function(src: str, name: str) -> str:
     if m is None:
         raise AssertionError(f"could not locate bash function {name}() in scripts/check.sh")
     return m.group(0)
+
+
+def _run_isolated_method(test, method_name: str) -> subprocess.CompletedProcess:
+    import inspect
+    preamble = (
+        "import importlib.util, json, os, pickle, sys, tempfile, unittest\n"
+        "from pathlib import Path\n"
+        "from types import SimpleNamespace\n"
+        "ROOT = Path(sys.argv[1])\n"
+        "_CHECK_CACHE_MOD = None\n"
+    )
+    script = "\n".join([
+        preamble,
+        inspect.getsource(_load_check_cache),
+        "class _IsolatedCase(unittest.TestCase):",
+        inspect.getsource(getattr(test, method_name)),
+        f'_IsolatedCase("run").{method_name}()',
+    ])
+    return subprocess.run(
+        [sys.executable, "-B", "-c", script, str(ROOT)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
 
 
 class CheckGateWiringTest(unittest.TestCase):
@@ -406,6 +436,208 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
                 self.assertIn("test_sample_shell.mjs", contents)
 
 
+    def test_shellcheck_failure_fails_shell_syntax_gate(self):
+        m = re.search(r'^step "shell syntax"\n(.*?)(?=^step "lua syntax")', CHECK, re.M | re.S)
+        self.assertIsNotNone(m, "shell syntax step must exist")
+        assert m is not None
+        self.assertIn("bg_show shellcheck", m.group(1))
+        bg_start = _extract_bash_function(CHECK, "bg_start")
+        bg_show = _extract_bash_function(CHECK, "bg_show")
+        sc_fn = _extract_bash_function(CHECK, "bg_shellcheck")
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-shellcheck-") as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            (repo / "bad.sh").write_text("#!/bin/sh\necho $unquoted\n", encoding="utf-8")
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            fake_sc = fake_bin / "shellcheck"
+            fake_sc.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"--version\" ]; then echo \"shellcheck 9.9\"; exit 0; fi\n"
+                "echo \"In bad.sh line 2:\"\n"
+                "echo \"echo $unquoted # SC2086\"\n"
+                "exit 1\n",
+                encoding="utf-8",
+            )
+            fake_sc.chmod(0o755)
+            work = root / "work"
+            (work / "bg").mkdir(parents=True)
+            cache_dir = root / "cache"
+            cache_dir.mkdir()
+            harness = (
+                f"work={str(work)!r}\n"
+                f"cache_base={str(cache_dir)!r}\n"
+                "sh_files='bad.sh'\n"
+                "njobs=1\n"
+                "fail=0\n"
+                "bg_pids=()\n"
+                f"{bg_start}\n{bg_show}\n{sc_fn}\n"
+                "bg_start shellcheck\n"
+                "bg_show shellcheck\n"
+                "exit \"$fail\"\n"
+            )
+            env = dict(os.environ)
+            env["MACSHELL_CHECK_NOCACHE"] = "1"
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+            r = subprocess.run(
+                ["bash", "-c", harness], cwd=repo, env=env,
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(r.returncode, 0, "shellcheck failure must fail the gate")
+            self.assertIn("SC2086", r.stdout, "bg_show shellcheck must surface the warning output")
+
+    def test_qmllint_shard_warnings_parsed_once_and_warm_reports_preserved(self):
+        fn = _extract_bash_function(CHECK, "bg_qmllint")
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-qmllint-shard-") as td:
+            root = Path(td)
+            repo = root / "repo"
+            (repo / "MacShell").mkdir(parents=True)
+            (repo / "MacShell" / "CompA.qml").write_text(
+                "import QtQuick\nItem {}\n", encoding="utf-8"
+            )
+            (repo / "MacShell" / "CompB.qml").write_text(
+                "import QtQuick\nItem {}\n", encoding="utf-8"
+            )
+            (repo / "MacShell" / "qmldir").write_text(
+                "module MacShell\nCompA 1.0 CompA.qml\nCompB 1.0 CompB.qml\n",
+                encoding="utf-8",
+            )
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            fake_git = fake_bin / "git"
+            fake_git.write_text(
+                "#!/bin/sh\n"
+                "dep=0\n"
+                "for a in \"$@\"; do\n"
+                "    if [ \"$a\" = \"qmldir\" ]; then dep=1; fi\n"
+                "done\n"
+                "printf 'MacShell/CompA.qml\\0MacShell/CompB.qml\\0'\n"
+                "if [ \"$dep\" = 1 ]; then printf 'MacShell/qmldir\\0'; fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_git.chmod(0o755)
+            lint_log = root / "lint.log"
+            fake_qmllint = root / "fake-qmllint"
+            fake_qmllint.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"--version\" ]; then echo \"qmllint 9.9\"; exit 0; fi\n"
+                "seen=0\n"
+                "for a in \"$@\"; do\n"
+                "    if [ \"$a\" = \"--\" ]; then seen=1; continue; fi\n"
+                "    if [ \"$seen\" = 1 ]; then\n"
+                f"        printf '%s\\n' \"$a\" >> {str(lint_log)!r}\n"
+                "        case \"$a\" in\n"
+                "            *CompA.qml) printf 'Warning: %s:2:5: bad prop [missing-property]\\n    Foo {}\\n    ^^^\\n' \"$a\";;\n"
+                "            *CompB.qml) printf 'Warning: %s:2:5: bad type [missing-type]\\n    Bar {}\\n    ^^^\\n' \"$a\";;\n"
+                "        esac\n"
+                "    fi\n"
+                "done\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_qmllint.chmod(0o755)
+            fn = fn.replace(
+                "qmllint=/usr/lib/qt6/bin/qmllint", f"qmllint={str(fake_qmllint)!r}", 1
+            )
+            work = root / "work"
+            (work / "bg").mkdir(parents=True)
+            cache_dir = root / "cache"
+            cache_dir.mkdir()
+            list_file = root / "list"
+            outlog = root / "out.log"
+            harness = (
+                f"work={str(work)!r}\n"
+                f"cache_base={str(cache_dir)!r}\n"
+                f"list_file={str(list_file)!r}\n"
+                "njobs=1\n"
+                "fail=0\n"
+                f"{fn}\n"
+                f"printf '===RUN1===\\n' >> {str(outlog)!r}\n"
+                f"bg_qmllint >> {str(outlog)!r} 2>&1\n"
+                f"printf '===RUN2===\\n' >> {str(lint_log)!r}\n"
+                f"printf '===RUN2===\\n' >> {str(outlog)!r}\n"
+                f"bg_qmllint >> {str(outlog)!r} 2>&1\n"
+                "exit \"$fail\"\n"
+            )
+            env = dict(os.environ)
+            env.pop("MACSHELL_CHECK_NOCACHE", None)
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+            r = subprocess.run(
+                ["bash", "-c", harness], cwd=repo, env=env,
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            out_text = outlog.read_text(encoding="utf-8")
+            self.assertIn("===RUN1===", out_text)
+            first, second = out_text.split("===RUN2===", 1)
+            self.assertIn("qmllint: 2 ran, 0 cached", first)
+            self.assertIn("qmllint: 0 ran, 2 cached", second)
+            for segment in (first, second):
+                self.assertIn("reported (non-fatal", segment)
+                self.assertRegex(segment, r"1 \[missing-property\]")
+                self.assertRegex(segment, r"1 \[missing-type\]")
+                self.assertNotRegex(segment, r"[2-9] \[missing-property\]")
+                self.assertNotRegex(segment, r"[2-9] \[missing-type\]")
+            self.assertNotIn("CompB.qml", lint_log.read_text(encoding="utf-8").split("===RUN2===", 1)[1])
+            cache_files = sorted((cache_dir / "qmllint").glob("out-*.ok"))
+            self.assertEqual(len(cache_files), 2)
+            contents = [p.read_text(encoding="utf-8") for p in cache_files]
+            a_text = next((c for c in contents if "CompA.qml" in c), "")
+            b_text = next((c for c in contents if "CompB.qml" in c), "")
+            self.assertEqual(a_text.count("Warning: MacShell/CompA.qml"), 1, a_text)
+            self.assertEqual(b_text.count("Warning: MacShell/CompB.qml"), 1, b_text)
+            self.assertIn("[missing-property]", a_text)
+            self.assertNotIn("[missing-type]", a_text)
+            self.assertIn("[missing-type]", b_text)
+            self.assertNotIn("[missing-property]", b_text)
+
+    def test_sidecar_rejects_pickle_corrupt_and_foreign_blobs(self):
+        r = _run_isolated_method(self, "_body_sidecar_rejects_pickle_corrupt_and_foreign_blobs")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def _body_sidecar_rejects_pickle_corrupt_and_foreign_blobs(self):
+        cc = _load_check_cache()
+        source = (ROOT / "scripts" / "check-cache.py").read_text(encoding="utf-8")
+        self.assertNotIn("pickle", source)
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-sidecar-") as td:
+            root = Path(td)
+            cpath = root / "cache" / "results-v1" / "sidecar-test.json"
+            job_id = "py-sidecar-test"
+            entry = {
+                "version": cc.CACHE_VERSION,
+                "job_id": job_id,
+                "kind": "python",
+                "cmd": ["unittest", "discover"],
+                "stdout_stderr": "OK\n",
+                "ran_count": 1,
+                "exit_code": 0,
+                "repo_files": {},
+            }
+            cc.write_result_entry(cpath, entry)
+            sidecar = cc._meta_sidecar_path(cpath)
+            self.assertTrue(sidecar.is_file())
+            st = os.stat(cpath)
+            sig = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+            real_entries = cc._load_cache_meta_entries(cpath)
+            self.assertTrue(real_entries)
+            self.assertEqual(real_entries[0]["job_id"], job_id)
+            import pickle
+            sidecar.write_bytes(pickle.dumps((sig, {"job_id": "py-evil"})))
+            loaded = cc._load_cache_meta_entries(cpath)
+            self.assertTrue(loaded)
+            self.assertEqual(loaded[0]["job_id"], job_id, "legacy pickle sidecar must be ignored")
+            self.assertNotIn("py-evil", [e.get("job_id") for e in loaded])
+            for raw in (b"M2not-marshal", b"XXforeign", b"M2"):
+                sidecar.write_bytes(raw)
+                loaded = cc._load_cache_meta_entries(cpath)
+                self.assertTrue(loaded, f"corrupt sidecar {raw!r} must fall back to JSON")
+                self.assertEqual(loaded[0]["job_id"], job_id)
+
+
     def test_qmllint_url_string_does_not_hide_following_component_dependency(self):
         fn = _extract_bash_function(CHECK, "bg_qmllint")
         with tempfile.TemporaryDirectory(prefix="macshell-gate-qmllint-url-") as td:
@@ -483,7 +715,6 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             )
             env = dict(os.environ)
             env.pop("MACSHELL_CHECK_NOCACHE", None)
-            env.pop("CHECK_BG_QMLLINT_DIR", None)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
             r = subprocess.run(
@@ -512,7 +743,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
 
     def test_py_expected_helper_submodule_invalidation_and_dynamic_setattr_bypass(self):
         m = re.search(
-            r"python3 -B -c '(import ast, hashlib, json, os, re, sys, unittest.*?)' \"\$work/py_expected\.\$py_s\"",
+            r"python3 -B -c '(import hashlib, json, os, sys.*?)' \"\$work/py_expected\.\$py_s\"",
             CHECK,
             re.S,
         )
@@ -615,6 +846,10 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             self.assertNotIn("test_dynhelper", index)
 
     def test_cache_missing_and_evicted_log_blobs_are_misses_without_orphans(self):
+        r = _run_isolated_method(self, "_body_cache_missing_and_evicted_log_blobs")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def _body_cache_missing_and_evicted_log_blobs(self):
         cc = _load_check_cache()
         with tempfile.TemporaryDirectory(prefix="macshell-gate-logs-") as td:
             root = Path(td)
@@ -755,7 +990,6 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             )
             env = dict(os.environ)
             env.pop("MACSHELL_CHECK_NOCACHE", None)
-            env.pop("CHECK_BG_QMLLINT_DIR", None)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
             r = subprocess.run(
@@ -840,6 +1074,43 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
 
 
 
+    def test_parallel_suite_keeps_global_mutating_tests_serial(self):
+        available = {name for name in dir(type(self)) if name.startswith("test_")}
+        self.assertLessEqual(_PARALLEL_SAFE_TESTS, available)
+        serial = {
+            "test_py_expected_helper_submodule_invalidation_and_dynamic_setattr_bypass",
+            "test_quiet_tail_includes_load_sensitive_ai6_timing_jobs_and_solo_node_job",
+        }
+        self.assertLessEqual(serial, available)
+        self.assertTrue(_PARALLEL_SAFE_TESTS.isdisjoint(serial))
+
+
+_PARALLEL_SAFE_TESTS = frozenset({
+    "test_cache_keys_are_versioned_and_include_flags_or_embedded_check_source",
+    "test_cache_missing_and_evicted_log_blobs_are_misses_without_orphans",
+    "test_parse_node_batch_ran_handles_missing_newline_and_splices",
+    "test_cold_lpt_orders_heavy_jobs_without_times_file",
+    "test_e2e_is_visible_and_runs_every_script_when_enabled",
+    "test_early_never_cache_jobs_are_reaped_before_quiet_tail_and_results",
+    "test_js_syntax_gate_strips_qml_pragma",
+    "test_nul_safe_hash_empty_argument_list_returns_immediately",
+    "test_nul_safe_hash_handles_backslash_filename",
+    "test_python_and_shader_sets_include_untracked_files",
+    "test_qmllint_missing_rc_file_fails_closed_without_cache_entry",
+    "test_qmllint_reports_type_categories",
+    "test_qmllint_shard_warnings_parsed_once_and_warm_reports_preserved",
+    "test_qmllint_url_string_does_not_hide_following_component_dependency",
+    "test_result_and_shellcheck_caches_respect_nocache_and_verify_counts",
+    "test_scheduler_pool_completes_all_jobs_with_zero_exit_missing",
+    "test_shader_qsb_gaps_are_hard_failures",
+    "test_shellcheck_failure_fails_shell_syntax_gate",
+    "test_shellcheck_is_stricter_than_error_only",
+    "test_sidecar_rejects_pickle_corrupt_and_foreign_blobs",
+    "test_smoke_cache_key_invalidates_on_macshell_assets_change",
+    "test_strict_mode_turns_missing_tools_into_failures",
+})
+
+
 class _ParallelSuite(unittest.TestSuite):
     _LOCK = threading.Lock()
 
@@ -874,11 +1145,15 @@ class _ParallelSuite(unittest.TestSuite):
 
     def run(self, result, debug=False):
         tests = self._flatten(self)
-        if tests:
+        parallel = [t for t in tests if getattr(t, "_testMethodName", "") in _PARALLEL_SAFE_TESTS]
+        serial = [t for t in tests if getattr(t, "_testMethodName", "") not in _PARALLEL_SAFE_TESTS]
+        if parallel:
             with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-                futures = [pool.submit(self._replay, t, result) for t in tests]
+                futures = [pool.submit(self._replay, t, result) for t in parallel]
                 for fut in futures:
                     fut.result()
+        for t in serial:
+            t.run(result)
         return result
 
 

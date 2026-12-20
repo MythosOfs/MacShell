@@ -261,64 +261,27 @@ class LiveTranscribePushClientTests(unittest.TestCase):
             self.assertIn("stop", cmds_seen)
 
 
-def _bg_qmllint_reuse_output() -> str | None:
-    reuse_dir = os.environ.get("CHECK_BG_QMLLINT_DIR")
-    if not reuse_dir:
-        return None
-    base = pathlib.Path(reuse_dir)
-    marker = base / ".done"
-    deadline = time.monotonic() + 60.0
-    while not marker.is_file():
-        if time.monotonic() >= deadline:
-            return None
-        time.sleep(0.01)
-    try:
-        if marker.read_text(encoding="utf-8").strip() != "ok":
-            return None
-        checked = set((base / "checked").read_text(encoding="utf-8").splitlines())
-    except OSError:
-        return None
-    rels = [str(p.relative_to(ROOT)) for p in (MACBAR_QML, TXPOP_QML)]
-    if not all(rel in checked for rel in rels):
-        return None
-    chunks = []
-    for rel in rels:
-        log = base / f"{rel}.log"
-        try:
-            chunks.append(log.read_text(encoding="utf-8", errors="replace"))
-        except FileNotFoundError:
-            chunks.append("")
-        except OSError:
-            return None
-    return "".join(chunks)
-
-
 class QmlLintZeroNewWarningsTest(unittest.TestCase):
     def test_qmllint_zero_new_warnings_in_wave6_files(self):
-        _txpop_src = TXPOP_QML.read_text(encoding="utf-8")
-        out = _bg_qmllint_reuse_output()
-        if out is not None:
-            _ = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
-        if out is None:
-            qmllint = "/usr/lib/qt6/bin/qmllint"
-            if not os.access(qmllint, os.X_OK):
-                qmllint = shutil.which("qmllint") or ""
-            if not qmllint:
-                self.skipTest("qmllint missing")
-            r = subprocess.run(
-                [
-                    qmllint, "-I", "/usr/lib/qt6/qml",
-                    "--unqualified", "disable", "--missing-property", "warning",
-                    "--missing-type", "warning", "--import", "disable",
-                    "--unused-imports", "disable", "--attached-property-reuse", "disable",
-                    "--unresolved-type", "warning", "--block-scope-var-declaration", "disable",
-                    "--incompatible-type", "warning",
-                    "--", str(MACBAR_QML), str(TXPOP_QML),
-                ],
-                capture_output=True, text=True, env=_clean_env(), timeout=60,
-            )
-            out = r.stdout + r.stderr
-            self.assertEqual(r.returncode, 0, out)
+        qmllint = "/usr/lib/qt6/bin/qmllint"
+        if not os.access(qmllint, os.X_OK):
+            qmllint = shutil.which("qmllint") or ""
+        if not qmllint:
+            self.skipTest("qmllint missing")
+        r = subprocess.run(
+            [
+                qmllint, "-I", "/usr/lib/qt6/qml",
+                "--unqualified", "disable", "--missing-property", "warning",
+                "--missing-type", "warning", "--import", "disable",
+                "--unused-imports", "disable", "--attached-property-reuse", "disable",
+                "--unresolved-type", "warning", "--block-scope-var-declaration", "disable",
+                "--incompatible-type", "warning",
+                "--", str(MACBAR_QML), str(TXPOP_QML),
+            ],
+            capture_output=True, text=True, env=_clean_env(), timeout=60,
+        )
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
         self.assertNotIn("[id-shadows-member]", out)
         # LiveTranscribePopover.qml must have 0 warnings total
         self.assertNotIn("LiveTranscribePopover.qml", out, out)
@@ -330,6 +293,123 @@ class QmlLintZeroNewWarningsTest(unittest.TestCase):
         for m in re.finditer(r"Warning: .*MacBar\.qml:(\d+):", out):
             ln = int(m.group(1))
             self.assertFalse(start_line <= ln <= end_line, f"New qmllint warning at MacBar.qml:{ln}:\n{out}")
+
+
+class QmlLintSiblingCacheTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not shutil.which("gcc"):
+            raise unittest.SkipTest("gcc not installed")
+        cls._td = tempfile.TemporaryDirectory(prefix="msh-w6-qml-cache-")
+        cls.cache = pathlib.Path(cls._td.name) / "cache"
+        env = cls._cache_env(cls.cache, None)
+        r = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "build-deptrace.sh")],
+            cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=30,
+        )
+        if r.returncode != 0 or not r.stdout.strip() or not os.path.isfile(r.stdout.strip()):
+            cls._td.cleanup()
+            raise unittest.SkipTest(f"deptrace shim unavailable: {r.stdout} {r.stderr}")
+        cls.so = r.stdout.strip()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._td.cleanup()
+
+    @staticmethod
+    def _cache_env(cache: pathlib.Path, so: str | None) -> dict[str, str]:
+        env = _clean_env({"MACSHELL_CACHE_DIR": str(cache)})
+        for k in (
+            "MACSHELL_CHECK_NOCACHE", "LD_PRELOAD", "MACSHELL_DEPTRACE_DIR",
+            "MACSHELL_DEPTRACE_MIRROR_DIR", "MACSHELL_DEPTRACE_MIRROR_NESTED",
+        ):
+            env.pop(k, None)
+        if so:
+            env["MACSHELL_DEPTRACE_LIB"] = so
+        else:
+            env.pop("MACSHELL_DEPTRACE_LIB", None)
+        return env
+
+    def _run_lint_job(self, repo: pathlib.Path, job_id: str) -> tuple[subprocess.CompletedProcess[str], bool]:
+        hit = self.cache / f"{job_id}.hit"
+        if hit.exists():
+            hit.unlink()
+        env = self._cache_env(self.cache, self.so)
+        r = subprocess.run(
+            [
+                sys.executable, "-B", str(ROOT / "scripts" / "check-cache.py"), "run-py",
+                "--repo", str(repo), "--job-id", job_id, "--cache-policy", "auto",
+                "--hit-marker", str(hit),
+                "--", "discover", "-s", "tests", "-p", "test_qml_consumer.py", "-v",
+            ],
+            cwd=str(repo), env=env, capture_output=True, text=True, timeout=60,
+        )
+        return r, hit.exists()
+
+    def test_sibling_qml_edit_invalidates_cache_and_is_detected(self) -> None:
+        if not os.access("/usr/lib/qt6/bin/qmllint", os.X_OK) and not shutil.which("qmllint"):
+            self.skipTest("qmllint missing")
+        self.assertNotIn("CHECK_BG_QMLLINT_DIR", (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="msh-w6-qml-repo-") as td:
+            repo = pathlib.Path(td) / "repo"
+            (repo / "MacShell").mkdir(parents=True)
+            (repo / "tests").mkdir()
+            (repo / "MacShell" / "qmldir").write_text(
+                "module MacShell\nMenuBorder 1.0 MenuBorder.qml\n", encoding="utf-8"
+            )
+            sibling = repo / "MacShell" / "MenuBorder.qml"
+            sibling.write_text(
+                "import QtQuick\nItem {\n    property int cornerR: 0\n}\n", encoding="utf-8"
+            )
+            (repo / "MacShell" / "Consumer.qml").write_text(
+                "import QtQuick\nItem {\n    MenuBorder { cornerR: 4 }\n}\n", encoding="utf-8"
+            )
+            (repo / "tests" / "test_qml_consumer.py").write_text(
+                "import os, shutil, subprocess, unittest\n\n"
+                "class ConsumerQmlLint(unittest.TestCase):\n"
+                "    def test_lint_clean(self):\n"
+                "        qmllint = '/usr/lib/qt6/bin/qmllint'\n"
+                "        if not os.access(qmllint, os.X_OK):\n"
+                "            qmllint = shutil.which('qmllint') or ''\n"
+                "        if not qmllint:\n"
+                "            self.skipTest('qmllint missing')\n"
+                "        r = subprocess.run([qmllint, '-I', '/usr/lib/qt6/qml',\n"
+                "            '--unqualified', 'disable', '--missing-property', 'warning',\n"
+                "            '--missing-type', 'warning', '--import', 'disable',\n"
+                "            '--unused-imports', 'disable', '--attached-property-reuse', 'disable',\n"
+                "            '--unresolved-type', 'warning', '--block-scope-var-declaration', 'disable',\n"
+                "            '--incompatible-type', 'warning', '--', 'MacShell/Consumer.qml'],\n"
+                "            capture_output=True, text=True, timeout=60)\n"
+                "        out = r.stdout + r.stderr\n"
+                "        self.assertEqual(r.returncode, 0, out)\n"
+                "        self.assertNotIn('Consumer.qml', out)\n",
+                encoding="utf-8",
+            )
+            r1, hit1 = self._run_lint_job(repo, "py-test_qml_consumer.py")
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertFalse(hit1)
+            rdir = self.cache / "results-v1"
+            entries = sorted(rdir.glob("*.json"))
+            self.assertEqual(len(entries), 1, f"expected one cache entry, found {entries}")
+            entry = json.loads(entries[0].read_text(encoding="utf-8"))
+            deps = entry.get("repo_files", [])
+            if isinstance(deps, dict):
+                deps = list(deps)
+            self.assertIn("MacShell/MenuBorder.qml", deps)
+            self.assertIn("MacShell/Consumer.qml", deps)
+            self.assertIn("MacShell/qmldir", deps)
+
+            r2, hit2 = self._run_lint_job(repo, "py-test_qml_consumer.py")
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertTrue(hit2, "unchanged qmllint job should hit the cache")
+
+            sibling.write_text("import QtQuick\nItem {\n    property int cornerR: 0\n", encoding="utf-8")
+            r3, hit3 = self._run_lint_job(repo, "py-test_qml_consumer.py")
+            self.assertNotEqual(r3.returncode, 0, "broken sibling QML must not report a green cache hit")
+            self.assertFalse(hit3)
+            out3 = r3.stdout + r3.stderr
+            self.assertIn("Consumer.qml", out3)
+            self.assertIn("unresolved-type", out3)
 
 
 if __name__ == "__main__":

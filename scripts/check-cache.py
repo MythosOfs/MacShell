@@ -1518,6 +1518,7 @@ def compute_tree_digest(
     file_memo: dict[str, str | None] | None = None,
     tree_memo: dict[tuple[str, ...], str] | None = None,
     real_memo: dict[str, str] | None = None,
+    all_files_memo: dict | None = None,
 ) -> str:
     roots = normalize_tree_roots(tree_roots)
     if not roots:
@@ -1530,23 +1531,77 @@ def compute_tree_digest(
     rel_files: list[str] = []
     use_git = (Path(repo_real) / ".git").exists()
     if use_git:
-        cmd = ["git", "-C", repo_real, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
-        if roots != ["."]:
-            cmd.append("--")
-            cmd.extend(roots)
-        env = {k: v for k, v in os.environ.items() if not (k.startswith("GIT_") and k.endswith("_PATHSPECS"))}
-        r = subprocess.run(cmd, capture_output=True, timeout=30, env=env)
-        if r.returncode == 0:
-            seen: set[str] = set()
-            for raw in r.stdout.split(b"\0"):
-                if not raw:
-                    continue
-                rel = raw.decode("utf-8", "surrogateescape")
-                if rel not in seen:
-                    seen.add(rel)
-                    rel_files.append(rel)
+        share_all = (
+            all_files_memo is not None
+            and all(
+                ":" not in r
+                and "\\" not in r
+                and not (any(ch in r for ch in "*?[") and "/" in r)
+                for r in roots
+            )
+        )
+        if share_all:
+            if "__git_all_files__" in all_files_memo:
+                all_list = all_files_memo["__git_all_files__"]
+            else:
+                all_list = None
+                cmd = ["git", "-C", repo_real, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+                env = {k: v for k, v in os.environ.items() if not (k.startswith("GIT_") and k.endswith("_PATHSPECS"))}
+                r = subprocess.run(cmd, capture_output=True, timeout=30, env=env)
+                if r.returncode == 0:
+                    all_list = []
+                    seen_all: set[str] = set()
+                    for raw in r.stdout.split(b"\0"):
+                        if not raw:
+                            continue
+                        rel = raw.decode("utf-8", "surrogateescape")
+                        if rel not in seen_all:
+                            seen_all.add(rel)
+                            all_list.append(rel)
+                all_files_memo["__git_all_files__"] = all_list
+            if all_list is None:
+                use_git = False
+            elif roots != ["."]:
+                import fnmatch
+
+                suffixes: list[str] = []
+                patterns: list[str] = []
+                prefixes: list[tuple[str, str]] = []
+                for r in roots:
+                    if any(ch in r for ch in "*?["):
+                        if r.startswith("*.") and not any(ch in r[1:] for ch in "*?["):
+                            suffixes.append(r[1:])
+                        else:
+                            patterns.append(r)
+                    else:
+                        prefixes.append((r, r + "/"))
+                rel_files = [
+                    rel
+                    for rel in all_list
+                    if any(rel.endswith(sfx) for sfx in suffixes)
+                    or any(rel == r or rel.startswith(pfx) for r, pfx in prefixes)
+                    or any(fnmatch.fnmatchcase(rel, pat) for pat in patterns)
+                ]
+            else:
+                rel_files = list(all_list)
         else:
-            use_git = False
+            cmd = ["git", "-C", repo_real, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+            if roots != ["."]:
+                cmd.append("--")
+                cmd.extend(roots)
+            env = {k: v for k, v in os.environ.items() if not (k.startswith("GIT_") and k.endswith("_PATHSPECS"))}
+            r = subprocess.run(cmd, capture_output=True, timeout=30, env=env)
+            if r.returncode == 0:
+                seen: set[str] = set()
+                for raw in r.stdout.split(b"\0"):
+                    if not raw:
+                        continue
+                    rel = raw.decode("utf-8", "surrogateescape")
+                    if rel not in seen:
+                        seen.add(rel)
+                        rel_files.append(rel)
+            else:
+                use_git = False
 
     if not use_git:
         import fnmatch
@@ -2454,7 +2509,7 @@ def validate_entry(
         tree_key = tuple(roots)
         tree_digest = entry.get("tree_digest")
         if tree_seen.get(tree_key) != tree_digest:
-            if compute_tree_digest(repo_root, roots, file_memo, tree_memo, real_memo) != tree_digest:
+            if compute_tree_digest(repo_root, roots, file_memo, tree_memo, real_memo, vm) != tree_digest:
                 return False
             tree_seen[tree_key] = tree_digest
 
@@ -2782,17 +2837,14 @@ def _load_cache_meta_entries(
             if raw[:2] == b"M2":
                 import marshal
                 loaded = marshal.loads(raw[2:])
-            else:
-                import pickle
-                loaded = pickle.loads(raw)
-            if (
-                isinstance(loaded, tuple)
-                and len(loaded) == 2
-                and loaded[0] == (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
-                and isinstance(loaded[1], dict)
-            ):
-                data = loaded[1]
-                sidecar_only = True
+                if (
+                    isinstance(loaded, tuple)
+                    and len(loaded) == 2
+                    and loaded[0] == (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+                    and isinstance(loaded[1], dict)
+                ):
+                    data = loaded[1]
+                    sidecar_only = True
         except Exception:
             data = None
     if data is None:
