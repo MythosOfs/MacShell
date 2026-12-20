@@ -459,7 +459,7 @@ class ShellConfigStatCacheTests(unittest.TestCase):
             (cfg_dir / "macbar").mkdir()
             path = cfg_dir / "macbar" / "spotlight-content.json"
             path.write_text(json.dumps({"aiEnabled": True, "contentDirs": ["/notes"]}), encoding="utf-8")
-            ai_core._SHELL_CONFIG_CACHE[:] = [None, None]
+            ai_core._SHELL_CONFIG_CACHE = None
             with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg_dir)}):
                 orig = ai_core.json_load
                 with unittest.mock.patch.object(ai_core, "json_load", wraps=orig) as jl:
@@ -478,7 +478,7 @@ class ShellConfigStatCacheTests(unittest.TestCase):
                 d = ai_core.load_shell_config()
                 self.assertFalse(d["aiEnabled"])
                 self.assertEqual(d["contentDirs"], [])
-        ai_core._SHELL_CONFIG_CACHE[:] = [None, None]
+        ai_core._SHELL_CONFIG_CACHE = None
 
 
 if __name__ == "__main__":
