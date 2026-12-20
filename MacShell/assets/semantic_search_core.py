@@ -1854,6 +1854,8 @@ _VEC_ACCEL = {"key": None, "loaded": False, "lib": None, "path": "", "abi_versio
               "quantize_f32_to_i8_batch": None}
 _VEC_ACCEL_LOCK = threading.Lock()
 _VEC_ACCEL_STAT_TTL = 2.0
+_VEC_ACCEL_AUTOBUILD = {"sig": None, "result": False}
+_VEC_ACCEL_SOURCE = os.path.join(HERE, "vec_accel.c")
 
 
 def vec_accel_candidates() -> list[str]:
@@ -1891,6 +1893,82 @@ def _vec_accel_reset() -> None:
                           dot_f32_batch=None, dot_i8_batch=None,
                           dot_i8_scaled_topk=None, dot_i8_scaled_batch=None,
                           quantize_f32_to_i8_batch=None)
+        _VEC_ACCEL_AUTOBUILD.update(sig=None, result=False)
+
+
+def _vec_accel_auto_target() -> str:
+    candidates = vec_accel_candidates()
+    return candidates[0] if candidates else ""
+
+
+def _vec_accel_target_in_repo(path: str) -> bool:
+    try:
+        target = os.path.realpath(path)
+        repo = os.path.realpath(os.path.dirname(os.path.dirname(HERE)))
+        return target == repo or target.startswith(repo + os.sep)
+    except (OSError, ValueError):
+        return True
+
+
+def _vec_accel_autobuild() -> bool:
+    """Build libvec_accel.so from vec_accel.c into the user cache dir once, atomically and only on demand."""
+    if _vec_accel_env():
+        return False
+    source = _VEC_ACCEL_SOURCE
+    try:
+        st = os.stat(source)
+    except OSError:
+        return False
+    target = _vec_accel_auto_target()
+    if not target or _vec_accel_target_in_repo(target):
+        return False
+    cc = (os.environ.get("CC") or "").strip()
+    if not cc:
+        for candidate in ("cc", "gcc", "clang"):
+            found = _shutil().which(candidate)
+            if found:
+                cc = found
+                break
+    if not cc:
+        return False
+    sig = (target, source, st.st_mtime_ns, st.st_size, cc, os.environ.get("PATH") or "")
+    state = _VEC_ACCEL_AUTOBUILD
+    if state.get("sig") == sig:
+        return bool(state.get("result"))
+    tmp = ""
+    try:
+        parent = os.path.dirname(target)
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        fd, tmp = _tempfile().mkstemp(prefix=".libvec_accel.so.", suffix=".tmp", dir=parent)
+        with os.fdopen(fd, "wb"):
+            pass
+        base = [cc, "-std=c99", "-O3", "-fno-math-errno", "-fno-trapping-math", "-shared", "-fPIC",
+                "-Wall", "-Wextra"]
+        ok = False
+        for march in (["-march=native"], []):
+            res = _subprocess().run(base + march + ["-o", tmp, source], cwd=parent,
+                                    stdout=_subprocess().PIPE, stderr=_subprocess().PIPE,
+                                    timeout=60, check=False)
+            if res.returncode == 0:
+                ok = True
+                break
+        if not ok:
+            state.update(sig=sig, result=False)
+            return False
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+        tmp = ""
+        state.update(sig=sig, result=True)
+        return True
+    except (OSError, ValueError, _subprocess().SubprocessError):
+        state.update(sig=sig, result=False)
+        return False
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def _vec_accel_cached_fresh(cache: dict, override: str, now: float) -> bool:
@@ -1921,6 +1999,8 @@ def _vec_accel():
         if _vec_accel_cached_fresh(cache, override, now):
             return cache if cache["lib"] is not None else None
         candidates = vec_accel_candidates()
+        if not any(os.path.isfile(p) for p in candidates) and _vec_accel_autobuild():
+            candidates = vec_accel_candidates()
         ctypes = _lazy("ctypes")
         last_error = ""
         for path in candidates:
@@ -2717,7 +2797,9 @@ class _PackedVectors:
 
 # Compact Int8 vectors and query vectors in RAM: a warm search does 0 full-table SQLite reads and 0 SHA-256 calls.
 _VECTORS = {"key": None, "vectors": {}, "digests": {}, "queries": {}, "packed": None,
-            "reconciled": {}, "lock": threading.Lock()}
+            "reconciled": {}, "lock": threading.Lock(), "vectors_gen": 0, "all_embedded": None,
+            "sidecar_dirty": False, "sidecar_gen": 0, "sidecar_docs": 0,
+            "sidecar_last_ts": 0.0, "sidecar_flushed": False, "sidecar_key": None}
 _EMBED_RO_CACHE = {"key": None, "conn": None, "lock": threading.Lock()}
 _STATE = {"daemon": False, "bg": None, "bg_lock": threading.Lock()}
 # Online queries win over the background embedding: the daemon yields between batches while a search is running.
@@ -2828,28 +2910,83 @@ def _drop_i8_sidecar() -> None:
 
 
 def _write_i8_sidecar(key: str, packed, digests: dict[str, str]) -> bool:
-    """Persist the already quantized Int8 matrix (+ids, digests, scales) atomically, so a cold start loads the
-    matrix straight from disk instead of streaming and re-quantizing every FP32 row."""
+    """Stream the quantized sidecar with zero matrix copies using memoryview writes + incremental blake2b."""
+    lock = getattr(packed, "_lock", None)
+    if lock is not None:
+        with lock:
+            return _write_i8_sidecar_stream(key, packed, digests)
+    return _write_i8_sidecar_stream(key, packed, digests)
+
+
+def _write_i8_sidecar_stream(key: str, packed, digests: dict[str, str]) -> bool:
     if packed is None or not packed.n or not packed.dim:
         return False
     try:
-        ids = list(packed.ids[:packed.n])
-        matrix = bytes(packed.i8_buf[:packed.n * packed.dim])
-        scales = _lazy("array").array("f", packed.scales[:packed.n]).tobytes()
-        header = _json().dumps({"v": 1, "key": key, "n": len(ids), "dim": int(packed.dim),
-                                "db": _embed_db_signature(), "ids": ids,
-                                "digests": [str(digests.get(ident, "")) for ident in ids]},
-                               ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        body = header + matrix + scales
-        blob = (_I8_SIDECAR_MAGIC + _lazy("struct").pack("<I", len(header)) + body
-                + _hashlib().blake2b(body, digest_size=_I8_SIDECAR_TAG).digest())
+        n = int(packed.n)
+        dim = int(packed.dim)
+        ids = list(packed.ids[:n])
+        digest_vals = [str(digests.get(ident, "")) for ident in ids]
+        json_mod = _json()
         path = _i8_sidecar_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = _tempfile().mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
         try:
             os.fchmod(fd, 0o600)
+            hasher = _hashlib().blake2b(digest_size=_I8_SIDECAR_TAG)
+            prefix_len = len(_I8_SIDECAR_MAGIC) + 4
             with os.fdopen(fd, "wb") as f:
-                f.write(blob)
+                f.write(b"\x00" * prefix_len)
+                head_len = 0
+
+                def emit(data: bytes) -> None:
+                    nonlocal head_len
+                    f.write(data)
+                    hasher.update(data)
+                    head_len += len(data)
+
+                emit(("{\"v\":1,\"key\":" + json_mod.dumps(key, ensure_ascii=False)
+                      + ",\"n\":" + str(n) + ",\"dim\":" + str(dim) + ",\"db\":"
+                      + json_mod.dumps(_embed_db_signature(), ensure_ascii=False)
+                      + ",\"ids\":[").encode("utf-8"))
+                for start in range(0, n, 256):
+                    part = json_mod.dumps(ids[start:start + 256], ensure_ascii=False, separators=(",", ":"))
+                    emit((("," if start else "") + part[1:-1]).encode("utf-8"))
+                emit(b'],"digests":[')
+                for start in range(0, n, 256):
+                    part = json_mod.dumps(digest_vals[start:start + 256], ensure_ascii=False,
+                                          separators=(",", ":"))
+                    emit((("," if start else "") + part[1:-1]).encode("utf-8"))
+                emit(b"]}")
+                matrix_view = memoryview(packed.i8_buf)
+                try:
+                    matrix = matrix_view[:n * dim]
+                    try:
+                        f.write(matrix)
+                        hasher.update(matrix)
+                    finally:
+                        matrix.release()
+                finally:
+                    matrix_view.release()
+                array = _lazy("array")
+                scales = packed.scales
+                if isinstance(scales, array.array) and scales.typecode == "f":
+                    scales_view = memoryview(scales)
+                    try:
+                        scales_bytes = scales_view[:n].cast("B")
+                        try:
+                            f.write(scales_bytes)
+                            hasher.update(scales_bytes)
+                        finally:
+                            scales_bytes.release()
+                    finally:
+                        scales_view.release()
+                else:
+                    raw_scales = array.array("f", scales[:n]).tobytes()
+                    f.write(raw_scales)
+                    hasher.update(raw_scales)
+                f.write(hasher.digest())
+                f.seek(0)
+                f.write(_I8_SIDECAR_MAGIC + _lazy("struct").pack("<I", head_len))
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, path)
@@ -2864,41 +3001,102 @@ def _write_i8_sidecar(key: str, packed, digests: dict[str, str]) -> bool:
         return False
 
 
+def _read_exact_into(handle, view) -> bool:
+    offset = 0
+    total = len(view)
+    while offset < total:
+        got = handle.readinto(view[offset:])
+        if not got:
+            return False
+        offset += got
+    return True
+
+
 def _load_i8_sidecar(key: str):
-    """The pre-quantized matrix; None on any version/key/db-state/checksum mismatch (caller rebuilds from FP32)."""
-    try:
-        raw = _i8_sidecar_path().read_bytes()
-    except OSError:
-        return None
+    """Load the pre-quantized matrix into a pre-sized bytearray via readinto; None on any mismatch."""
+    path = _i8_sidecar_path()
     tag = _I8_SIDECAR_TAG
     magic_len = len(_I8_SIDECAR_MAGIC)
-    if len(raw) < magic_len + 4 + tag or not raw.startswith(_I8_SIDECAR_MAGIC):
+    prefix_len = magic_len + 4
+    try:
+        with open(str(path), "rb") as f:
+            size = int(os.fstat(f.fileno()).st_size)
+            if size < prefix_len + tag:
+                return None
+            prefix = bytearray(prefix_len)
+            view = memoryview(prefix)
+            try:
+                if not _read_exact_into(f, view):
+                    return None
+            finally:
+                view.release()
+            if not prefix.startswith(_I8_SIDECAR_MAGIC):
+                return None
+            head_len = _lazy("struct").unpack("<I", prefix[magic_len:prefix_len])[0]
+            body_len = size - prefix_len - tag
+            if head_len <= 0 or head_len > body_len:
+                return None
+            header_bytes = bytearray(head_len)
+            view = memoryview(header_bytes)
+            try:
+                if not _read_exact_into(f, view):
+                    return None
+            finally:
+                view.release()
+            hasher = _hashlib().blake2b(digest_size=tag)
+            hasher.update(header_bytes)
+            header = _json().loads(header_bytes.decode("utf-8"))
+            del header_bytes
+            ids = [str(ident) for ident in header["ids"]]
+            header_digests = header["digests"]
+            n, dim = int(header["n"]), int(header["dim"])
+            if (header.get("v") != 1 or header.get("key") != key or n != len(ids) or dim <= 0
+                    or len(header_digests) != n or header.get("db") != _embed_db_signature()):
+                return None
+            matrix_len = n * dim
+            scales_len = n * 4
+            if head_len + matrix_len + scales_len != body_len:
+                return None
+            del header
+            i8_buf = bytearray(matrix_len)
+            view = memoryview(i8_buf)
+            try:
+                if not _read_exact_into(f, view):
+                    return None
+            finally:
+                view.release()
+            hasher.update(i8_buf)
+            scales_bytes = bytearray(scales_len)
+            view = memoryview(scales_bytes)
+            try:
+                if not _read_exact_into(f, view):
+                    return None
+            finally:
+                view.release()
+            hasher.update(scales_bytes)
+            tag_bytes = bytearray(tag)
+            view = memoryview(tag_bytes)
+            try:
+                if not _read_exact_into(f, view):
+                    return None
+            finally:
+                view.release()
+    except OSError:
         return None
-    body = raw[magic_len + 4:-tag]
-    if _hashlib().blake2b(body, digest_size=tag).digest() != raw[-tag:]:
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, _lazy("struct").error):
         _drop_i8_sidecar()
         return None
     try:
-        head_len = _lazy("struct").unpack("<I", raw[magic_len:magic_len + 4])[0]
-        if head_len <= 0 or head_len > len(body):
-            raise ValueError("bad header length")
-        header = _json().loads(body[:head_len].decode("utf-8"))
-        ids = [str(ident) for ident in header["ids"]]
-        header_digests = header["digests"]
-        n, dim = int(header["n"]), int(header["dim"])
-        if (header.get("v") != 1 or header.get("key") != key or n != len(ids) or dim <= 0
-                or len(header_digests) != n or header.get("db") != _embed_db_signature()):
-            return None
-        tail = body[head_len:]
-        if len(tail) != n * dim + n * 4:
+        if hasher.digest() != bytes(tag_bytes):
+            _drop_i8_sidecar()
             return None
         array = _lazy("array")
         scales = array.array("f")
-        scales.frombytes(tail[n * dim:])
+        scales.frombytes(scales_bytes)
         if sys.byteorder != "little":
             scales.byteswap()
         digests = {ident: str(dig) for ident, dig in zip(ids, header_digests)}
-        return digests, _PackedVectors.from_i8(ids, bytearray(tail[:n * dim]), scales, dim)
+        return digests, _PackedVectors.from_i8(ids, i8_buf, scales, dim)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, _lazy("struct").error):
         _drop_i8_sidecar()
         return None
@@ -2984,6 +3182,63 @@ def _ensure_vectors_loaded_locked(key: str) -> None:
         cache["queries"] = _lazy("collections").OrderedDict()
         cache["packed"] = packed
         cache["reconciled"] = {}
+        cache["vectors_gen"] = int(cache.get("vectors_gen") or 0) + 1
+        cache["all_embedded"] = None
+        cache["sidecar_dirty"] = False
+        cache["sidecar_gen"] = 0
+        cache["sidecar_docs"] = 0
+        cache["sidecar_last_ts"] = 0.0
+        cache["sidecar_flushed"] = os.path.isfile(str(_i8_sidecar_path()))
+        cache["sidecar_key"] = key
+
+
+_I8_SIDECAR_FLUSH_LOCK = threading.Lock()
+_I8_SIDECAR_MAX_DOCS = 4096
+_I8_SIDECAR_INTERVAL = 2.0
+
+
+def _mark_sidecar_dirty_locked(key: str, docs: int = 0) -> None:
+    cache = _VECTORS
+    cache["sidecar_dirty"] = True
+    cache["sidecar_gen"] = int(cache.get("sidecar_gen") or 0) + 1
+    cache["sidecar_docs"] = int(cache.get("sidecar_docs") or 0) + max(0, int(docs))
+    cache["sidecar_key"] = key
+    cache["vectors_gen"] = int(cache.get("vectors_gen") or 0) + 1
+    cache["all_embedded"] = None
+
+
+def _flush_i8_sidecar(force: bool = False) -> bool:
+    """Flush the dirty Int8 sidecar outside _VECTORS["lock"] (periodic or forced final snapshot)."""
+    cache = _VECTORS
+    with _I8_SIDECAR_FLUSH_LOCK:
+        with cache["lock"]:
+            if not cache.get("sidecar_dirty"):
+                return False
+            key = cache.get("sidecar_key") or cache.get("key")
+            if not key:
+                return False
+            packed = cache.get("packed")
+            if packed is None or not getattr(packed, "n", 0) or not getattr(packed, "dim", 0):
+                return False
+            now = time.monotonic()
+            first = not bool(cache.get("sidecar_flushed") or False)
+            docs = int(cache.get("sidecar_docs") or 0)
+            last = float(cache.get("sidecar_last_ts") or 0.0)
+            if not (force or first or docs > _I8_SIDECAR_MAX_DOCS or (now - last) >= _I8_SIDECAR_INTERVAL):
+                return False
+            gen = int(cache.get("sidecar_gen") or 0)
+            digests = dict(cache.get("digests") or {})
+            cache["sidecar_last_ts"] = now
+        ok = _write_i8_sidecar(key, packed, digests)
+        with cache["lock"]:
+            if ok:
+                cache["sidecar_flushed"] = True
+            if int(cache.get("sidecar_gen") or 0) == gen and cache.get("sidecar_key") == key:
+                if ok:
+                    cache["sidecar_dirty"] = False
+                    cache["sidecar_docs"] = 0
+                    cache["sidecar_last_ts"] = time.monotonic()
+        return bool(ok)
 
 
 def _vectors(key: str) -> dict[str, str]:
@@ -3065,7 +3320,8 @@ def _store_vectors(key: str, rows: list[tuple[str, str, bytes]], conn=None) -> N
             packed = _VECTORS["packed"]
             if packed is not None:
                 packed.upsert_f32_rows(rows)
-                _write_i8_sidecar(key, packed, _VECTORS["digests"])
+                _mark_sidecar_dirty_locked(key, len(rows))
+    _flush_i8_sidecar()
 
 
 def _purge_vectors(key: str, ids, conn=None) -> None:
@@ -3103,7 +3359,8 @@ def _purge_vectors(key: str, ids, conn=None) -> None:
             packed = _VECTORS["packed"]
             if packed is not None:
                 packed.remove_ids(stale)
-                _write_i8_sidecar(key, packed, _VECTORS["digests"])
+                _mark_sidecar_dirty_locked(key)
+    _flush_i8_sidecar(force=True)
 
 
 def _query_vector(endpoint: str, query: str) -> list[float] | None:
@@ -3243,6 +3500,10 @@ def _background_embed_loop() -> None:
             except Exception:
                 pass
     finally:
+        try:
+            _flush_i8_sidecar(force=True)
+        except Exception:
+            pass
         _embed_http_close()
         if not _STATE["daemon"]:
             _stop_local_embedding()
@@ -3334,11 +3595,16 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
     except OSError:
         snap_stamp = ""
     packed = _packed_vectors(key)
-    known = _row_ids_snapshot(packed)
     max_docs = _max_docs()
     reconcile_key = (snap_stamp, min(len(snapshot), max_docs))
+
+    def _all_embedded_key():
+        return (key, id(snapshot), snap_stamp, len(snapshot), id(packed),
+                int(getattr(packed, "n", 0) or 0), int(_VECTORS.get("vectors_gen") or 0))
+
     with _VECTORS["lock"]:
         need_reconcile = _VECTORS["reconciled"].get(key) != reconcile_key
+        all_embedded = _VECTORS.get("all_embedded") == _all_embedded_key()
     if need_reconcile:
         with _VECTORS["lock"]:
             digests = dict(_VECTORS["digests"])
@@ -3350,36 +3616,43 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
         if stale:
             _purge_vectors(key, stale)
             packed = _packed_vectors(key)
-            known = _row_ids_snapshot(packed)
         with _VECTORS["lock"]:
             _VECTORS["reconciled"][key] = reconcile_key
-    docs = _ranked_docs(snapshot, query)
-    if known and len(snapshot) > max_docs:
-        # steady state on a big corpus: the query path answers hybrid RRF from the vectors it already has and never
-        # spends the request on up to 64 synchronous batch embeds; the backfill runs on the background embedder.
-        # Ask for it only while a document of the ranked target set really has no vector yet: a fully embedded cap
-        # set must not spawn a thread (plus a write connection) on every single query.
-        if any(str(doc.get("id") or "") not in known for doc in docs):
-            _schedule_background_embed()
-    elif len(known) < len(snapshot) or need_reconcile:
-        missing = [doc for doc in docs if str(doc.get("id") or "") not in known]
-        if missing and len(missing) <= _embed_sync_max():
-            batch_size = _embed_batch_size()
-            while missing:
-                batch = missing[:batch_size]
-                got = _embed_post(endpoint, [_doc_input(doc) for doc in batch], timeout=60.0)
-                if not got:
-                    break
-                _store_vectors(key, [(str(doc.get("id") or ""),
-                                      doc.get("digest") or _digest(_doc_content(doc)),
-                                      _lazy("array").array("f", vec).tobytes()) for doc, vec in zip(batch, got)])
-                missing = missing[len(batch):]
-            packed = _packed_vectors(key)
-            known = _row_ids_snapshot(packed)
-            missing = [doc for doc in docs if str(doc.get("id") or "") not in known]
-        if missing:
-            _schedule_background_embed()      # never time out on a cold embedding index: FTS5 answers meanwhile
-            return None
+        all_embedded = False
+    if not all_embedded:
+        known = _row_ids_snapshot(packed)
+        if known and len(known) >= len(snapshot) and known.issuperset(snapshot):
+            with _VECTORS["lock"]:
+                _VECTORS["all_embedded"] = _all_embedded_key()
+            all_embedded = True
+        else:
+            docs = _ranked_docs(snapshot, query)
+            if known and len(snapshot) > max_docs:
+                # steady state on a big corpus: the query path answers hybrid RRF from the vectors it already has and never
+                # spends the request on up to 64 synchronous batch embeds; the backfill runs on the background embedder.
+                # Ask for it only while a document of the ranked target set really has no vector yet: a fully embedded cap
+                # set must not spawn a thread (plus a write connection) on every single query.
+                if any(str(doc.get("id") or "") not in known for doc in docs):
+                    _schedule_background_embed()
+            elif len(known) < len(snapshot) or need_reconcile:
+                missing = [doc for doc in docs if str(doc.get("id") or "") not in known]
+                if missing and len(missing) <= _embed_sync_max():
+                    batch_size = _embed_batch_size()
+                    while missing:
+                        batch = missing[:batch_size]
+                        got = _embed_post(endpoint, [_doc_input(doc) for doc in batch], timeout=60.0)
+                        if not got:
+                            break
+                        _store_vectors(key, [(str(doc.get("id") or ""),
+                                              doc.get("digest") or _digest(_doc_content(doc)),
+                                              _lazy("array").array("f", vec).tobytes()) for doc, vec in zip(batch, got)])
+                        missing = missing[len(batch):]
+                    packed = _packed_vectors(key)
+                    known = _row_ids_snapshot(packed)
+                    missing = [doc for doc in docs if str(doc.get("id") or "") not in known]
+                if missing:
+                    _schedule_background_embed()      # never time out on a cold embedding index: FTS5 answers meanwhile
+                    return None
     with _QUERIES["lock"]:
         _QUERIES["active"] += 1
     try:
@@ -4060,6 +4333,10 @@ def _serve_bound(path: str, select, signal, socket) -> int:
             if remain <= 0:
                 break
             worker.join(timeout=remain)
+        try:
+            _flush_i8_sidecar(force=True)
+        except Exception:
+            pass
         try:
             _stop_local_embedding()
         except Exception:
