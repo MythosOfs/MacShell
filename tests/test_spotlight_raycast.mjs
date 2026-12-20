@@ -165,7 +165,7 @@ assert.equal(SP.resultKind({ card: { title: "1" } }), "card");
 assert.deepEqual(SP.actionsFor(null, envSpy().env), []);
 
 // ── MacBar wiring: hot-word prefixes, window actions, footer/action-panel keys ──
-const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
 function qmlFunction(name) {
     const start = bar.indexOf(`function ${name}(`);
     assert.ok(start >= 0, `${name} missing`);

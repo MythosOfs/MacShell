@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const bar = ["MacBar", "SpotlightPanel", "SpChipRow"].map((f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8")).join("\n");
+const bar = ["MacBar", "MacBarScreen", "SpotlightPanel", "SpChipRow"].map((f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8")).join("\n");
 
 // cut a QML JS function out of MacBar.qml by brace matching, so the test runs the shipped code
 function qmlFunction(name) {
@@ -57,7 +57,7 @@ for (const [needle, what] of [
     ["uiCtx.spSetMode(hw.mode);\n                                                spot.curInput.text = hw.rest;", "rest of the text stays as filter"],
     ['k === Qt.Key_Backspace && spMode !== "home" && spQuery === "") { spSetMode("home");', "Backspace on an empty mode field goes home"],
     ['else if (spMode !== "home") spSetMode("home");', "Esc leaves a mode"],
-    ['spMode === "files" ? root.homeItems("file " + spQuery)', "Files mode = the file search"],
+    ['spMode === "files" ? barRef.homeItems("file " + spQuery)', "Files mode = the file search"],
     ["id: spTag", "mode tag in the pill for Files / Actions"],
     ['I18n.tr(spTag.visible ? "Search" : "Search or Ask")', "plain placeholder"],
 ]) assert.ok(bar.includes(needle), `${what} missing (${needle})`);
@@ -69,7 +69,7 @@ assert.ok(bar.includes("width: spot.width; height: spot.pillH"), "pill row is no
 // UI wiring (Item 370 P1-1 / P2-1)
 for (const [needle, what] of [
     ["spScopeEff", "effective scope state"],
-    ["root.scopedItems(spQuery, spScope)", "results follow the scope chip"],
+    ["barRef.scopedItems(spQuery, spScope)", "results follow the scope chip"],
     ["function spChipStep(d)", "Ctrl+Left/Right chip stepping"],
     ["id: spComp", "inline completion chip"],
     ["id: spHitIcon", "top hit icon in the pill"],

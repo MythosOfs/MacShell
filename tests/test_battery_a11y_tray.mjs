@@ -33,7 +33,7 @@ assert.deepEqual(energyHogs("", 20, 3), []);
 assert.deepEqual(energyHogs(stat(1, "a", 0, 0, 0), 20, 3), []);
 
 // ── QML wiring (source invariants) ──
-const bar = read("MacShell/MacBar.qml");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => read(`MacShell/${f}`)).join("\n");
 const batPopSrc = read("MacShell/BatteryPopover.qml");
 const settings = read("MacShell/SettingsWindow.qml");
 // both settings persist with the rest of the bar settings
@@ -43,7 +43,7 @@ assert.ok(keys && /"showBorders"/.test(keys[1]) && /"increaseContrast"/.test(key
 const batBtn = bar.slice(bar.indexOf("id: batBtn"), bar.indexOf("// notification system (bell)"));
 assert.ok(/ui\.openPop\("bat", /.test(batBtn), "missing: " + /ui\.openPop\("bat", /);
 assert.ok(!/openPop\("cc"/.test(batBtn), "unexpected: " + /openPop\("cc"/);
-assert.ok(/visible: root\.hasBattery/.test(batBtn), "missing: " + /visible: root\.hasBattery/);
+assert.ok(/visible: barRef\.hasBattery/.test(batBtn), "missing: " + /visible: barRef\.hasBattery/);
 // Low Power: one shared state through power-profiles-daemon (with optimistic UI overlay), no powerprofilesctl polling in the Settings pane
 assert.ok(/readonly property bool lowPowerActual: PowerProfiles\.profile === PowerProfile\.PowerSaver/.test(bar), "missing: lowPowerActual");
 assert.ok(/readonly property bool lowPower: lowPowerOpt >= 0 \? \(lowPowerOpt === 1\) : lowPowerActual/.test(bar), "missing: optimistic lowPower");

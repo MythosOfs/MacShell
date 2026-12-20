@@ -4,7 +4,7 @@ import path from "node:path";
 import vm from "node:vm";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
-const bar = fs.readFileSync(path.join(ROOT, "MacShell/MacBar.qml"), "utf8");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => fs.readFileSync(path.join(ROOT, "MacShell", f), "utf8")).join("\n");
 const txPop = fs.readFileSync(path.join(ROOT, "MacShell/LiveTranscribePopover.qml"), "utf8");
 
 function extractBlock(src, marker) {
@@ -401,7 +401,7 @@ function bindFns(names, ctx) {
     assert.doesNotMatch(txPop, /\bObject\.fromEntries\b/, "LiveTranscribePopover.qml must not use Object.fromEntries");
     assert.doesNotMatch(bar, /\bProcess\.NormalExit\b/, "MacBar.qml must not reference undefined Process.NormalExit");
     assert.doesNotMatch(txPop, /\bProcess\.NormalExit\b/, "LiveTranscribePopover.qml must not reference undefined Process.NormalExit");
-    assert.match(extractBlock(bar, "function spResetClosed("), /root\.stopSpotlightSearchClients\(\)/,
+    assert.match(extractBlock(bar, "function spResetClosed("), /(?:root|barRef)\.stopSpotlightSearchClients\(\)/,
         "spResetClosed must stop persistent spotlight-search clients cleanly on close");
     const wdIdx = bar.indexOf("id: spPreviewWatchdog");
     assert.ok(wdIdx >= 0);

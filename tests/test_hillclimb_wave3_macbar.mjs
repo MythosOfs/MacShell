@@ -11,7 +11,7 @@ import { join } from "node:path";
 const mbSrc = readFileSync(new URL("../MacShell/MenuBar.js", import.meta.url), "utf8").replace(/^\s*\.pragma\s+library\s*/m, "");
 const MB = new Function(`${mbSrc}\nreturn { normalizeAddr, isFocusReturn, shouldDismissOnHyprEvent, spotHomeQuery, monitorRuleLua,
     luaString, lruGet, lruPut, deviceSinks, POINTER_REFOCUS_DISPATCH };`)();
-const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
 const waitUntil = async (cond, timeout = 1000, step = 5) => {
     const end = Date.now() + timeout;
     while (!cond()) {
@@ -61,7 +61,7 @@ const spotlightLetGo = [["activewindow", ","], ["activewindowv2", ""], ["activew
 assert.equal(dismissed(spotlightLetGo, origin), false, "focus back to the origin window keeps the Control Center open");
 assert.equal(dismissed([["activewindowv2", "beef01"]], origin), true, "a click into another window still closes it");
 assert.equal(dismissed([["workspacev2", "2,2"]], origin), true, "a workspace switch still closes it");
-has(bar, /if \(pop !== ""\) popOrigin = root\.lastWindowAddr;/, "a panel remembers the window it opened over");
+has(bar, /if \(pop !== ""\) popOrigin = barRef\.lastWindowAddr;/, "a panel remembers the window it opened over");
 has(bar, /MenuBar\.shouldDismissOnHyprEvent\([^\n]*\)\s*\n\s*&& !MenuBar\.isFocusReturn\([^\n]*ui\.popOrigin\)\) ui\.pop = "";/,
     "the Hyprland dismiss handler skips the focus return");
 // a stale configure after the resize steps (the 28 px strip while the Control Center is open) is undone before it renders
@@ -83,7 +83,7 @@ has(body("function onAfterAnimating() {"),
 // ── BUG-003/015: homeItems is a pure function; its lookups run from the query change, once per query ──
 const homeItems = body("function homeItems(");
 for (const call of ["lookupWord(", "updateFileSearch(", "ensureFxRates("]) assert.ok(!homeItems.includes(call), `homeItems must not call ${call}`);
-has(body("onSpQueryChanged:"), /root\.homeQueryEffects\(MenuBar\.spotHomeQuery\(spMode, spQuery, spScope\)\)/);
+has(body("onSpQueryChanged:"), /barRef\.homeQueryEffects\(MenuBar\.spotHomeQuery\(spMode, spQuery, spScope\)\)/);
 has(bar, /onSpScopeChanged:[^\n]*homeQueryEffects\(MenuBar\.spotHomeQuery\(spMode, spQuery, spScope\)\)/);
 assert.equal(MB.spotHomeQuery("files", "kit", "all"), "file kit");
 assert.equal(MB.spotHomeQuery("", "kit", "all"), "kit");

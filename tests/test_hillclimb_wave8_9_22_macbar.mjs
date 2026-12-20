@@ -12,7 +12,7 @@ const mbSrc = read("../MacShell/MenuBar.js").replace(/^\s*\.pragma\s+library\s*/
 const MB = new Function(`${mbSrc}\nreturn { buildLiveActivities, fmtShortClock, lruPut };`)();
 const naSrc = read("../MacShell/NotifAi.js").replace(/^\s*\.pragma\s+library\s*/m, "");
 const NA = new Function(`${naSrc}\nreturn { normalizeLevel, allowsBanner };`)();
-const bar = read("../MacShell/MacBar.qml");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => read(`../MacShell/${f}`)).join("\n");
 const shell = read("../MacShell/shell.qml");
 const decor = read("../MacShell/WindowDecor.qml");
 const has = (text, re, msg) => assert.ok(re.test(text), msg || `missing: ${re}`);
@@ -84,7 +84,7 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     // the Repeater draws the ListModel, delegates bind the roles
     const lab = body("id: liveActBtn");
     has(lab, /ListModel\s*\{\s*id:\s*liveActModel\s*\}/);
-    has(lab, /onActivitiesChanged:\s*root\.syncLiveActs\(liveActModel,\s*activities\)/);
+    has(lab, /onActivitiesChanged:\s*barRef\.syncLiveActs\(liveActModel,\s*activities\)/);
     has(lab, /model:\s*liveActModel/);
     has(lab, /required property string actText/);
 }
@@ -136,7 +136,8 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     has(body("function measureArea("), /if \(measureInProcess\(req, inner \? Qt\.rect\(args\[5\], args\[6\], args\[7\], args\[8\]\) : null\)\) return;\s*if \(panelToneProc\.running\)/);
     has(body("function runPanelTone("), /toneForks\+\+/);
     // both glass windows register a probe on their backdrop's texture
-    const probes = bar.match(/ToneProbe \{[^}]*Component\.onCompleted: root\.toneProbeAdd\(this\)[^}]*Component\.onDestruction: root\.toneProbeDrop\(this\)/g) || [];
+    has(bar, /component BarToneProbe: Loader \{[\s\S]*?sourceComponent: barRef \? barRef\.toneProbeComp : null[\s\S]*?barRef\.toneProbeAdd\(item\);[\s\S]*?Component\.onDestruction: if \(item\) barRef\.toneProbeDrop\(item\);/);
+    const probes = bar.match(/BarToneProbe \{\s*\n\s*tex:/g) || [];
     assert.equal(probes.length, 2, "ui + Spotlight ToneProbe");
     has(bar, /tex: \(glassBackdrop\.item as Backdrop\) \? \(glassBackdrop\.item as Backdrop\)\.texture : null/);
     has(bar, /tex: \(spotBackdrop\.item as Backdrop\) \? \(spotBackdrop\.item as Backdrop\)\.texture : null/);
@@ -220,7 +221,8 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     has(bar, /onFailed: if \(!txProcess\.running && !root\.txPendingArgs\) root\.txRun\(\["status"\]\)/);
     // the daemon answers {"cmd":"status"} on this socket and the CLI adds running: true (what the client sets too)
     const lt = read("../MacShell/assets/live-transcribe.py");
-    has(lt, /SOCKET_PATH = os\.environ\.get\("MACSHELL_TRANSCRIBE_SOCKET", os\.path\.join\(RUNTIME_DIR, "live-transcribe\.sock"\)\)/);
+    has(lt, /SOCKET_NAME = "live-transcribe\.sock"/);
+    has(lt, /os\.environ\.get\(\s*\n\s*"MACSHELL_TRANSCRIBE_SOCKET",\s*\n\s*os\.path\.join\(os\.environ\.get\("XDG_RUNTIME_DIR"\) or _runtime_dir\(\), "macshell", SOCKET_NAME\),/);
     has(bar, /o\.running = true;/);
 }
 
@@ -245,8 +247,8 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     // the bridge's live-update events keep the stack only for the same menu; submenus that open get AboutToShow
     has(bar, /msg\.type === "layoutUpdated" \|\| msg\.type === "itemsUpdated"/);
     has(bar, /root\.dbusMenuKeepStack = root\.dbusMenuLiveUpdate && String\(msg\.service \|\| ""\) === root\.dbusMenuService/);
-    has(bar, /ui\.menuSubStack = root\.dbusMenuKeepStack \? root\.remapMenuStack\(ui\.menuSubStack, ui\.menuModel, next\) : \[\];/);
-    has(bar, /root\.dbusAboutToShow\(parentItems\[i\]\.dbusId\)/);
+    has(bar, /ui\.menuSubStack = barRef\.dbusMenuKeepStack \? barRef\.remapMenuStack\(ui\.menuSubStack, ui\.menuModel, next\) : \[\];/);
+    has(bar, /barRef\.dbusAboutToShow\(parentItems\[i\]\.dbusId\)/);
     has(body("function dbusAboutToShow("), /cmd: "aboutToShow", service: dbusMenuService, path: dbusMenuPath, id: Number\(id\)/);
     has(read("../MacShell/assets/appmenu-bridge.py"), /cmd == "aboutToShow"/, "the bridge implements aboutToShow");
 }
@@ -264,7 +266,7 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     assert.deepEqual([s.gaming, s.gamingAutoSuppressed], [false, false], "a manual-only Game Mode does not suppress detection");
     assert.equal((bar.match(/root\.gamingAutoActive = root\.gamingAuto && !root\.gamingAutoSuppressed && MenuBar\.isFullscreenGame/g) || []).length, 2);
     has(bar, /onGamingAutoChanged: \{ gamingAutoSuppressed = false;/);
-    has(bar, /case "gaming": root\.toggleGaming\(\); return;/);
+    has(bar, /case "gaming": barRef\.toggleGaming\(\); return;/);
 }
 // the Control Center tile and `ipc call gaming toggle|on|off` go through toggleGaming() too: switched off while a game
 // is auto-detected, the next detection pass must not turn it back on
@@ -364,7 +366,7 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
 
 // ── a handler set twice on one object ("Property value set multiple times") fails the whole MacBar type at load time, which
 // qmllint does not report: every object's direct onXxx: handlers must be unique ──
-for (const [name, text] of [["MacBar.qml", bar], ["shell.qml", shell], ["WindowDecor.qml", decor]]) {
+for (const [name, text] of [["MacBar.qml", read("../MacShell/MacBar.qml")], ["MacBarScreen.qml", read("../MacShell/MacBarScreen.qml")], ["shell.qml", shell], ["WindowDecor.qml", decor]]) {
     const stack = [new Map()];
     let line = 1, i = 0, atLineStart = true;
     while (i < text.length) {

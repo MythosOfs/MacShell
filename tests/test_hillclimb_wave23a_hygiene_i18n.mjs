@@ -138,8 +138,8 @@ const loadLang = (p) => new Function(read(p).replace(/^\.pragma library/m, "") +
     assert.match(sh, /printf '%s\\n' "\$!" >> "\$work\/jobpids"/, "job PIDs are recorded");
     assert.doesNotMatch(sh, /kill\s+-?\w*\s*0\b/, "never kill process group 0");
     const watch = read("tests/test_desktop_watch.py");
-    assert.match(watch, /deadline = time\.monotonic\(\) \+ 20\.0[\s\S]*watcher did not come back after the backoff/,
-        "desktop watcher backoff retry window is 20 s under parallel load");
+    assert.match(watch, /deadline = time\.monotonic\(\) \+ 5\.0[\s\S]*watcher did not come back after the backoff/,
+        "desktop watcher backoff retry window is 5 s under parallel load");
 }
 
 console.log("ok: hillclimb wave23a hygiene + i18n parity");

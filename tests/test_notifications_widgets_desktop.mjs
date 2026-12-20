@@ -54,7 +54,7 @@ assert.ok(todayStack && todayStack.stackCount === 2);
 assert.equal(DW.buildDesktopStacks(files, false, "kind", now).length, 3);
 
 // Static wiring checks
-const bar = ["MacBar", "NotifCenterPanel", "SpotlightPanel"].map((f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8")).join("\n");
+const bar = ["MacBar", "MacBarScreen", "NotifCenterPanel", "SpotlightPanel"].map((f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8")).join("\n");
 assert.ok(bar.includes("notifGroupState") && bar.includes("grpStackPill"), "Grouped notifications missing");
 assert.ok(bar.includes("notifWidgetsStrip") && bar.includes("sidebarWidgets"), "Combined widgets sidebar missing");
 
@@ -87,9 +87,9 @@ assert.ok(desk.includes("Keys.onSpacePressed") && desk.includes("quickLook"), "D
 
 // MAC-001: Notification Center is owned by the screen that opened it, so another screen's popover close cannot clear it
 assert.ok(bar.includes("property string notifScreen"), "notifOpen owner screen missing");
-assert.ok(/if \(pop === "notif"\) \{ root\.notifScreen = win\.modelData\.name; root\.notifOpen = true; \}/.test(bar),
+assert.ok(/if \(pop === "notif"\) \{ barRef\.notifScreen = win\.modelData\.name; barRef\.notifOpen = true; \}/.test(bar),
     "notifOpen must be opened only by the owning screen");
-assert.ok(bar.includes('else if (root.notifScreen === win.modelData.name) { root.notifScreen = ""; root.notifOpen = false; }'),
+assert.ok(bar.includes('else if (barRef.notifScreen === win.modelData.name) { barRef.notifScreen = ""; barRef.notifOpen = false; }'),
     "notifOpen must be closed only by the owning screen");
 
 // MAC-002: a clipboard-row drag that vanishes mid-flight must stop the ghost (cancel + destruction)

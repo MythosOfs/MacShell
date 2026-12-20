@@ -166,18 +166,19 @@ for (const ev of ["workspacev2", "activewindowv2", "activespecialv2"]) {{
                 e["file"], e["object_type"], e["enclosing_scope"], e["scope_sha256"],
                 e["target_type"], e["kind"], e["property"], e["expr_sha256"], e["rhs_deps_sha256"],
             )
-            allowed_renames = {
+            allowed_changes = {
                 ("MacShell/DesktopIcon.qml", "Image", "source"),
                 ("MacShell/GifWidget.qml", "AnimatedImage", "source"),
                 ("MacShell/ImageWidget.qml", "Image", "source"),
+                ("MacShell/MacBarScreen.qml", "Image", "source"),
             }
             base_keys = {key_of(e) for e in base_entries}
             cur_keys = {key_of(e) for e in entries}
             added = cur_keys - base_keys
-            unexpected = {k for k in added if (k[0], k[1], k[6]) not in allowed_renames}
+            unexpected = {k for k in added if (k[0], k[1], k[6]) not in allowed_changes}
             removed = base_keys - cur_keys
             self.assertEqual(unexpected, set(), f"allowlist has unexpected additions: {unexpected}")
-            self.assertLessEqual(len(added), len(allowed_renames), f"unexpected extra renames: {added}")
+            self.assertLessEqual(len(added), len(allowed_changes), f"unexpected extra changes: {added}")
             self.assertGreaterEqual(len(base_entries) - len(entries), 21, f"expected >= 21 removed (116-> <=75), removed={len(removed)}")
 
 

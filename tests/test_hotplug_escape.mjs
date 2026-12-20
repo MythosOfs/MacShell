@@ -126,7 +126,7 @@ const SettingsNav = loadLib("MacShell/SettingsNav.js", ["escapeAction"]);
     assert.match(shellQml, /en === "monitoradded"\s*\|\|\s*en === "monitoraddedv2"\s*\|\|\s*en === "monitorremoved"\s*\|\|\s*en === "monitorremovedv2"/, "shell.qml handles monitoradded/removed events");
     assert.match(shellQml, /sharedHub\.kickGeo\(\)/, "shell.qml triggers kickGeo on monitor hotplug");
 
-    const barQml = read("MacShell/MacBar.qml");
+    const barQml = ["MacBar.qml", "MacBarScreen.qml"].map((f) => read(`MacShell/${f}`)).join("\n");
     const ccPanelQml = read("MacShell/ControlCenterPanel.qml");
     assert.match(barQml, /MenuBar\.popEscapeAction\(/, "MacBar.popKey delegates Escape to MenuBar.popEscapeAction");
     assert.match(ccPanelQml, /id:\s*ccQueryIn[\s\S]{0,1200}uiCtx\.ccEdit = false;\s*uiCtx\.forceActiveFocus\(\)/, "ccQueryIn Escape exits ccEdit instead of closing whole CC");

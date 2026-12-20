@@ -112,7 +112,7 @@ assert.match(scQml, /stdout:\s*SplitParser/);
 assert.match(scQml, /msg\.type\s*===\s*"delta"/);
 assert.match(scQml, /function\s+maybePrewarm\(/);
 
-const barQml = read("MacShell/MacBar.qml");
+const barQml = ["MacBar.qml", "MacBarScreen.qml"].map((f) => read(`MacShell/${f}`)).join("\n");
 assert.match(barQml, /spotContent\.maybePrewarm\(spQuery\)/);
 
 console.log("shell ai fast-path ok");

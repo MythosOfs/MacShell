@@ -2,8 +2,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
+const readBar = () => ["MacBar.qml", "MacBarScreen.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
+
 function fn(file, name) {
-    const qml = readFileSync(new URL(`../MacShell/${file}`, import.meta.url), "utf8");
+    const qml = file === "MacBar.qml" ? readBar() : readFileSync(new URL(`../MacShell/${file}`, import.meta.url), "utf8");
     const at = qml.indexOf(`function ${name}(`);
     assert.notEqual(at, -1, `${name} missing in ${file}`);
     const open = qml.indexOf("{", at);
@@ -49,7 +51,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     const py = readFileSync(new URL("../MacShell/assets/mac-earbuds-ctl", import.meta.url), "utf8");
     const pyRe = py.match(/AUDIO_NAME_RE = re\.compile\(\s*r"([^"]+)"/)[1];
     assert.ok(src.includes(`/${pyRe}/i`), "AUDIO_NAME_RE in BluetoothModel.js differs from mac-earbuds-ctl");
-    const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+    const bar = readBar();
     assert.match(bar, /shouldPollEarbuds\(popOpen, root\.btOn, root\.btConnectedAudio,/, "earbuds gate must use the audio count");
 }
 
@@ -63,7 +65,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
 // paths re-probe immediately (startGlass, Component.onCompleted, setwallProc).
 {
     const { readFileSync: rf } = await import("node:fs");
-    const barSrc = rf(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+    const barSrc = readBar();
     const shellSrc = rf(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
     const tickAt = barSrc.indexOf("interval: 30000");
     assert.notEqual(tickAt, -1, "30 s accent timer missing");
@@ -101,7 +103,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
 
 // ── MAC-PERF-B01 (MAC-041, 043..046): fewer spawns and rebuilds while idle
 {
-    const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+    const bar = readBar();
     const lock = readFileSync(new URL("../MacLock/shell.qml", import.meta.url), "utf8");
     // MAC-041: one looping nvidia-smi (first GPU), not one per 2 s tick; restarts after exit while still wanted
     const nv = bar.slice(bar.indexOf("id: nvidiaProc"), bar.indexOf("id: nvidiaRestart") + 200);
@@ -112,14 +114,14 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     const readFn = fn("MacBar.qml", "readSysRes").toString();
     assert.doesNotMatch(readFn, /nvidiaProc\.running = true/, "the 2 s tick must not start nvidia-smi");
     // MAC-043: the calendar grid depends on the day, not on every clock tick
-    assert.match(bar, /calDay: Qt\.formatDate\(clock\.date, "yyyyMMdd"\)/);
+    assert.match(bar, /calDay: Qt\.formatDate\(barClock\.date, "yyyyMMdd"\)/);
     assert.match(bar, /calData: \{ (?:void )?calDay; return calCells\(\); \}/);
     assert.doesNotMatch(bar, /calData: \{ clock\.date;/);
     // MAC-044 + Item 408: emoji catalog strictly lazy — only loaded when the Emoji panel is opened (saves RAM & Spotlight first-open CPU)
     assert.doesNotMatch(bar, /onSettingsReadyChanged: \{[^}]*emojiEnsure/, "emoji catalog must not load at settingsReady");
     assert.doesNotMatch(bar, /onSpotEverChanged: root\.emojiEnsure\(\)/, "Spotlight first-open must not eagerly scan emoji catalog");
     assert.doesNotMatch(bar, /interval: 15000; running: root\.settingsReady && !root\.emojiTried; onTriggered: root\.emojiEnsure\(\)/, "background 15s emoji scan timer must stay removed");
-    assert.match(bar, /if \(m === "emoji"\) \{ root\.emojiEnsure\(\);/, "Emoji panel must load the catalog");
+    assert.match(bar, /if \(m === "emoji"\) \{ barRef\.emojiEnsure\(\);/, "Emoji panel must load the catalog");
     // MAC-045: backlight percent rounded exactly like brightnessctl -m (float math + roundf); goldens from its C formula
     const pct = fn("MacBar.qml", "backlightPct");
     for (const [c, m, r] of [[0, 255, 0], [255, 255, 100], [128, 255, 50], [1, 7, 14], [25440, 96000, 26], [50400, 96000, 52],
@@ -147,7 +149,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     const clockQml = rf("../MacShell/ClockApp.qml");
     const lockScreenQml = rf("../MacLock/LockScreen.qml");
     const shellQml = rf("../MacShell/shell.qml");
-    const barQml = rf("../MacShell/MacBar.qml");
+    const barQml = readBar();
     const dockQml = rf("../MacShell/MacDock.qml");
     const settingsQml = rf("../MacShell/SettingsWindow.qml");
 
@@ -159,7 +161,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
 
     // 1b-part2 #19: SpotlightContent cfgProc must not spawn python3 at shell boot
     assert.match(spotQml, /id: cfgProc\s+running: false/);
-    assert.match(barQml, /if \(pop === "spot"\) \{\s*root\.spotContent\.ensureConfig\(\);/);
+    assert.match(barQml, /if \(pop === "spot"\) \{\s*barRef\.spotContent\.ensureConfig\(\);/);
     assert.match(settingsQml, /id: spotCard\s+Component\.onCompleted: if \(spotCard\.sc\) spotCard\.sc\.loadConfig\(\)/);
 
     // 2a#2: overlay *Ever flags unload after idle grace period, with balanced popCount + wpGrid reload focus
@@ -167,11 +169,11 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     assert.match(barQml, /id: wpHideT; interval: root\.wpUnloadMs; onTriggered: if \(!root\.wpOpen\) root\.wpEver = false/);
     assert.match(barQml, /id: swHideT; interval: root\.overlayUnloadMs; onTriggered: if \(!root\.swOpen\) root\.swEver = false/);
     assert.match(barQml, /if \(wpOpen\) \{ wpHideT\.stop\(\); wpQuery = ""; wpEver = true; \}/);
-    assert.match(barQml, /id: wpRoot[\s\S]{0,160}Component\.onCompleted: if \(root\.wpOpen\) \{ wpGrid\.currentIndex = 0; wpGrid\.forceActiveFocus\(\); \}/);
+    assert.match(barQml, /id: wpRoot[\s\S]{0,160}Component\.onCompleted: if \(barRef\.wpOpen\) \{ wpGrid\.currentIndex = 0; wpGrid\.forceActiveFocus\(\); \}/);
     for (const id of ["swWin", "wpWin", "osdWin"]) {
         const at = barQml.indexOf(`id: ${id}`);
         assert.notEqual(at, -1, `${id} missing`);
-        const seg = barQml.slice(at, at + 700);
+        const seg = barQml.slice(at, at + 1400);
         assert.match(seg, /property bool countedPop: false/, `${id} must guard popCount with countedPop`);
         assert.match(seg, /Component\.onDestruction: if \(countedPop\)/, `${id} must release popCount on destruction`);
     }

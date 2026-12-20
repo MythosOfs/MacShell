@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 const read = p => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const MB = new Function(`${read("MacShell/MenuBar.js").replace(/^\s*\.pragma\s+library\s*/m, "")}
 return { hideableBarItem, batteryItemShown };`)();
-const bar = read("MacShell/MacBar.qml");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => read(`MacShell/${f}`)).join("\n");
 const settings = read("MacShell/SettingsWindow.qml");
 
 // on: laptop with a battery, desktop with only the energy badge; off: the toggle wins, nothing to show
@@ -20,7 +20,7 @@ assert.deepEqual(MB.hideableBarItem("battery"), { kind: "prop", prop: "showBatte
 
 // the bar item uses the gate, and closes its popover when it goes away
 const btn = /id: batBtn\n([\s\S]*?)\n\s*Rectangle \{/.exec(bar)[1];
-assert.match(btn, /readonly property bool on: MenuBar\.batteryItemShown\(root\.showBattery, root\.hasBattery, root\.energyBadge\)/);
+assert.match(btn, /readonly property bool on: MenuBar\.batteryItemShown\(barRef\.showBattery, barRef\.hasBattery, barRef\.energyBadge\)/);
 assert.match(btn, /onOnChanged: if \(!on && ui\.pop === "bat"\) ui\.pop = ""/);
 assert.match(btn, /visible: on\n/);
 assert.match(btn, /width: on \?/);

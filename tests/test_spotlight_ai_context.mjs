@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const content = readFileSync(new URL("../MacShell/SpotlightContent.qml", import.meta.url), "utf8");
-const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
 const panel = readFileSync(new URL("../MacShell/SpotlightPanel.qml", import.meta.url), "utf8");
 
 function qmlFunction(src, name) {
