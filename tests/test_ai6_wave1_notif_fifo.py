@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -263,6 +264,115 @@ class DeterministicFIFOBarrierTests(unittest.TestCase):
             self.assertEqual(d._inflight_seqs, set())
             ordered = [app for batch in d._chat.calls for app in batch]
             self.assertEqual(ordered, [f"app-{i}" for i in range(4, 12)])
+
+    def test_empty_pending_wakeup_does_not_kill_batcher(self):
+        cfg = {"notifAiEnabled": True, "notifAiIdleSec": 60}
+        with unittest.mock.patch.object(notif, "TRIAGE_BATCH_WINDOW", 0.1), \
+                unittest.mock.patch.object(notif, "config", return_value=cfg):
+            d = new_daemon({"app-1": "urgent"})
+            d.wait_timeout = 0.02
+            worker = start_batcher(d)
+            try:
+                out = d.handle({"op": "triage", "app": "app-1", "summary": "s", "body": "b"}, accept_seq=1)
+                self.assertEqual(out, {"ok": False, "error": "timeout"})
+                time.sleep(0.12)
+                self.assertTrue(worker.is_alive(), "empty-pending wakeup crashed the triage batcher")
+                self.assertEqual(d._triage_pending, [])
+                d.wait_timeout = 2.0
+                out2 = d.handle({"op": "triage", "app": "app-1", "summary": "s", "body": "b"}, accept_seq=2)
+                self.assertEqual(out2, {"ok": True, "level": "urgent"})
+            finally:
+                stop_batcher(d, worker)
+
+    def test_hung_inflight_seq_does_not_block_triage_forever(self):
+        cfg = {"notifAiEnabled": True, "notifAiIdleSec": 60}
+        with unittest.mock.patch.object(notif, "TRIAGE_BATCH_WINDOW", 0.02), \
+                unittest.mock.patch.object(notif, "TRIAGE_FIFO_BARRIER_MAX", 0.1), \
+                unittest.mock.patch.object(notif, "config", return_value=cfg):
+            d = new_daemon({"app-1": "urgent"})
+            d._inflight_add(1)
+            worker = start_batcher(d)
+            results: dict = {}
+            asker = threading.Thread(target=lambda: results.setdefault("r", d.handle(
+                {"op": "triage", "app": "app-1", "summary": "s", "body": "b"}, accept_seq=2)), daemon=True)
+            try:
+                asker.start()
+                asker.join(2.0)
+                self.assertFalse(asker.is_alive(), "FIFO barrier waited forever on a hung accept_seq")
+                self.assertEqual(results.get("r"), {"ok": True, "level": "urgent"})
+            finally:
+                stop_batcher(d, worker)
+
+    def test_non_triage_op_releases_accept_seq_before_handle_blocks(self):
+        cfg = {"notifAiEnabled": True, "notifAiIdleSec": 60}
+        with tempfile.TemporaryDirectory(prefix="macshell-notif-serve-") as td, \
+                unittest.mock.patch.object(notif, "config", return_value=cfg):
+            base = pathlib.Path(td)
+            run = base / "run"
+            run.mkdir(mode=0o700)
+            env = {
+                "XDG_RUNTIME_DIR": str(run),
+                "MACSHELL_NOTIF_AI_IDLE": "60",
+            }
+            d = notif.NotifDaemon()
+            d._chat = FakeChat({"app-1": "urgent"})
+            entered = threading.Event()
+            release = threading.Event()
+            orig_handle = d.handle
+
+            def handle(req, accept_seq=0):
+                if isinstance(req, dict) and req.get("op") == "summary":
+                    entered.set()
+                    release.wait(5)
+                    return {"ok": False, "error": "slow"}
+                return orig_handle(req, accept_seq)
+
+            d.handle = handle
+            with unittest.mock.patch.dict(os.environ, env), \
+                    unittest.mock.patch.object(signal, "signal", lambda *a: None):
+                worker = threading.Thread(target=d.serve, daemon=True)
+                worker.start()
+                sock_path = run / notif.SOCK_NAME
+                end = time.monotonic() + 5
+                while time.monotonic() < end and not sock_path.exists():
+                    time.sleep(0.005)
+                self.assertTrue(sock_path.exists(), "daemon socket was not created")
+                s1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s1.settimeout(5)
+                s1.connect(str(sock_path))
+                s1.sendall(b'{"op":"summary","app":"a","items":[{"summary":"s","body":"b"}]}\n')
+                self.assertTrue(entered.wait(2), "summary request did not enter handle")
+                t0 = time.monotonic()
+                s2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s2.settimeout(2)
+                try:
+                    s2.connect(str(sock_path))
+                    s2.sendall(b'{"op":"triage","app":"app-1","summary":"s","body":"b"}\n')
+                    buf = b""
+                    while b"\n" not in buf:
+                        chunk = s2.recv(65536)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    elapsed = time.monotonic() - t0
+                    res = json.loads(buf.split(b"\n", 1)[0] or b"{}")
+                    self.assertEqual(res, {"ok": True, "level": "urgent"})
+                    self.assertLess(elapsed, 1.0, "triage blocked behind a non-triage handle()")
+                finally:
+                    s2.close()
+                    release.set()
+                    s1.close()
+                    stop = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    stop.settimeout(2)
+                    try:
+                        stop.connect(str(sock_path))
+                        stop.sendall(b'{"op":"stop"}\n')
+                        stop.recv(1024)
+                    except OSError:
+                        pass
+                    finally:
+                        stop.close()
+                    worker.join(5)
 
     def test_triage_queued_removes_inflight_seq_atomically(self):
         cfg = {"notifAiEnabled": True, "notifAiIdleSec": 60}

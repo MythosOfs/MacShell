@@ -639,7 +639,6 @@ sys.exit(bad)' "$cache_dir" "$nocache" "${shell_files[@]}"
 CACHE_NEVER_JOBS=(
     "py-test_check_isolation.py"
     "py-test_check_gate.py"
-    "py-test_r8_wave2_cache_hygiene.py"
 )
 CACHE_TREE_JOBS=(
     "py-test_repo_invariants.py"

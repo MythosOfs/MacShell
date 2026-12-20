@@ -246,6 +246,7 @@ COMMON_SYSTEM = (
 NOTIF_SYSTEM = COMMON_SYSTEM
 TRIAGE_BATCH_WINDOW = 0.15
 MAX_TRIAGE_BATCH = 8
+TRIAGE_FIFO_BARRIER_MAX = 0.5
 
 
 def _lang_name(lang: str) -> str:
@@ -691,6 +692,7 @@ class NotifDaemon:
                 for entry in list(self._triage_pending):
                     if entry[2] is done:
                         self._triage_pending.remove(entry)   # drop it so a late batch cannot resurrect it
+                        cv.notify_all()
                         break
             return {"ok": False, "error": "timeout"} # bounded, never an endless hang
         return box[0]
@@ -713,7 +715,12 @@ class NotifDaemon:
                     if self._triage_stop or not self._triage_pending:
                         return
                     deadline = time.monotonic() + TRIAGE_BATCH_WINDOW
-                    while not self._triage_stop:
+                    barrier_deadline = None
+                    while True:
+                        if self._triage_stop:
+                            return
+                        if not self._triage_pending:
+                            break
                         remaining = deadline - time.monotonic()
                         if remaining > 0 and len(self._triage_pending) < MAX_TRIAGE_BATCH:
                             cv.wait(remaining)
@@ -724,11 +731,20 @@ class NotifDaemon:
                         seqs = getattr(self, "_inflight_seqs", None) or ()
                         # FIFO barrier: never dispatch a later accept_seq while an older one is still in flight.
                         if boundary_seq > 0 and any(0 < s < boundary_seq for s in seqs):
-                            cv.wait(remaining if remaining > 0 else None)
+                            now = time.monotonic()
+                            if barrier_deadline is None:
+                                barrier_deadline = now + TRIAGE_FIFO_BARRIER_MAX
+                            wait_for = remaining if remaining > 0 else (barrier_deadline - now)
+                            wait_for = min(wait_for, barrier_deadline - now)
+                            if wait_for <= 0:
+                                break
+                            cv.wait(wait_for)
                             continue
                         break
                     if self._triage_stop:
                         return
+                    if not self._triage_pending:
+                        continue
                     self._triage_pending.sort(key=self._triage_entry_key)
                     batch = self._triage_pending[:MAX_TRIAGE_BATCH]
                     del self._triage_pending[:len(batch)]
@@ -904,6 +920,8 @@ class NotifDaemon:
                         else:
                             req = json_mod.loads(line or b"{}")
                             op = req.get("op") if isinstance(req, dict) else None
+                            if op not in ("triage", "triage_batch"):
+                                self._inflight_discard(accept_seq)
                             if overloaded and op not in ("status", "ping", "stop"):
                                 res = {"ok": False, "error": "busy"}
                             else:

@@ -2,15 +2,20 @@
 """Tests for multi-level deptrace mirroring and cache hygiene."""
 from __future__ import annotations
 
+import ctypes
 import importlib.util
 import json
 import os
+import platform
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -45,6 +50,55 @@ def _clean_env(cache_dir: Path, deptrace_lib: str | None = None) -> dict[str, st
     return env
 
 
+_SYS_EXECVE = {"x86_64": 59, "aarch64": 221, "arm64": 221}.get(platform.machine(), 59)
+
+
+def _isolated_run(cmd, *, cwd, env, timeout=20):
+    prog = os.fspath(cmd[0])
+    if "/" not in prog:
+        prog = shutil.which(prog, path=env.get("PATH", os.defpath)) or prog
+    with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            pid = os.fork()
+        if pid == 0:
+            try:
+                os.chdir(cwd)
+                devnull = os.open(os.devnull, os.O_RDONLY)
+                os.dup2(devnull, 0)
+                os.dup2(out_f.fileno(), 1)
+                os.dup2(err_f.fileno(), 2)
+                os.closerange(3, 1024)
+                argv = (ctypes.c_char_p * (len(cmd) + 1))(
+                    *[os.fsencode(os.fspath(a)) for a in cmd], None
+                )
+                env_items = [os.fsencode(f"{k}={v}") for k, v in env.items()]
+                envp = (ctypes.c_char_p * (len(env_items) + 1))(*env_items, None)
+                libc = ctypes.CDLL(None, use_errno=True)
+                libc.syscall.restype = ctypes.c_long
+                libc.syscall(ctypes.c_long(_SYS_EXECVE), os.fsencode(prog), argv, envp)
+                e = ctypes.get_errno()
+                os.write(2, f"isolated exec failed: {os.strerror(e)}\n".encode())
+            finally:
+                os._exit(127)
+        deadline = time.monotonic() + timeout
+        while True:
+            done_pid, status = os.waitpid(pid, os.WNOHANG)
+            if done_pid == pid:
+                break
+            if time.monotonic() >= deadline:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            time.sleep(0.005)
+        out_f.seek(0)
+        err_f.seek(0)
+        stdout = out_f.read().decode("utf-8", "replace")
+        stderr = err_f.read().decode("utf-8", "replace")
+        rc = os.waitstatus_to_exitcode(status)
+        return subprocess.CompletedProcess(cmd, rc, stdout, stderr)
+
+
 def _collect_log_lines(log_dir: Path) -> list[str]:
     lines: list[str] = []
     for lf in sorted(log_dir.glob("*.log")):
@@ -76,12 +130,10 @@ class MultiLevelMirrorTests(unittest.TestCase):
         cls._td.cleanup()
 
     def _run_chain(self, script: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
-        r = subprocess.run(
+        r = _isolated_run(
             ["sh", "-c", script],
             cwd=str(cwd),
             env=env,
-            capture_output=True,
-            text=True,
             timeout=20,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -282,7 +334,7 @@ class CheckCacheMultiLevelTests(unittest.TestCase):
             "--cache-policy", "auto",
             "--", "discover", "-s", "tests", "-p", pattern, "-v",
         ]
-        return subprocess.run(cmd, cwd=str(repo), env=env, capture_output=True, text=True, timeout=timeout)
+        return _isolated_run(cmd, cwd=str(repo), env=env, timeout=timeout)
 
     def _load_single_entry(self, cache: Path) -> dict:
         files = sorted((cache / "results-v1").glob("*.json"))
@@ -372,7 +424,7 @@ class CheckCacheMultiLevelTests(unittest.TestCase):
                 "--cache-policy", "auto",
                 "--", "discover", "-s", "tests", "-p", "test_guard.py", "-v",
             ]
-            r = subprocess.run(cmd, cwd=str(repo), env=env, capture_output=True, text=True, timeout=60)
+            r = _isolated_run(cmd, cwd=str(repo), env=env, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             entry = self._load_single_entry(cache)
             self.assertIn(".", entry.get("tree_roots") or [])
@@ -380,16 +432,23 @@ class CheckCacheMultiLevelTests(unittest.TestCase):
 
     def test_py_test_r4_wave2_deptrace_under_check_cache_has_no_dot_root(self) -> None:
         with tempfile.TemporaryDirectory(prefix="macshell-r8-nodot-") as td:
-            cache = Path(td) / "cache"
+            tdp = Path(td)
+            repo = tdp / "repo"
+            cache = tdp / "cache"
+            shutil.copytree(ROOT / "scripts", repo / "scripts")
+            (repo / "tests").mkdir(parents=True)
+            for src in sorted((ROOT / "tests").glob("test_*.mjs")):
+                shutil.copy2(src, repo / "tests" / src.name)
+            shutil.copy2(ROOT / "tests" / "test_r4_wave2_deptrace.py", repo / "tests" / "test_r4_wave2_deptrace.py")
             env = _clean_env(cache, self.so)
             cmd = [
-                sys.executable, "-B", str(CHECK_CACHE), "run-py",
-                "--repo", str(ROOT),
+                sys.executable, "-B", str(repo / "scripts" / "check-cache.py"), "run-py",
+                "--repo", str(repo),
                 "--job-id", "py-test_r4_wave2_deptrace.py",
                 "--cache-policy", "auto",
                 "--", "discover", "-s", "tests", "-p", "test_r4_wave2_deptrace.py", "-v",
             ]
-            r = subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=180)
+            r = _isolated_run(cmd, cwd=str(repo), env=env, timeout=180)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             entry = self._load_single_entry(cache)
             self.assertTrue(entry.get("deptrace_used"))
