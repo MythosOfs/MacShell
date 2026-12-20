@@ -12,6 +12,8 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 #ifdef __AVX2__
 #include <immintrin.h>
@@ -1033,4 +1035,501 @@ size_t dot_i8_scaled_topk(const int8_t *mat,
         heap_sift_down(out_scores, out_idx, last, 0);
     }
     return count;
+}
+
+static size_t intersect_gallop_u32(const uint32_t *small, size_t ns,
+                                   const uint32_t *large, size_t nl,
+                                   uint32_t *out, size_t cap) {
+    size_t i = 0;
+    size_t j = 0;
+    size_t k = 0;
+    while (i < ns && j < nl) {
+        uint32_t x = small[i];
+        if (large[j] < x) {
+            size_t step = 1;
+            while (j + step < nl && large[j + step] < x) {
+                j += step;
+                if (step > (nl - j) / 2) {
+                    step = nl - j;
+                } else {
+                    step <<= 1;
+                }
+            }
+            size_t lo = j + 1;
+            size_t hi = (j + step < nl) ? (j + step + 1) : nl;
+            while (lo < hi) {
+                size_t mid = lo + (hi - lo) / 2;
+                if (large[mid] < x) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            j = lo;
+            if (j >= nl) {
+                break;
+            }
+        }
+        if (large[j] == x) {
+            if (k >= cap) {
+                return k;
+            }
+            out[k++] = x;
+            ++i;
+            ++j;
+        } else {
+            ++i;
+        }
+    }
+    return k;
+}
+
+static size_t intersect_scalar_u32(const uint32_t *a, size_t na,
+                                   const uint32_t *b, size_t nb,
+                                   uint32_t *out, size_t cap) {
+    size_t i = 0;
+    size_t j = 0;
+    size_t k = 0;
+    while (i < na && j < nb) {
+        uint32_t x = a[i];
+        uint32_t y = b[j];
+        if (x == y) {
+            if (k >= cap) {
+                return k;
+            }
+            out[k++] = x;
+            ++i;
+            ++j;
+        } else {
+            i += (size_t)(x < y);
+            j += (size_t)(y < x);
+        }
+    }
+    return k;
+}
+
+#ifdef __AVX2__
+static size_t intersect_balanced_avx2_u32(const uint32_t *a, size_t na,
+                                          const uint32_t *b, size_t nb,
+                                          uint32_t *out, size_t cap) {
+    size_t i = 0;
+    size_t j = 0;
+    size_t k = 0;
+    while (i + 8 <= na && j + 8 <= nb) {
+        if (a[i + 7] < b[j]) {
+            i += 8;
+            continue;
+        }
+        if (b[j + 7] < a[i]) {
+            j += 8;
+            continue;
+        }
+        __m256i vb = _mm256_loadu_si256((const __m256i *)(b + j));
+        for (int t = 0; t < 8; ++t) {
+            uint32_t av = a[i + (size_t)t];
+            __m256i va = _mm256_set1_epi32((int)av);
+            __m256i eq = _mm256_cmpeq_epi32(va, vb);
+            int mask = _mm256_movemask_ps(_mm256_castsi256_ps(eq));
+            if (mask) {
+                if (k >= cap) {
+                    return k;
+                }
+                out[k++] = av;
+            }
+        }
+        if (a[i + 7] <= b[j + 7]) {
+            i += 8;
+        } else {
+            j += 8;
+        }
+    }
+    if (i < na && j < nb) {
+        if (na - i < 8) {
+            k += intersect_gallop_u32(a + i, na - i, b + j, nb - j, out + k, cap - k);
+        } else if (nb - j < 8) {
+            k += intersect_gallop_u32(b + j, nb - j, a + i, na - i, out + k, cap - k);
+        } else {
+            k += intersect_scalar_u32(a + i, na - i, b + j, nb - j, out + k, cap - k);
+        }
+    }
+    return k;
+}
+#endif
+
+size_t intersect_u32_sorted(const uint32_t *a, size_t na,
+                            const uint32_t *b, size_t nb,
+                            uint32_t *out, size_t out_cap) {
+    if (!a || !b || !out || na == 0 || nb == 0 || out_cap == 0) {
+        return 0;
+    }
+    if (na > nb) {
+        const uint32_t *tmp = a;
+        size_t tn = na;
+        a = b;
+        na = nb;
+        b = tmp;
+        nb = tn;
+    }
+    if (na < 16 || (nb / 8 > na)) {
+        return intersect_gallop_u32(a, na, b, nb, out, out_cap);
+    }
+#ifdef __AVX2__
+    return intersect_balanced_avx2_u32(a, na, b, nb, out, out_cap);
+#else
+    return intersect_scalar_u32(a, na, b, nb, out, out_cap);
+#endif
+}
+
+#define ASCII_TRIGRAM_BITS 21u
+#define ASCII_TRIGRAM_WORDS (1u << (ASCII_TRIGRAM_BITS - 6))
+
+size_t extract_ascii_trigrams_u32(const char *text, size_t len,
+                                  uint32_t *out, size_t out_cap) {
+    if (!text || len < 3) {
+        return 0;
+    }
+    uint64_t *bits = (uint64_t *)calloc(ASCII_TRIGRAM_WORDS, sizeof(uint64_t));
+    if (!bits) {
+        return SIZE_MAX;
+    }
+    size_t count = 0;
+    for (size_t i = 0; i + 2 < len; ++i) {
+        uint8_t b0 = (uint8_t)text[i];
+        uint8_t b1 = (uint8_t)text[i + 1];
+        uint8_t b2 = (uint8_t)text[i + 2];
+        if ((b0 | b1 | b2) & 0x80u) {
+            free(bits);
+            return SIZE_MAX;
+        }
+        uint32_t code = ((uint32_t)b0 << 14) | ((uint32_t)b1 << 7) | (uint32_t)b2;
+        uint64_t mask = (uint64_t)1 << (code & 63u);
+        uint64_t *word = &bits[code >> 6];
+        if (!(*word & mask)) {
+            *word |= mask;
+            if (out && count < out_cap) {
+                out[count] = code;
+            }
+            ++count;
+        }
+    }
+    free(bits);
+    return count;
+}
+
+static int is_ascii_token_char(uint8_t c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+           (c >= 'a' && c <= 'z') || c == '_' || c == '-';
+}
+
+size_t bigram_tokens_ascii(const char *data, size_t len, char *out, size_t cap) {
+    if (!data || len < 2) {
+        return 0;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        if ((uint8_t)data[i] & 0x80u) {
+            return SIZE_MAX;
+        }
+    }
+    uint64_t bits[256];
+    memset(bits, 0, sizeof(bits));
+    size_t run_start = 0;
+    size_t run_len = 0;
+    for (size_t i = 0; i <= len; ++i) {
+        if (i < len && is_ascii_token_char((uint8_t)data[i])) {
+            if (run_len == 0) {
+                run_start = i;
+            }
+            ++run_len;
+        } else {
+            if (run_len >= 2) {
+                for (size_t p = run_start; p + 1 < run_start + run_len; ++p) {
+                    uint32_t c1 = (uint8_t)data[p];
+                    uint32_t c2 = (uint8_t)data[p + 1];
+                    uint32_t code = (c1 << 7) | c2;
+                    bits[code >> 6] |= (uint64_t)1 << (code & 63u);
+                }
+            }
+            run_len = 0;
+        }
+    }
+    size_t count = 0;
+    for (uint32_t code = 0; code < 16384u; ++code) {
+        if (bits[code >> 6] & ((uint64_t)1 << (code & 63u))) {
+            ++count;
+        }
+    }
+    if (count == 0) {
+        return 0;
+    }
+    size_t needed = count * 3 - 1;
+    if (!out || cap < needed) {
+        return needed;
+    }
+    size_t pos = 0;
+    size_t written = 0;
+    for (uint32_t code = 0; code < 16384u; ++code) {
+        if (bits[code >> 6] & ((uint64_t)1 << (code & 63u))) {
+            if (written) {
+                out[pos++] = ' ';
+            }
+            out[pos++] = (char)(code >> 7);
+            out[pos++] = (char)(code & 127u);
+            ++written;
+        }
+    }
+    return needed;
+}
+
+#define ASCII_TRIGRAM_BIT_WORDS 32768u
+
+int build_trigram_csr_ascii(const char *blob, size_t blob_len,
+                            const uint32_t *doc_off, size_t n_docs,
+                            uint32_t *keys_out, uint32_t *key_off_out, uint32_t *post_out,
+                            size_t keys_cap, size_t post_cap,
+                            size_t *out_nkeys, size_t *out_npost) {
+    if (!out_nkeys || !out_npost) {
+        return -3;
+    }
+    *out_nkeys = 0;
+    *out_npost = 0;
+    if (n_docs == 0) {
+        if (key_off_out) {
+            key_off_out[0] = 0;
+        }
+        return 0;
+    }
+    if (!doc_off || (blob_len > 0 && !blob) || n_docs > (size_t)UINT32_MAX) {
+        return -3;
+    }
+    if (doc_off[0] != 0) {
+        return -3;
+    }
+    for (size_t d = 0; d < n_docs; ++d) {
+        if (doc_off[d] > doc_off[d + 1] || doc_off[d + 1] > blob_len) {
+            return -3;
+        }
+    }
+    uint64_t *g_bits = (uint64_t *)calloc(ASCII_TRIGRAM_BIT_WORDS, sizeof(uint64_t));
+    if (!g_bits) {
+        return -3;
+    }
+    int query_only = !keys_out || !key_off_out;
+    uint64_t *local = NULL;
+    uint32_t *touched = NULL;
+    size_t query_npost = 0;
+    if (query_only) {
+        local = (uint64_t *)calloc(ASCII_TRIGRAM_BIT_WORDS, sizeof(uint64_t));
+        touched = (uint32_t *)malloc(ASCII_TRIGRAM_BIT_WORDS * sizeof(uint32_t));
+        if (!local || !touched) {
+            free(g_bits);
+            free(local);
+            free(touched);
+            return -3;
+        }
+    }
+    for (size_t d = 0; d < n_docs; ++d) {
+        size_t start = doc_off[d];
+        size_t end = doc_off[d + 1];
+        if (end - start < 3) {
+            for (size_t p = start; p < end; ++p) {
+                if ((uint8_t)blob[p] & 0x80u) {
+                    free(g_bits);
+                    free(local);
+                    free(touched);
+                    return -1;
+                }
+            }
+            continue;
+        }
+        size_t nt = 0;
+        for (size_t p = start; p + 2 < end; ++p) {
+            uint8_t b0 = (uint8_t)blob[p];
+            uint8_t b1 = (uint8_t)blob[p + 1];
+            uint8_t b2 = (uint8_t)blob[p + 2];
+            if ((b0 | b1 | b2) & 0x80u) {
+                free(g_bits);
+                free(local);
+                free(touched);
+                return -1;
+            }
+            uint32_t code = ((uint32_t)b0 << 14) | ((uint32_t)b1 << 7) | (uint32_t)b2;
+            size_t w = code >> 6;
+            uint64_t mask = (uint64_t)1 << (code & 63u);
+            g_bits[w] |= mask;
+            if (query_only) {
+                uint64_t old = local[w];
+                if (!(old & mask)) {
+                    if (old == 0) {
+                        touched[nt++] = (uint32_t)w;
+                    }
+                    local[w] = old | mask;
+                    ++query_npost;
+                }
+            }
+        }
+        if (query_only) {
+            for (size_t t = 0; t < nt; ++t) {
+                local[touched[t]] = 0;
+            }
+        }
+    }
+    size_t nkeys = 0;
+    for (size_t w = 0; w < ASCII_TRIGRAM_BIT_WORDS; ++w) {
+        uint64_t word = g_bits[w];
+        while (word) {
+            word &= word - 1;
+            ++nkeys;
+        }
+    }
+    *out_nkeys = nkeys;
+    if (nkeys == 0) {
+        free(g_bits);
+        free(local);
+        free(touched);
+        if (key_off_out) {
+            key_off_out[0] = 0;
+        }
+        return 0;
+    }
+    if (query_only) {
+        *out_npost = query_npost;
+        int rc = (keys_cap < nkeys || post_cap < query_npost) ? -2 : -3;
+        free(g_bits);
+        free(local);
+        free(touched);
+        return rc;
+    }
+    local = (uint64_t *)calloc(ASCII_TRIGRAM_BIT_WORDS, sizeof(uint64_t));
+    touched = (uint32_t *)malloc(ASCII_TRIGRAM_BIT_WORDS * sizeof(uint32_t));
+    uint32_t *rank = NULL;
+    uint32_t *counts = NULL;
+    int want_full = keys_out && key_off_out && keys_cap >= nkeys;
+    if (want_full) {
+        rank = (uint32_t *)malloc((size_t)(1u << ASCII_TRIGRAM_BITS) * sizeof(uint32_t));
+        counts = (uint32_t *)calloc(nkeys, sizeof(uint32_t));
+        if (!rank || !counts) {
+            free(local);
+            free(touched);
+            free(rank);
+            free(counts);
+            free(g_bits);
+            return -3;
+        }
+        memset(rank, 0xFF, (size_t)(1u << ASCII_TRIGRAM_BITS) * sizeof(uint32_t));
+        uint32_t kidx = 0;
+        for (size_t w = 0; w < ASCII_TRIGRAM_BIT_WORDS; ++w) {
+            uint64_t word = g_bits[w];
+            if (!word) {
+                continue;
+            }
+            for (uint32_t bit = 0; bit < 64; ++bit) {
+                if (word & ((uint64_t)1 << bit)) {
+                    uint32_t code = ((uint32_t)w << 6) | bit;
+                    rank[code] = kidx++;
+                }
+            }
+        }
+    }
+    if (!local || !touched) {
+        free(local);
+        free(touched);
+        free(rank);
+        free(counts);
+        free(g_bits);
+        return -3;
+    }
+    size_t npost = 0;
+    for (size_t d = 0; d < n_docs; ++d) {
+        size_t start = doc_off[d];
+        size_t end = doc_off[d + 1];
+        size_t nt = 0;
+        for (size_t p = start; p + 2 < end; ++p) {
+            uint8_t b0 = (uint8_t)blob[p];
+            uint8_t b1 = (uint8_t)blob[p + 1];
+            uint8_t b2 = (uint8_t)blob[p + 2];
+            uint32_t code = ((uint32_t)b0 << 14) | ((uint32_t)b1 << 7) | (uint32_t)b2;
+            size_t w = code >> 6;
+            uint64_t mask = (uint64_t)1 << (code & 63u);
+            uint64_t old = local[w];
+            if (!(old & mask)) {
+                if (old == 0) {
+                    touched[nt++] = (uint32_t)w;
+                }
+                local[w] = old | mask;
+                if (want_full) {
+                    counts[rank[code]]++;
+                }
+                ++npost;
+            }
+        }
+        for (size_t t = 0; t < nt; ++t) {
+            local[touched[t]] = 0;
+        }
+    }
+    *out_npost = npost;
+    if (keys_cap < nkeys || post_cap < npost) {
+        free(local);
+        free(touched);
+        free(rank);
+        free(counts);
+        free(g_bits);
+        return -2;
+    }
+    if (!keys_out || !key_off_out || !post_out || !want_full || npost > (size_t)UINT32_MAX) {
+        free(local);
+        free(touched);
+        free(rank);
+        free(counts);
+        free(g_bits);
+        return -3;
+    }
+    size_t running = 0;
+    uint32_t kidx = 0;
+    for (size_t w = 0; w < ASCII_TRIGRAM_BIT_WORDS; ++w) {
+        uint64_t word = g_bits[w];
+        if (!word) {
+            continue;
+        }
+        for (uint32_t bit = 0; bit < 64; ++bit) {
+            if (word & ((uint64_t)1 << bit)) {
+                keys_out[kidx] = ((uint32_t)w << 6) | bit;
+                key_off_out[kidx] = (uint32_t)running;
+                running += counts[kidx];
+                ++kidx;
+            }
+        }
+    }
+    key_off_out[nkeys] = (uint32_t)running;
+    memset(counts, 0, nkeys * sizeof(uint32_t));
+    for (size_t d = 0; d < n_docs; ++d) {
+        size_t start = doc_off[d];
+        size_t end = doc_off[d + 1];
+        size_t nt = 0;
+        for (size_t p = start; p + 2 < end; ++p) {
+            uint8_t b0 = (uint8_t)blob[p];
+            uint8_t b1 = (uint8_t)blob[p + 1];
+            uint8_t b2 = (uint8_t)blob[p + 2];
+            uint32_t code = ((uint32_t)b0 << 14) | ((uint32_t)b1 << 7) | (uint32_t)b2;
+            size_t w = code >> 6;
+            uint64_t mask = (uint64_t)1 << (code & 63u);
+            uint64_t old = local[w];
+            if (!(old & mask)) {
+                if (old == 0) {
+                    touched[nt++] = (uint32_t)w;
+                }
+                local[w] = old | mask;
+                uint32_t k = rank[code];
+                post_out[key_off_out[k] + counts[k]++] = (uint32_t)d;
+            }
+        }
+        for (size_t t = 0; t < nt; ++t) {
+            local[touched[t]] = 0;
+        }
+    }
+    free(local);
+    free(touched);
+    free(rank);
+    free(counts);
+    free(g_bits);
+    return 0;
 }

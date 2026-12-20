@@ -10,7 +10,6 @@ from __future__ import annotations
 from array import array
 from bisect import bisect_left
 import gc
-import hashlib
 import heapq
 import math
 import os
@@ -18,10 +17,8 @@ import select
 import stat
 import struct
 import sys
-import tempfile
 import threading
 import time
-import zlib
 
 try:
     from _json import encode_basestring_ascii as _quote
@@ -46,6 +43,124 @@ def dumps(value) -> str:
     if isinstance(value, dict):
         return "{" + ",".join(_quote(k) + ":" + dumps(v) for k, v in value.items()) + "}"
     return "[" + ",".join(dumps(v) for v in value) + "]"
+
+
+_VEC_ACCEL = {"key": None, "loaded": False, "lib": None, "functions": None}
+_VEC_ACCEL_LOCK = threading.Lock()
+
+
+def _vec_accel_candidates() -> list[str]:
+    paths: list[str] = []
+    override = (os.environ.get("MACSHELL_VEC_ACCEL_LIB") or "").strip()
+    if override:
+        paths.append(os.path.expanduser(override))
+    paths.append(os.path.expanduser("~/.local/lib/macshell-ai/libvec_accel.so"))
+    paths.append(os.path.expanduser("~/.local/lib/macshell-ai/libvec_dot.so"))
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    data_dir = os.path.join(data_home, "macshell", "lib")
+    paths.append(os.path.join(data_dir, "libvec_accel.so"))
+    paths.append(os.path.join(data_dir, "libvec_dot.so"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    paths.append(os.path.join(here, "libvec_accel.so"))
+    paths.append(os.path.join(here, "libvec_dot.so"))
+    out: list[str] = []
+    seen: set[str] = set()
+    for path in paths:
+        if path and path not in seen:
+            seen.add(path)
+            out.append(path)
+    return out
+
+
+def _vec_accel_reset() -> None:
+    with _VEC_ACCEL_LOCK:
+        _VEC_ACCEL.update(key=None, loaded=False, lib=None, functions=None)
+
+
+def _vec_accel():
+    override = (os.environ.get("MACSHELL_VEC_ACCEL_LIB") or "").strip()
+    cache = _VEC_ACCEL
+    if cache["loaded"] and cache["key"] == override:
+        return cache["functions"]
+    with _VEC_ACCEL_LOCK:
+        if cache["loaded"] and cache["key"] == override:
+            return cache["functions"]
+        functions = None
+        lib = None
+        for path in _vec_accel_candidates():
+            if not os.path.isfile(path):
+                continue
+            try:
+                import ctypes
+                loaded = ctypes.CDLL(path)
+            except (OSError, ImportError):
+                continue
+            funcs = {}
+            fn = getattr(loaded, "intersect_u32_sorted", None)
+            if fn is not None:
+                fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
+                               ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+                fn.restype = ctypes.c_size_t
+                funcs["intersect_u32_sorted"] = fn
+            fn = getattr(loaded, "extract_ascii_trigrams_u32", None)
+            if fn is not None:
+                fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+                fn.restype = ctypes.c_size_t
+                funcs["extract_ascii_trigrams_u32"] = fn
+            fn = getattr(loaded, "build_trigram_csr_ascii", None)
+            if fn is not None:
+                fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+                               ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                               ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p]
+                fn.restype = ctypes.c_int
+                funcs["build_trigram_csr_ascii"] = fn
+            fn = getattr(loaded, "bigram_tokens_ascii", None)
+            if fn is not None:
+                fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+                fn.restype = ctypes.c_size_t
+                funcs["bigram_tokens_ascii"] = fn
+            lib = loaded
+            functions = funcs
+            break
+        cache.update(key=override, loaded=True, lib=lib, functions=functions)
+        return functions
+
+
+def _ascii_trigram_keys(low: str) -> set[str]:
+    if len(low) < 3:
+        return set()
+    funcs = _vec_accel() if len(low) >= 512 else None
+    fn = funcs.get("extract_ascii_trigrams_u32") if funcs else None
+    if fn is not None:
+        try:
+            raw = low.encode("ascii")
+        except UnicodeEncodeError:
+            raw = None
+        if raw is not None:
+            import ctypes
+            src = ctypes.create_string_buffer(raw, len(raw))
+            cap = min(len(raw) - 2, 65536)
+            if cap > 0:
+                out = array("I", [0]) * cap
+                out_anchor = ctypes.c_char.from_buffer(out)
+                n = int(fn(ctypes.c_void_p(ctypes.addressof(src)), len(raw),
+                           ctypes.c_void_p(ctypes.addressof(out_anchor)), cap))
+                size_max = (1 << (8 * ctypes.sizeof(ctypes.c_size_t))) - 1
+                if n != size_max:
+                    if n > cap:
+                        cap = min(n, 1 << 21)
+                        out = array("I", [0]) * cap
+                        out_anchor = ctypes.c_char.from_buffer(out)
+                        n = int(fn(ctypes.c_void_p(ctypes.addressof(src)), len(raw),
+                                   ctypes.c_void_p(ctypes.addressof(out_anchor)), cap))
+                    if n != size_max and n <= cap:
+                        keys = set()
+                        add = keys.add
+                        for i in range(n):
+                            code = out[i]
+                            add(chr(code >> 14) + chr((code >> 7) & 127) + chr(code & 127))
+                        return keys
+    return {low[i:i + 3] for i in range(len(low) - 2)}
 
 
 _WHICH_CACHE: dict[tuple[str, str], str] = {}
@@ -389,13 +504,34 @@ def _posting_discard(bucket: array, idx: int) -> tuple[bool, bool]:
 
 
 def _intersect_sorted_arrays(lists: list) -> list[int] | array:
-    """Intersect sorted array('I') buckets using adaptive binary-search / two-pointer merge."""
     if not lists:
         return []
     lists.sort(key=len)
     first = lists[0]
     if len(lists) == 1:
         return first
+    funcs = _vec_accel()
+    fn = funcs.get("intersect_u32_sorted") if funcs else None
+    if fn is not None and all(isinstance(b, array) and b.typecode == "I" for b in lists):
+        import ctypes
+        cand = first
+        for bucket in lists[1:]:
+            if not cand or not bucket:
+                return []
+            if cand is bucket:
+                continue
+            cap = min(len(cand), len(bucket))
+            out = array("I", [0]) * cap
+            cand_anchor = ctypes.c_char.from_buffer(cand)
+            bucket_anchor = ctypes.c_char.from_buffer(bucket)
+            out_anchor = ctypes.c_char.from_buffer(out)
+            n = int(fn(ctypes.c_void_p(ctypes.addressof(cand_anchor)), len(cand),
+                       ctypes.c_void_p(ctypes.addressof(bucket_anchor)), len(bucket),
+                       ctypes.c_void_p(ctypes.addressof(out_anchor)), cap))
+            if n <= 0:
+                return []
+            cand = out if n == cap else out[:n]
+        return cand
     cand = list(first)
     cand_is_first = True
     bl = bisect_left
@@ -602,7 +738,7 @@ def _root_remove_text(idx: dict, fpath: str) -> None:
     # Lowercase copy is not retained; recompute on (rare) removal.
     low = raw_text if raw_text.islower() else raw_text.lower()
     if len(low) >= 3:
-        for tg in {low[i:i + 3] for i in range(len(low) - 2)}:
+        for tg in _ascii_trigram_keys(low):
             bucket = trigrams.get(tg)
             if bucket is not None:
                 removed, empty = _posting_discard(bucket, tidx)
@@ -700,7 +836,7 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
     # ``low`` is only transient here (trigram extraction); it is not retained.
     text_cost = sys.getsizeof(text) + _FILE_ENTRY_OVERHEAD
     trigrams = idx["trigrams"]
-    seen_tg = {low[i:i + 3] for i in range(len(low) - 2)} if len(low) >= 3 else set()
+    seen_tg = _ascii_trigram_keys(low)
     new_keys = sum(1 for tg in seen_tg if tg not in trigrams) if seen_tg else 0
     est_ram = _total_ram_bytes(
         idx["text_bytes"] + text_cost,
@@ -836,6 +972,7 @@ def _snapshot_cache_dir() -> str | None:
 
 
 def _snapshot_path(prefix: str, key: bytes) -> str | None:
+    import hashlib
     directory = _snapshot_cache_dir()
     if directory is None:
         return None
@@ -928,6 +1065,8 @@ def _save_search_snapshot(root: str, idx: dict) -> None:
         dir_block = _encode_snapshot_dirs(idx["dir_mtimes"])
     except (ValueError, TypeError):
         return
+    import tempfile
+    import zlib
     crc = zlib.crc32(payload) & 0xFFFFFFFF
     crc = zlib.crc32(dir_block, crc) & 0xFFFFFFFF
     header = _SNAP_HEADER.pack(_SNAP_MAGIC, _SNAP_VERSION, crc, len(payload))
@@ -1175,6 +1314,7 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
             mv = memoryview(raw)
             payload = mv[hdr_len:payload_end]
             dir_block = mv[payload_end:len(raw) - trailer_len]
+            import zlib
             computed_crc = zlib.crc32(payload) & 0xFFFFFFFF
             computed_crc = zlib.crc32(dir_block, computed_crc) & 0xFFFFFFFF
             if computed_crc != crc:
@@ -1406,7 +1546,7 @@ def _build_root_index(root: str) -> dict:
                                             low = text
                                         # ``low`` stays transient (trigrams only) -> half text RAM.
                                         text_cost = getsizeof(text) + _FILE_ENTRY_OVERHEAD
-                                        seen_tg = {low[i:i + 3] for i in range(len(low) - 2)} if len(low) >= 3 else set()
+                                        seen_tg = _ascii_trigram_keys(low)
                                         new_keys = sum(1 for tg in seen_tg if tg not in trigrams) if seen_tg else 0
                                         est_ram = _total_ram_bytes(
                                             text_bytes + text_cost,
