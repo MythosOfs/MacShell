@@ -426,7 +426,9 @@ Item {
                                 }
                                 Column {
                                     x: np.wide ? art.x + art.width + 14 : 12
-                                    y: np.compact ? (np.height - height) / 2 : (np.wide ? 14 : 66)
+                                    // idle (title only): centred in the band between the cover and the transport row, no dead gap
+                                    y: np.compact ? (np.height - height) / 2
+                                       : (np.wide ? (np.pl ? 14 : 20) : (np.pl ? 66 : (art.y + art.height + ctrlRow.y - height) / 2))
                                     width: np.compact ? parent.width - x - 12 - airBtn.width - 8 - ctrlRow.width - 8
                                            : (np.wide ? parent.width - x - 12 - 40 : parent.width - 24)
                                     spacing: 1
@@ -458,9 +460,9 @@ Item {
                                     id: ctrlRow
                                     x: np.compact ? np.width - 12 - airBtn.width - 8 - width
                                        : (np.wide ? art.x + art.width + 14 + (np.width - (art.x + art.width + 14) - 12 - width) / 2 : (parent.width - width) / 2)
-                                    y: np.compact ? (np.height - height) / 2 : (np.wide ? 52 : parent.height - 38)
+                                    y: np.compact ? (np.height - height) / 2 : (np.wide ? (np.pl ? 52 : 44) : parent.height - 38)
                                     spacing: 2
-                                    opacity: np.pl ? 1 : 0.4
+                                    opacity: np.pl ? 1 : 0.62
                                     Repeater {
                                         model: np.compact ? ["play", "next"] : ["prev", "play", "next"]
                                         delegate: Item {
@@ -566,10 +568,10 @@ Item {
                                     t: ccPalCtx
                                     gx: ccg; glassMul: barCtx.ccStyle === "macos" ? 3 : 1
                                     x: 12; y: 28
-                                    width: parent.width - 24 - 36
+                                    width: parent.width - 24 - 24
                                     value: barCtx.muted ? 0 : barCtx.volume
                                     leftKind: "speaker"; leftLevel: 1
-                                    rightKind: "speaker"; rightLevel: 3
+                                    rightKind: ""
                                     onMoved: v => barCtx.setVolume(v)
                                 }
                                 CCBtn { barCtx: cc.barCtx;

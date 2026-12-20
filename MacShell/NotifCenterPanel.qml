@@ -83,7 +83,8 @@ Item {
                             shadowAmt: 0
                             flatInner: 1
                         }
-                        // same border as the top-bar menus (File, Edit, ...) and the Wi-Fi / audio popovers
+                        // the faint wallpaper-tinted edge of the top-bar menus, without their dark outer hairline: the glass rim
+                        // already draws the bright specular edge, a second dark line around it read as a double border
                         MenuBorder {
                             z: 2
                             anchors.fill: parent
@@ -91,6 +92,7 @@ Item {
                             dark: notifPopGlass.ctx.dark
                             tint: notifPopGlass.ctx.borderTint
                             amount: 1
+                            outline: false
                         }
                         MouseArea { anchors.fill: parent }      // clicks inside the panel don't close it
 
@@ -108,7 +110,7 @@ Item {
                             opacity: notifPop.chrome
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: I18n.tr("Notification system")
+                                text: I18n.tr("Notification Center")
                                 color: palCtx.fg
                                 font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 17; font.weight: Font.DemiBold
                             }
@@ -337,7 +339,7 @@ Item {
                                         anchors.fill: parent; anchors.margins: 10; spacing: 2
                                         Text {
                                             text: I18n.locale().toString(sysClock.date, "dddd").toUpperCase()
-                                            color: "#FF453A"; font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 10; font.weight: Font.DemiBold
+                                            color: barCtx.effDark ? "#FF6961" : "#D70015"; font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 10; font.weight: Font.DemiBold
                                         }
                                         Text {
                                             text: I18n.locale().toString(sysClock.date, "d")
@@ -369,8 +371,11 @@ Item {
                                         }
                                         Text {
                                             width: parent.width; elide: Text.ElideRight
-                                            text: (wxCard.wgt && wxCard.wgt.wxReady && wxCard.wgt.wxInfo) ? wxCard.wgt.wxInfo.t : I18n.tr("No location data")
-                                            color: palCtx.fg2; font.family: barCtx.fontForWeight(Font.Normal, palCtx.fam); font.pixelSize: 10
+                                            readonly property bool wxEmpty: !(wxCard.wgt && wxCard.wgt.wxReady && wxCard.wgt.wxInfo)
+                                            text: wxEmpty ? I18n.tr("No location data") : wxCard.wgt.wxInfo.t
+                                            // the empty state sits on bare glass with no icon or value beside it: full foreground, a touch muted
+                                            color: wxEmpty ? Qt.rgba(palCtx.fg.r, palCtx.fg.g, palCtx.fg.b, 0.78) : palCtx.fg2
+                                            font.family: barCtx.fontForWeight(wxEmpty ? Font.Medium : Font.Normal, palCtx.fam); font.pixelSize: 10; font.weight: wxEmpty ? Font.Medium : Font.Normal
                                         }
                                     }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { uiCtx.pop = ""; barCtx.openSettings("widgets"); } }

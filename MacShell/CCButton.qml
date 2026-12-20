@@ -46,15 +46,15 @@ Item {
             id: btnIcon
             plain: true
             t: btn.t; gx: btn.gx
-            d: btn.isBig ? 44 : 40
-            x: btn.isSmall ? (btn.width - width) / 2 : 12
+            d: btn.isBig ? 44 : 36
+            x: btn.isSmall ? (btn.width - width) / 2 : 10
             y: btn.isBig ? 12 : (btn.height - height) / 2
             kind: btn.kind; level: btn.level
             on: btn.on; onTint: btn.onTint
         }
         Column {
             visible: !btn.isSmall
-            x: btn.isBig ? 14 : 62
+            x: btn.isBig ? 14 : 54
             y: btn.isBig ? btn.height - height - 13 : (btn.height - height) / 2
             property real rightReserve: btn.arrowShown && btn.isWide ? 28 : 12
             Behavior on rightReserve { NumberAnimation { duration: (barCtx && barCtx.reduceMotion) ? 0 : 180; easing.type: Easing.OutCubic } }

@@ -28,6 +28,26 @@ Item {
                             if (/^(file|find|~)\s/i.test(spInput.text)) spInput.text = spInput.text.replace(/^(file|find|~)\s+/i, "");
                             uiCtx.spScope = next; uiCtx.spSel = 0;
                         }
+                        // the pointer picks a row only once it really moved since Spotlight opened or the query changed: a pointer
+                        // resting where the list pops up must not steal Return from the top hit
+                        property bool pointerMoved: false
+                        property real pointerX: NaN
+                        property real pointerY: NaN
+                        function resetPointer() { pointerMoved = false; pointerX = NaN; pointerY = NaN; }
+                        function hoverSelect(p, idx) {
+                            if (!pointerMoved) {
+                                if (isNaN(pointerX)) { pointerX = p.x; pointerY = p.y; return; }
+                                if (Math.abs(p.x - pointerX) + Math.abs(p.y - pointerY) < 4) return;
+                                pointerMoved = true;
+                            }
+                            if (uiCtx.spSel !== idx) { uiCtx.spHover = true; uiCtx.spSel = idx; }
+                        }
+                        Connections {
+                            target: uiCtx
+                            function onPopChanged() { spotRoot.resetPointer(); }
+                            function onSpQueryChanged() { spotRoot.resetPointer(); }
+                            function onSpModeChanged() { spotRoot.resetPointer(); }
+                        }
                         // first open: uiCtx's onPopChanged ran before this tree existed, so the focus kick happens here
                         Component.onCompleted: if (uiCtx.pop === "spot") spFocusTimer.restart()
                         Component.onDestruction: if (barCtx && barCtx.spotContent && typeof barCtx.spotContent.onPanelClosed === "function") barCtx.spotContent.onPanelClosed()
@@ -427,9 +447,9 @@ Item {
                                 }
                             ]
 
-                            // the pill is always smoked dark glass (also in light mode); its translucent lower part never gets lighter
-                            // than the glass opacity the user chose (a near-opaque glass tint makes the pill near-opaque too)
-                            readonly property real smokeLow: Math.max(0.55, Math.min(0.92, spg.tint * (barCtx.panelDarkMode ? 1 : 0.55)))
+                            // the pill is smoked glass (also in light mode), translucent like the results card under it: just enough
+                            // smoke for crisp white text, following the glass opacity the user chose within a light band
+                            readonly property real smokeLow: Math.max(0.38, Math.min(0.62, spg.tint * (barCtx.panelDarkMode ? 1 : 0.55)))
                             Timer {
                                 id: spFocusTimer
                                 interval: 60
@@ -455,11 +475,11 @@ Item {
                                     }
                                     // search pill uses the same glass parameters as the results panel; the smoke gradient keeps white text crisp in both themes
                                     GGlass { anchors.fill: parent; gx: spg; cornerR: height / 2; thickness: 30; strengthMul: 1.0; shadowAmt: 0.14 }
-                                    Rectangle {                                     // smoke: near black on top, translucent towards the bottom
+                                    Rectangle {                                     // smoke: a little denser on top, translucent towards the bottom
                                         anchors.fill: parent; radius: height / 2
                                         gradient: Gradient {
-                                            GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.9) }
-                                            GradientStop { position: 0.45; color: Qt.rgba(0, 0, 0, Math.max(0.8, spot.smokeLow)) }
+                                            GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, spot.smokeLow + 0.12) }
+                                            GradientStop { position: 0.45; color: Qt.rgba(0, 0, 0, spot.smokeLow + 0.06) }
                                             GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, spot.smokeLow) }
                                         }
                                     }
@@ -823,7 +843,7 @@ Item {
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 anchors.verticalCenterOffset: rr.twoLine ? -8 : 0
                                                 width: rr.twoLine ? parent.width - 50 - 16
-                                                       : parent.width - 50 - 16 - Math.min(rowSub.implicitWidth, parent.width * 0.4) - 12
+                                                       : parent.width - 50 - 16 - Math.min(rowSub.implicitWidth, parent.width * 0.56) - 12
                                                 elide: Text.ElideRight
                                                 textFormat: Text.PlainText
                                                 text: rr.armedNow ? I18n.tr("Press Return again to confirm")
@@ -837,19 +857,24 @@ Item {
                                                 x: rr.twoLine ? 50 : parent.width - 16 - width
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 anchors.verticalCenterOffset: rr.twoLine ? 9 : 0
-                                                width: rr.twoLine ? parent.width - 50 - 16 : Math.min(implicitWidth, parent.width * 0.4)
+                                                width: rr.twoLine ? parent.width - 50 - 16 : Math.min(implicitWidth, parent.width * 0.56)
                                                 elide: rr.twoLine ? Text.ElideMiddle : Text.ElideRight
                                                 textFormat: Text.PlainText
                                                 text: rr.rowSub
-                                                color: rr.sel ? Qt.rgba(1, 1, 1, 0.8) : panelPalCtx.fg2
+                                                // over frosted glass fg2 alone washes out: the foreground, slightly muted, keeps paths readable
+                                                color: rr.sel ? Qt.rgba(1, 1, 1, 0.86) : Qt.rgba(panelPalCtx.fg.r, panelPalCtx.fg.g, panelPalCtx.fg.b, 0.72)
                                                 font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: rr.twoLine ? 11 : 12
                                             }
                                             MouseArea {
                                                 anchors.fill: parent
                                                 hoverEnabled: true
                                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                                onEntered: { if (uiCtx.spSel !== rr.index) { uiCtx.spHover = true; uiCtx.spSel = rr.index; } }
-                                                onPositionChanged: (mouse) => shotPeek.hover(rr, mapToItem(spotRoot, mouse.x, mouse.y))
+                                                onEntered: spotRoot.hoverSelect(mapToItem(spotRoot, mouseX, mouseY), rr.index)
+                                                onPositionChanged: (mouse) => {
+                                                    var p = mapToItem(spotRoot, mouse.x, mouse.y);
+                                                    spotRoot.hoverSelect(p, rr.index);
+                                                    shotPeek.hover(rr, p);
+                                                }
                                                 onExited: shotPeek.leave(rr)
                                                 onClicked: (mouse) => {
                                                     if (mouse.button === Qt.RightButton) {
@@ -1045,11 +1070,11 @@ Item {
                                             hoverEnabled: true
                                             property point press: Qt.point(0, 0)
                                             property bool dragged: false
-                                            onEntered: { if (uiCtx.spSel !== cr.index) { uiCtx.spHover = true; uiCtx.spSel = cr.index; } }
+                                            onEntered: spotRoot.hoverSelect(mapToItem(spotRoot, mouseX, mouseY), cr.index)
                                             onPressed: mouse => { press = mapToItem(spotRoot, mouse.x, mouse.y); dragged = false; }
                                             onPositionChanged: mouse => {
-                                                if (!pressed) return;
                                                 var p = mapToItem(spotRoot, mouse.x, mouse.y);
+                                                if (!pressed) { spotRoot.hoverSelect(p, cr.index); return; }
                                                 if (!dragged && Math.abs(p.x - press.x) + Math.abs(p.y - press.y) > 14) { dragged = true; clipGhost.start(cr.modelData); }
                                                 if (dragged) { clipGhost.px = p.x; clipGhost.py = p.y; }
                                             }
@@ -1289,7 +1314,8 @@ Item {
                                         MouseArea {
                                             anchors.fill: parent
                                             hoverEnabled: true
-                                            onEntered: { if (uiCtx.spSel !== ec.index) { uiCtx.spHover = true; uiCtx.spSel = ec.index; } }
+                                            onEntered: spotRoot.hoverSelect(mapToItem(spotRoot, mouseX, mouseY), ec.index)
+                                            onPositionChanged: mouse => spotRoot.hoverSelect(mapToItem(spotRoot, mouse.x, mouse.y), ec.index)
                                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                                             onClicked: (mouse) => {
                                                 if (mouse.button === Qt.RightButton) { if (uiCtx.spSel !== ec.index) uiCtx.spSel = ec.index; uiCtx.spEmojiForActions = ec.modelData; uiCtx.spOpenActions(); }

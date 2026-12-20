@@ -39,13 +39,40 @@ Item {
             return m < 1 ? "now" : (m < 60 ? m + "m ago" : (m < 1440 ? Math.floor(m / 60) + "h ago" : Math.floor(m / 1440) + "d ago"));
         }
 
+        // without a loadable icon the tile still tells apps apart: a glyph and colour picked from the app name
+        readonly property var fallbackIcons: [
+            { m: ["message", "telegram", "signal", "whatsapp", "element", "chat"], g: "smile", c: "#30D158" },
+            { m: ["mail", "thunderbird", "evolution", "geary"], g: "doc", c: "#0A84FF" },
+            { m: ["calendar", "event"], g: "clock", c: "#FF453A" },
+            { m: ["reminder", "todo", "task"], g: "check", c: "#FF9F0A" },
+            { m: ["alarm", "timer", "clock"], g: "clock", c: "#FF9F0A" },
+            { m: ["terminal", "ghostty", "kitty", "alacritty", "konsole", "foot", "wezterm"], g: "cpu", c: "#3A3A3C" },
+            { m: ["music", "spotify", "player", "rhythmbox", "audio"], g: "note", c: "#FF375F" },
+            { m: ["discord", "steam", "game"], g: "gamepad", c: "#5865F2" },
+            { m: ["slack", "teams", "zoom"], g: "briefcase", c: "#7D3C8C" },
+            { m: ["firefox", "chrom", "brave", "browser", "zen", "vivaldi", "web"], g: "globe", c: "#0A84FF" },
+            { m: ["download", "file", "nautilus", "dolphin", "thunar"], g: "folder", c: "#40C8E0" },
+            { m: ["screenshot", "camera", "screen"], g: "camera", c: "#636366" },
+            { m: ["battery", "power", "upower"], g: "bolt", c: "#30D158" },
+            { m: ["network", "wifi", "vpn"], g: "wifi", c: "#0A84FF" },
+            { m: ["bluetooth"], g: "bluetooth", c: "#0A84FF" },
+            { m: ["update", "pacman", "yay", "package"], g: "arch", c: "#1793D1" },
+            { m: ["system", "setting", "macshell"], g: "gear", c: "#8E8E93" }
+        ]
+        readonly property var fallbackIcon: {
+            var a = String(nb.app || "").toLowerCase();
+            for (var i = 0; a !== "" && i < fallbackIcons.length; i++)
+                for (var j = 0; j < fallbackIcons[i].m.length; j++)
+                    if (a.indexOf(fallbackIcons[i].m[j]) >= 0) return fallbackIcons[i];
+            return null;
+        }
         Item {
             x: 14; y: 15; width: 44; height: 44
             Rectangle {
                 anchors.fill: parent; radius: 10
                 visible: nimg.status !== Image.Ready
-                color: nb.t.accent
-                Glyph { anchors.centerIn: parent; width: 24; height: 24; kind: "bell"; color: "white" }
+                color: nb.fallbackIcon ? nb.fallbackIcon.c : nb.t.accent
+                Glyph { anchors.centerIn: parent; width: 24; height: 24; kind: nb.fallbackIcon ? nb.fallbackIcon.g : "bell"; color: "white" }
             }
             Image {
                 id: nimg

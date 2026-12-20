@@ -744,6 +744,9 @@ Window {
         readonly property real edgeInactiveA: 0.08                       // = WINLOOK inactive_border rgba(ffffff14)
         readonly property color edgeInner: dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.65)
         readonly property color sep: dark ? Qt.rgba(1, 1, 1, 0.09) : Qt.rgba(0, 0, 0, 0.12)
+        // the sidebar column / page seam: a crisp dark hairline like System Settings (a light one beside the card's light
+        // border read as a second, blurry edge)
+        readonly property color divider: dark ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(0, 0, 0, 0.10)
         readonly property color text: dark ? "#F5F5F7" : "#1D1D1F"
         readonly property color text2: dark ? Qt.rgba(1, 1, 1, 0.56) : Qt.rgba(0, 0, 0, 0.52)
         readonly property color text3: dark ? Qt.rgba(1, 1, 1, 0.32) : Qt.rgba(0, 0, 0, 0.30)
@@ -983,7 +986,7 @@ Window {
                     shadowAmt: 0.18
                     flatInner: 1
                 }
-                Rectangle { x: sidebar.edge - 2; width: 1; height: parent.height; color: pal.sep }    // hairline to the page area
+                Rectangle { x: sidebar.edge - 2; width: 1; height: parent.height; color: pal.divider }    // hairline to the page area
             }
         }
 
@@ -1034,7 +1037,7 @@ Window {
             // over Hyprland's blur of what's behind the window
             color: sidebar.floating && !sbGlass.on ? (pal.dark ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(1, 1, 1, 0.35)) : "transparent"
             border.width: sidebar.floating ? 1 : 0
-            border.color: pal.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(1, 1, 1, 0.55)
+            border.color: pal.dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.60)
             // the column's translucent fill (behind the card), drawn as ONE layer so the rounded body and the square right edge
             // don't add up to a darker band: both shapes are opaque inside the layer, and the layer carries the translucency
             Item {
@@ -1046,7 +1049,7 @@ Window {
                 opacity: pal.sidebarGlass.a
                 Rectangle { anchors.fill: parent; radius: windowFrame.radius - 1; color: Qt.rgba(pal.sidebarGlass.r, pal.sidebarGlass.g, pal.sidebarGlass.b, 1) }
                 Rectangle { anchors.right: parent.right; width: 14; height: parent.height; color: Qt.rgba(pal.sidebarGlass.r, pal.sidebarGlass.g, pal.sidebarGlass.b, 1) }
-                Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Qt.rgba(pal.sep.r, pal.sep.g, pal.sep.b, 1) }
+                Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Qt.rgba(pal.divider.r, pal.divider.g, pal.divider.b, Math.min(1, pal.divider.a / Math.max(0.01, pal.sidebarGlass.a))) }
             }
 
             // Hidden Liquid Glass capture: the wallpaper exactly where the window sits, grabbed as ONE picture.
@@ -1304,7 +1307,7 @@ Window {
                 id: navFeather
                 visible: false; layer.enabled: navFlick.navOverflows
                 width: navFlick.width; height: navFlick.height
-                readonly property real size: 26
+                readonly property real size: 34
                 readonly property real topFade: Math.max(0, Math.min(1, navFlick.contentY / 18))
                 readonly property real bottomFade: Math.max(0, Math.min(1, (navFlick.contentHeight - navFlick.height - navFlick.contentY) / 18))
                 Rectangle {
@@ -1405,6 +1408,19 @@ Window {
                 }
             }
             }
+            // overlay scrollbar: always faintly there while rows hide below, so the list reads as scrollable at a glance
+            Rectangle {
+                visible: navFlick.navOverflows
+                x: navFlick.x + navFlick.width + 3
+                y: navFlick.y + 4 + navFlick.visibleArea.yPosition * (navFlick.height - 8)
+                width: 3
+                height: Math.max(24, navFlick.visibleArea.heightRatio * (navFlick.height - 8))
+                radius: 1.5
+                color: pal.text3
+                opacity: navFlick.moving || navScrollHov.hovered ? 0.9 : (navFeather.bottomFade > 0 ? 0.45 : 0)
+                Behavior on opacity { NumberAnimation { duration: 240 } }
+            }
+            HoverHandler { id: navScrollHov }
         }
 
         // Backdrop for the < > pill: the Settings window itself (page colour, the sidebar edge and the page scrolling under the
@@ -1418,7 +1434,7 @@ Window {
             width: navPill.width + 2 * m; height: navPill.height + 2 * m
             Rectangle { anchors.fill: parent; color: pal.contentSolid }
             Rectangle { x: 0; y: 0; width: Math.max(0, sidebar.edge - pillBack.x); height: parent.height; color: pal.sidebar }
-            Rectangle { x: Math.max(0, sidebar.edge - pillBack.x); y: 0; width: 1; height: parent.height; color: pal.sep }
+            Rectangle { x: Math.max(0, sidebar.edge - pillBack.x); y: 0; width: 1; height: parent.height; color: pal.divider }
             ShaderEffectSource {
                 x: flick.x - pillBack.x; y: flick.y - pillBack.y
                 width: Math.max(1, parent.width - x); height: Math.max(1, parent.height - y)
@@ -1620,6 +1636,55 @@ Window {
         id: paneGeneral
         Column {
             spacing: 10
+
+            // System Settings header: the pane icon, its name and what it covers
+            SCard {
+                t: pal
+                Item {
+                    id: genHead
+                    readonly property var p: { var ps = prefsWindow.panes; for (var i = 0; i < ps.length; i++) if (ps[i].id === "general") return ps[i]; return ({}); }
+                    width: parent.width
+                    height: genHeadCol.height + 36
+                    Column {
+                        id: genHeadCol
+                        y: 18
+                        width: parent.width
+                        spacing: 6
+                        Item {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 52; height: 52
+                            SGlyph {
+                                anchors.centerIn: parent
+                                scale: 52 / 22
+                                fam: pal.fam
+                                kind: genHead.p.glyph || ""
+                                wg: genHead.p.wg || ""
+                                c1: genHead.p.c1
+                                c2: genHead.p.c2
+                            }
+                        }
+                        Text {
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            text: I18n.tr("General")
+                            color: pal.text
+                            font.family: root.fontForWeight(Font.DemiBold, pal.fam)
+                            font.pixelSize: 17
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            width: Math.min(parent.width - 40, 420)
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            text: I18n.tr("Manage the language, which parts of the shell are shown, and software updates.")
+                            color: pal.text2
+                            font.family: root.fontForWeight(Font.Normal, pal.fam)
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+            }
 
             SCard {
                 t: pal
@@ -2521,6 +2586,8 @@ Window {
                 readonly property var apps: root.items.filter(function (i) {
                     return i.kind === "app" && !i.special;
                 }).slice(0, 6)
+                // magnification is previewed under the pointer, like the real Dock: at rest every icon sits flat in the pill
+                HoverHandler { id: pvHov }
 
                 Rectangle {
                     id: pbar
@@ -2530,10 +2597,11 @@ Window {
                     width: prow.width + 16
                     height: pv.base + 14
                     radius: root.cornerRadius * 0.6
-                    color: root.dockDark ? Qt.rgba(0.10, 0.10, 0.11, root.glassOpacity)
+                    // a lighter smoke than the real Dock's: dark icons (the Settings gear) keep their edge on the bright gradient
+                    color: root.dockDark ? Qt.rgba(0.24, 0.24, 0.26, root.glassOpacity)
                                          : Qt.rgba(1, 1, 1, root.glassOpacity * 0.55)
                     border.width: 1
-                    border.color: root.dockDark ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.45)
+                    border.color: root.dockDark ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.45)
                 }
                 Row {
                     id: prow
@@ -2549,9 +2617,10 @@ Window {
                             required property int index
                             width: pv.base
                             height: pv.base
-                            readonly property int mid: Math.min(2, pv.apps.length - 1)
-                            readonly property int d: Math.abs(index - mid)
-                            readonly property real f: d === 0 ? 1 : (d === 1 ? 0.5 : (d === 2 ? 0.12 : 0))
+                            // distance to the pointer in icon slots; 0 = right under it
+                            readonly property real d: pvHov.hovered
+                                ? Math.abs(pvHov.point.position.x - (prow.x + x + width / 2)) / (width + prow.spacing) : 99
+                            readonly property real f: Math.pow(Math.max(0, 1 - d / 2.5), 1.6)
                             Image {
                                 id: pimg
                                 anchors.fill: parent
@@ -2571,6 +2640,10 @@ Window {
                                 brightness: root.iconTint ? 0.14 * root.iconTintStrength : 0.0
                                 contrast: root.iconTint ? 0.04 * root.iconTintStrength : 0.0
                                 colorizationColor: root.iconTintColor
+                                shadowEnabled: true
+                                shadowBlur: 0.35
+                                shadowOpacity: 0.32
+                                shadowVerticalOffset: 1
                                 transformOrigin: Item.Bottom
                                 scale: root.magnificationEnabled ? 1 + (root.magnification - 1) * pi.f : 1
                                 Behavior on scale { NumberAnimation { duration: 120 } }
@@ -2632,7 +2705,7 @@ Window {
                 SRow {
                     t: pal
                     title: I18n.tr("Colour")
-                    opacity: root.iconTint ? 1 : 0.45
+                    opacity: root.iconTint ? 1 : 0.62
                     Row {
                         spacing: 6
                         Repeater {
@@ -2673,7 +2746,7 @@ Window {
                     t: pal
                     title: I18n.tr("Strength")
                     subtitle: I18n.tr("Lower values keep some of the original icon colours")
-                    opacity: root.iconTint ? 1 : 0.45
+                    opacity: root.iconTint ? 1 : 0.62
                     SSlider {
                         t: pal
                         enabled: root.iconTint
