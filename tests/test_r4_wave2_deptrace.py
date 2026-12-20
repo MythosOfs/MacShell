@@ -635,7 +635,7 @@ class CheckShWiringTests(unittest.TestCase):
                 return batches
 
         b_before = run_bucketer(base_files)
-        self.assertEqual(len(b_before), 6, f"expected 6 nodeb batches, got {sorted(b_before)}")
+        self.assertEqual(len(b_before), 8, f"expected 8 nodeb batches, got {sorted(b_before)}")
 
         mb_files = {
             os.path.basename(p) for p in (ROOT / "tests").glob("test_*.mjs")
@@ -647,7 +647,7 @@ class CheckShWiringTests(unittest.TestCase):
             if basenames & mb_files:
                 bar_buckets.add(name)
                 self.assertLessEqual(basenames, mb_files, f"{name} mixes MacBar and non-MacBar tests")
-        self.assertEqual(bar_buckets, {"nodeb-1", "nodeb-2"})
+        self.assertEqual(bar_buckets, {"nodeb-1", "nodeb-2", "nodeb-3", "nodeb-4"})
         batched = {os.path.basename(f) for files in b_before.values() for f in files}
         isolated = set()
         for p in sorted((ROOT / "tests").glob("test_*.mjs")):
@@ -657,11 +657,11 @@ class CheckShWiringTests(unittest.TestCase):
             if "shell.qml" in src or "brightness.sh" in src:
                 isolated.add(p.name)
         self.assertEqual(
-            {os.path.basename(f) for f in b_before["nodeb-3"]},
+            {os.path.basename(f) for f in b_before["nodeb-5"]},
             isolated,
-            "shell.qml/brightness.sh tests must be grouped in their own nodeb-3 bucket",
+            "shell.qml/brightness.sh tests must be grouped in their own nodeb-5 bucket",
         )
-        for name in ("nodeb-4", "nodeb-5", "nodeb-6"):
+        for name in ("nodeb-6", "nodeb-7", "nodeb-8"):
             basenames = {os.path.basename(f) for f in b_before[name]}
             self.assertFalse(basenames & mb_files, f"{name} must not contain MacBar-touching tests")
             self.assertFalse(basenames & isolated, f"{name} must not contain shell/brightness tests")
@@ -670,7 +670,7 @@ class CheckShWiringTests(unittest.TestCase):
             new_mjs = Path(new_td) / "zz_new.mjs"
             new_mjs.write_text("console.log('ok');\n", encoding="utf-8")
             b_after = run_bucketer(sorted([*base_files, str(new_mjs)]))
-            self.assertEqual(len(b_after), 6)
+            self.assertEqual(len(b_after), 8)
 
             changed = [k for k in sorted(set(b_before) | set(b_after)) if b_before.get(k) != b_after.get(k)]
             self.assertLessEqual(len(changed), 1, f"expected <=1 changed nodeb batch, got {changed}")

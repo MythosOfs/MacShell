@@ -318,7 +318,7 @@ mkdir "$work/jobs" "$work/args"
 # Each job runs in its own session (`setsid`) and its PID is recorded, so a signal can reap the whole job tree without
 # touching the caller's process group. Every test still runs exactly once: the summed "Ran N" is checked against one
 # discover below. A module that cannot be listed falls back to one whole-module job.
-split_mods="test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillclimb_wave10_clock_polkit test_hillclimb_wave11_ai_daemons test_hillclimb_wave13_install_greeter test_ai_wave6_stt test_ai3_wave1_zerofork_search test_live_transcribe test_item523_ai_daemons test_hillclimb_wave8_9_22_macbar test_ai_wave7_search_ocr test_hillclimb_wave15_widgets test_ai_wave345_gpu_server test_desktop_watch test_quickshell_capture_fix test_glass_keep test_iphone_hid_ctl test_hillclimb_wave21_contrib test_uxplay_ctl test_repo_invariants test_screenshot_search test_ai4_wave2_spotlight_scale test_ai5_wave1_ipc_llm_chaos test_ai5_wave3_spotlight_snapshot_chaos test_ai6_wave1_notif_fifo test_ai5_wave2_semantic_simd_rrf test_ai2_wave6_macbar_zerofork test_ai2_wave1_semantic test_ai2_wave5_qml_zerofork test_ai4_wave4_screenshot_scale test_ai2_wave2_shell_ai test_ai6_wave3_shell_ai test_r5_wave7_scripts_net test_r3_wave1_wall_gaming test_hillclimb_wave7_shared_backdrop test_m27_b1 test_r3_wave2_qml_refactors test_r4_wave5_assets"
+split_mods="test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillclimb_wave10_clock_polkit test_hillclimb_wave11_ai_daemons test_hillclimb_wave13_install_greeter test_ai_wave6_stt test_ai3_wave1_zerofork_search test_live_transcribe test_item523_ai_daemons test_hillclimb_wave8_9_22_macbar test_ai_wave7_search_ocr test_hillclimb_wave15_widgets test_ai_wave345_gpu_server test_desktop_watch test_quickshell_capture_fix test_glass_keep test_iphone_hid_ctl test_hillclimb_wave21_contrib test_uxplay_ctl test_repo_invariants test_screenshot_search test_ai4_wave2_spotlight_scale test_ai5_wave1_ipc_llm_chaos test_ai5_wave3_spotlight_snapshot_chaos test_ai6_wave1_notif_fifo test_ai5_wave2_semantic_simd_rrf test_ai2_wave6_macbar_zerofork test_ai2_wave1_semantic test_ai2_wave5_qml_zerofork test_ai4_wave4_screenshot_scale test_ai2_wave2_shell_ai test_ai6_wave3_shell_ai test_r5_wave7_scripts_net test_r3_wave1_wall_gaming test_hillclimb_wave7_shared_backdrop test_m27_b1 test_ai9_wave1_spotlight test_r3_wave2_qml_refactors test_r4_wave5_assets"
 # Micro-latency-sensitive tests (including the 10-thread STT latency suite) run strictly alone (1 job at a time)
 # AFTER all static checks and the main pool have finished, so CPU contention never causes timing flakes without relaxing any threshold.
 is_quiet_job() {
@@ -333,6 +333,7 @@ is_quiet_job() {
         pym-test_ai4_wave2_spotlight_scale.ThinClientColdStartTests|\
         py-test_ai4_wave2_spotlight_scale.py|\
         py-test_ai4_wave5_stt_dual_model.py|\
+        py-test_ai4_wave3_semantic_scale.py|\
         py-test_ai5_wave4_screenshot_inotify_chaos.py|\
         pym-test_ai_wave6_stt.RealFixtureEquivalenceAndLatencyTests|\
         py-test_ai_wave6_stt.py|\
@@ -929,262 +930,29 @@ run_one_job() {
     printf '%s\n' "$!" >> "$work/jobpids"
     last_job_pid=$!
 }
-{
-    if command -v node >/dev/null; then
-        # Keep heavy/quiet/process.exit/node:test/globalThis/worker_threads files as solo LPT jobs;
-        # assign remaining small *.mjs files to dedicated affinity buckets: MacBar -> 1..2,
-        # shell/brightness -> 3, rest -> 4..6, using sha256(basename) within groups so adding one
-        # new file moves <= 1 batch.
-        python3 -B -c 'import hashlib, os, re, sys
-args_dir = sys.argv[1]
-files = sorted(sys.argv[2:])
-FORCE_SOLO = {
-    "test_hillclimb_wave5_desktop.mjs",
-    "test_desktop_layout_equiv.mjs",
-    "test_hillclimb_wave16_eco_writing.mjs",
-    "test_ai6_wave8_qml_clients.mjs",
-    "test_delusional_shared_sync.mjs",
-    "test_perf_budgets_465.mjs",
-    "test_macos_parity.mjs",
-    "test_capture_safety.mjs",
+# show_job <name> <label>: queue a finished job's log for the batched per-step dump (one cat process instead of
+# one per job); a non-zero or missing exit code flushes the queue and fails the gate in the same output order.
+show_job_pending=()
+show_flush() {
+    [ "${#show_job_pending[@]}" -eq 0 ] && return 0
+    cat -- "${show_job_pending[@]}"
+    show_job_pending=()
 }
-SOLO_RE = re.compile(r"\b(?:process\.exit|globalThis\b|worker_threads)\b|[\"'\'']node:test[\"'\'']")
-solo, small = [], []
-for f in files:
-    bn = os.path.basename(f)
-    if bn in FORCE_SOLO:
-        solo.append(f)
-        continue
-    try:
-        with open(f, encoding="utf-8", errors="replace") as fh:
-            src = fh.read()
-    except OSError:
-        solo.append(f)
-        continue
-    if SOLO_RE.search(src):
-        solo.append(f)
-    else:
-        small.append((f, "MacBar" in src, "shell.qml" in src, "brightness.sh" in src))
-for f in solo:
-    print("node-" + os.path.basename(f))
-if small:
-    nb = 6 if len(small) >= 12 else 1
-    buckets = [[] for _ in range(nb)]
-    for f, has_bar, has_shell, has_brightness in small:
-        bn = os.path.basename(f)
-        h = int.from_bytes(hashlib.sha256(bn.encode("utf-8")).digest()[:4], "big")
-        if nb == 6:
-            if has_bar:
-                bidx = h % 2
-            elif has_shell or has_brightness:
-                bidx = 2
-            else:
-                bidx = 3 + (h % 3)
-        else:
-            bidx = h % nb
-        buckets[bidx].append(f)
-    for idx, chunk in enumerate(buckets, 1):
-        if not chunk:
-            continue
-        chunk.sort()
-        name = f"nodeb-{idx}"
-        with open(os.path.join(args_dir, name), "w", encoding="utf-8") as fh:
-            fh.write("\n".join(chunk) + "\n")
-        print(name)
-' "$work/args" "${node_tests[@]}"
-    fi
-    for m in "${py_mods[@]}"; do
-        m=${m##*/}
-        case " $split_mods " in *" ${m%.py} "*) continue ;; esac
-        echo "py-$m"
-    done
-    read -r -a split_mod_array <<< "$split_mods"
-    python3 -B scripts/check-cache.py plan-splits --args-dir "$work/args" \
-        --cache-dir "$cache_base/split-plan" --nocache "${MACSHELL_CHECK_NOCACHE:-0}" \
-        --planner-src "$split_plan_py" -- "${split_mod_array[@]}"
-} | LC_ALL=C sort > "$work/joblist"
-# Single-process input-hash cache preflight: validates all cached jobs once with shared file/tree hash memos.
-if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ]; then
-    : > "$work/cache_hits"
-    cp "$work/joblist" "$work/cache_misses"
-else
-    python3 -B -c 'import json, os, sys
-joblist_p, args_dir, out_p, never_s, tree_s, scoped_s, tree_pref_s = sys.argv[1:8]
-cur_pyp = os.environ.get("PYTHONPATH", "")
-tests_pyp = f"tests:{cur_pyp}" if cur_pyp else "tests"
-NEVER = {x for x in never_s.split("\n") if x}
-TREE = {x for x in tree_s.split("\n") if x}
-for item in scoped_s.split("\n"):
-    if "=" in item:
-        TREE.add(item.split("=", 1)[0])
-TREE_PREFIXES = tuple(x for x in tree_pref_s.split("\n") if x)
-specs = []
-for line in open(joblist_p, encoding="utf-8"):
-    name = line.strip()
-    if not name:
-        continue
-    if name in NEVER:
-        policy = "never"
-    elif name in TREE or name.startswith(TREE_PREFIXES):
-        policy = "tree"
-    else:
-        policy = "auto"
-    env = None
-    if name.startswith("node-"):
-        kind = "node"
-        cmd = ["node", "--", f"tests/{name[5:]}"]
-    elif name.startswith("nodeb-"):
-        kind = "node-batch"
-        files = [x.strip() for x in open(os.path.join(args_dir, name), encoding="utf-8") if x.strip()]
-        cmd = ["node", "tests/run-all.mjs", "--", *files]
-    elif name.startswith("py-"):
-        kind = "python"
-        cmd = ["unittest", "discover", "-s", "tests", "-p", name[3:], "-v"]
-    elif name.startswith("pym-"):
-        kind = "python"
-        cmd = ["unittest", "-v", name[4:]]
-        env = {"PYTHONPATH": tests_pyp}
-    elif name.startswith("pyb-"):
-        kind = "python"
-        ids = [x.strip() for x in open(os.path.join(args_dir, name), encoding="utf-8") if x.strip()]
-        cmd = ["unittest", "-v", *ids]
-        env = {"PYTHONPATH": tests_pyp}
-    else:
-        continue
-    spec = {"job_id": name, "kind": kind, "cmd": cmd, "cache_policy": policy}
-    if env is not None:
-        spec["env"] = env
-    specs.append(spec)
-with open(out_p, "w", encoding="utf-8") as fh:
-    json.dump(specs, fh)
-' "$work/joblist" "$work/args" "$work/job_specs.json" \
-        "$(printf '%s\n' "${CACHE_NEVER_JOBS[@]}")" \
-        "$(printf '%s\n' "${CACHE_TREE_JOBS[@]}")" \
-        "$(printf '%s\n' "${CACHE_SCOPED_TREE_JOBS[@]}")" \
-        "$(printf '%s\n' "${CACHE_TREE_PREFIXES[@]}")"
-    python3 -B scripts/check-cache.py preflight \
-        --repo . --specs "$work/job_specs.json" --jobs-dir "$work/jobs" \
-        --hits-out "$work/cache_hits" --misses-out "$work/cache_misses"
-fi
-# Partition ONLY cache-miss jobs into main parallel pool, low-CPU sleep-bound jobs (when njobs > 1), and micro-latency quiet tail.
-: > "$work/main_list"
-: > "$work/quiet_order"
-: > "$work/quiet_stt_order"
-: > "$work/low_order"
-while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    if is_quiet_job "$name"; then
-        if is_stt_job "$name"; then
-            printf '%s\n' "$name" >> "$work/quiet_stt_order"
-        else
-            printf '%s\n' "$name" >> "$work/quiet_order"
-        fi
-    elif [ "$njobs" -gt 1 ] && is_low_cpu_job "$name"; then
-        printf '%s\n' "$name" >> "$work/low_order"
-    else
-        printf '%s\n' "$name" >> "$work/main_list"
-    fi
-done < "$work/cache_misses"
-# LPT ordering at t=0: longest recorded jobs (>5s) start first; built-in heavy-job weights cover cold runs with no times file.
-lpt_order_jobs() {
-    local times_path=$1 list_path=$2 out_path=$3
-    local lpt_times=""
-    [ -n "$times_path" ] && [ -r "$times_path" ] && [ -s "$times_path" ] && lpt_times=$times_path
-    LC_ALL=C awk -v times="$lpt_times" '
-        BEGIN {
-            d["pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated"] = 21.0
-            d["pym-test_shell_hardening.TerminalGlassInstallTest"] = 12.0
-            d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cmake_plugin_build_when_hyprland_headers_present"] = 13.7
-            d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenTest"] = 10.0
-            d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenSecondHalfTest"] = 10.0
-            d["pym-test_repo_invariants.RepoInvariantsTest.test_qml_isolation_counterexample_corpus_and_positive_rule"] = 10.0
-            d["py-test_r2_wave10_allowlist_mutations.py"] = 11.0
-            d["pym-test_screenshot_search.ShotFinishScriptTest"] = 7.5
-            d["pyb-test_screenshot_search-s2"] = 6.7
-            d["pym-test_hillclimb_wave19_glass_shaders.GlassRenderTests"] = 8.5
-            d["pyb-test_screenshot_search-s1"] = 5.5
-            d["node-test_hillclimb_wave5_desktop.mjs"] = 10.5
-            d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cpp_damage_pixel_identity_and_regex_cache"] = 5.6
-            d["py-test_r2_wave6_termglass.py"] = 5.2
-            d["node-test_desktop_layout_equiv.mjs"] = 5.0
-            d["py-test_ai8_wave4_screenshot_sqlite_push.py"] = 11.9
-            d["py-test_ai7_wave2_screenshot_push.py"] = 10.6
-            d["py-test_ai8_wave6_llm_daemons.py"] = 9.9
-            d["py-test_ai4_wave1_core_clients.py"] = 7.2
-            d["py-test_ai6_wave2_semantic.py"] = 6.7
-            d["py-test_r4_wave1_cache_soundness.py"] = 6.5
-            d["py-test_greeter_owner_guards.py"] = 6.5
-            d["pym-test_ai4_wave2_spotlight_scale.CompactTrigramScaleTests"] = 6.2
-            d["pyb-test_ai_wave7_search_ocr-s2"] = 6.2
-            d["pym-test_r3_wave1_wall_gaming.SupervisorTests"] = 6.1
-            d["pyb-test_ai_wave345_gpu_server-s1"] = 6.1
-            d["py-test_ai7_wave5_llm_daemons.py"] = 6.0
-            d["pyb-test_hillclimb_wave11_ai_daemons-rest"] = 5.8
-            d["py-test_ai4_wave3_semantic_scale.py"] = 5.7
-            d["pyb-test_ai2_wave6_macbar_zerofork-rest"] = 5.6
-            d["py-test_r3_wave5_check_cache.py"] = 5.6
-            d["node-test_hillclimb_wave2_shell_c.mjs"] = 5.6
-            d["pyb-test_hillclimb_wave15_widgets-s2"] = 5.5
-            d["pyb-test_hillclimb_wave15_widgets-s1"] = 5.5
-            d["py-test_shell_ai.py"] = 5.5
-            d["nodeb-1"] = 5.5
-            d["pyb-test_ai6_wave1_notif_fifo-rest"] = 5.3
-            d["py-test_shell_ai_tiny.py"] = 5.2
-            d["pyb-test_ai2_wave2_shell_ai-rest"] = 5.1
-            d["pyb-test_uxplay_ctl-rest"] = 5.0
-            d["pyb-test_ai_wave7_search_ocr-s1"] = 5.0
-            d["pym-test_ai_wave6_stt.RealFixtureEquivalenceAndLatencyTests"] = 9.8
-            d["py-test_r4_e2e_headless.py"] = 5.7
-            d["py-test_ai8_wave2_semantic_simd.py"] = 5.7
-            d["py-test_ai5_wave4_screenshot_inotify_chaos.py"] = 5.0
-            d["pym-test_ai5_wave3_spotlight_snapshot_chaos.SnapshotPerfTests"] = 4.2
-            d["py-test_ai5_wave7_qml_e2e_full.py"] = 2.4
-            d["pym-test_ai2_wave1_semantic.ColdSearchAndBackgroundVectors"] = 2.2
-            d["py-test_ai8_wave3_spotlight_perf_safety.py"] = 2.2
-            d["pym-test_ai5_wave2_semantic_simd_rrf.ScaleInt8TopKBenchmarks"] = 1.8
-            d["pym-test_ai4_wave2_spotlight_scale.ThinClientColdStartTests"] = 1.8
-            d["py-test_ai4_wave5_stt_dual_model.py"] = 1.7
-            d["py-test_ai3_wave6_qml_e2e_latency.py"] = 1.7
-            d["pym-test_ai3_wave1_zerofork_search.WarmLatencyBenchmarkTests"] = 1.5
-            d["pym-test_ai2_wave5_qml_zerofork.ZeroForkClientLatencyTest"] = 1.5
-            d["pym-test_ai5_wave2_semantic_simd_rrf.HybridRrfAndDocuments"] = 1.3
-            d["pym-test_ai2_wave1_semantic.ClientNdjson"] = 1.3
-            if (times != "") {
-                while ((getline line < times) > 0) {
-                    n = split(line, f)
-                    if (n >= 2) t[f[2]] = f[1]
-                }
-                close(times)
-            }
-        }
-        {
-            w = ($0 in t) ? t[$0] : (($0 in d) ? d[$0] : 4.0)
-            print w, $0
-        }
-    ' "$list_path" 2>/dev/null | LC_ALL=C sort -s -k1,1gr | cut -d' ' -f2- > "$out_path"
-    [ -s "$out_path" ] || cp "$list_path" "$out_path"
-}
-lpt_order_jobs "$times_file" "$work/main_list" "$work/order"
-# Start near-zero-CPU timer sleepers at t=0 so their wall clocks overlap the main pool and quiet tail.
-ln=0
-low_jobs=()
-mapfile -t low_jobs < "$work/low_order"
-for name in "${low_jobs[@]}"; do
-    [ -n "$name" ] || continue
-    ln=$((ln + 1))
-    run_one_job "$name" "l$ln"
-    low_pids+=("$last_job_pid")
-done
-mkdir "$work/bg"
-# show_job <name> <label>: print a finished job's log; a non-zero or missing exit code fails the gate.
 show_job() {
-    cat -- "$work/jobs/$1.log"
+    local rc
     if [ -r "$work/jobs/$1.rc" ]; then
         IFS= read -r rc < "$work/jobs/$1.rc"
     else
         rc=missing
     fi
-    [ "$rc" = 0 ] || { echo "FAILED: $2 (exit $rc)"; fail=1; }
+    if [ "$rc" = 0 ]; then
+        show_job_pending+=("$work/jobs/$1.log")
+        return 0
+    fi
+    show_flush
+    cat -- "$work/jobs/$1.log"
+    echo "FAILED: $2 (exit $rc)"
+    fail=1
 }
 
 # The slow static checks (shellcheck, qmllint, qml smoke, js syntax) run in the background from here on, each in its
@@ -1375,7 +1143,8 @@ if [ -n "$qmllint" ]; then
             fi
             [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ] || mkdir -p "$ql_cache_dir"
             local ql_plan="$ql_dir/plan.tsv"
-            python3 -B -c 'import hashlib, os, re, sys
+            python3 -B -c 'import os, re, sys
+import hashlib
 qml_z, dep_z, cache_dir, out_tsv, nocache, ver, flags, err_re, shadow_re, rep_re = sys.argv[1:11]
 def read_z(p):
     return sorted(x for x in open(p, "rb").read().decode("utf-8", "surrogateescape").split("\0") if x)
@@ -1801,10 +1570,272 @@ fi
 # Shell scripts, split by shebang.
 sh_files="install.sh MacShell/macshell-update MacShell/assets/*.sh MacGreeter/*.sh MacGreeter/macshell-greeter* MacLock/*.sh hypr-macshell/scripts/*.sh scripts/build-deptrace.sh scripts/check.sh scripts/sync-shared.sh contrib/quickshell-capture-fix/manage contrib/hypr-terminal-glass/macshell-glass-plugin contrib/helium-tab-mixer/install-native-host.sh tests/e2e/*.sh"
 
+# Gate-self tests never use the result cache, so they start at t=0 instead of waiting for the preflight below.
+never_started=()
+never_i=0
+for name in "${CACHE_NEVER_JOBS[@]}"; do
+    case "$name" in
+        py-*) [ -f "tests/${name#py-}" ] || continue ;;
+    esac
+    never_i=$((never_i + 1))
+    run_one_job "$name" "n$never_i"
+    never_started+=("$name")
+done
+mkdir -- "$work/bg"
 bg_start shellcheck
 bg_start qmllint
 bg_start smoke
 bg_start js
+{
+    if command -v node >/dev/null; then
+        # Keep heavy/quiet/process.exit/node:test/globalThis/worker_threads files as solo LPT jobs;
+        # assign remaining small *.mjs files to dedicated affinity buckets: MacBar -> 1..4,
+        # shell/brightness -> 5, rest -> 6..8, using sha256(basename) within groups so adding one
+        # new file moves <= 1 batch. A MacBar.qml edit invalidates every MacBar bucket at once, so
+        # that group gets the most buckets to keep its wall clock short.
+        python3 -B -c 'import hashlib, os, re, sys
+args_dir = sys.argv[1]
+files = sorted(sys.argv[2:])
+FORCE_SOLO = {
+    "test_hillclimb_wave5_desktop.mjs",
+    "test_desktop_layout_equiv.mjs",
+    "test_hillclimb_wave16_eco_writing.mjs",
+    "test_ai6_wave8_qml_clients.mjs",
+    "test_delusional_shared_sync.mjs",
+    "test_perf_budgets_465.mjs",
+    "test_macos_parity.mjs",
+    "test_capture_safety.mjs",
+}
+SOLO_RE = re.compile(r"\b(?:process\.exit|globalThis\b|worker_threads)\b|[\"'\'']node:test[\"'\'']")
+solo, small = [], []
+for f in files:
+    bn = os.path.basename(f)
+    if bn in FORCE_SOLO:
+        solo.append(f)
+        continue
+    try:
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            src = fh.read()
+    except OSError:
+        solo.append(f)
+        continue
+    if SOLO_RE.search(src):
+        solo.append(f)
+    else:
+        small.append((f, "MacBar" in src, "shell.qml" in src, "brightness.sh" in src))
+for f in solo:
+    print("node-" + os.path.basename(f))
+if small:
+    nb = 8 if len(small) >= 12 else 1
+    buckets = [[] for _ in range(nb)]
+    for f, has_bar, has_shell, has_brightness in small:
+        bn = os.path.basename(f)
+        h = int.from_bytes(hashlib.sha256(bn.encode("utf-8")).digest()[:4], "big")
+        if nb == 8:
+            if has_bar:
+                bidx = h % 4
+            elif has_shell or has_brightness:
+                bidx = 4
+            else:
+                bidx = 5 + (h % 3)
+        else:
+            bidx = h % nb
+        buckets[bidx].append(f)
+    for idx, chunk in enumerate(buckets, 1):
+        if not chunk:
+            continue
+        chunk.sort()
+        name = f"nodeb-{idx}"
+        with open(os.path.join(args_dir, name), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(chunk) + "\n")
+        print(name)
+' "$work/args" "${node_tests[@]}"
+    fi
+    for m in "${py_mods[@]}"; do
+        m=${m##*/}
+        case " $split_mods " in *" ${m%.py} "*) continue ;; esac
+        echo "py-$m"
+    done
+    read -r -a split_mod_array <<< "$split_mods"
+    python3 -B scripts/check-cache.py plan-splits --args-dir "$work/args" \
+        --cache-dir "$cache_base/split-plan" --nocache "${MACSHELL_CHECK_NOCACHE:-0}" \
+        --planner-src "$split_plan_py" -- "${split_mod_array[@]}"
+} | LC_ALL=C sort > "$work/joblist"
+# Single-process input-hash cache preflight: validates all cached jobs once with shared file/tree hash memos.
+if [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ]; then
+    : > "$work/cache_hits"
+    cp "$work/joblist" "$work/cache_misses"
+else
+    python3 -B -c 'import json, os, sys
+joblist_p, args_dir, out_p, never_s, tree_s, scoped_s, tree_pref_s = sys.argv[1:8]
+cur_pyp = os.environ.get("PYTHONPATH", "")
+tests_pyp = f"tests:{cur_pyp}" if cur_pyp else "tests"
+NEVER = {x for x in never_s.split("\n") if x}
+TREE = {x for x in tree_s.split("\n") if x}
+for item in scoped_s.split("\n"):
+    if "=" in item:
+        TREE.add(item.split("=", 1)[0])
+TREE_PREFIXES = tuple(x for x in tree_pref_s.split("\n") if x)
+specs = []
+for line in open(joblist_p, encoding="utf-8"):
+    name = line.strip()
+    if not name:
+        continue
+    if name in NEVER:
+        policy = "never"
+    elif name in TREE or name.startswith(TREE_PREFIXES):
+        policy = "tree"
+    else:
+        policy = "auto"
+    env = None
+    if name.startswith("node-"):
+        kind = "node"
+        cmd = ["node", "--", f"tests/{name[5:]}"]
+    elif name.startswith("nodeb-"):
+        kind = "node-batch"
+        files = [x.strip() for x in open(os.path.join(args_dir, name), encoding="utf-8") if x.strip()]
+        cmd = ["node", "tests/run-all.mjs", "--", *files]
+    elif name.startswith("py-"):
+        kind = "python"
+        cmd = ["unittest", "discover", "-s", "tests", "-p", name[3:], "-v"]
+    elif name.startswith("pym-"):
+        kind = "python"
+        cmd = ["unittest", "-v", name[4:]]
+        env = {"PYTHONPATH": tests_pyp}
+    elif name.startswith("pyb-"):
+        kind = "python"
+        ids = [x.strip() for x in open(os.path.join(args_dir, name), encoding="utf-8") if x.strip()]
+        cmd = ["unittest", "-v", *ids]
+        env = {"PYTHONPATH": tests_pyp}
+    else:
+        continue
+    spec = {"job_id": name, "kind": kind, "cmd": cmd, "cache_policy": policy}
+    if env is not None:
+        spec["env"] = env
+    specs.append(spec)
+with open(out_p, "w", encoding="utf-8") as fh:
+    json.dump(specs, fh)
+' "$work/joblist" "$work/args" "$work/job_specs.json" \
+        "$(printf '%s\n' "${CACHE_NEVER_JOBS[@]}")" \
+        "$(printf '%s\n' "${CACHE_TREE_JOBS[@]}")" \
+        "$(printf '%s\n' "${CACHE_SCOPED_TREE_JOBS[@]}")" \
+        "$(printf '%s\n' "${CACHE_TREE_PREFIXES[@]}")"
+    python3 -B scripts/check-cache.py preflight \
+        --repo . --specs "$work/job_specs.json" --jobs-dir "$work/jobs" \
+        --hits-out "$work/cache_hits" --misses-out "$work/cache_misses"
+fi
+# Partition ONLY cache-miss jobs into main parallel pool, low-CPU sleep-bound jobs (when njobs > 1), and micro-latency quiet tail.
+: > "$work/main_list"
+: > "$work/quiet_order"
+: > "$work/quiet_stt_order"
+: > "$work/low_order"
+while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if [[ " ${never_started[*]} " == *" $name "* ]]; then
+        continue
+    elif is_quiet_job "$name"; then
+        if is_stt_job "$name"; then
+            printf '%s\n' "$name" >> "$work/quiet_stt_order"
+        else
+            printf '%s\n' "$name" >> "$work/quiet_order"
+        fi
+    elif [ "$njobs" -gt 1 ] && is_low_cpu_job "$name"; then
+        printf '%s\n' "$name" >> "$work/low_order"
+    else
+        printf '%s\n' "$name" >> "$work/main_list"
+    fi
+done < "$work/cache_misses"
+# LPT ordering at t=0: longest recorded jobs (>5s) start first; built-in heavy-job weights cover cold runs with no times file.
+lpt_order_jobs() {
+    local times_path=$1 list_path=$2 out_path=$3
+    local lpt_times=""
+    [ -n "$times_path" ] && [ -r "$times_path" ] && [ -s "$times_path" ] && lpt_times=$times_path
+    LC_ALL=C awk -v times="$lpt_times" '
+        BEGIN {
+            d["pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated"] = 21.0
+            d["pym-test_shell_hardening.TerminalGlassInstallTest"] = 12.0
+            d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cmake_plugin_build_when_hyprland_headers_present"] = 13.7
+            d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenTest"] = 10.0
+            d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenSecondHalfTest"] = 10.0
+            d["pym-test_repo_invariants.RepoInvariantsTest.test_qml_isolation_counterexample_corpus_and_positive_rule"] = 10.0
+            d["py-test_r2_wave10_allowlist_mutations.py"] = 11.0
+            d["pym-test_screenshot_search.ShotFinishScriptTest"] = 7.5
+            d["pyb-test_screenshot_search-s2"] = 6.7
+            d["pym-test_hillclimb_wave19_glass_shaders.GlassRenderTests"] = 8.5
+            d["pyb-test_screenshot_search-s1"] = 5.5
+            d["node-test_hillclimb_wave5_desktop.mjs"] = 10.5
+            d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cpp_damage_pixel_identity_and_regex_cache"] = 5.6
+            d["py-test_r2_wave6_termglass.py"] = 5.2
+            d["node-test_desktop_layout_equiv.mjs"] = 5.0
+            d["py-test_ai8_wave4_screenshot_sqlite_push.py"] = 11.9
+            d["py-test_ai7_wave2_screenshot_push.py"] = 10.6
+            d["py-test_ai8_wave6_llm_daemons.py"] = 9.9
+            d["py-test_ai4_wave1_core_clients.py"] = 7.2
+            d["py-test_ai6_wave2_semantic.py"] = 6.7
+            d["py-test_r4_wave1_cache_soundness.py"] = 6.5
+            d["py-test_greeter_owner_guards.py"] = 6.5
+            d["pym-test_ai4_wave2_spotlight_scale.CompactTrigramScaleTests"] = 6.2
+            d["pyb-test_ai_wave7_search_ocr-s2"] = 6.2
+            d["pym-test_r3_wave1_wall_gaming.SupervisorTests"] = 6.1
+            d["pyb-test_ai_wave345_gpu_server-s1"] = 6.1
+            d["py-test_ai7_wave5_llm_daemons.py"] = 6.0
+            d["pyb-test_hillclimb_wave11_ai_daemons-rest"] = 5.8
+            d["py-test_ai4_wave3_semantic_scale.py"] = 5.7
+            d["pym-test_ai9_wave1_spotlight.SpotlightClientAndDaemonTests"] = 6.0
+            d["pyb-test_ai2_wave6_macbar_zerofork-rest"] = 5.6
+            d["py-test_r3_wave5_check_cache.py"] = 5.6
+            d["node-test_hillclimb_wave2_shell_c.mjs"] = 5.6
+            d["pyb-test_hillclimb_wave15_widgets-s2"] = 5.5
+            d["pyb-test_hillclimb_wave15_widgets-s1"] = 5.5
+            d["py-test_shell_ai.py"] = 5.5
+            d["nodeb-1"] = 5.5
+            d["pyb-test_ai6_wave1_notif_fifo-rest"] = 5.3
+            d["py-test_shell_ai_tiny.py"] = 5.2
+            d["pyb-test_ai2_wave2_shell_ai-rest"] = 5.1
+            d["pyb-test_uxplay_ctl-rest"] = 5.0
+            d["pyb-test_ai_wave7_search_ocr-s1"] = 5.0
+            d["pym-test_ai_wave6_stt.RealFixtureEquivalenceAndLatencyTests"] = 9.8
+            d["py-test_r4_e2e_headless.py"] = 5.7
+            d["py-test_ai8_wave2_semantic_simd.py"] = 5.7
+            d["py-test_ai5_wave4_screenshot_inotify_chaos.py"] = 5.0
+            d["pym-test_ai5_wave3_spotlight_snapshot_chaos.SnapshotPerfTests"] = 4.2
+            d["py-test_ai5_wave7_qml_e2e_full.py"] = 2.4
+            d["pym-test_ai2_wave1_semantic.ColdSearchAndBackgroundVectors"] = 2.2
+            d["py-test_ai8_wave3_spotlight_perf_safety.py"] = 2.2
+            d["pym-test_ai5_wave2_semantic_simd_rrf.ScaleInt8TopKBenchmarks"] = 1.8
+            d["pym-test_ai4_wave2_spotlight_scale.ThinClientColdStartTests"] = 1.8
+            d["py-test_ai4_wave5_stt_dual_model.py"] = 1.7
+            d["py-test_ai3_wave6_qml_e2e_latency.py"] = 1.7
+            d["pym-test_ai3_wave1_zerofork_search.WarmLatencyBenchmarkTests"] = 1.5
+            d["pym-test_ai2_wave5_qml_zerofork.ZeroForkClientLatencyTest"] = 1.5
+            d["pym-test_ai5_wave2_semantic_simd_rrf.HybridRrfAndDocuments"] = 1.3
+            d["pym-test_ai2_wave1_semantic.ClientNdjson"] = 1.3
+            if (times != "") {
+                while ((getline line < times) > 0) {
+                    n = split(line, f)
+                    if (n >= 2) t[f[2]] = f[1]
+                }
+                close(times)
+            }
+        }
+        {
+            w = ($0 in t) ? t[$0] : (($0 in d) ? d[$0] : 4.0)
+            print w, $0
+        }
+    ' "$list_path" 2>/dev/null | LC_ALL=C sort -s -k1,1gr | cut -d' ' -f2- > "$out_path"
+    [ -s "$out_path" ] || cp "$list_path" "$out_path"
+}
+lpt_order_jobs "$times_file" "$work/main_list" "$work/order"
+# Start near-zero-CPU timer sleepers at t=0 so their wall clocks overlap the main pool and quiet tail.
+ln=0
+low_jobs=()
+mapfile -t low_jobs < "$work/low_order"
+for name in "${low_jobs[@]}"; do
+    [ -n "$name" ] || continue
+    ln=$((ln + 1))
+    run_one_job "$name" "l$ln"
+    low_pids+=("$last_job_pid")
+done
 # Main parallel test pool with CPU-budget reservation:
 # - While sharded static checks run (~2-3 s), keep at least 4 main-pool slots (when njobs >= 8) so heavy LPT jobs
 #   start immediately at t=0 without waiting for static checks to drain.
@@ -2124,6 +2155,7 @@ if command -v node >/dev/null; then
                 ;;
         esac
     done < "$work/joblist"
+    show_flush
     echo "node tests: ran $node_ran files in $node_jobs jobs ($node_ran_jobs ran, $node_cached_jobs cached; expected ${#node_tests[@]})"
     if [ "$node_ran" != "${#node_tests[@]}" ]; then
         echo "FAILED: node test file count mismatch (ran $node_ran, expected ${#node_tests[@]})"
@@ -2150,6 +2182,7 @@ while IFS= read -r name; do
         py_ran_jobs=$((py_ran_jobs + 1))
     fi
 done < "$work/joblist"
+show_flush
 if [ "${#py_logs[@]}" -gt 0 ]; then
     py_ran=$(awk '
         FNR == 1 { if (last != "") sum += last; last = 0 }
