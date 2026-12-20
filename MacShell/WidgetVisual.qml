@@ -1,6 +1,7 @@
 // One desktop widget's content (Weather / Calendar / Clock / Player). Used by MacWidgets.qml for the desktop layer and by
 // MacBar.qml to mirror the widgets into the Liquid Glass backdrop, so a menu refracts them together with the live windows.
 import QtQuick
+import "shared/FileUrl.js" as FileUrl
 import Quickshell.Services.Mpris
 
 Item {
@@ -193,7 +194,7 @@ Item {
                 scaleF: host.widgetScale
                 fam: host.fontFamily
                 screenX: v.sx; screenY: v.sy
-                mediaUrl: host.fileUrl(v.wsrc)
+                mediaUrl: FileUrl.fromPath(v.wsrc)
                 darkGlass: host.darkGlass
                 editing: host.editing
             }
@@ -205,7 +206,7 @@ Item {
                 scaleF: host.widgetScale
                 fam: host.fontFamily
                 screenX: v.sx; screenY: v.sy
-                mediaUrl: host.fileUrl(v.wsrc)
+                mediaUrl: FileUrl.fromPath(v.wsrc)
                 darkGlass: host.darkGlass
                 editing: host.editing
                 screenName: v.sname

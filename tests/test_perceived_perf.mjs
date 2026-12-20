@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
-const bar = ["MacBar","ControlCenterPanel","SpotlightPanel","MacHub","BatteryPopover","WeatherPopover","VolumePopover","KeyboardLayoutPopover","NotificationPopups","AppMenuDropdown","TrayMenuPopup","MenuBarOverflow","WifiContent","BluetoothContent","SystemMonitorPopover","CalendarPopover","WindowSwitcherPanel","Backdrop","LGlass","AudioRow"].map((f) => read(`MacShell/${f}.qml`)).join("\n");
+const bar = ["MacBar","MacBarScreen","ControlCenterPanel","SpotlightPanel","MacHub","BatteryPopover","WeatherPopover","VolumePopover","KeyboardLayoutPopover","NotificationPopups","AppMenuDropdown","TrayMenuPopup","MenuBarOverflow","WifiContent","BluetoothContent","SystemMonitorPopover","CalendarPopover","WindowSwitcherPanel","Backdrop","LGlass","AudioRow"].map((f) => read(`MacShell/${f}.qml`)).join("\n");
 const spot = read("MacShell/SpotlightContent.qml");
 const settings = read("MacShell/SettingsWindow.qml");
 const minFx = read("MacShell/MinimizeFx.qml");

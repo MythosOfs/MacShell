@@ -125,13 +125,22 @@ t("E2E-BUG-001 the watcher really dies when its parent dies (live)", async () =>
     const script = extract_script(qml, "trashWatchScript").replace(/-e [a-z_]+ /g, "").replace(/-m -q\s*/, "");
     try {
         // the "shell": starts the watcher and waits, so the watcher's parent is the shell itself
+        const waitFor = (cond, ms = 1000) => new Promise((resolve) => {
+            const end = Date.now() + ms;
+            const tick = () => {
+                if (cond()) resolve(true);
+                else if (Date.now() >= end) resolve(false);
+                else setTimeout(tick, 20);
+            };
+            tick();
+        });
         const watcher = (cmd) => new Promise((resolve) => {
             const sh = spawn("bash", ["-c", `${cmd} >/dev/null 2>&1 & echo $!; wait`], {
                 env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }
             });
             let out = "", pid = 0;
             sh.stdout.on("data", (d) => { out += d; const m = /^(\d+)/.exec(out.trim()); if (m) pid = Number(m[1]); });
-            setTimeout(() => resolve({ sh, pid: () => pid }), 400);
+            waitFor(() => pid > 0).then(() => resolve({ sh, pid: () => pid }));
         });
         const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return false; } };
 
@@ -140,7 +149,7 @@ t("E2E-BUG-001 the watcher really dies when its parent dies (live)", async () =>
         const fixedPid = fixed.pid();
         assert.ok(fixedPid > 0 && alive(fixedPid), "watcher started");
         fixed.sh.kill("SIGKILL");
-        await new Promise((r) => setTimeout(r, 600));
+        await waitFor(() => !alive(fixedPid));
         assert.equal(alive(fixedPid), false, "setpriv --pdeathsig TERM ends the watcher with its parent (E2E-BUG-001)");
 
         // and it was the pdeathsig: the pre-fix command (no setpriv) survives its parent
@@ -149,7 +158,7 @@ t("E2E-BUG-001 the watcher really dies when its parent dies (live)", async () =>
         const oldPid = old.pid();
         assert.ok(oldPid > 0 && alive(oldPid), "old-style watcher started");
         old.sh.kill("SIGKILL");
-        await new Promise((r) => setTimeout(r, 600));
+        await waitFor(() => !alive(oldPid), 60);
         assert.equal(alive(oldPid), true, "without setpriv the watcher is the orphan E2E-BUG-001 describes");
         try { process.kill(oldPid, "SIGKILL"); } catch (e) { }
     } finally {
@@ -304,16 +313,19 @@ t("PERF-003 the icon cell's offscreen buffers no longer follow the magnification
     assert.match(iconFx, /height: cell\.fboBase/);
     assert.match(iconFx, /scale: img\.width \/ Math\.max\(1, cell\.fboBase\)/, "magnified with a scale transform");
     assert.doesNotMatch(iconFx, /anchors\.fill: img/, "no longer sized by the icon");
-    const mask = block(cell, "Item {\n                                    id: tileMask");
-    assert.match(mask, /width: cell\.fboBase/);
-    assert.doesNotMatch(mask, /img\.width/);
+    assert.doesNotMatch(cell, /id: tileMask/);
     const fill = block(cell, "Rectangle {\n                                    id: tileFill");
-    assert.match(fill, /width: cell\.fboTile/);
+    assert.match(fill, /width: 1/);
+    assert.match(fill, /height: 1/);
     assert.doesNotMatch(fill, /img\.tile/);
     const fillFx = block(cell, "MultiEffect {\n                                    id: fillFx");
-    assert.match(fillFx, /width: cell\.fboTile/);
+    assert.match(fillFx, /width: 1/);
+    assert.match(fillFx, /height: 1/);
     assert.doesNotMatch(fillFx, /tileFill\.width/);
-    assert.match(block(cell, "ShaderEffectSource {\n                                    id: fillTex"), /textureSize: cell\.fboTexTile/);
+    const fillTex = block(cell, "ShaderEffectSource {\n                                    id: fillTex");
+    assert.match(fillTex, /textureSize: Qt\.size\(1, 1\)/);
+    assert.match(fillTex, /live: false/);
+    assert.match(fillTex, /scheduleUpdate\(\)/);
     assert.match(block(cell, "ShaderEffectSource {\n                                    id: iconTex"), /textureSize: cell\.fboTexBase/);
     assert.match(cell, /readonly property real fboBase: Math\.ceil\(root\.iconSize \* 0\.99 \* Math\.max\(1, root\.effMag\)/,
                  "the fixed size is the fully magnified icon size");
@@ -344,12 +356,14 @@ t("PERF-010 rebuild index maps: same answers, benchmark at 100 windows", () => {
     const N = 100, ENTRIES = 400, REBUILDS = 250;
     const entries = new Map();
     for (let i = 0; i < ENTRIES; i++) entries.set(`app${i}.desktop`, { id: `app${i}.desktop`, name: `App ${i}` });
-    let lookups = 0;
+    let lookups = 0, heavy = true;
     // DesktopEntries.byId in Quickshell is a proxy call into C++; the harness pays a deterministic price for it
     const lookup = (id) => {
         lookups++;
-        let n = 0; for (let i = 0; i < 2000; i++) n = (n + i) % 7;  // ~one QML → C++ round trip
-        if (n < 0) throw new Error("unreachable");                    // keeps the round-trip cost visible to V8
+        if (heavy) {
+            let n = 0; for (let i = 0; i < 2000; i++) n = (n + i) % 7;  // ~one QML → C++ round trip
+            if (n < 0) throw new Error("unreachable");                    // keeps the round-trip cost visible to V8
+        }
         return entries.get(id) || null;
     };
     const tls = [], hv = [];
@@ -435,6 +449,7 @@ t("PERF-010 rebuild index maps: same answers, benchmark at 100 windows", () => {
     };
     time(newPass, 40); time(oldPass, 40);                       // warm-up
     // deterministic counters first: the old scan resolves every window on every rebuild, the index maps once
+    heavy = false;
     const lWarm = lookups;
     for (let k = 0; k < REBUILDS; k++) { oldPass(); newPass(); }
     const oldLookups = lookups - lWarm - 0;
@@ -442,6 +457,7 @@ t("PERF-010 rebuild index maps: same answers, benchmark at 100 windows", () => {
     const lBefore = lookups;
     for (let k = 0; k < REBUILDS; k++) newPass();
     assert.equal(lookups - lBefore, 0, "warm cache path resolves no keyOf lookups during rebuilds");
+    heavy = true;
     time(newPass, 40); time(oldPass, 40);                       // settle JIT after the counted loops
     const before = time(oldPass, REBUILDS);
     const l0 = lookups;

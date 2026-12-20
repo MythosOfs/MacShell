@@ -10,6 +10,7 @@
 // timer below (capture first, then the blur that reads it). No 60 fps render loop while idle.
 
 import QtQuick
+import "shared/FileUrl.js" as FileUrl
 import QtQuick.Effects
 
 Item {
@@ -70,7 +71,7 @@ Item {
 
         Image {
             anchors.fill: parent
-            source: root.wallUrl
+            source: FileUrl.fromPath(root.wallUrl)
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             sourceSize.width: root.screenW

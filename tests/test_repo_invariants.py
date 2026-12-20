@@ -28,8 +28,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 49
-EXPECTED_ALLOWLIST_SHA256 = "d60084af85cb05ec59f55930bfffce6e22cfcc9749acf326d0b26dcf1dc5685b"
+EXPECTED_ALLOWLIST_COUNT = 28
+EXPECTED_ALLOWLIST_SHA256 = "234579ea970b6e84cbc2f24721e9907daa2883c25ac25c5694fcb4ff9b2c3f5a"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -1293,8 +1293,11 @@ public:
         ExpressionNode *u = unwrapExpr(rhs);
         if (auto *cond = cast<ConditionalExpression *>(u)) {
             QString ko;
-            if (!evalPureStringLiteral(cond->ko, ko) || !ko.isEmpty()) return false;
-            return isUnshadowedFileUrlFromPathCall(cond->ok) || isSafeLocalFileUrlCall(cond->ok);
+            if (evalPureStringLiteral(cond->ko, ko) && ko.isEmpty())
+                return isUnshadowedFileUrlFromPathCall(cond->ok) || isSafeLocalFileUrlCall(cond->ok);
+            QStringList iconUrls;
+            std::vector<Node *> iconQtIds;
+            return isSafeLiteralResolvedUrlOrIconPath(cond->ko, iconUrls, iconQtIds) && iconUrls.isEmpty();
         }
         return isUnshadowedFileUrlFromPathCall(u) || isSafeLocalFileUrlCall(u);
     }
@@ -1323,6 +1326,100 @@ public:
         return true;
     }
 
+    bool isSafeSysfsSensorPath(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
+        if (curType != QLatin1String("FileView") || lastProp != QLatin1String("path")) return false;
+        ExpressionNode *u = unwrapExpr(rhs);
+        if (auto *cond = cast<ConditionalExpression *>(u)) {
+            QString ko;
+            if (!evalPureStringLiteral(cond->ko, ko) || !ko.isEmpty()) return false;
+            u = unwrapExpr(cond->ok);
+        }
+        std::vector<ExpressionNode *> work, parts;
+        work.push_back(u);
+        while (!work.empty()) {
+            ExpressionNode *e = unwrapExpr(work.back());
+            work.pop_back();
+            if (auto *be = cast<BinaryExpression *>(e); be && be->op == QSOperator::Add) {
+                work.push_back(be->right);
+                work.push_back(be->left);
+            } else {
+                parts.push_back(e);
+            }
+        }
+        QString prefix, suffix;
+        ExpressionNode *chain = nullptr;
+        if (parts.size() == 2) {
+            if (!evalPureStringLiteral(parts[0], prefix)) return false;
+            chain = parts[1];
+        } else if (parts.size() == 3) {
+            if (!evalPureStringLiteral(parts[0], prefix)) return false;
+            if (!evalPureStringLiteral(parts[2], suffix)) return false;
+            chain = parts[1];
+        } else {
+            return false;
+        }
+        if (!((prefix == QLatin1String("/sys/class/drm/") && suffix.isEmpty())
+              || (prefix == QLatin1String("/sys/class/thermal/thermal_zone") && suffix == QLatin1String("/temp"))))
+            return false;
+        if (!isPureIdentifierMemberChain(chain)) return false;
+        ExpressionNode *base = unwrapExpr(chain);
+        while (auto *fm = cast<FieldMemberExpression *>(base)) base = unwrapExpr(fm->base);
+        auto *baseId = cast<IdentifierExpression *>(base);
+        if (!baseId) return false;
+        const QString baseName = baseId->name.toString();
+        if (baseName == QLatin1String("modelData")) {
+            if (isShadowedLocalVar(baseName) || idTypes.count(baseName) > 0) return false;
+            for (auto sit = objPropTypesStack.rbegin(); sit != objPropTypesStack.rend(); ++sit) {
+                if (sit->count(baseName) > 0) return false;
+            }
+        } else if (isShadowedName(baseName)) {
+            return false;
+        }
+        return true;
+    }
+
+    bool isSafeSanitizedRuntimeJsonPath(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
+        if (curType != QLatin1String("FileView") || lastProp != QLatin1String("path")) return false;
+        std::vector<ExpressionNode *> work, parts;
+        work.push_back(unwrapExpr(rhs));
+        while (!work.empty()) {
+            ExpressionNode *e = unwrapExpr(work.back());
+            work.pop_back();
+            if (auto *be = cast<BinaryExpression *>(e); be && be->op == QSOperator::Add) {
+                work.push_back(be->right);
+                work.push_back(be->left);
+            } else {
+                parts.push_back(e);
+            }
+        }
+        if (parts.size() != 4) return false;
+        auto *baseFm = cast<FieldMemberExpression *>(parts[0]);
+        auto *baseId = baseFm ? cast<IdentifierExpression *>(unwrapExpr(baseFm->base)) : nullptr;
+        if (!baseFm || !baseId || baseId->name != QLatin1String("root")
+            || baseFm->name != QLatin1String("genieRuntime") || isShadowedName(QStringLiteral("root")))
+            return false;
+        QString prefix, suffix;
+        if (!evalPureStringLiteral(parts[1], prefix) || prefix != QLatin1String("/macshell-dock-rects-")) return false;
+        if (!evalPureStringLiteral(parts[3], suffix) || suffix != QLatin1String(".json")) return false;
+        auto *ce = cast<CallExpression *>(parts[2]);
+        if (!ce || !ce->arguments || !ce->arguments->next || ce->arguments->next->next) return false;
+        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
+        if (!fm || fm->name != QLatin1String("replace")) return false;
+        ExpressionNode *nameChain = unwrapExpr(fm->base);
+        auto *nameFm = cast<FieldMemberExpression *>(nameChain);
+        if (!nameFm || nameFm->name != QLatin1String("name") || !isPureIdentifierMemberChain(nameChain)) return false;
+        ExpressionNode *base = nameChain;
+        while (auto *m = cast<FieldMemberExpression *>(base)) base = unwrapExpr(m->base);
+        auto *id = cast<IdentifierExpression *>(base);
+        if (!id || isShadowedName(id->name.toString())) return false;
+        auto *re = cast<RegExpLiteral *>(unwrapExpr(ce->arguments->expression));
+        if (!re || sliceSrc(src, ce->arguments->expression).trimmed() != QLatin1String("/[^a-zA-Z0-9_.-]/g"))
+            return false;
+        QString repl;
+        if (!evalPureStringLiteral(ce->arguments->next->expression, repl) || repl != QLatin1String("_")) return false;
+        return true;
+    }
+
     static bool isSafeBareIconName(const QString &lit) {
         static const QRegularExpression iconRe(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9._-]*$"));
         if (!iconRe.match(lit).hasMatch()) return false;
@@ -1343,6 +1440,38 @@ public:
             return collectLiteralBranches(ce->ok, out) && collectLiteralBranches(ce->ko, out);
         }
         return false;
+    }
+
+    bool isSafeSanitizedIconNamePart(ExpressionNode *e) const {
+        e = unwrapExpr(e);
+        if (!e) return false;
+        QString lit;
+        if (evalPureStringLiteral(e, lit)) {
+            static const QRegularExpression partRe(QStringLiteral("^[A-Za-z0-9_-]+$"));
+            return partRe.match(lit).hasMatch();
+        }
+        if (auto *be = cast<BinaryExpression *>(e); be && be->op == QSOperator::Add)
+            return isSafeSanitizedIconNamePart(be->left) && isSafeSanitizedIconNamePart(be->right);
+        if (auto *be = cast<BinaryExpression *>(e); be && be->op == QSOperator::Or)
+            return isSafeSanitizedIconNamePart(be->left) && isSafeSanitizedIconNamePart(be->right);
+        if (!isPureIdentifierMemberChain(e)) return false;
+        ExpressionNode *base = e;
+        while (auto *fm = cast<FieldMemberExpression *>(base)) base = unwrapExpr(fm->base);
+        auto *id = cast<IdentifierExpression *>(base);
+        return id && !isShadowedName(id->name.toString());
+    }
+
+    bool isSafeSanitizedIconNameExpr(ExpressionNode *e) const {
+        auto *ce = cast<CallExpression *>(unwrapExpr(e));
+        if (!ce || !ce->arguments || !ce->arguments->next || ce->arguments->next->next) return false;
+        auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
+        if (!fm || fm->name != QLatin1String("replace")) return false;
+        if (!isSafeSanitizedIconNamePart(fm->base)) return false;
+        if (!cast<RegExpLiteral *>(unwrapExpr(ce->arguments->expression))) return false;
+        if (sliceSrc(src, ce->arguments->expression).trimmed() != QLatin1String("/[^A-Za-z0-9_-]/g")) return false;
+        QString repl;
+        if (!evalPureStringLiteral(ce->arguments->next->expression, repl) || repl != QLatin1String("_")) return false;
+        return true;
     }
 
     bool isSafeLiteralResolvedUrlOrIconPath(ExpressionNode *rhs, QStringList &outUrls, std::vector<Node *> &outQtIds) const {
@@ -1367,8 +1496,11 @@ public:
             if (isShadowedName(QStringLiteral("Quickshell"))) return false;
             if (!ce->arguments) return false;
             QString nameLit;
-            if (!evalPureStringLiteral(ce->arguments->expression, nameLit) || !isSafeBareIconName(nameLit))
+            if (!evalPureStringLiteral(ce->arguments->expression, nameLit)) {
+                if (!isSafeSanitizedIconNameExpr(ce->arguments->expression)) return false;
+            } else if (!isSafeBareIconName(nameLit)) {
                 return false;
+            }
             if (ce->arguments->next) {
                 if (ce->arguments->next->next) return false;
                 ExpressionNode *arg1 = unwrapExpr(ce->arguments->next->expression);
@@ -1930,6 +2062,10 @@ public:
         if (isSafeMediaFileUrlSource(curType, prop, rhs))
             return true;
         if (isSafeSysfsBacklightPath(curType, prop, rhs))
+            return true;
+        if (isSafeSysfsSensorPath(curType, prop, rhs))
+            return true;
+        if (isSafeSanitizedRuntimeJsonPath(curType, prop, rhs))
             return true;
         if (isSafeLiteralConfigPath(curType, last, rhs))
             return true;
@@ -3888,6 +4024,20 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertIsNotNone(first_raw, "install.sh qml_ver pattern matched nothing in MacShell/AboutApp.qml")
         self.assertEqual(first_raw.group(1), version, f"first raw 'MacShell <ver>' in AboutApp.qml ({first_raw.group(1)}) != MacShell/VERSION ({version})")
 
+    def test_assets_contain_no_code_files(self):
+        code_suffixes = {".qml", ".js", ".mjs", ".frag", ".qsb"}
+        for cfg_dir in (ROOT / "MacShell", ROOT / "MacLock"):
+            assets_dir = cfg_dir / "assets"
+            if not assets_dir.is_dir():
+                continue
+            asset_code = []
+            for dirpath, _dirnames, filenames in os.walk(assets_dir):
+                for name in filenames:
+                    p = Path(dirpath) / name
+                    if Path(name.lower()).suffix in code_suffixes or name.lower() == "qmldir":
+                        asset_code.append(p.relative_to(cfg_dir).as_posix())
+            self.assertEqual(asset_code, [], f"{cfg_dir.name}/assets must contain no code files: {asset_code}")
+
     def test_macshell_and_maclock_configs_isolated(self):
         shell_dir = ROOT / "MacShell"
         lock_dir = ROOT / "MacLock"
@@ -3897,16 +4047,6 @@ class RepoInvariantsTest(unittest.TestCase):
 
         def cfg_sources(cfg_dir, suffixes):
             out = []
-            assets_dir = cfg_dir / "assets"
-            if assets_dir.is_dir():
-                code_suffixes = {".qml", ".js", ".mjs", ".frag", ".qsb"}
-                asset_code = []
-                for dirpath, _dirnames, filenames in os.walk(assets_dir):
-                    for name in filenames:
-                        p = Path(dirpath) / name
-                        if Path(name.lower()).suffix in code_suffixes or name.lower() == "qmldir":
-                            asset_code.append(p.relative_to(cfg_dir).as_posix())
-                self.assertEqual(asset_code, [], f"{cfg_dir.name}/assets must contain no code files: {asset_code}")
             for dirpath, dirnames, filenames in os.walk(cfg_dir):
                 at_top = Path(dirpath) == cfg_dir
                 dirnames[:] = [d for d in dirnames if d != "shared" and not (at_top and d == "assets")]

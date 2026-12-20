@@ -8,7 +8,7 @@ const safeCapQml = read("../MacShell/SafeCapture.qml");
 const glassCapQml = read("../MacShell/GlassCapture.qml");
 const shellQml = read("../MacShell/shell.qml");
 const dockQml = read("../MacShell/MacDock.qml");
-const barQml = read("../MacShell/MacBar.qml");
+const barQml = read("../MacShell/MacBar.qml") + "\n" + read("../MacShell/MacBarScreen.qml");
 const backdropQml = read("../MacShell/Backdrop.qml");
 const backdropPoolQml = read("../MacShell/BackdropPool.qml");
 const minFxQml = read("../MacShell/MinimizeFx.qml");
@@ -55,11 +55,11 @@ function extractFn(src, name) {
     // Both MacDock and MacBar drain backdrops before unloading Loader
     assert.match(dockQml, /id:\s*glassBackdrop\s*\n\s*active:\s*root\.backdropLoaded/);
     assert.match(dockQml, /property bool backdropDraining:\s*false/);
-    assert.match(barQml, /id:\s*glassBackdrop\s*\n\s*active:\s*root\.backdropLoaded/);
-    assert.match(barQml, /id:\s*swBackdrop\s*\n\s*active:\s*root\.backdropLoaded/);
-    assert.match(barQml, /id:\s*wpBackdrop\s*\n\s*active:\s*root\.backdropLoaded/);
-    assert.match(barQml, /id:\s*osdBackdrop\s*\n\s*active:\s*root\.backdropLoaded/);
-    assert.match(barQml, /id:\s*spotBackdrop\s*\n\s*active:\s*root\.backdropLoaded/);
+    assert.match(barQml, /id:\s*glassBackdrop\s*\n\s*active:\s*barRef\.backdropLoaded/);
+    assert.match(barQml, /id:\s*swBackdrop\s*\n\s*active:\s*barRef\.backdropLoaded/);
+    assert.match(barQml, /id:\s*wpBackdrop\s*\n\s*active:\s*barRef\.backdropLoaded/);
+    assert.match(barQml, /id:\s*osdBackdrop\s*\n\s*active:\s*barRef\.backdropLoaded/);
+    assert.match(barQml, /id:\s*spotBackdrop\s*\n\s*active:\s*barRef\.backdropLoaded/);
     assert.match(barQml, /property bool backdropDraining:\s*false/);
 
     // Sweep timers in both MacDock and MacBar refuse to remove a delegate whose capture is still held
@@ -69,7 +69,7 @@ function extractFn(src, name) {
     assert.match(backdropQml, /function holdsCapture\(q\)[^\n]*it\.cap\.held !== null/);
 
     // Overlay backdrops in MacBar stay detached while hidden and only capture overlapping windows
-    assert.match(barQml, /id:\s*spotBackdrop[\s\S]{0,500}spotWin\.openish && !root\.gaming/);
+    assert.match(barQml, /id:\s*spotBackdrop[\s\S]{0,500}spotWin\.openish && !barRef\.gaming/);
     assert.match(barQml, /id:\s*spotBackdrop[\s\S]{0,500}(?:item|it)\.regionOnly = true/);
     assert.match(barQml, /id:\s*swBackdrop[\s\S]{0,500}(?:item|it)\.regionOnly = true/);
     assert.match(barQml, /id:\s*wpBackdrop[\s\S]{0,500}(?:item|it)\.regionOnly = true/);
@@ -96,7 +96,7 @@ function extractFn(src, name) {
     assert.match(glassCapQml, /function onWantChanged\(\)[\s\S]{0,300}glassCap\.keepValid = false/);
     assert.match(dockQml, /readonly property bool thumbReady:\s*useThumb && !leavingCell && !closingWin && sv\.hasContent === true && sv\.held !== null && sv\.held === sv\.want/);
     assert.match(dockQml, /id:\s*gsv\s*\n\s*visible:\s*tearGhost\.isWin && gsv\.hasContent === true && gsv\.held === gsv\.want/);
-    assert.match(barQml, /id:\s*screenSnap[\s\S]{0,600}hold:\s*root\.captureHeld \|\| root\.captureQuiet \|\| root\.backdropDraining/);
+    assert.match(barQml, /id:\s*screenSnap[\s\S]{0,600}hold:\s*barRef\.captureHeld \|\| barRef\.captureQuiet \|\| barRef\.backdropDraining/);
     assert.match(barQml, /function onGlassClientsChanged\(\)\s*\{\s*screenSnap\.takenAt = 0; ui\.snapFresh = false;\s*\}/);
 }
 

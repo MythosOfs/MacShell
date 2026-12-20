@@ -1,4 +1,5 @@
 import QtQuick
+import "shared/FileUrl.js" as FileUrl
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Hyprland
@@ -877,7 +878,7 @@ Scope {
                             y: -parent.y
                             width: mcRoot.width; height: mcRoot.height
                             visible: mcWin.wpUrl !== ""
-                            source: mcWin.wpUrl
+                            source: FileUrl.fromPath(mcWin.wpUrl)
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
                             mipmap: true      // same texture key as the space thumbnail (which minifies it), so both share one decode
@@ -958,7 +959,7 @@ Scope {
                                             Image {
                                                 anchors.fill: parent
                                                 visible: mcWin.wpUrl !== ""
-                                                source: mcWin.wpUrl
+                                                source: FileUrl.fromPath(mcWin.wpUrl)
                                                 // The (up to 24 MP) wallpaper decode must not block the
                                                 // UI thread while Mission Control's open animation runs.
                                                 asynchronous: true

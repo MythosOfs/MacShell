@@ -237,6 +237,8 @@ def run_harness():
         app.mkdir()
         shutil.copy(SHELL / "Backdrop.qml", app / "Backdrop.qml")
         shutil.copy(SHELL / "BackdropPool.qml", app / "BackdropPool.qml")
+        (app / "shared").mkdir()
+        shutil.copy(ROOT / "shared" / "FileUrl.js", app / "shared" / "FileUrl.js")
         for name, body in STUBS.items():
             (app / name).write_text(body)
         imports = d / "imports"
@@ -327,7 +329,7 @@ def _read(rel):
 
 class SharedBackdropSource(unittest.TestCase):
     def test_bar_keeps_one_pool_per_screen(self):
-        bar = _read("MacShell/MacBar.qml")
+        bar = _read("MacShell/MacBar.qml") + "\n" + _read("MacShell/MacBarScreen.qml")
         self.assertRegex(bar, r"Variants \{\s*id: backdropPools\s*model: root\.backdropLoaded \? Quickshell\.screens : \[\]\s*BackdropPool \{")
         self.assertIn("function backdropPool(name)", bar)
         self.assertIn("it.primary = true;", bar)
@@ -337,10 +339,10 @@ class SharedBackdropSource(unittest.TestCase):
         self.assertNotIn("function sync()", bd)
 
     def test_spotlight_backdrop_unloads_while_closed(self):
-        bar = _read("MacShell/MacBar.qml")
-        self.assertRegex(bar, r"id: spotBackdrop\s*\n\s*active: root\.backdropLoaded && spotWin\.bdWarm")
+        bar = _read("MacShell/MacBarScreen.qml")
+        self.assertRegex(bar, r"id: spotBackdrop\s*\n\s*active: barRef\.backdropLoaded && spotWin\.bdWarm")
         self.assertIn("readonly property bool bdWarm: openish || bdLinger", bar)
-        self.assertRegex(bar, r"interval: root\.overlayUnloadMs; running: !spotWin\.openish && spotWin\.bdLinger")
+        self.assertRegex(bar, r"interval: barRef\.overlayUnloadMs; running: !spotWin\.openish && spotWin\.bdLinger")
 
     def test_mc_dock_desktop_share_the_half_res_decode(self):
         # Mission Control, Dock and Desktop each live in their own window; they share the wallpaper through Qt's pixmap

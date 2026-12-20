@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
-const bar = read("MacShell/MacBar.qml");
+const bar = read("MacShell/MacBar.qml") + "\n" + read("MacShell/MacBarScreen.qml");
 const settings = read("MacShell/SettingsWindow.qml");
 const mc = read("MacShell/MissionControl.qml");
 

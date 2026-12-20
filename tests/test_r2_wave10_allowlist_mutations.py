@@ -93,17 +93,10 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
     # ── Allowlist integrity gate ─────────────────────────────────────────────
     def test_allowlist_reduced_and_strictly_pinned(self) -> None:
         entries = json.loads(tri.ALLOWLIST_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(len(entries), 49, f"allowlist must be exactly 49 entries, got {len(entries)}")
+        self.assertEqual(len(entries), 28, f"allowlist must be exactly 28 entries, got {len(entries)}")
         self.assertEqual(len(entries), tri.EXPECTED_ALLOWLIST_COUNT)
         wrappers = [(e["file"], e["object_type"], e["property"], e["expr_preview"]) for e in entries if ".fileUrl(" in e.get("expr_preview", "")]
-        self.assertEqual(
-            wrappers,
-            [
-                ("MacShell/Backdrop.qml", "Image", "source", "barRef.fileUrl(barRef.wallpaperFor(winRef.modelData.name))"),
-                ("MacShell/MacBar.qml", "AnimatedImage", "source", "root.fileUrl(wc.modelData.preview)"),
-            ],
-            "only the Backdrop and MacBar wrapper call sites remain allowlisted",
-        )
+        self.assertEqual(wrappers, [], "FileUrl.fromPath conversions must remove every wrapper allowlist entry")
         for e in entries:
             self.assertNotIn("localFileUrl(", e.get("expr_preview", ""))
             if e["file"] == "MacShell/ExtraWidgets.qml":
@@ -804,6 +797,10 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
             "icon_path_literal_string_fallback",
             'import QtQuick\nItem { Image { source: Quickshell.iconPath("folder", "application-x-executable") } }\n',
         )
+        self._assert_allowed(
+            "icon_path_literal_check_only_forms",
+            'import QtQuick\nItem { property bool isDir: true; Image { source: isDir ? Quickshell.iconPath("folder", true) : Quickshell.iconPath("text-x-generic", true) } }\n',
+        )
 
 
 
@@ -1023,6 +1020,187 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
             "sysfs_member_chain_brightdev",
             'import QtQuick\nimport Quickshell.Io\nItem { id: root; readonly property var backlight: ({ dev: "intel_backlight" }); FileView { path: root.backlight.dev ? "/sys/class/backlight/" + root.backlight.dev + "/brightness" : "" } }\n',
         )
+    def test_icon_path_check_only_and_sanitized_icon_name_mutations_stay_red(self) -> None:
+        cases = [
+            (
+                "icon_path_dynamic_check_only_arg",
+                'import QtQuick\nItem { property bool b: true; Image { source: Quickshell.iconPath("folder", b) } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "icon_path_number_check_only_arg",
+                'import QtQuick\nItem { Image { source: Quickshell.iconPath("folder", 1) } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "icon_path_dynamic_unsanitized_name",
+                'import QtQuick\nItem { property string name: "x"; Image { source: Quickshell.iconPath("folder_color_" + name, true) } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "icon_path_sanitized_wrong_regex",
+                'import QtQuick\nItem { property string name: "x"; Image { source: Quickshell.iconPath(("folder_color_" + name).replace(/[^A-Za-z0-9_]/g, "_"), true) } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "icon_path_sanitized_missing_global_flag",
+                'import QtQuick\nItem { property string name: "x"; Image { source: Quickshell.iconPath(("folder_color_" + name).replace(/[^A-Za-z0-9_-]/, "_"), true) } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "icon_path_sanitized_wrong_replacement",
+                'import QtQuick\nItem { property string name: "x"; Image { source: Quickshell.iconPath(("folder_color_" + name).replace(/[^A-Za-z0-9_-]/g, "-"), true) } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "icon_path_sanitized_authority_slash_literal_part",
+                'import QtQuick\nItem { Image { source: Quickshell.iconPath(("folder_color_" + "dir/evil").replace(/[^A-Za-z0-9_-]/g, "_"), true) } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "icon_path_sanitized_dotdot_literal_part",
+                'import QtQuick\nItem { Image { source: Quickshell.iconPath(("folder_color_" + "..").replace(/[^A-Za-z0-9_-]/g, "_"), true) } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "icon_path_sanitized_qml_literal_part",
+                'import QtQuick\nItem { Image { source: Quickshell.iconPath(("folder_color_" + "evil.qml").replace(/[^A-Za-z0-9_-]/g, "_"), true) } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "icon_path_sanitized_shadowed_name",
+                'import QtQuick\nItem { property string name: "x"; property string root: "x"; Image { source: Quickshell.iconPath(("folder_color_" + root.name).replace(/[^A-Za-z0-9_-]/g, "_"), true) } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "icon_path_literal_traversal",
+                'import QtQuick\nItem { Image { source: Quickshell.iconPath("../evil", true) } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "icon_path_literal_qml_suffix",
+                'import QtQuick\nItem { Image { source: Quickshell.iconPath("evil.qml", true) } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+        ]
+        for label, src, msg in cases:
+            self._assert_rejected(label, src, msg)
+        self._assert_allowed(
+            "icon_path_sanitized_dynamic_member_chain",
+            'import QtQuick\nItem { id: root; Item { id: glyphSheet; property string tint: "blue" } Image { source: Quickshell.iconPath(("folder_color_" + (glyphSheet.tint || "blue")).replace(/[^A-Za-z0-9_-]/g, "_"), true) } }\n',
+        )
+
+    def test_sysfs_sensor_path_mutations_stay_red(self) -> None:
+        cases = [
+            (
+                "sensor_wrong_prefix_drm",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string zone: "0"; FileView { path: "/sys/class/leds/" + root.zone + "/temp" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "sensor_wrong_suffix_thermal",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string zone: "0"; FileView { path: "/sys/class/thermal/thermal_zone" + root.zone + "/temp_x" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "sensor_dynamic_chain_call",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string zone: "0"; function z() { return root.zone; } FileView { path: "/sys/class/thermal/thermal_zone" + z() + "/temp" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "sensor_binary_chain_not_pure",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string zone: "0"; FileView { path: "/sys/class/thermal/thermal_zone" + (root.zone + "") + "/temp" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "sensor_bracket_chain_rejected",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property var zones: ["0"]; FileView { path: "/sys/class/thermal/thermal_zone" + root.zones[0] + "/temp" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "sensor_shadowed_root_property",
+                'import QtQuick\nimport Quickshell.Io\nItem { property var root: ({ gpuPath: "card0" }); FileView { path: "/sys/class/drm/" + root.gpuPath } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "sensor_modeldata_shadowed_on_delegate",
+                'import QtQuick\nimport Quickshell.Io\nItem { Instantiator { delegate: FileView { required property string modelData; path: "/sys/class/thermal/thermal_zone" + modelData + "/temp" } } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "sensor_modeldata_shadowed_on_root",
+                'import QtQuick\nimport Quickshell.Io\nItem { property string modelData: "0"; Instantiator { delegate: FileView { path: "/sys/class/thermal/thermal_zone" + modelData + "/temp" } } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "sensor_nonempty_else",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string p: "card0"; FileView { path: root.p ? "/sys/class/drm/" + root.p : "/tmp/x" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+        ]
+        for label, src, msg in cases:
+            self._assert_rejected(label, src, msg)
+        self._assert_allowed(
+            "sensor_thermal_modeldata_delegate",
+            'import QtQuick\nimport Quickshell.Io\nItem { id: root; Instantiator { model: root ? ["0", "1"] : []; delegate: FileView { path: "/sys/class/thermal/thermal_zone" + modelData + "/temp" } } }\n',
+        )
+        self._assert_allowed(
+            "sensor_drm_root_chain",
+            'import QtQuick\nimport Quickshell.Io\nItem { id: root; property var src: ({ gpu: "RC6", gpuPath: "card0" }); FileView { path: root.src && root.src.gpu !== "NVIDIA" ? "/sys/class/drm/" + root.src.gpuPath : "" } }\n',
+        )
+
+    def test_sanitized_runtime_json_path_mutations_stay_red(self) -> None:
+        good = 'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string genieRuntime: "/run/user/1000"; QtObject { id: win; property var modelData: ({ name: "a/b" }) }\nFileView { path: root.genieRuntime + "/macshell-dock-rects-" + win.modelData.name.replace(/[^a-zA-Z0-9_.-]/g, "_") + ".json" } }\n'
+        self._assert_allowed("runtime_json_sanitized_exact_form", good)
+        cases = [
+            (
+                "runtime_json_unsanitized_name",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string genieRuntime: "/run/user/1000"; property var win: ({ name: "a/b" }); FileView { path: root.genieRuntime + "/macshell-dock-rects-" + win.name + ".json" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "runtime_json_regex_allows_slash",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string genieRuntime: "/run/user/1000"; property var win: ({ name: "a/b" }); FileView { path: root.genieRuntime + "/macshell-dock-rects-" + win.name.replace(/[^a-zA-Z0-9_.-]/g, "_") + ".qml" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "runtime_json_wrong_regex_dot_allowed_only",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string genieRuntime: "/run/user/1000"; property var win: ({ name: "a/b" }); FileView { path: root.genieRuntime + "/macshell-dock-rects-" + win.name.replace(/[^a-zA-Z0-9_]/g, "_") + ".json" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "runtime_json_wrong_replacement",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string genieRuntime: "/run/user/1000"; property var win: ({ name: "a/b" }); FileView { path: root.genieRuntime + "/macshell-dock-rects-" + win.name.replace(/[^a-zA-Z0-9_.-]/g, "-") + ".json" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "runtime_json_traversal_prefix",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string genieRuntime: "/run/user/1000"; property var win: ({ name: "a" }); FileView { path: root.genieRuntime + "/../macshell-dock-rects-" + win.name.replace(/[^a-zA-Z0-9_.-]/g, "_") + ".json" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "runtime_json_shadowed_root",
+                'import QtQuick\nimport Quickshell.Io\nItem { property var root: ({ genieRuntime: "/tmp" }); property var win: ({ name: "a" }); FileView { path: root.genieRuntime + "/macshell-dock-rects-" + win.name.replace(/[^a-zA-Z0-9_.-]/g, "_") + ".json" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "runtime_json_shadowed_name",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string genieRuntime: "/run/user/1000"; property string name: "a"; FileView { path: root.genieRuntime + "/macshell-dock-rects-" + name.replace(/[^a-zA-Z0-9_.-]/g, "_") + ".json" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "runtime_json_wrong_runtime_base",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string runtimeDir: "/run/user/1000"; property var win: ({ name: "a" }); FileView { path: root.runtimeDir + "/macshell-dock-rects-" + win.name.replace(/[^a-zA-Z0-9_.-]/g, "_") + ".json" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+            (
+                "runtime_json_dynamic_replacement",
+                'import QtQuick\nimport Quickshell.Io\nItem { id: root; property string genieRuntime: "/run/user/1000"; property var win: ({ name: "a" }); property string r: "_"; FileView { path: root.genieRuntime + "/macshell-dock-rects-" + win.name.replace(/[^a-zA-Z0-9_.-]/g, root.r) + ".json" } }\n',
+                "FileView.path: non-literal URL-sink binding rejected",
+            ),
+        ]
+        for label, src, msg in cases:
+            self._assert_rejected(label, src, msg)
 
 if __name__ == "__main__":
     unittest.main()

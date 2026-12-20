@@ -2526,6 +2526,9 @@ Scope {
                         width: win.modelData.width
                         height: win.modelData.height
 
+                        readonly property url targetPath: root.fileUrl(root.wallpaperFor(win.modelData.name))
+                        property url shownPath: ""
+                        onTargetPathChanged: if (targetPath.toString() === "") shownPath = ""
                         // placeholder until a wallpaper loads: deliberately colourful so a missing wallpaper is obvious
                         Rectangle {
                             anchors.fill: parent
@@ -2546,18 +2549,17 @@ Scope {
                             asynchronous: true
                             sourceSize.width: flatRoot.ts > 0 ? bd.width * flatRoot.ts : bd.width
                             smooth: true
+                            source: FileUrl.fromPath(bd.shownPath)
                         }
                         Image {
                             id: wpNext
                             visible: false
                             width: 1; height: 1
-                            readonly property url targetSrc: root.fileUrl(root.wallpaperFor(win.modelData.name))
-                            onTargetSrcChanged: if (targetSrc.toString() === "") wpShown.source = ""
                             onStatusChanged: {
                                 root.dlog("[macdock-glass] wallpaper image status:", status, "(1 = ready, 2 = loading, 3 = error)", source);
-                                if (status === Image.Ready) wpShown.source = source;
+                                if (status === Image.Ready) bd.shownPath = source;
                             }
-                            source: targetSrc !== wpShown.source ? targetSrc : ""
+                            source: bd.targetPath !== bd.shownPath ? FileUrl.fromPath(bd.targetPath) : ""
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
                             sourceSize.width: flatRoot.ts > 0 ? bd.width * flatRoot.ts : bd.width
@@ -3171,9 +3173,6 @@ Scope {
                                     id: iconFx
                                     visible: !cell.isSep && !cell.thumbReady
                                     z: 1
-                                    maskSource: tileMask
-                                    maskThresholdMin: 0.5
-                                    maskSpreadAtMin: 1.0
                                         source: img
                                         // fixed render size + scale transform instead of a size that follows the
                                         // magnification (renders at the sharpest size the icon ever needs)
@@ -3201,32 +3200,19 @@ Scope {
                                     corner: root.iconCorner
                                     power: root.iconPower
                                 }
-                                Item {
-                                    id: tileMask
-                                    width: cell.fboBase
-                                    height: cell.fboBase
-                                    visible: false
-                                    layer.enabled: root.iconTile && !cell.isSep && !cell.thumbReady
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        radius: width * 0.245
-                                        color: "black"
-                                    }
-                                }
                                 Rectangle {
                                     id: tileFill
-                                    width: cell.fboTile
-                                    height: cell.fboTile
+                                    width: 1
+                                    height: 1
                                     color: domCanvas.dom
                                     visible: false
-                                    layer.enabled: root.iconTile && !cell.isSep && !cell.thumbReady
                                 }
                                 MultiEffect {
                                     id: fillFx
                                     visible: false
                                     source: tileFill
-                                    width: cell.fboTile
-                                    height: cell.fboTile
+                                    width: 1
+                                    height: 1
                                     saturation: root.iconTint ? -0.75 * root.iconTintStrength : 0.0
                                     colorization: root.iconTint ? 1.0 * root.iconTintStrength : 0.0
                                     brightness: (ma.pressed ? -0.3 : 0.0) + (root.iconTint ? 0.14 * root.iconTintStrength : 0.0)
@@ -3237,10 +3223,27 @@ Scope {
                                     id: fillTex
                                     readonly property bool needed: root.iconTile && !cell.isSep && !cell.thumbReady
                                     sourceItem: needed ? fillFx : null
-                                    textureSize: cell.fboTexTile
+                                    textureSize: Qt.size(1, 1)
                                     hideSource: true
-                                    live: needed && !ui.tucked
+                                    live: false
                                     visible: false
+                                    onNeededChanged: if (needed) scheduleUpdate()
+                                    onSourceItemChanged: if (sourceItem) scheduleUpdate()
+                                    Connections {
+                                        target: domCanvas
+                                        function onDomChanged() { fillTex.scheduleUpdate() }
+                                    }
+                                    Connections {
+                                        target: fillFx
+                                        function onColorizationChanged() { fillTex.scheduleUpdate() }
+                                        function onColorizationColorChanged() { fillTex.scheduleUpdate() }
+                                    }
+                                    Connections {
+                                        target: root
+                                        function onIconTintChanged() { fillTex.scheduleUpdate() }
+                                        function onIconTintStrengthChanged() { fillTex.scheduleUpdate() }
+                                        function onIconTintColorChanged() { fillTex.scheduleUpdate() }
+                                    }
                                 }
                                 ShaderEffect {
                                     visible: root.iconTile && !cell.isSep && !cell.thumbReady
@@ -3701,7 +3704,7 @@ Scope {
                                         Image {
                                             anchors.centerIn: parent; width: 32; height: 32
                                             source: fanItem.modelData.isImage ? FileUrl.fromPath(fanItem.modelData.path)
-                                                    : root.iconSrc(fanItem.modelData.isDir ? "folder" : "text-x-generic")
+                                                    : (fanItem.modelData.isDir ? Quickshell.iconPath("folder", true) : Quickshell.iconPath("text-x-generic", true))
                                             sourceSize: Qt.size(64, 64); fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
                                         }
                                     }
@@ -3773,7 +3776,7 @@ Scope {
                                                 Image {
                                                     anchors.horizontalCenter: parent.horizontalCenter; y: 8; width: 38; height: 38
                                                     source: sgCell.modelData.isImage ? FileUrl.fromPath(sgCell.modelData.path)
-                                                            : root.iconSrc(sgCell.modelData.isDir ? "folder" : "text-x-generic")
+                                                            : (sgCell.modelData.isDir ? Quickshell.iconPath("folder", true) : Quickshell.iconPath("text-x-generic", true))
                                                     sourceSize: Qt.size(76, 76); fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
                                                 }
                                                 Text {

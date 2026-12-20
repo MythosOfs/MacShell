@@ -2,6 +2,7 @@
 // Weather / Calendar / Clock / Player widgets.
 // sizes: Small 168x168 · Medium 358x168 · Large 358x354 (times scaleF, the widget size slider)
 import QtQuick
+import "shared/FileUrl.js" as FileUrl
 import QtQuick.Effects
 import "shared/I18n.js" as I18n
 import "shared"
@@ -61,7 +62,7 @@ Item {
     Image {
         id: img
         anchors.fill: parent
-        source: w.mediaUrl
+        source: FileUrl.fromPath(w.mediaUrl)
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         smooth: true

@@ -3,6 +3,7 @@
 // sizes: Small 168x168 · Medium 358x168 · Large 358x354 (times scaleF)
 
 import QtQuick
+import "shared/FileUrl.js" as FileUrl
 import QtQuick.Effects
 
 Item {
@@ -84,7 +85,7 @@ Item {
     AnimatedImage {
         id: gif
         anchors.fill: parent
-        source: w.mediaUrl
+        source: FileUrl.fromPath(w.mediaUrl)
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         smooth: true

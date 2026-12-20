@@ -14,6 +14,7 @@ QML = Path("/usr/lib/qt6/bin/qml")
 MACSHELL = Path(__file__).resolve().parent.parent / "MacShell"
 SHARED = Path(__file__).resolve().parent.parent / "shared"
 BAR = MACSHELL / "MacBar.qml"
+BAR_SCREEN = MACSHELL / "MacBarScreen.qml"
 
 
 def block_at(src, marker):
@@ -55,7 +56,7 @@ import QtQuick
 import "file://%(dir)s/Fonts.js" as Fonts
 Item {
     width: 400; height: 40
-    QtObject { id: root; property string clockText: "12:00"; property string boldFontFamily: "%(font)s"; property bool sidebarWidgets: false
+    QtObject { id: barRef; property string clockText: "12:00"; property string boldFontFamily: "%(font)s"; property bool sidebarWidgets: false
                function barWidgetEnabled(id) { return true; } }
     QtObject { id: rightRow; property var slotX: ({}); property string dragId: ""; property real dragDx: 0; property real dragDy: 0; property bool dragHideArmed: false }
     QtObject { id: ui; property string pop: ""; function openPop(a, b) { } }
@@ -67,9 +68,9 @@ Item {
     Timer {
         interval: 50; repeat: true; running: true
         onTriggered: {
-            if (k > 0) res[root.clockText] = { item: clockBtn.width, text: clockText.implicitWidth, right: clockText.x + clockText.width };
+            if (k > 0) res[barRef.clockText] = { item: clockBtn.width, text: clockText.implicitWidth, right: clockText.x + clockText.width };
             if (k >= texts.length) { console.log("RESULT " + JSON.stringify(res)); Qt.quit(); return; }
-            root.clockText = texts[k]; k++;
+            barRef.clockText = texts[k]; k++;
         }
     }
 }
@@ -122,7 +123,7 @@ class ClockWidth(unittest.TestCase):
     FONT = "Inter"
 
     def test_clock_width_does_not_follow_the_digits(self):
-        r = clock_widths(BAR.read_text(), self.FONT)
+        r = clock_widths(BAR_SCREEN.read_text(), self.FONT)
         # precondition: the font has proportional digits, otherwise this proves nothing (the unfixed item was 12:00 != 11:11)
         self.assertNotEqual(r["12:00"]["text"], r["11:11"]["text"], f"{self.FONT} has tabular digits here, pick a proportional font")
         for group in (["12:00", "11:11", "10:47"], ["Wed 9 Dec  12:00:00", "Wed 9 Dec  11:11:11"], ["1:11 PM", "8:08 PM"]):

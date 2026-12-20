@@ -34,12 +34,12 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
 // 4. MacBar.qml: single shw.snap Image with cache: false + crop ShaderEffectSource only while grabbing; preview bounds
 {
-    const src = read("MacShell/MacBar.qml") + "\n" + read("MacShell/SpotlightPanel.qml");
-    const snapImgs = src.match(/source:\s*shw\.snap/g) || [];
+    const src = read("MacShell/MacBar.qml") + "\n" + read("MacShell/MacBarScreen.qml") + "\n" + read("MacShell/SpotlightPanel.qml");
+    const snapImgs = src.match(/source:\s*FileUrl\.fromPath\(shw\.snap\)/g) || [];
     assert.equal(snapImgs.length, 1, "MacBar screenshot overlay must decode shw.snap only once");
-    assert.match(src, /id:\s*frozen;[^}]*source:\s*shw\.snap;[^}]*asynchronous:\s*true;\s*cache:\s*false/);
+    assert.match(src, /id:\s*frozen;[^}]*source:\s*FileUrl\.fromPath\(shw\.snap\);[^}]*asynchronous:\s*true;\s*cache:\s*false/);
     assert.match(src, /id:\s*cutLoader[\s\S]*?active:\s*shw\.grabbing\s*&&\s*shw\.hasSel\s*&&\s*frozen\.status\s*===\s*Image\.Ready[\s\S]*?sourceItem:\s*frozen[\s\S]*?live:\s*false/);
-    assert.match(src, /sourceComponent:\s*Item\s*\{[\s\S]*?AnimatedImage\s*\{[\s\S]*?source:\s*root\.fileUrl\(wc\.modelData\.preview\)[\s\S]*?sourceSize\.width:\s*Math\.max\(1,\s*Math\.round\(wcBox\.width \* Math\.max\(1,\s*Screen\.devicePixelRatio\)\)\)/);
+    assert.match(src, /sourceComponent:\s*Item\s*\{[\s\S]*?AnimatedImage\s*\{[\s\S]*?source:\s*FileUrl\.fromPath\(wc\.modelData\.preview\)[\s\S]*?sourceSize\.width:\s*Math\.max\(1,\s*Math\.round\(wcBox\.width \* Math\.max\(1,\s*Screen\.devicePixelRatio\)\)\)/);
     assert.match(src, /id:\s*peekImg[\s\S]*?cache:\s*false/);
     assert.doesNotMatch(src, /id:\s*peekImg[\s\S]*?Qt\.size\(1920,\s*1920\)/);
 }
@@ -78,9 +78,10 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
     const md = read("MacShell/MacDock.qml");
     assert.match(md, /id:\s*oldSv[\s\S]*?layer\.enabled:\s*oldSnap\.visible\s*&&\s*oldSv\.hasContent\s*===\s*true/);
     assert.match(md, /id:\s*gsv[\s\S]*?layer\.enabled:\s*gsv\.visible/);
-    assert.match(md, /id:\s*wpNext[\s\S]*?source:\s*targetSrc\s*!==\s*wpShown\.source\s*\?\s*targetSrc\s*:\s*""/);
-    assert.match(md, /id:\s*tileMask[\s\S]*?layer\.enabled:\s*root\.iconTile\s*&&\s*!cell\.isSep\s*&&\s*!cell\.thumbReady/);
-    assert.match(md, /id:\s*tileFill[\s\S]*?layer\.enabled:\s*root\.iconTile\s*&&\s*!cell\.isSep\s*&&\s*!cell\.thumbReady/);
+    assert.match(md, /id:\s*wpNext[\s\S]*?source:\s*bd\.targetPath\s*!==\s*bd\.shownPath\s*\?\s*FileUrl\.fromPath\(bd\.targetPath\)\s*:\s*""/);
+    assert.doesNotMatch(md, /id:\s*tileMask/);
+    assert.match(md, /id:\s*tileFill[\s\S]*?width:\s*1\s*height:\s*1/);
+    assert.match(md, /id:\s*fillTex[\s\S]*?textureSize:\s*Qt\.size\(1,\s*1\)[\s\S]*?live:\s*false/);
     assert.match(md, /id:\s*badge[\s\S]*?asynchronous:\s*true/);
 }
 

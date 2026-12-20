@@ -11,7 +11,7 @@ function loadPragmaLib(relPath, exportsList) {
 }
 
 const MB = loadPragmaLib("MacShell/MenuBar.js", ["dismissSurfaceHeight", "dismissMaskHeight", "shouldDismissOnHyprEvent"]);
-const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8") + "\n" + readFileSync(new URL("../MacShell/MacBarScreen.qml", import.meta.url), "utf8");
 
 // ── Geometry: open menus/popovers get a temporary full-monitor click-away surface + mask ──
 for (const screenH of [1080, 1440, 2160]) {
@@ -72,11 +72,11 @@ for (const screenH of [1080, 1440]) {
 
 // ── Wiring in MacBar.qml: every menu/popover feeds the same modal state, no stale collapse delay ──
 assert.doesNotMatch(bar, /popExpanded|popCollapseT/, "no delayed tall-layer state may keep the surface expanded after close");
-assert.match(bar, /readonly property int wantH: MenuBar\.dismissSurfaceHeight\(screenH, root\.barH, root\.popRoom, ui\.modalOpen, ui\.toastsShown,/,
+assert.match(bar, /readonly property int wantH: MenuBar\.dismissSurfaceHeight\(screenH, barRef\.barH, barRef\.popRoom, ui\.modalOpen, ui\.toastsShown,/,
     "macbar layer height must use the testable dismiss geometry");
-assert.match(bar, /readonly property int screenH: Math\.max\(root\.barH, Math\.round\(win\.modelData && win\.modelData\.height > 0/,
+assert.match(bar, /readonly property int screenH: Math\.max\(barRef\.barH, Math\.round\(win\.modelData && win\.modelData\.height > 0/,
     "macbar layer height must follow the per-screen monitor height");
-assert.match(bar, /height: MenuBar\.dismissMaskHeight\(ui\.modalOpen, win\.screenH, root\.barH, win\.barShown, win\.barAutoHidden\)/,
+assert.match(bar, /height: MenuBar\.dismissMaskHeight\(ui\.modalOpen, win\.screenH, barRef\.barH, win\.barShown, win\.barAutoHidden\)/,
     "input mask must reset exactly to the bar height when no menu is open");
 
 const modalLine = bar.match(/readonly property bool modalVisible:([^\n]+)/);

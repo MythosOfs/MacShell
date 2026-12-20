@@ -1638,9 +1638,9 @@ Scope {
                                     sourceSize: Qt.size(width * 2, height * 2)
                                     asynchronous: true; cache: true; smooth: true
                                     fillMode: Image.PreserveAspectFit
-                                    source: gcell.modelData !== "" ? gcell.src
-                                        : ((glyphSheet.tint !== "" && Quickshell.iconPath("folder_color_" + glyphSheet.tint, true) !== "") ? Quickshell.iconPath("folder_color_" + glyphSheet.tint, true)
-                                           : (root.dock && root.dock.iconSrc ? root.dock.iconSrc("folder") : Quickshell.iconPath("folder")))
+                                    source: gcell.modelData !== "" ? Quickshell.iconPath(("folder_color_" + (glyphSheet.tint || "blue") + "_" + gcell.modelData).replace(/[^A-Za-z0-9_-]/g, "_"), true)
+                                        : ((glyphSheet.tint !== "" && Quickshell.iconPath(("folder_color_" + glyphSheet.tint).replace(/[^A-Za-z0-9_-]/g, "_"), true) !== "") ? Quickshell.iconPath(("folder_color_" + glyphSheet.tint).replace(/[^A-Za-z0-9_-]/g, "_"), true)
+                                           : Quickshell.iconPath("folder", "application-x-executable"))
                                 }
                                 Text {
                                     anchors.horizontalCenter: parent.horizontalCenter

@@ -11,6 +11,7 @@
 //   pictureReady() / pictureFailed()
 //   closeRequested()       the x button was pressed
 import QtQuick
+import "shared/FileUrl.js" as FileUrl
 
 Item {
     id: ps
@@ -122,7 +123,7 @@ Item {
         mipmap: false
         fillMode: Image.PreserveAspectFit
         sourceSize: Qt.size(Math.max(1, Math.round(ps.maxW)), Math.max(1, Math.round(ps.maxH)))
-        source: ps.source
+        source: FileUrl.fromPath(ps.source)
         onStatusChanged: {
             if (status === Image.Ready) ps.pictureReady();
             else if (status === Image.Error) ps.pictureFailed();

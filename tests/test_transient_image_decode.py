@@ -152,7 +152,7 @@ class TransientImageDecode(unittest.TestCase):
         blocks = {
             "INSPECTOR": block(eco, "visible: !!(root.finderSelected && root.finderSelected.isImage)"),
             "MARKUP": block(cap, "id: mkImg"),
-            "GHOST": block(spot, "source: clipGhost.en && clipGhost.en.thumb ? clipGhost.en.thumb"),
+            "GHOST": block(spot, "source: clipGhost.en && clipGhost.en.thumb ? FileUrl.fromPath(clipGhost.en.thumb)"),
         }
         cls.runs = {}
         with tempfile.TemporaryDirectory() as d:

@@ -8,7 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const barSrc = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const barSrc = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8") + "\n" + readFileSync(new URL("../MacShell/MacBarScreen.qml", import.meta.url), "utf8");
 const mbSrc = readFileSync(new URL("../MacShell/MenuBar.js", import.meta.url), "utf8").replace(/^\s*\.pragma\s+library\s*/m, "");
 const txSrc = readFileSync(new URL("../MacShell/LiveTranscribePopover.qml", import.meta.url), "utf8");
 const shellSrc = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
@@ -337,9 +337,9 @@ test("R2-PERF-005: MacBar connects to shell.qml central hub (0 idle screencast w
     assert.match(barSrc, /target:\s*root\.hasHyprHub \? root\.hub : null\s*\n\s*function onHyprRawEvent\(name, data\) \{ root\.handleKbHyprEvent/);
     assert.match(barSrc, /target:\s*root\.hasHyprHub \? root\.hub : null\s*\n\s*function onHyprWindowEvent\(name, data\) \{ root\.handleCoverHyprEvent/);
     assert.match(barSrc, /target:\s*root\.hasHyprHub \? root\.hub : null\s*\n\s*function onHyprRawEvent\(name, data\) \{ root\.handleGameHyprEvent/);
-    assert.match(barSrc, /target:\s*\(ui\.modalOpen && root\.hasHyprHub\) \? root\.hub : null\s*\n\s*function onHyprRawEvent\(name, data\) \{ ui\.handleDismissHyprEvent/);
+    assert.match(barSrc, /target:\s*\(ui\.modalOpen && barRef\.hasHyprHub\) \? barRef\.hub : null\s*\n\s*function onHyprRawEvent\(name, data\) \{ ui\.handleDismissHyprEvent/);
 
-    const fallbackConns = barSrc.match(/target:\s*(?:root\.hasHyprHub \? null : Hyprland|\(ui\.modalOpen && !root\.hasHyprHub\) \? Hyprland : null)/g) || [];
+    const fallbackConns = barSrc.match(/target:\s*(?:root\.hasHyprHub \? null : Hyprland|\(ui\.modalOpen && !barRef\.hasHyprHub\) \? Hyprland : null)/g) || [];
     assert.equal(fallbackConns.length, 4, "all 4 Hyprland listeners have standalone fallbacks gated by !hasHyprHub");
 
     // End-to-end simulation: shell.qml central onRawEvent -> MacBar hub consumers
@@ -457,8 +457,8 @@ test("R2-PERF-004: all infinite animations in MacBar.qml and LiveTranscribePopov
         const actWaveRow = { visible: st.actKind === "wave" && st.visible };
         const actWaveBar = { visible: actWaveRow.visible };
         const actPulseDot = { visible: st.actKind !== "wave" && st.visible };
-        const animActive = new Function("visible", "actPulse", "liveActBtn", "win", "rightRow", "overflowPop", "root",
-            `return !!(${animActiveExpr});`)(st.visible, st.actPulse, st.liveActBtn, st.win, st.rightRow, st.overflowPop, st.root);
+        const animActive = new Function("visible", "actPulse", "liveActBtn", "win", "rightRow", "overflowPop", "root", "barRef",
+            `return !!(${animActiveExpr});`)(st.visible, st.actPulse, st.liveActBtn, st.win, st.rightRow, st.overflowPop, st.root, st.root);
         const actPill = { animActive };
         const wave = new Function("actWaveBar", "actWaveRow", "actPill", `return !!(${waveRunExpr});`)(actWaveBar, actWaveRow, actPill);
         const dot = new Function("actPulseDot", "actPill", `return !!(${dotRunExpr});`)(actPulseDot, actPill);

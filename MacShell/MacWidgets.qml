@@ -1102,7 +1102,7 @@ Scope {
                     sourceComponent: WidgetGlassSource {
                         screenW: win.modelData.width
                         screenH: win.modelData.height
-                        wallUrl: root.fileUrl(root.wallpaperFor(win.modelData.name))
+                        wallUrl: FileUrl.fromPath(root.wallpaperFor(win.modelData.name))
                         wallVideo: root.liveWallVideo
                         sharedWall: deskWall
                         glassBlur: root.glassBlur

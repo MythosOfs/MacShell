@@ -61,7 +61,7 @@ Item {
                             Image {
                                 visible: clipGhost.en && clipGhost.en.kind === "image"
                                 anchors.fill: parent; anchors.margins: 6
-                                source: clipGhost.en && clipGhost.en.thumb ? clipGhost.en.thumb : ""
+                                source: clipGhost.en && clipGhost.en.thumb ? FileUrl.fromPath(clipGhost.en.thumb) : ""
                                 sourceSize: Qt.size(72, 72)          // same request as the clipboard row: pixmap cache hit
                                 fillMode: Image.PreserveAspectCrop; asynchronous: true
                             }
@@ -160,7 +160,7 @@ Item {
                                     visible: spPreviewPane.isImage
                                     width: parent.width
                                     height: Math.max(90, parent.height - 68)
-                                    source: spPreviewPane.isImage ? (spPreviewPane.item.preview || FileUrl.fromPath(spPreviewPane.item.filePath)) : ""
+                                    source: spPreviewPane.isImage ? FileUrl.fromPath(spPreviewPane.item.preview || spPreviewPane.item.filePath) : ""
                                     sourceSize: Qt.size(512, 512)
                                     fillMode: Image.PreserveAspectFit
                                     asynchronous: true; smooth: true
@@ -295,7 +295,7 @@ Item {
                             Image {
                                 id: peekImg
                                 anchors.fill: parent; anchors.margins: 8
-                                source: shotPeek.src
+                                source: FileUrl.fromPath(shotPeek.src)
                                 sourceSize: Qt.size(Math.max(1, Math.ceil(960 * Math.max(1, Screen.devicePixelRatio))),
                                                     Math.max(1, Math.ceil(720 * Math.max(1, Screen.devicePixelRatio))))
                                 fillMode: Image.PreserveAspectFit
@@ -995,7 +995,7 @@ Item {
                                                 Rectangle { anchors.fill: parent; radius: 10; color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06) }
                                                 Image {
                                                     anchors.fill: parent
-                                                    source: cr.modelData.kind === "image" ? cr.modelData.thumb : ""
+                                                    source: cr.modelData.kind === "image" ? FileUrl.fromPath(cr.modelData.thumb) : ""
                                                     sourceSize: Qt.size(72, 72)
                                                     fillMode: Image.PreserveAspectCrop
                                                     asynchronous: true

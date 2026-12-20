@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const read = (f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8");
-const bar = read("MacBar");
+const bar = read("MacBar") + "\n" + read("MacBarScreen");
 
 // the complete `Loader { ... }` that declares `id: <id>`
 function loaderBlock(id) {
