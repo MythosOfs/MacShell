@@ -2,8 +2,10 @@
 """Tests for the check gate scheduler, static-check caches and quiet-tail planning."""
 from __future__ import annotations
 
+import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -44,7 +46,7 @@ class PyExpectedParityTests(unittest.TestCase):
                 f"{block}\n"
                 'for pid in "${py_expected_pids[@]}"; do wait "$pid" || exit 1; done\n'
                 "total=0\n"
-                'for ((i = 0; i < py_count_k; i++)); do [ -r "$work/py_expected.$i" ] || continue; total=$((total + $(cat "$work/py_expected.$i"))); done\n'
+                'for ((i = 0; i < py_count_k; i++)); do [ -s "$work/py_expected.$i" ] || continue; total=$((total + $(cat "$work/py_expected.$i"))); done\n'
                 'echo "$total"\n'
             )
             r = subprocess.run(
@@ -147,10 +149,24 @@ class StaticCacheTests(unittest.TestCase):
             files = list(cache_dir.glob("*.plan"))
             self.assertEqual(len(files), 1)
             original = files[0].read_text(encoding="utf-8")
-            files[0].write_text("CACHE_SENTINEL\n", encoding="utf-8")
+            cached_payload = json.loads(original)
+            self.assertEqual(len(files), 1, "split plan cache must be one atomic file")
+            self.assertFalse(any(p.is_dir() for p in cache_dir.iterdir()), "no sidecar args cache directory")
+            files[0].write_text(json.dumps({"plan": ["CACHE_SENTINEL"], "args": {}}), encoding="utf-8")
             hit = plan("test_screenshot_search")
             self.assertEqual(hit.stdout, "CACHE_SENTINEL\n", "second plan must be served from cache")
             files[0].write_text(original, encoding="utf-8")
+            fresh_args = root / "fresh-args"
+            fresh_args.mkdir()
+            cached_hit = subprocess.run(
+                ["bash", "-c",
+                 f"cache_base={str(cache)!r}\n{fn}\nplan_split {str(fresh_args)!r} test_screenshot_search\n"],
+                cwd=str(ROOT), env=_clean_env(), capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(cached_hit.returncode, 0, cached_hit.stderr)
+            self.assertEqual(cached_hit.stdout.splitlines(), cached_payload["plan"])
+            self.assertTrue((fresh_args / "pyb-test_screenshot_search-s1").is_file(), "cache hit must recreate batch args")
+            self.assertTrue((fresh_args / "pyb-test_screenshot_search-s2").is_file(), "cache hit must recreate batch args")
 
             r5 = plan("test_r5_wave7_scripts_net")
             self.assertEqual(r5.returncode, 0, r5.stderr)
@@ -240,6 +256,122 @@ class StaticCacheTests(unittest.TestCase):
             self.assertEqual(bypass.returncode, 0, bypass.stderr)
             self.assertIn("pym-test_screenshot_search.ShotFinishScriptTest", bypass.stdout)
             self.assertFalse(fresh_cache.exists(), "nocache plan must not create cache dir")
+
+
+class ShellSyntaxCacheTests(unittest.TestCase):
+    def _shell_syntax_fn(self) -> str:
+        return _slice("shell_syntax_check() {", "# Single source of truth for cache policy exceptions.")
+
+    def _run_check(self, files: list[Path], cache: Path, nocache: bool = False) -> subprocess.CompletedProcess[str]:
+        fn = self._shell_syntax_fn()
+        env = _clean_env()
+        if nocache:
+            env["MACSHELL_CHECK_NOCACHE"] = "1"
+        harness = (
+            "fail=0\n"
+            'run() { "$@" || fail=1; }\n'
+            f"cache_base={str(cache)!r}\n"
+            f"sh_files={shlex.quote(' '.join(str(p) for p in files))}\n"
+            f"{fn}\n"
+            "shell_syntax_check\n"
+            'exit "$fail"\n'
+        )
+        return subprocess.run(
+            ["bash", "-c", harness], cwd=str(ROOT), env=env,
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def test_shell_syntax_cache_hits_bypass_and_reports_each_failing_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="macshell-r8-shsyn-") as td:
+            root = Path(td)
+            a = root / "a.sh"
+            b = root / "b.sh"
+            a.write_text("#!/bin/bash\nx=1\n", encoding="utf-8")
+            b.write_text("#!/bin/sh\nx=2\n", encoding="utf-8")
+            cache = root / "cache"
+
+            cold = self._run_check([a, b], cache)
+            self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
+            self.assertIn("shell syntax: 2 ran, 0 cached", cold.stdout)
+            self.assertEqual(len(list((cache / "sh-syntax").glob("*.ok"))), 2)
+
+            warm = self._run_check([a, b], cache)
+            self.assertEqual(warm.returncode, 0, warm.stdout + warm.stderr)
+            self.assertIn("shell syntax: 0 ran, 2 cached", warm.stdout)
+
+            bypass_cache = root / "bypass-cache"
+            bypass = self._run_check([a, b], bypass_cache, nocache=True)
+            self.assertEqual(bypass.returncode, 0, bypass.stdout + bypass.stderr)
+            self.assertIn("shell syntax: 2 ran, 0 cached", bypass.stdout)
+            self.assertFalse(bypass_cache.exists(), "nocache shell syntax must not create cache dir")
+
+            bad1 = root / "bad1.sh"
+            bad2 = root / "bad2.sh"
+            bad1.write_text('#!/bin/bash\necho "unclosed\n', encoding="utf-8")
+            bad2.write_text('#!/bin/sh\necho "also unclosed\n', encoding="utf-8")
+            bad_cache = root / "bad-cache"
+            bad = self._run_check([bad1, bad2], bad_cache)
+            self.assertNotEqual(bad.returncode, 0, "two unclosed quotes must fail")
+            self.assertIn(str(bad1), bad.stdout + bad.stderr)
+            self.assertIn(str(bad2), bad.stdout + bad.stderr)
+            self.assertEqual(list((bad_cache / "sh-syntax").glob("*.ok")), [], "syntax failures must not be cached")
+
+
+class SplitPlanCacheSoundnessTests(unittest.TestCase):
+    def _planfn(self) -> str:
+        return _slice("# Plan same-module splits", "python_syntax_check() {")
+
+    def _plan(self, fn: str, args: Path, cache: Path, mod: str, nocache: bool = False) -> subprocess.CompletedProcess[str]:
+        env = _clean_env()
+        if nocache:
+            env["MACSHELL_CHECK_NOCACHE"] = "1"
+        harness = (
+            f"cache_base={str(cache)!r}\n"
+            f"{fn}\n"
+            f"plan_split {str(args)!r} {mod}\n"
+        )
+        return subprocess.run(
+            ["bash", "-c", harness], cwd=str(ROOT), env=env,
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def test_plan_py_change_invalidates_cache(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="macshell-r8-plankey-") as td:
+            root = Path(td)
+            cache = root / "cache"
+            args = root / "args"
+            args.mkdir()
+            fn = self._planfn()
+            first = self._plan(fn, args, cache, "test_screenshot_search")
+            self.assertEqual(first.returncode, 0, first.stderr)
+            files = list((cache / "split-plan").glob("*.plan"))
+            self.assertEqual(len(files), 1)
+
+            changed = fn.replace("def flat(s):", "def flat(s):  # cache-key probe", 1)
+            self.assertNotEqual(changed, fn)
+            second = self._plan(changed, args, cache, "test_screenshot_search")
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(second.stdout, first.stdout)
+            files = list((cache / "split-plan").glob("*.plan"))
+            self.assertEqual(len(files), 2, "changed plan_py must produce a new cache key")
+            self.assertEqual(len(list((cache / "split-plan").glob("*.args"))), 0)
+
+    def test_import_fallback_is_not_cached(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="macshell-r8-planfall-") as td:
+            root = Path(td)
+            cache = root / "cache"
+            args = root / "args"
+            args.mkdir()
+            mod = f"test_r8_fallback_probe_{os.getpid()}"
+            probe = ROOT / "tests" / f"{mod}.py"
+            probe.write_text('raise ImportError("transient probe failure")\n', encoding="utf-8")
+            try:
+                r = self._plan(self._planfn(), args, cache, mod)
+            finally:
+                probe.unlink(missing_ok=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.strip(), f"py-{mod}.py")
+            self.assertEqual(list((cache / "split-plan").glob("*.plan")), [], "fallback must never be cached")
 
 
 class QuietTailTests(unittest.TestCase):

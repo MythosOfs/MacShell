@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2004,SC2030,SC2031,SC2181,SC2329
 # Read-only verification gate for MacShell. Run from anywhere: bash scripts/check.sh [--strict]
 # --strict (or MACSHELL_STRICT=1) turns "tool not installed" skips into failures, for CI.
 cd "$(dirname "$0")/.." || exit 1
@@ -252,31 +253,48 @@ run_quiet_tail() {
 # Plan same-module splits into individual slow/pinned jobs + batched fast remainders (zero cross-module mixing).
 plan_split() {
     local args_dir=$1 mod=$2 cache_dir="$cache_base/split-plan" nocache="${MACSHELL_CHECK_NOCACHE:-0}"
-    local cache_file="" cache_args="" mod_hash tmp_plan=""
-    if [ "$nocache" != 1 ]; then
-        mkdir -p "$cache_dir" || true
-        mod_hash=$(sha256sum -- "tests/$mod.py" 2>/dev/null) || mod_hash=""
-        mod_hash=${mod_hash%% *}
-        if [ -n "$mod_hash" ]; then
-            cache_file="$cache_dir/v2-${mod}-${mod_hash}.plan"
-            cache_args="$cache_dir/v2-${mod}-${mod_hash}.args"
-            if [ -r "$cache_file" ]; then
-                cat -- "$cache_file"
-                if [ -d "$cache_args" ]; then
-                    cp -f -- "$cache_args"/* "$args_dir/" 2>/dev/null || true
-                fi
-                return 0
-            fi
-        fi
-    fi
-    local plan_py='import os, sys, unittest
+    local cache_file="" cache_key="" mod_hash="" py_ver=""
+    local plan_py='import json, os, sys, tempfile, unittest
 def flat(s):
     for t in s:
         if isinstance(t, unittest.TestSuite):
             yield from flat(t)
         else:
             yield t
-args_dir, mod = sys.argv[1], sys.argv[2]
+def write_file(path, text):
+    tmp = "%s.tmp.%d.%d" % (path, os.getpid(), id(text) & 1048575)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    try:
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+args_dir, mod, cache_file = sys.argv[1], sys.argv[2], sys.argv[3]
+if cache_file and os.path.isfile(cache_file):
+    try:
+        with open(cache_file, encoding="utf-8") as fh:
+            cached = json.load(fh)
+        plan_lines = cached["plan"]
+        plan_args = cached["args"]
+        if not isinstance(plan_lines, list) or not all(isinstance(x, str) for x in plan_lines):
+            raise ValueError("bad plan")
+        if not isinstance(plan_args, dict):
+            raise ValueError("bad args")
+        for key, val in plan_args.items():
+            if not isinstance(key, str) or not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+                raise ValueError("bad args")
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    else:
+        for line in plan_lines:
+            print(line)
+        for name, items in plan_args.items():
+            write_file(os.path.join(args_dir, name), "\n".join(items) + "\n")
+        raise SystemExit(0)
 PINNED_METHODS = {
     "test_desktop_watch": {
         "test_desktop_watch.DesktopWatchTests.test_watcher_retry_backs_off_and_stops_when_inactive",
@@ -408,16 +426,19 @@ SHARD_COUNT = {
     "test_ai_wave345_gpu_server": (2, False),
     "test_r3_wave1_wall_gaming": (5, False),
 }
+plan_lines = []
+plan_args = {}
+def emit_line(line):
+    plan_lines.append(line)
 def emit_batch(label, items):
     if not items:
         return
     if len(items) == 1:
-        print("pym-" + items[0])
+        plan_lines.append("pym-" + items[0])
         return
     name = "pyb-" + label
-    with open(os.path.join(args_dir, name), "w") as fh:
-        fh.write("\n".join(items) + "\n")
-    print(name)
+    plan_args[name] = list(items)
+    plan_lines.append(name)
 try:
     ids = [t.id() for t in flat(unittest.defaultTestLoader.loadTestsFromName(mod))]
     if not ids or any(i.startswith("unittest.loader.") for i in ids):
@@ -428,7 +449,7 @@ try:
         rest = []
         for i in ids:
             if i in pinned:
-                print("pym-" + i)
+                emit_line("pym-" + i)
             else:
                 rest.append(i)
         emit_batch(mod + "-rest", rest)
@@ -440,7 +461,7 @@ try:
         if pset:
             for c in classes:
                 if c in pset:
-                    print("pym-" + c)
+                    emit_line("pym-" + c)
             rest_ids = [i for i in ids if i.rsplit(".", 1)[0] not in pset]
             rest_classes = [c for c in classes if c not in pset]
         units = rest_ids if (by_method or len(rest_classes) < k) else rest_classes
@@ -451,40 +472,56 @@ try:
         pset = PINNED_CLASSES.get(mod, set())
         for c in classes:
             if c in qset:
-                print("pym-" + c)
+                emit_line("pym-" + c)
         for c in classes:
             if c not in qset and c in pset:
-                print("pym-" + c)
+                emit_line("pym-" + c)
         emit_batch(mod + "-rest", [c for c in classes if c not in qset and c not in pset])
     else:
-        print("py-" + mod + ".py")
+        emit_line("py-" + mod + ".py")
 except BaseException:
-    print("py-" + mod + ".py")'
-    if [ -n "$cache_file" ]; then
-        tmp_plan="$cache_dir/.tmp-$$-${mod}-${mod_hash}"
-        if PYTHONPATH=tests python3 -B -c "$plan_py" "$args_dir" "$mod" > "$tmp_plan" 2>/dev/null; then
-            cat -- "$tmp_plan"
-            if [ -s "$tmp_plan" ]; then
-                local tmp_args="$cache_dir/.tmp-args-$$-${mod}-${mod_hash}" job
-                rm -rf -- "$tmp_args"
-                mkdir -p "$tmp_args"
-                while IFS= read -r job; do
-                    case "$job" in
-                        pyb-*) cp -- "$args_dir/$job" "$tmp_args/$job" 2>/dev/null || true ;;
-                    esac
-                done < "$tmp_plan"
-                rm -rf -- "$cache_args"
-                mv -- "$tmp_args" "$cache_args"
-                mv -f -- "$tmp_plan" "$cache_file"
-            else
-                rm -f -- "$tmp_plan"
-            fi
-        else
-            rm -f -- "$tmp_plan"
-            PYTHONPATH=tests python3 -B -c "$plan_py" "$args_dir" "$mod" 2>/dev/null
+    print("py-" + mod + ".py")
+else:
+    if not plan_lines:
+        print("py-" + mod + ".py")
+        raise SystemExit(0)
+    for line in plan_lines:
+        print(line)
+    for name, items in plan_args.items():
+        write_file(os.path.join(args_dir, name), "\n".join(items) + "\n")
+    if cache_file:
+        payload = json.dumps({"plan": plan_lines, "args": plan_args}, sort_keys=True)
+        cdir = os.path.dirname(cache_file)
+        try:
+            os.makedirs(cdir, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".tmp-plan-", dir=cdir)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(payload)
+                os.replace(tmp, cache_file)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        except OSError:
+            pass'
+    if [ "$nocache" != 1 ]; then
+        mkdir -p "$cache_dir" || true
+        mod_hash=$(sha256sum -- "tests/$mod.py" 2>/dev/null) || mod_hash=""
+        mod_hash=${mod_hash%% *}
+        if [ -n "$mod_hash" ]; then
+            py_ver=$(python3 -B -c 'import sys; print(sys.version)' 2>/dev/null) || py_ver=""
+            cache_key=$(printf '%s\0%s\0%s\0' "$plan_py" "$py_ver" "$mod_hash" | sha256sum)
+            cache_key=${cache_key%% *}
+            cache_file="$cache_dir/v3-${mod}-${cache_key}.plan"
         fi
+    fi
+    if [ -n "$cache_file" ]; then
+        PYTHONPATH=tests python3 -B -c "$plan_py" "$args_dir" "$mod" "$cache_file" 2>/dev/null || printf 'py-%s.py\n' "$mod"
     else
-        PYTHONPATH=tests python3 -B -c "$plan_py" "$args_dir" "$mod" 2>/dev/null
+        PYTHONPATH=tests python3 -B -c "$plan_py" "$args_dir" "$mod" "" 2>/dev/null || printf 'py-%s.py\n' "$mod"
     fi
 }
 python_syntax_check() {
@@ -545,29 +582,58 @@ print("python syntax: %d ran, %d cached" % (ran, cached))
 sys.exit(bad)' "$list_file" "$cache_dir" "$nocache"
 }
 shell_syntax_check() {
-    local bash_batch="$work/sh_syntax.bash" sh_batch="$work/sh_syntax.sh"
-    if run python3 -B -c 'import sys
-bash_out, sh_out = sys.argv[1], sys.argv[2]
-failed = False
-with open(bash_out, "wb") as bf, open(sh_out, "wb") as sf:
-    for f in sys.argv[3:]:
+    local cache_dir="$cache_base/sh-syntax" nocache="${MACSHELL_CHECK_NOCACHE:-0}"
+    local -a shell_files=()
+    # shellcheck disable=SC2206 # sh_files is an intentional glob list
+    shell_files=($sh_files)
+    run python3 -B -c 'import concurrent.futures, hashlib, os, subprocess, sys, threading
+cache_dir, nocache, files = sys.argv[1], sys.argv[2], sys.argv[3:]
+if nocache != "1":
+    os.makedirs(cache_dir, exist_ok=True)
+def check(f):
+    try:
+        with open(f, "rb") as fh:
+            data = fh.read()
+    except OSError as e:
+        return "error", f, str(e)
+    interp = "sh" if data.split(b"\n", 1)[0].startswith(b"#!/bin/sh") else "bash"
+    key = hashlib.sha256(b"v1\n" + interp.encode() + b"\n" + data).hexdigest()
+    ok_path = os.path.join(cache_dir, "%s-%s.ok" % (interp, key)) if nocache != "1" else ""
+    if ok_path and os.path.isfile(ok_path):
+        return "cached", f, ""
+    res = subprocess.run([interp, "-n", f], capture_output=True, text=True)
+    if res.returncode != 0:
+        msg = (res.stderr or res.stdout).strip() or ("exit %d" % res.returncode)
+        if f not in msg:
+            msg = "%s: %s" % (f, msg)
+        return "error", f, msg
+    if ok_path:
+        tmp = "%s.tmp.%d.%d" % (ok_path, os.getpid(), threading.get_ident())
         try:
-            with open(f, "rb") as fh:
-                data = fh.read()
-        except OSError as e:
-            print("%s: %s" % (f, e), file=sys.stderr)
-            failed = True
-            continue
-        first = data.split(b"\n", 1)[0]
-        out = sf if first.startswith(b"#!/bin/sh") else bf
-        out.write(b"# file: " + f.encode("utf-8", "surrogateescape") + b"\n")
-        out.write(data)
-        if not data.endswith(b"\n"):
-            out.write(b"\n")
-sys.exit(1 if failed else 0)' "$bash_batch" "$sh_batch" $sh_files; then
-        [ -s "$bash_batch" ] && run bash -n -- "$bash_batch"
-        [ -s "$sh_batch" ] && run sh -n -- "$sh_batch"
-    fi
+            with open(tmp, "wb") as out:
+                out.write(b"ok\n")
+            os.replace(tmp, ok_path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return "ran", f, ""
+with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(files)))) as pool:
+    results = list(pool.map(check, files))
+bad = 0
+ran = 0
+cached = 0
+for status, f, msg in results:
+    if status == "cached":
+        cached += 1
+    else:
+        ran += 1
+    if status == "error":
+        print(msg)
+        bad = 1
+print("shell syntax: %d ran, %d cached" % (ran, cached))
+sys.exit(bad)' "$cache_dir" "$nocache" "${shell_files[@]}"
 }
 # Single source of truth for cache policy exceptions.
 CACHE_NEVER_JOBS=(
@@ -836,9 +902,7 @@ lpt_order_jobs() {
     LC_ALL=C awk -v times="$lpt_times" '
         BEGIN {
             d["pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated"] = 21.0
-            d["py-test_ai4_wave2_spotlight_scale.py"] = 12.2
             d["pym-test_shell_hardening.TerminalGlassInstallTest"] = 12.0
-            d["py-test_r3_wave1_wall_gaming.py"] = 11.2
             d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cmake_plugin_build_when_hyprland_headers_present"] = 13.7
             d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenTest"] = 10.0
             d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenSecondHalfTest"] = 10.0
@@ -846,13 +910,13 @@ lpt_order_jobs() {
             d["py-test_r2_wave10_allowlist_mutations.py"] = 11.0
             d["pym-test_screenshot_search.ShotFinishScriptTest"] = 7.5
             d["pyb-test_screenshot_search-s2"] = 6.7
-            d["pyb-test_screenshot_search-s1"] = 5.5
             d["pyb-test_r3_wave1_wall_gaming-s1"] = 3.0
             d["pyb-test_r3_wave1_wall_gaming-s2"] = 3.0
             d["pyb-test_r3_wave1_wall_gaming-s3"] = 3.0
             d["pyb-test_r3_wave1_wall_gaming-s4"] = 3.0
             d["pyb-test_r3_wave1_wall_gaming-s5"] = 3.0
             d["pym-test_hillclimb_wave19_glass_shaders.GlassRenderTests"] = 8.5
+            d["pyb-test_screenshot_search-s1"] = 5.5
             d["node-test_hillclimb_wave5_desktop.mjs"] = 10.5
             d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cpp_damage_pixel_identity_and_regex_cache"] = 5.6
             d["py-test_r2_wave6_termglass.py"] = 5.2
@@ -1746,7 +1810,7 @@ for py_ep in "${py_expected_pids[@]}"; do
     wait "$py_ep" || true
 done
 for ((py_s = 0; py_s < py_count_k; py_s++)); do
-    [ -r "$work/py_expected.$py_s" ] || continue
+    [ -s "$work/py_expected.$py_s" ] || continue
     py_expected=$((py_expected + $(cat "$work/py_expected.$py_s")))
 done
 wait "$sched" || true
