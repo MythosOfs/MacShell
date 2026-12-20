@@ -284,8 +284,7 @@ def _reindex_entry_name(idx: dict, eidx: int, old_name: str, new_name: str) -> N
 
 
 def _entry_trigram_index(idx: dict) -> dict[str, array]:
-    """Basename trigram postings, built on the first 3+ char name query and kept current by
-    _reindex_entry_name afterwards; loads and 1-2 char queries never pay for it."""
+    """Basename trigram postings, warmed in the background for snapshots; built on demand otherwise."""
     entry_trigrams = idx.get("entry_trigrams")
     if entry_trigrams is None:
         entry_trigrams = {}
@@ -297,6 +296,70 @@ def _entry_trigram_index(idx: dict) -> dict[str, array]:
         idx["entry_posting_count"] = count
         idx["ram_bytes"] = _index_ram_bytes(idx)
     return entry_trigrams
+
+
+def _warm_entry_trigrams_run(idx: dict, stop_ev: threading.Event, gate: threading.Event) -> None:
+    gate.wait(0.05)
+    while not stop_ev.is_set() and not _INDEX_STOP:
+        with _INDEX_LOCK:
+            if idx.get("entry_trigrams") is not None:
+                return
+            entries = list(idx["entries"])
+            version = idx.get("entry_version", 0)
+        trigrams: dict[str, array] = {}
+        count = 0
+        restarted = False
+        for eidx, item in enumerate(entries):
+            if (eidx & 255) == 0:
+                with _INDEX_LOCK:
+                    if stop_ev.is_set() or _INDEX_STOP or idx.get("entry_trigrams") is not None:
+                        return
+                    if idx.get("entry_version", 0) != version:
+                        restarted = True
+                        break
+            if item is not None:
+                count += _index_name_trigrams(trigrams, item[5], eidx)
+        if restarted:
+            continue
+        with _INDEX_LOCK:
+            if stop_ev.is_set() or _INDEX_STOP or idx.get("entry_trigrams") is not None:
+                return
+            if idx.get("entry_version", 0) != version:
+                continue
+            idx["entry_trigrams"] = trigrams
+            idx["entry_posting_count"] = count
+            idx["ram_bytes"] = _index_ram_bytes(idx)
+            return
+
+
+def _start_entry_trigram_warm(idx: dict) -> None:
+    if _INDEX_STOP or _INDEX_LOCK is None:
+        return
+    with _INDEX_LOCK:
+        if idx.get("entry_trigrams") is not None:
+            return
+        existing = idx.get("_warm_thread")
+        if existing is not None and existing.is_alive():
+            return
+        stop_ev = threading.Event()
+        gate = threading.Event()
+        idx["_warm_stop"] = stop_ev
+        thread = threading.Thread(target=_warm_entry_trigrams_run, args=(idx, stop_ev, gate),
+                                  name="spotlight-entry-trigrams", daemon=True)
+        idx["_warm_thread"] = thread
+    thread.start()
+    gate.set()
+
+
+def _stop_entry_trigram_warm(idx: dict | None) -> None:
+    if idx is None:
+        return
+    stop_ev = idx.get("_warm_stop")
+    if stop_ev is not None:
+        stop_ev.set()
+    thread = idx.get("_warm_thread")
+    if thread is not None and thread is not threading.current_thread():
+        thread.join()
 
 
 def _basename_trigram_entries(entry_trigrams: dict[str, array], entries: list,
@@ -334,13 +397,23 @@ def _intersect_sorted_arrays(lists: list) -> list[int] | array:
     if len(lists) == 1:
         return first
     cand = list(first)
+    cand_is_first = True
     bl = bisect_left
     for bucket in lists[1:]:
         blen = len(bucket)
         clen = len(cand)
         if clen == 0 or blen == 0:
             return []
-        if clen * 8 < blen:
+        small = clen if clen < blen else blen
+        large = blen if clen < blen else clen
+        if small >= 512 and large < small * 8:
+            if cand_is_first and clen == blen and bucket == first:
+                continue
+            a1 = set(cand)
+            a1.intersection_update(bucket)
+            cand = sorted(a1)
+            cand_is_first = False
+        elif clen * 8 < blen:
             nxt: list[int] = []
             append = nxt.append
             lo = 0
@@ -355,6 +428,7 @@ def _intersect_sorted_arrays(lists: list) -> list[int] | array:
                 else:
                     break
             cand = nxt
+            cand_is_first = False
         else:
             nxt = []
             append = nxt.append
@@ -374,6 +448,7 @@ def _intersect_sorted_arrays(lists: list) -> list[int] | array:
                 else:
                     j += 1
             cand = nxt
+            cand_is_first = False
         if not cand:
             return []
     return cand
@@ -491,6 +566,7 @@ def _inotify_add_watch(fd: int, path: str) -> int:
 def _close_root_inotify(idx: dict | None) -> None:
     if idx is None:
         return
+    _stop_entry_trigram_warm(idx)
     fd = idx.get("inotify_fd", -1)
     if fd >= 0:
         idx["inotify_fd"] = -1
@@ -549,6 +625,7 @@ def _root_remove_entry(idx: dict, fpath: str) -> None:
     _reindex_entry_name(idx, eidx, item[5] if item is not None else "", "")
     idx["entries"][eidx] = None
     idx["free_entry_slots"].append(eidx)
+    idx["entry_version"] = idx.get("entry_version", 0) + 1
 
 
 def _root_upsert_path(idx: dict, path: str) -> bool:
@@ -581,6 +658,8 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
     if eidx is not None:
         old_rec = entries[eidx]
         entries[eidx] = rec
+        if old_rec is None or old_rec[0] != path or old_rec[5] != rec[5]:
+            idx["entry_version"] = idx.get("entry_version", 0) + 1
         _reindex_entry_name(idx, eidx, old_rec[5] if old_rec is not None else "", rec[5])
     else:
         if len(entry_by_path) >= INDEX_MAX_ENTRIES:
@@ -593,6 +672,7 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
             eidx = len(entries)
             entries.append(rec)
         entry_by_path[path] = eidx
+        idx["entry_version"] = idx.get("entry_version", 0) + 1
         _reindex_entry_name(idx, eidx, "", rec[5])
     if idx["over_text_cap"]:
         return True
@@ -1171,6 +1251,7 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
         "unverified_text": text_cols[0],
         "entry_trigrams": None,
         "entry_posting_count": 0,
+        "entry_version": 0,
         "text_bytes": text_bytes,
         "posting_count": posting_count,
         "ram_bytes": ram_bytes,
@@ -1208,6 +1289,7 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
     idx["wd_to_dir"] = wd_to_dir
     idx["inotify_ok"] = inotify_ok
     _start_verify_text_async(idx)
+    _start_entry_trigram_warm(idx)
     return idx
 
 def _build_root_index(root: str) -> dict:
@@ -1397,6 +1479,7 @@ def _build_root_index(root: str) -> dict:
         "trigrams": trigrams,
         "entry_trigrams": None,
         "entry_posting_count": 0,
+        "entry_version": 0,
         "text_bytes": text_bytes,
         "posting_count": posting_count,
         "ram_bytes": ram_bytes,

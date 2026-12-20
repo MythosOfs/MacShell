@@ -297,9 +297,9 @@ def web_url(url: str) -> str:
 # ── Daemon-side provider caches ─────────────────────────────────────────────
 
 _CACHE_LOCK = threading.Lock()
-_BOOKMARKS_CACHE: dict[str, tuple[tuple[int, int, int], list[tuple[str, str, str, str, str, str]]]] = {}
+_BOOKMARKS_CACHE: dict[str, tuple[tuple[int, int, int], list[tuple[str, str, str, str, str, str]], dict[str, array] | None]] = {}
 _HISTORY_LOCK = threading.Lock()
-_HISTORY_CACHE: dict[str, tuple[tuple[int, int, int], object, list[tuple[str, str, int, str, str]]]] = {}
+_HISTORY_CACHE: dict[str, tuple[tuple[int, int, int], object, list[tuple[str, str, int, str, str, str, str, int]], dict[str, array] | None]] = {}
 _HISTORY_QUERY_CACHE: OrderedDict[tuple[str, tuple[int, int, int], str], list[dict]] = OrderedDict()
 _HISTORY_QUERY_CACHE_MAX = 64
 _ATEXIT_REGISTERED = False
@@ -378,6 +378,58 @@ def helium_dir() -> str:
     return os.path.join(config_home(), "net.imput.helium", "Default")
 
 
+_PROVIDER_TRIGRAM_TEXT_MAX = 8 * 1024 * 1024
+
+
+def _joined_trigram_index(joined: list[str]) -> dict[str, array] | None:
+    """Inverted trigram postings over pre-joined lowercase entry text (ascending entry order).
+
+    None means the entries are too large for the RAM cap and each query scans linearly.
+    """
+    total = 0
+    for text in joined:
+        total += len(text)
+        if total > _PROVIDER_TRIGRAM_TEXT_MAX:
+            return None
+    buckets: dict[str, list[int]] = {}
+    get = buckets.get
+    for idx, text in enumerate(joined):
+        for tg in {text[i:i + 3] for i in range(len(text) - 2)}:
+            bucket = get(tg)
+            if bucket is None:
+                buckets[tg] = [idx]
+            else:
+                bucket.append(idx)
+    return {tg: array("I", bucket) for tg, bucket in buckets.items()}
+
+
+def _trigram_candidates(index: dict[str, array] | None, q_low: str) -> list[int] | array | None:
+    """Ascending entry indexes whose joined text may contain q_low; None means scan linearly.
+
+    Whitespace queries keep the linear path because _score_fields also matches when the
+    words are scattered across different fields.
+    """
+    if index is None or len(q_low) < 3 or any(ch.isspace() for ch in q_low):
+        return None
+    lists = []
+    seen: set[str] = set()
+    for i in range(len(q_low) - 2):
+        tg = q_low[i:i + 3]
+        if tg in seen:
+            continue
+        seen.add(tg)
+        bucket = index.get(tg)
+        if not bucket:
+            return []
+        lists.append(bucket)
+    if len(lists) == 1:
+        return lists[0]
+    first = lists[0]
+    if all(bucket == first for bucket in lists[1:]):
+        return first
+    return _intersect_sorted_arrays(lists)
+
+
 def provide_bookmarks(query: str, deadline: float) -> list[dict]:
     path = os.path.join(helium_dir(), "Bookmarks")
     try:
@@ -391,7 +443,9 @@ def provide_bookmarks(query: str, deadline: float) -> list[dict]:
         return []
     with _CACHE_LOCK:
         cached = _BOOKMARKS_CACHE.get(path)
-    entries: list[tuple[str, str, str, str, str, str]] | None = cached[1] if (cached and cached[0] == stat_key) else None
+    fresh = cached is not None and cached[0] == stat_key
+    entries: list[tuple[str, str, str, str, str, str]] | None = cached[1] if fresh else None
+    trigrams: dict[str, array] | None = cached[2] if fresh else None
     if entries is None:
         try:
             import json
@@ -419,13 +473,17 @@ def provide_bookmarks(query: str, deadline: float) -> list[dict]:
             parsed.append((url, netloc, name, name.lower(), netloc.lower(), url.lower()))
         entries = parsed
         if completed:
+            trigrams = _joined_trigram_index([name_low + " " + url_low
+                                              for _url, _nl, _nm, name_low, _nll, url_low in entries])
             with _CACHE_LOCK:
                 if len(_BOOKMARKS_CACHE) >= 4:
                     _BOOKMARKS_CACHE.clear()
-                _BOOKMARKS_CACHE[path] = (stat_key, entries)
+                _BOOKMARKS_CACHE[path] = (stat_key, entries, trigrams)
     q = query.strip().lower()
     hits: list[dict] = []
-    for url, netloc, name, name_low, netloc_low, url_low in entries:
+    candidates = _trigram_candidates(trigrams, q)
+    for row_i in (range(len(entries)) if candidates is None else candidates):
+        url, netloc, name, name_low, netloc_low, url_low = entries[row_i]
         sc = _score_fields(q, (name_low, netloc_low, url_low))
         if sc:
             hits.append({"kind": "bookmark", "title": name or url, "sub": netloc,
@@ -438,12 +496,13 @@ def history_db_uri(path: str) -> str:
     return "file:" + quote(str(path)) + "?mode=ro&immutable=1"
 
 
-def _history_entries(con) -> list[tuple[str, str, int, str, str]]:
+def _history_entries(con) -> list[tuple[str, str, int, str, str, str, str, int]]:
+    import math
     rows = con.execute(
         "SELECT url, title, visit_count, last_visit_time FROM urls "
         "WHERE hidden = 0 ORDER BY visit_count DESC, last_visit_time DESC LIMIT 50000"
     ).fetchall()
-    entries: list[tuple[str, str, int, str, str]] = []
+    entries: list[tuple[str, str, int, str, str, str, str, int]] = []
     for url, title, visits, _last in rows:
         clean = web_url(str(url or ""))
         if not clean:
@@ -453,8 +512,23 @@ def _history_entries(con) -> list[tuple[str, str, int, str, str]]:
             visits_i = max(0, int(visits or 0))
         except (TypeError, ValueError):
             visits_i = 0
-        entries.append((clean, title_s, visits_i, clean.lower(), title_s.lower()))
+        url_low = clean.lower()
+        start = url_low.find("//")
+        if start >= 0:
+            start += 2
+            end = url_low.find("/", start)
+            netloc_low = url_low[start:end if end >= 0 else None]
+        else:
+            netloc_low = ""
+        netloc = clean.split("//", 1)[-1].split("/", 1)[0] if "//" in clean else ""
+        entries.append((clean, title_s, visits_i, url_low, title_s.lower(), netloc, netloc_low,
+                        min(10, int(math.log2(1 + visits_i)))))
     return entries
+
+
+def _history_trigram_index(entries: list[tuple[str, str, int, str, str, str, str, int]]) -> dict[str, array] | None:
+    return _joined_trigram_index([title_low + " " + url_low
+                                  for _u, _t, _v, url_low, title_low, _nl, _nll, _b in entries])
 
 
 def provide_history(query: str, deadline: float) -> list[dict]:
@@ -479,7 +553,6 @@ def provide_history(query: str, deadline: float) -> list[dict]:
     if time.monotonic() >= deadline:
         return []
     q_low = q.lower()
-    import math
     import sqlite3
     with _HISTORY_LOCK:
         cached = _HISTORY_CACHE.get(path)
@@ -490,6 +563,7 @@ def provide_history(query: str, deadline: float) -> list[dict]:
             _HISTORY_QUERY_CACHE.move_to_end(q_key)
             return q_hits
         entries = cached[2] if con is not None else None
+        trigrams = cached[3] if con is not None else None
         if con is None:
             if cached:
                 try:
@@ -535,7 +609,8 @@ def provide_history(query: str, deadline: float) -> list[dict]:
                     con.set_progress_handler(None, 0)
                 except sqlite3.Error:
                     pass
-            _HISTORY_CACHE[path] = (stat_key, con, entries)
+            trigrams = _history_trigram_index(entries)
+            _HISTORY_CACHE[path] = (stat_key, con, entries, trigrams)
             global _ATEXIT_REGISTERED
             if not _ATEXIT_REGISTERED:
                 import atexit
@@ -543,21 +618,15 @@ def provide_history(query: str, deadline: float) -> list[dict]:
                 _ATEXIT_REGISTERED = True
         assert entries is not None
         hits: list[dict] = []
-        for row_i, (url, title, visits, url_low, title_low) in enumerate(entries):
-            if (row_i & 63) == 0 and time.monotonic() >= deadline:
+        candidates = _trigram_candidates(trigrams, q_low)
+        scan = range(len(entries)) if candidates is None else candidates
+        for scan_i, row_i in enumerate(scan):
+            if (scan_i & 63) == 0 and time.monotonic() >= deadline:
                 return []
-            start = url_low.find("//")
-            if start >= 0:
-                start += 2
-                end = url_low.find("/", start)
-                netloc_low = url_low[start:end if end >= 0 else None]
-            else:
-                netloc_low = ""
+            url, title, _visits, url_low, title_low, netloc, netloc_low, bonus = entries[row_i]
             sc = _score_fields(q_low, (title_low, netloc_low, url_low))
             if not sc:
                 continue
-            netloc = url.split("//", 1)[-1].split("/", 1)[0] if "//" in url else ""
-            bonus = min(10, int(math.log2(1 + visits)))
             hits.append({"kind": "history", "title": title or url, "sub": netloc,
                          "score": sc + bonus, "action": {"type": "url", "url": url}})
             if len(hits) >= 40:
@@ -1136,13 +1205,23 @@ def _intersect_sorted_arrays(lists: list) -> list[int] | array:
     if len(lists) == 1:
         return first
     cand = list(first)
+    cand_is_first = True
     bl = bisect_left
     for bucket in lists[1:]:
         blen = len(bucket)
         clen = len(cand)
         if clen == 0 or blen == 0:
             return []
-        if clen * 8 < blen:
+        small = clen if clen < blen else blen
+        large = blen if clen < blen else clen
+        if small >= 512 and large < small * 8:
+            if cand_is_first and clen == blen and bucket == first:
+                continue
+            a1 = set(cand)
+            a1.intersection_update(bucket)
+            cand = sorted(a1)
+            cand_is_first = False
+        elif clen * 8 < blen:
             nxt: list[int] = []
             append = nxt.append
             lo = 0
@@ -1157,6 +1236,7 @@ def _intersect_sorted_arrays(lists: list) -> list[int] | array:
                 else:
                     break
             cand = nxt
+            cand_is_first = False
         else:
             nxt = []
             append = nxt.append
@@ -1176,6 +1256,7 @@ def _intersect_sorted_arrays(lists: list) -> list[int] | array:
                 else:
                     j += 1
             cand = nxt
+            cand_is_first = False
         if not cand:
             return []
     return cand
@@ -2270,30 +2351,46 @@ def _query_content_index(state: dict, query: str) -> list[dict] | None:
         if not cand:
             return []
         files = state["files"]
-        hits: list[dict] = []
+        named: list[int] = []
+        rest: list[int] = []
         for idx in cand:
             entry = files[idx]
             if entry is None:
                 continue
-            path, name, shown, raw_text, mt, _sz, _cost = entry
-            # Bodies are stored raw only; windowed lowering avoids a 512 KiB copy.
-            pos = _find_lowercase_pos(raw_text, ql)
-            if pos < 0:
-                continue
-            ls = raw_text.rfind("\n", 0, pos) + 1
-            le = raw_text.find("\n", pos)
-            if le < 0:
-                le = len(raw_text)
-            line_text = raw_text[ls:le].strip()
-            if ql not in line_text.lower():
-                for ln in raw_text.splitlines():
-                    if ql in ln.lower():
-                        line_text = ln.strip()
-                        break
-            sc = 50 + (10 if match_score(query, name) else 0)
-            hits.append((-sc, -mt, {"kind": "content", "title": name,
-                                    "sub": line_text[:120] + " · " + shown,
-                                    "score": sc, "action": {"type": "path", "path": path}}))
+            if match_score(query, entry[1]):
+                named.append(idx)
+            else:
+                rest.append(idx)
+        if not named and not rest:
+            return []
+        named.sort(key=lambda i: -files[i][4])
+        rest.sort(key=lambda i: -files[i][4])
+        hits: list[dict] = []
+        for sc, tier in ((60, named), (50, rest)):
+            for idx in tier:
+                if len(hits) >= 40:
+                    break
+                entry = files[idx]
+                path, name, shown, raw_text, mt, _sz, _cost = entry
+                # Bodies are stored raw only; windowed lowering avoids a 512 KiB copy.
+                pos = _find_lowercase_pos(raw_text, ql)
+                if pos < 0:
+                    continue
+                ls = raw_text.rfind("\n", 0, pos) + 1
+                le = raw_text.find("\n", pos)
+                if le < 0:
+                    le = len(raw_text)
+                line_text = raw_text[ls:le].strip()
+                if ql not in line_text.lower():
+                    for ln in raw_text.splitlines():
+                        if ql in ln.lower():
+                            line_text = ln.strip()
+                            break
+                hits.append((-sc, -mt, {"kind": "content", "title": name,
+                                        "sub": line_text[:120] + " · " + shown,
+                                        "score": sc, "action": {"type": "path", "path": path}}))
+            if len(hits) >= 40:
+                break
         if not hits:
             return []
         # Rank before capping so a strong/new hit behind low-index candidates wins.
