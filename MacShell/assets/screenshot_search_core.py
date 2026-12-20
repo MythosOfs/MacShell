@@ -1628,8 +1628,8 @@ def _inotify_state_valid(state) -> bool:
 
 
 def _apply_inotify_events(db, state, events) -> bool:
-    desktop = _Path(state["desktop_dir"])
-    home = _Path(state["home_dir"])
+    desktop = os.path.normpath(state["desktop_dir"])
+    home = os.path.normpath(state["home_dir"])
     touched = {}
     for wd, mask, name in events:
         if mask & _IN_REBUILD_MASK:
@@ -1646,32 +1646,52 @@ def _apply_inotify_events(db, state, events) -> bool:
         fname = os.fsdecode(name)
         path = os.path.join(dpath, fname)
         touched[path] = (dpath, fname)
+    valid = {}
+    removed = []
+    for path, (dpath, fname) in touched.items():
+        if os.path.splitext(fname)[1].lower() not in IMAGE_TYPES:
+            continue
+        if os.path.normpath(dpath) in (desktop, home) and not fname.lower().startswith("screenshot-"):
+            continue
+        try:
+            info = os.lstat(path)
+        except OSError:
+            info = None
+        if (info is not None and stat.S_ISREG(info.st_mode)
+                and 0 < info.st_size <= MAX_IMAGE_BYTES):
+            valid[path] = (fname, _h("file_stamp")(info), info.st_mtime_ns)
+        else:
+            removed.append(path)
     try:
+        existing = {}
+        valid_paths = list(valid)
+        for offset in range(0, len(valid_paths), 500):
+            chunk = valid_paths[offset:offset + 500]
+            placeholders = ",".join("?" * len(chunk))
+            for rowid, path, stamp in db.execute(
+                    f"SELECT id, path, stamp FROM shots_meta WHERE path IN ({placeholders})", chunk):
+                existing.setdefault(path, (rowid, stamp))
+        delete_ids = []
+        insert_rows = []
+        for path, (fname, stamp, modified) in valid.items():
+            row = existing.get(path)
+            if row is not None and row[1] == stamp:
+                continue
+            if row is not None:
+                delete_ids.append((row[0],))
+            insert_rows.append((fname, path, stamp, modified))
         with db:
-            for path, (dpath, fname) in touched.items():
-                if _Path(fname).suffix.lower() not in IMAGE_TYPES:
-                    continue
-                if _Path(dpath) in (desktop, home) and not fname.lower().startswith("screenshot-"):
-                    continue
-                try:
-                    info = os.lstat(path)
-                except OSError:
-                    info = None
-                valid = (info is not None and stat.S_ISREG(info.st_mode)
-                         and 0 < info.st_size <= MAX_IMAGE_BYTES)
-                if valid:
-                    stamp = _h("file_stamp")(info)
-                    row = db.execute("SELECT id, stamp FROM shots_meta WHERE path = ?", (path,)).fetchone()
-                    if row is not None and row[1] == stamp:
-                        continue
-                    if row is not None:
-                        db.execute("DELETE FROM shots_meta WHERE id = ?", (row[0],))
-                    db.execute(
-                        "INSERT INTO shots_meta(name, path, stamp, modified) VALUES (?, ?, ?, ?)",
-                        (fname, path, stamp, info.st_mtime_ns),
-                    )
-                else:
-                    db.execute("DELETE FROM shots_meta WHERE path = ?", (path,))
+            if delete_ids:
+                db.executemany("DELETE FROM shots_meta WHERE id = ?", delete_ids)
+            for offset in range(0, len(removed), 500):
+                chunk = removed[offset:offset + 500]
+                placeholders = ",".join("?" * len(chunk))
+                db.execute(f"DELETE FROM shots_meta WHERE path IN ({placeholders})", chunk)
+            if insert_rows:
+                db.executemany(
+                    "INSERT INTO shots_meta(name, path, stamp, modified) VALUES (?, ?, ?, ?)",
+                    insert_rows,
+                )
     except Exception:
         return False
     return True
@@ -2286,6 +2306,33 @@ def _client_idle() -> float:
     return 600.0
 
 
+_SPAWNED_DAEMONS: list = []
+_SPAWNED_DAEMONS_LOCK = None
+
+
+def _spawned_daemons_lock():
+    global _SPAWNED_DAEMONS_LOCK
+    if _SPAWNED_DAEMONS_LOCK is None:
+        _SPAWNED_DAEMONS_LOCK = _mod("threading").Lock()
+    return _SPAWNED_DAEMONS_LOCK
+
+
+def _open_lock_fd(path: str) -> int:
+    return os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+
+
+def _reap_spawned_daemons() -> None:
+    with _spawned_daemons_lock():
+        alive = []
+        for proc in _SPAWNED_DAEMONS:
+            try:
+                if proc.poll() is None:
+                    alive.append(proc)
+            except Exception:
+                pass
+        _SPAWNED_DAEMONS[:] = alive
+
+
 def _daemon_connect(timeout: float = 30.0):
     import socket
     path = _h("_daemon_socket_path")()
@@ -2310,17 +2357,20 @@ def _daemon_connect(timeout: float = 30.0):
     os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
     fcntl_mod = _mod("fcntl")
     sub = _mod("subprocess")
-    with open(path + ".lock", "a+", encoding="utf-8") as lock:
+    with os.fdopen(_open_lock_fd(path + ".lock"), "a+", encoding="utf-8") as lock:
         fcntl_mod.flock(lock.fileno(), fcntl_mod.LOCK_EX)
         try:
             return connect_once()
         except OSError:
             pass
+        _reap_spawned_daemons()
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         # Spawn daemon with -S -I -B (skip site-packages, isolate env, no bytecode).
-        sub.Popen([sys.executable, "-S", "-I", "-B", _ENTRY_SCRIPT, "serve"], env=env,
-                  stdin=sub.DEVNULL, stdout=sub.DEVNULL, stderr=sub.DEVNULL,
-                  start_new_session=True, close_fds=True)
+        proc = sub.Popen([sys.executable, "-S", "-I", "-B", _ENTRY_SCRIPT, "serve"], env=env,
+                         stdin=sub.DEVNULL, stdout=sub.DEVNULL, stderr=sub.DEVNULL,
+                         start_new_session=True, close_fds=True)
+        with _spawned_daemons_lock():
+            _SPAWNED_DAEMONS.append(proc)
         deadline = time.monotonic() + 5.0
         last_error = None
         while time.monotonic() < deadline:
@@ -2811,7 +2861,7 @@ def _daemon_index_request(req: dict) -> dict:
         directory = _h("storage")()
         directory.mkdir(parents=True, exist_ok=True)
         fcntl_mod = _mod("fcntl")
-        with (directory / "index.lock").open("a") as lock:
+        with os.fdopen(_open_lock_fd(str(directory / "index.lock")), "a", encoding="utf-8") as lock:
             try:
                 fcntl_mod.flock(lock.fileno(), fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
             except BlockingIOError:
@@ -2850,7 +2900,7 @@ def serve() -> int:
     except OSError:
         return 1
     # Serialize bind/probe on .bind.lock and publish socket atomically after chmod(0600) + listen(64).
-    bind_lock = open(path + ".bind.lock", "a+", encoding="utf-8")
+    bind_lock = os.fdopen(_open_lock_fd(path + ".bind.lock"), "a+", encoding="utf-8")
     srv = None
     bound_inode = None
     tmp_path = None
@@ -3642,7 +3692,7 @@ def main_cli(argv=None, description=None) -> int:
                 directory = _h("storage")()
                 directory.mkdir(parents=True, exist_ok=True)
                 fcntl_mod = _mod("fcntl")
-                with (directory / "index.lock").open("a") as lock:
+                with os.fdopen(_open_lock_fd(str(directory / "index.lock")), "a", encoding="utf-8") as lock:
                     try:
                         fcntl_mod.flock(lock.fileno(), fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
                     except BlockingIOError:
