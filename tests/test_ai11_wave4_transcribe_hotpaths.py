@@ -259,9 +259,13 @@ class PcmFrameRmsZeroCopyTests(unittest.TestCase):
 
     def test_failed_frames_rms_releases_the_local_views(self):
         buf = bytearray(ramp_pcm(0.5))
+        kept = None
         with mock.patch.object(lt, "frames_rms", side_effect=RuntimeError("boom")):
-            with self.assertRaises(RuntimeError):
+            try:
                 lt.pcm_frame_rms(buf)
+            except RuntimeError as exc:
+                kept = exc   # a logged traceback keeps the frame, and any lane view in it, alive
+        self.assertIsNotNone(kept)
         buf.extend(b"\x01\x02")   # a dangling buffer export would raise BufferError here
 
     def test_bytearray_caller_stays_resizable_after_success(self):
@@ -345,10 +349,14 @@ class PcmS16leToF32ZeroCopyTests(unittest.TestCase):
 
     def test_failed_python_fallback_releases_the_local_views(self):
         buf = bytearray(ramp_pcm(0.02))
+        kept = None
         with mock.patch.object(lt, "_s16le_to_f32_accel", return_value=None), \
                 mock.patch.object(lt, "map", side_effect=RuntimeError("boom"), create=True):
-            with self.assertRaises(RuntimeError):
+            try:
                 lt._pcm_s16le_to_f32(buf, ctypes)
+            except RuntimeError as exc:
+                kept = exc   # a logged traceback keeps the frame, and any lane view in it, alive
+        self.assertIsNotNone(kept)
         buf.extend(b"\x01\x02")
 
     def test_odd_length_bytearray_slice_is_released(self):
