@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from array import array
 from bisect import bisect_left
+from collections import OrderedDict
 import hashlib
 import os
+from operator import itemgetter
 import select
 import stat
 import struct
@@ -254,14 +256,12 @@ def _has_word_match(q: str, s: str) -> bool:
         start = idx + 1
 
 
-def match_score(query: str, *fields: str) -> int:
-    """0 = no match. Whole-field 100, prefix 90, word start 75, substring 55, all words somewhere 40."""
-    q = query.strip().lower()
+def _score_fields(q: str, fields_low) -> int:
+    """Score an already stripped/lowercased query against already lowercased fields."""
     if not q:
         return 0
     best = 0
-    for f in fields:
-        s = (f or "").lower()
+    for s in fields_low:
         if not s:
             continue
         if s == q:
@@ -274,10 +274,14 @@ def match_score(query: str, *fields: str) -> int:
             best = max(best, 55)
     if best == 0:
         words = q.split()
-        joined = " ".join((f or "").lower() for f in fields)
-        if len(words) > 1 and all(w in joined for w in words):
+        if len(words) > 1 and all(w in " ".join(fields_low) for w in words):
             best = 40
     return best
+
+
+def match_score(query: str, *fields: str) -> int:
+    """0 = no match. Whole-field 100, prefix 90, word start 75, substring 55, all words somewhere 40."""
+    return _score_fields(query.strip().lower(), [(f or "").lower() for f in fields])
 
 
 def web_url(url: str) -> str:
@@ -290,13 +294,14 @@ def web_url(url: str) -> str:
     return url if parts.scheme in ("http", "https") and parts.netloc else ""
 
 
-# ── Daemon-side provider caches (AI2-PERF-001) ──────────────────────────────
+# ── Daemon-side provider caches ─────────────────────────────────────────────
 
 _CACHE_LOCK = threading.Lock()
-_BOOKMARKS_CACHE: dict[str, tuple[tuple[int, int, int], list[tuple[str, str, str]]]] = {}
+_BOOKMARKS_CACHE: dict[str, tuple[tuple[int, int, int], list[tuple[str, str, str, str, str, str]]]] = {}
 _HISTORY_LOCK = threading.Lock()
 _HISTORY_CACHE: dict[str, tuple[tuple[int, int, int], object]] = {}
-_HISTORY_QUERY_CACHE: dict[tuple[str, tuple[int, int, int], str], list[dict]] = {}
+_HISTORY_QUERY_CACHE: OrderedDict[tuple[str, tuple[int, int, int], str], list[dict]] = OrderedDict()
+_HISTORY_QUERY_CACHE_MAX = 64
 _ATEXIT_REGISTERED = False
 _TTL_CACHE: dict[str, tuple[tuple, float, list]] = {}
 _DEFAULT_TTL_SEC = 0.5
@@ -385,7 +390,7 @@ def provide_bookmarks(query: str, deadline: float) -> list[dict]:
         return []
     with _CACHE_LOCK:
         cached = _BOOKMARKS_CACHE.get(path)
-    entries: list[tuple[str, str, str]] | None = cached[1] if (cached and cached[0] == stat_key) else None
+    entries: list[tuple[str, str, str, str, str, str]] | None = cached[1] if (cached and cached[0] == stat_key) else None
     if entries is None:
         try:
             import json
@@ -394,7 +399,7 @@ def provide_bookmarks(query: str, deadline: float) -> list[dict]:
         except (OSError, ValueError):
             return []
         from urllib.parse import urlsplit
-        parsed: list[tuple[str, str, str]] = []
+        parsed: list[tuple[str, str, str, str, str, str]] = []
         stack = [r for r in (data.get("roots") or {}).values() if isinstance(r, dict)]
         completed = True
         while stack:
@@ -408,16 +413,19 @@ def provide_bookmarks(query: str, deadline: float) -> list[dict]:
             url = web_url(str(node.get("url") or ""))
             if not url:
                 continue
-            parsed.append((url, urlsplit(url).netloc, str(node.get("name") or "")))
+            netloc = urlsplit(url).netloc
+            name = str(node.get("name") or "")
+            parsed.append((url, netloc, name, name.lower(), netloc.lower(), url.lower()))
         entries = parsed
         if completed:
             with _CACHE_LOCK:
                 if len(_BOOKMARKS_CACHE) >= 4:
                     _BOOKMARKS_CACHE.clear()
                 _BOOKMARKS_CACHE[path] = (stat_key, entries)
+    q = query.strip().lower()
     hits: list[dict] = []
-    for url, netloc, name in entries:
-        sc = match_score(query, name, netloc, url)
+    for url, netloc, name, name_low, netloc_low, url_low in entries:
+        sc = _score_fields(q, (name_low, netloc_low, url_low))
         if sc:
             hits.append({"kind": "bookmark", "title": name or url, "sub": netloc,
                          "score": sc + 6, "action": {"type": "url", "url": url}})
@@ -448,6 +456,7 @@ def provide_history(query: str, deadline: float) -> list[dict]:
     q = query.strip()
     if len(q) < 2:
         return []
+    q_low = q.lower()
     import math
     import sqlite3
     from urllib.parse import urlsplit
@@ -456,9 +465,10 @@ def provide_history(query: str, deadline: float) -> list[dict]:
         cached = _HISTORY_CACHE.get(path)
         con = cached[1] if (cached and cached[0] == stat_key) else None
         if con is not None:
-            q_key = (path, stat_key, q.lower())
+            q_key = (path, stat_key, q_low)
             q_hits = _HISTORY_QUERY_CACHE.get(q_key)
             if q_hits is not None:
+                _HISTORY_QUERY_CACHE.move_to_end(q_key)
                 return q_hits
         if con is None:
             if cached:
@@ -472,6 +482,10 @@ def provide_history(query: str, deadline: float) -> list[dict]:
                 con = sqlite3.connect(history_db_uri(path), uri=True, timeout=0, check_same_thread=False)
             except sqlite3.Error:
                 return []
+            try:
+                con.execute("PRAGMA mmap_size=67108864")
+            except sqlite3.Error:
+                pass
             if len(_HISTORY_CACHE) >= 4:
                 for _k, old_con in list(_HISTORY_CACHE.values()):
                     try:
@@ -491,6 +505,16 @@ def provide_history(query: str, deadline: float) -> list[dict]:
                 "SELECT url, title, visit_count, last_visit_time FROM urls "
                 "WHERE hidden = 0 AND (title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\') "
                 "ORDER BY visit_count DESC, last_visit_time DESC LIMIT 40", (like, like)).fetchall()
+        except sqlite3.OperationalError as error:
+            if "interrupted" in str(error).lower():
+                return []
+            _HISTORY_CACHE.pop(path, None)
+            _HISTORY_QUERY_CACHE.clear()
+            try:
+                con.close()
+            except Exception:
+                pass
+            return []
         except sqlite3.Error:
             _HISTORY_CACHE.pop(path, None)
             _HISTORY_QUERY_CACHE.clear()
@@ -516,9 +540,9 @@ def provide_history(query: str, deadline: float) -> list[dict]:
             hits.append({"kind": "history", "title": title or url, "sub": urlsplit(url).netloc,
                          "score": sc + bonus, "action": {"type": "url", "url": url}})
     with _HISTORY_LOCK:
-        if len(_HISTORY_QUERY_CACHE) >= 64:
-            _HISTORY_QUERY_CACHE.clear()
-        _HISTORY_QUERY_CACHE[(path, stat_key, q.lower())] = hits
+        _HISTORY_QUERY_CACHE[(path, stat_key, q_low)] = hits
+        if len(_HISTORY_QUERY_CACHE) > _HISTORY_QUERY_CACHE_MAX:
+            _HISTORY_QUERY_CACHE.popitem(last=False)
     return hits
 
 
@@ -622,7 +646,7 @@ def _hypr_socket_paths() -> tuple[str, str] | None:
     return key
 
 
-def _parse_hypr_clients(raw: str) -> list[tuple[str, str, str, int]]:
+def _parse_hypr_clients(raw: str) -> list[tuple[str, str, str, int, str, str]]:
     if not raw:
         return []
     import json
@@ -630,7 +654,7 @@ def _parse_hypr_clients(raw: str) -> list[tuple[str, str, str, int]]:
         clients = json.loads(raw)
     except ValueError:
         return []
-    parsed: list[tuple[str, str, str, int]] = []
+    parsed: list[tuple[str, str, str, int, str, str]] = []
     for c in clients if isinstance(clients, list) else []:
         if not isinstance(c, dict) or c.get("mapped") is False:
             continue
@@ -640,11 +664,11 @@ def _parse_hypr_clients(raw: str) -> list[tuple[str, str, str, int]]:
             continue
         ws = c.get("workspace") if isinstance(c.get("workspace"), dict) else {}
         ws_id = ws.get("id") if isinstance(ws.get("id"), int) else 0
-        parsed.append((title, cls, addr, ws_id))
+        parsed.append((title, cls, addr, ws_id, title.lower(), cls.lower()))
     return parsed
 
 
-def _hypr_fetch_clients(cmd_sock: str, timeout: float = 0.25) -> list[tuple[str, str, str, int]] | None:
+def _hypr_fetch_clients(cmd_sock: str, timeout: float = 0.25) -> list[tuple[str, str, str, int, str, str]] | None:
     import socket
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
@@ -722,7 +746,7 @@ def _hypr_watcher_loop(key: tuple[str, str], stop_ev: threading.Event, ctl: dict
                         if wake_r < 0:
                             break
                         try:
-                            # AI4-PERF-006: block with no timeout until a Hyprland event or wake-pipe shutdown (0 Hz idle).
+                            # Blocks with no timeout until a Hyprland event or wake-pipe shutdown (0 Hz idle).
                             readable, _, _ = select.select([es, wake_r], [], [])
                         except (OSError, ValueError):
                             break
@@ -798,7 +822,7 @@ def _hypr_watcher_loop(key: tuple[str, str], stop_ev: threading.Event, ctl: dict
         _close_ctl(ctl)
 
 
-def _ensure_hypr_watcher(key: tuple[str, str]) -> list[tuple[str, str, str, int]] | None:
+def _ensure_hypr_watcher(key: tuple[str, str]) -> list[tuple[str, str, str, int, str, str]] | None:
     if _CLOSING:
         return None
     old_stop = None
@@ -829,10 +853,11 @@ def _ensure_hypr_watcher(key: tuple[str, str]) -> list[tuple[str, str, str, int]
     return None
 
 
-def _format_window_hits(query: str, rows: list[tuple[str, str, str, int]]) -> list[dict]:
+def _format_window_hits(query: str, rows: list[tuple[str, str, str, int, str, str]]) -> list[dict]:
+    q = query.strip().lower()
     hits = []
-    for title, cls, addr, ws_id in rows:
-        sc = match_score(query, title, cls)
+    for title, cls, addr, ws_id, title_low, cls_low in rows:
+        sc = _score_fields(q, (title_low, cls_low))
         if sc:
             hits.append({"kind": "window", "title": title or cls, "sub": cls + (f" · Desktop {ws_id}" if ws_id > 0 else ""),
                          "score": sc + 10, "action": {"type": "window", "address": addr, "workspace": ws_id, "class": cls}})
@@ -980,6 +1005,71 @@ _CONTENT_IDX: dict = {
     "building_key": None,
     "building": False,
 }
+
+
+def _read_capped_regular(path: str, max_bytes: int) -> bytes | None:
+    """Read a regular file of at most max_bytes without following symlinks or blocking on FIFOs."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while total <= max_bytes:
+            chunk = os.read(fd, min(65536, max_bytes + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _find_lowercase_pos(raw_text: str, ql: str) -> int:
+    """Index of ql in raw_text.lower(), lowering one 16 KiB window at a time."""
+    if raw_text.islower():
+        return raw_text.find(ql)
+    n = len(raw_text)
+    window = max(16 * 1024, len(ql) + 1)
+    overlap = max(len(ql) - 1, 0)
+    start = 0
+    while start < n:
+        end = min(start + window, n)
+        win = raw_text[start:end]
+        if win.islower():
+            lpos = win.find(ql)
+            if lpos >= 0:
+                return start + lpos
+        else:
+            win_low = win.lower()
+            lpos = win_low.find(ql)
+            if lpos >= 0:
+                if len(win_low) == len(win):
+                    return start + lpos
+                acc = 0
+                raw_off = 0
+                for ch in win:
+                    nxt = acc + len(ch.lower())
+                    if lpos < nxt:
+                        break
+                    acc = nxt
+                    raw_off += 1
+                return start + raw_off
+        if end >= n:
+            break
+        nxt_start = end - overlap
+        start = nxt_start if nxt_start > start else end
+    return -1
 
 
 def _total_ram_bytes(text_bytes: int, posting_count: int, num_trigrams: int) -> int:
@@ -1251,14 +1341,8 @@ def _content_upsert_path(state: dict, path: str) -> bool:
         if old_idx is not None:
             _content_remove_idx(state, old_idx)
         return True
-    try:
-        with open(path, "rb") as fh:
-            raw = fh.read(CONTENT_MAX_FILE_BYTES + 1)
-    except OSError:
-        if old_idx is not None:
-            _content_remove_idx(state, old_idx)
-        return True
-    if len(raw) > CONTENT_MAX_FILE_BYTES or b"\x00" in raw:
+    raw = _read_capped_regular(path, CONTENT_MAX_FILE_BYTES)
+    if raw is None or b"\x00" in raw:
         if old_idx is not None:
             _content_remove_idx(state, old_idx)
         return True
@@ -1339,6 +1423,13 @@ def _snapshot_path(prefix: str, key: bytes) -> str | None:
     return os.path.join(directory, prefix + "-" + hashlib.sha256(key).hexdigest()[:24] + ".snap")
 
 
+def _discard_corrupt_snapshot(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
 def _save_content_snapshot(dirs: tuple[str, ...], state: dict) -> None:
     import marshal
     key = "\x00".join(dirs).encode("utf-8", errors="surrogatepass")
@@ -1406,74 +1497,173 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
     path = _snapshot_path("content", key)
     if path is None:
         return None
+    max_snapshot_bytes = 128 * 1024 * 1024
+    fd = -1
+    owned_regular = False
+    corrupt = False
+    raw = b""
     try:
-        with open(path, "rb") as fh:
-            raw = fh.read()
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            # Includes ELOOP for a symlink: never follow or delete its target.
+            return None
+        try:
+            fst = os.fstat(fd)
+        except OSError:
+            return None
+        if not stat.S_ISREG(fst.st_mode):
+            return None
+        if fst.st_uid != os.getuid():
+            return None
+        owned_regular = True
+        if fst.st_size > max_snapshot_bytes:
+            corrupt = True
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_snapshot_bytes:
+                corrupt = True
+                return None
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        fd = -1
+        home = os.path.expanduser("~")
+        home_prefix = home + "/"
+        try:
+            hdr_len = _SNAP_HEADER.size
+            if len(raw) < hdr_len:
+                raise ValueError("truncated snapshot header")
+            magic, version, crc, plen = _SNAP_HEADER.unpack_from(raw, 0)
+            if magic != _SNAP_MAGIC or version != _SNAP_VERSION or plen != len(raw) - hdr_len:
+                raise ValueError("snapshot header mismatch")
+            payload = raw[hdr_len:]
+            if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
+                raise ValueError("snapshot crc mismatch")
+            obj = marshal.loads(payload)
+            if not isinstance(obj, tuple) or len(obj) != 10:
+                raise ValueError("snapshot root tuple invalid")
+            (
+                stored_dirs,
+                stored_home,
+                stored_prefix,
+                dir_mtimes,
+                stored_files,
+                stored_trigrams,
+                text_bytes,
+                posting_count,
+                ram_bytes,
+                over_cap,
+            ) = obj
+            if tuple(stored_dirs) != dirs or stored_home != home or stored_prefix != home_prefix:
+                raise ValueError("snapshot identity mismatch")
+            if not isinstance(dir_mtimes, dict) or not isinstance(stored_files, tuple) or not isinstance(stored_trigrams, tuple):
+                raise ValueError("snapshot container types invalid")
+            if not isinstance(over_cap, bool):
+                raise ValueError("snapshot flag invalid")
+            if not all(isinstance(v, int) and not isinstance(v, bool) for v in
+                       (text_bytes, posting_count, ram_bytes)) or any(v < 0 for v in (text_bytes, posting_count, ram_bytes)):
+                raise ValueError("snapshot counters invalid")
+            for d, old_mt in dir_mtimes.items():
+                if not isinstance(d, str) or not isinstance(old_mt, int) or isinstance(old_mt, bool):
+                    raise ValueError("snapshot dir_mtimes invalid")
+            files = list(stored_files)
+            live_files = [item for item in files if item is not None]
+            if live_files:
+                if not set(map(type, live_files)) <= {tuple}:
+                    raise ValueError("snapshot file tuple invalid")
+                if set(map(len, live_files)) != {7}:
+                    raise ValueError("snapshot file tuple length invalid")
+                for j, allowed in enumerate(
+                        ({str}, {str}, {str}, {str}, {int}, {int}, {int})):
+                    if not set(map(type, map(itemgetter(j), live_files))) <= allowed:
+                        raise ValueError("snapshot file types invalid")
+            n_files = len(files)
+            trigrams: dict[str, array] = {}
+            little = sys.byteorder == "little"
+            # SWAR bounds check on little-endian uint32 buckets: a posting index
+            # must be < n_files, so high 16 bits are zero and adding (2**16 - n)
+            # per lane sets bit 16 exactly when a lane is out of range.
+            swar_ok = 0 < n_files <= 0x10000
+            swar_cache: dict[int, tuple[int, int, int]] = {}
+            if swar_ok:
+                c_const = 0x10000 - n_files
+                high_pat = b"\x00\x00\xff\xff"
+                bit16_pat = b"\x00\x00\x01\x00"
+                add_pat = bytes((c_const & 0xFF, (c_const >> 8) & 0xFF, 0, 0))
+            for entry in stored_trigrams:
+                if type(entry) is not tuple or len(entry) != 2:
+                    raise ValueError("snapshot trigram entry invalid")
+                key_s, raw_bucket = entry
+                if type(key_s) is not str or not isinstance(raw_bucket, (bytes, bytearray, memoryview)):
+                    raise ValueError("snapshot trigram types invalid")
+                blen = len(raw_bucket)
+                if blen & 3:
+                    raise ValueError("snapshot trigram bucket unaligned")
+                bucket = array("I")
+                if blen:
+                    if n_files <= 0:
+                        raise IndexError("snapshot posting index out of bounds")
+                    if swar_ok:
+                        masks = swar_cache.get(blen)
+                        if masks is None:
+                            words = blen >> 2
+                            masks = (
+                                int.from_bytes(high_pat * words, "little"),
+                                int.from_bytes(bit16_pat * words, "little"),
+                                int.from_bytes(add_pat * words, "little"),
+                            )
+                            swar_cache[blen] = masks
+                        high_mask, bit16_mask, add_mask = masks
+                        x = int.from_bytes(raw_bucket, "little")
+                        if (x & high_mask) or ((x + add_mask) & bit16_mask):
+                            raise IndexError("snapshot posting index out of bounds")
+                    bucket.frombytes(raw_bucket)
+                    if not little:
+                        bucket.byteswap()
+                    if not swar_ok and max(bucket) >= n_files:
+                        raise IndexError("snapshot posting index out of bounds")
+                trigrams[key_s] = bucket
+        except (ValueError, TypeError, EOFError, MemoryError, RecursionError,
+                IndexError, struct.error, OSError):
+            corrupt = True
+            return None
     except OSError:
         return None
-    hdr_len = _SNAP_HEADER.size
-    if len(raw) < hdr_len:
-        return None
-    try:
-        magic, version, crc, plen = _SNAP_HEADER.unpack_from(raw, 0)
-    except struct.error:
-        return None
-    if magic != _SNAP_MAGIC or version != _SNAP_VERSION or plen != len(raw) - hdr_len:
-        return None
-    payload = raw[hdr_len:]
-    if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
-        return None
-    home = os.path.expanduser("~")
-    home_prefix = home + "/"
-    try:
-        obj = marshal.loads(payload)
-        if not isinstance(obj, tuple) or len(obj) != 10:
-            return None
-        (
-            stored_dirs,
-            stored_home,
-            stored_prefix,
-            dir_mtimes,
-            files,
-            stored_trigrams,
-            text_bytes,
-            posting_count,
-            ram_bytes,
-            over_cap,
-        ) = obj
-        if tuple(stored_dirs) != dirs or stored_home != home or stored_prefix != home_prefix:
-            return None
-        if not isinstance(dir_mtimes, dict) or not isinstance(files, tuple) or not isinstance(stored_trigrams, tuple):
-            return None
-    except (ValueError, TypeError, EOFError, MemoryError):
-        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if corrupt and owned_regular:
+            _discard_corrupt_snapshot(path)
     for d, old_mt in dir_mtimes.items():
         try:
             if os.stat(d).st_mtime_ns != old_mt:
                 return None
         except OSError:
             return None
-    if len(files) <= 2048:
-        for entry in files:
-            if entry is None:
-                continue
-            path_s, _name, _shown, _text, old_mns, old_sz, _cost = entry
-            try:
-                st = os.lstat(path_s)
-            except OSError:
-                return None
-            if st.st_mtime_ns != old_mns or st.st_size != old_sz:
-                return None
-    files = list(files)
+    for entry in files:
+        if entry is None:
+            continue
+        path_s, _name, _shown, _text, old_mns, old_sz, _cost = entry
+        try:
+            st = os.lstat(path_s)
+        except OSError:
+            return None
+        if st.st_mtime_ns != old_mns or st.st_size != old_sz:
+            return None
     path_to_idx = {entry[0]: i for i, entry in enumerate(files) if entry is not None}
-    trigrams: dict[str, array] = {}
-    little = sys.byteorder == "little"
-    for key_s, raw_bucket in stored_trigrams:
-        bucket = array("I")
-        bucket.frombytes(raw_bucket)
-        if not little:
-            bucket.byteswap()
-        trigrams[key_s] = bucket
     inotify_fd = _inotify_init()
     wd_to_dir: dict[int, str] = {}
     inotify_ok = inotify_fd >= 0
@@ -1501,7 +1691,7 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
         "text_bytes": text_bytes,
         "posting_count": posting_count,
         "ram_bytes": ram_bytes,
-        "over_cap": bool(over_cap),
+        "over_cap": over_cap,
         "home": home,
         "home_prefix": home_prefix,
         "inotify_fd": inotify_fd,
@@ -1576,12 +1766,8 @@ def _build_content_index(dirs: tuple[str, ...]) -> dict:
                         over_cap = True
                         stack.clear()
                         break
-                    try:
-                        with open(entry.path, "rb") as fh:
-                            raw = fh.read(CONTENT_MAX_FILE_BYTES + 1)
-                    except OSError:
-                        continue
-                    if len(raw) > CONTENT_MAX_FILE_BYTES or b"\x00" in raw:
+                    raw = _read_capped_regular(entry.path, CONTENT_MAX_FILE_BYTES)
+                    if raw is None or b"\x00" in raw:
                         continue
                     text = raw.decode("utf-8", errors="replace")
                     low = text.lower()
@@ -1618,7 +1804,7 @@ def _build_content_index(dirs: tuple[str, ...]) -> dict:
                     ram_bytes = est_ram
         except OSError:
             continue
-    # AI4-BUG-006: release unused index memory immediately when cap is exceeded.
+    # Release unused index memory immediately when cap is exceeded.
     if over_cap:
         files = []
         path_to_idx = {}
@@ -1679,7 +1865,7 @@ def _content_mtimes_stale(state: dict) -> bool:
 
 
 def _fallback_check_is_stale(state: dict) -> bool:
-    """AI4-BUG-007: rate-limit full lstat scans when inotify is unavailable on large corpora."""
+    """Rate-limit full lstat scans when inotify is unavailable on large corpora."""
     interval = _fallback_interval()
     if interval > 0 and len(state["path_to_idx"]) > INOTIFY_FALLBACK_MIN_FILES:
         now = time.monotonic()
@@ -1793,9 +1979,8 @@ def _query_content_index(state: dict, query: str) -> list[dict]:
         if entry is None:
             continue
         path, name, shown, raw_text, mt, _sz, _cost = entry
-        # Bodies are stored raw only; lower lazily on this small candidate set.
-        low = raw_text.lower()
-        pos = low.find(ql)
+        # Bodies are stored raw only; windowed lowering avoids a 512 KiB copy.
+        pos = _find_lowercase_pos(raw_text, ql)
         if pos < 0:
             continue
         ls = raw_text.rfind("\n", 0, pos) + 1
@@ -2027,9 +2212,10 @@ def _try_inline_provider(name: str, query: str, deadline: float) -> list[dict] |
             entries = cached[1] if (cached and cached[0] == stat_key) else None
         if entries is None:
             return None
+        q = query.strip().lower()
         hits = []
-        for url, netloc, bname in entries:
-            sc = match_score(query, bname, netloc, url)
+        for url, netloc, bname, bname_low, netloc_low, url_low in entries:
+            sc = _score_fields(q, (bname_low, netloc_low, url_low))
             if sc:
                 hits.append({"kind": "bookmark", "title": bname or url, "sub": netloc,
                              "score": sc + 6, "action": {"type": "url", "url": url}})
@@ -2467,11 +2653,11 @@ def serve() -> int:
     wake_r, wake_w = _make_wake_pipe()
     wake_lock = threading.Lock()
     wake_w_box = [wake_w]
-    # AI5-PERF-006/AI4-PERF-006: watch the socket directory for unlink/replace instead of 10 Hz polling.
+    # Watch the socket directory for unlink/replace instead of polling.
     socket_dir = os.path.dirname(path) or "."
     sock_inotify_fd = _inotify_init()
     if sock_inotify_fd >= 0:
-        sock_dir_mask = _IN_DELETE | _IN_MOVED_FROM | _IN_MOVED_TO
+        sock_dir_mask = _IN_DELETE | _IN_MOVED_FROM | _IN_MOVED_TO | _IN_DELETE_SELF | _IN_MOVE_SELF | _IN_UNMOUNT
         sock_dir_wd = _inotify_add_watch_mask(sock_inotify_fd, socket_dir, sock_dir_mask)
         if sock_dir_wd < 0:
             try:
@@ -2560,6 +2746,7 @@ def serve() -> int:
                         except (ValueError, TypeError):
                             encoded = b'{"ok":false,"error":"invalid response"}\n'
                         try:
+                            conn.settimeout(5.0)
                             conn.sendall(encoded)
                             if want_stop:
                                 try:
@@ -2631,7 +2818,7 @@ def serve() -> int:
                 remaining = idle - (time.monotonic() - last[0])
             if remaining <= 0 and not busy:
                 break
-            # AI4-PERF-006 + AI5-BUG-010: 0 Hz idle wakeups; a directory inotify watch wakes on stale-socket events.
+            # 0 Hz idle wakeups; a directory inotify watch wakes on stale-socket events.
             watch_fds = [srv, wake_r]
             if sock_inotify_fd >= 0:
                 watch_fds.append(sock_inotify_fd)
@@ -2673,6 +2860,7 @@ def serve() -> int:
                 continue
             if not client_sem.acquire(blocking=False):
                 try:
+                    conn.settimeout(1.0)
                     conn.sendall(b'{"ok":false,"error":"busy"}\n')
                 except OSError:
                     pass

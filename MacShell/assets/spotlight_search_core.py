@@ -13,7 +13,6 @@ import hashlib
 import heapq
 import math
 import os
-from operator import itemgetter
 import select
 import stat
 import struct
@@ -204,6 +203,97 @@ def _posting_add(bucket: array, idx: int) -> bool:
         return False
     bucket.insert(pos, idx)
     return True
+
+
+def _name_trigrams(name_low: str) -> set[str]:
+    if len(name_low) < 3:
+        return set()
+    return {name_low[i:i + 3] for i in range(len(name_low) - 2)}
+
+
+def _index_name_trigrams(entry_trigrams: dict[str, array], name_low: str, eidx: int) -> int:
+    """Add eidx to the basename trigram postings; return how many postings were created."""
+    added = 0
+    for tg in _name_trigrams(name_low):
+        bucket = entry_trigrams.get(tg)
+        if bucket is None:
+            entry_trigrams[tg] = array("I", (eidx,))
+            added += 1
+        elif _posting_add(bucket, eidx):
+            added += 1
+    return added
+
+
+def _read_capped_regular(path: str, max_bytes: int) -> bytes | None:
+    """Read a regular file of at most max_bytes without following symlinks or blocking on FIFOs."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while total <= max_bytes:
+            chunk = os.read(fd, min(65536, max_bytes + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _index_ram_bytes(idx: dict) -> int:
+    entry_trigrams = idx.get("entry_trigrams") or {}
+    return _total_ram_bytes(
+        idx["text_bytes"],
+        idx["posting_count"] + idx.get("entry_posting_count", 0),
+        len(idx["trigrams"]) + len(entry_trigrams),
+    )
+
+
+def _reindex_entry_name(idx: dict, eidx: int, old_name: str, new_name: str) -> None:
+    entry_trigrams = idx.get("entry_trigrams")
+    if entry_trigrams is None or old_name == new_name:
+        return
+    count = idx.get("entry_posting_count", 0)
+    for tg in _name_trigrams(old_name):
+        bucket = entry_trigrams.get(tg)
+        if bucket is not None:
+            removed, empty = _posting_discard(bucket, eidx)
+            if removed:
+                count -= 1
+            if empty:
+                del entry_trigrams[tg]
+    count += _index_name_trigrams(entry_trigrams, new_name, eidx)
+    idx["entry_posting_count"] = count
+    idx["ram_bytes"] = _index_ram_bytes(idx)
+
+
+def _basename_trigram_entries(entry_trigrams: dict[str, array], entries: list,
+                              ql: str) -> list:
+    """Entries whose basename contains every trigram of ql, in entry order."""
+    lists = []
+    seen_tg: set[str] = set()
+    for i in range(len(ql) - 2):
+        tg = ql[i:i + 3]
+        if tg in seen_tg:
+            continue
+        seen_tg.add(tg)
+        bucket = entry_trigrams.get(tg)
+        if not bucket:
+            return []
+        lists.append(bucket)
+    return [entries[i] for i in _intersect_sorted_arrays(lists)]
 
 
 def _posting_discard(bucket: array, idx: int) -> tuple[bool, bool]:
@@ -423,7 +513,7 @@ def _root_remove_text(idx: dict, fpath: str) -> None:
                 if empty:
                     del trigrams[tg]
     idx["text_bytes"] -= text_cost
-    idx["ram_bytes"] = _total_ram_bytes(idx["text_bytes"], idx["posting_count"], len(trigrams))
+    idx["ram_bytes"] = _index_ram_bytes(idx)
     text_files[tidx] = None
     idx["free_text_slots"].append(tidx)
 
@@ -433,6 +523,8 @@ def _root_remove_entry(idx: dict, fpath: str) -> None:
     eidx = idx["entry_by_path"].pop(fpath, None)
     if eidx is None:
         return
+    item = idx["entries"][eidx]
+    _reindex_entry_name(idx, eidx, item[5] if item is not None else "", "")
     idx["entries"][eidx] = None
     idx["free_entry_slots"].append(eidx)
 
@@ -465,7 +557,9 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
     eidx = entry_by_path.get(path)
     rec = (path, False, sz, mt, mns, name.lower())
     if eidx is not None:
+        old_rec = entries[eidx]
         entries[eidx] = rec
+        _reindex_entry_name(idx, eidx, old_rec[5] if old_rec is not None else "", rec[5])
     else:
         if len(entry_by_path) >= INDEX_MAX_ENTRIES:
             return False
@@ -477,6 +571,7 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
             eidx = len(entries)
             entries.append(rec)
         entry_by_path[path] = eidx
+        _reindex_entry_name(idx, eidx, "", rec[5])
     if idx["over_text_cap"]:
         return True
     text_capped = idx.get("text_capped", False)
@@ -491,13 +586,8 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
         item = idx["text_files"][tidx]
         if item is not None and item[1] == sz and item[3] == mns:
             return True
-    try:
-        with open(path, "rb") as fh:
-            raw = fh.read(INDEX_MAX_FILE_BYTES + 1)
-    except OSError:
-        _root_remove_text(idx, path)
-        return True
-    if len(raw) > INDEX_MAX_FILE_BYTES or b"\x00" in raw:
+    raw = _read_capped_regular(path, INDEX_MAX_FILE_BYTES)
+    if raw is None or b"\x00" in raw:
         _root_remove_text(idx, path)
         return True
     _root_remove_text(idx, path)
@@ -512,8 +602,8 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
     new_keys = sum(1 for tg in seen_tg if tg not in trigrams) if seen_tg else 0
     est_ram = _total_ram_bytes(
         idx["text_bytes"] + text_cost,
-        idx["posting_count"] + len(seen_tg),
-        len(trigrams) + new_keys,
+        idx["posting_count"] + len(seen_tg) + idx.get("entry_posting_count", 0),
+        len(trigrams) + new_keys + len(idx.get("entry_trigrams") or ()),
     )
     if est_ram > INDEX_MAX_RAM_BYTES:
         return False
@@ -541,7 +631,7 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
             elif _posting_add(bucket, tidx):
                 added_postings += 1
     idx["posting_count"] += added_postings
-    idx["ram_bytes"] = _total_ram_bytes(idx["text_bytes"], idx["posting_count"], len(trigrams))
+    idx["ram_bytes"] = _index_ram_bytes(idx)
     return True
 
 
@@ -555,6 +645,17 @@ _SNAP_I64 = struct.Struct("<q")
 _SNAP_F64 = struct.Struct("<d")
 _SNAP_ENTRY_TYPES = ({str}, {bool}, {int}, {int, float}, {int}, {str})
 _SNAP_TEXT_TYPES = ({str}, {int}, {int, float}, {int}, {str}, {int})
+# Below this bucket size the per-bucket big-int SWAR setup costs more than max().
+_SWAR_MIN_BUCKET_BYTES = 64
+
+
+def _check_snapshot_columns(live: list, width: int, allowed: tuple, label: str) -> None:
+    """Validate the record type/width/column types of a snapshot container."""
+    if not set(map(type, live)) <= {tuple} or set(map(len, live)) != {width}:
+        raise ValueError(f"snapshot {label} tuple invalid")
+    for j, column in enumerate(zip(*live)):
+        if not set(map(type, column)) <= allowed[j]:
+            raise ValueError(f"snapshot {label} types invalid")
 
 
 def _snapshot_cache_dir() -> str | None:
@@ -673,21 +774,19 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
         if fst.st_uid != os.getuid():
             return None
         owned_regular = True
-        if fst.st_size > max_snapshot_bytes:
+        size = int(fst.st_size)
+        if size > max_snapshot_bytes:
             corrupt = True
             return None
         chunks: list[bytes] = []
         total = 0
-        while True:
-            chunk = os.read(fd, 1024 * 1024)
+        while total < size:
+            chunk = os.read(fd, size - total)
             if not chunk:
                 break
-            total += len(chunk)
-            if total > max_snapshot_bytes:
-                corrupt = True
-                return None
             chunks.append(chunk)
-        raw = b"".join(chunks)
+            total += len(chunk)
+        raw = chunks[0] if len(chunks) == 1 else b"".join(chunks)
         try:
             os.close(fd)
         except OSError:
@@ -735,23 +834,11 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
             entries_list = list(entries)
             live_entries = [item for item in entries_list if item is not None]
             if live_entries:
-                if not set(map(type, live_entries)) <= {tuple}:
-                    raise ValueError("snapshot entry tuple length invalid")
-                if set(map(len, live_entries)) != {6}:
-                    raise ValueError("snapshot entry tuple length invalid")
-                for j, allowed in enumerate(_SNAP_ENTRY_TYPES):
-                    if not set(map(type, map(itemgetter(j), live_entries))) <= allowed:
-                        raise ValueError("snapshot entry types invalid")
+                _check_snapshot_columns(live_entries, 6, _SNAP_ENTRY_TYPES, "entry")
             text_list = list(text_files)
             live_text = [item for item in text_list if item is not None]
             if live_text:
-                if not set(map(type, live_text)) <= {tuple}:
-                    raise ValueError("snapshot text tuple length invalid")
-                if set(map(len, live_text)) != {6}:
-                    raise ValueError("snapshot text tuple length invalid")
-                for j, allowed in enumerate(_SNAP_TEXT_TYPES):
-                    if not set(map(type, map(itemgetter(j), live_text))) <= allowed:
-                        raise ValueError("snapshot text types invalid")
+                _check_snapshot_columns(live_text, 6, _SNAP_TEXT_TYPES, "text")
             n_text = len(text_list)
             trigrams: dict[str, array] = {}
             little = sys.byteorder == "little"
@@ -780,7 +867,7 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
                 if blen:
                     if n_text <= 0:
                         raise IndexError("snapshot posting index out of bounds")
-                    if swar_ok:
+                    if swar_ok and blen > _SWAR_MIN_BUCKET_BYTES:
                         masks = swar_cache.get(blen)
                         if masks is None:
                             words = blen >> 2
@@ -797,7 +884,7 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
                     bucket.frombytes(raw_bucket)
                     if not little:
                         bucket.byteswap()
-                    if not swar_ok and max(bucket) >= n_text:
+                    if (not swar_ok or blen <= _SWAR_MIN_BUCKET_BYTES) and max(bucket) >= n_text:
                         raise IndexError("snapshot posting index out of bounds")
                 trigrams[key] = bucket
         except (ValueError, TypeError, EOFError, MemoryError, RecursionError,
@@ -820,17 +907,16 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
                 return None
         except OSError:
             return None
-    if len(text_files) <= 2048:
-        for item in text_files:
-            if item is None:
-                continue
-            path_s, sz, _mt, mns, _text, _cost = item
-            try:
-                st = os.lstat(path_s)
-            except OSError:
-                return None
-            if st.st_mtime_ns != mns or st.st_size != sz:
-                return None
+    lstat = os.lstat
+    for item in text_files:
+        if item is None:
+            continue
+        try:
+            st = lstat(item[0])
+        except OSError:
+            return None
+        if st.st_mtime_ns != item[3] or st.st_size != item[1]:
+            return None
     entry_by_path = {item[0]: i for i, item in enumerate(entries_list) if item is not None}
     text_by_path = {item[0]: i for i, item in enumerate(text_list) if item is not None}
     inotify_fd = _inotify_init()
@@ -899,6 +985,8 @@ def _build_root_index(root: str) -> dict:
     text_files: list[tuple[str, int, float, int, str, int] | None] = []
     text_by_path: dict[str, int] = {}
     trigrams: dict[str, array] = {}
+    entry_trigrams: dict[str, array] = {}
+    entry_posting_count = 0
     text_bytes = 0
     posting_count = 0
     ram_bytes = 0
@@ -979,12 +1067,8 @@ def _build_root_index(root: str) -> dict:
                                 if len(text_by_path) >= INDEX_MAX_TEXT_FILES:
                                     text_capped = True
                                 else:
-                                    try:
-                                        with open(entry.path, "rb") as fh:
-                                            raw = fh.read(INDEX_MAX_FILE_BYTES + 1)
-                                    except OSError:
-                                        raw = b"\x00"
-                                    if len(raw) <= INDEX_MAX_FILE_BYTES and b"\x00" not in raw:
+                                    raw = _read_capped_regular(entry.path, INDEX_MAX_FILE_BYTES)
+                                    if raw is not None and b"\x00" not in raw:
                                         text = raw.decode("utf-8", errors="replace")
                                         low = text.lower()
                                         if low == text:
@@ -1019,6 +1103,7 @@ def _build_root_index(root: str) -> dict:
         for item in dir_entries:
             entry_by_path[item[0]] = len(entries)
             entries.append(item)
+            entry_posting_count += _index_name_trigrams(entry_trigrams, item[5], len(entries) - 1)
             if len(entries) >= INDEX_MAX_ENTRIES:
                 over_entry_cap = True
                 break
@@ -1026,6 +1111,7 @@ def _build_root_index(root: str) -> dict:
             for item in file_entries:
                 entry_by_path[item[0]] = len(entries)
                 entries.append(item)
+                entry_posting_count += _index_name_trigrams(entry_trigrams, item[5], len(entries) - 1)
                 if len(entries) >= INDEX_MAX_ENTRIES:
                     over_entry_cap = True
                     break
@@ -1041,6 +1127,10 @@ def _build_root_index(root: str) -> dict:
         text_bytes = 0
         posting_count = 0
         ram_bytes = 0
+    else:
+        ram_bytes = _total_ram_bytes(
+            text_bytes, posting_count + entry_posting_count, len(trigrams) + len(entry_trigrams)
+        )
     if inotify_fd >= 0 and (over_entry_cap or not wd_to_dir):
         try:
             os.close(inotify_fd)
@@ -1060,6 +1150,8 @@ def _build_root_index(root: str) -> dict:
         "text_by_path": text_by_path,
         "free_text_slots": [],
         "trigrams": trigrams,
+        "entry_trigrams": entry_trigrams,
+        "entry_posting_count": entry_posting_count,
         "text_bytes": text_bytes,
         "posting_count": posting_count,
         "ram_bytes": ram_bytes,
@@ -1100,7 +1192,7 @@ def _index_mtimes_stale(idx: dict) -> bool:
 
 
 def _fallback_check_is_stale(idx: dict) -> bool:
-    """AI4-BUG-007: rate-limit full lstat scans when inotify is unavailable on large corpora."""
+    """Rate-limit full lstat scans when inotify is unavailable on large corpora."""
     interval = _fallback_interval()
     if interval > 0 and len(idx["entry_by_path"]) > INOTIFY_FALLBACK_MIN_FILES:
         now = time.monotonic()
@@ -1202,8 +1294,11 @@ def _find_lowercase_in_windows(raw_text: str, ql: str) -> int:
             if lpos >= 0:
                 return start + lpos
         else:
-            lpos = win.lower().find(ql)
+            win_low = win.lower()
+            lpos = win_low.find(ql)
             if lpos >= 0:
+                if len(win_low) == len(win):
+                    return start + lpos
                 acc = 0
                 raw_off = 0
                 for ch in win:
@@ -1348,22 +1443,46 @@ def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
     # Bounded top-``cap`` heap over the full entry scan. No early break: a
     # prefix/newest hit behind entry #200 must still win over a weak match at #1.
     # Store slim tuples; only build result dicts for the final winners.
+    idx_entries = idx["entries"]
+    entry_trigrams = idx.get("entry_trigrams")
+    items: list = idx_entries
+    if entry_trigrams is not None and len(ql) >= 3:
+        items = _basename_trigram_entries(entry_trigrams, idx_entries, ql)
+    heappush = heapq.heappush
+    heapreplace = heapq.heapreplace
     top: list[tuple[int, float, int, str, bool, int]] = []
     seq = 0
-    for item in idx["entries"]:
+    full = False
+    min_sc = 0
+    min_mt = 0.0
+    for item in items:
         if item is None:
             continue
         # basename_low is precomputed at index time (no rsplit/lower per keystroke).
-        path_str, is_dir, sz, mt, _mns, name_low = item
+        name_low = item[5]
         if ql not in name_low:
             continue
-        sc = (100 if name_low.startswith(ql) else 80) if is_dir else (95 if name_low.startswith(ql) else 75)
-        if len(top) >= cap and (sc, mt) < (top[0][0], top[0][1]):
-            continue
-        heapq.heappush(top, (sc, mt, seq, path_str, is_dir, sz))
-        seq += 1
-        if len(top) > cap:
-            heapq.heappop(top)
+        if name_low.startswith(ql):
+            sc = 100 if item[1] else 95
+        else:
+            sc = 80 if item[1] else 75
+        mt = item[3]
+        if full:
+            if sc < min_sc or (sc == min_sc and mt < min_mt):
+                continue
+            heapreplace(top, (sc, mt, seq, item[0], item[1], item[2]))
+            seq += 1
+            head = top[0]
+            min_sc = head[0]
+            min_mt = head[1]
+        else:
+            heappush(top, (sc, mt, seq, item[0], item[1], item[2]))
+            seq += 1
+            if len(top) >= cap:
+                full = True
+                head = top[0]
+                min_sc = head[0]
+                min_mt = head[1]
     for sc, mt, _seq, path_str, is_dir, sz in top:
         seen.add(path_str)
         results.append({
