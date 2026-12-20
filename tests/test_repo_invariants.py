@@ -654,8 +654,10 @@ public:
     std::map<QString, bool> stackViewProps;
     bool fileUrlImported = false;
     bool fileUrlMethodShadowed = false;
+    int fileUrlAliasImports = 0;
     int localFileUrlDecls = 0;
     int localFileUrlSafeDecls = 0;
+    bool rootHasLocalFileUrlProperty = false;
     QString rootId;
     int objDepth = 0;
     void throwRecursionDepthError() override {}
@@ -672,7 +674,7 @@ public:
             }
         }
     }
-    void inspectObj(const QString &typeName, UiObjectInitializer *init) {
+    void inspectObj(const QString &typeName, UiObjectInitializer *init, bool isRoot = false) {
         QString shortTy = shortTypeName(typeName);
         QString rootTy = localRoots ? resolveType(*localRoots, shortTy) : shortTy;
         if (!init) return;
@@ -687,6 +689,8 @@ public:
                 }
             } else if (auto *pm = cast<UiPublicMember *>(m->member)) {
                 if (pm->type == UiPublicMember::Property && !pm->name.isEmpty()) {
+                    if (isRoot && pm->name == QLatin1String("localFileUrl"))
+                        rootHasLocalFileUrlProperty = true;
                     propDecls[pm->name.toString()] = sliceSrc(src, pm);
                     QString ty = pm->memberType ? shortTypeName(qualifiedName(pm->memberType)) : QString();
                     QString tyRoot = localRoots ? resolveType(*localRoots, ty) : ty;
@@ -705,10 +709,11 @@ public:
         }
     }
     bool visit(UiImport *n) override {
-        if (!n->fileName.isEmpty() && n->importId.toString() == QLatin1String("FileUrl")) {
-            QString f = QDir::cleanPath(n->fileName.toString().trimmed());
-            if (f == QLatin1String("shared/FileUrl.js") || f.endsWith(QLatin1String("/shared/FileUrl.js")))
-                fileUrlImported = true;
+        if (n->importId.toString() == QLatin1String("FileUrl")) {
+            ++fileUrlAliasImports;
+            QString f = n->fileName.toString().trimmed();
+            fileUrlImported = fileUrlAliasImports == 1
+                && (f == QLatin1String("shared/FileUrl.js") || f == QLatin1String("../shared/FileUrl.js"));
         }
         return true;
     }
@@ -718,19 +723,21 @@ public:
             ++localFileUrlDecls;
             static const QRegularExpression wrapperRe(QStringLiteral(
                 "^function\\s+localFileUrl\\s*\\(\\s*path\\s*\\)\\s*\\{\\s*return\\s+FileUrl\\.fromPath\\s*\\(\\s*path\\s*\\)\\s*;?\\s*\\}$"));
-            if (wrapperRe.match(sliceSrc(src, n).simplified()).hasMatch()) ++localFileUrlSafeDecls;
+            if (objDepth == 1 && wrapperRe.match(sliceSrc(src, n).simplified()).hasMatch()) ++localFileUrlSafeDecls;
         }
         return true;
     }
     bool visit(UiObjectDefinition *n) override {
-        if (objDepth == 0) captureRootId(n->initializer);
-        inspectObj(qualifiedName(n->qualifiedTypeNameId), n->initializer);
+        bool isRoot = objDepth == 0;
+        if (isRoot) captureRootId(n->initializer);
+        inspectObj(qualifiedName(n->qualifiedTypeNameId), n->initializer, isRoot);
         ++objDepth;
         return true;
     }
     void endVisit(UiObjectDefinition *) override { if (objDepth > 0) --objDepth; }
     bool visit(UiObjectBinding *n) override {
-        inspectObj(qualifiedName(n->qualifiedTypeNameId), n->initializer);
+        bool isRoot = objDepth == 0;
+        inspectObj(qualifiedName(n->qualifiedTypeNameId), n->initializer, isRoot);
         ++objDepth;
         return true;
     }
@@ -1247,12 +1254,14 @@ public:
     bool isSafeLocalFileUrlCall(ExpressionNode *e) const {
         if (!fileUrlImported || fileUrlMethodShadowed || !localFileUrlWrapperSafe || rootId.isEmpty())
             return false;
+        if (isShadowedName(QStringLiteral("FileUrl")) || idTypes.count(QStringLiteral("FileUrl")) > 0)
+            return false;
         auto *ce = cast<CallExpression *>(unwrapExpr(e));
         if (!ce || !ce->arguments || ce->arguments->next) return false;
         auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
         auto *baseId = fm ? cast<IdentifierExpression *>(unwrapExpr(fm->base)) : nullptr;
         if (!baseId || baseId->name != rootId || fm->name != QLatin1String("localFileUrl")) return false;
-        return !isShadowedLocalVar(rootId);
+        return !isShadowedName(rootId);
     }
 
     bool isSafeFaceFromPathCall(ExpressionNode *e) const {
@@ -2326,7 +2335,8 @@ static int runAstMode(int argc, char **argv, bool dumpAllowlist, bool batchMode)
         auditor.stackViewProps = std::move(meta.stackViewProps);
         auditor.fileUrlImported = meta.fileUrlImported;
         auditor.fileUrlMethodShadowed = meta.fileUrlMethodShadowed;
-        auditor.localFileUrlWrapperSafe = meta.localFileUrlDecls == 1 && meta.localFileUrlSafeDecls == 1;
+        auditor.localFileUrlWrapperSafe = meta.localFileUrlDecls == 1
+            && meta.localFileUrlSafeDecls == 1 && !meta.rootHasLocalFileUrlProperty;
         auditor.rootId = meta.rootId;
         Node::accept(parser.rootNode(), &auditor);
 
@@ -3894,11 +3904,12 @@ class RepoInvariantsTest(unittest.TestCase):
                 for dirpath, _dirnames, filenames in os.walk(assets_dir):
                     for name in filenames:
                         p = Path(dirpath) / name
-                        if p.suffix in code_suffixes or name == "qmldir":
+                        if Path(name.lower()).suffix in code_suffixes or name.lower() == "qmldir":
                             asset_code.append(p.relative_to(cfg_dir).as_posix())
                 self.assertEqual(asset_code, [], f"{cfg_dir.name}/assets must contain no code files: {asset_code}")
             for dirpath, dirnames, filenames in os.walk(cfg_dir):
-                dirnames[:] = [d for d in dirnames if d not in ("shared", "assets")]
+                at_top = Path(dirpath) == cfg_dir
+                dirnames[:] = [d for d in dirnames if d != "shared" and not (at_top and d == "assets")]
                 for name in filenames:
                     p = Path(dirpath) / name
                     if p.is_file() and not p.is_symlink() and p.suffix in suffixes:
@@ -4685,6 +4696,9 @@ class RepoInvariantsTest(unittest.TestCase):
             + "assert.equal(fromPath('file:///already/encoded%20path.png'), 'file:///already/encoded%20path.png');\n"
             + "assert.equal(fromPath('/home/leon/My Wallpapers/50% #1?v=2.jpg'), 'file:///home/leon/My%20Wallpapers/50%25%20%231%3Fv=2.jpg');\n"
             + "for (const p of ['/tmp/a.qml', '/tmp/a.js', '/tmp/a.mjs', '/tmp/a.frag', '/tmp/a.qsb', '/tmp/A.QML', '/tmp/a.qml?v=1', '/tmp/a.js#x', '/tmp/a.qml/', 'file:///tmp/a.qml/', 'file:///tmp/evil.%71ml', 'file:///tmp/evil%2eqml', 'file:///tmp/evil.qml%3Fv=1', 'file:///tmp/evil.qml%23x', 'file:///tmp/evil%252eqml', 'file:///tmp/evil%GG.qml']) assert.equal(fromPath(p), '', p);\n"
+            + "for (const p of ['file:///tmp/evil%00.qml', 'file:///tmp/a%00.png', '/tmp/a%00.png', 'file:///tmp/a%2500.png']) assert.equal(fromPath(p), '', p);\n"
+            + "assert.equal(fromPath('file:///tmp/a' + String.fromCharCode(0) + '.png'), '');\n"
+            + "assert.equal(fromPath('/tmp/a' + String.fromCharCode(0) + '.png'), '');\n"
             + "assert.equal(fromPath('file:///tmp/100%25.png'), 'file:///tmp/100%25.png');\n"
             + "assert.equal(fromPath('/tmp/a.qml.png'), 'file:///tmp/a.qml.png');\n"
             + "assert.equal(fromPathOrUrl(''), '');\n"

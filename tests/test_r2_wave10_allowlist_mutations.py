@@ -811,72 +811,72 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
         cases = [
             (
                 "loader_source_frompath_rejected",
-                'import QtQuick\nItem { property string p: "/tmp/a.svg"; Loader { source: FileUrl.fromPath(p) } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { property string p: "/tmp/a.svg"; Loader { source: FileUrl.fromPath(p) } }\n',
                 "Loader.source: non-literal URL-sink binding rejected",
             ),
             (
                 "item_source_frompath_rejected",
-                'import QtQuick\nItem { property string p: "/tmp/a.svg"; Item { source: FileUrl.fromPath(p) } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { property string p: "/tmp/a.svg"; Item { source: FileUrl.fromPath(p) } }\n',
                 "Item.source: non-literal URL-sink binding rejected",
             ),
             (
                 "fontloader_source_frompath_nonfont_rejected",
-                'import QtQuick\nFontLoader { source: FileUrl.fromPath("/tmp/a.ttf") }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nFontLoader { source: FileUrl.fromPath("/tmp/a.ttf") }\n',
                 "FontLoader.source: non-literal URL-sink binding rejected",
             ),
             (
                 "socket_path_frompath_rejected",
-                'import QtQuick\nimport Quickshell.Io\nItem { property string p: "/tmp/a.sock"; Socket { path: FileUrl.fromPath(p) } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nimport Quickshell.Io\nItem { property string p: "/tmp/a.sock"; Socket { path: FileUrl.fromPath(p) } }\n',
                 "Socket.path: non-literal URL-sink binding rejected",
             ),
             (
                 "image_source_shadowed_fileurl_property_rejected",
-                'import QtQuick\nItem { property var FileUrl: ({ fromPath: function(x) { return x; } }); Image { source: FileUrl.fromPath("/etc/passwd") } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { property var FileUrl: ({ fromPath: function(x) { return x; } }); Image { source: FileUrl.fromPath("/etc/passwd") } }\n',
                 "Image.source: non-literal URL-sink binding rejected",
             ),
             (
                 "image_source_shadowed_fileurl_string_property_rejected",
-                'import QtQuick\nItem { property string FileUrl: "x"; Image { source: FileUrl.fromPath("/etc/passwd") } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { property string FileUrl: "x"; Image { source: FileUrl.fromPath("/etc/passwd") } }\n',
                 "Image.source: non-literal URL-sink binding rejected",
             ),
             (
                 "image_source_shadowed_fileurl_id_rejected",
-                'import QtQuick\nItem { FileUrl { id: FileUrl } Image { source: FileUrl.fromPath("/etc/passwd") } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { FileUrl { id: FileUrl } Image { source: FileUrl.fromPath("/etc/passwd") } }\n',
                 "Image.source: non-literal URL-sink binding rejected",
             ),
             (
                 "image_source_ternary_wrong_false_literal_rejected",
-                'import QtQuick\nItem { Image { source: true ? FileUrl.fromPath("/tmp/a.png") : "x" } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { Image { source: true ? FileUrl.fromPath("/tmp/a.png") : "x" } }\n',
                 "Image.source: non-literal URL-sink binding rejected",
             ),
             (
                 "image_source_ternary_missing_false_rejected",
-                'import QtQuick\nItem { Image { source: true ? FileUrl.fromPath("/tmp/a.png") : null } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { Image { source: true ? FileUrl.fromPath("/tmp/a.png") : null } }\n',
                 "Image.source: non-literal URL-sink binding rejected",
             ),
             (
                 "image_source_ternary_nested_cond_rejected",
-                'import QtQuick\nItem { property bool c: true; Image { source: c ? (c ? FileUrl.fromPath("/tmp/a.png") : "") : "" } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { property bool c: true; Image { source: c ? (c ? FileUrl.fromPath("/tmp/a.png") : "") : "" } }\n',
                 "Image.source: non-literal URL-sink binding rejected",
             ),
             (
                 "image_source_wrapper_call_rejected",
-                'import QtQuick\nItem { function fileUrl(p) { return FileUrl.fromPath(p); } Image { source: fileUrl("/tmp/a.png") } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { function fileUrl(p) { return FileUrl.fromPath(p); } Image { source: fileUrl("/tmp/a.png") } }\n',
                 "Image.source: non-literal URL-sink binding rejected",
             ),
             (
                 "image_source_added_suffix_rejected",
-                'import QtQuick\nItem { Image { source: FileUrl.fromPath("/tmp/a.png") + "?v=1" } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { Image { source: FileUrl.fromPath("/tmp/a.png") + "?v=1" } }\n',
                 "Image.source: non-literal URL-sink binding rejected",
             ),
             (
                 "image_source_method_alias_rejected",
-                'import QtQuick\nItem { Image { source: FileUrl["fromPath"]("/tmp/a.png") } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { Image { source: FileUrl["fromPath"]("/tmp/a.png") } }\n',
                 "Image.source: non-literal URL-sink binding rejected",
             ),
             (
                 "mediaplayer_source_ternary_second_frompath_rejected",
-                'import QtQuick\nItem { property bool c: true; MediaPlayer { source: c ? FileUrl.fromPath("/tmp/a.mp3") : FileUrl.fromPath("/tmp/b.mp3") } }\n',
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { property bool c: true; MediaPlayer { source: c ? FileUrl.fromPath("/tmp/a.mp3") : FileUrl.fromPath("/tmp/b.mp3") } }\n',
                 "MediaPlayer.source: non-literal URL-sink binding rejected",
             ),
             (
@@ -894,6 +894,46 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
                 'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { function FileUrl() { return ""; } Image { source: FileUrl.fromPath("/tmp/a.png") } }\n',
                 "Image.source: non-literal URL-sink binding rejected",
             ),
+            (
+                "image_source_evil_prefix_fileurl_import_rejected",
+                'import QtQuick\nimport "evil/shared/FileUrl.js" as FileUrl\nItem { Image { source: FileUrl.fromPath("/tmp/a.png") } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "image_source_duplicate_fileurl_import_rejected",
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nimport "shared/FileUrl.js" as FileUrl\nItem { Image { source: FileUrl.fromPath("/tmp/a.png") } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "image_source_duplicate_canonical_and_evil_fileurl_import_rejected",
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nimport "evil/shared/FileUrl.js" as FileUrl\nItem { Image { source: FileUrl.fromPath("/tmp/a.png") } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "local_fileurl_child_object_wrapper_rejected",
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { id: root; Item { function localFileUrl(path) { return FileUrl.fromPath(path); } } Image { source: root.localFileUrl("/tmp/a.png") } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "local_fileurl_shadowed_fileurl_property_rejected",
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { id: root; property var FileUrl: ({ fromPath: function(x) { return x; } }); function localFileUrl(path) { return FileUrl.fromPath(path); } Image { source: root.localFileUrl("/tmp/a.png") } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "local_fileurl_shadowed_fileurl_id_rejected",
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { id: root; function localFileUrl(path) { return FileUrl.fromPath(path); } Item { id: FileUrl } Image { source: root.localFileUrl("/tmp/a.png") } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "local_fileurl_shadowed_rootid_property_rejected",
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { id: root; property string root: "x"; function localFileUrl(path) { return FileUrl.fromPath(path); } Image { source: root.localFileUrl("/tmp/a.png") } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
+            (
+                "local_fileurl_root_property_rejected",
+                'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { id: root; property string localFileUrl: "x"; function localFileUrl(path) { return FileUrl.fromPath(path); } Image { source: root.localFileUrl("/tmp/a.png") } }\n',
+                "Image.source: non-literal URL-sink binding rejected",
+            ),
         ]
         for label, src, msg in cases:
             self._assert_rejected(label, src, msg)
@@ -908,6 +948,14 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
                 f"{label}_ternary_frompath_empty",
                 f'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem {{ property bool c: true; property string p: "/tmp/a.png"; {typ} {{ source: c ? FileUrl.fromPath(p) : "" }} }}\n',
             )
+        self._assert_allowed(
+            "image_direct_parent_relative_fileurl_import",
+            'import QtQuick\nimport "../shared/FileUrl.js" as FileUrl\nItem { property string p: "/tmp/a.png"; Image { source: FileUrl.fromPath(p) } }\n',
+        )
+        self._assert_allowed(
+            "image_root_local_fileurl_wrapper",
+            'import QtQuick\nimport "shared/FileUrl.js" as FileUrl\nItem { id: root; function localFileUrl(path) { return FileUrl.fromPath(path); } Image { source: root.localFileUrl("/tmp/a.png") } }\n',
+        )
 
     def test_sysfs_backlight_path_mutations_stay_red(self) -> None:
         cases = [

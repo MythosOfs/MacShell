@@ -8521,12 +8521,12 @@ Scope {
                             snap();
                             takenAt = Date.now();
                             ui.snapFresh = true;
-                            snapExpiryT.reschedule();
+                            snapExpiryT.arm();
                         }
                     }
                     onTakenAtChanged: {
                         if (screenSnap.takenAt <= 0) snapExpiryT.stop();
-                        else snapExpiryT.reschedule();
+                        else snapExpiryT.arm();
                     }
                 }
                 property bool snapFresh: false
@@ -8579,18 +8579,22 @@ Scope {
                 Timer {
                     id: snapExpiryT
                     repeat: false
-                    running: root.liquidActive && ui.snapFresh && ui.pop === ""
-                    function reschedule() {
-                        if (!running) return;
+                    property bool active: root.liquidActive && ui.snapFresh && ui.pop === ""
+                    function arm() {
+                        if (!active) {
+                            stop();
+                            return;
+                        }
                         var left = 3000 - (Date.now() - screenSnap.takenAt);
                         if (left <= 0) {
                             ui.snapFresh = false;
+                            stop();
                             return;
                         }
-                        interval = Math.max(1, left);
+                        interval = Math.max(1, 3000 - (Date.now() - screenSnap.takenAt));
                         restart();
                     }
-                    onRunningChanged: if (running) reschedule()
+                    onActiveChanged: if (active) arm(); else stop()
                     onTriggered: ui.snapFresh = false
                 }
 

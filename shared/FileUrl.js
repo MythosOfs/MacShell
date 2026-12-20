@@ -9,6 +9,7 @@
 //   as URL fragments or query strings.
 function fromPath(path) {
     if (!path || typeof path !== "string") return "";
+    if (path.indexOf("\u0000") >= 0 || /%00/i.test(path)) return "";
     var decoded = path;
     if (path.indexOf("file://") === 0) {
         if (/%/.test(decoded) && /%(?![0-9A-Fa-f]{2})/.test(decoded)) return "";
@@ -22,6 +23,7 @@ function fromPath(path) {
             return "";
         }
     }
+    if (decoded.indexOf("\u0000") >= 0) return "";
     var stripped = decoded.replace(/[?#].*$/, "").replace(/\/+$/, "").toLowerCase();
     if (/\.(?:qml|js|mjs|frag|qsb)$/.test(stripped)) return "";
     if (path.indexOf("file://") === 0) return path;
