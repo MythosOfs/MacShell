@@ -759,7 +759,8 @@ def stat_dep_sig(
 ) -> dict:
     """Return existence+kind dependency signature for S-dependencies.
 
-    Kinds: 'missing', 'file', 'dir', 'link' (with 'target_kind'), 'other'.
+    Kinds: 'missing', 'file', 'dir', 'link' (with 'target_kind' and 'link_target'), 'other'.
+    Files with st_nlink > 1 also carry their hardlink identity.
     When check_exec=True and path resolves to an existing entry, also includes 'exec'.
     """
     key = (str(path), check_exec)
@@ -772,6 +773,10 @@ def stat_dep_sig(
         lst = _lstat(path)
         lkind = _mode_to_kind(lst.st_mode)
         if lkind == "link":
+            try:
+                target = os.readlink(path)
+            except OSError:
+                target = None
             try:
                 fst = _stat(path)
                 tkind = _mode_to_kind(fst.st_mode)
@@ -786,10 +791,15 @@ def stat_dep_sig(
             except OSError as exc:
                 tkind = "missing" if exc.errno in (errno.ENOENT, errno.ENOTDIR) else "error"
                 sig = {"exists": True, "kind": "link", "target_kind": tkind}
+            sig["link_target"] = target
         else:
             sig = {"exists": True, "kind": lkind, "mode": stat_mod.S_IMODE(lst.st_mode)}
             if lkind == "file":
                 sig["size_nonzero"] = lst.st_size > 0
+                # Hardlink identity only for shared inodes: plain files stay inode-free so atomic
+                # rewrites and fresh clones keep their cache hits.
+                if lst.st_nlink > 1:
+                    sig["hardlink"] = [lst.st_nlink, lst.st_dev, lst.st_ino]
     except OSError as exc:
         if exc.errno in (errno.ENOENT, errno.ENOTDIR):
             sig = {"exists": False, "kind": "missing"}
@@ -1230,6 +1240,23 @@ def _rel_in_repo(abs_path: str, repo_real: str) -> str | None:
     return None
 
 
+def _repo_symlinks_on_path(abs_path: str, repo_real: str) -> list[str]:
+    """Repo-relative symlinks crossed while resolving abs_path; retargeting any of them changes what it names."""
+    lex = os.path.abspath(abs_path)
+    prefix = repo_real + os.sep
+    if not lex.startswith(prefix) or os.path.realpath(lex) == lex:
+        return []
+    links: list[str] = []
+    cur = repo_real
+    for part in lex[len(prefix):].split(os.sep):
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            if cur.startswith(prefix):
+                links.append(cur[len(prefix):].replace(os.sep, "/"))
+            cur = os.path.realpath(cur)
+    return links
+
+
 def _is_qt_qml_disk_cache_path(abs_path: str) -> bool:
     """Return True for Qt's derived QML disk compilation cache.
 
@@ -1318,7 +1345,8 @@ def compute_tree_digest(
         if roots != ["."]:
             cmd.append("--")
             cmd.extend(roots)
-        r = subprocess.run(cmd, capture_output=True, timeout=30)
+        env = {k: v for k, v in os.environ.items() if not (k.startswith("GIT_") and k.endswith("_PATHSPECS"))}
+        r = subprocess.run(cmd, capture_output=True, timeout=30, env=env)
         if r.returncode == 0:
             seen: set[str] = set()
             for raw in r.stdout.split(b"\0"):
@@ -1333,28 +1361,30 @@ def compute_tree_digest(
 
     if not use_git:
         seen_set: set[str] = set()
+
+        def walk_entries(start: str):
+            # Like git: symlinks (to dirs too) are leaf entries and are never descended.
+            for dirpath, dirnames, filenames in os.walk(start):
+                leaves = list(filenames)
+                for d in list(dirnames):
+                    if d == ".git" or os.path.islink(os.path.join(dirpath, d)):
+                        dirnames.remove(d)
+                        if d != ".git":
+                            leaves.append(d)
+                for fn in leaves:
+                    yield os.path.relpath(os.path.join(dirpath, fn), repo_real).replace(os.sep, "/")
+
         for root in roots:
             if any(ch in root for ch in "*?["):
-                for dirpath, dirnames, filenames in os.walk(repo_real):
-                    dirnames[:] = sorted(d for d in dirnames if d != ".git")
-                    for fn in sorted(filenames):
-                        rel = os.path.relpath(os.path.join(dirpath, fn), repo_real).replace(os.sep, "/")
-                        if fnmatch.fnmatch(rel, root):
-                            seen_set.add(rel)
+                seen_set.update(rel for rel in walk_entries(repo_real) if fnmatch.fnmatchcase(rel, root))
                 continue
             start = repo_real if root == "." else os.path.join(repo_real, root)
-            if not os.path.exists(start):
+            if not os.path.lexists(start):
                 continue
-            if os.path.isfile(start):
-                rel = os.path.relpath(start, repo_real).replace(os.sep, "/")
-                seen_set.add(rel)
+            if os.path.islink(start) or not os.path.isdir(start):
+                seen_set.add(os.path.relpath(start, repo_real).replace(os.sep, "/"))
                 continue
-            for dirpath, dirnames, filenames in os.walk(start):
-                dirnames[:] = sorted(d for d in dirnames if d != ".git")
-                for fn in sorted(filenames):
-                    full = os.path.join(dirpath, fn)
-                    rel = os.path.relpath(full, repo_real).replace(os.sep, "/")
-                    seen_set.add(rel)
+            seen_set.update(walk_entries(start))
         rel_files = sorted(seen_set)
     else:
         rel_files.sort()
@@ -1363,10 +1393,15 @@ def compute_tree_digest(
     h.update(f"roots={roots}\0".encode("utf-8"))
     for rel in rel_files:
         full = os.path.join(repo_real, rel)
-        digest = sha256_file(full, file_memo)
+        digest = sha256_file(full, file_memo) or "MISSING"
+        if os.path.islink(full):
+            try:
+                digest = f"SYMLINK:{os.readlink(full)}\0{digest}"
+            except OSError:
+                digest = "SYMLINK-UNREADABLE"
         h.update(rel.encode("utf-8", "surrogateescape"))
         h.update(b"\0")
-        h.update((digest or "MISSING").encode("ascii"))
+        h.update(digest.encode("utf-8", "surrogateescape"))
         h.update(b"\0")
     out = h.hexdigest()
     if tree_memo is not None:
@@ -1855,6 +1890,10 @@ def finalize_dependencies(
             for tp in tmp_prefixes if tp
         )
 
+    def record_repo_symlinks(abs_p: str) -> None:
+        for link_rel in _repo_symlinks_on_path(abs_p, repo_real):
+            repo_stat_deps.setdefault(link_rel, stat_dep_sig(os.path.join(repo_real, link_rel), memo=stat_dep_memo))
+
     def record_any_path(p: str, track_external_always: bool = False) -> None:
         if not p:
             return
@@ -1863,6 +1902,7 @@ def finalize_dependencies(
             return
         rel = _rel_in_repo(abs_p, repo_real)
         if rel is not None:
+            record_repo_symlinks(abs_p)
             full = repo_real if rel == "." else os.path.join(repo_real, rel)
             if _is_pyc_missing(rel, full):
                 return
@@ -1888,6 +1928,7 @@ def finalize_dependencies(
             return
         rel = _rel_in_repo(abs_d, repo_real)
         if rel is not None:
+            record_repo_symlinks(abs_d)
             full = repo_real if rel == "." else os.path.join(repo_real, rel)
             if os.path.isdir(full):
                 repo_dirs[rel] = listdir_sorted(full, dir_memo)
@@ -1934,6 +1975,7 @@ def finalize_dependencies(
             full = repo_real if rel == "." else os.path.join(repo_real, rel)
             if _is_pyc_missing(rel, full):
                 return
+            record_repo_symlinks(abs_p)
             repo_stat_deps[rel] = stat_dep_sig(full, check_exec=check_exec, memo=stat_dep_memo)
             return
         real_p = os.path.realpath(abs_p)
@@ -2542,6 +2584,8 @@ def cmd_run_py(args: argparse.Namespace) -> int:
     orig_isfile = os.path.isfile
     orig_isdir = os.path.isdir
     orig_lexists = os.path.lexists
+    orig_islink = os.path.islink
+    orig_readlink = os.readlink
     orig_which = shutil.which
 
     def _path_str(val: object) -> str | None:
@@ -2625,6 +2669,21 @@ def cmd_run_py(args: argparse.Namespace) -> int:
     def wrapped_lexists(path):
         _record_stat(path)
         return orig_lexists(path)
+
+    # procfs/sysfs/dev links are dropped at finalize anyway; skipping them early keeps hot
+    # /proc/<pid>/fd readlink loops at native speed.
+    @functools.wraps(orig_islink)
+    def wrapped_islink(path):
+        if not (_path_str(path) or "").startswith(STAT_VOLATILE_PREFIXES):
+            _record_stat(path)
+        return orig_islink(path)
+
+    @functools.wraps(orig_readlink)
+    def wrapped_readlink(path, *, dir_fd=None):
+        p = _path_str(path) or ""
+        if (dir_fd is None or p.startswith("/")) and not p.startswith(STAT_VOLATILE_PREFIXES):
+            _record_stat(path)
+        return orig_readlink(path, dir_fd=dir_fd)
 
     @functools.wraps(orig_which)
     def wrapped_which(cmd_name, mode=os.F_OK | os.X_OK, path=None):
@@ -2858,6 +2917,8 @@ def cmd_run_py(args: argparse.Namespace) -> int:
         os.path.isfile = wrapped_isfile
         os.path.isdir = wrapped_isdir
         os.path.lexists = wrapped_lexists
+        os.path.islink = wrapped_islink
+        os.readlink = wrapped_readlink
         shutil.which = wrapped_which
         if _DeptracePopen is not None:
             subprocess.Popen = _DeptracePopen
@@ -2883,6 +2944,8 @@ def cmd_run_py(args: argparse.Namespace) -> int:
             os.path.isfile = orig_isfile
             os.path.isdir = orig_isdir
             os.path.lexists = orig_lexists
+            os.path.islink = orig_islink
+            os.readlink = orig_readlink
             shutil.which = orig_which
             subprocess.Popen = orig_popen
             sys.stdout.flush()
@@ -2897,6 +2960,8 @@ def cmd_run_py(args: argparse.Namespace) -> int:
         os.path.isfile = orig_isfile
         os.path.isdir = orig_isdir
         os.path.lexists = orig_lexists
+        os.path.islink = orig_islink
+        os.readlink = orig_readlink
         shutil.which = orig_which
         subprocess.Popen = orig_popen
         if deptrace_dir is not None:

@@ -14,6 +14,7 @@ Covers:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -59,6 +60,7 @@ def _run_py(
     hit_marker: Path | None = None,
     extra_env: dict[str, str] | None = None,
     unset_env: tuple[str, ...] = (),
+    run_args: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env["MACSHELL_CACHE_DIR"] = str(cache_dir)
@@ -78,12 +80,20 @@ def _run_py(
         sys.executable, "-B", str(CACHE_SCRIPT), "run-py",
         "--repo", str(repo),
         "--job-id", job_id,
+        *run_args,
     ]
     if hit_marker is not None:
         cmd.extend(["--hit-marker", str(hit_marker)])
     cmd.append("--")
     cmd.extend(unittest_args)
     return subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True, timeout=30)
+
+
+def _qml_isolation_roots() -> list[str]:
+    check_text = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
+    m = re.search(r'^QML_ISOLATION_TREE_ROOTS="([^"]*)"', check_text, re.M)
+    assert m is not None, "QML_ISOLATION_TREE_ROOTS must be declared in scripts/check.sh"
+    return [r for r in m.group(1).split(",") if r]
 
 
 def _write_minimal_elf64(path: Path, *, with_interp: bool) -> None:
@@ -1375,11 +1385,7 @@ class DeptraceParserHookTests(unittest.TestCase):
 class QmlIsolationTreeRootsSoundnessTests(unittest.TestCase):
     def test_qml_isolation_tree_roots_cover_qml_js_but_not_non_qml_assets(self):
         cc = _load_cache_module()
-        check_text = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
-        m = re.search(r'^QML_ISOLATION_TREE_ROOTS="([^"]*)"', check_text, re.M)
-        self.assertIsNotNone(m, "QML_ISOLATION_TREE_ROOTS must be declared in scripts/check.sh")
-        assert m is not None
-        roots = [r for r in m.group(1).split(",") if r]
+        roots = _qml_isolation_roots()
         self.assertIn("*.qml", roots)
         self.assertIn("*.js", roots)
         self.assertIn("tests/qml_ast_allowlist.json", roots)
@@ -1442,6 +1448,177 @@ class QmlIsolationTreeRootsSoundnessTests(unittest.TestCase):
                 js_file.write_text(orig_js + "\n// changed\n", encoding="utf-8")
                 self.assertNotEqual(tree_digest(), d0, f"{mode}: .js edit must MISS")
                 js_file.write_text(orig_js, encoding="utf-8")
+
+    def test_tree_digest_ignores_inherited_git_pathspec_env(self):
+        cc = _load_cache_module()
+        roots = _qml_isolation_roots()
+        with tempfile.TemporaryDirectory() as td:
+            repo = _make_fake_repo(Path(td))
+            qml = repo / "MacShell" / "App.qml"
+            qml.parent.mkdir(parents=True)
+            qml.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            js = repo / "shared" / "Helper.js"
+            js.parent.mkdir(parents=True)
+            js.write_text(".pragma library\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=10)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, timeout=10)
+            clean_env = {k: v for k, v in os.environ.items() if not k.endswith("_PATHSPECS")}
+            with mock.patch.dict(os.environ, clean_env, clear=True):
+                d0 = cc.compute_tree_digest(repo, roots)
+            empty = hashlib.sha256(f"roots={cc.normalize_tree_roots(roots)}\0".encode()).hexdigest()
+            self.assertNotEqual(d0, empty, "clean digest must cover the .qml/.js files")
+            for env_key in ("GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_LITERAL_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+                with mock.patch.dict(os.environ, {**clean_env, env_key: "1"}, clear=True):
+                    self.assertEqual(cc.compute_tree_digest(repo, roots), d0, env_key)
+                    for f in (qml, js):
+                        orig = f.read_text(encoding="utf-8")
+                        f.write_text(orig + "// changed\n", encoding="utf-8")
+                        self.assertNotEqual(cc.compute_tree_digest(repo, roots), d0, f"{env_key}: {f.name} edit must MISS")
+                        f.write_text(orig, encoding="utf-8")
+
+    def test_tree_digest_hashes_symlink_targets_same_with_and_without_git(self):
+        cc = _load_cache_module()
+        with tempfile.TemporaryDirectory() as td:
+            repo = _make_fake_repo(Path(td))
+            for d in ("shared", "shared2"):
+                (repo / d).mkdir()
+                (repo / d / "Theme.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            shell = repo / "MacShell"
+            shell.mkdir()
+            (shell / "App.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            (shell / "Other.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            (shell / "shared").symlink_to("../shared")
+            (shell / "Alias.qml").symlink_to("App.qml")
+            (shell / "dangling").symlink_to("missing-a")
+
+            retargets = (
+                (shell / "shared", "../shared", "../shared2", ["MacShell"]),
+                (shell / "Alias.qml", "App.qml", "Other.qml", ["*.qml"]),
+                (shell / "dangling", "missing-a", "missing-b", ["MacShell"]),
+            )
+            digests: dict[str, dict[str, str]] = {}
+            for mode in ("non-git", "git"):
+                if mode == "git":
+                    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=10)
+                    subprocess.run(["git", "add", "."], cwd=repo, check=True, timeout=10)
+                digests[mode] = {r: cc.compute_tree_digest(repo, [r]) for r in ("MacShell", "*.qml")}
+                for link, old, new, roots in retargets:
+                    d0 = cc.compute_tree_digest(repo, roots)
+                    link.unlink()
+                    link.symlink_to(new)
+                    self.assertNotEqual(cc.compute_tree_digest(repo, roots), d0, f"{mode}: retargeting {link.name} must MISS")
+                    link.unlink()
+                    link.symlink_to(old)
+                    self.assertEqual(cc.compute_tree_digest(repo, roots), d0, mode)
+            self.assertEqual(digests["git"], digests["non-git"], "git and fallback walks must list the same entries")
+
+    def _isolation_e2e_repo(self, base: Path) -> tuple[Path, dict[str, str], list[str]]:
+        repo = _make_fake_repo(base)
+        for rel in ("MacShell/App.qml", "MacLock/Lock.qml"):
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+        (repo / "MacShell" / "assets").mkdir()
+        for rel in ("MacShell/assets/brightness.sh", "MacShell/assets/other.sh", "MacLock/lock-via-ipc.sh"):
+            (repo / rel).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (repo / "MacShell" / "assets" / "current.sh").symlink_to("brightness.sh")
+        (repo / "tests" / "test_iso.py").write_text(
+            "import os, unittest\n"
+            "from pathlib import Path\n"
+            "ROOT = Path(__file__).resolve().parents[1]\n"
+            "class IsoTest(unittest.TestCase):\n"
+            "    def test_configs_isolated(self):\n"
+            "        c = Path(os.environ['COUNTER_FILE'])\n"
+            "        c.write_text(str((int(c.read_text()) if c.exists() else 0) + 1))\n"
+            "        seen = {}\n"
+            "        for cfg, other in (('MacShell', 'MacLock'), ('MacLock', 'MacShell')):\n"
+            "            for p in sorted((ROOT / cfg).rglob('*')):\n"
+            "                if p.is_symlink():\n"
+            "                    self.assertNotIn(other, p.readlink().parts, str(p))\n"
+            "                    continue\n"
+            "                if p.is_file():\n"
+            "                    st = p.stat()\n"
+            "                    prev = seen.setdefault((st.st_dev, st.st_ino), cfg)\n"
+            "                    self.assertEqual(prev, cfg, f'hardlinked across configs: {p}')\n",
+            encoding="utf-8",
+        )
+        extra = {"COUNTER_FILE": str(base / "count.txt")}
+        uargs = ["discover", "-s", "tests", "-p", "test_iso.py", "-v"]
+        return repo, extra, uargs
+
+    def _isolation_e2e_run(self, repo: Path, base: Path, extra: dict[str, str], uargs: list[str], tag: str) -> bool:
+        roots = ",".join(_qml_isolation_roots())
+        marker = base / f"hit-{tag}"
+        r = _run_py(
+            repo, base / "cache", "py-iso", uargs, hit_marker=marker, extra_env=extra,
+            run_args=("--cache-policy", "tree", "--tree-roots", roots),
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return marker.exists()
+
+    def _isolation_preflight_hit(self, repo: Path, base: Path, extra: dict[str, str], uargs: list[str]) -> bool:
+        specs = base / "specs.json"
+        specs.write_text(json.dumps([{
+            "job_id": "py-iso", "kind": "python", "cmd": ["unittest", *uargs], "cache_policy": "tree",
+        }]), encoding="utf-8")
+        env = {**os.environ, **extra, "MACSHELL_CACHE_DIR": str(base / "cache"), "PYTHONDONTWRITEBYTECODE": "1"}
+        for k in ("MACSHELL_CHECK_NOCACHE", "MACSHELL_DEPTRACE_LIB", "MACSHELL_DEPTRACE_DIR"):
+            env.pop(k, None)
+        hits = base / "hits"
+        subprocess.run(
+            [sys.executable, "-B", str(CACHE_SCRIPT), "preflight", "--repo", str(repo), "--specs", str(specs),
+             "--jobs-dir", str(base / "jobs"), "--hits-out", str(hits), "--misses-out", str(base / "misses")],
+            cwd=repo, env=env, check=True, capture_output=True, timeout=30,
+        )
+        return "py-iso" in hits.read_text(encoding="utf-8").split()
+
+    def _assert_isolation_stat_dep(self, base: Path, rel: str) -> None:
+        entries = [json.loads(p.read_text(encoding="utf-8")) for p in (base / "cache").rglob("*.json")]
+        self.assertTrue(any(rel in e.get("repo_stat_deps", {}) for e in entries), f"{rel} must be a stat dependency")
+
+    def test_hardlink_across_configs_invalidates_scoped_isolation_entry(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo, extra, uargs = self._isolation_e2e_repo(base)
+            self.assertFalse(self._isolation_e2e_run(repo, base, extra, uargs, "1"))
+            self._assert_isolation_stat_dep(base, "MacLock/lock-via-ipc.sh")
+            self.assertTrue(self._isolation_e2e_run(repo, base, extra, uargs, "2"), "warm rerun must HIT")
+
+            # Atomic same-content rewrite (new inode, st_nlink == 1) keeps the warm hit.
+            brightness = repo / "MacShell" / "assets" / "brightness.sh"
+            tmp = brightness.with_name("brightness.sh.tmp")
+            tmp.write_bytes(brightness.read_bytes())
+            os.replace(tmp, brightness)
+            self.assertTrue(self._isolation_preflight_hit(repo, base, extra, uargs))
+            self.assertTrue(self._isolation_e2e_run(repo, base, extra, uargs, "3"), "atomic rewrite must HIT")
+            self.assertEqual((base / "count.txt").read_text(), "1")
+
+            lock_sh = repo / "MacLock" / "lock-via-ipc.sh"
+            lock_sh.unlink()
+            os.link(brightness, lock_sh)
+            self.assertFalse(self._isolation_preflight_hit(repo, base, extra, uargs), "hardlink must MISS in preflight")
+            marker = base / "hit-4"
+            r = _run_py(
+                repo, base / "cache", "py-iso", uargs, hit_marker=marker, extra_env=extra,
+                run_args=("--cache-policy", "tree", "--tree-roots", ",".join(_qml_isolation_roots())),
+            )
+            self.assertNotEqual(r.returncode, 0, "uncached run must catch the cross-config hardlink")
+            self.assertIn("hardlinked across configs", r.stdout + r.stderr)
+            self.assertFalse(marker.exists())
+
+    def test_symlink_retarget_on_stat_dep_invalidates_scoped_isolation_entry(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo, extra, uargs = self._isolation_e2e_repo(base)
+            self.assertFalse(self._isolation_e2e_run(repo, base, extra, uargs, "1"))
+            self._assert_isolation_stat_dep(base, "MacShell/assets/current.sh")
+            self.assertTrue(self._isolation_preflight_hit(repo, base, extra, uargs))
+
+            link = repo / "MacShell" / "assets" / "current.sh"
+            link.unlink()
+            link.symlink_to("other.sh")
+            self.assertFalse(self._isolation_preflight_hit(repo, base, extra, uargs), "retarget must MISS in preflight")
+            self.assertFalse(self._isolation_e2e_run(repo, base, extra, uargs, "2"), "retarget must MISS")
+            self.assertEqual((base / "count.txt").read_text(), "2")
 
 
 if __name__ == "__main__":

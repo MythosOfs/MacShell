@@ -22,6 +22,8 @@ done
 # No check may reach the live session: a test that needs a display starts its own private headless compositor
 # (tests/test_wpclip_qt6.py, the opt-in E2E suites), so the live display/compositor handles are dropped for every step.
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
+# Inherited pathspec modes make the gate's '*.qml'-style git ls-files calls match nothing and pass silently.
+unset GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_LITERAL_PATHSPECS GIT_ICASE_PATHSPECS
 export MACSHELL_GATE=1
 export PYTHONDONTWRITEBYTECODE=1
 cache_base="${MACSHELL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/macshell-check}"
