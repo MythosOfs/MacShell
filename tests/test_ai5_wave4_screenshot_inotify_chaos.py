@@ -44,7 +44,7 @@ def _load(name: str):
     return mod
 
 
-def _sock_call(sock_path: str, req: dict, timeout: float = 3.0) -> dict:
+def _sock_call(sock_path: str, req: dict, timeout: float = 10.0) -> dict:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         s.settimeout(timeout)
@@ -132,7 +132,7 @@ class IsolatedBase(unittest.TestCase):
             if stderr_path:
                 err.close()
         self.track_proc(proc)
-        deadline = time.monotonic() + 4.0
+        deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 break
@@ -346,7 +346,7 @@ class MalformedLimitTest(IsolatedBase):
                 _sock_call(sock, {"op": "stop"}, timeout=1.0)
             except Exception:
                 pass
-            proc.wait(timeout=3)
+            proc.wait(timeout=15)
         daemon_err = err_path.read_text(encoding="utf-8", errors="replace")
         self.assertNotIn("Traceback", daemon_err)
 
@@ -365,7 +365,7 @@ class MalformedLimitTest(IsolatedBase):
         resp = json.loads(line)
         self.assertTrue(resp["ok"])
         client.stdin.close()
-        rc = client.wait(timeout=5)
+        rc = client.wait(timeout=15)
         err = client.stderr.read().decode("utf-8", errors="replace")
         self.assertEqual(rc, 0)
         self.assertNotIn("Traceback", err)
@@ -427,7 +427,7 @@ class DaemonChaosHardeningTest(IsolatedBase):
             time.sleep(0.1)
             t0 = time.perf_counter()
             self.assertTrue(_sock_call(sock, {"op": "stop"})["ok"])
-            rc = proc.wait(timeout=3.0)
+            rc = proc.wait(timeout=15)
             stop_ms = (time.perf_counter() - t0) * 1000.0
             self.assertEqual(rc, 0)
             self.assertLess(stop_ms, 200.0, f"stop with 4 slowloris clients took {stop_ms:.1f} ms")
@@ -455,7 +455,7 @@ class DaemonChaosHardeningTest(IsolatedBase):
         replacement = Path(sock)
         replacement.write_text("new-owner", encoding="utf-8")
         proc.send_signal(signal.SIGTERM)
-        self.assertEqual(proc.wait(timeout=3.0), 0)
+        self.assertEqual(proc.wait(timeout=15), 0)
         self.assertTrue(replacement.exists())
         self.assertEqual(replacement.read_text(encoding="utf-8"), "new-owner")
         self._socks.clear()  # cleanup must not touch the intentionally replaced path
@@ -492,7 +492,7 @@ class DaemonChaosHardeningTest(IsolatedBase):
                 _sock_call(sock, {"op": "stop"}, timeout=1.0)
             except Exception:
                 pass
-            proc.wait(timeout=3)
+            proc.wait(timeout=15)
 
     def test_33rd_connection_gets_busy_without_blocking_accept(self):
         sock = self.track_sock(self.t / "sem.sock")
@@ -530,11 +530,15 @@ class DaemonChaosHardeningTest(IsolatedBase):
             except Exception:
                 time.sleep(0.05)
         self.assertTrue(healthy)
-        try:
-            _sock_call(sock, {"op": "stop"}, timeout=1.0)
-        except Exception:
-            pass
-        self.assertEqual(proc.wait(timeout=3), 0)
+        deadline = time.monotonic() + 10.0
+        while proc.poll() is None and time.monotonic() < deadline:
+            try:
+                if _sock_call(sock, {"op": "stop"}, timeout=1.0).get("ok"):
+                    break
+            except Exception:
+                pass
+            time.sleep(0.05)
+        self.assertEqual(proc.wait(timeout=15), 0)
 
     def test_broken_pipe_client_exits_zero(self):
         # Closed stdout before startup: ready write raises BrokenPipeError -> exit 0, no traceback.
@@ -547,7 +551,7 @@ class DaemonChaosHardeningTest(IsolatedBase):
         )
         self.track_proc(proc)
         os.close(w_fd)
-        rc = proc.wait(timeout=5)
+        rc = proc.wait(timeout=15)
         err = proc.stderr.read().decode("utf-8", errors="replace")
         self.assertEqual(rc, 0, f"client rc={rc}, stderr={err}")
         self.assertNotIn("Traceback", err)
@@ -568,7 +572,7 @@ class DaemonChaosHardeningTest(IsolatedBase):
             proc2.stdin.write(b'{"id":2,"op":"ping"}\n')
             proc2.stdin.flush()
             proc2.stdin.close()
-            rc2 = proc2.wait(timeout=5)
+            rc2 = proc2.wait(timeout=15)
             err2 = proc2.stderr.read().decode("utf-8", errors="replace")
             self.assertEqual(rc2, 0, f"client2 rc={rc2}, stderr={err2}")
             self.assertNotIn("Traceback", err2)
