@@ -57,8 +57,11 @@ static int g_atfork_done = 0;
 static int g_enabled = 0;
 static char g_trace_dir[PATH_MAX];
 static size_t g_trace_dir_len = 0;
-static char g_mirror_dir[PATH_MAX];
-static size_t g_mirror_dir_len = 0;
+#define MAX_MIRROR_DIRS 4
+static char g_mirror_dirs[MAX_MIRROR_DIRS][PATH_MAX];
+static size_t g_mirror_dirs_len[MAX_MIRROR_DIRS];
+static int g_mirror_dir_count = 0;
+static int g_mirror_dir_overflow = 0;
 static int g_mirror_nested = 0;
 static char g_self_lib[PATH_MAX];
 static size_t g_self_lib_len = 0;
@@ -213,6 +216,51 @@ static bool same_dir_norm(const char *a, const char *b) {
     return la == lb && memcmp(a, b, la) == 0;
 }
 
+static bool same_dir_len(const char *a, size_t alen, const char *b, size_t blen) {
+    while (alen > 1 && a[alen - 1] == '/') {
+        alen--;
+    }
+    while (blen > 1 && b[blen - 1] == '/') {
+        blen--;
+    }
+    return alen == blen && memcmp(a, b, alen) == 0;
+}
+
+static bool mirror_list_has_len_locked(const char *dir, size_t len) {
+    for (int i = 0; i < g_mirror_dir_count; i++) {
+        if (same_dir_len(dir, len, g_mirror_dirs[i], g_mirror_dirs_len[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int mirror_list_add_locked(const char *dir, size_t len) {
+    if (len == 0 || dir[0] != '/') {
+        return 0;
+    }
+    while (len > 1 && dir[len - 1] == '/') {
+        len--;
+    }
+    if (len >= PATH_MAX) {
+        return -1;
+    }
+    if (g_trace_dir_len > 0 && same_dir_len(dir, len, g_trace_dir, g_trace_dir_len)) {
+        return 0;
+    }
+    if (mirror_list_has_len_locked(dir, len)) {
+        return 0;
+    }
+    if (g_mirror_dir_count >= MAX_MIRROR_DIRS) {
+        return -1;
+    }
+    int idx = g_mirror_dir_count++;
+    memcpy(g_mirror_dirs[idx], dir, len);
+    g_mirror_dirs[idx][len] = '\0';
+    g_mirror_dirs_len[idx] = len;
+    return 0;
+}
+
 static void ensure_init_locked(void) {
     if (!g_atfork_done) {
         g_atfork_done = 1;
@@ -235,15 +283,20 @@ static void ensure_init_locked(void) {
     }
 
     const char *mdir = getenv("MACSHELL_DEPTRACE_MIRROR_DIR");
-    if (mdir && mdir[0] == '/') {
-        size_t mlen = strlen(mdir);
-        if (mlen < sizeof(g_mirror_dir)) {
-            memcpy(g_mirror_dir, mdir, mlen + 1);
-            strip_trailing_slashes(g_mirror_dir, &g_mirror_dir_len);
-            if (g_trace_dir_len > 0 && same_dir_norm(g_mirror_dir, g_trace_dir)) {
-                g_mirror_dir[0] = '\0';
-                g_mirror_dir_len = 0;
+    if (mdir && mdir[0]) {
+        const char *p = mdir;
+        while (*p) {
+            const char *sep = strchr(p, ':');
+            size_t mlen = sep ? (size_t)(sep - p) : strlen(p);
+            if (mlen > 0) {
+                if (mirror_list_add_locked(p, mlen) != 0) {
+                    g_mirror_dir_overflow = 1;
+                }
             }
+            if (!sep) {
+                break;
+            }
+            p = sep + 1;
         }
     }
 
@@ -331,8 +384,10 @@ static bool should_skip_path(char tag, const char *abs_path) {
     if (is_under_dir(abs_path, g_trace_dir, g_trace_dir_len)) {
         return true;
     }
-    if (is_under_dir(abs_path, g_mirror_dir, g_mirror_dir_len)) {
-        return true;
+    for (int i = 0; i < g_mirror_dir_count; i++) {
+        if (is_under_dir(abs_path, g_mirror_dirs[i], g_mirror_dirs_len[i])) {
+            return true;
+        }
     }
     if (strcmp(abs_path, "/proc") == 0 || has_prefix(abs_path, "/proc/") ||
         strcmp(abs_path, "/sys") == 0 || has_prefix(abs_path, "/sys/") ||
@@ -459,6 +514,12 @@ static __attribute__((noinline)) void write_ephemeral_locked(const char *dir, si
     close(fd);
 }
 
+static void write_mirrors_locked(pid_t cur_pid, const char *buf, size_t total) {
+    for (int i = 0; i < g_mirror_dir_count; i++) {
+        write_ephemeral_locked(g_mirror_dirs[i], g_mirror_dirs_len[i], cur_pid, buf, total);
+    }
+}
+
 static uint64_t fnv1a(char tag, const char *s, size_t len) {
     uint64_t h = 14695981039346656037ULL;
     h ^= (unsigned char)tag;
@@ -487,7 +548,8 @@ static bool dedup_check_and_insert_locked(char tag, const char *payload, size_t 
     return false;
 }
 
-static void write_record_locked(char tag, const char *payload, size_t len, bool exec_ctx) {
+static void write_record_locked(char tag, const char *payload, size_t len, bool exec_ctx,
+                                bool mirror_all) {
     if (len == 0) {
         return;
     }
@@ -576,14 +638,14 @@ static void write_record_locked(char tag, const char *payload, size_t len, bool 
         g_rec_buf[2 + len] = '\n';
         size_t total = len + 3;
         write_ephemeral_locked(g_trace_dir, g_trace_dir_len, cur_pid, g_rec_buf, total);
-        if (g_mirror_dir_len > 0) {
-            write_ephemeral_locked(g_mirror_dir, g_mirror_dir_len, cur_pid, g_rec_buf, total);
+        if (mirror_all) {
+            write_mirrors_locked(cur_pid, g_rec_buf, total);
         }
         return;
     }
 
     int fd = ensure_log_fd_locked();
-    if (fd < 0 && g_mirror_dir_len == 0) {
+    if (fd < 0 && (!mirror_all || g_mirror_dir_count == 0)) {
         return;
     }
     if (dedup_check_and_insert_locked(tag, payload, len)) {
@@ -599,12 +661,12 @@ static void write_record_locked(char tag, const char *payload, size_t len, bool 
         ssize_t rc = write(fd, g_rec_buf, total);
         (void)rc;
     }
-    if (g_mirror_dir_len > 0) {
-        write_ephemeral_locked(g_mirror_dir, g_mirror_dir_len, cur_pid, g_rec_buf, total);
+    if (mirror_all) {
+        write_mirrors_locked(cur_pid, g_rec_buf, total);
     }
 }
 
-static void log_record_ctx(char tag, const char *payload, bool exec_ctx) {
+static void log_record_ctx(char tag, const char *payload, bool exec_ctx, bool mirror_all) {
     if (!g_enabled || !payload || !payload[0]) {
         return;
     }
@@ -613,7 +675,7 @@ static void log_record_ctx(char tag, const char *payload, bool exec_ctx) {
     }
     int saved = errno;
     pthread_mutex_lock(&g_mu);
-    write_record_locked(tag, payload, strlen(payload), exec_ctx);
+    write_record_locked(tag, payload, strlen(payload), exec_ctx, mirror_all);
     pthread_mutex_unlock(&g_mu);
     errno = saved;
 }
@@ -712,12 +774,12 @@ static void log_path_at_locked(char tag, int dirfd, const char *path, bool exec_
     int rc = resolve_path_locked(dirfd, path, g_abs_buf, sizeof(g_abs_buf));
     if (rc == 0) {
         if (!should_skip_path(tag, g_abs_buf)) {
-            write_record_locked(tag, g_abs_buf, strlen(g_abs_buf), exec_ctx);
+            write_record_locked(tag, g_abs_buf, strlen(g_abs_buf), exec_ctx, true);
         }
     } else if (rc == -1) {
-        write_record_locked('E', "path-too-long", strlen("path-too-long"), exec_ctx);
+        write_record_locked('E', "path-too-long", strlen("path-too-long"), exec_ctx, true);
     } else {
-        write_record_locked('E', "dirfd-resolve-failed", strlen("dirfd-resolve-failed"), exec_ctx);
+        write_record_locked('E', "dirfd-resolve-failed", strlen("dirfd-resolve-failed"), exec_ctx, true);
     }
 }
 
@@ -747,12 +809,12 @@ static void log_path_and_maybe_close_proc_fd(char tag, int dirfd, const char *pa
         if (is_proc_fd_dir(g_abs_buf)) {
             close_log_fd_locked();
         } else if (!should_skip_path(tag, g_abs_buf)) {
-            write_record_locked(tag, g_abs_buf, strlen(g_abs_buf), false);
+            write_record_locked(tag, g_abs_buf, strlen(g_abs_buf), false, true);
         }
     } else if (rc == -1) {
-        write_record_locked('E', "path-too-long", strlen("path-too-long"), false);
+        write_record_locked('E', "path-too-long", strlen("path-too-long"), false, true);
     } else {
-        write_record_locked('E', "dirfd-resolve-failed", strlen("dirfd-resolve-failed"), false);
+        write_record_locked('E', "dirfd-resolve-failed", strlen("dirfd-resolve-failed"), false, true);
     }
     pthread_mutex_unlock(&g_mu);
     errno = saved;
@@ -812,6 +874,92 @@ static void free_env_alloc(struct env_alloc *ea) {
     ea->envp = NULL;
 }
 
+static int append_mirror_token(char *buf, size_t cap, int *count, size_t *len,
+                               const char *dir, size_t dlen) {
+    while (dlen > 1 && dir[dlen - 1] == '/') {
+        dlen--;
+    }
+    if (dlen == 0 || dir[0] != '/') {
+        return 0;
+    }
+    if (dlen >= PATH_MAX) {
+        return -1;
+    }
+    size_t pos = 0;
+    while (pos < *len) {
+        const char *sep = memchr(buf + pos, ':', *len - pos);
+        size_t tlen = sep ? (size_t)(sep - (buf + pos)) : (*len - pos);
+        if (tlen == dlen && memcmp(buf + pos, dir, dlen) == 0) {
+            return 0;
+        }
+        if (!sep) {
+            break;
+        }
+        pos += tlen + 1;
+    }
+    if (*count >= MAX_MIRROR_DIRS) {
+        return -1;
+    }
+    size_t need = dlen + (*count > 0 ? 1 : 0);
+    if (*len + need + 1 > cap) {
+        return -1;
+    }
+    if (*count > 0) {
+        buf[(*len)++] = ':';
+    }
+    memcpy(buf + *len, dir, dlen);
+    *len += dlen;
+    buf[*len] = '\0';
+    (*count)++;
+    return 0;
+}
+
+static int build_mirror_list(const char *existing, bool include_parent,
+                             const char *add_trace, size_t add_trace_len,
+                             char **out, size_t *out_len) {
+    size_t cap = (size_t)MAX_MIRROR_DIRS * PATH_MAX + 1;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        return -1;
+    }
+    buf[0] = '\0';
+    int count = 0;
+    size_t len = 0;
+    if (existing && existing[0] == '/') {
+        const char *p = existing;
+        while (*p) {
+            const char *sep = strchr(p, ':');
+            size_t tlen = sep ? (size_t)(sep - p) : strlen(p);
+            if (tlen > 0 && append_mirror_token(buf, cap, &count, &len, p, tlen) != 0) {
+                free(buf);
+                return -1;
+            }
+            if (!sep) {
+                break;
+            }
+            p = sep + 1;
+        }
+    }
+    if (include_parent) {
+        for (int i = 0; i < g_mirror_dir_count; i++) {
+            if (append_mirror_token(buf, cap, &count, &len,
+                                    g_mirror_dirs[i], g_mirror_dirs_len[i]) != 0) {
+                free(buf);
+                return -1;
+            }
+        }
+    }
+    if (add_trace && add_trace_len > 0) {
+        if (append_mirror_token(buf, cap, &count, &len, add_trace, add_trace_len) != 0) {
+            free(buf);
+            return -1;
+        }
+    }
+    *out = buf;
+    *out_len = len;
+    return 0;
+}
+
 static char *const *prepare_envp(char *const envp[], struct env_alloc *ea, bool exec_ctx) {
     ea->envp = NULL;
     ea->ld_str = NULL;
@@ -856,32 +1004,80 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea, bool 
     }
 
     const char *inject_mirror = NULL;
-    size_t inject_mirror_len = 0;
     bool nested_needs_mirror = false;
 
-    if (nested_dir) {
-        if (want_mirror_nested) {
-            bool multi_level_conflict = (g_mirror_dir_len > 0 &&
-                                         !same_dir_norm(g_mirror_dir, cur_dir) &&
-                                         !same_dir_norm(g_mirror_dir, g_trace_dir));
-            bool caller_mirror_conflict = (has_abs_mirror &&
-                                           !same_dir_norm(cur_mirror, g_trace_dir));
-            if (multi_level_conflict || caller_mirror_conflict) {
-                log_record_ctx('E', "nested-deptrace", exec_ctx);
-            } else if (!has_abs_mirror) {
-                inject_mirror = g_trace_dir;
-                inject_mirror_len = g_trace_dir_len;
-                nested_needs_mirror = true;
+    if (nested_dir && !want_mirror_nested) {
+        /* Preserve the nested tracer's MACSHELL_DEPTRACE_DIR so inner check-cache
+         * invocations receive their own child logs; mark only this trace incomplete
+         * while still passing inherited mirror dirs to the grandchild. */
+        log_record_ctx('E', "nested-deptrace", exec_ctx, false);
+        if (g_mirror_dir_count > 0 && !g_mirror_dir_overflow) {
+            char *built = NULL;
+            size_t built_len = 0;
+            if (build_mirror_list(cur_mirror, true, NULL, 0, &built, &built_len) == 0) {
+                size_t cur_len = cur_mirror ? strlen(cur_mirror) : 0;
+                if (!(has_abs_mirror && built_len == cur_len &&
+                      memcmp(built, cur_mirror, cur_len) == 0)) {
+                    char *ms = (char *)malloc(29 + built_len + 1);
+                    if (ms) {
+                        memcpy(ms, "MACSHELL_DEPTRACE_MIRROR_DIR=", 29);
+                        memcpy(ms + 29, built, built_len + 1);
+                        ea->mirror_str = ms;
+                        inject_mirror = ms + 29;
+                    }
+                }
+                free(built);
             }
-        } else {
-            /* Preserve the nested tracer's MACSHELL_DEPTRACE_DIR so inner check-cache
-             * invocations receive their own child logs; mark the outer trace incomplete
-             * so the outer job falls back conservatively instead of missing deps. */
-            log_record_ctx('E', "nested-deptrace", exec_ctx);
         }
-    } else if (g_mirror_dir_len > 0 && !has_abs_mirror) {
-        inject_mirror = g_mirror_dir;
-        inject_mirror_len = g_mirror_dir_len;
+    } else if (nested_dir) {
+        nested_needs_mirror = true;
+        if (g_mirror_dir_overflow) {
+            log_record_ctx('E', "nested-deptrace", exec_ctx, true);
+            nested_needs_mirror = false;
+        } else {
+            char *built = NULL;
+            size_t built_len = 0;
+            if (build_mirror_list(cur_mirror, true, g_trace_dir, g_trace_dir_len,
+                                  &built, &built_len) != 0) {
+                log_record_ctx('E', "nested-deptrace", exec_ctx, true);
+                nested_needs_mirror = false;
+            } else {
+                size_t cur_len = cur_mirror ? strlen(cur_mirror) : 0;
+                if (!(has_abs_mirror && built_len == cur_len &&
+                      memcmp(built, cur_mirror, cur_len) == 0)) {
+                    char *ms = (char *)malloc(29 + built_len + 1);
+                    if (!ms) {
+                        free(built);
+                        built = NULL;
+                    } else {
+                        memcpy(ms, "MACSHELL_DEPTRACE_MIRROR_DIR=", 29);
+                        memcpy(ms + 29, built, built_len + 1);
+                        ea->mirror_str = ms;
+                        inject_mirror = ms + 29;
+                    }
+                }
+                if (built) {
+                    free(built);
+                }
+            }
+        }
+    } else if (!has_abs_mirror && (g_mirror_dir_count > 0 || g_mirror_dir_overflow)) {
+        if (g_mirror_dir_overflow) {
+            log_record_ctx('E', "nested-deptrace", exec_ctx, true);
+        } else {
+            char *built = NULL;
+            size_t built_len = 0;
+            if (build_mirror_list(NULL, true, NULL, 0, &built, &built_len) == 0) {
+                char *ms = (char *)malloc(29 + built_len + 1);
+                if (ms) {
+                    memcpy(ms, "MACSHELL_DEPTRACE_MIRROR_DIR=", 29);
+                    memcpy(ms + 29, built, built_len + 1);
+                    ea->mirror_str = ms;
+                    inject_mirror = ms + 29;
+                }
+                free(built);
+            }
+        }
     }
 
     bool dir_ok = has_abs_dir;
@@ -893,7 +1089,7 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea, bool 
     char **out = (char **)malloc((count + 4) * sizeof(char *));
     if (!out) {
         if (nested_needs_mirror) {
-            log_record_ctx('E', "nested-deptrace", exec_ctx);
+            log_record_ctx('E', "nested-deptrace", exec_ctx, true);
         }
         return envp;
     }
@@ -921,7 +1117,7 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea, bool 
         if (!ld) {
             free(out);
             if (nested_needs_mirror) {
-                log_record_ctx('E', "nested-deptrace", exec_ctx);
+                log_record_ctx('E', "nested-deptrace", exec_ctx, true);
             }
             return envp;
         }
@@ -948,7 +1144,7 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea, bool 
             ea->ld_str = NULL;
             free(out);
             if (nested_needs_mirror) {
-                log_record_ctx('E', "nested-deptrace", exec_ctx);
+                log_record_ctx('E', "nested-deptrace", exec_ctx, true);
             }
             return envp;
         }
@@ -959,23 +1155,7 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea, bool 
     }
 
     if (!mirror_ok) {
-        size_t need = 29 + inject_mirror_len + 1;
-        char *ms = (char *)malloc(need);
-        if (!ms) {
-            free(ea->ld_str);
-            ea->ld_str = NULL;
-            free(ea->dir_str);
-            ea->dir_str = NULL;
-            free(out);
-            if (nested_needs_mirror) {
-                log_record_ctx('E', "nested-deptrace", exec_ctx);
-            }
-            return envp;
-        }
-        memcpy(ms, "MACSHELL_DEPTRACE_MIRROR_DIR=", 29);
-        memcpy(ms + 29, inject_mirror, inject_mirror_len + 1);
-        ea->mirror_str = ms;
-        out[out_n++] = ms;
+        out[out_n++] = ea->mirror_str;
     }
 
     out[out_n] = NULL;

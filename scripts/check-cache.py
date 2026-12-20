@@ -926,6 +926,28 @@ def _inject_deptrace_env(
     return new_env
 
 
+def _append_deptrace_mirror_dir(env_arg, mirror_dir: str) -> tuple[dict, bool]:
+    """Append mirror_dir to MACSHELL_DEPTRACE_MIRROR_DIR; return (env, overflow)."""
+    new_env = dict(env_arg)
+    use_bytes = (
+        (bool(new_env) and all(isinstance(k, bytes) for k in new_env))
+        or env_arg is getattr(os, "environb", None)
+    )
+    key = b"MACSHELL_DEPTRACE_MIRROR_DIR" if use_bytes else "MACSHELL_DEPTRACE_MIRROR_DIR"
+    raw = new_env.get(key)
+    cur = os.fsdecode(raw) if isinstance(raw, bytes) else (str(raw) if raw else "")
+    parts = [p for p in cur.split(":") if p]
+    target = os.path.normpath(mirror_dir)
+    if any(os.path.normpath(p) == target for p in parts):
+        return new_env, False
+    if len(parts) >= 4:
+        return dict(env_arg), True
+    parts.append(mirror_dir)
+    val = ":".join(parts)
+    new_env[key] = os.fsencode(val) if use_bytes else val
+    return new_env, False
+
+
 def _is_known_static_leaf(exe_path: str) -> bool:
     for cand in (exe_path, os.path.realpath(exe_path)):
         base = os.path.basename(cand)
@@ -1999,6 +2021,14 @@ def finalize_dependencies(
         sig_now = stat_dep_sig(abs_p, check_exec=check_exec, memo=stat_dep_memo)
         # Skip ephemeral temp files created and torn down during the test run itself,
         # while always keeping persistent probes (e.g. missing which() candidates / exists() probes).
+        if (
+            not in_active_path
+            and sig_at_call is not None
+            and (abs_p.startswith("/tmp/") or _is_under_tmp(abs_p))
+            and sig_at_call.get("exists")
+            and not sig_now.get("exists")
+        ):
+            return
         if not in_active_path and _is_under_tmp(abs_p) and sig_at_call is not None and sig_now != sig_at_call:
             return
         external_stat_deps[abs_p] = sig_now
@@ -2347,10 +2377,14 @@ def _entry_snapshot_key(entry: dict) -> str:
     return hashlib.sha256(json.dumps(sig_fields, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def _strip_cache_history(entry: dict) -> dict:
+    return {k: v for k, v in entry.items() if k not in ("entries", "history")}
+
+
 def load_cache_entries(cache_path: Path) -> list[dict]:
     """Load up to MAX_RESULT_SLOTS snapshots from a results-v1 cache file.
 
-    Backwards-compatible with legacy single-slot JSON files (no 'entries' list).
+    Backwards-compatible with legacy `entries` lists and single-slot JSON files.
     """
     try:
         with open(cache_path, "r", encoding="utf-8") as fh:
@@ -2359,10 +2393,15 @@ def load_cache_entries(cache_path: Path) -> list[dict]:
         return []
     if not isinstance(data, dict):
         return []
+    history = data.get("history")
+    if isinstance(history, list):
+        return [_strip_cache_history(data)] + [
+            _strip_cache_history(e) for e in history if isinstance(e, dict)
+        ]
     raw_entries = data.get("entries")
     if isinstance(raw_entries, list):
-        return [e for e in raw_entries if isinstance(e, dict)]
-    return [data]
+        return [_strip_cache_history(e) for e in raw_entries if isinstance(e, dict)]
+    return [_strip_cache_history(data)]
 
 
 def load_cache_entry(cache_path: Path) -> dict | None:
@@ -2373,10 +2412,10 @@ def load_cache_entry(cache_path: Path) -> dict | None:
 def write_result_entry(cache_path: Path, entry: dict, *, max_slots: int = MAX_RESULT_SLOTS) -> None:
     """Atomically store a results-v1 entry in a multi-slot LRU (up to max_slots snapshots).
 
-    Mirrors the latest snapshot at the top level alongside `entries: [...]` so
-    legacy single-slot readers and manifest inspections stay 100% compatible.
+    Stores the latest snapshot at the top level with older slots under `history`
+    so legacy single-slot readers and manifest inspections stay compatible.
     """
-    clean = {k: v for k, v in entry.items() if k != "entries"}
+    clean = _strip_cache_history(entry)
     new_key = _entry_snapshot_key(clean)
     ver = clean.get("version")
     jid = clean.get("job_id")
@@ -2385,7 +2424,7 @@ def write_result_entry(cache_path: Path, entry: dict, *, max_slots: int = MAX_RE
     kept: list[dict] = []
     seen_keys: set[str] = {new_key}
     for old in load_cache_entries(cache_path):
-        old_clean = {k: v for k, v in old.items() if k != "entries"}
+        old_clean = _strip_cache_history(old)
         if (
             old_clean.get("version") != ver
             or old_clean.get("job_id") != jid
@@ -2400,8 +2439,7 @@ def write_result_entry(cache_path: Path, entry: dict, *, max_slots: int = MAX_RE
         kept.append(old_clean)
         if len(kept) >= max_slots - 1:
             break
-    merged = [clean, *kept][:max_slots]
-    payload = {**clean, "entries": merged}
+    payload = {**clean, "history": kept[:max_slots - 1]}
     write_cache_entry(cache_path, payload)
 
 
@@ -2841,23 +2879,16 @@ def cmd_run_py(args: argparse.Namespace) -> int:
         def _prepare_child_env(env_arg):
             nonlocal nested_deptrace_seen
             if _is_nested_dt_env(env_arg, deptrace_dir):
-                child_has_mirror = bool(_env_get_str(env_arg, "MACSHELL_DEPTRACE_MIRROR_DIR"))
-                child_wants_mn = _env_get_str(env_arg, "MACSHELL_DEPTRACE_MIRROR_NESTED") == "1"
-                if mirror_nested_active and not child_has_mirror and not child_wants_mn:
-                    return _inject_deptrace_env(
-                        env_arg,
-                        deptrace_lib,
-                        deptrace_dir,
-                        preserve_nested_dir=True,
-                        mirror_dir=deptrace_dir,
-                    )
-                nested_deptrace_seen = True
-                return _inject_deptrace_env(
+                nested_env = _inject_deptrace_env(
                     env_arg,
                     deptrace_lib,
                     deptrace_dir,
                     preserve_nested_dir=True,
                 )
+                merged_env, overflow = _append_deptrace_mirror_dir(nested_env, deptrace_dir)
+                if overflow:
+                    nested_deptrace_seen = True
+                return merged_env
             return _inject_deptrace_env(
                 env_arg,
                 deptrace_lib,
